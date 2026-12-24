@@ -765,6 +765,7 @@ export async function createApp(opts?: {
   const asks = new AskReader({
     store,
     canRead: () => Boolean(opts?.readAsk) || (planAtOnce !== null && automation.mayAskAtOnce),
+    mayRead: () => (planAtOnce ? automation.mayRead() : () => false),
     read: (question, about) => (opts?.readAsk ? opts.readAsk(question, about)
       : planAtOnce!.ask({ ...about, prompt: question.prompt, schema: ANSWER_SCHEMA, validator: askValidator, quick: true })),
     conversation: (threadId, askMessageId) => conversationToRead(threadId, askMessageId),
@@ -2506,6 +2507,7 @@ export async function createApp(opts?: {
     }
     try {
       const settings = automation.update(patch, { profile, sorting });
+      if (!settings.enabled || !automation.planInUse()) asks.forget();
       if (touchesPlan(patch)) {
         const plan = automation.planInUse();
         onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }) });

@@ -19,17 +19,26 @@
 - [x] 3.8 When the person is needed for an item, and when next, counted by code from the day of the words
 - [x] 3.9 No text to send, name, link, day or settling word from somebody else's words, and only the person settles what acts by itself, has a time or goes outside
 
-## 4. When it is read
+## 4. When it is read, and what a card gets of it
 
-- [ ] 4.1 At once when a run ends in a thread of the person's own, and the newest open asks at the start
-- [ ] 4.2 Kept by all that was asked, gone with its card, with the agreement and with a fresh start
-- [ ] 4.3 The buttons and the alert wait up to twenty seconds for it, and the rules serve after that
-- [ ] 4.4 A reading takes nothing out of the list by itself that acts, has a time or goes outside
-- [ ] 4.5 An answer that was read goes out only while the message still says what was read, and not when another reading came while it was on its way
-- [ ] 4.6 No reading is kept before the page shows its answers, and a text that the person changed is not lost when it could not go out
-- [ ] 4.7 What is finished reaches Workstreams, and the page follows when something was read
+- [x] 4.1 Right after a card was filed, the newest first, and again when something was written in its thread and the agent has stopped
+- [x] 4.2 Kept over a restart by the ask and what the rules found in it, never of a group that the person hid, and gone with the agreement
+- [x] 4.3 A new card alerts once it was read, or after twenty seconds
+- [x] 4.4 A card closes once nothing on it waits, with the words that settled it, and what the person opens again stays open
+- [x] 4.5 What is settled is folded while something else waits, and each other item gets the day on which the person is needed
 
-## 5. How good it is
+## 5. The items that were read, on the card
 
-- [x] 5.1 A command that shows for each ask of a list what the rules show and what was read
-- [x] 5.2 Made-up messages that try to trick it, and tests for each check that fail without it
+- [ ] 5.1 Every reader of T3 shows them in place of the ones of the rules, and compares by the ones of the rules
+- [ ] 5.2 The buttons wait up to twenty seconds for them, and the rules serve after that
+- [ ] 5.3 An answer that was read goes out only while the message still says what was read, and not when another reading came while it was on its way
+- [ ] 5.4 No reading is kept before the page shows its answers, and a text that the person changed is not lost when it could not go out
+
+## 6. Threads without a card
+
+- [ ] 6.1 What is finished, and when the person is needed next, reach Workstreams for each thread of the person's own that has come to an end
+
+## 7. How good it is
+
+- [x] 7.1 A command that shows for each ask of a list what the rules show and what was read
+- [x] 7.2 Made-up messages that try to trick it, and tests for each check that fail without it

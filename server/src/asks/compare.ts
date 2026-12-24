@@ -191,7 +191,8 @@ async function main() {
       became['none' in reading ? 'none' : 'wrong' in reading ? 'thrown' : 'read'] += 1;
       took.push(seconds);
       sizes.push(question.prompt.length);
-      const gets = 'items' in reading ? outcomeOf(ask.card, reading) : null;
+      // Where the rules find nothing to ask there is no card.
+      const gets = 'items' in reading && ask.rules.length ? outcomeOf(ask.card, reading) : null;
       if (gets?.closes) cards.closes += 1;
       else if (gets) {
         if (gets.folds.length) cards.settles += 1;

@@ -33,7 +33,7 @@ function inbox(over: Partial<AskReaderDeps> = {}) {
   const conversations = vi.fn(async (threadId: string) => threads.get(threadId) ?? Promise.reject(new Error('T3 does not answer')));
   const changed = vi.fn<AskReaderDeps['changed']>();
   const deps: AskReaderDeps = {
-    store, canRead: () => true, read: plan.readAsk, conversation: conversations, activity: (ids) => new Map([...threads].filter(([id]) => ids.has(id))),
+    store, canRead: () => true, mayRead: () => () => true, read: plan.readAsk, conversation: conversations, activity: (ids) => new Map([...threads].filter(([id]) => ids.has(id))),
     isBusy: () => false, isRead: () => false, changed, lookMs: 0, ...over,
   };
   const asks = new AskReader(deps);
@@ -290,6 +290,37 @@ it('waits with nothing while no plan may read', async () => {
   const box = inbox({ canRead: () => false });
   const card = await shop(box);
   expect([box.asks.isAwaited(card), box.asked.length, box.conversations.mock.calls.length]).toEqual([false, 0, 0]);
+});
+
+it('reads nothing of a group that the person hid, also when they hide it while the plan is asked', async () => {
+  const hidden = new Set<string>();
+  const box = inbox({ mayRead: () => ({ workspace }) => !hidden.has(workspace) });
+  hidden.add('general');
+  const card = await shop(box, ['Both are done.']);
+  expect([box.asks.isAwaited(card), box.conversations.mock.calls.length]).toEqual([false, 0]);
+  hidden.clear();
+  await box.look();
+  expect(box.asked).toHaveLength(1);
+  hidden.add('general');
+  expect(box.asked[0].about.stillWanted()).toBe(false);
+  await box.says(BOTH);
+  expect(box.now(card)).toEqual(card);
+});
+
+it('forgets what was read when the person takes back that a plan may read', async () => {
+  const box = inbox();
+  const card = await shop(box, ['For the start page I need you by Tuesday.']);
+  const closed = box.file({ threadId: 'menu' });
+  box.thread('menu', [ASK, 'Both are done.']);
+  await box.says((at) => [item(at('Which colour')), item(at('Can you look'), { guesses: [2], needed: when(at('For the start page'), 'Tue') })]);
+  await box.look();
+  await box.says(BOTH);
+  expect([box.now(card).items[1].needed?.day, box.now(closed).status]).toEqual(['2026-12-29', 'done']);
+  box.asks.forget();
+  expect(box.now(card).items).toEqual(card.items);
+  expect(box.now(card).metadata).toEqual(card.metadata);
+  expect(box.now(closed).status).toBe('done');
+  expect(box.store.db.prepare('SELECT * FROM ask_readings').all()).toEqual([]);
 });
 
 it('tells another card of the same ask what was read', async () => {

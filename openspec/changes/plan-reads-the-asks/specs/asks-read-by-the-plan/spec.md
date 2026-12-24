@@ -68,6 +68,7 @@ The plan SHALL read the message that asks together with what was written after i
 
 ### Requirement: When the Person Is Needed
 A reading SHALL say for each item when the person is needed for it, as far as the conversation says so: the day, the time where one is named, whether it is until then or from then on, whose words say it, and those words. The newest word SHALL count, also one of the agent after the person's answer. The plan SHALL say what the words mean, such as "Tuesday next week", and code SHALL count the day from the one on which they were written. A day without a time SHALL stay a day. Nothing SHALL come of a day that no calendar has, that lies before the words or more than a year after them, of a time that the words do not name, nor of words that the agent only cites. Words of the agent SHALL NOT move an ask to a later time than the message itself says, and words of the person SHALL.
+An ask in which the plan reads more than one thing to do SHALL get a day only when each of them has one. A day that the person gave an item SHALL count before the one that was read, until the agent asks anew.
 A reading SHALL also say when the agent will need the person next for something that cannot be answered or done yet, also when it asks nothing now.
 
 #### Scenario: Moved to another day
@@ -133,11 +134,15 @@ An answer that was read in the message SHALL go out with the words that the serv
 - **THEN** the agent is told which text went out
 
 ### Requirement: Read at Once
-The last message of a run that ends in a thread of the person's own SHALL be read at once, and the newest open asks when Dusk starts. The card SHALL be there at once with its title and its text. Its buttons and its alert SHALL wait up to twenty seconds for the reading, and then show what the rules know. An item that the person has answered, and a card on which they are about to press or type, SHALL NOT change.
+An ask of an agent SHALL be read right after its card was filed, the newest first, also when Dusk starts. It SHALL be read again once something was written in its thread and the agent has stopped, and not while the thread stands still. The card SHALL be there at once with its title and its text. Its buttons and its alert SHALL wait up to twenty seconds for the reading, and then show what the rules know. An item that the person has answered, and a card on which they are about to press or type, SHALL NOT change.
 
 #### Scenario: The plan is slow
 - **WHEN** the reading takes longer than twenty seconds
-- **THEN** the buttons of the rules show, and nothing changes under the person's finger
+- **THEN** the card alerts as the rules made it, and nothing changes under the person's finger
+
+#### Scenario: The agent goes on
+- **WHEN** an agent has asked for something and works on
+- **THEN** its conversation is read once, and again when it has stopped after writing something
 
 #### Scenario: The answer is there, and the program goes on
 - **WHEN** Claude Code took an answer that keeps the rules, and does something else before it ends
@@ -146,6 +151,25 @@ The last message of a run that ends in a thread of the person's own SHALL be rea
 #### Scenario: No plan
 - **WHEN** no plan is picked, tidying is off, or no plan has room
 - **THEN** the card is at once as the rules made it, and nothing waits
+
+### Requirement: A Card Closes Once Nothing on It Waits
+When later words settled every ask of a card, or none of them was an ask, the card SHALL close, and Closed and Recent activity SHALL say with which words. While something else on it waits, what is settled SHALL be folded with its words, and the rest SHALL stay. A card SHALL NOT close while the plan found something in the conversation that waits and that the card does not show, nor while an answer of the person is on its way or is read. Words of the person that were read as an answer to this ask SHALL NOT settle more of it. The card of a failed run SHALL NOT close because it asks for nothing. The person SHALL be able to open the card again, and after that only words that were written later SHALL close it. A card that closes while somebody types in it SHALL stay in that window until they are done.
+
+#### Scenario: Settled elsewhere
+- **WHEN** an agent asks to merge a branch, another agent tells it to, and it writes "The branch is merged"
+- **THEN** the card closes with these words, and neither the next sync nor a restart brings it back
+
+#### Scenario: No ask at all
+- **WHEN** the rules took a report for an ask, and the plan says that nothing waits
+- **THEN** the card closes before it has alerted anybody
+
+#### Scenario: One of two
+- **WHEN** an agent asks for a colour and for a look at the page, and writes later that the colour is settled
+- **THEN** the colour is folded with these words, and the look at the page waits
+
+#### Scenario: Opened again
+- **WHEN** the person opens such a card again, and the agent writes about something else
+- **THEN** the card stays open
 
 ### Requirement: A Reading Hides Nothing by Itself
 T3's own requests, an ask whose default acts by itself, an ask with a time, and one that goes outside SHALL stay in the list and keep their alert when the plan calls them a report. Any other message that the plan calls a report MAY leave the list as tidying does it, with the reason in Recent activity, and Undo. An ask that a later message settled MAY leave it in the same way, with the words that settled it.

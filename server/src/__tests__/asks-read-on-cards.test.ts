@@ -88,7 +88,8 @@ describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that
     d.says((say) => ({ guesses: [{ guess: 1, is: 'settled', line: say('The branch is merged')[0] }] }));
     const closed = { id, status: 'done', resolutionNote: 'agent_wrote: The branch is merged, the build is green.' };
     await vi.waitFor(async () => expect(await d.card()).toMatchObject(closed));
-    expect((await d.inbox.call('GET', '/snapshot')).body.counts.needsYou).toBe(0);
+    const { counts, workstreams } = (await d.inbox.call('GET', '/snapshot')).body;
+    expect([counts.needsYou, workstreams]).toMatchObject([0, [{ title: TITLE, status: 'idle', blockedOnMeCount: 0 }]]);
     await d.passes();
     expect(d.inbox.alerts).toEqual([id]);
     await d.restarts();

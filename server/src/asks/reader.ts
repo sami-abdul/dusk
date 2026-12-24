@@ -29,6 +29,8 @@ export interface AskReaderDeps {
   store: Store;
   /** Whether a plan may be asked at all. While none may, the cards stay as the rules made them. */
   canRead: () => boolean;
+  /** Which cards a plan may read about now. None of a group that the person hid. */
+  mayRead: () => (card: InboxCard) => boolean;
   read: ReadAskWithPlan;
   /** The newest messages of a thread, together with the one that asks, the oldest first. */
   conversation: (threadId: string, askMessageId: string) => Promise<{ messages: ThreadMessage[]; isRunning: boolean }>;
@@ -106,7 +108,6 @@ export class AskReader {
 
   constructor(private readonly deps: AskReaderDeps) {
     this.readings = new AskReadings(deps.store.db);
-    this.readings.prune();
   }
 
   close(): void {
@@ -125,6 +126,19 @@ export class AskReader {
     this.timer.unref();
   }
 
+  /** The person takes back that a plan reads for them. What was read goes, from the cards too. What it closed or folded stays. */
+  forget(): void {
+    this.waiting.clear();
+    this.again.clear();
+    const { store } = this.deps;
+    store.transaction(() => {
+      this.readings.clear();
+      for (const { id, metadata: { askRead, ...metadata } } of [...store.listCards('open'), ...store.listCards('snoozed')]) {
+        if (askRead) store.updateCardMetadata(id, metadata);
+      }
+    });
+  }
+
   private get canRead(): boolean {
     if (performance.now() >= this.asked.until) this.asked = { can: this.deps.canRead(), until: performance.now() + 500 };
     return this.asked.can;
@@ -136,7 +150,7 @@ export class AskReader {
    */
   isAwaited(card: InboxCard): boolean {
     if (this.stop.signal.aborted || !isReadable(card) || !this.canRead || this.again.has(nameOf(card)) ||
-      this.readings.has(card.threadId, card.askMessageId, asksIn(card))) return false;
+      this.readings.get(card.threadId, card.askMessageId)?.asks === asksIn(card) || !this.deps.mayRead()(card)) return false;
     const since = this.awaited.get(nameOf(card)) ?? Date.now();
     this.awaited.set(nameOf(card), since);
     this.noticed();
@@ -145,7 +159,7 @@ export class AskReader {
 
   private look(): void {
     if (this.stop.signal.aborted || !this.canRead) return;
-    const cards = this.deps.store.listCards('open').filter(isReadable);
+    const cards = this.deps.store.listCards('open').filter(isReadable).filter(this.deps.mayRead());
     const activity = this.deps.activity(new Set(cards.map(({ threadId }) => threadId)));
     const names = new Set(cards.map(nameOf));
     for (const map of [this.again, this.awaited, this.waiting]) for (const name of map.keys()) if (!names.has(name)) map.delete(name);
@@ -162,8 +176,9 @@ export class AskReader {
     const last = this.readings.get(card.threadId, card.askMessageId);
     if (last?.asks !== asksIn(card)) return { card, activity, isFirst: true };
     if (last.cardId !== card.id) {
-      this.readings.noteCard(card.threadId, card.askMessageId, card.id);
-      if (last.reading) this.write(card, last.reading, last);
+      this.readings.note(last, { cardId: card.id });
+      const reading = this.readings.reading(card.threadId, card.askMessageId);
+      if (reading) this.write(card, reading, last);
     }
     return activity && !activity.isRunning && activity.at !== last.activity ? { card, activity, isFirst: false } : null;
   }
@@ -197,7 +212,7 @@ export class AskReader {
   private isWanted(card: AskCard): boolean {
     const now = this.deps.store.getCardById(card.id);
     return now !== null && isReadable(now) && nameOf(now) === nameOf(card) && asksIn(now) === asksIn(card) && now.workspace === card.workspace &&
-      (now.groupId ?? null) === (card.groupId ?? null) && !this.deps.isBusy(now);
+      (now.groupId ?? null) === (card.groupId ?? null) && !this.deps.isBusy(now) && this.deps.mayRead()(now);
   }
 
   private async read({ card: { id }, activity }: Due): Promise<Ended> {
@@ -218,7 +233,7 @@ export class AskReader {
     if (last?.asks === asks) {
       if (thread.isRunning) return 'soon';
       if (last.upTo === upTo) {
-        if (activity) this.readings.noteActivity(threadId, askMessageId, activity.at);
+        if (activity) this.readings.note(last, { activity: activity.at });
         return 'done';
       }
     }
@@ -235,7 +250,7 @@ export class AskReader {
     const reading = 'data' in answer ? readAnswer(answer.data, question, found) : null;
     const read = reading && 'items' in reading ? reading : null;
     const by = 'data' in answer ? answer.by : '';
-    this.readings.put({ threadId, askMessageId, cardId: id, asks, upTo, activity: activity?.at ?? null, readAt, by, reading: read });
+    this.readings.put({ threadId, askMessageId, cardId: id, asks, upTo, activity: activity?.at ?? null, readAt, by }, read);
     if (read) this.write(card, read, { by, readAt });
     return 'done';
   }

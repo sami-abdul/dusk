@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ReadAsk } from './reading.js';
 
-/** What a plan read of one ask, as the conversation stood then. */
-export interface StoredReading {
+/** That a plan read one ask, as the conversation stood then. */
+export interface ReadingNote {
   /** The thread as a card names it. */
   threadId: string;
   askMessageId: string;
@@ -16,14 +16,16 @@ export interface StoredReading {
   activity: string | null;
   readAt: string;
   by: string;
-  /** Null when its answer could not be used. Another try would most likely end the same way. */
-  reading: ReadAsk | null;
 }
 
-type Row = { thread_id: string; ask_message_id: string; card_id: string; asks: string; up_to: string; activity: string | null; read_at: string; by_plan: string; reading_json: string | null };
+type Row = { thread_id: string; ask_message_id: string; card_id: string; asks: string; up_to: string; activity: string | null; read_at: string; by_plan: string };
+const nameOf = (threadId: string, askMessageId: string) => `${threadId}\n${askMessageId}`;
 
 /** The readings of asks. None is asked for twice while its conversation stands still, also after a restart. */
 export class AskReadings {
+  /** All but the readings themselves, since every look at the inbox asks this of every open card. */
+  private readonly notes: Map<string, ReadingNote>;
+
   constructor(private readonly db: DatabaseSync) {
     db.exec(`CREATE TABLE IF NOT EXISTS ask_readings (
       thread_id TEXT NOT NULL,
@@ -37,41 +39,45 @@ export class AskReadings {
       reading_json TEXT,
       PRIMARY KEY (thread_id, ask_message_id)
     )`);
-  }
-
-  get(threadId: string, askMessageId: string): StoredReading | null {
-    const row = this.db.prepare('SELECT * FROM ask_readings WHERE thread_id = ? AND ask_message_id = ?').get(threadId, askMessageId) as Row | undefined;
-    return row ? {
+    this.prune();
+    const rows = db.prepare('SELECT thread_id, ask_message_id, card_id, asks, up_to, activity, read_at, by_plan FROM ask_readings').all() as Row[];
+    this.notes = new Map(rows.map((row) => [nameOf(row.thread_id, row.ask_message_id), {
       threadId: row.thread_id, askMessageId: row.ask_message_id, cardId: row.card_id, asks: row.asks, upTo: row.up_to, activity: row.activity, readAt: row.read_at, by: row.by_plan,
-      reading: row.reading_json === null ? null : JSON.parse(row.reading_json) as ReadAsk,
-    } : null;
+    }]));
   }
 
-  /** Whether these asks were read, whatever came of it. */
-  has(threadId: string, askMessageId: string, asks: string): boolean {
-    return this.db.prepare('SELECT 1 FROM ask_readings WHERE thread_id = ? AND ask_message_id = ? AND asks = ?').get(threadId, askMessageId, asks) !== undefined;
+  get = (threadId: string, askMessageId: string): ReadingNote | undefined => this.notes.get(nameOf(threadId, askMessageId));
+
+  /** What was read. Null when the answer of the plan could not be used: another try would most likely end the same way. */
+  reading(threadId: string, askMessageId: string): ReadAsk | null {
+    const row = this.db.prepare('SELECT reading_json AS json FROM ask_readings WHERE thread_id = ? AND ask_message_id = ?').get(threadId, askMessageId) as { json: string | null } | undefined;
+    return row?.json ? JSON.parse(row.json) as ReadAsk : null;
   }
 
-  put({ threadId, askMessageId, cardId, asks, upTo, activity, readAt, by, reading }: StoredReading): void {
+  put(note: ReadingNote, reading: ReadAsk | null): void {
+    const { threadId, askMessageId, cardId, asks, upTo, activity, readAt, by } = note;
     this.db.prepare(`INSERT INTO ask_readings (thread_id, ask_message_id, card_id, asks, up_to, activity, read_at, by_plan, reading_json)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (thread_id, ask_message_id) DO UPDATE SET card_id = excluded.card_id, asks = excluded.asks, up_to = excluded.up_to, activity = excluded.activity,
         read_at = excluded.read_at, by_plan = excluded.by_plan, reading_json = excluded.reading_json`)
       .run(threadId, askMessageId, cardId, asks, upTo, activity, readAt, by, reading && JSON.stringify(reading));
+    this.notes.set(nameOf(threadId, askMessageId), note);
   }
 
-  /** The thread moved, and nobody wrote anything in it. */
-  noteActivity(threadId: string, askMessageId: string, activity: string): void {
-    this.db.prepare('UPDATE ask_readings SET activity = ? WHERE thread_id = ? AND ask_message_id = ?').run(activity, threadId, askMessageId);
+  /** `activity`: the thread moved, and nobody wrote anything in it. `cardId`: another card shows this ask now. */
+  note(note: ReadingNote, change: Partial<Pick<ReadingNote, 'activity' | 'cardId'>>): void {
+    const { threadId, askMessageId, activity, cardId } = { ...note, ...change };
+    this.db.prepare('UPDATE ask_readings SET activity = ?, card_id = ? WHERE thread_id = ? AND ask_message_id = ?').run(activity, cardId, threadId, askMessageId);
+    this.notes.set(nameOf(threadId, askMessageId), { ...note, ...change });
   }
 
-  /** Another card shows this ask now. */
-  noteCard(threadId: string, askMessageId: string, cardId: string): void {
-    this.db.prepare('UPDATE ask_readings SET card_id = ? WHERE thread_id = ? AND ask_message_id = ?').run(cardId, threadId, askMessageId);
+  clear(): void {
+    this.db.exec('DELETE FROM ask_readings');
+    this.notes.clear();
   }
 
   /** Forgets what is long past. While a card still shows the ask, its reading stays. */
-  prune(days = 30): void {
+  private prune(days = 30): void {
     this.db.prepare(`DELETE FROM ask_readings WHERE read_at < ? AND NOT EXISTS (SELECT 1 FROM cards
       WHERE cards.thread_id = ask_readings.thread_id AND cards.ask_message_id = ask_readings.ask_message_id AND cards.status IN ('open', 'snoozed'))`)
       .run(new Date(Date.now() - days * 86_400_000).toISOString());
