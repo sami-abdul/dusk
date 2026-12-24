@@ -96,6 +96,22 @@ describe('what needs a look', () => {
     expect(JSON.stringify(entries)).not.toMatch(/HTTP|40\d|50\d|ECONN|127\.0|\.key/);
   });
 
+  it('says the words a read has of its own from the first minute on, not only once it is an alert', () => {
+    const detail = 'Nobody in Plane has the name or email you set. Add your email.';
+    const plane = { id: 'connector:plane', name: 'Plane Tracker', summary: 'Plane operator could not be matched in members', detail };
+    const lines = (['degraded', 'broken'] as const).map((state) => entriesOf({ health: [check({ ...plane, state })] })[0].line);
+    expect(lines).toEqual([detail, detail]);
+  });
+
+  it('leads to Settings from the first minute on when the words of a read say to connect it with a key', () => {
+    const detail = `Jira did not answer. ${BRAND.name} tries again by itself. If this stays, disconnect Jira, then connect it with a key.`;
+    const jira = check({ id: 'linked:jira', name: 'Jira account', state: 'degraded', summary: `Jira did not answer. ${CARDS_STAY}`, detail });
+    expect(entriesOf({ health: [jira] })).toMatchObject([{ title: 'Jira could not be read', line: detail, fix: { text: 'Open Jira in Settings', to: 'connectors' } }]);
+    // What goes into a file is not put right there.
+    const plane = check({ id: 'connector:plane', name: 'Plane Tracker', state: 'degraded', summary: 'No match', detail: 'Put your Plane email into workspaces.json.' });
+    expect(entriesOf({ health: [plane] })).toMatchObject([{ line: plane.detail, fix: null }]);
+  });
+
   it('says of an alert what its card in the Inbox says, and asks for no new sign-in where none was refused', () => {
     const health = [
       check({ id: 'sub-auth:gemini', category: 'host', name: 'Subscription Auth: gemini', state: 'broken' }),

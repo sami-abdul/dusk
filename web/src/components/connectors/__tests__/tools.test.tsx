@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   byAttr, byType, call, click, comeBack, findAll, hasAttr, json, key, mount, settle, stubWindow, unmountAll, type Mounted,
 } from '../../onboarding/__tests__/harness';
+import { clearLiveEventListeners, notifyLiveSnapshot } from '@/lib/live-events';
 import { NoAnswerError, unreachable } from '@/lib/reach';
+import type { DashboardSnapshot } from '@/lib/types';
 import { ConnectPanel } from '../ConnectPanel';
 import { ServiceRow, ToolList } from '../ToolRow';
 import { ToolScan } from '../ToolScan';
@@ -495,6 +497,159 @@ describe('connecting from a row', () => {
     up = true;
     await later(1500);
     expect(list.tools().loadError).toBeNull();
+  });
+});
+
+describe('a list that stays open', () => {
+  const linear = (patch: Partial<ConnectorSetupService>) => service({ authMode: 'remote_oauth', methods: ['sign_in', 'api_key'], ...patch });
+  const connected = linear({ status: 'connected', accountLabel: 'Dana Reyes, Northwind', intake: { state: 'read', line: '3 open issues are assigned to you' } });
+  const ranOut = linear({ status: 'expired', accountLabel: 'Dana Reyes, Northwind' });
+  /** What the server sends to every open page: when it last checked, and what it found of each account. */
+  const live = (syncedAt: string, state = 'ok', others: unknown[] = []) => act(async () => notifyLiveSnapshot({
+    syncedAt, health: [{ id: 'connector:linear', category: 'connector', state, summary: `Linear is ${state}` }, ...others],
+  } as unknown as DashboardSnapshot));
+  const answers = (...rows: ConnectorSetupService[]) => {
+    const now = { rows };
+    return { now, getSetup: vi.fn(async () => setupOf(now.rows)) };
+  };
+  afterEach(clearLiveEventListeners);
+
+  it('says that a sign-in ran out, and the tool keeps its place', async () => {
+    const { now, getSetup } = answers(connected, github());
+    const list = await open({ getSetup });
+    await live('09:00:00');
+    expect(await list.html('linear')).toContain('3 open issues are assigned to you');
+    now.rows = [github(), ranOut];
+    await live('09:00:00', 'broken');
+    const html = await list.html('linear');
+    expect(html).toContain('Sign in again');
+    expect(html).toContain('Your Linear sign-in ran out');
+    expect(html).not.toContain('3 open issues');
+    expect(list.ids()).toEqual(['linear', 'github']);
+  });
+
+  it('shows a tool that was connected on another device', async () => {
+    const { now, getSetup } = answers(linear({}));
+    const list = await open({ getSetup });
+    await live('09:00:00');
+    now.rows = [connected];
+    await live('09:00:30');
+    expect(await list.html('linear')).toContain('data-status="connected"');
+  });
+
+  it('asks once for each check of the server, and for nothing else that changes on the page', async () => {
+    const { getSetup } = answers(connected);
+    await open({ getSetup });
+    await live('09:00:00');
+    const asked = getSetup.mock.calls.length;
+    await live('09:00:00');
+    await live('09:00:00', 'ok', [{ id: 'host:disk', category: 'host', state: 'broken', summary: 'The disk is full' }]);
+    expect(getSetup).toHaveBeenCalledTimes(asked);
+    await live('09:00:30');
+    expect(getSetup).toHaveBeenCalledTimes(asked + 1);
+  });
+
+  it('waits until somebody looks at the page', async () => {
+    const page = Object.assign(new EventTarget(), { hidden: true, querySelector: () => null, body: { nodeType: 1 } });
+    vi.stubGlobal('document', page);
+    const { now, getSetup } = answers(connected);
+    const list = await open({ getSetup });
+    const asked = getSetup.mock.calls.length;
+    now.rows = [ranOut];
+    await live('09:00:00', 'broken');
+    await live('09:00:30', 'broken');
+    expect(getSetup).toHaveBeenCalledTimes(asked);
+    const look = async () => {
+      page.hidden = false;
+      await act(async () => void page.dispatchEvent(new Event('visibilitychange')));
+      await settle();
+    };
+    await look();
+    expect(await list.html('linear')).toContain('Sign in again');
+    await look();
+    expect(getSetup).toHaveBeenCalledTimes(asked + 1);
+  });
+
+  it('never goes back to an older answer that comes late', async () => {
+    const late = held<ConnectorSetupResponse>();
+    let now = setupOf([connected]);
+    const getSetup = vi.fn(async () => now);
+    const list = await open({ getSetup });
+    getSetup.mockReturnValueOnce(late.promise);
+    await live('09:00:00');
+    now = setupOf([ranOut]);
+    await live('09:00:00', 'broken');
+    expect(await list.html('linear')).toContain('Sign in again');
+    await act(async () => late.give(setupOf([connected])));
+    await settle();
+    expect(await list.html('linear')).toContain('Sign in again');
+  });
+
+  it('keeps what a scan found when an older answer comes late, and asks again for what that answer had', async () => {
+    const [scan, late, again] = [held<ConnectorSetupResponse>(), held<ConnectorSetupResponse>(), held<ConnectorSetupResponse>()];
+    const getSetup = vi.fn(async () => unscanned([github(), connected]));
+    const list = await open({ getSetup, runMachineCheck: () => scan.promise });
+    getSetup.mockReturnValueOnce(late.promise).mockReturnValueOnce(again.promise);
+    await live('09:00:00');
+    await act(async () => scan.give(setupOf([foundGitHub(), connected])));
+    await act(async () => late.give(setupOf([github(), connected])));
+    await settle();
+    expect(await list.html('github')).toContain('Found on this Mac');
+    await act(async () => again.give(setupOf([foundGitHub(), ranOut])));
+    await settle();
+    expect(await list.html('github')).toContain('Found on this Mac');
+    expect(await list.html('linear')).toContain('Sign in again');
+  });
+
+  it('does not go back to what a scan brought when a newer answer was there before it', async () => {
+    const scan = held<ConnectorSetupResponse>();
+    let now = unscanned([foundGitHub(), connected]);
+    const getSetup = vi.fn(async () => now);
+    const list = await open({ getSetup, runMachineCheck: () => scan.promise });
+    now = setupOf([foundGitHub(), ranOut]);
+    await live('09:00:00', 'broken');
+    await act(async () => scan.give(setupOf([foundGitHub(), connected])));
+    await settle();
+    expect(await list.html('linear')).toContain('Sign in again');
+  });
+
+  it('asks again with the next state when no answer came, though nothing new was checked', async () => {
+    const { now, getSetup } = answers(connected);
+    const list = await open({ getSetup });
+    await live('09:00:00');
+    now.rows = [ranOut];
+    getSetup.mockRejectedValueOnce(new NoAnswerError(null));
+    await live('09:00:00', 'broken');
+    expect(await list.html('linear')).toContain('data-status="connected"');
+    await live('09:00:00', 'broken');
+    expect(await list.html('linear')).toContain('Sign in again');
+  });
+
+  it('asks again with the next state when a press here left an answer out', async () => {
+    const late = held<ConnectorSetupResponse>();
+    const { now, getSetup } = answers(connected, foundGitHub());
+    const list = await open({ getSetup, connect: vi.fn(async () => ({ ok: true as const, service: connectedGitHub(null) })) });
+    await live('09:00:00');
+    now.rows = [ranOut, connectedGitHub(null)];
+    getSetup.mockReturnValueOnce(late.promise);
+    await live('09:00:00', 'broken');
+    await list.press('github', 'data-onb-connect');
+    await act(async () => late.give(setupOf([ranOut, foundGitHub()])));
+    await settle();
+    expect(await list.html('github')).toContain('data-status="connected"');
+    await live('09:00:00', 'broken');
+    expect(await list.html('linear')).toContain('Sign in again');
+  });
+
+  it('leaves a list that could not be loaded to Try again', async () => {
+    const getSetup = vi.fn(async () => setupOf([connected])).mockRejectedValueOnce(new NoAnswerError(null));
+    const list = await open({ getSetup });
+    await live('09:00:00');
+    expect(list.screen.markup()).toContain('Could not load your tools.');
+    expect(hasAttr(list.screen.view(), 'data-onb-tools-loading')).toBe(false);
+    await click(byType(list.screen.view(), 'button'));
+    await settle();
+    expect(await list.html('linear')).toContain('3 open issues are assigned to you');
   });
 });
 
