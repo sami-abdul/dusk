@@ -1,6 +1,7 @@
 import { BRAND, isSlackChannel, type CommsAbout, type CommsFact, type CommsPerson } from '@dusk/shared';
 import { localClock, localDayKey } from '@/components/chat/grouping';
 import { isComment, timeOf as momentOf, waitingSinceOf, type CommsThread } from './comms-people';
+import { NoAnswerError } from './reach';
 import type { CommsItem } from './types';
 
 /** The sentences of the Comms screen. One place, so the list, the conversation and the panel agree. */
@@ -282,5 +283,6 @@ export function onChannel(channel: string): string {
 /** What a failed request says. When nothing answered, the browser's own words would help nobody. */
 export function errorWords(error: unknown, then = 'Try again in a moment.'): string {
   if (error instanceof Error && error.message && !(error instanceof TypeError)) return error.message;
-  return `${BRAND.name} did not answer. ${then}`.trim();
+  const why = error instanceof NoAnswerError ? error.message : `${BRAND.name} did not answer.`;
+  return `${why} ${then}`.trim();
 }

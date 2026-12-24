@@ -15,7 +15,7 @@ export function noteState(state: DashboardSnapshot): void {
   if (!older) newest = state;
 }
 
-/** For tests: this page was given nothing yet. */
+/** The page has no state any more, so the next one it is given is whole. */
 export function forgetState(): void {
   newest = null;
 }

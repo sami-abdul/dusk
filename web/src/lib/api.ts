@@ -1,4 +1,5 @@
 import { pr11Api } from './pr11-api';
+import { NoAnswerError, reach } from './reach';
 import type { DecisionSelection, HealthResponse } from '@dusk/shared';
 import { BRAND, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
@@ -38,9 +39,9 @@ export class ApiError extends Error {
   }
 }
 
-/** Why a call failed, as a sentence. A call that got no answer has only the browser's words for it. */
+/** Why a call failed, as a sentence. The browser's own words for a failure are not one. */
 export function failureText(err: unknown): string {
-  const message = err instanceof Error && !(err instanceof TypeError) ? err.message : '';
+  const message = err instanceof NoAnswerError || (err instanceof Error && !(err instanceof TypeError)) ? err.message : '';
   if (/^HTTP \d+$/.test(message)) return `${BRAND.name} answered with an error, ${message}.`;
   return message || `${BRAND.name} did not answer.`;
 }
@@ -251,9 +252,10 @@ export function assertStartThreadResult<
   return data as T & { ok: true; threadId: string };
 }
 
-export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+/** `onAnswer` is called when the server answers, while the rest of the answer can still be on its way. */
+export async function apiFetch<T>(url: string, init?: RequestInit, onAnswer?: () => void): Promise<T> {
   const known = newestState();
-  const res = await fetch(url, {
+  const res = await reach(url, {
     credentials: 'same-origin',
     ...init,
     headers: {
@@ -263,6 +265,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
+  onAnswer?.();
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (!res.ok) {
     if (res.status === 401 && !url.startsWith('/api/auth/session')) {
@@ -393,8 +396,8 @@ export const api = {
     }),
   /** Answers without a sign-in, so the page can ask it why everything else is refused. */
   getHealth: (signal?: AbortSignal) => apiFetch<HealthResponse>('/api/health', { signal }),
-  getSnapshot: (signal?: AbortSignal) =>
-    apiFetch<DashboardSnapshot>('/api/snapshot', signal ? { signal } : undefined).then(
+  getSnapshot: (signal?: AbortSignal, onAnswer?: () => void) =>
+    apiFetch<DashboardSnapshot>('/api/snapshot', signal ? { signal } : undefined, onAnswer).then(
       assertSnapshotResult
     ),
   /** With `everything`, T3's threads are read again even where T3 says nothing changed. */

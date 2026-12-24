@@ -7,7 +7,7 @@ import {
   type CommsAbout, type CommsItem, type CommsMessage, type CommsPerson, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
   type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type NeedsOperatorItem,
   type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PairRequest, type PreferenceRule, type RouteSuggestion,
-  type SubscriptionStatus, type T3Coverage, type T3Environment, type T3Project, type ThreadMessageItem,
+  type StateChanges, type SubscriptionStatus, type T3Coverage, type T3Environment, type T3Project, type ThreadMessageItem,
   type TimelineUpdatedEvent, type TrackerItem, type TrackerSnapshot, type WorkspaceCluster, type WorkspaceClusterOverride,
   type WorkspaceDefinition, type WorkspaceSummary, type Workstream, type WorkstreamContextUpdate,
 } from '../index.js';
@@ -47,6 +47,7 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.subscriptionStatusSchema>>().toEqualTypeOf<SubscriptionStatus>();
     expectTypeOf<Out<typeof schemas.t3CoverageSchema>>().toEqualTypeOf<T3Coverage>();
     expectTypeOf<Out<typeof schemas.t3EnvironmentSchema>>().toEqualTypeOf<T3Environment>();
+    expectTypeOf<Out<typeof schemas.stateChangesSchema>>().toEqualTypeOf<StateChanges>();
     expectTypeOf<Out<typeof schemas.t3ProjectSchema>>().toEqualTypeOf<T3Project>();
     expectTypeOf<Out<typeof schemas.threadMessageItemSchema>>().toEqualTypeOf<ThreadMessageItem>();
     expectTypeOf<Out<typeof schemas.timelineUpdatedEventSchema>>().toEqualTypeOf<TimelineUpdatedEvent>();

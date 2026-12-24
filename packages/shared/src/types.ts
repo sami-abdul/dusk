@@ -9,6 +9,7 @@ import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { AlertRefusal, AlertSettings } from './contracts/onboarding.js';
 import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
+import type { StateChanges } from './state-changes.js';
 
 export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
@@ -470,6 +471,8 @@ export interface ReplyFailure {
 /** Payload of each server-sent event, keyed by event name. */
 export interface LiveEventMap {
   snapshot: DashboardSnapshot;
+  /** What changed in it since, for a page that connects with `?changes=1`. */
+  changes: StateChanges;
   timeline_updated: TimelineUpdatedEvent;
   workstreams_updated: WorkstreamsUpdatedEvent;
   catalog: { providers: unknown[] };
@@ -479,7 +482,7 @@ export interface LiveEventMap {
 export type LiveEventName = keyof LiveEventMap;
 
 export const LIVE_EVENT_NAMES = [
-  'snapshot', 'timeline_updated', 'workstreams_updated', 'catalog', 'heartbeat',
+  'snapshot', 'changes', 'timeline_updated', 'workstreams_updated', 'catalog', 'heartbeat',
 ] as const satisfies readonly LiveEventName[];
 
 // ---- Optional host integrations (GET /api/health) ----

@@ -36,9 +36,9 @@ export function stateName(state: Named): string | null {
   return state.serverBootId && typeof state.snapshotSeq === 'number' ? `${state.serverBootId}:${state.snapshotSeq}` : null;
 }
 
-/** The rows of a list by their IDs, or null for anything that is not a list of rows with IDs of their own. */
+/** The rows of a list by their IDs, or null for an empty list and for anything without IDs of their own. */
 function byId(value: unknown): Map<string, Row> | null {
-  if (!Array.isArray(value)) return null;
+  if (!Array.isArray(value) || value.length === 0) return null;
   const rows = new Map<string, Row>();
   for (const row of value as (Row | null | undefined)[]) {
     if (typeof row?.id !== 'string' || rows.has(row.id)) return null;
@@ -56,69 +56,134 @@ function textOf(value: unknown): string | undefined {
   return text;
 }
 
-/** Whether both read the same once they are sent. */
-const same = (a: unknown, b: unknown) => a === b || textOf(a) === textOf(b);
+const sameList = (a: unknown[], b: unknown[], is: (x: unknown, y: unknown) => boolean) =>
+  a.length === b.length && a.every((row, at) => is(row, b[at]));
 
-function sameList(before: unknown[], after: unknown[]): boolean {
-  return before.length === after.length && after.every((row, at) => row === before[at]);
+/** Whether both read the same once they are sent. */
+const same = (a: unknown, b: unknown): boolean => a === b
+  || (Array.isArray(a) && Array.isArray(b) ? sameList(a, b, same) : textOf(a) === textOf(b));
+
+/** So many rows that went are remembered for each list. */
+const GONE_ROWS = 500;
+
+/** When a field changed. Each time is the number of the state that brought the change. */
+class FieldLog {
+  /** Rows that changed after `whole`. */
+  readonly rows = new Map<string, number>();
+  /** Rows that went after `whole`, in the order they went. */
+  readonly gone = new Map<string, number>();
+  /** When rows that did not change themselves last changed places. */
+  moved = 0;
+  last: number;
+
+  /** `whole` is when all of it changed. Whoever has an older state needs the whole field. */
+  constructor(public whole: number) {
+    this.last = whole;
+  }
+
+  /** What leads from the list of state `at` to `list`, which is the newest. */
+  since(at: number, list: Row[]): ListChanges {
+    const gone = [...this.gone].filter(([, went]) => went > at).map(([id]) => id);
+    return {
+      put: list.flatMap((row, place): ListChanges['put'] => ((this.rows.get(row.id) ?? 0) > at ? [[place, row]] : [])),
+      ...(gone.length > 0 ? { gone } : {}),
+      ...(this.moved > at ? { order: list.map(({ id }) => id) } : {}),
+    };
+  }
 }
 
 /**
- * `after` with the rows and fields of `before` wherever they say the same. What did not change is
- * then the same object in both, and `changesBetween` has nothing left to compare.
+ * The newest state, and when each part of it last changed. With that, a page is led on from whichever
+ * state it has, however long ago it got that, and no older state has to be kept.
  */
-export function keepUnchanged<S extends object>(before: S, after: S): S {
-  const old = before as Record<string, unknown>;
-  const kept: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(after)) {
-    const rows = byId(value) && byId(old[name]);
-    if (!rows) {
-      kept[name] = same(old[name], value) ? old[name] : value;
-      continue;
+export class StateLog<S extends Named> {
+  /** The newest state. */
+  latest: S | null = null;
+  /** The number of the first state, which pages can be led on from. */
+  private first = 0;
+  private readonly fields = new Map<string, FieldLog>();
+
+  forget(): void {
+    this.latest = null;
+    this.fields.clear();
+  }
+
+  /**
+   * Takes the next state. It comes back as pages get it, with the rows and fields of the one before
+   * wherever they say the same. A state older than the newest gives the newest, which says all it does.
+   */
+  settle(state: S): S {
+    const before = this.latest;
+    const seq = state.snapshotSeq ?? 0;
+    if (!before || !stateName(state) || state.serverBootId !== before.serverBootId) {
+      this.forget();
+      this.first = seq;
+      return this.latest = state;
     }
-    const list = (value as Row[]).map((row) => {
-      const was = rows.get(row.id);
-      return was && same(was, row) ? was : row;
+    if (seq <= (before.snapshotSeq ?? 0)) return before;
+    const [old, next] = [before, state] as Record<string, unknown>[];
+    const kept: Record<string, unknown> = {};
+    for (const name of Object.keys({ ...old, ...next })) {
+      const value = this.settleField(name, old[name], next[name], seq);
+      if (value !== undefined) kept[name] = value;
+    }
+    return this.latest = kept as S;
+  }
+
+  /** What changed since the state of this name, or null when nothing can lead on from there. */
+  since(name: unknown): StateChanges | null {
+    const to = this.latest && stateName(this.latest);
+    if (!to || typeof name !== 'string') return null;
+    const { serverBootId, snapshotSeq = 0 } = this.latest!;
+    const at = Number(name.slice(serverBootId!.length + 1));
+    if (name !== `${serverBootId}:${at}` || !(at >= this.first && at <= snapshotSeq)) return null;
+    const changes = { from: name, to, fields: {} as Record<string, unknown>, lists: {} as Record<string, ListChanges> };
+    const gone: string[] = [];
+    for (const [field, log] of this.fields) {
+      if (log.last <= at) continue;
+      const value = (this.latest as Record<string, unknown>)[field];
+      if (log.whole <= at) changes.lists[field] = log.since(at, value as Row[]);
+      else if (value === undefined) gone.push(field);
+      else changes.fields[field] = value;
+    }
+    return { ...changes, ...(gone.length > 0 ? { gone } : {}) };
+  }
+
+  private settleField(name: string, was: unknown, is: unknown, seq: number): unknown {
+    if (same(was, is)) return was;
+    const [before, after] = [byId(was), byId(is)];
+    if (!before || !after) {
+      this.fields.set(name, new FieldLog(seq));
+      return is;
+    }
+    let log = this.fields.get(name);
+    if (!log) this.fields.set(name, log = new FieldLog(0));
+    log.last = seq;
+    const stayed = new Set<string>();
+    const list = [...after.values()].map((row) => {
+      const old = before.get(row.id);
+      if (old && same(old, row)) {
+        stayed.add(row.id);
+        return old;
+      }
+      log.rows.set(row.id, seq);
+      log.gone.delete(row.id);
+      return row;
     });
-    kept[name] = sameList(old[name] as unknown[], list) ? old[name] : list;
+    if (!sameList([...before.keys()].filter((id) => stayed.has(id)), [...stayed], Object.is)) log.moved = seq;
+    for (const id of before.keys()) {
+      if (after.has(id)) continue;
+      log.rows.delete(id);
+      log.gone.set(id, seq);
+    }
+    // Whoever has a state from before the ones let go gets the list whole.
+    for (const [id, went] of log.gone) {
+      if (log.gone.size <= GONE_ROWS) break;
+      log.gone.delete(id);
+      log.whole = went;
+    }
+    return list;
   }
-  return kept as S;
-}
-
-function listChanges(before: Map<string, Row>, after: Map<string, Row>): ListChanges {
-  const put: ListChanges['put'] = [];
-  const stayed: string[] = [];
-  let at = 0;
-  for (const [id, row] of after) {
-    if (before.get(id) === row) stayed.push(id);
-    else put.push([at, row]);
-    at += 1;
-  }
-  const gone = [...before.keys()].filter((id) => !after.has(id));
-  const left = [...before].filter(([id, row]) => after.get(id) === row).map(([id]) => id);
-  return {
-    put,
-    ...(gone.length > 0 ? { gone } : {}),
-    ...(sameList(left, stayed) ? {} : { order: [...after.keys()] }),
-  };
-}
-
-/** What leads from `before` to `after`, which came from `keepUnchanged`. Null when either has no name. */
-export function changesBetween<S extends Named>(before: S, after: S): StateChanges | null {
-  const from = stateName(before);
-  const to = stateName(after);
-  if (!from || !to) return null;
-  const old = before as Record<string, unknown>;
-  const fields: Record<string, unknown> = {};
-  const lists: Record<string, ListChanges> = {};
-  for (const [name, value] of Object.entries(after)) {
-    if (value === old[name]) continue;
-    const [was, is] = [byId(old[name]), byId(value)];
-    if (was && is && was.size > 0 && is.size > 0) lists[name] = listChanges(was, is);
-    else fields[name] = value;
-  }
-  const gone = Object.keys(old).filter((name) => old[name] !== undefined && (after as Record<string, unknown>)[name] === undefined);
-  return { from, to, fields, lists, ...(gone.length > 0 ? { gone } : {}) };
 }
 
 function withListChanges(before: Row[], { put, gone, order }: ListChanges): Row[] {

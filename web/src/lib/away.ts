@@ -1,0 +1,222 @@
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import type { Away } from './away-words';
+import { onDuskComputer } from './dusk-computer';
+
+/**
+ * Whether Dusk still answers this page.
+ *
+ * The live connection says when something came in, and when it broke. After a break, after a long
+ * silence, or when a request takes long, the page asks for a sign of life, and goes on asking while
+ * none comes. Only then does it say that Dusk is away. When Dusk answers, it connects again.
+ */
+
+/** Time between two questions while Dusk is away. */
+export const ASK_EVERY_MS = 2_000;
+/** A gap up to this long, such as a restart, passes without a word. */
+export const GRACE_MS = 3_000;
+/** The server sends something every 15 seconds. After this long without anything the page asks. */
+export const QUIET_MS = 20_000;
+/** After this long what the page shows is old, and the connection is dead even if the browser has not noticed. */
+export const OLD_MS = 35_000;
+const ANSWER_LIMIT_MS = 5_000;
+
+let away: Away | null = null;
+let toldElsewhere = false;
+const readers = new Set<() => void>();
+const changed = () => { for (const reader of readers) reader(); };
+
+function setAway(next: Away | null): void {
+  if (next === away) return;
+  away = next;
+  changed();
+}
+
+/** Why Dusk cannot be reached, or `null` while it answers. */
+export const awayNow = (): Away | null => away;
+
+export function subscribeAway(reader: () => void): () => void {
+  readers.add(reader);
+  return () => readers.delete(reader);
+}
+
+export const useAway = (): Away | null => useSyncExternalStore(subscribeAway, awayNow, awayNow);
+
+/** Whether another message says that Dusk is away, as while a restart asked for on this page runs. */
+export function tellElsewhere(on: boolean): void {
+  toldElsewhere = on;
+  changed();
+}
+
+const toTell = () => (toldElsewhere ? null : away);
+/** The same as `useAway`, for the line on top: `null` while another message says it. */
+export const useAwayToTell = (): Away | null => useSyncExternalStore(subscribeAway, toTell, toTell);
+
+/** One question to Dusk. `null` when it answers, `slow` when no answer came in time. */
+async function ask(): Promise<Away | 'slow' | null> {
+  try {
+    const { status } = await fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(ANSWER_LIMIT_MS) });
+    // A proxy, such as Tailscale Serve, answers in place of a program that is stopped.
+    if (status === 502 || status === 503) return 'stopped';
+    return status === 504 ? 'silent' : null;
+  } catch (err) {
+    if (!(err instanceof TypeError)) return 'slow';
+    // On its own computer a request fails only when the program is not there.
+    if (onDuskComputer()) return 'stopped';
+    return navigator.onLine === false ? 'offline' : 'silent';
+  }
+}
+
+/** Ends when Dusk answers, at once or as soon as it is there again. */
+export async function untilDuskAnswers(): Promise<void> {
+  while ((await ask()) !== null) await new Promise((done) => setTimeout(done, ASK_EVERY_MS));
+}
+
+const waiters = new Set<() => void>();
+/** How often Dusk came back to this page. */
+let returns = 0;
+
+type Name = string | number;
+const ALL: readonly Name[] = ['all'];
+
+/**
+ * Calls `again` when Dusk is back, for a screen that `failed` to load while it was away. A request
+ * can hang while Dusk comes back and fail only then, and is made again at once. A screen with
+ * several requests names those that failed, because each can fail at a time of its own.
+ */
+export function useAgainWhenBack(failed: boolean | readonly Name[], again: () => void): void {
+  const latest = useRef(again);
+  useEffect(() => { latest.current = again; });
+  const lost = failed === true ? ALL : failed || [];
+  const opened = useRef(returns);
+  const seen = useRef(new Map<Name, number>());
+  useEffect(() => {
+    if (!lost.length) return;
+    const waiter = () => {
+      for (const name of lost) seen.current.set(name, returns);
+      latest.current();
+    };
+    waiters.add(waiter);
+    if (lost.some((name) => (seen.current.get(name) ?? opened.current) !== returns)) waiter();
+    return () => { waiters.delete(waiter); };
+  }, [lost.join('\n')]);
+}
+
+export interface DuskWatch {
+  /** Something came in over the live connection. */
+  alive(): void;
+  /** The live connection broke. */
+  broken(): void;
+  stop(): void;
+}
+
+let askNow: (() => void) | null = null;
+let hearNow: (() => void) | null = null;
+let aliveAt = 0;
+
+/** A request takes long, so the page asks whether Dusk is still there. */
+export const doubtDusk = (): void => askNow?.();
+/** Something else on the page found Dusk back, such as the message of a restart. */
+export const foundDusk = (): void => hearNow?.();
+
+/** When Dusk last gave a sign of life. What the page shows is from then. */
+export const lastAlive = (): number => aliveAt;
+
+/**
+ * Watches over one open page until `stop`. When the live connection was lost and Dusk answers again,
+ * it calls `connect` once, with the time Dusk was last found gone and the time of the question it
+ * answered. From then on the connection tries again by itself.
+ */
+export function watchDusk(connect: (goneAt: number, askedAt: number) => void): DuskWatch {
+  aliveAt = Date.now();
+  let connected = true;
+  let due = false;
+  let failingSince: number | null = null;
+  let goneAt = 0;
+  let slowOnes = 0;
+  let asking = false;
+  let stopped = false;
+
+  const lose = () => {
+    due ||= connected;
+    connected = false;
+  };
+
+  const answered = (askedAt: number) => {
+    // A connection from before a time away or a long silence is dead, even if the browser has not noticed.
+    if (away !== null || Date.now() - aliveAt > OLD_MS) lose();
+    failingSince = null;
+    slowOnes = 0;
+    setAway(null);
+    if (due) connect(goneAt, askedAt);
+    due = false;
+  };
+
+  const step = async () => {
+    // Nobody sees a hidden page. It asks as soon as somebody does.
+    if (stopped || asking || document.hidden) return;
+    asking = true;
+    const askedAt = Date.now();
+    const found = await ask();
+    asking = false;
+    // The live connection brought something meanwhile, which says more than this answer.
+    if (stopped || (connected && aliveAt >= askedAt)) return;
+    if (found === null) return answered(askedAt);
+    const old = Date.now() - aliveAt > OLD_MS;
+    failingSince ??= askedAt;
+    // A late answer says nothing about the connection: on a slow network that one may still be loading.
+    if (found !== 'slow') goneAt = askedAt;
+    // What the lost connection tries meanwhile fails too, and the longer that lasts, the longer it waits.
+    due ||= !connected;
+    slowOnes = found === 'slow' ? slowOnes + 1 : 0;
+    // One late answer can be a slow network. Two in a row are not, nor is one after a long silence.
+    if (slowOnes === 1 && !old && away === null) return;
+    if (away === null && !old && Date.now() - failingSince < GRACE_MS) return;
+    setAway(found === 'slow' ? 'silent' : found);
+  };
+
+  const look = () => {
+    if (away !== null || !connected || failingSince !== null || Date.now() - aliveAt > QUIET_MS) void step();
+  };
+  /** Somebody looks again. What the server sent meanwhile is here by then, so a silent connection is dead. */
+  const looked = () => {
+    if (!document.hidden && Date.now() - aliveAt > QUIET_MS) lose();
+    look();
+  };
+  const asked = () => void step();
+  // A device that goes offline knows it before the live connection does.
+  const wakers = [
+    [document, 'visibilitychange', looked], [window, 'pageshow', looked], [window, 'online', looked], [window, 'offline', asked],
+  ] as const;
+  for (const [target, event, wake] of wakers) target.addEventListener(event, wake);
+  const timer = setInterval(look, ASK_EVERY_MS);
+  const heard = () => answered(Date.now());
+  askNow = asked;
+  hearNow = heard;
+
+  return {
+    alive() {
+      const back = !connected || failingSince !== null;
+      aliveAt = Date.now();
+      connected = true;
+      due = false;
+      failingSince = null;
+      slowOnes = 0;
+      setAway(null);
+      if (!back) return;
+      returns += 1;
+      for (const waiter of waiters) waiter();
+    },
+    broken() {
+      lose();
+      void step();
+    },
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+      for (const [target, event, wake] of wakers) target.removeEventListener(event, wake);
+      if (askNow === asked) askNow = null;
+      if (hearNow === heard) hearNow = null;
+      setAway(null);
+    },
+  };
+}

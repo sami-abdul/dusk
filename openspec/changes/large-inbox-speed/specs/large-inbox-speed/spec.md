@@ -62,7 +62,11 @@ A connected page SHALL get the full state once and after that only the parts tha
 
 #### Scenario: A page comes back
 - **WHEN** a phone wakes within a few hours and its page connects again
-- **THEN** the page gets what changed meanwhile and nothing twice, and shows the same as after a reload
+- **THEN** the page gets what changed since the state it has and nothing twice, however many updates were sent to it while it slept, and shows the same as after a reload
+
+#### Scenario: A slow network
+- **WHEN** the state of a page that opens needs many seconds to arrive
+- **THEN** the page waits for it and does not load it a second time over its live connection
 
 #### Scenario: Dusk started again
 - **WHEN** a page connects to a server that never gave it the state it names

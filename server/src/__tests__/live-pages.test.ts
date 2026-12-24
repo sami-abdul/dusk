@@ -351,12 +351,13 @@ describe('open pages', () => {
 
     it('get what changed while they were away', async () => {
       const page = open(false, { changes: true });
-      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(5 * 60 * 60_000);
       const had = show(page.messages());
       page.destroy();
       titles = ['x', 'a', 'c'];
       pages.changed();
       await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+      pages.changed();
       const back = open(false, { changes: true, since: stateName(had) });
       await vi.advanceTimersByTimeAsync(0);
       const missed = back.messages();
@@ -377,6 +378,49 @@ describe('open pages', () => {
       const back = open(false, { changes: true, since: stateName(had) });
       await vi.advanceTimersByTimeAsync(0);
       expect(show(back.messages(), had).cards.map(({ title }) => title)).toEqual(['a', 'b', 'd']);
+    });
+
+    it('get what they missed when their connection took hundreds of states they never read', async () => {
+      text = 'long '.repeat(1_000);
+      const page = open(false, { changes: true });
+      await vi.advanceTimersByTimeAsync(0);
+      const had = show(page.messages());
+      for (let i = 0; i < 300; i++) {
+        titles = ['a', `b, change ${i}`, 'c'];
+        pages.changed();
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(page.messages().length).toBeGreaterThan(290);
+      page.destroy();
+      const back = open(false, { changes: true, since: stateName(had) });
+      await vi.advanceTimersByTimeAsync(0);
+      const missed = back.messages();
+      expect(missed).toMatchObject([{ event: 'changes', data: { from: 'boot:1', lists: { cards: { put: [[1, { id: 'b', title: 'b, change 299' }]] } } } }]);
+      expect(JSON.stringify(missed).length).toBeLessThan(300);
+      expect(show(missed, had)).toMatchObject({ cards: titles.map((title) => ({ title })), text });
+    });
+
+    it('are led on rightly when an answer brought a newer state before the connection took more', async () => {
+      const slow = open(true, { changes: true });
+      const fast = open(false, { changes: true });
+      await vi.advanceTimersByTimeAsync(0);
+      titles = ['a', 'b, changed', 'c'];
+      pages.changed();
+      await vi.advanceTimersByTimeAsync(1_100);
+      const had = show(fast.messages());
+      const pressed = { serverBootId: 'boot', snapshotSeq: ++builds, cards: [{ id: 'a', title: 'a, answered' }], text };
+      expect(pages.answer({ snapshot: pressed }, stateName(had))).toMatchObject({ snapshot: { from: stateName(had) } });
+      titles = ['a, answered', 'c'];
+      slow.slow = false;
+      slow.take();
+      await vi.advanceTimersByTimeAsync(0);
+      let shown = show(slow.messages());
+      expect(shown.cards.map(({ title }) => title)).toEqual(titles);
+      titles = ['a, answered'];
+      pages.changed();
+      await vi.advanceTimersByTimeAsync(1_100);
+      shown = show(slow.messages(), shown);
+      for (const now of [shown, show(fast.messages(), had)]) expect(now.cards.map(({ title }) => title)).toEqual(titles);
     });
 
     it.each([['nothing', undefined], ['a state of an earlier start', 'other:1'], ['a state from long ago', 'boot:1']])(
@@ -443,9 +487,7 @@ describe('open pages', () => {
       page.destroy();
       await vi.advanceTimersByTimeAsync(5 * 60 * 60_000);
       pages.changed();
-      const { states } = pages as unknown as { states: { latest: unknown; given: Map<string, unknown> } };
-      expect(states.given.size).toBe(0);
-      expect(states.latest).toBeNull();
+      expect((pages as unknown as { states: { latest: unknown } }).states.latest).toBeNull();
     });
   });
 

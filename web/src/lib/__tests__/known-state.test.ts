@@ -1,4 +1,4 @@
-import { changesBetween, keepUnchanged } from '@dusk/shared';
+import { StateLog, stateName } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetch, isValidDashboardSnapshot } from '@/lib/api';
 import { forgetState, newestState, noteState } from '@/lib/known-state';
@@ -15,7 +15,12 @@ function state(snapshotSeq: number, titles: string[], serverBootId = 'boot'): Da
   } as unknown as DashboardSnapshot;
 }
 /** What the server sends a page that has `before`, once `after` is true. */
-const changes = (before: DashboardSnapshot, after: DashboardSnapshot) => changesBetween(before, keepUnchanged(before, after));
+function changes(before: DashboardSnapshot, after: DashboardSnapshot) {
+  const log = new StateLog<DashboardSnapshot>();
+  log.settle(before);
+  log.settle(after);
+  return log.since(stateName(before));
+}
 const titles = (shown: unknown) => (shown as DashboardSnapshot).cards.map(({ title }) => title);
 
 beforeEach(forgetState);
@@ -87,13 +92,13 @@ describe('the live stream', () => {
   let disconnected: boolean[];
   let stop: () => void;
   /** Loads the state, as the page does before each connection. */
-  let load: () => Promise<void> | void;
+  let load: (comes: () => void) => Promise<void> | void;
 
   async function open() {
     sources = [];
     shown = [];
     disconnected = [];
-    stop = startManagedSseStream({
+    ({ stop } = startManagedSseStream({
       createEventSource: (url) => sources[sources.push(new Source(url)) - 1],
       knownState: newestState,
       onState: (next) => {
@@ -102,9 +107,9 @@ describe('the live stream', () => {
         shown.push(next);
         return true;
       },
-      onFetchSnapshot: () => load(),
+      onFetchSnapshot: (comes) => load(comes),
       onDisconnectedChange: (value) => disconnected.push(value),
-    });
+    }));
     await vi.advanceTimersByTimeAsync(0);
   }
   beforeEach(() => {
@@ -150,7 +155,40 @@ describe('the live stream', () => {
     expect(shown.map(titles)).toEqual([['a'], ['y']]);
   });
 
-  it('does not wait for a state that takes long to load, and opens once', async () => {
+  it('goes on from a state that the page could not take, and connects no more for that', async () => {
+    const broken = (seq: number) => ({ ...state(seq, ['a']), workspaces: undefined }) as unknown as DashboardSnapshot;
+    await open();
+    sources[0].emit('snapshot', broken(1));
+    sources[0].emit('changes', changes(broken(1), broken(2)));
+    expect(shown).toEqual([]);
+    sources[0].emit('changes', changes(broken(2), state(3, ['a', 'b'])));
+    expect([sources.length, shown.map(titles)]).toEqual([1, [['a', 'b']]]);
+  });
+
+  it('waits for a state that comes slowly, and leads on from it', async () => {
+    let loaded!: () => void;
+    load = (comes) => {
+      setTimeout(comes, 2_000);
+      return new Promise((resolve) => { loaded = resolve; });
+    };
+    await open();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(sources).toHaveLength(0);
+    noteState(state(1, ['a']));
+    loaded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sources.map(({ url }) => url)).toEqual(['/api/events?changes=1&since=boot%3A1']);
+    // One that got stuck on its way holds nothing up for good
+    load = (comes) => {
+      comes();
+      return new Promise(() => {});
+    };
+    sources[0].onerror?.();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sources).toHaveLength(2);
+  });
+
+  it('does not wait for a state without an answer, and opens once', async () => {
     let loaded!: () => void;
     load = () => new Promise((resolve) => { loaded = resolve; });
     await open();

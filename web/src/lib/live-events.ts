@@ -1,4 +1,5 @@
 import { stateName } from '@dusk/shared';
+import { watchDusk } from './away';
 import { stateFrom } from './known-state';
 import type { DashboardSnapshot, TimelineUpdatedEvent, WorkstreamsUpdatedEvent } from './types';
 
@@ -77,8 +78,10 @@ export function notifyLiveSnapshot(snapshot: DashboardSnapshot): void {
 }
 
 export const SSE_HEARTBEAT_WATCHDOG_MS = 35_000;
-/** The stream opens without the newest state when that takes longer than this to load. */
+/** The stream opens without the newest state when no answer with it begins within this time. */
 const STATE_WAIT_MS = 3_000;
+/** The same when an answer has begun, and takes this long to arrive. */
+const SLOW_STATE_WAIT_MS = 35_000;
 
 export interface EventSourceLike {
   readonly readyState: number;
@@ -102,10 +105,24 @@ export interface ManagedSseStreamOptions {
   onTimelineUpdatedData?: (rawData: string) => void;
   onWorkstreamsUpdatedData?: (rawData: string) => void;
   onCatalogData?: (rawData: string) => void;
-  /** Loads the state, before each connection. The stream then sends what changed since. */
-  onFetchSnapshot: () => Promise<void> | void;
+  /**
+   * Loads the state, before each connection. The stream then sends what changed since. It calls `comes`
+   * once the server answers and the state is on its way.
+   */
+  onFetchSnapshot: (comes: () => void) => Promise<void> | void;
   onDisconnectedChange: (disconnected: boolean) => void;
   onActivity?: () => void;
+}
+
+export interface ManagedSseStream {
+  /**
+   * Connects now rather than at the next try. A connection that got its first answer after `goneAt`,
+   * when Dusk was last found gone, and waits for the state is left alone: that takes its time on a slow
+   * phone. So is one that was started after `askedAt`, when the page asked for the sign of life that
+   * came now.
+   */
+  again: (goneAt: number, askedAt: number) => void;
+  stop: () => void;
 }
 
 /**
@@ -113,7 +130,7 @@ export interface ManagedSseStreamOptions {
  * stalled streams are detected, surfaced as reconnecting, closed/reopened, and reconciled
  * with a fresh `/api/snapshot` fetch without discarding unsent drafts.
  */
-export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void {
+export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSseStream {
   const url = opts.url ?? '/api/events';
   const watchdogMs = opts.watchdogMs ?? SSE_HEARTBEAT_WATCHDOG_MS;
   const initialRetryDelayMs = opts.initialRetryDelayMs ?? 2_000;
@@ -122,6 +139,9 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
     opts.createEventSource ?? ((targetUrl: string) => new EventSource(targetUrl));
 
   let active = true;
+  let startedAt = 0;
+  /** When the state began to come, with an answer or as the first event, while it is still on its way. */
+  let fillingSince: number | null = null;
   let es: EventSourceLike | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
@@ -145,8 +165,6 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
     watchdogTimer = null;
     if (!active) return;
     opts.onDisconnectedChange(true);
-    es?.close();
-    es = null;
     start();
   };
 
@@ -158,13 +176,26 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
 
   /**
    * Loads the state and opens the stream, which leads on from there. An answer is compressed for a page
-   * on another device and the stream is not, so what a page missed comes with the answer. The stream does
-   * not wait for one that takes long: then it brings the state itself.
+   * on another device and the stream is not, so what a page missed comes with the answer. The stream
+   * waits for an answer that is on its way, however slow the network. When none comes, the stream opens
+   * without it and brings the state itself.
    */
   const start = () => {
+    if (!active) return;
     clearReconnectTimer();
-    const waiting = (reconnectTimer = setTimeout(connect, STATE_WAIT_MS));
-    void Promise.resolve(opts.onFetchSnapshot()).finally(() => {
+    disarmWatchdog();
+    es?.close();
+    es = null;
+    fillingSince = null;
+    startedAt = Date.now();
+    let waiting = (reconnectTimer = setTimeout(connect, STATE_WAIT_MS));
+    const comes = () => {
+      if (reconnectTimer !== waiting) return;
+      clearTimeout(waiting);
+      fillingSince = Date.now();
+      waiting = reconnectTimer = setTimeout(connect, SLOW_STATE_WAIT_MS);
+    };
+    void Promise.resolve(opts.onFetchSnapshot(comes)).finally(() => {
       if (reconnectTimer === waiting) connect();
     });
   };
@@ -174,6 +205,8 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
     clearReconnectTimer();
     disarmWatchdog();
     es?.close();
+    fillingSince = null;
+    startedAt = Date.now();
     /** The last state this stream sent, and at first the one the page has. Its changes lead on from there. */
     let latest = whole ? null : opts.knownState?.() ?? null;
     const since = latest && stateName(latest);
@@ -184,6 +217,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
     const recordLiveActivity = () => {
       if (!active || es !== source) return;
       retryDelayMs = initialRetryDelayMs;
+      fillingSince = null;
       opts.onDisconnectedChange(false);
       opts.onActivity?.();
       armWatchdog();
@@ -191,6 +225,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
 
     source.onopen = () => {
       if (!active || es !== source) return;
+      fillingSince = Date.now();
       armWatchdog();
     };
 
@@ -216,9 +251,9 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
         connect({ whole: true });
         return;
       }
-      if (!opts.onState(state)) return;
+      // Also one that the page does not take: what the server sends next leads on from there.
       latest = state as DashboardSnapshot;
-      recordLiveActivity();
+      if (opts.onState(state)) recordLiveActivity();
     };
     source.addEventListener('snapshot', takeState);
     source.addEventListener('changes', takeState);
@@ -243,6 +278,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
 
     source.onerror = () => {
       if (!active || es !== source) return;
+      fillingSince = null;
       opts.onDisconnectedChange(true);
       // The browser gives up after some errors. After others it connects again with the same address,
       // which names the state the page had back then, so the page does it itself.
@@ -257,12 +293,37 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
 
   start();
 
+  return {
+    again: (goneAt, askedAt) => {
+      if (startedAt < askedAt && (fillingSince === null || fillingSince <= goneAt)) start();
+    },
+    stop: () => {
+      active = false;
+      disarmWatchdog();
+      clearReconnectTimer();
+      es?.close();
+      es = null;
+    },
+  };
+}
+
+/** The live connection of an open page, with the watch that brings it back when Dusk was away. */
+export function followDusk(opts: ManagedSseStreamOptions): () => void {
+  const watch = watchDusk((goneAt, askedAt) => stream.again(goneAt, askedAt));
+  const stream = startManagedSseStream({
+    ...opts,
+    onDisconnectedChange: (disconnected) => {
+      opts.onDisconnectedChange(disconnected);
+      if (disconnected) watch.broken();
+    },
+    onActivity: () => {
+      opts.onActivity?.();
+      watch.alive();
+    },
+  });
   return () => {
-    active = false;
-    disarmWatchdog();
-    clearReconnectTimer();
-    es?.close();
-    es = null;
+    watch.stop();
+    stream.stop();
   };
 }
 

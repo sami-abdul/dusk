@@ -2048,7 +2048,9 @@ export async function createApp(opts?: {
   app.get('/api/snapshot', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { includeHidden } = req.query as { includeHidden?: string };
-    return sync.buildSnapshot({ includeHidden: includeHidden === '1' || includeHidden === 'true' });
+    if (includeHidden !== '1' && includeHidden !== 'true') return sync.buildSnapshot();
+    // Without a name, because no page shows these rows and nothing may lead on from here
+    return { ...sync.buildSnapshot({ includeHidden: true }), snapshotSeq: undefined };
   });
 
   registerContextRoutes(app, { contexts, sync });
