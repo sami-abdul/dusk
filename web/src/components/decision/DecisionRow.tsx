@@ -323,6 +323,11 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               {reading ? row.context : <InlineMarkdown text={row.context} />}
             </p>
           )}
+          {reading?.reworded && (
+            <p data-agent-wrote className={cn('mt-1 line-clamp-3 text-[var(--ink-secondary)]', small)}>
+              <span className="text-[var(--ink-tertiary)]">The agent wrote:</span> “{plainWords(reading.quote)}”
+            </p>
+          )}
           {row.askedBefore?.at && <p className={cn('mt-1', note)}>Asked {whenWords(row.askedBefore.at, now)}.</p>}
           {row.moved && onUndoMove && (
             <MovedLine moved={row.moved} item={number ? `question ${number}` : 'this question'} roomy={roomy} disabled={disabled || busy || movingBack} onUndo={onUndoMove} />

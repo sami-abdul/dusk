@@ -15,7 +15,7 @@ import { useSteadyAsk } from '../useSteadyAsk';
 const PLAIN = { effect: 'none', confirm: false } as const;
 const EMAIL = { does: 'email, from tomorrow on', says: 'Go with your default: email, from tomorrow on', waits: false, ...PLAIN };
 const TEXT = { what: 'message', to: 'Nora', via: 'WhatsApp', text: 'We take the matt one.', messageId: 'msg_1', writtenAt: null, commsId: 'comms-1' } as const;
-const SENT = { label: 'I sent it', says: 'I sent the text to Nora.', sent: true, ...PLAIN } as const;
+const SENT = { label: 'Done', says: 'I sent the text to Nora.', sent: true, ...PLAIN } as const;
 
 const read = (ask: string, reading: Partial<AskItem> = {}, extra: Partial<NeedsOperatorItem> = {}): NeedsOperatorItem => ({
   ask, defaultAction: reading.default?.does ?? '', hasDefault: Boolean(reading.default), reversible: true, deadlinePkt: null,
@@ -314,7 +314,7 @@ describe('what a question brings', () => {
     expect(words).toContain('Nothing happens until you answer.');
   });
 
-  it('lets the person change it, and "I sent it" then tells the agent that one', async () => {
+  it('lets the person change it, and "Done" then tells the agent that one', async () => {
     const { row, press, sent, state } = await questions(asked([SEND]));
     const shown = await row(0);
     await click(byAttr(shown.view(), 'data-change-text'));
@@ -328,6 +328,13 @@ describe('what a question brings', () => {
     expect((await row(0)).markup()).toContain('Sent it? The agent then reads this text, with your change.');
     await press(0, 'offered:0');
     expect(sent.mock.calls[0][0]).toMatchObject([{ offered: 0, overrideText: 'We take both.' }]);
+  });
+
+  it('has the words of the agent beside a sentence that shares none of them', async () => {
+    const quote = 'Shall I take the **matt** one?';
+    const { row } = await questions(asked([read('Which finish should the front have?', { quote, reworded: true }), read('Which colour?', { quote: 'Which colour?' })]));
+    expect((await row(0)).markup()).toContain('“Shall I take the matt one?”');
+    expect(hasAttr((await row(1)).view(), 'data-agent-wrote')).toBe(false);
   });
 
   it('says what the agent did not give, and asks for it', async () => {

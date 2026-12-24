@@ -947,7 +947,7 @@ describe('a question that the plan read', () => {
   type Read = NonNullable<NeedsOperatorItem['reading']>;
   const ANSWERS = { effect: 'none', confirm: false } as const;
   const TEXT = { what: 'message', to: 'Nora', via: 'WhatsApp', text: 'We take the matt one.', messageId: 'msg_1', writtenAt: null } as const;
-  const SENT = { label: 'I sent it', says: 'I sent the text to Nora.', sent: true, ...ANSWERS } as const;
+  const SENT = { label: 'Done', says: 'I sent the text to Nora.', sent: true, ...ANSWERS } as const;
   const read = (ask: string, reading: Partial<Read> = {}, extra: Partial<NeedsOperatorItem> = {}) => item(ask, {
     defaultAction: reading.default?.does ?? '',
     hasDefault: Boolean(reading.default),

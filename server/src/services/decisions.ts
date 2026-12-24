@@ -1,4 +1,4 @@
-import { PLAIN_ANSWERS } from '@dusk/shared/types';
+import { asksTwice, PLAIN_ANSWERS } from '@dusk/shared/types';
 import {
   hashDecisionItem,
   itemPrefix,
@@ -175,41 +175,12 @@ export function isDecisionItemSensitive(
   return classified.kind === 'auth_grant' || classified.kind === 'outbound_draft';
 }
 
-/** A question about holding something back, to which a "No" sets it off. */
-const HOLDS_BACK = /\b(?:hold|keep|stop|cancel|wait|paus|delay|postpon|skip|leave|not|without|don['\u2019]?t)/i;
-
 /** Agents ask for a merge all day, and another one takes it back. One that goes live counts like anything that does. */
 const withoutMerges = (text: string): string => text.replace(/\bmerg(?:e|es|ed|ing)\b(?!.{0,40}\b(?:prod|production|live|release)\b)/gi, 'take');
 
 /**
- * Whether an answer that was read asks for one more press. The plan can say so by what the answer sets off, and the rules
- * by the words of the item: a message to somebody, an access, or something that cannot be taken back. What the plan says
- * never takes away what the rules know. `sensitiveCard`: the whole card is a draft or an access.
- */
-export function asksOnceMore(
-  { ask, context, defaultAction, reading }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'reading'>,
-  offered: DecisionSelectionInput['offered'],
-  sensitiveCard = false
-): boolean {
-  const press = offeredPress(reading, offered);
-  if (!reading || !press || offered === 'missing') return false;
-  if (press.confirm || (press.effect !== 'none' && press.effect !== 'here')) return true;
-  let does = press.says;
-  if (typeof offered === 'number') {
-    if (reading.answers[offered].sent || does === PLAIN_ANSWERS.done) return false;
-    const holdsBack = does === PLAIN_ANSWERS.no || does === PLAIN_ANSWERS.noToAll;
-    if (holdsBack && !HOLDS_BACK.test(reading.quote)) return false;
-  } else {
-    does = reading.default!.does;
-    if (reading.default!.waits && !proposedDefaultAction(does)) return false;
-  }
-  return sensitiveCard || isDecisionItemSensitive({ ask: `${ask}\n${reading.quote}`, context, defaultAction: `${defaultAction}\n${does}` }) ||
-    [ask, reading.quote].some((asked) => !classifyDefaultAction(withoutMerges(does), withoutMerges(asked)).reversible);
-}
-
-/**
- * The same for an item that no plan has read: whether its default, or else a yes to it, may reach somebody or cannot be
- * taken back, as far as its words tell. Only the page asks once more for it.
+ * Whether the default of an item that no plan has read, or else a yes to it, may reach somebody or cannot be taken back, as far
+ * as its words tell. Only the page asks once more for it. Where a plan has read the item, its word counts, see `asksTwice`.
  */
 export function wordsAskOnceMore({ ask, context, defaultAction, hasDefault }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'hasDefault'>): boolean {
   const does = (hasDefault && proposedDefaultAction(defaultAction)) || PLAIN_ANSWERS.yes;
@@ -417,7 +388,8 @@ export function validateAndComposeDecisions(
 
     const sensitiveCard = card.kind === 'outbound_draft' || card.kind === 'auth_grant';
     const requiresOperator = sensitiveItem || (sensitiveCard && !card.items.some(isDecisionItemSensitive));
-    if (press && !d.confirmed && asksOnceMore(item, d.offered, requiresOperator)) {
+    // The plan has read what this sets off, so the words of the item count no more.
+    if (press && !d.confirmed && asksTwice(press.effect)) {
       return { ok: false, status: 400, error: `The answer to question ${itemNum} reaches somebody else or cannot be taken back, so it needs a second press.` };
     }
     if (d.awaitOperator) {

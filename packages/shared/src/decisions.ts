@@ -322,15 +322,16 @@ export function sentWords(to: string | null, text: string, changed = false): str
 }
 
 /**
- * How a reply says which item it is for, by the number that the agent gave it, else by the agent's own words. '' for the
- * only one.
+ * How a reply says which item it is for: by the number that the agent gave it, or by the agent's own words where it has none
+ * or shares it. '' for the only one.
  */
 export function itemPrefix(
   { itemNumber, reading }: Pick<NeedsOperatorItem, 'itemNumber' | 'reading'>, index: number, several: boolean
 ): string {
   if (!several && !reading?.oneOfSeveral) return '';
   const number = reading ? reading.number : itemNumber ?? index + 1;
-  return number === null ? `On “${startOf(reading!.quote)}”: ` : `${number}. `;
+  if (number !== null && !reading?.sharesNumber) return `${number}. `;
+  return `${number === null ? 'On' : `${number},`} “${startOf(reading!.quote)}”${reading!.nth ? ` (${reading!.nth})` : ''}: `;
 }
 
 /** What an `offered` answer says to the agent, without the name of its item. Null when the item has no such answer. */
@@ -341,7 +342,9 @@ export function offeredWords(
   const press = offeredPress(reading, offered);
   if (!press) return null;
   const message = typeof offered === 'number' && reading!.answers[offered].sent && reading!.brings.find(({ what }) => what === 'message');
-  return message && overrideText?.trim() ? sentWords(message.to, overrideText, true) : press.says;
+  if (!message || !overrideText?.trim()) return press.says;
+  const [sent, changed] = [sentWords(message.to, message.text), sentWords(message.to, overrideText, true)];
+  return press.says.includes(sent) ? press.says.replace(sent, () => changed) : changed;
 }
 
 // ---- Questions T3 asks through its own prompt ----
