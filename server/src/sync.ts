@@ -863,7 +863,7 @@ export class SyncEngine {
     // Positive-evidence pruning: close ONLY open cards whose thread_id T3 explicitly reports as settled or non-user
     const openThreadIds = this.store.listOpenT3ThreadIds();
     if (openThreadIds.length > 0) {
-      const inactive = await findInactiveThreadIds(this.config, openThreadIds);
+      const inactive = await this.findInactive(t3Res, openThreadIds);
       for (const threadId of inactive.settled) this.settledDuringSync.add(threadId);
       this.store.pruneCardsForThreadIds(inactive.settled, 'settled_in_t3');
       if (inactive.nonUser.size > 0) {
@@ -1220,6 +1220,33 @@ export class SyncEngine {
     return pass;
   }
 
+  /** What T3's threads wait for and say. The first questions of both go to the history reader in one start. */
+  private async readT3(dispatchedReplies: ReturnType<Store['getRecentDispatchedReplies']>) {
+    const requests = collectT3RuntimeRequests(this.config);
+    const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
+    const t3Res = await collectFromT3(
+      this.config,
+      dispatchedReplies,
+      // Requests that cannot be read throw below, after everything that was started has ended.
+      requests.then(({ cards }) => new Set(cards.map((card) => card.threadId)), () => new Set<string>()),
+      this.listOpenOrParkedT3ThreadIds(),
+      {
+        reconcileCards: autoReconcileEnabled,
+        ...this.collectLocallyClosedT3Asks(),
+        rules: this.store.listRules(),
+        manualPriorityByFingerprint: this.collectManualPriorityOverrides(),
+        storedOpenCardsByFingerprint: this.collectStoredOpenCardsForCap(),
+      }
+    );
+    return { runtime: await requests, t3Res, autoReconcileEnabled };
+  }
+
+  /** Which of these threads T3 says are closed, or not a person's own. The list just read proves its threads open. */
+  private findInactive(t3Res: T3CollectionResult, threadIds: readonly string[]) {
+    const listed = new Set(t3Res.workstreams.map((workstream) => workstream.threadId));
+    return findInactiveThreadIds(this.config, threadIds.filter((id) => !listed.has(id)));
+  }
+
   private async runFastT3Pass(
     currentSig: string | null,
     dbChanged: boolean,
@@ -1238,26 +1265,7 @@ export class SyncEngine {
         for (const r of list) initialDispatchIds.add(r.id);
       }
 
-      const runtime = await collectT3RuntimeRequests(this.config);
-      const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
-      const locallyClosed = this.collectLocallyClosedT3Asks();
-      const preCollectRules = this.store.listRules();
-      const manualPriorityByFingerprint = this.collectManualPriorityOverrides();
-      const storedOpenCardsByFingerprint = this.collectStoredOpenCardsForCap();
-      const t3Res = await collectFromT3(
-        this.config,
-        dispatchedReplies,
-        new Set(runtime.cards.map((card) => card.threadId)),
-        this.listOpenOrParkedT3ThreadIds(),
-        {
-          reconcileCards: autoReconcileEnabled,
-          locallyClosedAskKeys: locallyClosed.locallyClosedAskKeys,
-          locallyClosedCardsByFingerprint: locallyClosed.locallyClosedCardsByFingerprint,
-          rules: preCollectRules,
-          manualPriorityByFingerprint,
-          storedOpenCardsByFingerprint,
-        }
-      );
+      const { runtime, t3Res, autoReconcileEnabled } = await this.readT3(dispatchedReplies);
       // A server that closed while T3 was read keeps what it had: the read may have been stopped.
       if (this.closing) return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
       if (!t3Res.t3Error && currentSig !== null) {
@@ -1645,24 +1653,7 @@ export class SyncEngine {
     for (const list of dispatchedReplies.values()) {
       for (const r of list) initialDispatchIds.add(r.id);
     }
-    const runtime = await collectT3RuntimeRequests(this.config);
-    const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
-    const locallyClosed = this.collectLocallyClosedT3Asks();
-    const preCollectRules = this.store.listRules();
-    const manualPriorityByFingerprint = this.collectManualPriorityOverrides();
-    const storedOpenCardsByFingerprint = this.collectStoredOpenCardsForCap();
-    const t3Res = await collectFromT3(
-      this.config, dispatchedReplies, new Set(runtime.cards.map((card) => card.threadId)),
-      this.listOpenOrParkedT3ThreadIds(),
-      {
-        reconcileCards: autoReconcileEnabled,
-        locallyClosedAskKeys: locallyClosed.locallyClosedAskKeys,
-        locallyClosedCardsByFingerprint: locallyClosed.locallyClosedCardsByFingerprint,
-        rules: preCollectRules,
-        manualPriorityByFingerprint,
-        storedOpenCardsByFingerprint,
-      }
-    );
+    const { runtime, t3Res, autoReconcileEnabled } = await this.readT3(dispatchedReplies);
     // A server that closed while T3 was read keeps what it had: the read may have been stopped.
     if (this.closing) return;
     const dbChanged = prevDbSig !== null && preReadDbSig !== null && prevDbSig !== preReadDbSig;
@@ -1694,7 +1685,7 @@ export class SyncEngine {
       });
     };
     // Absence from a bounded message scan is never proof of settlement.
-    const inactive = await findInactiveThreadIds(this.config, [
+    const inactive = await this.findInactive(t3Res, [
       ...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId),
     ]);
     for (const threadId of inactive.settled) this.settledDuringSync.add(threadId);

@@ -131,6 +131,8 @@ async function readsDuring(fn: () => Promise<unknown>): Promise<string[]> {
 }
 
 const isMark = (query: string) => query.includes(T3_CHANGE_MARK_TAG);
+/** Whether these reads asked for the list of threads and for messages. */
+const everything = (queries: string[]) => ['total_threads', 'WITH ranked AS'].every((part) => queries.some((query) => query.includes(part)));
 
 /** Commands sent to T3 other than history reads. */
 function sends(): string[][] {
@@ -416,7 +418,7 @@ describe('reads of T3 history while threads run', () => {
     expect(res.status).toBe(200);
     await vi.waitFor(() => expect(fast).toHaveBeenCalledWith({ force: true }));
     await fast.mock.results[0].value;
-    expect(sqlCalls().slice(before).filter((q) => !isMark(q)).length).toBeGreaterThan(4);
+    expect(everything(sqlCalls().slice(before))).toBe(true);
     ac.abort();
   });
 
@@ -434,7 +436,7 @@ describe('reads of T3 history while threads run', () => {
     seedOpenAsks();
     await startServer();
     const full = await readsDuring(() => server!.sync.syncNow(false));
-    expect(full.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+    expect(everything(full)).toBe(true);
   });
 
   it('reads everything again on a watch tick after five minutes', async () => {
@@ -443,7 +445,7 @@ describe('reads of T3 history while threads run', () => {
     moveClocks(5 * 60_000 + 1_000, 5 * 60_000 + 1_000);
     busyThreadWrite();
     const reads = await readsDuring(() => server!.sync.syncT3Fast());
-    expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+    expect(everything(reads)).toBe(true);
   });
 
   it('reads everything again on the 30-second sync after five minutes, once T3 wrote anything', async () => {
@@ -452,12 +454,12 @@ describe('reads of T3 history while threads run', () => {
     moveClocks(5 * 60_000 + 1_000, 5 * 60_000 + 1_000);
     busyThreadWrite();
     const reads = await readsDuring(() => server!.sync.syncNow(true, { cached: true }));
-    expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+    expect(everything(reads)).toBe(true);
   });
 
   // The same files give the same answers, so a laptop where no agent works starts no reader. An hour
   // is the limit, for what a file's time and size could miss. What counts the last 24 hours moves on
-  // every five minutes, with one read for the subagents and one for the runs.
+  // every five minutes, with one start that reads the subagents and the runs.
   it('starts no reader on the 30-second sync while T3 writes nothing, for up to an hour', async () => {
     const hour = Math.ceil(Date.now() / 3_600_000) * 3_600_000;
     vi.spyOn(Date, 'now').mockReturnValue(hour);
@@ -467,11 +469,11 @@ describe('reads of T3 history while threads run', () => {
     expect(await readsDuring(sync)).toEqual([]);
     expect(openCardThreads()).toEqual(new Set(['th-ask', 'th-approve', 'th-question']));
     vi.spyOn(Date, 'now').mockReturnValue(hour + 5 * 60_000);
-    expect(await readsDuring(sync)).toHaveLength(2);
+    expect(await readsDuring(sync)).toHaveLength(1);
     expect(await readsDuring(sync)).toEqual([]);
     moveClocks(0, 61 * 60_000);
     const reads = await readsDuring(sync);
-    expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+    expect(everything(reads)).toBe(true);
   });
 
   it('reads on the next 30-second sync after T3 wrote something an ask depends on', async () => {
@@ -509,7 +511,7 @@ describe('reads of T3 history while threads run', () => {
     expect(await readsDuring(sync)).toEqual([]);
     // What was read while T3 wrote still counts for five minutes, and not for an hour.
     moveClocks(0, 6 * 60_000);
-    expect((await readsDuring(sync)).length).toBeGreaterThan(4);
+    expect(everything(await readsDuring(sync))).toBe(true);
   });
 
   it('reads everything on the first pass of a new server', async () => {
@@ -518,7 +520,7 @@ describe('reads of T3 history while threads run', () => {
     await server!.app.close();
     server = await createApp({ dbPath: ':memory:', disableTimer: true, configOverride: config, uploadsDir: dir });
     const reads = await readsDuring(() => server!.sync.syncNow(true, { cached: true }));
-    expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+    expect(everything(reads)).toBe(true);
   });
 
   it('reads everything when the database file is replaced', async () => {
@@ -532,7 +534,7 @@ describe('reads of T3 history while threads run', () => {
     projection.exec('PRAGMA synchronous = OFF');
     bumpDbMtime(3000);
     const reads = await readsDuring(() => server!.sync.syncT3Fast());
-    expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+    expect(everything(reads)).toBe(true);
   });
 
   it('counts a fingerprint read that fails as a change', async () => {
@@ -541,11 +543,11 @@ describe('reads of T3 history while threads run', () => {
     fs.writeFileSync(file('fail-mark'), '');
     busyThreadWrite();
     const reads = await readsDuring(() => server!.sync.syncT3Fast());
-    expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+    expect(everything(reads)).toBe(true);
     // The next tick does not trust the failed read either.
     busyThreadWrite();
     const again = await readsDuring(() => server!.sync.syncT3Fast());
-    expect(again.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+    expect(everything(again)).toBe(true);
   });
 
   it('reads everything again after a pass in which any read failed', async () => {
@@ -558,7 +560,7 @@ describe('reads of T3 history while threads run', () => {
     fs.rmSync(file('fail-workers'));
     busyThreadWrite();
     const reads = await readsDuring(() => server!.sync.syncT3Fast());
-    expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+    expect(everything(reads)).toBe(true);
   });
 
   it('reads everything again after a pass that threw', async () => {
@@ -573,7 +575,7 @@ describe('reads of T3 history while threads run', () => {
     upsert.mockRestore();
     busyThreadWrite();
     const reads = await readsDuring(() => server!.sync.syncT3Fast());
-    expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+    expect(everything(reads)).toBe(true);
   });
 
   it('counts a fingerprint read that comes back incomplete as a change', async () => {
@@ -582,7 +584,7 @@ describe('reads of T3 history while threads run', () => {
     fs.writeFileSync(file('partial-mark'), '');
     busyThreadWrite();
     const reads = await readsDuring(() => server!.sync.syncT3Fast());
-    expect(reads.filter((query) => !isMark(query)).length).toBeGreaterThan(4);
+    expect(everything(reads)).toBe(true);
   });
 });
 
@@ -798,7 +800,7 @@ describe('sends and pushes decide on a fresh read', () => {
       await server!.sync.syncNow(true, { cached: true });
       await vi.waitFor(() => expect(pushed.threads).toContain('th-ask'));
     });
-    expect(reads.filter((q) => !isMark(q)).length).toBeGreaterThan(4);
+    expect(everything(reads)).toBe(true);
   });
 });
 
@@ -832,7 +834,7 @@ describe('fresh reads stay bounded', () => {
     bumpDbMtime(9000);
     await server!.sync.syncT3Fast();
     const retry = await readsDuring(() => server!.sync.syncT3Fast());
-    expect(retry.filter((q) => !isMark(q)).length).toBeGreaterThan(4);
+    expect(everything(retry)).toBe(true);
     for (let i = 0; i < 3; i += 1) {
       expect(await readsDuring(() => server!.sync.syncT3Fast())).toEqual([]);
     }
@@ -996,7 +998,7 @@ describe('the fingerprint and kept answers stay honest', () => {
     moveClocks(-55 * 60_000, 5 * 60_000 + 1_000);
     busyThreadWrite();
     const reads = await readsDuring(() => server!.sync.syncT3Fast());
-    expect(reads.filter((q) => !isMark(q)).length).toBeGreaterThan(4);
+    expect(everything(reads)).toBe(true);
   });
 
   it('reads on the next watch tick after a failed read, with no database change', async () => {
@@ -1010,7 +1012,7 @@ describe('the fingerprint and kept answers stay honest', () => {
     expect(failing.some((query) => query.includes('projection_subagents'))).toBe(true);
     fs.rmSync(file('fail-workers'));
     const reads = await readsDuring(() => server!.sync.syncT3Fast());
-    expect(reads.filter((q) => !isMark(q)).length).toBeGreaterThan(4);
+    expect(everything(reads)).toBe(true);
   });
 
   it('reads on the next watch tick after the reader was replaced, with no database change', async () => {
@@ -1019,6 +1021,6 @@ describe('the fingerprint and kept answers stay honest', () => {
     fs.rmSync(file('t3.cjs'));
     fs.writeFileSync(file('t3.cjs'), fixtureCli + '\n// replaced\n', { mode: 0o700 });
     const reads = await readsDuring(() => server!.sync.syncT3Fast());
-    expect(reads.filter((q) => !isMark(q)).length).toBeGreaterThan(4);
+    expect(everything(reads)).toBe(true);
   });
 });

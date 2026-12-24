@@ -3613,15 +3613,6 @@ export async function createApp(opts?: {
     if (!isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }
-    const msgExclusion = await checkThreadExclusionStatus(config, threadId);
-    if (msgExclusion === 'unavailable') {
-      return reply.code(503).send({
-        error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
-      });
-    }
-    if (msgExclusion === 'excluded') {
-      return reply.code(403).send({ error: 'Thread is excluded by policy' });
-    }
     const query = req.query as { limit?: string; before?: string; beforeId?: string } | undefined;
     const rawLimit = Number(query?.limit ?? 20);
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(40, Math.floor(rawLimit))) : 20;
@@ -3631,10 +3622,22 @@ export async function createApp(opts?: {
     // including fractional seconds that Date.toISOString() would discard.
     const beforeIso = !Number.isFinite(beforeMs) ? undefined
       : beforeId === undefined ? new Date(beforeMs).toISOString() : query?.before;
-    if (beforeId !== undefined && (!beforeIso || typeof beforeId !== 'string' || !isValidMessageId(beforeId))) {
-      return reply.code(400).send({ error: 'Invalid thread history cursor' });
+    const badCursor = beforeId !== undefined &&
+      (!beforeIso || typeof beforeId !== 'string' || !isValidMessageId(beforeId));
+    // Both reads in one start of the history reader. Nothing of the messages leaves before the policy is known.
+    const [msgExclusion, timeline] = await Promise.all([
+      checkThreadExclusionStatus(config, threadId),
+      badCursor ? null : getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId),
+    ]);
+    if (msgExclusion === 'unavailable') {
+      return reply.code(503).send({
+        error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
+      });
     }
-    const timeline = await getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId);
+    if (msgExclusion === 'excluded') {
+      return reply.code(403).send({ error: 'Thread is excluded by policy' });
+    }
+    if (badCursor) return reply.code(400).send({ error: 'Invalid thread history cursor' });
     if (timeline === null) {
       // The CLI does not redact credentials. Never use its full text as a timeline fallback.
       return reply.code(502).send({ error: 'Failed to load thread messages' });
