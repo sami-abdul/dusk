@@ -61,6 +61,8 @@ export function forgetRunForTest(): void {
 export async function tidyNow(press: Press): Promise<void> {
   if (runs) return;
   setRuns(true);
+  // What the last press said goes. A notice with the same ID would also keep its old words and button.
+  toast.dismiss(NOTE);
   const end = begin?.();
   let run: Run | null = null;
   let trouble: unknown = null;

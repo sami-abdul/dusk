@@ -2311,9 +2311,11 @@ export async function createApp(opts?: {
     }).strict().parse(req.body ?? {});
     const result = await automation.run(taskId);
     // Cards of hidden groups are tidied too, but the page has none of them, so it could neither show nor undo that.
+    // Asked before a card is read, because that brings the group of each up to date.
+    const hidden = contexts.hiddenGroups();
     const closed = result.closed.filter(({ id }) => {
       const card = store.getCardById(id);
-      return card !== null && cardsForView([card], contexts.hiddenGroups()).length > 0;
+      return card !== null && cardsForView([card], hidden).length > 0;
     });
     return { ...result, closed, snapshot: sync.buildSnapshot() };
   });

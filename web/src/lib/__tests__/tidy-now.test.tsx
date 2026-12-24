@@ -135,6 +135,17 @@ describe('what a press on "Tidy now" says', () => {
     expect(said).toMatchObject([{ type: 'error', title: 'Tidying did not work' }]);
     expect(said[0].description).toMatch(/does not answer/);
   });
+
+  it('keeps no words and no button of the notice before it', async () => {
+    // The real notices, because these take over what the one before them with the same ID had.
+    vi.restoreAllMocks();
+    await press(answer({ hold: 'pick' }));
+    expect(toast.toasts()).toMatchObject([{ title: 'Tidying has no plan yet', action: { label: 'Open Settings' } }]);
+    await press(answer({ already: true }));
+    expect(toast.toasts()).toMatchObject([{ title: 'Tidying is running already' }]);
+    expect(toast.toasts()[0].action).toBeUndefined();
+    expect(toast.toasts()[0].description).toBeUndefined();
+  });
 });
 
 describe('one run at a time', () => {
