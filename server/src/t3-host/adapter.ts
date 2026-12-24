@@ -27,7 +27,7 @@ import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentView, LinkedEnvironmentStatus, RouteHint } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
 import type { T3Answers } from '@dusk/shared/t3-asks';
-import { BASE_SCOPES, HostError, UnknownOutcome, dispatchPayload, environmentId, pairingCredential, routeOrder,
+import { BASE_SCOPES, HostError, MACHINE_SCOPES, UnknownOutcome, dispatchPayload, environmentId, pairingCredential, routeOrder,
   type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Project, type Projection,
   type QuestionItem, type Route, type RouteKind, type RuntimeRequest, type ShellThread, type SignIn, type StreamEvent } from './types.js';
 
@@ -179,6 +179,7 @@ export class T3HostAdapter {
   private ownPages: readonly RouteHint[] = [];
   private stopped = false;
   private connected = false;
+  private onTheWay = 0;
   /** When the connection was last there. A machine this inbox just took up counts from now. */
   private lastConnectedAt = Date.now();
   private lost = false;
@@ -357,6 +358,66 @@ export class T3HostAdapter {
    */
   session(): AuthSession | null {
     return this.sessions()[0] ?? null;
+  }
+
+  /** The address in use and its session, while this is another machine that is connected and the session ends within `ms`. */
+  endingWithin(ms: number): { to: Target; session: AuthSession } | null {
+    const route = this.active;
+    if (!this.connected || !route || this.here || !this.sessionEndsWithin(route.kind, ms)) return null;
+    try {
+      return { to: this.address(route), session: this.store.session(this.host, route.kind) };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Goes over to the next session on every address, once this machine's T3 is known to take it. One that was paired by
+   * itself and may do more keeps its own. `earlier` names T3's other entries, now also that of the session before. The
+   * connection starts over at once: the one that T3 shows as connected is then the one whose end ends this app's access.
+   */
+  renew(session: AuthSession, earlier: Record<string, number>) {
+    const routes = this.host.routes.filter((r) => r.mode === 'rpc' && !this.mayMore(r, session));
+    this.store.pair(this.host, routes.map((r) => r.kind), { ...session, earlier });
+    // What T3 said of the session before on an address is no word on this one.
+    const refused = routes.filter((r) => r.health === 'unauthorized');
+    for (const { kind } of routes) this.scopes.delete(kind);
+    for (const route of refused) route.health = 'unknown';
+    this.disconnect();
+    this.manager.select();
+    for (const route of refused) void this.manager.ask(route);
+  }
+
+  /** Whether T3 still takes the session of a route, and for something that it would not take this one for. */
+  private mayMore(route: Route, than: AuthSession) {
+    if (route.health === 'unauthorized') return false;
+    try {
+      const own = this.store.session(this.host, route.kind), scopes = this.scopes.get(route.kind) ?? own.scopes;
+      return own.expiresAt > Date.now() && MACHINE_SCOPES.some((scope) => scopes.includes(scope) && !than.scopes.includes(scope));
+    } catch {
+      return false;
+    }
+  }
+
+  /** Whether something the person sends there is on its way, such as a reply. A connection that starts over would cut it off. */
+  get sending() { return this.onTheWay > 0; }
+
+  /** Counts it as such from its first look at the thread to the last answer of this machine's T3. */
+  async whole<T>(sent: Promise<T>): Promise<T> {
+    this.onTheWay++;
+    try { return await sent; } finally { this.onTheWay--; }
+  }
+
+  /**
+   * Notes that this machine's T3 may list this app by one more name until then, so that a disconnect says that one too.
+   * Returns the names without it, for when that session is the one in use.
+   */
+  noteEntry(name: string, until: number): Record<string, number> {
+    const route = this.active;
+    if (!route) throw offline();
+    const before = this.entries(), session = this.store.session(this.host, route.kind);
+    this.store.pair(this.host, route.kind, { ...session, earlier: { ...session.earlier, [name]: until } });
+    return before;
   }
 
   /** Every address T3 gave for this machine, once each, https before plain http. */
