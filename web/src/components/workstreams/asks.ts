@@ -1,5 +1,6 @@
 import { inGroup, isHostAlert } from '@dusk/shared';
 import { doneLabel } from '@/lib/closed-reason';
+import { isKept } from '@/lib/still-open';
 import type { FoundWorkstream, InboxCard, WorkGroup } from '@/lib/types';
 import { sortOpenCards } from '@/lib/urgency';
 
@@ -21,6 +22,16 @@ export function waitingIn({ id }: Pick<WorkGroup, 'id'>, workstreams: readonly F
   const placed = new Map(workstreams.flatMap(({ groupId, askCards }) => askCards.map((card) => [card, groupId] as const)));
   return cards.filter((card) => card.status === 'open' &&
     (placed.get(card.id) ?? (inGroup(card, id) && card.kind !== 'tracker_triage' && !isHostAlert(card) ? id : null)) === id);
+}
+
+/**
+ * With those that the person's words closed while they were at them here. By then the server's list of the workstream has
+ * them no more, and they stay for as long as the person is at them.
+ */
+export function withKept(waiting: InboxCard[], before: ReadonlySet<string>, cards: readonly InboxCard[], stays = isKept): InboxCard[] {
+  const now = new Set(waiting.map(({ id }) => id));
+  const kept = cards.filter(({ id, status }) => status === 'open' && !now.has(id) && before.has(id) && stays(id));
+  return kept.length > 0 ? [...waiting, ...kept] : waiting;
 }
 
 /** In the order of Needs you. Where a thread has asked more than once, the newest question comes first and the older ones right after it. */
