@@ -25,5 +25,6 @@ The removal still deletes neither folder itself, because they are not in Dusk's 
 ## Impact
 
 - `scripts/lib/packages.mjs` (new), `scripts/lib/remove.mjs`, `scripts/lib/make.mjs`.
+- `scripts/lib/copies.mjs`: the size of a folder does not count what links in it lead to.
 - `docs/running.md`.
 - `server/src/__tests__/move-and-remove.test.ts`.
