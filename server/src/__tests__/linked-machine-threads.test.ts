@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import webpush from 'web-push';
 import { Store } from '../db.js';
 import { THIS_COMPUTER } from '../own-devices.js';
 import { T3HostAdapter } from '../t3-host/adapter.js';
@@ -483,6 +484,33 @@ describe('A failed run on another machine', () => {
     await again.sync.syncNow(true);
     await later();
     expect(again.alerts).toEqual([]);
+  }, 20_000);
+
+  it('still alerts after a restart when the alert was on its way as the report came', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('other', 'Other'), []);
+    const inbox = await dusk(t3);
+    await inbox.shows('Other');
+    // The push service has not answered when Dusk stops.
+    const sending = vi.mocked(webpush.sendNotification).mockImplementationOnce(() => new Promise(() => {}));
+    const { row, report } = failedNow();
+    t3.hold(listed('import', 'Nightly import', row), [report('report')]);
+    t3.state.failReads = Infinity;
+    t3.send(t3.updated(t3.rows.get('import')!));
+    await vi.waitFor(() => expect(sending).toHaveBeenCalledOnce(), { timeout: 5000 });
+    t3.state.failReads = 0;
+    t3.send(t3.updated({ ...t3.rows.get('import')!, updatedAt: new Date().toISOString() }));
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual({ 'import/report': 'check the file' }), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await later();
+    expect(sending).toHaveBeenCalledOnce();
+    await inbox.close();
+    const again = await dusk(t3, inbox.dbPath);
+    await again.sync.syncNow(true);
+    await vi.waitFor(() => expect(again.alerts).toEqual(['@studio/import/failed:run:import:1']), { timeout: 5000 });
+    await again.sync.syncNow(true);
+    await later();
+    expect(again.alerts).toHaveLength(1);
   }, 20_000);
 
   it('alerts once when the report comes first, also after a restart', async () => {
