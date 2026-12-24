@@ -226,7 +226,6 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const requestsKnown = pending || older ? Boolean(existing?.requestsKnown && (!pending || requests.has(pending.id))) : true;
   if (pending) requests.set(pending.id, pending);
   const evidence = existing?.evidence ?? emptyEvidence();
-  if (existing && sequence === Infinity && time(row.updatedAt) > evidence.listedAt) noteGap(evidence);
   if (row.latestVisibleMessage) noteMessage(evidence, row.latestVisibleMessage);
   noteHuman(evidence, row.latestUserAuthoredMessageAt, row.updatedAt);
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
@@ -277,10 +276,11 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     const unread = new Set(event.unread);
     const kept = [...host.threads].filter(([id]) => unread.has(id));
     // The whole list is the newest word. A request that it names waits again, also one that was over before the
-    // connection went away.
-    for (const { id, pendingRuntimeRequest: named } of event.threads) {
+    // connection went away. What was said while it was away may never arrive.
+    for (const { id, pendingRuntimeRequest: named, updatedAt } of event.threads) {
       const known = host.threads.get(id);
       if (named && known?.finished.delete(named.id)) known.again.add(named.id);
+      if (known && time(updatedAt) > known.evidence.listedAt) noteGap(known.evidence);
     }
     host.threads = new Map([...kept, ...event.threads.map((row) => [row.id, thread(row, host.threads.get(row.id))] as const)]);
     return touched(event.threads.map((row) => row.id));

@@ -1,6 +1,8 @@
 import { readClosingAsk, type ClosingAsk } from '../collectors/closing-card.js';
 import { isAskedIn, takesOver, type Turn } from '../collectors/reports.js';
-import { answersAsk, asksAgent, canBeFor, isForAsk, quotesAsk, type Asked, type ParsedClosingBlock } from '../collectors/t3.js';
+import {
+  answersAsk, asksAgent, canBeFor, isForAsk, PER_THREAD_OPEN_ASK_CAP, quotesAsk, type Asked, type ParsedClosingBlock,
+} from '../collectors/t3.js';
 import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import {
@@ -155,6 +157,9 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
       for (const ask of open) if (ask.kind === 'wish') ask.isCurrent = false;
     }
     if (its) open.push(its);
+    // An agent that is done every hour, each time with another wish, does not fill the inbox. The oldest gives way.
+    const wishes = open.filter((ask) => ask.kind === 'wish' && !ask.isReopened);
+    if (wishes.length > PER_THREAD_OPEN_ASK_CAP) close(wishes[0], REPLACED);
   }
   return { open, closed };
 }

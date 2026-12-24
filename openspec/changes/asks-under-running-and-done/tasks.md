@@ -19,8 +19,8 @@
 - [x] 3.1 Alerts
 - [x] 3.2 The check before an answer goes out
 - [x] 3.3 A card whose message is read in other words now stays the same card
-- [ ] 3.4 A thread with an open report is not read further back than needed
-- [ ] 3.5 The page leaves the closing lines out only when the card shows them
+- [x] 3.4 A thread with an open report is not read further back than needed
+- [x] 3.5 The page leaves the closing lines out only when the card's decisions say all of them
 
 ## 4. Proof
 

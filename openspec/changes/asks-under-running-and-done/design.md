@@ -12,7 +12,7 @@ In this text a report is a message that ends with `RUNNING` and a real `Needs op
 - A question never leaves without an answer, except when a later message of the agent replaces a report, as decided for reports.
 
 **Non-Goals**
-- A linked thread still keeps one open question of the `NEEDS YOU` kind, and any words a person types there count as the answer.
+- A linked thread still keeps one open question of the `NEEDS YOU` kind, and any words a person types there still count as the answer to that one.
 - Questions in plain words without a closing block are another change.
 
 ## Decisions
@@ -27,6 +27,8 @@ A wish is taken over only by a message that names all its points, because nothin
 
 ### 3. A wish is a question of its own
 It has its own card, closes like any question, and a report does not replace it. A wish that asks the same again takes over the card of the one before. Wishes from before the first start with the rule for `DONE` are not shown, so the update brings no wave.
+
+A linked thread keeps its ten newest wishes, as many as the inbox shows of one thread. The oldest closes when another comes, unless the person opened it again. Rejected: no limit, because a schedule that ends with `DONE` and another number every hour would fill the inbox.
 
 ### 4. Two points are the same when nothing speaks against it
 `repeats` compares the words that name something, without word endings and filler. Words that only ask, such as "pick" and "which", count as one. Numbers, names and quoted words of the newer point must stand in the older one. If each side has a word the other lacks, the two are not the same. In doubt a point is shown: a card too many costs a press, one too few costs an answer. Only the snooze uses a looser rule, because a wrong guess there delays a point and does not lose it.
@@ -45,8 +47,21 @@ Lines below an empty `Needs operator:`, or below one that ends with a colon and 
 ### 8. A message that is read in other words than before
 The new parser words some old messages differently. A card is the same card when it shows the same message with the same text, so an answered one stays closed and an open one gets its list, without a second card.
 
+### 9. Words typed in T3
+The agent did not stop for a report or a wish, so the person types about many other things there. Words that name exactly one open question are for that one. Words that name none, such as "yes", are for what the agent asked last, unless it stopped for an answer before that. A question with a sign-in among its points closes only by words that say the sign-in is done. That the agent goes on after a message closes no report and no wish. Rejected: any words close it, as with a question the agent stopped for, because "How far are you?" would then close a question nobody has seen.
+
+### 10. An answer from the card
+It goes out only while the agent still asks the points it is for in the same words, and it closes only the question it was sent for. It always quotes the question, because the agent has written more since. T3 sends only the end of a long thread. A default or an approval for a question before that part goes out when Dusk has followed the thread since then without a gap. The person's own words always go, because they stand for themselves.
+
+### 11. The closing lines on the page
+The page compares them with the card's decisions. It leaves them out only when every line stands in one of the decisions, word after word, or only counts or points, such as "Two things are yours:". One line that stands nowhere else keeps them all, as the agent wrote them. A closed card and one with a draft show them too. Rejected: leaving them out whenever the card shows decisions, because a line the server did not take as a question would be nowhere. Rejected: a mark from the server, because cards from before the update have none.
+
+A list below `Default:` starts with its own numbers. Before, Markdown went on counting from the list above it.
+
 ## Risks / Trade-offs
 
 - An agent that rewords a point beyond recognition brings back one that was marked done. That costs a press.
 - A "none" from a run that knew nothing of the report closes it. That is the decided rule for reports.
 - The card of a thread with an hourly report keeps its first time, so it sorts as an old one.
+- Where the card words a question differently from the agent, the closing lines show twice, in the message and as decisions. Nothing is missing then.
+- A linked thread with more than ten open wishes closes the oldest without an answer. It stays in Closed.

@@ -2445,6 +2445,10 @@ export function extractDraftBlocks(text: string): DraftBlock[] {
   return results;
 }
 
+/** What an agent writes when a session ran out: "Log back in", "Finish signing in". */
+const SIGNS_IN_AGAIN =
+  /\b(?:sign|log)\s+back\s+in(?:to)?\b|^(?:finish|complete|continue|start|try|retry|redo|repeat)\s+(?:signing|logging)\s+(?:back\s+)?in(?:to)?\b/i;
+
 // An auth card waits for the operator to perform a step. Restore main's broad
 // sign-in / SSO / OAuth / grant / credential match while subtracting PR reviews,
 // login UI/page/copy/design tasks, negations, future conditionals, and credential shares.
@@ -2487,6 +2491,7 @@ function asksForAuthentication(text: string): boolean {
       return false;
     }
     if (
+      SIGNS_IN_AGAIN.test(action) ||
       /\b(?:sign[ -]?in(?:to)?|log[ -]?in(?:to)?|sso|oauth|reauth|re-?auth(?:enticate|entication)?|search\s+console|2fa|mfa|otp|device[ -]code|verification\s+code|productionmaintenance|deploymentmaintenance|releasemaintenance|reviewmaintenance)\b/i.test(
         action
       ) ||

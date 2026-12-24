@@ -3185,10 +3185,22 @@ if (args[0] === 'sql') {
       expect(inferCardKindAndPriority('NEEDS YOU', 'Review the OAuth refactor', false).kind).toBe('decision');
 
       for (const ask of [
+        'Say when signing in should ask for a code',
+        'Fix how people log back in',
+        'Try the new wording for signing in',
+      ]) {
+        expect(inferCardKindAndPriority('NEEDS YOU', ask, false).kind, ask).toBe('decision');
+      }
+
+      for (const ask of [
         'Run gh auth login on the server',
         'Complete the Google sign-in',
         'AWS SSO sign-in needed',
         'Sign in to the OAuth service',
+        'Finish signing in to Paper',
+        'Please try logging in to Paper again',
+        'The session ran out. Log back in to Paper',
+        'Sign back into Paper',
       ]) {
         expect(inferCardKindAndPriority('NEEDS YOU', ask, false), ask).toEqual({
           kind: 'auth_grant',

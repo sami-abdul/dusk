@@ -156,32 +156,54 @@ const wordsOf = keeping((text): Words => {
 /** How many words say what it is about. */
 const countAbout = (words: Iterable<string>) => [...words].filter((word) => word !== '?').length;
 const inFull = (item: NeedsOperatorItem) => `${item.ask}\n${item.context ?? ''}`;
-/** The words of a question. "Approve this:" says little, so the lines below it count there as well. */
-function subjectOf(item: NeedsOperatorItem): Words {
-  const words = wordsOf(item.ask);
-  return countAbout(words.all) >= 2 || !item.context ? words : wordsOf(inFull(item));
-}
-const written = (item: NeedsOperatorItem) => inFull(item).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
-/** The words that both have, or null when each has one that the other lacks. */
-function sharedBy(a: Words, b: Words): string[] | null {
-  const shared = [...a.all].filter((word) => b.all.has(word));
-  return a.opposite === b.opposite && shared.length === Math.min(a.all.size, b.all.size) ? shared : null;
+/** Says it also where the question does not count as one of signing in: "Signing in to Paper needs you." */
+const SAYS_SIGN_IN = /\b(?:sign(?:ing)?|log(?:ging)?)[- ]?[io]n(?:to)?\b|\bauth/i;
+
+/** A question as it is compared with others. */
+interface Read {
+  /** Every word, without its marks. */
+  written: string;
+  /** The words of the question. "Approve this:" says little, so the lines below it count there as well. */
+  subject: Words;
+  /** Whether it asks for a sign-in, or only speaks of one. */
+  signIn: 'asked' | 'named' | null;
+  /** The words that say where to sign in, or an empty text. */
+  place: string;
 }
 
-/** Says it also where the question does not count as one of signing in: "Finish signing in to Paper." */
-const SAYS_SIGN_IN = /\b(?:sign(?:ing)?|log(?:ging)?)[- ]?[io]n(?:to)?\b|\bauth/i;
-/** Whether both ask to sign in at one place, however each of them says so. */
-function signInAtOnePlace(newer: NeedsOperatorItem, older: NeedsOperatorItem): boolean {
-  if (![newer, older].some(isSignIn) || ![newer, older].every((item) => isSignIn(item) || SAYS_SIGN_IN.test(item.ask))) return false;
-  const [a, b] = [subjectOf(newer), subjectOf(older)];
-  const [one, other] = [a, b].map(({ all }) => [...all].filter((word) => word !== '?' && !signingIn.has(word)).sort());
-  return one.length > 0 && a.opposite === b.opposite && one.join('\n') === other.join('\n');
+/** A thread is read again with every message, and each of its open questions is compared with each new one. */
+const read = new WeakMap<NeedsOperatorItem, Read>();
+function readOf(item: NeedsOperatorItem): Read {
+  const known = read.get(item);
+  if (known) return known;
+  const words = wordsOf(item.ask);
+  const subject = countAbout(words.all) >= 2 || !item.context ? words : wordsOf(inFull(item));
+  const found: Read = {
+    written: inFull(item).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase(), subject,
+    signIn: isSignIn(item) ? 'asked' : SAYS_SIGN_IN.test(item.ask) ? 'named' : null,
+    place: [...subject.all].filter((word) => word !== '?' && !signingIn.has(word)).sort().join('\n'),
+  };
+  read.set(item, found);
+  return found;
 }
+
+/** The words that both have, or null when each has one that the other lacks. */
+function sharedBy(a: Words, b: Words): string[] | null {
+  const [few, many] = a.all.size <= b.all.size ? [a.all, b.all] : [b.all, a.all];
+  if (a.opposite !== b.opposite) return null;
+  for (const word of few) if (!many.has(word)) return null;
+  return [...few];
+}
+
+/** Whether both ask to sign in at one place, however each of them says so. */
+const signInAtOnePlace = (a: Read, b: Read) => Boolean(a.signIn && b.signIn && (a.signIn === 'asked' || b.signIn === 'asked') &&
+  a.place && a.place === b.place && a.subject.opposite === b.subject.opposite);
 
 /** How alike two questions are, from 0, which is two questions, to 1. */
 function likeness(newer: NeedsOperatorItem, older: NeedsOperatorItem): number {
-  if (written(newer) === written(older) || signInAtOnePlace(newer, older)) return 1;
-  const [a, b] = [subjectOf(newer), subjectOf(older)];
+  const [one, other] = [readOf(newer), readOf(older)];
+  if (one.written === other.written || signInAtOnePlace(one, other)) return 1;
+  const [a, b] = [one.subject, other.subject];
   const shared = sharedBy(a, b);
   const most = Math.max(a.all.size, b.all.size);
   if (!shared || shared.length * 2 < most || countAbout(shared) < 2) return 0;
@@ -210,14 +232,17 @@ function bringsNews(newer: NeedsOperatorItem, older: NeedsOperatorItem): boolean
 }
 
 /** The same question with nothing new to it. */
-const sameness = (newer: NeedsOperatorItem, older: NeedsOperatorItem) => (bringsNews(newer, older) ? 0 : likeness(newer, older));
+function sameness(newer: NeedsOperatorItem, older: NeedsOperatorItem): number {
+  const alike = likeness(newer, older);
+  return alike && !bringsNews(newer, older) ? alike : 0;
+}
 /** Whether one of these questions is the same, with nothing new to it. */
 export const isAskedIn = (item: NeedsOperatorItem, items: readonly NeedsOperatorItem[]) => items.some((one) => sameness(item, one) > 0);
 /** The same question, or one about the same thing in quite other words. */
 function nearness(newer: NeedsOperatorItem, older: NeedsOperatorItem): number {
   const alike = likeness(newer, older);
   if (alike) return 1 + alike;
-  const [a, b] = [subjectOf(newer).all, subjectOf(older).all];
+  const [a, b] = [readOf(newer).subject.all, readOf(older).subject.all];
   const share = countAbout([...a].filter((word) => b.has(word))) / Math.max(1, Math.min(countAbout(a), countAbout(b)));
   return share >= 1 / 3 ? share : 0;
 }
@@ -279,11 +304,15 @@ function dealtWithBy(found: NewCard, its: readonly InboxCard[], cards: readonly 
     .sort((a, b) => b.from - a.from || Date.parse(b.card.updatedAt) - Date.parse(a.card.updatedAt));
   const verdicts = new Map<NeedsOperatorItem, Verdict>();
   for (const { card, from } of known) {
+    if (verdicts.size === found.items.length) break;
     const fate = fateOf(card, talk);
     const points = pointsOf(card, fate);
     // The words move on from message to message, as long as every message that says what is open names it.
     let now: (NeedsOperatorItem | null)[] = points.map(({ item }) => item);
-    for (const { asks } of turns.slice(from + 1, at)) if (asks) now = partners(now, asks, sameness);
+    for (const { asks } of turns.slice(from + 1, at)) {
+      if (!now.some(Boolean)) break;
+      if (asks) now = partners(now, asks, sameness);
+    }
     now = partners(now, found.items, sameness);
     points.forEach(({ item, answeredAt }, i) => {
       const isOpen = fate === 'open' && !answeredAt;

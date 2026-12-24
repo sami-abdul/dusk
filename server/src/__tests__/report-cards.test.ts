@@ -183,14 +183,19 @@ describe.each(SIDES)('the card of what an agent asks while it goes on, %s', { ti
     expect(only()).toMatchObject({ id: card.id, items: [{ ask: LIST }] });
   });
 
-  it('is there however much the agent says after it', async () => {
-    await reports([DAY, LIST]);
+  it('is there however much the agent says after it, and takes any answer', async () => {
+    await reports([[DAY, 'Tuesday.'], LIST]);
     const card = only();
-    for (let i = 0; i < 90; i += 1) await side.say('assistant', 'agent', `Page ${i} is in.`);
-    await side.read();
+    for (let i = 1; i <= 90; i += 1) {
+      await side.say('assistant', 'agent', `Page ${i} is in.`);
+      if (i % 30 === 0) await side.read();
+    }
     expect(only()).toMatchObject({ id: card.id, status: 'open' });
     await decides(only(), LIST);
     expect(side.dusk.store.getCardById(card.id)?.status).toBe('open');
+    await post(only(), 'decide', { decisions: [{ index: 0, choice: 'default' }] });
+    expect(side.dusk.store.getCardById(card.id)?.status).toBe('done');
+    expect(side.sent().map((text) => text.split('\n')[0])).toEqual([`[Re: ${LIST}]`, `[Re: ${DAY}]`]);
   });
 });
 
@@ -237,6 +242,16 @@ describe.each(SIDES)('a question that the agent stops for, %s', { timeout: 60_00
     const { id } = only();
     await saysNext('The import stopped.\n\nFAILED');
     expect(waiting().map((card) => [card.id === id, card.kind])).toEqual([[true, 'decision'], [false, 'failed_run']]);
+  });
+
+  it('stays when the agent ends that very run with it, as one card, and goes once it is done without it', async () => {
+    const run = await side.say('user', 'agent', 'Go on.');
+    await agent('NEEDS YOU', [DAY], { to: run });
+    const card = only();
+    await agent('DONE', [DAY_AGAIN], { to: run });
+    expect(all()).toMatchObject([{ id: card.id, status: 'open', priority: card.priority, items: [{ ask: DAY }] }]);
+    await agent('DONE', [], { to: run });
+    expect(asks()).toEqual([]);
   });
 
   it('stays when a question of the report beside it is answered', async () => {
@@ -328,6 +343,19 @@ describe('only on a linked machine', { timeout: 60_000 }, () => {
     await decides(only(), DAY_AGAIN, 'Tuesday.');
     expect(side.sent()).toEqual([`[Re: ${DAY_AGAIN}]\n\n1. Override: Tuesday.`]);
   });
+
+  it('takes an answer in words, but no plain yes, once the agent said more than T3 shows while the machine was away', async () => {
+    await reports([[DAY, 'Tuesday.']]);
+    await there.t3.stop();
+    there.t3.goesOn(90);
+    await there.t3.start();
+    await there.dusk.online();
+    await vi.waitFor(() => expect(only().buriedTurns).toBeGreaterThan(0), { timeout: 5000 });
+    const refused = await request(only(), 'take-default', {});
+    expect([refused.statusCode, refused.json().error]).toEqual([409, expect.stringContaining('answer in your own words')]);
+    await decides(only(), DAY, 'Tuesday.');
+    expect(side.sent()).toEqual([`[Re: ${DAY}]\n\nTuesday.`]);
+  });
 });
 
 describe('only on this computer', { timeout: 60_000 }, () => {
@@ -346,6 +374,16 @@ describe('only on this computer', { timeout: 60_000 }, () => {
     await decides(card, LIST);
     await side.read();
     expect(only()).toMatchObject({ id: card.id, items: [{ ask: DAY_AGAIN }] });
+  });
+
+  it('needs its thread read back no further than to its last report', async () => {
+    await reports([DAY, LIST]);
+    const { askCreatedAt } = only();
+    await reports([DAY_AGAIN, LIST_AGAIN]);
+    const { reportedAt } = only().metadata as { reportedAt: string };
+    expect(only().askCreatedAt).toBe(askCreatedAt);
+    expect(reportedAt > askCreatedAt).toBe(true);
+    expect(here.dusk.store.oldestOpenT3Asks()).toEqual(new Map([['th-1', Date.parse(reportedAt)]]));
   });
 
   it('closes with a merged pull request, also when the next report has not heard of that', async () => {

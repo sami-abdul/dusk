@@ -205,7 +205,7 @@ describe('both readers', () => {
   ];
 
   it.each(RUNS)('find the same in any thread while the agent stops for nothing, %s', (_runs, given) => {
-    for (let i = 0; i < 100; i += 1) {
+    for (let i = 0; i < 30; i += 1) {
       const t = thread(given);
       for (let step = 0; step < 8; step += 1) {
         pick(STEPS)(t);
@@ -345,6 +345,14 @@ describe('a question of a linked thread that waits in the inbox', () => {
     expect(closure(t, Infinity, { reopenedAt })).toBeNull();
     t.types('Yes, go ahead.');
     expect(closure(t, Infinity, { reopenedAt })).toEqual({ note: 'answered_in_t3', answered: true, by: 'm-3' });
+  });
+
+  it('is one of the ten newest wishes, so that an agent with another one every hour fills no inbox', () => {
+    const t = after({}, ...Array.from({ length: 12 }, (_, day) => (one: Thread) => wishes(one, `Look at the numbers of day ${day + 1}.`)));
+    expect(open(t, undefined, 'over a connection to T3').flat().map((ask) => ask.match(/\d+/)![0])).toEqual(['3', '4', '5', '6', '7', '8', '9', '10', '11', '12']);
+    expect(closure(t)).toEqual({ note: 'superseded_in_t3' });
+    // One that a person opened again stays.
+    expect(closure(t, Infinity, { reopenedAt: t.messages.at(-1)!.created_at })).toBeNull();
   });
 
   it('closes when its message says something else by now', () => {

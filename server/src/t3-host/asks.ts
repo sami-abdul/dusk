@@ -919,8 +919,8 @@ export function isDoneWith(marks: readonly MessageMark[], ask: Pick<Closable, 'a
   if (index >= 0 && inOneRun(marks[index]) && !marks.slice(index + 1, at).some((m) => !m.agent && inOneRun(m))) return true;
   const own = marks[index]?.closing;
   const failed = own ? own.state === 'FAILED' : ask.content?.cardKind === 'failed_run';
-  return !ledTo(marks, at).some((m) => m.words !== null) &&
-    isOver({ kind: failed ? 'failed_run' : 'decision', items: own?.items ?? ask.content?.items }, done.at);
+  return isOver({ kind: failed ? 'failed_run' : 'decision', items: own?.items ?? ask.content?.items }, done.at) &&
+    !ledTo(marks, at).some((m) => m.words !== null);
 }
 
 /**

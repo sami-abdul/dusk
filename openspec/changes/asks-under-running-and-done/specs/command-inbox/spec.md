@@ -20,7 +20,7 @@ The system SHALL manage local VAPID Web Push subscriptions and send push notific
 - **THEN** the same card alerts then
 
 ### Requirement: Inline Thread Timeline, Safe Markdown, and Editable Drafts
-The decision workspace SHALL render card bodies, thread messages, and comms content as safe formatted Markdown without raw HTML injection, SHALL show the recent timestamped T3 thread inline as chat bubbles with the ask message always expanded and scrolled into view, SHALL allow local editing of extracted outbound drafts before copying, and SHALL expose recent audit entries in an on-demand Activity drawer. It SHALL leave the closing lines out of the ask message only when the card shows them as decisions.
+The decision workspace SHALL render card bodies, thread messages, and comms content as safe formatted Markdown without raw HTML injection, SHALL show the recent timestamped T3 thread inline as chat bubbles with the ask message always expanded and scrolled into view, SHALL allow local editing of extracted outbound drafts before copying, and SHALL expose recent audit entries in an on-demand Activity drawer. It SHALL leave the closing lines out of the ask message only when the card's decisions say all of them.
 
 #### Scenario: Operator inspects buried ask context inline
 - **WHEN** an operator opens a T3 card whose ask was followed by later agent or webhook turns
@@ -31,13 +31,17 @@ The decision workspace SHALL render card bodies, thread messages, and comms cont
 - **THEN** the full ask renders in an expanded bubble, without its closing lines when the decisions below show them, earlier turns appear above it with senders and times, and no "Expand full message" control or "Ask message / Thread timeline" tab is shown
 
 #### Scenario: A card without decisions
-- **WHEN** a card shows no decisions, such as one with a draft or one whose closing lines could not be read as questions
+- **WHEN** a card shows no decisions, such as a closed one, one with a draft or one whose closing lines could not be read as questions
 - **THEN** the message shows its closing lines as the agent wrote them
+
+#### Scenario: A closing line that no decision says
+- **WHEN** a card shows decisions, and one of the closing lines stands in none of them
+- **THEN** the message shows all closing lines as the agent wrote them
 
 ## ADDED Requirements
 
 ### Requirement: An Ask Counts Under Every State Word
-A real `Needs operator:` line SHALL make a card whatever state word stands above it. "none", "nothing", an empty line and their like SHALL make none. Under `RUNNING` the card SHALL have normal priority, except for a sign-in or a grant, and under `DONE` low priority. Several pairs in one message SHALL be several points on one card, each with its own default and time.
+A real `Needs operator:` line SHALL make a card whatever state word stands above it. "none", "nothing", an empty line and their like SHALL make none. Under `RUNNING` the card SHALL have normal priority, except for a sign-in or a grant, and under `DONE` low priority. Several pairs in one message SHALL be several points on one card, each with its own default and time. Words a person types in T3 SHALL close such a card only when they fit what it asks.
 
 #### Scenario: The agent goes on while a decision waits
 - **WHEN** an agent closes with `RUNNING`, `Needs operator: Pick the launch day.` and `Default: Monday at 18:00`
@@ -54,6 +58,10 @@ A real `Needs operator:` line SHALL make a card whatever state word stands above
 #### Scenario: Answered in T3
 - **WHEN** a report is the only thing that waits in a thread and the person types an answer in T3
 - **THEN** its card closes
+
+#### Scenario: Something else typed in T3
+- **WHEN** a report waits and the person types words in T3 that speak of something else
+- **THEN** its card stays open
 
 ### Requirement: Reports Follow Each Other On One Card
 A thread SHALL have at most one card for what its messages under `RUNNING` ask. The next message with a `Needs operator:` line SHALL replace what the one before asked. A point it asks again SHALL keep the card, with its ID, its snooze and the words typed there, also when it is worded differently. A point it leaves out SHALL close. What a `NEEDS YOU` message asked SHALL NOT be replaced by a report.
