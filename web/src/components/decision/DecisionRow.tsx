@@ -228,11 +228,11 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               </span>
             )}
           </p>
-          {row.context && (
-            <p className="mt-1 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
-              <InlineMarkdown text={row.context} />
+          {[row.context, row.beside].map((words, i) => words && (
+            <p key={i} className="mt-1 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
+              <InlineMarkdown text={words} />
             </p>
-          )}
+          ))}
 
           </div>
           <div className={cn('flex shrink-0 flex-wrap items-center @2xl:max-w-[52%] @2xl:justify-end', roomy ? 'gap-2' : 'gap-1.5')}>

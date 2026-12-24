@@ -8,6 +8,7 @@
 - [x] 2.2 The first look: only facts, no rule about what words mean
 - [ ] 2.3 The word of the plan, which wins over the first look
 - [x] 2.4 What ends a piece: the person writes or goes back, the agent asks, a newer piece, 14 days
+- [x] 2.5 What an agent asks on the lines below `Needs operator:`, so that work with an open question is not finished and the question has its card
 
 ## 3. The answer
 

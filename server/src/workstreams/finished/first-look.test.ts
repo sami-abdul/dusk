@@ -32,7 +32,10 @@ describe('what the first look finds without a plan', () => {
     ['it says so in a list', { messages: [ORDER, report('The new price is ready.\n\nDONE\n- Needs operator: approve the new price\n- Default: none')] }],
     ['it says so on the lines below', { messages: [ORDER, report('The new price is ready.\n\nDONE\nNeeds operator:\n- Approve the new price\nDefault: none')] }],
     ['it says so below a line in bold', { messages: [ORDER, report('The new price is ready.\n\nDONE\n**Needs operator:**\n\nApprove the new price.\n\n**Default:** none')] }],
+    ['only code stands on the lines below', { messages: [ORDER, report('The new price is ready.\n\nDONE\nNeeds operator:\n```\npnpm login\n```\nDefault: none')] }],
     ['it needs nothing and then asks', { messages: [ORDER, report(closing('DONE', 'Nothing now. Which of the two headlines do you prefer?'))] }],
+    ['it needs nothing and then wants to hear something', { messages: [ORDER, report(closing('DONE', 'None. Let me know which headline you like.'))] }],
+    ['it needs nothing and then needs something', { messages: [ORDER, report(closing('DONE', 'None. I still need your VAT number.'))] }],
     ['it only sounds done', { messages: [ORDER, report('All done, everything is finished!')] }],
     ['it wrote something after that', { messages: [ORDER, report(REPORT), wrote('more', 'assistant', 'One more look at the menu.', 11)] }],
     ['the person wrote since', { messages: [ORDER, report(REPORT), wrote('next', 'user', 'And the menu?', 12, { runId: 'run-2' })], runs: [RUN, { id: 'run-2', status: 'running' }] }],
@@ -97,6 +100,7 @@ describe('the default in the closing block', () => {
     'Needs operator: none\nDefault: no default.', 'Needs operator: No decision needed.\nDefault: none', '- Needs operator: none\n- **Default:** none',
     `Needs operator: none\nDefault: none\nPR ${PULL}, checks green`, 'Needs operator: none\nDefault: none\nPull request: #7', 'Needs operator: none\nDefault: none\nBranch: `feat/faster-start`',
     'Needs operator:\nnone\nDefault:\nnone', `**Needs operator:**\n- none\n**Default:**\n\n${PULL}`, 'Needs operator: none\nDefault: none\nbecause it is live already',
+    `Needs operator: none\nPR: ${PULL}`, `Needs operator: none\nDefault: none\nLanding page: ${PULL}`,
   ])('leaves the work done when it names nothing that the agent does next: %j', (lines) => {
     expect(block(lines)).toMatchObject({ messageId: 'report' });
   });
@@ -109,6 +113,7 @@ describe('the default in the closing block', () => {
     'Needs operator: No decision needed\nDefault: wait until the tests are green, then merge it', '- Needs operator: none\n- Default: I publish it at 18:00',
     'Needs operator: none\nDefault: none\nI merge it at 18:00 once main is green.', `Needs operator: none\nDefault: none\nPR ${PULL}, I merge it tonight`,
     'Needs operator: none\nDefault: none\nPR: #7\nI look at the live page at 12:00.', '**Needs operator:** none\n**Default:**\n- I merge it at 18:00.', 'Needs operator: none\nDefault:\n\nmerge it tonight',
+    'Needs operator: none\nDefault: none\nMerging #7 on green.', `Needs operator: none\nDefault: none\nMerging ${PULL} on green.`,
   ])('says that the agent goes on: %j', (lines) => {
     expect(block(lines)).toBeNull();
   });
@@ -121,6 +126,7 @@ describe('a question beside the closing block', () => {
     'The new page is ready. Should I delete the old one, or keep it?', 'The new page is ready.\n\nWhich of the two headlines do you prefer?', 'The new page is ready. I need your VAT number for the footer.',
     'The new page is ready. Shall I merge it?', 'The new page is ready. Can you have a look? And should the old one stay?', 'The new page is ready. Try both headlines and tell me which one you prefer.',
     'The new page is ready. Once you have looked at it, I will merge it.', 'The new page is ready. Test it and tell me when I can merge it.',
+    'The new page is ready. Can you review and merge the pull request?', 'The new page is ready. Have a look and tell me the price you want.',
   ])('keeps the work from being done: %j', (text) => {
     expect(said(text)).toBeNull();
     expect(said('The new page is ready.', `\n\n${text}`)).toBeNull();

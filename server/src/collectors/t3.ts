@@ -14,6 +14,9 @@ import { expandReplyContextLinks, formatReplyContextSummary } from '../services/
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
 import { closingCard, readClosingAsk } from './closing-card.js';
+import {
+  asksNothing, asksNothingNew, behindNothing, closingRow, codeInRows, FENCED_CODE, inlineNumbered, isBareNothing, readClosingPairs, type ClosingPair, type ClosingPoint,
+} from './closing-lines.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import {
   asksAbout, collected, DRAFT_START, draftFacts, draftNames, draftsIn, holdsDraft, judgeDraft, messageKey, newerDrafts, notedBefore, takesBack,
@@ -141,38 +144,6 @@ const plainDefault = (rawDef: string) => rawDef.replace(/[*_`"\u201c\u201d]/g, '
 function namesStep(rawDef: string): boolean {
   const line = plainDefault(rawDef);
   return /[\p{L}\p{N}]/u.test(line) && (Boolean(proposedDefaultAction(line)) || !ownDefault({ defaultAction: '', defaultNote: line })?.rests);
-}
-
-function splitInlineNumbered(text: string): string[] | null {
-  const trimmed = text.trim();
-  // Never split a single-choice question like "Pick (1) rollback or (2) forward fix"
-  if (
-    /\b(?:pick|choose|select|prefer|either|between|decide\s+between)\b[^.\n]{0,40}(?:\(1\)|1\))/i.test(
-      trimmed
-    ) &&
-    /\bor\b/i.test(trimmed)
-  ) {
-    return null;
-  }
-  const matches = [...trimmed.matchAll(/(?:^|[;\s])(?:\((\d{1,2})\)|(\d{1,2})[.)])\s+/g)];
-  if (matches.length < 2) return null;
-  // Require sequential 1, 2, ...
-  for (let i = 0; i < matches.length; i++) {
-    const num = Number(matches[i][1] ?? matches[i][2]);
-    if (num !== i + 1) return null;
-  }
-  const parts: string[] = [];
-  for (let i = 0; i < matches.length; i++) {
-    const start = (matches[i].index ?? 0) + matches[i][0].length;
-    const end = i + 1 < matches.length ? (matches[i + 1].index ?? trimmed.length) : trimmed.length;
-    const seg = trimmed.slice(start, end).replace(/(?<![;\s])[;\s]+$/, '').trim();
-    if (seg) parts.push(seg);
-  }
-  // If any intermediate segment ends with "or" / "vs", this is a single-question choice list, not N decisions
-  if (parts.slice(0, -1).some((p) => /\b(?:or|vs\.?)$/i.test(p))) {
-    return null;
-  }
-  return parts.length >= 2 ? parts : null;
 }
 
 function extractBodyNumberedDecisions(
@@ -393,7 +364,7 @@ export function isNoOpAsk(ask: string): boolean {
   if (/[?\uff1f\u061f]|`[^`]+`|https?:\/\//i.test(remainder)) return false;
   if (/\b(?:but|except|however|unless|if|until|only)\b/i.test(remainder)) return false;
   if (
-    /\b(?:confirm|approve|override|reply|decide|choose|pick|select|press\s+\w+|run|login|log\s+in|sign\s+in|grant|auth(?:orize|enticate)?|reauth|oauth|sso|token|credential|send|review|merge|deploy|restart|fix|share|provide|upload|click|accept|enable|disable|rotate|revoke|tell(?!\s+you\b)|say|want|prefer)\b/i.test(
+    /\b(?:confirm|approve|override|reply|decide|choose|pick|select|press\s+\w+|run|login|log\s+in|sign\s+in|grant|auth(?:orize|enticate)?|reauth|oauth|sso|token|credential|send|review|merge|deploy|restart|fix|share|provide|upload|click|accept|enable|disable|rotate|revoke)\b|(?:^|[.!;:,]\s*|\b(?:you|please)\s+)(?:tell(?!\s+you\b)|say|want|prefer)\b/i.test(
       remainder
     )
   ) {
@@ -1966,8 +1937,6 @@ export function hashReplyText(text: string): string {
   return crypto.createHash('sha1').update(readableText(text).trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
 }
 
-const FENCED_CODE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
-
 function stripFencedCodeBlocks(text: string): string {
   return text.replace(FENCED_CODE, '');
 }
@@ -2372,32 +2341,21 @@ export function resolveDeicticAskText(
   return out;
 }
 
-/** The mark of a point in a list, such as "- ", "- [ ] ", "2. " or "(3) ". */
-const POINT = /^\s*(?:[-*+\u2022]\s+(?:\[ ?\]\s+)?|\(?(\d{1,2})[.)]\s+)/;
-
-/**
- * What stands behind `Needs operator:` or `Default:`, from the words of that line and the lines below it as they are. Agents
- * also leave the line empty and write below it, as one text or as a list. Each point of a list is a text of its own.
- */
-function textsOf([first, ...below]: readonly string[]): string[] {
-  const top = first ? null : POINT.exec(below[0] ?? '');
-  if (!top) return [[first, ...below.map((line) => line.trim())].join(' ').trim()];
-  const depth = below[0].search(/\S/);
-  const texts: string[] = [];
-  for (const line of below) {
-    const mark = POINT.exec(line);
-    // What is set in further, or has a mark of the other kind, belongs to the point above it.
-    if (mark && Boolean(mark[1]) === Boolean(top[1]) && line.search(/\S/) <= depth + 1) texts.push(line.slice(mark[0].length).trim());
-    else texts.push(`${texts.pop()} ${line.trim()}`);
-  }
-  return texts;
-}
-
 /** A link or "#12" with a few words before it, or a path alone behind a colon: "PR: https://…, checks green", "Branch: feat/new-price". */
 const NAMES_PLACE = /^[^\p{L}\p{N}]*(?:[\p{L}\p{N}]+[^\p{L}\p{N}]+){0,6}?(?:https?:\/\/|#\d)|^[^:]{1,40}:\s*`?[\w.-]+\/[\w./-]+`?\.?$/iu;
-const NAMES_STEP = /\b(?:I|we|will|then|next|once|after|when|until|tonight|tomorrow|later|soon|at \d+)\b/i;
+const NAMES_STEP = /\b(?:I|we|will|then|next|once|after|when|until|tonight|tomorrow|later|soon|at \d+)\b|^\W*\w+ing (?:(?:the|this|that|it|both|all|on|for|until|pull|pr)\b|#\d)/i;
 /** Whether a line says where something is, and nothing that the agent does with it. */
-const isPlace = (line: string) => NAMES_PLACE.test(line) && !NAMES_STEP.test(line.replace(/https?:\/\/\S+/g, ' '));
+const isPlace = (line: string) => NAMES_PLACE.test(line) && !NAMES_STEP.test(line.replace(/https?:\/\/\S+/g, '#1'));
+/** The words of a default where nothing is asked. Right under "Default: none" can stand where the work is, which is no part of it. */
+const withoutPlaces = ([first, ...below]: readonly string[]) => below.reduce(
+  (said, line) => (/^(?:none|nothing|wait)?\W*$/i.test(plainDefault(said)) && isPlace(line) ? said : `${said} ${line}`.trim()), first);
+
+const CLOSING_WORDS = new Set<string>(['NEEDS YOU', 'DONE', 'RUNNING', 'FAILED'] satisfies ParsedClosingBlock['state'][]);
+const isClosingWord = (line: string) => CLOSING_WORDS.has(closingRow(line).text);
+/** How much of the end of a message is searched for the closing word. */
+const CLOSING_CHARS = 3500;
+/** Many long questions below it push the word further up. */
+const LONG_CLOSING_CHARS = 12_000;
 
 export function parseClosingBlock(
   text: string,
@@ -2406,151 +2364,116 @@ export function parseClosingBlock(
 ): ParsedClosingBlock | null {
   if (!text || !/(?:NEEDS YOU|DONE|RUNNING|FAILED)/.test(text)) return null;
   const cleaned = stripFencedCodeBlocks(text);
-  const tailOffset = Math.max(0, cleaned.length - 3500);
-  const tail = cleaned.slice(tailOffset);
-  const raw = tail.split(/\r?\n/);
-  const lines = raw.map((l) => l.trim()
-    .replace(/^\*\*(NEEDS YOU|DONE|RUNNING|FAILED)\*\*$/, '$1')
-    .replace(/^(?:[-*\u2022]|#{1,6})\s+(?=(?:\*\*)?(?:Needs operator|Default)(?:\*\*)?:)/i, '')
-    .replace(/^\*\*((?:Needs operator|Default):(?:(?!\*\*).)+)\*\*$/i, '$1')
-    .replace(/^\*\*(Needs operator|Default)(?::\*\*|\*\*:)\s*/i, '$1: '));
-  let stateIdx = -1;
-  let state: ParsedClosingBlock['state'] | null = null;
+  const tailOffset = Math.max(0, cleaned.length - LONG_CLOSING_CHARS);
+  const lines = cleaned.slice(tailOffset).split(/\r?\n/);
+  const stateIdx = lines.findLastIndex(isClosingWord);
+  if (stateIdx === -1) return null;
+  const state = closingRow(lines[stateIdx]).text as ParsedClosingBlock['state'];
+  // Under these two "none" is the usual word, in many shapes.
+  const inPassing = state === 'RUNNING' || state === 'DONE';
+  const isNothing = (ask: string, said = ask) => asksNothingNew(said) || (inPassing ? asksNothing(said) : isNoOpAsk(ask));
 
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i];
-    if (line === 'NEEDS YOU' || line === 'DONE' || line === 'RUNNING' || line === 'FAILED') {
-      stateIdx = i;
-      state = line;
-      break;
-    }
-  }
-  if (!state || stateIdx === -1) return null;
+  const shown = codeInRows(text).split(/\r?\n/);
+  const pairs = readClosingPairs(shown.slice(shown.findLastIndex(isClosingWord) + 1).map(closingRow), inPassing);
+  const numbers = pairs.flatMap((pair) => pair.points.map((point) => point.number));
+  const hadExplicitAskLine = numbers.length > 0;
+  const keepsNumbers = pairs.filter((pair) => pair.points.length).length === 1 && !numbers.includes(null) && new Set(numbers).size === numbers.length;
 
   const items: NeedsOperatorItem[] = [];
-  /** The words behind `Needs operator:` and behind its `Default:`, line by line, as `textsOf` takes them. */
-  let currentAsk: string[] | null = null;
-  let currentDef: string[] | null = null;
-  let askIsOver = false;
-  let hadExplicitAskLine = false;
-  let goesOn = false;
-
-  const pushAskWithDefault = (rawAsk: string, rawDef: string | null) => {
-    const ask = resolveDeicticAskText(rawAsk, text, fallbackGrantContext);
-    const defInfo = classifyDefaultAction(rawDef, ask);
-    if (!defInfo.hasDefault && isInformationalOnlyAsk(ask)) return;
+  /** What stands above the first question. The page shows the questions in place of all these lines, so no word may be lost. */
+  const above: string[] = [];
+  const addWords = (to: NeedsOperatorItem | undefined, lines: readonly (string | null | undefined)[]) => {
+    const words = lines.filter((line) => line === '' || (line && !isBareNothing(line))).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (!to) above.push(words);
+    else if (words) to.beside = to.beside ? `${to.beside}\n\n${words}` : words;
+  };
+  const addPoint = (point: ClosingPoint, { intro, defaultIntro, isChoice }: ClosingPair) => {
+    if (isNothing([point.ask, ...point.more].join(' '), point.said)) {
+      return addWords(items.at(-1), [...point.lines, point.rawDefault && !isBareNothing(point.rawDefault) ? `Default: ${point.rawDefault}` : null]);
+    }
+    const ask = resolveDeicticAskText(behindNothing(point.ask), text, fallbackGrantContext);
+    const defInfo = classifyDefaultAction(point.rawDefault, [ask, ...point.more].join(' '));
+    if (!defInfo.hasDefault && isInformationalOnlyAsk([ask, ...point.more].join('\n').replace(/^- /gm, ''))) return addWords(items.at(-1), point.lines);
+    const context = [intro, ...point.more, defaultIntro && `Default: ${defaultIntro}`].filter(Boolean).join('\n');
+    // A question without a time of its own has the one that stands around it. What one can choose has times of its own.
+    const own = itemDeadline(ask, point.rawDefault, anchorIso);
+    const around = own.deadlinePkt || !context
+      ? own : itemDeadline([...(isChoice ? [] : point.more), intro ?? ''].join('\n'), defaultIntro, anchorIso);
     items.push({
-      itemNumber: items.length + 1,
+      itemNumber: keepsNumbers ? point.number! : items.length + 1,
       ask,
+      ...(context ? { context } : {}),
       defaultAction: defInfo.defaultAction,
       hasDefault: defInfo.hasDefault,
-      ...defaultNote(rawDef),
+      ...defaultNote(point.rawDefault),
       reversible: defInfo.reversible,
-      ...itemDeadline(ask, rawDef, anchorIso),
+      ...(around.deadlinePkt ? around : own),
     });
+    addWords(items.at(-1), point.beside);
   };
-
-  const flushCurrent = () => {
-    const before = items.length;
-    const asks = currentAsk ? textsOf(currentAsk) : [];
-    const defaults = currentDef ? textsOf(currentDef) : [];
-    const shared = defaults.join('; ') || null;
-    const own = defaults.length > 1 ? defaults : splitInlineNumbered(shared ?? '') ?? [];
-    hadExplicitAskLine ||= asks.some(Boolean);
-    asks.forEach((ask, at) => {
-      // One default is for every point of a list.
-      if (!isNoOpAsk(ask)) pushAskWithDefault(ask, asks.length > 1 && own.length === asks.length ? own[at] : shared);
-    });
-    if (shared && items.length === before) goesOn ||= namesStep(shared);
-    currentAsk = null;
-    currentDef = null;
-    askIsOver = false;
-  };
-  const asksNothing = () => !currentAsk || textsOf(currentAsk).every(isNoOpAsk);
-  const saysNothing = (def: string[]) => /^(?:none|nothing|wait)?\W*$/i.test(plainDefault(textsOf(def).join(' ')));
-
-  for (let i = stateIdx + 1; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line) {
-      if (currentDef?.some(Boolean)) flushCurrent();
-      continue;
-    }
-    if (/^---+$/.test(line) || line === 'NEEDS YOU' || line === 'DONE' || line === 'RUNNING' || line === 'FAILED') {
-      flushCurrent();
-      continue;
-    }
-    const askMatch = line.match(/^Needs operator:\s*(.*)$/i);
-    if (askMatch) {
-      flushCurrent();
-      currentAsk = [askMatch[1].trim()];
-      continue;
-    }
-    const defMatch = line.match(/^Default:\s*(.*)$/i);
-    if (defMatch) {
-      currentDef = [...(currentDef ?? []), defMatch[1].trim()];
-      continue;
-    }
-    if (currentDef !== null) {
-      // Preserve wrapped continuation lines of Default: (e.g. "Default: Save a draft\nand email the team when ready").
-      // Right under "Default: none" can stand where the work is, which is no part of it when nothing is asked.
-      if (!(asksNothing() && saysNothing(currentDef) && isPlace(line))) currentDef.push(raw[i]);
-      continue;
-    }
-    if (currentAsk !== null) {
-      // An ask that stands below its line ends with a blank one, unless its list goes on after that.
-      const top = currentAsk[0] ? undefined : currentAsk[1];
-      const isInList = top !== undefined && POINT.test(top) && (POINT.test(raw[i]) || raw[i].search(/\S/) > top.search(/\S/));
-      askIsOver ||= top !== undefined && !lines[i - 1] && !isInList;
-      if (!askIsOver) currentAsk.push(raw[i]);
-    }
+  for (const pair of pairs) {
+    for (const point of pair.points) addPoint(point, pair);
+    addWords(items.at(-1), pair.rest);
   }
-  flushCurrent();
+  if (items.length && above.some(Boolean)) items[0].beside = [...above, items[0].beside].filter(Boolean).join('\n\n');
+  // That far up the word can also be a heading, so it counts only with several questions below it.
+  if (items.length < 2 && lines.slice(stateIdx).join('\n').length > CLOSING_CHARS) return null;
 
   // Upgrade single-summary closing block into granular per-decision items when body or inline text enumerates them
-  if (state === 'NEEDS YOU' && items.length <= 1 && !(hadExplicitAskLine && items.length === 0)) {
+  if (items.length === 1 ? state !== 'FAILED' : state === 'NEEDS YOU' && !items.length && !hadExplicitAskLine) {
     const closingAsk = items[0]?.ask ?? null;
     const closingDef = items[0]?.defaultAction ?? '';
     const closingDeadlinePkt = items[0]?.deadlinePkt ?? null;
     const closingDeadlineAt = items[0]?.deadlineAt ?? null;
+    /** What stands with the closing ask goes on to the last one that is made of it. */
+    const keepWords = (last: NeedsOperatorItem, more: string[] = []) => {
+      if (items[0]?.context) last.context = [last.context, items[0].context].filter(Boolean).join('\n');
+      addWords(last, [items[0]?.beside, ...more]);
+    };
     // "Use the defaults above" says nothing about a question that has none.
     const closingNote = pointsToOtherDefaults(items[0]?.defaultNote) ? undefined : items[0]?.defaultNote;
 
     // 1. Check inline numbered asks like "(1) ...; (2) ..."
-    if (closingAsk) {
-      const inlineAsks = splitInlineNumbered(closingAsk);
-      if (inlineAsks && inlineAsks.length >= 2) {
-        const inlineDefs = closingDef ? splitInlineNumbered(closingDef) : null;
-        const commonDeadline = !inlineDefs && !inlineAsks.some((line) => itemDeadline(line, null).deadlinePkt);
-        const expanded: NeedsOperatorItem[] = [];
-        for (let i = 0; i < inlineAsks.length; i++) {
-          const subAsk = inlineAsks[i];
-          if (isNoOpAsk(subAsk)) continue;
-          const subRawDef = inlineDefs ? (inlineDefs[i] ?? null) : null;
-          const defInfo = classifyDefaultAction(subRawDef, subAsk);
-          if (!defInfo.hasDefault && isInformationalOnlyAsk(subAsk)) continue;
-          const own = itemDeadline(subAsk, subRawDef, anchorIso);
-          const inherit = !own.deadlinePkt && commonDeadline;
-          expanded.push({
-            itemNumber: i + 1,
-            ask: subAsk,
-            defaultAction: defInfo.defaultAction,
-            hasDefault: defInfo.hasDefault,
-            ...defaultNote(subRawDef ?? closingNote),
-            reversible: defInfo.reversible,
-            deadlinePkt: inherit ? closingDeadlinePkt : own.deadlinePkt,
-            deadlineAt: inherit ? closingDeadlineAt : own.deadlineAt,
-          });
+    const inline = closingAsk ? inlineNumbered(closingAsk) : null;
+    if (inline) {
+      const inlineAsks = inline.parts;
+      const given = closingDef ? inlineNumbered(closingDef) : null;
+      // One default is for all of them, and so is a list that has more defaults than there are questions.
+      const inlineDefs = given && given.parts.length <= inlineAsks.length ? given.parts : null;
+      const left = inlineDefs && given?.lead ? [`Default: ${given.lead}`] : [];
+      const commonDeadline = !inlineDefs && !inlineAsks.some((line) => itemDeadline(line, null).deadlinePkt);
+      const expanded: NeedsOperatorItem[] = [];
+      for (let i = 0; i < inlineAsks.length; i++) {
+        const subAsk = inlineAsks[i];
+        const subRawDef = inlineDefs ? (inlineDefs[i] ?? null) : closingDef || null;
+        const defInfo = classifyDefaultAction(subRawDef, subAsk);
+        if (isNothing(subAsk) || (!defInfo.hasDefault && isInformationalOnlyAsk(subAsk))) {
+          left.push(subAsk, inlineDefs?.[i] && !isBareNothing(inlineDefs[i]) ? `Default: ${inlineDefs[i]}` : '');
+          continue;
         }
-        if (expanded.length >= 2) {
-          return { state, items: expanded, hadExplicitAskLine };
-        }
+        const own = itemDeadline(subAsk, subRawDef, anchorIso);
+        const inherit = !own.deadlinePkt && commonDeadline;
+        expanded.push({
+          itemNumber: i + 1,
+          ask: subAsk,
+          ...(inline.lead ? { context: inline.lead } : {}),
+          defaultAction: defInfo.defaultAction,
+          hasDefault: defInfo.hasDefault,
+          ...defaultNote(subRawDef ?? closingNote),
+          reversible: defInfo.reversible,
+          deadlinePkt: inherit ? closingDeadlinePkt : own.deadlinePkt,
+          deadlineAt: inherit ? closingDeadlineAt : own.deadlineAt,
+        });
+      }
+      if (expanded.length >= 2) {
+        keepWords(expanded.at(-1)!, left);
+        return { state, items: expanded, hadExplicitAskLine };
       }
     }
 
     // 2. Check numbered decision blocks in the message body before the closing block
-    const beforeLines = tail.split(/\r?\n/).slice(0, stateIdx).join('\n');
-    const bodyBeforeClosing = cleaned.slice(0, tailOffset) + beforeLines;
-    const bodyDecisions = extractBodyNumberedDecisions(
+    const bodyBeforeClosing = cleaned.slice(0, tailOffset) + lines.slice(0, stateIdx).join('\n');
+    const bodyDecisions = state !== 'NEEDS YOU' ? null : extractBodyNumberedDecisions(
       bodyBeforeClosing,
       closingAsk,
       closingDeadlinePkt,
@@ -2559,11 +2482,14 @@ export function parseClosingBlock(
       anchorIso
     );
     if (bodyDecisions && bodyDecisions.length >= 1) {
+      keepWords(bodyDecisions.at(-1)!);
       return { state, items: bodyDecisions, hadExplicitAskLine };
     }
   }
 
-  return { state, items, hadExplicitAskLine, ...(goesOn && !items.length ? { goesOn } : {}) };
+  // Where nothing is asked, the default can still say what the agent does next.
+  const goesOn = !items.length && pairs.some((pair) => pair.defaults.some((said) => namesStep(withoutPlaces(said))));
+  return { state, items, hadExplicitAskLine, ...(goesOn ? { goesOn } : {}) };
 }
 
 const STATE_LINE = /^\s*(\*\*)?(?:NEEDS YOU|DONE|RUNNING|FAILED)\1\s*$/;
@@ -2595,14 +2521,14 @@ export function withoutClosingLines(draft: string, endsMessage = false): string 
   return draft.split('\n').slice(0, end).join('\n').trim();
 }
 
-const CLOSING_LINE = /^\s*(?:(?:[-*\u2022]|#{1,6})\s+)?(?:\*\*)?(?:Needs operator|Default)(?:\*\*)?:/i;
+const CLOSING_LABEL = /^\s*(?:(?:[-*\u2022]|#{1,6})\s+)?(?:\*\*)?(?:Needs operator|Default)(?:\*\*)?:(?:\*\*)?/i;
 
-/** What the agent says above its closing lines, and what below them. */
+/** What the agent says above its closing word, and what below it. */
 export function besideClosing(text: string): string[] {
   const lines = text.split('\n');
   const seen = text.replace(FENCED_CODE, (code) => code.replace(/[^\n]/g, 'x')).split('\n');
   const at = seen.findLastIndex((line) => STATE_LINE.test(line));
-  return at < 0 ? [text] : [lines.slice(0, at), lines.slice(at + 1).filter((line) => !CLOSING_LINE.test(line))].map((part) => part.join('\n'));
+  return at < 0 ? [text] : [lines.slice(0, at), lines.slice(at + 1).map((line) => line.replace(CLOSING_LABEL, ''))].map((part) => part.join('\n'));
 }
 
 /** A draft in an agent's message. `raw` still has the closing lines, as older versions stored it. One that was cut ends with the mark of that. */

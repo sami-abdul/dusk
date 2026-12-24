@@ -57,6 +57,12 @@ const mixed = card([
 ]);
 
 describe('row models', () => {
+  it('keep what stands beside an ask apart from its context', () => {
+    const [row, plain] = buildRowModels(card([item('Pick the retry count', { context: 'For the import.', beside: ' The tests are green. ' }), item('Pick a colour', { beside: null })]));
+    expect([row.context, row.beside]).toEqual(['For the import.', 'The tests are green.']);
+    expect([plain.context, plain.beside]).toEqual([null, undefined]);
+  });
+
   it('offers only the choices the server accepts for each kind of item', () => {
     const [safe, irreversible, open] = buildRowModels(mixed);
     expect(safe.accept).toBe('default');

@@ -372,8 +372,12 @@ const LOOK = any(...[
   'any (?:feedback|thoughts|comments)\\b', '(?:tell me|let me know) (?:what you think|how (?:it|this|that) (?:looks|feels|works|goes))\\b',
   '.*\\b(?:wait(?:ing)?|need|like|want)\\b.{0,20}\\byour (?:\\w+ )?(?:review|look|feedback|tests?|testing|opinion|thoughts|comments)\\W*$',
 ].map((wish) => `^(?:(?:and|so|but|then|now|please|just) )*(?:${wish})`));
-/** With a choice in it, something to send, or what the agent does next, that is more than a look. */
-const MORE_THAN_LOOK = /\b(?:which|or|should|(?:send|give|show) me|(?:and|so|then|before|when|until) (?:i|we)|(?:i|we) can|can (?:i|we))\b/;
+/** With a choice in it, something to do, send or say, or what the agent does next, that is more than a look. */
+const MORE_THAN_LOOK = any(
+  '\\b(?:which|or|should|(?:send|give|show) me|(?:and|so|then|before|when|until) (?:i|we)|(?:i|we) can|can (?:i|we))\\b',
+  '\\b(?:approve|confirm|merge|sign|pay|fill in|choose|pick|decide|publish|deploy|delete|reply|answer)\\b',
+  '\\b(?:tell me|let me know) (?!what you (?:think|like)|what (?:is|to|should)|how|if|whether|that|about|your (?:thoughts|opinion))',
+);
 
 /** What says that the asked work is not done, in the first paragraph of a message. */
 const OPEN = any(
