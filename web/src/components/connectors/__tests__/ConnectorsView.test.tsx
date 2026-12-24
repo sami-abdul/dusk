@@ -166,11 +166,10 @@ describe('Connectors in Settings', () => {
     expect([opened(), page.tools().row('jira').values]).toEqual([['jira'], { apiKey: 'half a k' }]);
     // Each time it came into view.
     expect(requestAnimationFrame).toHaveBeenCalledTimes(4);
-    // The row of WhatsApp opens itself, so it begins anew when it is asked for.
-    await page.change({ openTool: 'whatsapp', visit: 5 });
+    // The row of WhatsApp opens itself, and is the same row all the time.
     const row = (page.slot() as ReactElement).key;
-    await page.change({ openTool: 'whatsapp', visit: 6 });
-    expect((page.slot() as ReactElement).key).not.toBe(row);
+    await page.change({ openTool: 'whatsapp', visit: 5 });
+    expect([hasAttr(page.slot(), 'visit', 5), (page.slot() as ReactElement).key]).toEqual([true, row]);
   });
 
   it('leads to the note about WhatsApp on a computer that is no Mac', async () => {

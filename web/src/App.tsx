@@ -289,7 +289,7 @@ export function App() {
   }, []);
   // The part of Settings that a card, Health or Search asked for; cleared on leaving Settings.
   const [settingsFocus, setSettingsFocus] = useState<SettingsPart | null>(null);
-  // Goes up each time something opens a place in Settings, so the page also goes there when it is open already.
+  // Goes up each time one of them opens a place in Settings, so the page also goes there when it is open already.
   const [settingsVisit, setSettingsVisit] = useState(0);
   // The tool that a suggestion in the inbox or Health named, for Settings to open at its row.
   const [toolToConnect, setToolToConnect] = useState<string | null>(null);
@@ -297,6 +297,7 @@ export function App() {
     if (view !== 'settings') {
       setSettingsSection('general');
       setSettingsFocus(null);
+      setSettingsVisit(0);
       setToolToConnect(null);
     }
   }, [view]);

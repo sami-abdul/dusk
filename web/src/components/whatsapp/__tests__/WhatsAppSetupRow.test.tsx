@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WhatsAppMacState, WhatsAppSelection, WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
@@ -53,6 +54,30 @@ describe('WhatsApp in setup step 4', () => {
     const html = render('not_opened', { initiallyOpen: true });
     expect(html).toContain('data-whatsapp-panel');
     expect(html).toContain('aria-expanded="true"');
+  });
+
+  it('opens when it is asked for while it is on the page, as it is, and stays with the tools that were not connected', async () => {
+    const { api, says } = fakeApi(status('not_connected'));
+    const told = vi.fn();
+    let ask!: (visit: number | undefined) => void;
+    const row = await mount(() => {
+      const [visit, setVisit] = useState<number>();
+      ask = setVisit;
+      return WhatsAppSetupRow({ api, here: true, visit, onConnectedChange: told });
+    });
+    const isOpen = () => Boolean(byType(row.view(), ToolRow).below);
+    expect(isOpen()).toBe(false);
+    await call(ask, 1);
+    expect(isOpen()).toBe(true);
+    // Another tool is asked for, which closes nothing here.
+    await call(ask, undefined);
+    expect(isOpen()).toBe(true);
+    await click(byAttr(byType(row.view(), ToolRow).action, 'data-onb-connect'));
+    await call(ask, 2);
+    expect(isOpen()).toBe(true);
+    says(status('ready', { selection: { allChats: true, chatIds: [] } }));
+    await call(() => (byType(byType(row.view(), ToolRow).below, WhatsAppPanel).wa as WhatsAppControl).check());
+    expect(told).toHaveBeenLastCalledWith(true, false);
   });
 
   it('connects and changes nothing in a replay of setup', async () => {

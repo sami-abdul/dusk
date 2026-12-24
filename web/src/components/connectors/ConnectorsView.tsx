@@ -194,8 +194,8 @@ const ROW_FRAMES = 120;
 export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool = null, visit = 0, toolsApi, accountsApi = connectorsApi }: ConnectorsViewProps) {
   const tools = useTools({ api: toolsApi });
   const { overview, picked, errors, choose, leftovers, removeLeftover } = useAccounts(accountsApi);
-  // Its row opens itself, because what to do about it stands in its panel. For that it is drawn anew, which keeps its step and its picks.
-  const whatsapp = useWhatsAppSlot(tools.places, openTool === 'whatsapp' ? { initiallyOpen: true } : {}, openTool === 'whatsapp' ? visit : null);
+  // Its row opens itself, because what to do about it stands in its panel.
+  const whatsapp = useWhatsAppSlot(tools.places, openTool === 'whatsapp' ? { initiallyOpen: true, visit } : {});
   const place = tools.setup ? computerWords(tools.setup.computer, onDuskComputer()) : 'this computer';
   const services = tools.services ?? [];
   const connected = services.filter((s) => toolState(s) === 'connected').length + (whatsapp.connected ? 1 : 0);

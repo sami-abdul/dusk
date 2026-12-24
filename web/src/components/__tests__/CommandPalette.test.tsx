@@ -35,7 +35,7 @@ const card = (id: string, status: InboxCard['status'], more: Partial<InboxCard> 
   sender: null, threadId: null, threadTitle: null, askMessageId: null, updatedAt: '2026-12-24T09:00:00.000Z', ...more,
 }) as unknown as InboxCard;
 
-async function open(projects: DashboardSnapshot['projects'], threads: string[] = [], more: Partial<DashboardSnapshot> = {}) {
+async function open(projects: DashboardSnapshot['projects'], threads: string[] = [], more: Partial<DashboardSnapshot> = {}, dark = false) {
   const snapshot = {
     workspaces: [{ id: 'work', label: 'Work' }],
     workstreams: threads.map((title) => ({ id: title, title, workspace: 'work' })),
@@ -46,7 +46,7 @@ async function open(projects: DashboardSnapshot['projects'], threads: string[] =
     setOpen = change;
     tree = CommandPalette({
       open, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard, onSelectComms: nothing,
-      onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing, onOpenSettings, onShowShortcuts: nothing, onToggleTheme: nothing,
+      onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing, onOpenSettings, onShowShortcuts: nothing, dark, onToggleTheme: nothing,
     });
     return null;
   }
@@ -301,9 +301,21 @@ describe('the command palette', () => {
       inbox: 'screen:inbox', messages: 'screen:comms', health: 'screen:health', alerts: 'settings:alerts', notifications: 'settings:alerts',
       'quiet hours': 'settings:alerts', devices: 'settings:signed-in', automation: 'settings:tidying', dictation: 'settings:voice', tour: 'settings:setup',
       'dark mode': 'act_theme', shortcuts: 'act_shortcuts', sync: 'act_sync', history: 'act_history', new: 'act_new_workstream',
+      'priority & noise rules': 'settings:rules',
     };
     await saying(Object.keys(named));
     for (const [word, place] of Object.entries(named)) expect([word, (await first(word)).id]).toEqual([word, place]);
+  });
+
+  it('puts the switch of the colours first for the mode that it brings, not for the one that is on', async () => {
+    const cards = [card('Try the dark mode', 'open'), card('Try the light mode', 'open')];
+    for (const dark of [false, true]) {
+      await open([], [], { cards }, dark);
+      await typeWords('light mode');
+      expect(Object.keys(shown())).toEqual(dark ? ['act_theme', 'Try the light mode'] : ['Try the light mode', 'act_theme']);
+      await typeWords('dark mode');
+      expect(Object.keys(shown())).toEqual(dark ? ['Try the dark mode', 'act_theme'] : ['act_theme', 'Try the dark mode']);
+    }
   });
 
   it('finds a command by one letter only when its name begins with it', async () => {

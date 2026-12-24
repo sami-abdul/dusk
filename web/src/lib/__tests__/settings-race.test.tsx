@@ -737,6 +737,21 @@ describe('tidying that ran or was changed elsewhere', () => {
     expect(methods()).toEqual(['GET', 'PATCH', 'GET']);
   });
 
+  it('is asked for again when a save made the read of it old and was then refused', async () => {
+    await mount(answer(known));
+    const read = holdResponse();
+    await state(at(2));
+    let refuse!: (res: Response) => void;
+    http.mockReturnValueOnce(new Promise<Response>((resolve) => { refuse = resolve; }));
+    await interval();
+    await read({ settings: { ...paused, updatedAt: at(2) } });
+    expectSettings(true, 30);
+    http.mockResolvedValueOnce(answer({ ...paused, updatedAt: at(2) }));
+    await act(async () => refuse(Response.json({ error: 'Invalid change' }, { status: 400 })));
+    expectSettings(false, 30);
+    expect(methods()).toEqual(['GET', 'GET', 'PATCH', 'GET']);
+  });
+
   it('keeps the Retry of a change that is not saved, and drops it once the server has the change', async () => {
     await mount(answer(known));
     http.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(answer(known));

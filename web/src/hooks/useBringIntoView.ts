@@ -2,26 +2,30 @@ import { useEffect, type RefObject } from 'react';
 
 /** The room left above the part, in pixels. */
 const ROOM_ABOVE = 16;
-/** Until then what loads above the part may still push it down. */
-const SETTLED_MS = 3_000;
+/** Until then what loads above the part may still push it down. A read can take this long. */
+const SETTLED_MS = 15_000;
 const ACTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
 /**
  * Brings the part of a page with this mark to the top and gives it the keyboard, so that Tab goes on from there.
- * It is kept there while the page loads, until the person does something. Another `visit` brings the same part back.
+ * It waits for a part that comes later, and holds it there while the page loads. As soon as the person does something on
+ * the page it leaves everything as it is. Another `visit` brings the part back.
  */
 export function useBringIntoView(page: RefObject<HTMLElement | null>, mark: string | null, visit: number): void {
   useEffect(() => {
     const scroller = page.current;
-    const part = mark && scroller?.querySelector<HTMLElement>(`[${mark}]`);
-    if (!scroller || !part) return;
+    if (!scroller || !mark) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const show = () => {
+      const part = scroller.querySelector<HTMLElement>(`[${mark}]`);
+      if (!part) return;
       scroller.scrollTop += part.getBoundingClientRect().top - scroller.getBoundingClientRect().top - ROOM_ABOVE;
+      if (timer) return;
+      timer = setTimeout(stop, SETTLED_MS);
+      part.tabIndex = -1;
+      part.style.outline = 'none';
+      part.focus({ preventScroll: true });
     };
-    show();
-    part.tabIndex = -1;
-    part.style.outline = 'none';
-    part.focus({ preventScroll: true });
     const watch = new ResizeObserver(show);
     for (const child of scroller.children) watch.observe(child);
     const stop = () => {
@@ -29,8 +33,8 @@ export function useBringIntoView(page: RefObject<HTMLElement | null>, mark: stri
       clearTimeout(timer);
       for (const act of ACTS) scroller.removeEventListener(act, stop);
     };
-    const timer = setTimeout(stop, SETTLED_MS);
     for (const act of ACTS) scroller.addEventListener(act, stop, { passive: true });
+    show();
     return stop;
   }, [page, mark, visit]);
 }

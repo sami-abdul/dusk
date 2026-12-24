@@ -82,7 +82,7 @@ const SETTINGS_PLACES: Place<SettingsPlace>[] = [
     to: 'tidying', label: 'Tidying', line: 'What clears your inbox by itself, how often and with which plan', names: ['automation'],
     about: 'plan schedule cleanup reconcile maintenance',
   },
-  { to: 'rules', label: 'Rules for cards', line: 'Which cards are urgent and which stay hidden', names: [], about: 'priority noise hide' },
+  { to: 'rules', label: 'Rules for cards', line: 'Which cards are urgent and which stay hidden', names: ['priority & noise rules'], about: 'hide' },
   { to: 'voice', label: 'Speak your answers', line: 'Set up dictation', names: ['voice', 'dictation'], about: 'microphone' },
   { to: 'connections', label: 'Connections', line: 'The machines that feed your inbox', names: [], about: 'machines computers t3 environments tailscale pair' },
   { to: 'connectors', label: 'Connectors', line: 'What needs you in GitHub, Slack and your other tools', names: [], about: 'tools accounts sign in' },
@@ -319,7 +319,7 @@ export function CommandPalette({
         command(names, about, { id: `settings:${to}`, group: 'Settings', label, sublabel: line, icon: Settings, onSelect: pick(() => onOpenSettings(to)) });
       }
       if (onToggleTheme) {
-        command(['dark mode', 'light mode', 'theme'], 'night colors colours', {
+        command([dark ? 'light mode' : 'dark mode', 'theme'], 'dark light night colors colours', {
           id: 'act_theme', group: 'Action', label: themeWords(dark), sublabel: 'In this browser', icon: dark ? Sun : Moon, onSelect: pick(onToggleTheme),
         });
       }

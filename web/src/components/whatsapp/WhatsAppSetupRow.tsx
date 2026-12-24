@@ -12,6 +12,8 @@ export interface WhatsAppSetupRowProps {
   api?: WhatsAppApi;
   here?: boolean;
   initiallyOpen?: boolean;
+  /** Another number opens the row, as when Search leads to it while it is on the page. */
+  visit?: number;
   /** A state already known, such as in a render test. */
   initial?: WhatsAppView | null;
   /** Told whenever the row turns connected or not, and whether that was so before anything was done here. */
@@ -29,7 +31,7 @@ export type Saver = () => Promise<boolean>;
  * picks, and a page that was loaded again in the middle of the steps opens it by itself.
  */
 export function WhatsAppSetupRow({
-  previewText = null, api, here = onDuskMac(), initiallyOpen, initial = null, onConnectedChange, saver,
+  previewText = null, api, here = onDuskMac(), initiallyOpen, visit, initial = null, onConnectedChange, saver,
 }: WhatsAppSetupRowProps) {
   const [open, setOpen] = useState(() => initiallyOpen ?? (previewText === null && storedStep() !== null));
   const wa = useWhatsApp({ api, open: open && previewText === null, initial });
@@ -43,6 +45,14 @@ export function WhatsAppSetupRow({
   const row = useRef<HTMLLIElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const used = useRef(open);
+  const [visited, setVisited] = useState(visit);
+  if (visit !== visited) {
+    setVisited(visit);
+    if (visit !== undefined) {
+      used.current = true;
+      setOpen(true);
+    }
+  }
   // Unknown until the first answer. Off the Mac there is nothing to connect, so setup does not offer it.
   const onMac = status !== null && status.state !== 'not_mac';
   useEffect(() => {

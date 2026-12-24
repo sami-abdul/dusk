@@ -134,8 +134,8 @@ const activeWrites = new Map<number, ActiveWrite>();
 const activeReads = new Set<number>();
 const supersededWrites: SupersededWrite[] = [];
 let activeView: SettingsViewSubscriber | null = null;
-/** When tidying changed elsewhere, if the page heard of it while it was reading or saving itself. */
-let heardMeanwhile = '';
+/** When tidying changed elsewhere, until a read that began after that is done. */
+let changedElsewhere = '';
 
 function snapshotBusyKeys(): Set<string> {
   const keys = new Set<string>();
@@ -167,7 +167,7 @@ export function resetAutomationSettingsCoordinatorForTest(): void {
   activeReads.clear();
   supersededWrites.length = 0;
   activeView = null;
-  heardMeanwhile = '';
+  changedElsewhere = '';
 }
 
 function beginWrite(key: string, mutation: SettingsMutation): number {
@@ -196,8 +196,6 @@ function reconcileSupersededIfSettled(): void {
   const view = activeView;
   const current = view?.getSettings() ?? null;
   if (!view || !current) return;
-  const older = (current.updatedAt ?? '') < heardMeanwhile;
-  heardMeanwhile = '';
   const changes = supersededWrites.splice(0);
   const needsRefresh = changes.some((entry) =>
     entry.mutation === 'run'
@@ -205,7 +203,7 @@ function reconcileSupersededIfSettled(): void {
       : !matchesPatch(current, entry.mutation)
   );
   if (!needsRefresh) {
-    if (older) readQuietly();
+    if (changedElsewhere > (current.updatedAt ?? '')) readQuietly();
     return;
   }
   const unmatchedUncertain = changes.find(
@@ -229,6 +227,7 @@ async function loadAutomationSettings(
   const readSeq = ++nextSettingsSeq;
   latestReadSeq = readSeq;
   activeReads.add(readSeq);
+  const known = changedElsewhere;
   // Kept from the start, so a read that overtakes this check can take it over.
   if (pending) activePendingVerify = pending;
   if (!opts?.keepExistingNotice) {
@@ -249,6 +248,7 @@ async function loadAutomationSettings(
       reconcileSupersededIfSettled();
       return;
     }
+    if (changedElsewhere === known) changedElsewhere = '';
     const view = activeView;
     if (!view) return;
     view.applySettings(data);
@@ -280,6 +280,8 @@ async function loadAutomationSettings(
       reconcileSupersededIfSettled();
       return;
     }
+    // The next state names it again.
+    if (changedElsewhere === known) changedElsewhere = '';
     const view = activeView;
     if (!view) return;
     if (opts?.quiet) {
@@ -306,8 +308,8 @@ const readQuietly = () => void loadAutomationSettings(activePendingVerify ?? und
 
 /** Reads them again, without a word, because they changed elsewhere. What the page itself reads or saves comes first. */
 function followAutomationSettings(changedAt: string): void {
-  if (activeWrites.size > 0 || hasCurrentActiveRead()) heardMeanwhile = changedAt;
-  else readQuietly();
+  changedElsewhere = changedAt;
+  if (activeWrites.size === 0 && !hasCurrentActiveRead()) readQuietly();
 }
 
 async function saveAutomationPatch(
@@ -471,7 +473,7 @@ export interface AutomationSettingsViewProps {
   part?: SettingsPart | null;
   /** The tool whose row Connectors opens at, as a suggestion in the inbox asks. */
   openTool?: string | null;
-  /** Another number each time one of these three is asked for. Then an open page goes there and keeps what was begun on it. */
+  /** Goes up each time one of these three is asked for. Then an open page goes there, and keeps what was begun on it. */
   visit?: number;
 }
 
@@ -603,14 +605,15 @@ export function AutomationSettingsView({
     [settings]
   );
 
-  // The plans bring themselves into view, once they are read. What stands from tidying on down waits for its settings.
   const page = useRef<HTMLDivElement>(null);
-  // A tab that is asked for shows from its top, wherever the page was.
+  // A tab that is asked for shows from its top, wherever the page was, and has the keyboard. A part or a tool then takes both.
   useEffect(() => {
-    if (page.current) page.current.scrollTop = 0;
+    if (!visit || !page.current) return;
+    page.current.scrollTop = 0;
+    page.current.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
   }, [visit]);
-  const waits = loading && (part === 'tidying' || part === 'rules' || part === 'voice');
-  useBringIntoView(page, part && part !== 'tidying-plan' && !movedOn && !waits ? SETTINGS_PARTS[part] : null, visit);
+  // The plans bring themselves into view, once they are read.
+  useBringIntoView(page, part && part !== 'tidying-plan' && !movedOn ? SETTINGS_PARTS[part] : null, visit);
 
   const runAllBusy = busyKeys.has('run-all');
   const intervalConfirm = actions.getConfirmation('interval');
