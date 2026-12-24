@@ -116,6 +116,25 @@ describe('The page while it is refused', () => {
     expect(http).toHaveBeenCalledTimes(3);
   });
 
+  it('lets go of a question that is under way when somebody signs in', async () => {
+    vi.useFakeTimers();
+    await open();
+    await refused(FOR_NOW);
+    let signal: AbortSignal | undefined;
+    http.mockImplementationOnce((_url, init) => new Promise((_answer, fail) => {
+      signal = init!.signal!;
+      signal.addEventListener('abort', () => fail(signal!.reason));
+    }));
+    await wait(5_000);
+    expect(signal?.aborted).toBe(false);
+    await call(page.carryOn);
+    expect(signal?.aborted).toBe(true);
+    http.mockClear();
+    await wait(60_000);
+    expect(http).not.toHaveBeenCalled();
+    expect(page).toMatchObject({ refused: false, waits: false });
+  });
+
   it('stops asking once the answer is no, and then keeps nothing', async () => {
     vi.useFakeTimers();
     await open();

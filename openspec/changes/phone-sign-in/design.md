@@ -6,7 +6,9 @@ An https address in the settings file goes first. Then comes the one Tailscale c
 
 Nothing about the found address is stored. Dusk asks Tailscale each time the screen with the code opens, and when a request comes for a `.ts.net` name it does not know, at most once in five seconds. So the phone still gets in after a restart, and a machine that got a new name is found by it. The found address joins the hosts and origins the server answers to, and the one before it leaves them. The name has to be the one the machine has now: Tailscale keeps old names in its serve settings.
 
-Funnel puts an address on the open internet. Such an address is never offered and never let in by itself.
+Funnel puts an address on the open internet. Such an address is never let in by itself, and never offered to a phone, also when the settings name it.
+
+An alert leads to a path without a host. The address in the settings can be one that only this computer opens, while the phone came in at the one Tailscale carries.
 
 ## Who is let in
 
@@ -41,6 +43,8 @@ Cookies do not know ports. Another service on the same name, such as one that Ta
 
 Ten wrong tries in a minute close the typed way for the visitor who made them, and a hundred for everybody. A visitor is the address that the proxy on this computer names, or the one the connection comes from.
 
+A proxy on another computer names its visitors too, but it cannot be told from somebody who writes such names himself. So the people behind it are told apart, one of them cannot keep the others out, and all the names from one address have a hundred tries together.
+
 A stranger can use up the hundred. So two ways stay open. The link's own code never counts and is never closed, since nobody can guess 32 random bytes. A person at the computer itself has a count of their own, so they can always sign in there and show a new code.
 
 A wrong token in the `Authorization` header counts per visitor too. Otherwise the limit on the sign-in route would have a way around it.
@@ -49,13 +53,13 @@ A wrong token in the `Authorization` header counts per visitor too. Otherwise th
 
 The row goes. `LivePages` ends every open page that the rule would not let in now, alerts stop because the same rule is asked before each one, and the next request gets 401.
 
-On a copy without an access token the owner's Tailscale devices need no code. A signed-out phone would walk back in through that door. So signing out also keeps the Tailscale device out that the sign-in was made from or last used from, until it signs in with a new code. Devices that never signed in with a code are not in the list, and Settings says so: remove a lost one in Tailscale.
+On a copy without an access token the owner's Tailscale devices need no code. A signed-out phone would walk back in through that door. So signing out also keeps the Tailscale device out that the sign-in was made from or last used from, until it signs in with a new code. When Tailscale was silent at the sign-in, Dusk asks again at the phone's next request, until it knows the device. Devices that never signed in with a code are not in the list, and Settings says so: remove a lost one in Tailscale.
 
 ## Nothing stays on the phone
 
 At the first refusal the page forgets what it holds: the storage of the tab and of the browser except the choice of light or dark, every cache, and the alerts that still stand on the phone. Then it loads itself again, which is the one sure way to empty its memory, and shows the sign-in. Answers of the API are marked `no-store`, media too, so the browser keeps none either.
 
-The page does this only when the server says so, with `x-keep-nothing` on its 401. Four refusals carry no such mark, because they are no signing out, and typed text has to survive them:
+The page does this only when the server says so, with `x-keep-nothing` on its 401. The server says it to a browser that brings the cookie of a sign-in that has ended, among others. So when such a browser gets in another way, because Tailscale gives it to the owner, the server takes the old cookie from it. Four refusals carry no such mark, because they are no signing out, and typed text has to survive them:
 
 - Tailscale did not answer, so nobody knows whose device it is. This 401 carries `Retry-After`. The page asks again by itself and opens as soon as it is let in.
 - The browser still brings the cookie from before this update.

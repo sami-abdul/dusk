@@ -63,7 +63,8 @@ export class OwnAddress {
     if (set?.protocol === 'https:' && !set.hostname.endsWith('.ts.net')) return { address: set.origin };
     const served = await this.look();
     if (served.state === 'served') return { address: served.addresses[0] };
-    if (set) return { address: set.origin };
+    // An address that Tailscale opens to the whole internet is not offered, also when the settings name it.
+    if (set && !(served.state === 'public' && set.hostname.endsWith('.ts.net'))) return { address: set.origin };
     switch (served.state) {
       case 'missing': return { missing: { problem: 'tailscale', command: null } };
       case 'offline': return { missing: { problem: 'connection', command: null } };

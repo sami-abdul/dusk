@@ -5,13 +5,13 @@ import { tailscaleBin } from '../adapters/tailscale.js';
 import type { Store } from '../db.js';
 import type { LivePages } from '../live-pages.js';
 import type { OnboardingStore } from '../onboarding/index.js';
-import type { Visitor } from '../own-devices.js';
+import { deviceOf, type Visitor } from '../own-devices.js';
 import type { SyncEngine } from '../sync.js';
 import type { OwnAddress } from './own-address.js';
 import { PhoneCode, sameText } from './phone-code.js';
 import { encodeQr, qrRows } from './qr.js';
 import type { SignIns } from './sign-ins.js';
-import { cameFrom, schemeOf, WrongTries } from './wrong-tries.js';
+import { schemeOf, WrongTries } from './wrong-tries.js';
 
 export interface AccessRouteDeps {
   signIns: SignIns;
@@ -41,10 +41,9 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
     // A page from before the update calls the access token `token`.
     const body = signInRequestSchema.parse(typeof sent.token === 'string' ? { typed: sent.token } : sent);
     // Asked for first: between looking at a code and using it, nobody else may use it.
-    const as = apiToken ? null : (await visitor(req)).as;
-    const who = cameFrom(req);
+    const tailscaleDevice = apiToken ? null : deviceOf(await visitor(req));
     // Nobody can guess the link's code, so it is never closed and never counted.
-    if (body.typed !== undefined && wrong.closed(who)) {
+    if (body.typed !== undefined && wrong.closed(req)) {
       reply.header('Retry-After', '60');
       return reply.code(429).send({ error: 'Too many wrong tries. Wait a minute, then try again.' });
     }
@@ -52,7 +51,7 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
     // A used code still works for the page that used it, whose answer may have got lost, as long as it was not signed out.
     const usable = found && (!found.usedBy || found.usedBy === signIns.madeBy(body.tryId)) ? found : null;
     if (!usable && !(apiToken && body.typed !== undefined && sameText(body.typed, apiToken))) {
-      if (body.typed !== undefined && !found) wrong.add(who);
+      if (body.typed !== undefined && !found) wrong.add(req);
       return reply.code(401).send({
         error: body.link !== undefined || found
           ? 'This code was used already or is too old. Show a new one, then try again.'
@@ -61,8 +60,7 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
     }
     const { device = 'other', browser = 'other' } = body;
     const made = signIns.make({
-      device, browser, tryId: body.tryId, instead: signIns.accepts(req.headers.cookie),
-      tailscaleDevice: as?.kind === 'tailscale' ? as.value : null,
+      device, browser, tryId: body.tryId, instead: signIns.accepts(req.headers.cookie), tailscaleDevice,
     });
     if (usable) code.use(usable, { id: made.id, device, browser });
     if (usable && isPhone(device)) onboarding.phoneSignedIn();

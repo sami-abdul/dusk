@@ -441,8 +441,10 @@ describe('Signing out', () => {
 
   it('stops the alerts of that phone and of no other, with nothing else to clear', async () => {
     const sent: string[] = [];
-    vi.spyOn(webpush, 'sendNotification').mockImplementation(async ({ endpoint }) => {
+    const leadTo = new Set<string>();
+    vi.spyOn(webpush, 'sendNotification').mockImplementation(async ({ endpoint }, payload) => {
       sent.push(endpoint.split('/').at(-1)!);
+      leadTo.add(JSON.parse(String(payload)).url);
       return { statusCode: 201, body: '', headers: {} };
     });
     await start({ apiToken: TOKEN });
@@ -453,6 +455,8 @@ describe('Signing out', () => {
     }
     await post('/api/push/test', {}, withToken);
     expect(sent.sort()).toEqual(['lost', 'other']);
+    // With no host in it, since the address in the settings can be one that no phone opens.
+    expect([...leadTo]).toEqual(['/']);
     const { signIns } = await state(withToken);
     await app().inject({ method: 'DELETE', url: `/api/access/sign-ins/${signIns.find((row) => row.device === 'iphone')!.id}`, headers: withToken });
     sent.length = 0;
@@ -473,6 +477,22 @@ describe('Signing out', () => {
     expect((await get('/api/health', OWNERS_PHONE)).json()).not.toHaveProperty('tailscaleLogin');
     await phoneIn(OWNERS_PHONE);
     expect(await opens(OWNERS_PHONE)).toBe(200);
+  });
+
+  it('keeps it out also when Tailscale did not answer as it signed in', async () => {
+    const tailscaleUrl = `https://${NAME}`;
+    fs.rmSync(at('status.json'));
+    await start({ tailscaleUrl });
+    const phone = await phoneIn(OWNERS_PHONE);
+    const device = () => made!.store.db.prepare('SELECT tailscale_device AS id FROM sign_ins').get()!.id;
+    expect(await opens(phone)).toBe(200);
+    expect(device()).toBeNull();
+    tailnet();
+    now += 6 * SECOND;
+    expect(await opens(phone)).toBe(200);
+    await vi.waitFor(() => expect(device()).toBe('n2CNTRL'));
+    await signOut();
+    expect(await opens(OWNERS_PHONE)).toBe(401);
   });
 
   it('ends a page that this phone opened without its sign-in too', async () => {
@@ -522,6 +542,22 @@ describe('Who is refused and keeps what was typed', () => {
     const cookie = kept(await signIn({ typed: TOKEN }, HERE)).cookie;
     await signOut(withToken);
     expect(await told({ ...HERE, cookie })).toBe('to keep nothing');
+  });
+
+  it('is a browser whose sign-in ended, once it got in another way', async () => {
+    const tailscaleUrl = `https://${NAME}`;
+    await start({ apiToken: TOKEN, tailscaleUrl });
+    const phone = await phoneIn(OWNERS_PHONE, {}, withToken);
+    // All sign-ins end with the token, and Tailscale lets the owner's phone in.
+    await start({ tailscaleUrl });
+    const back = await get('/api/snapshot', phone);
+    expect(back.statusCode).toBe(200);
+    expect(kept(back).all).toEqual([`${phone.cookie.split('=')[0]}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0; Secure`]);
+    // So the browser brings no cookie any more, and an outage of Tailscale is no signing out for it.
+    expect(kept(await get('/api/snapshot', OWNERS_PHONE)).all).toEqual([]);
+    fs.rmSync(at('status.json'));
+    await start({ tailscaleUrl });
+    expect(await told(OWNERS_PHONE)).toBe('to ask again');
   });
 
   it('tells the browser to keep no answer', async () => {
@@ -578,12 +614,29 @@ describe('Guessing is limited and locks nobody out', () => {
     await start({ apiToken: TOKEN });
     for (let i = 0; i < 10; i++) await wrong(via(`198.51.100.${i}, 203.0.113.9`));
     expect((await signIn({ typed: TOKEN }, via('198.51.100.99, 203.0.113.9'))).statusCode).toBe(429);
-    // From another computer the header is only what the visitor wrote.
+  });
+
+  it('tells the visitors of a proxy on another computer apart, and gives them a hundred tries together', async () => {
+    await start({ apiToken: TOKEN });
+    const PROXY = '192.0.2.7';
+    const typed = async (visitor: string, text: string) => (await app().inject({
+      method: 'POST', url: '/api/auth/session', headers: via(visitor), payload: { typed: text }, remoteAddress: PROXY,
+    })).statusCode;
+    const brought = async (visitor: string, token: string, remoteAddress = PROXY) => (await app().inject({
+      method: 'GET', url: '/api/snapshot', headers: { ...via(visitor), authorization: `Bearer ${token}` }, remoteAddress,
+    })).statusCode;
     for (let i = 0; i < 10; i++) {
-      await app().inject({ method: 'POST', url: '/api/auth/session', headers: via(`198.51.100.${i}`), payload: { typed: 'wrong' }, remoteAddress: '192.0.2.7' });
+      await typed('203.0.113.9', 'wrong');
+      await brought('203.0.113.9', 'wrong');
     }
-    const res = await app().inject({ method: 'POST', url: '/api/auth/session', headers: via('198.51.100.200'), payload: { typed: TOKEN }, remoteAddress: '192.0.2.7' });
-    expect(res.statusCode).toBe(429);
+    expect(await typed('203.0.113.9', TOKEN)).toBe(429);
+    expect(await brought('203.0.113.9', TOKEN)).toBe(401);
+    expect(await typed('203.0.113.10', TOKEN)).toBe(200);
+    expect(await brought('203.0.113.10', TOKEN)).toBe(200);
+    // Without a proxy in front, a visitor can write any name there.
+    for (let i = 0; i < 90; i++) await brought(`198.51.100.${i}`, 'wrong');
+    expect(await brought('203.0.113.10', TOKEN)).toBe(401);
+    expect(await brought('203.0.113.10', TOKEN, '192.0.2.8')).toBe(200);
   });
 
   it('counts a wrong token in the header of any request as well, for that visitor alone', async () => {
@@ -659,6 +712,15 @@ describe('The address a phone can open', () => {
     set();
     await start();
     expect(await code()).toEqual({ code: null, missing });
+  });
+
+  it('is never one that is open to the internet, also when the settings name it', async () => {
+    tailnet({ serve: { ...leadsTo(PORT), AllowFunnel: { [`${NAME}:443`]: true } } });
+    await start({ tailscaleUrl: `https://${NAME}` });
+    expect(await address()).toEqual({ problem: 'private', command: 'tailscale serve --bg 8471' });
+    // Another way into the computer is no concern of Tailscale's.
+    await start({ tailscaleUrl: 'http://192.0.2.10:8471' });
+    expect(await address()).toBe('http://192.0.2.10:8471');
   });
 
   it('answers to an address typed by hand on a phone, with no setting and no restart', async () => {

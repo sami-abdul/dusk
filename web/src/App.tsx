@@ -27,7 +27,6 @@ import {
 import { SignInPage } from '@/components/access/SignInPage';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
-import { clearAllSentHistory } from '@/components/composer/useCardReply';
 import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
@@ -1114,10 +1113,7 @@ export function App() {
                 lock={lock!}
                 waits={waits}
                 dark={dark}
-                onSignedIn={() => {
-                  clearAllSentHistory();
-                  carryOn();
-                }}
+                onSignedIn={carryOn}
                 onRetry={carryOn}
               />
             ) : error && !snapshot ? (

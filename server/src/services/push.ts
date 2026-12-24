@@ -210,7 +210,8 @@ export class PushService {
       title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${card.title}`,
       body: card.summary.slice(0, 180),
       cardId: card.id,
-      url: `${this.config.tailscaleUrl}/?card=${encodeURIComponent(card.id)}`,
+      // Without a host, so that it opens where this browser has the app, whatever address that is.
+      url: `/?card=${encodeURIComponent(card.id)}`,
       tag: card.fingerprint,
     });
 
@@ -244,7 +245,7 @@ export class PushService {
     const payload = JSON.stringify({
       title: `${BRAND.name}: Tier-1 Push Ready`,
       body: 'Only unresolved human blockers and broken connectors will alert here.',
-      url: this.config.tailscaleUrl,
+      url: '/',
       tag: 'command-inbox-test',
     });
     for (const sub of subs) {

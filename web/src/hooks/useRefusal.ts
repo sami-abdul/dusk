@@ -39,14 +39,16 @@ export function useRefusal(shown: () => boolean): {
   const askAgainMs = refusal?.askAgainMs ?? null;
   useEffect(() => {
     if (askAgainMs === null) return;
-    let stopped = false;
+    // A question still under way ends too. Its answer would bring the refusal back after somebody signed in.
+    const stop = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const wait = () => {
-      if (!stopped) timer = setTimeout(() => void accessApi.state().then(() => { if (!stopped) carryOn(); }, wait), askAgainMs);
+      if (stop.signal.aborted) return;
+      timer = setTimeout(() => void accessApi.state(stop.signal).then(() => { if (!stop.signal.aborted) carryOn(); }, wait), askAgainMs);
     };
     wait();
     return () => {
-      stopped = true;
+      stop.abort();
       clearTimeout(timer);
     };
   }, [askAgainMs, carryOn]);

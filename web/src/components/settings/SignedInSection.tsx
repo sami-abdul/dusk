@@ -132,7 +132,8 @@ export function SignedInSection() {
                         type="button"
                         size="compact"
                         variant="destructive"
-                        className={TOUCH}
+                        // The library's own reds are too faint to read with the mouse on them, and in the dark.
+                        className={`${TOUCH} text-red-800 dark:text-[var(--u-urgent-ink)]`}
                         loading={mine.sent}
                         disabled={mine.sent}
                         onClick={() => void signOut(row)}

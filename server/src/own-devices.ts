@@ -51,6 +51,9 @@ export interface Visitor {
 }
 const STRANGER: Visitor = { as: null, login: null };
 
+/** The Tailscale device that lets a visitor in, nothing when none does, or null while nobody can say. */
+export const deviceOf = ({ as, unsure }: Visitor): string | null => (as?.kind === 'tailscale' ? as.value : unsure ? null : '');
+
 export class OwnDevices {
   /** Tailscale's last answer. Null until it was asked. */
   private known: { at: number; tailnet: TailnetPeople } | null = null;

@@ -105,8 +105,8 @@ import { OwnAddress } from './access/own-address.js';
 import { sameText } from './access/phone-code.js';
 import { registerAccessRoutes } from './access/routes.js';
 import { parseCookieHeader, SignIns } from './access/sign-ins.js';
-import { cameFrom, isHere, schemeOf, WrongTries } from './access/wrong-tries.js';
-import { OwnDevices, type LetInAs } from './own-devices.js';
+import { isHere, schemeOf, WrongTries } from './access/wrong-tries.js';
+import { deviceOf, OwnDevices, type LetInAs } from './own-devices.js';
 import { needsReplyContext, withReplyContext } from './services/reply-context.js';
 import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
 import {
@@ -1022,10 +1022,9 @@ export async function createApp(opts?: {
     }
     const authHeader = req.headers.authorization ?? '';
     const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    const who = cameFrom(req);
-    if (!bearerToken || wrongTokens.closed(who)) return null;
+    if (!bearerToken || wrongTokens.closed(req)) return null;
     if (sameText(bearerToken, config.apiToken)) return withToken;
-    wrongTokens.add(who);
+    wrongTokens.add(req);
     return null;
   };
   /**
@@ -1113,11 +1112,19 @@ export async function createApp(opts?: {
     req.letInAs = await letInAs(req);
     if (req.letInAs) {
       const { kind, value } = req.letInAs;
-      // The live stream writes its own headers, so it leaves this to the next request.
-      if (kind === 'session' && route !== '/api/events' && signIns.isDue(value)) {
-        const as = config.apiToken ? null : (await visitor(req)).as;
-        const cookie = signIns.renew(value, req.headers.cookie, schemeOf(req), as?.kind === 'tailscale' ? as.value : null);
-        if (cookie) reply.header('Set-Cookie', cookie);
+      // The live stream writes its own headers, so it leaves a cookie to the next request.
+      const mayTell = route !== '/api/events';
+      if (kind !== 'session') {
+        const ended = mayTell ? signIns.drop(req.headers.cookie) : [];
+        if (ended.length) reply.header('Set-Cookie', ended);
+        return;
+      }
+      const isDue = mayTell && signIns.isDue(value);
+      const cookie = isDue && signIns.renew(value, req.headers.cookie, schemeOf(req));
+      if (cookie) reply.header('Set-Cookie', cookie);
+      // Signing out keeps the phone's Tailscale device out, so Dusk has to know which one it is by then.
+      if (!config.apiToken && (isDue || signIns.lacksDevice(value))) {
+        void visitor(req).then((found) => signIns.usedFrom(value, deviceOf(found))).catch(() => {});
       }
       return;
     }

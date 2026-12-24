@@ -2,7 +2,7 @@
 
 ### Requirement: The code opens Dusk on the phone
 
-The last screen of setup and Settings SHALL show a code that a phone's camera opens as a link to this Dusk. The link SHALL use an address a phone can reach: an https address in the settings, or else the https address that Tailscale forwards to Dusk's port, or else a plain http address in the settings that is not this computer's own loopback address. Dusk SHALL ask Tailscale each time the screen opens. When there is no address, the screen SHALL say what is missing and the command that sets it up, and SHALL NOT show a code. An address that Tailscale opens to the internet SHALL NOT be found by itself.
+The last screen of setup and Settings SHALL show a code that a phone's camera opens as a link to this Dusk. The link SHALL use an address a phone can reach: an https address in the settings, or else the https address that Tailscale forwards to Dusk's port, or else a plain http address in the settings that is not this computer's own loopback address. Dusk SHALL ask Tailscale each time the screen opens. When there is no address, the screen SHALL say what is missing and the command that sets it up, and SHALL NOT show a code. An address that Tailscale opens to the internet SHALL NOT be offered, also when the settings name it. An alert SHALL open in the Dusk that the phone already has, whatever address that is.
 
 #### Scenario: Tailscale carries Dusk
 
@@ -24,6 +24,11 @@ The last screen of setup and Settings SHALL show a code that a phone's camera op
 
 - **WHEN** the machine is renamed in Tailscale and the screen with the code opens again, or a request comes for the new name
 - **THEN** the code and the server use the new name, and the server no longer answers to the old one
+
+#### Scenario: An alert on a phone
+
+- **WHEN** the settings name an address that only the computer opens, and a phone that uses Tailscale's address gets an alert
+- **THEN** a tap on it opens the card at the address the phone uses
 
 ### Requirement: A code signs in once
 
@@ -78,6 +83,11 @@ Settings SHALL list every signed-in phone and browser with a plain name, when it
 - **WHEN** no access token is set and the person signs out a phone that Tailscale gives to the owner
 - **THEN** that phone is refused although Tailscale would let it in, and a new code lets it in again
 
+#### Scenario: Tailscale was silent when the phone signed in
+
+- **WHEN** Tailscale did not answer as such a phone signed in, and the phone used Dusk again before it is signed out
+- **THEN** that phone is refused in the same way
+
 #### Scenario: A device that never used a code
 
 - **WHEN** no access token is set and a device of the owner's Tailscale account opens Dusk without a code
@@ -85,7 +95,7 @@ Settings SHALL list every signed-in phone and browser with a plain name, when it
 
 ### Requirement: Nothing stays on a phone that was signed out
 
-At the first refusal the page SHALL drop cards, conversations and typed text from its memory, from the browser's storage and caches, and SHALL take back the alerts that still stand on the device. It SHALL then show the sign-in. The browser SHALL be told to keep no answer of the server's API. The server SHALL mark such a refusal, and the page SHALL NOT take any other 401 for one. When a refusal is not a signing out, because the server cannot find out now whose device it is, because an update ended the older kind of sign-in, or because a first access token was set on the computer that the browser runs on, the page SHALL ask for a sign-in and SHALL keep typed text. While the server cannot find out whose device it is, the page SHALL ask again by itself and SHALL open once it is let in.
+At the first refusal the page SHALL drop cards, conversations and typed text from its memory, from the browser's storage and caches, and SHALL take back the alerts that still stand on the device. It SHALL then show the sign-in. The browser SHALL be told to keep no answer of the server's API. The server SHALL mark such a refusal, and the page SHALL NOT take any other 401 for one. When a refusal is not a signing out, because the server cannot find out now whose device it is, because an update ended the older kind of sign-in, or because a first access token was set on the computer that the browser runs on, the page SHALL ask for a sign-in and SHALL keep typed text. While the server cannot find out whose device it is, the page SHALL ask again by itself and SHALL open once it is let in. When a browser whose sign-in ended gets in another way, the server SHALL take the old cookie from it, so that a later refusal does not look like a signing out.
 
 #### Scenario: The phone is opened after it was signed out
 
@@ -118,12 +128,17 @@ The server SHALL NOT take a request as sent from the computer itself because of 
 
 ### Requirement: Guessing is limited and locks nobody out
 
-After ten wrong codes or tokens within a minute, the server SHALL refuse further typed ones from that visitor for the rest of the minute, also a right one, and after a hundred from all visitors together it SHALL refuse them from every visitor. The code of the link SHALL NOT count and SHALL NOT be refused for this reason. The computer that Dusk runs on SHALL have a count of its own, which nobody else can use up.
+After ten wrong codes or tokens within a minute, the server SHALL refuse further typed ones from that visitor for the rest of the minute, also a right one, and after a hundred from all visitors together it SHALL refuse them from every visitor. The visitors of a proxy on another computer SHALL be told apart by the address it names, and SHALL have a hundred together. The code of the link SHALL NOT count and SHALL NOT be refused for this reason. The computer that Dusk runs on SHALL have a count of its own, which nobody else can use up.
 
 #### Scenario: Somebody guesses
 
 - **WHEN** a visitor typed ten wrong codes within a minute
 - **THEN** the next one is refused, with the words to wait a minute
+
+#### Scenario: Several people come through a proxy on another computer
+
+- **WHEN** one of them typed ten wrong codes within a minute
+- **THEN** that one waits, and the others can still sign in
 
 #### Scenario: Somebody tries to keep the owner out
 

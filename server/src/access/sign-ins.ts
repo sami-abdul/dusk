@@ -46,6 +46,7 @@ interface Row {
   browser: BrowserKind;
   signed_in_at: string;
   used_at: string;
+  /** The device it is used from, when Tailscale alone would let that in too. Otherwise empty, and null while nobody knows. */
   tailscale_device: string | null;
 }
 
@@ -94,6 +95,16 @@ export class SignIns {
     return this.secrets(cookieHeader).length > 0;
   }
 
+  /**
+   * Makes a browser drop the cookies of a sign-in that has ended. One that gets in another way would
+   * keep them, and a refusal later would then look like a signing out.
+   */
+  drop(cookieHeader: string | undefined): string[] {
+    const cookies = parseCookieHeader(cookieHeader);
+    return [`${HOST_ONLY}${this.name}`, this.name].filter((name) => cookies[name]).map((name) =>
+      `${name}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${name === this.name ? '' : '; Secure'}`);
+  }
+
   /** What the browser is told to keep. It holds the random value and nothing else. */
   cookie(secret: string, { https, claimsHttps }: Scheme): string {
     return `${https ? HOST_ONLY : ''}${this.name}=${secret}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${LASTS_MS / 1000}${https || claimsHttps ? '; Secure' : ''}`;
@@ -140,12 +151,22 @@ export class SignIns {
   }
 
   /** Moves the end of a sign-in and gives the cookie that makes the browser keep it as long. */
-  renew(id: string, cookieHeader: string | undefined, scheme: Scheme, tailscaleDevice: string | null): string | null {
+  renew(id: string, cookieHeader: string | undefined, scheme: Scheme): string | null {
     const kept = this.read(cookieHeader);
     if (kept?.id !== id) return null;
-    this.db.prepare('UPDATE sign_ins SET used_at = ?, tailscale_device = COALESCE(?, tailscale_device) WHERE id = ?')
-      .run(iso(Date.now()), tailscaleDevice, id);
+    this.db.prepare('UPDATE sign_ins SET used_at = ? WHERE id = ?').run(iso(Date.now()), id);
     return this.cookie(kept.secret, scheme);
+  }
+
+  /** Whether nobody knows yet which Tailscale device a sign-in is used from, because Tailscale did not answer. */
+  lacksDevice(id: string): boolean {
+    return this.db.prepare('SELECT 1 FROM sign_ins WHERE id = ? AND tailscale_device IS NULL').get(id) !== undefined;
+  }
+
+  /** Notes the Tailscale device a sign-in is used from, for the day it is signed out. A known one is not forgotten. */
+  usedFrom(id: string, tailscaleDevice: string | null): void {
+    this.db.prepare(`UPDATE sign_ins SET tailscale_device = COALESCE(NULLIF(?, ''), tailscale_device, ?) WHERE id = ?`)
+      .run(tailscaleDevice, tailscaleDevice, id);
   }
 
   /** `current` is the one that asks. It comes first, then the one used last. */

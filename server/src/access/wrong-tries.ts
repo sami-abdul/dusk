@@ -6,27 +6,29 @@ const MINUTE_MS = 60_000;
 const FROM_ONE = 10;
 const FROM_ALL = 100;
 
-/** Somebody at the computer itself: a direct connection from it, not one that a proxy on it passes on. */
-const HERE = 'here';
-const loopback = (address: string) => /^(?:::ffff:)?127(?:\.\d{1,3}){3}$|^::1$/.test(address);
+type Asked = Pick<FastifyRequest, 'headers' | 'socket'>;
+const loopback = (address = '') => /^(?:::ffff:)?127(?:\.\d{1,3}){3}$|^::1$/.test(address);
 
-/** Where a request came from, as far as this computer can know: what connected, or whom a proxy on this computer names. */
-export function cameFrom(req: Pick<FastifyRequest, 'headers' | 'socket'>): string {
-  const connected = req.socket.remoteAddress ?? '';
-  if (!loopback(connected)) return connected;
-  if (!proxyHeaders(req.headers).length) return HERE;
+/** Whether somebody at the computer itself asks: over a direct connection from it, not one that a proxy on it passes on. */
+export const isHere = (req: Asked): boolean => loopback(req.socket.remoteAddress) && !proxyHeaders(req.headers).length;
+
+/** Whom a wrong try counts for, and how many a minute each of them has. */
+function countsFor(req: Asked): [who: string, most: number][] {
+  if (isHere(req)) return [['here', FROM_ONE]];
   // The last address is the one the proxy saw. Those before it are what the visitor wrote.
-  const named = String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1)!.trim();
-  return isIP(named) ? named : 'a proxy';
+  const last = String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1)!.trim();
+  const named = isIP(last) ? last : null;
+  const connected = req.socket.remoteAddress ?? '';
+  if (loopback(connected)) return [[named ?? 'a proxy', FROM_ONE]];
+  // A proxy on another computer cannot be told from a visitor who writes such a name himself. So the
+  // people behind it are told apart, and all the names from one address have a limit together.
+  return named ? [[`${named} through ${connected}`, FROM_ONE], [`anybody through ${connected}`, FROM_ALL]] : [[connected, FROM_ONE]];
 }
 
-/** Whether somebody at the computer itself asks. */
-export const isHere = (req: Pick<FastifyRequest, 'headers' | 'socket'>): boolean => cameFrom(req) === HERE;
-
 /** Whether the browser came over https. This server speaks http, so only the proxy in front of it can say. */
-export function schemeOf(req: Pick<FastifyRequest, 'headers' | 'socket'>): { https: boolean; claimsHttps: boolean } {
+export function schemeOf(req: Asked): { https: boolean; claimsHttps: boolean } {
   const claimsHttps = req.headers['x-forwarded-proto'] === 'https';
-  return { claimsHttps, https: claimsHttps && loopback(req.socket.remoteAddress ?? '') };
+  return { claimsHttps, https: claimsHttps && loopback(req.socket.remoteAddress) };
 }
 
 /**
@@ -42,15 +44,16 @@ export class WrongTries {
   /** `forAll` is whether the hundred of all visitors counts too. */
   constructor(private readonly forAll: boolean) {}
 
-  closed(who: string): boolean {
+  closed(req: Asked): boolean {
     this.turn();
-    return (this.from.get(who) ?? 0) >= FROM_ONE || (this.forAll && who !== HERE && this.strangers >= FROM_ALL);
+    return countsFor(req).some(([who, most]) => (this.from.get(who) ?? 0) >= most)
+      || (this.forAll && !isHere(req) && this.strangers >= FROM_ALL);
   }
 
-  add(who: string): void {
+  add(req: Asked): void {
     this.turn();
-    this.from.set(who, (this.from.get(who) ?? 0) + 1);
-    if (who !== HERE) this.strangers += 1;
+    for (const [who] of countsFor(req)) this.from.set(who, (this.from.get(who) ?? 0) + 1);
+    if (!isHere(req)) this.strangers += 1;
   }
 
   private turn(): void {

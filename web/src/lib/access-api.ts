@@ -4,7 +4,13 @@ import { ApiError, apiFetch } from './api';
 /** Longer than a slow network takes, so that a lost answer does not hold anybody up for good. */
 const WITHIN_MS = 20_000;
 
-const ask = <T>(url: string, init?: RequestInit) => apiFetch<T>(url, { signal: AbortSignal.timeout(WITHIN_MS), ...init });
+function ask<T>(url: string, { signal, ...init }: RequestInit = {}): Promise<T> {
+  // `AbortSignal.any`, which would join the two, is missing on phones that are some years old.
+  const end = new AbortController();
+  const timer = setTimeout(() => end.abort(), WITHIN_MS);
+  signal?.addEventListener('abort', () => end.abort(), { once: true });
+  return apiFetch<T>(url, { ...init, signal: end.signal }).finally(() => clearTimeout(timer));
+}
 
 /** Whether this is a code as Settings shows it, or the start of one. An access token is longer. */
 export const looksLikeCode = (text: string): boolean => /^[a-z0-9]{0,4}[\s-]?[a-z0-9]{0,4}$/i.test(text);
@@ -32,7 +38,7 @@ export const accessApi = {
     await ask<{ ok: boolean }>('/api/auth/session', { method: 'POST', body: JSON.stringify(body) });
     if (body.link || looksLikeCode(body.typed ?? '')) rememberCode();
   },
-  state: () => ask<AccessState>('/api/access'),
+  state: (signal?: AbortSignal) => ask<AccessState>('/api/access', { signal }),
   /** A code for a phone, or what is missing before one can work. */
   code: () => ask<PhoneCodeResponse>('/api/access/code', { method: 'POST' }),
   /** What became of a code. */
