@@ -174,12 +174,11 @@ export function needsReplyContext(card: ReplyAsk, otherOpen: boolean, latestAssi
 const askSummary = (card: ReplyAsk, siblingSummaries?: readonly string[]) =>
   formatReplyContextSummary(card.summary.trim() || card.title.trim(), siblingSummaries);
 
-/** Whether words say themselves which ask they answer: they begin with a quote, or what the ask is about stands in them. */
+/** Whether the words themselves say which ask they answer, by a quote of it or in passing. A quote of another ask does not. */
 export function namesItsAsk(card: ReplyAsk, message: string, siblingSummaries?: readonly string[]): boolean {
-  if (/^(?:(?:min|max) lane\s+)?\[Re: [^\n]+\](?:\s|$)/i.test(message)) return true;
-  const concise = askSummary(card, siblingSummaries);
+  const concise = askSummary(card, siblingSummaries).toLowerCase();
   const body = message.replace(/\s+/g, ' ').trim().toLowerCase();
-  return concise !== '' && body.includes(concise.toLowerCase()) && (concise.length >= 12 || /^(?:>|["“'])/.test(body));
+  return concise !== '' && body.includes(concise) && (concise.length >= 12 || /^(?:>|["“']|(?:(?:min|max) lane )?\[re: )/.test(body));
 }
 
 export function withReplyContext(
@@ -188,10 +187,11 @@ export function withReplyContext(
   needed: boolean,
   siblingSummaries?: readonly string[]
 ): string {
-  if (!needed || !message.trim() || /^(?:(?:min|max) lane\s+)?Confirmed sent\.(?:\s|$)/i.test(message) ||
-    namesItsAsk(card, message, siblingSummaries)) return message;
+  if (!needed || !message.trim() || /^(?:(?:min|max) lane\s+)?(?:Confirmed sent\.|(?:\[Re: [^\n]+\]))(?:\s|$)/i.test(message)) {
+    return message;
+  }
   const concise = askSummary(card, siblingSummaries);
-  return concise ? `[Re: ${concise}]\n\n${message}` : message;
+  return !concise || namesItsAsk(card, message, siblingSummaries) ? message : `[Re: ${concise}]\n\n${message}`;
 }
 
 /**

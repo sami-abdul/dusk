@@ -28,7 +28,7 @@
 - [ ] 3.1 One store for the box and the messages, shared by every window
 - [ ] 3.2 One loop that sends and repeats, for every card
 - [ ] 3.3 The card's pane on the store; the old queue, unconfirmed record and check-then-retry go
-- [ ] 3.4 The linked machine's card on the same box and messages
+- [ ] 3.4 The linked machine's card on the same box and messages, where every answer names the text its page showed
 - [ ] 3.5 Text of a closed card moves to the next ask or shows under "Not sent"
 
 ## 4. Proof

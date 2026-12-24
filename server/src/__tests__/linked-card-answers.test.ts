@@ -382,6 +382,19 @@ describe('The card of a linked machine', () => {
     expect(cardOf(t3, inbox).status).toBe('open');
   });
 
+  it('has one message for a choice that a second window makes too, when the first never heard that it arrived', async () => {
+    const { t3, inbox } = await studio({}, THREE);
+    const card = cardOf(t3, inbox);
+    const decide = () => send(inbox, card, 'decide', { clientRequestId: randomUUID(),
+      decisions: [{ index: 0, choice: 'default', expectedAsk: card.items[0].ask }] });
+    t3.state.works = true;
+    t3.state.next = 'answer lost';
+    expect(await decide()).toMatchObject({ status: 503, mayHaveArrived: true });
+    await inbox.online();
+    expect(await decide()).toMatchObject({ status: 200, ok: true, allResolved: false });
+    expect(t3.answers()).toHaveLength(1);
+  });
+
   it('has an answer of its own for the next ask, also when the same words still wait for the agent', async () => {
     const { t3, inbox } = await studio();
     t3.state.busy = true;
@@ -695,6 +708,8 @@ describe('An answer is for the ask that the person read', () => {
     t3.state.window = 6;
     t3.goesOn(20);
     await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBeGreaterThan(0), { timeout: 5000 });
+    const elsewhere = await say(inbox, card, '[Re: Pick a size] Large');
+    expect(elsewhere).toMatchObject({ status: 409, error: expect.stringContaining('Look in T3, or answer in your own words.') });
     expect(await say(inbox, card, 'Pick a colour: use blue')).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toEqual(['Pick a colour: use blue']);
     expect(cardOf(t3, inbox).status).toBe('done');

@@ -3079,10 +3079,10 @@ export async function createApp(opts?: {
         composed.allResolved = progress.allResolved;
       }
       if (source && !arrived) {
-        const { words, bare } = linkedAnswer(card, composed.message, body.decisions.map(({ index }) => index));
+        const { words, bare, alike } = linkedAnswer(card, composed.message, body.decisions.map(({ index }) => index));
         composed.message = words;
         const wentOutAt = await sendOverLink(req, reply, {
-          card, source, attempt, ids, earlier, words, leavesOpen: !composed.allResolved,
+          card, source, attempt, ids, earlier, words, alike, leavesOpen: !composed.allResolved,
           bare: bare || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default'),
         });
         if (!wentOutAt) return reply;
