@@ -200,7 +200,11 @@ Settings, Connectors SHALL show the list of the tools step: the same scan, rows,
 
 #### Scenario: Messages that could not move
 - **WHEN** the choice is stored and the messages cannot move at that moment
-- **THEN** the row shows the new workspace, and the messages move there with the next read
+- **THEN** the row shows the new workspace, the messages move there with the next read, and what was answered or settled stays so
+
+#### Scenario: A reply that is typed and not sent
+- **WHEN** the person typed a reply to a Slack message, did not send it, and another workspace is picked for Slack, on this page or on another device
+- **THEN** the reply still stands in the field of that message
 
 #### Scenario: Several workspaces chosen on an older version
 - **WHEN** an account goes to two workspaces, a hidden one and one that was removed since

@@ -491,19 +491,22 @@ describe('an account in the running app', () => {
 
   it('takes a choice that was saved, also when the messages could not move with it, and moves them with the next read', async () => {
     bench = await accountsBench();
-    bench.services.slack.channels = [direct('D1', 'Can you check the offer?')];
+    const again = direct('D2', 'Can you call me back?');
+    bench.services.slack.channels = [direct('D1', 'Can you check the offer?'), again];
     await bench.connect('slack');
-    expect(await bench.until(() => places().length === 1)).toBe(true);
-    const [item] = bench.store.listComms();
-    // Answered, and no read brings it any more.
-    expect(bench.store.resolveCommsEvent(item, 'resolved_by_reconciler')).toBe(true);
-    bench.services.slack.channels = [];
-    const other = bench.config.workspaces.map((ws) => ws.id).find((id) => id !== item.workspace)!;
+    expect(await bench.until(() => places().length === 2)).toBe(true);
+    // Both were answered somewhere else, and the next read brings one of them again.
+    const items = bench.store.listComms();
+    for (const item of items) expect(bench.store.resolveCommsEvent(item, 'resolved_by_reconciler')).toBe(true);
+    bench.services.slack.channels = [again];
+    const other = bench.config.workspaces.map((ws) => ws.id).find((id) => id !== items[0].workspace)!;
     vi.spyOn(bench.store, 'moveLinkedComms').mockImplementationOnce(() => {
       throw new Error('database is locked');
     });
     await showIn('slack', other);
-    expect(await bench.until(() => bench.store.getCommsById(item.id)!.workspace === other)).toBe(true);
+    const now = () => items.map(({ id }) => bench.store.getCommsById(id)!);
+    expect(await bench.until(() => now().every((item) => item.workspace === other))).toBe(true);
+    expect(now().map((item) => item.state)).toEqual(['waiting', 'waiting']);
   });
 
   it('is read again after a check its service answered, and a good read ends a check that failed', async () => {

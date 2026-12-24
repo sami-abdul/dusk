@@ -10,7 +10,7 @@ import {
   writeDraftText,
   writeReply,
 } from '@/lib/comms-typed';
-import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
+import { preserveRetiredWorkspaceDrafts, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
 import { draft, snapshotOf } from './comms-builders';
 
 function storage(): Storage {
@@ -126,5 +126,23 @@ describe('what was typed and not sent', () => {
     expect([...replyOpenedWith(moved)!]).toEqual(['m1']);
     expect(readDraftText(moved).text).toBe('Thursday works, thank you.');
     expect(typedForOlderDraft({ ...second, workspace: 'northwind' })?.text).toBe('Thursday works, thank you.');
+  });
+
+  it('stays with the message it answers when its account goes to another workspace', () => {
+    const asked = { id: `asked-${thread}`, workspace: 'studio' };
+    const moved = { ...asked, workspace: 'northwind' };
+    writeReply(asked, 'I look at it tonight.');
+    markReplyOpened(asked, new Set(['m1']));
+    expect([readReply(moved), [...replyOpenedWith(moved)!]]).toEqual(['I look at it tonight.', ['m1']]);
+    writeReply(moved, '');
+    expect([readReply(moved), readReply(asked), replyOpenedWith(asked)]).toEqual(['', '', null]);
+  });
+
+  it('is found where an earlier version kept a reply, and does not come back once it is sent', () => {
+    const asked = { id: `asked-${thread}`, workspace: 'studio' };
+    writeScopedDraft(scopedDraftKey('studio', 'comms-reply', asked.id), 'Typed before the update', '');
+    expect(readReply(asked)).toBe('Typed before the update');
+    writeReply(asked, '');
+    expect(readReply(asked)).toBe('');
   });
 });

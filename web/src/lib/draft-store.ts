@@ -134,7 +134,8 @@ export function subscribeDraftMigrations(
   };
 }
 
-function moveScopedDraft(from: string, to: string): boolean {
+/** Text that already stands at `to` is never replaced. Then both stay where they are. */
+export function moveScopedDraft(from: string, to: string): boolean {
   if (from === to) return false;
   const draft = readDraftRecord(from);
   if (!draft || readDraftRecord(to)) return false;
@@ -207,7 +208,7 @@ export function preserveRetiredWorkspaceDrafts(previous: DashboardSnapshot, next
   for (const old of previous.comms) {
     const item = comms.get(old.id);
     if (!item || active.has(old.workspace) || !active.has(item.workspace) || old.threadId !== item.threadId) continue;
-    for (const kind of ['comms-draft', 'comms-revision', 'comms-reply', 'comms-reply-opened']) {
+    for (const kind of ['comms-draft', 'comms-revision']) {
       moveScopedDraft(scopedDraftKey(old.workspace, kind, old.id), scopedDraftKey(item.workspace, kind, item.id));
     }
     moveScopedDraft(

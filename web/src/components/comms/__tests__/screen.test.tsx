@@ -4,9 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommsView } from '@/components/CommsView';
 import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
 import { computeRailBadges } from '@/lib/badges';
+import { connectorsApi } from '@/lib/connectors-api';
 import type { CommsItem } from '@/lib/types';
+import { whatsappApi } from '@/lib/whatsapp-api';
 import { ago, chat, DAY, draft, draftCard, HOUR, NOW, snapshotOf } from '@/lib/__tests__/comms-builders';
-import { installBrowser } from './harness';
+import { installBrowser, mount, withData } from './harness';
 
 const dana = chat({ id: 'dana', contact: 'Dana Reyes', lines: [[30, 'them', 'Does Thursday work?']] });
 const danaMail = chat({ id: 'dana-mail', contact: 'Dana Reyes', channel: 'Outlook', lines: [[HOUR, 'them', 'The invoice is attached.']] });
@@ -14,7 +16,10 @@ const mira = chat({ id: 'mira', contact: 'Mira Holt', lines: [[2 * HOUR, 'me', '
 const tom = draft({ id: 'tom', contact: 'Tom Becker' });
 const eli = draft({ id: 'eli', contact: 'Eli Novak' });
 
-afterEach(() => void vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 function drawn(items: CommsItem[], { phone = false, more = {}, ...props }: Partial<ComponentProps<typeof CommsView>> & {
   phone?: boolean;
@@ -100,6 +105,26 @@ describe('what an empty place says', () => {
     expect(nobody({ counts: { waiting_on_you: 0, drafts: 2, all: 3 } })).toContain('Check 2 drafts');
     expect(nobody({})).not.toContain('data-show-drafts');
     expect(nobody({ workspaceLabel: 'Studio' })).toContain('Nobody waits on you in Studio');
+  });
+
+  it('calls an account connected when Settings does, and none that is not read', async () => {
+    installBrowser();
+    vi.spyOn(whatsappApi, 'status').mockRejectedValue(new Error('no Mac'));
+    const overview = vi.spyOn(connectorsApi, 'getOverview');
+    const says = async (account: { status: string; readable?: boolean; category?: string }) => {
+      const connector = { category: 'client_and_team_comms', readable: true, ...account };
+      overview.mockResolvedValue({ connectors: [connector] } as unknown as Awaited<ReturnType<typeof connectorsApi.getOverview>>);
+      const view = await mount(() => Nobody({
+        tab: 'waiting_on_you', counts: { waiting_on_you: 0, drafts: 0, all: 0 }, anyone: false, workspaceLabel: null, inNeedsYou: 0,
+        syncing: false, onTab: () => {},
+      }));
+      return withData(view.now(), 'data-comms-empty')!['data-comms-empty'];
+    };
+    expect([await says({ status: 'connected' }), await says({ status: 'error' })]).toEqual(['connected', 'connected']);
+    expect([await says({ status: 'disconnected' }), await says({ status: 'expired' })]).toEqual(['no-account', 'no-account']);
+    // Gmail from an older version, and a tool that brings no messages
+    expect(await says({ status: 'connected', readable: false })).toBe('no-account');
+    expect(await says({ status: 'connected', category: 'code_and_trackers' })).toBe('no-account');
   });
 
   it('says where the drafts are when they are cards', () => {

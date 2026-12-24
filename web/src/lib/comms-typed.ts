@@ -1,4 +1,4 @@
-import { clearScopedDraft, readScopedDraft, scopedDraftKey, sha256Hex, typedSlotOf, writeScopedDraft } from './draft-store';
+import { clearScopedDraft, moveScopedDraft, readScopedDraft, scopedDraftKey, sha256Hex, typedSlotOf, writeScopedDraft } from './draft-store';
 import type { CommsItem } from './types';
 
 /**
@@ -10,8 +10,18 @@ type Draft = Pick<CommsItem, 'id' | 'workspace' | 'threadId' | 'contact' | 'chan
 
 const draftKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-draft', item.id);
 const noteKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-revision', item.id);
-export const replyKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-reply', item.id);
-const openedKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-reply-opened', item.id);
+
+/**
+ * A message keeps its ID when its account goes to another workspace, so a reply to it is kept under the
+ * ID alone. An earlier version kept it under the workspace, and what stands there comes along.
+ */
+function underItsId({ id, workspace }: Pick<CommsItem, 'id' | 'workspace'>, kind: string): string {
+  const key = scopedDraftKey('global', kind, id);
+  moveScopedDraft(scopedDraftKey(workspace, kind, id), key);
+  return key;
+}
+export const replyKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => underItsId(item, 'comms-reply');
+const openedKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => underItsId(item, 'comms-reply-opened');
 
 export const draftTextKey = draftKey;
 export const revisionNoteKey = noteKey;

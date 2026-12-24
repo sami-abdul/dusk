@@ -452,6 +452,9 @@ export class AccountReads {
   /** An account's cards and conversations, and the end of those its service no longer lists. */
   private fileLinkedItems(id: string, linked: LinkedFeedResult): void {
     const { store } = this.deps;
+    // What is stored may still be in a workspace the account went to before. It moves before what this
+    // read brought is stored, so a message that was settled there is found and stays settled.
+    this.reroute(id);
     // Cards an earlier version kept under ids without the site become these items' cards first.
     store.adoptLegacyLinkedCards(linked.legacyFingerprints);
     const comms = linked.comms ?? [];
@@ -471,8 +474,6 @@ export class AccountReads {
     this.fileCards(linked.cards.filter((card) => typeof card.metadata.commsId !== 'string' ||
       store.getCommsById(card.metadata.commsId)?.state === 'needs_reply'));
     store.resolveStaleLinkedItems(linked.seenFingerprints, linked.settledConnectorIds, linked.settledScopes);
-    // A message this read did not bring may still be in a workspace the account went to before.
-    this.reroute(id);
   }
 
   /**
