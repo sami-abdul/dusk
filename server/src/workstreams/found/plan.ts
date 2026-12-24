@@ -2,8 +2,9 @@ import type { z } from 'zod';
 import type { WorkstreamsFinding } from '../../types.js';
 import { Answering, answerSchema, type Answered } from './answer.js';
 import type { Work, WorkFacts } from './facts.js';
+import type { Things } from './kept.js';
 import { keeping, layOver, unsentOf, type LastList } from './last.js';
-import { nameKey } from './names.js';
+import { nameKey, plainKey } from './names.js';
 import { asking, type Asked } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import { inTurns } from './slices.js';
@@ -20,6 +21,8 @@ export type Ask = <T>(
 ) => Promise<{ ok: true; data: T; plan: string } | ({ ok: false } & WhyNot)>;
 
 export interface PlanAsked extends Pick<Asked, 'settled' | 'hidden'> {
+  /** What was in a row before the person put more into it. */
+  core?: (row: SortedWorkstream) => Things;
   /** What the person calls the groups that they named, by the key of each. The list has them as they were found. */
   called?: ReadonlyMap<string, string>;
   /** What the last look said to keep, or null at the first one. What did not change keeps its name and its group. */
@@ -44,14 +47,14 @@ export interface PlanSorted {
  * Where its answer is wrong, the row stands as it was. The facts have to hold all of the work, also what a machine or a
  * tracker that is away said last: what the plan made of work that is not in them is forgotten.
  */
-export async function sortByPlan(facts: WorkFacts, work: Work, sorted: Sorted, { last, settled, hidden, called = new Map(), ask, signal }: PlanAsked): Promise<PlanSorted> {
-  const laid = last ? await inTurns(layOver(facts, work, { sorted, settled, hidden, called }, last)) : { sorted, settled, fresh: undefined };
+export async function sortByPlan(facts: WorkFacts, work: Work, sorted: Sorted, { last, settled, core, hidden, called = new Map(), ask, signal }: PlanAsked): Promise<PlanSorted> {
+  const laid = last ? await inTurns(layOver(facts, work, { sorted, settled, core, hidden, called }, last)) : { sorted, settled, fresh: undefined };
   const { groups } = laid.sorted;
   // The plan reads each group as the person calls it.
   const first = { ...laid, sorted: { ...laid.sorted, groups: groups.map((group) => ({ ...group, name: called.get(group.key) ?? group.name })) } };
   // A group that has the name of a hidden one now is that one to the person, although Dusk found it by itself. One that they named so is not.
-  const names = new Set([...first.sorted.groups, ...groups, ...last?.groups ?? []].filter(({ key }) => hidden.has(key)).map(({ name }) => nameKey(name)));
-  const away = new Set([...hidden, ...first.sorted.groups.filter(({ key, name }) => !called.has(key) && names.has(nameKey(name))).map(({ key }) => key)]);
+  const names = new Set([...first.sorted.groups, ...groups, ...last?.groups ?? []].filter(({ key }) => hidden.has(key)).map(({ name }) => plainKey(name)));
+  const away = new Set([...hidden, ...first.sorted.groups.filter(({ key, name }) => !called.has(key) && names.has(plainKey(name))).map(({ key }) => key)]);
   const question = await inTurns(asking(facts, work, { ...first, hidden: away }));
   if (!question.rows.size && !question.things.size) return { sorted: first.sorted, plan: null, why: null, last };
   const answer = await ask(question.text, question.schema, answerSchema, signal);
@@ -59,7 +62,7 @@ export async function sortByPlan(facts: WorkFacts, work: Work, sorted: Sorted, {
   // Like a row, a group that stood in the last list keeps the name that the person has read until now, and so does one that they named.
   const stood = new Set([...last?.groups.map(({ key }) => key) ?? [], ...called.keys()]);
   const said = { ...answer.data, groups: answer.data.groups.filter(({ id }) => !stood.has(question.groups.get(id) ?? '')) };
-  const { sorted: after, from } = await inTurns(new Answering(facts, work, first.sorted, question, said, { groups: [...sorted.groups, ...groups], hidden }).result());
+  const { sorted: after, from } = await inTurns(new Answering(facts, work, first.sorted, question, said, { groups: [...sorted.groups, ...groups], hidden, given: new Set(called.keys()) }).result());
   return { sorted: after, plan: answer.plan, why: null, last: keeping(asFound({ sorted: after, from }, { ...first, called, groups }), work, unsentOf({ ...first, hidden }, work, question, last)) };
 }
 
