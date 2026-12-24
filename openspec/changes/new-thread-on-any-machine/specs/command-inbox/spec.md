@@ -5,7 +5,7 @@
 
 The command SHALL stand in the palette while a project is listed, while a machine is in Connections, and while the window holds a text or a start whose outcome is not known. Its second line SHALL say which of these it leads to.
 
-An empty window SHALL begin with the project of the last start from that browser, or with the only project there is, and otherwise with none. A picked project SHALL stay with the text typed for it, also when T3 no longer lists it, and nothing SHALL start until another one is picked.
+An empty window SHALL begin with the project of the last start from that browser, or with the only project there is, and otherwise with none. For that the browser SHALL keep the machine and the project, and nothing the person wrote. A picked project SHALL stay with the text typed for it, also when T3 no longer lists it, and nothing SHALL start until another one is picked.
 
 The plan SHALL be the one T3 would pick for that project until the person picks another, and the list SHALL show the plans of the picked machine alone. A title, a worktree of its own and its branches SHALL stand in a closed part. The worktree SHALL be ticked as T3 is set for that project until the person says otherwise, also after a start that T3 refused.
 

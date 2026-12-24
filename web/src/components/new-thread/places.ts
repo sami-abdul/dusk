@@ -147,9 +147,10 @@ export function lastStart(): Target | null {
   }
 }
 
-export function keepLastStart(target: Target): void {
+/** Keeps the place alone. A form has the message too, and nothing of that stays in the browser. */
+export function keepLastStart({ machineId, projectId }: Target): void {
   try {
-    window.localStorage.setItem(LAST_KEY, JSON.stringify(target));
+    window.localStorage.setItem(LAST_KEY, JSON.stringify({ machineId, projectId }));
   } catch {
     // Without the note the next window just asks for the project again.
   }

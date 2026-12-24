@@ -154,6 +154,8 @@ describe('a start whose window is closed', () => {
     await running;
     expect(pendingStart()).toBeNull();
     expect(readDraft('work')).toBeNull();
+    // Only where it started stays in the browser, and nothing that the person wrote.
+    expect([...kept]).toEqual([['ci.last-start', '{"machineId":"env-studio","projectId":"p-app"}']]);
     expect(lastStart()).toEqual({ machineId: 'env-studio', projectId: 'p-app' });
   });
 
