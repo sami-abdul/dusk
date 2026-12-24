@@ -30,3 +30,4 @@
 ## 5. After the steps landed
 
 - [x] 5.1 Text for screen readers scrolls with the setup card it stands in, so no card can be scrolled into empty space
+- [x] 5.2 A change in Automation & Rules that could not be saved says so in sight, with its Retry, wherever on the page it was pressed
