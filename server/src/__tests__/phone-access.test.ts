@@ -1024,6 +1024,10 @@ describe('The address a phone can open', () => {
     ['another program answers at one path of it', () => tailnet({ serve: {
       TCP: { 443: { HTTPS: true } }, Web: { [`${NAME}:443`]: { Handlers: { '/api': { Proxy: 'http://127.0.0.1:3000' } } } } } }),
       { problem: 'forward', command: 'tailscale serve --bg --https=8443 8471' }],
+    ['one path of an address open to the internet leads here', () => tailnet({ serve: {
+      TCP: { 443: { HTTPS: true } }, AllowFunnel: { [`${NAME}:443`]: true },
+      Web: { [`${NAME}:443`]: { Handlers: { '/inbox': { Proxy: `http://127.0.0.1:${PORT}` } } } } } }),
+      { problem: 'forward', command: 'tailscale serve --bg --https=8443 8471' }],
     ['it leads here over plain http only', () => tailnet({ serve: { ...leadsTo(PORT, NAME, 80), TCP: { 80: { HTTP: true } } } }),
       { problem: 'forward', command: 'tailscale serve --bg 8471' }],
     ['it opens this copy to the internet', () => tailnet({ serve: { ...leadsTo(PORT), AllowFunnel: { [`${NAME}:443`]: true } } }),
@@ -1236,10 +1240,12 @@ exit 1`);
     serveDoes('echo');
     await start();
     expect((await press()).missing).toEqual({ problem: 'forward', command: 'tailscale serve --bg 8471', refused: '' });
+    serveDoes(`printf '\\nServe is not enabled on your tailnet.\\nAsk your administrator.\\n\\n'`);
+    expect((await press()).missing).toMatchObject({ refused: 'Serve is not enabled on your tailnet. Ask your administrator.' });
   });
 
   it('knows the new address also when another screen asked while the command ran', async () => {
-    serveDoes(': > "$(dirname "$0")/ended"');
+    serveDoes('while [ ! -e "$(dirname "$0")/go" ]; do sleep 0.02; done; : > "$(dirname "$0")/ended"');
     const nowhere: ServedAt = { state: 'nowhere', command: 'tailscale serve --bg 8471', args: ['serve', '--bg', '8471'], httpsPort: 443 };
     let late = (_: ServedAt) => {};
     const ask = vi.fn<(port: number) => Promise<ServedAt>>()
@@ -1250,6 +1256,7 @@ exit 1`);
     const pressed = address.setUp();
     await waitFor(async () => ask.mock.calls.length === 1);
     const other = address.forPhone();
+    fs.writeFileSync(at('go'), '');
     await waitFor(async () => fs.existsSync(at('ended')));
     await new Promise((resolve) => setTimeout(resolve, 100));
     late(nowhere);
@@ -1277,6 +1284,9 @@ describe('A port that something else uses', () => {
     expect(await ask([])).toMatchObject({ command: 'tailscale serve --bg 8471' });
     expect(await ask([443])).toMatchObject({ command: 'tailscale serve --bg --https=8443 8471' });
     expect(await ask([443, 8443])).toMatchObject({ command: 'tailscale serve --bg --https=8444 8471' });
+    // Tailscale itself answers at the address for a name the computer had before.
+    tailnet({ serve: leadsTo(PORT, 'before.example.ts.net') });
+    expect(await ask([443])).toMatchObject({ command: 'tailscale serve --bg 8471' });
     // An address that leads here is used as it is.
     tailnet();
     expect(await ask([443])).toMatchObject({ state: 'served' });

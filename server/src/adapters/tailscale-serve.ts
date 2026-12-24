@@ -66,7 +66,12 @@ export function parseServed(status: unknown, serve: unknown, port: number, tool 
       const at = Number(hostAndPort.slice(cut + 1));
       if (Object.values(Handlers ?? {}).some(({ Proxy }) => !leadsHere(Proxy, port))) taken.add(at);
       const https = parts.some((one) => one.TCP?.[at]?.HTTPS);
-      if (!https || hostAndPort.slice(0, cut).toLowerCase() !== name || !leadsHere(Handlers?.['/']?.Proxy, port)) continue;
+      if (!https || hostAndPort.slice(0, cut).toLowerCase() !== name) continue;
+      if (!leadsHere(Handlers?.['/']?.Proxy, port)) {
+        // One that leads here at some path only is an address in use too, and may be open to the internet.
+        if (Object.keys(Handlers ?? {}).length) taken.add(at);
+        continue;
+      }
       found.push({ port: at, open: parts.some((one) => one.AllowFunnel?.[hostAndPort]) });
     }
   }
@@ -87,7 +92,7 @@ export function parseServed(status: unknown, serve: unknown, port: number, tool 
 /** The command as a terminal finds it. The one inside a Mac app needs its whole path. */
 const typed = (bin: string) => (path.basename(bin) === 'tailscale' ? 'tailscale' : /[^\w./-]/.test(bin) ? `'${bin}'` : bin);
 
-/** Dusk looks at no more than this many ports for a free one. */
+/** Dusk looks at no more than this many ports for a free one. Where all of them answer, something takes every connection. */
 const MOST_USED = 20;
 
 /** Whether a program answers at this port of the computer's own Tailscale address. Tailscale would take its place there. */
@@ -108,10 +113,13 @@ export async function servedAt(port: number, env: NodeJS.ProcessEnv = process.en
     askTailscale(['status', '--json', '--peers=false'], env), askTailscale(['serve', 'status', '--json'], env),
   ]);
   const here = machine.safeParse(status);
+  // Tailscale itself answers at a port it serves, also for a name the computer had before.
+  const its = config.safeParse(serve).data?.TCP;
   const used = new Set<number>();
   for (;;) {
     const served = parseServed(status, serve, port, typed(bin), used);
     if (served.state !== 'nowhere' || !here.success || used.size === MOST_USED) return served;
+    if (its?.[served.httpsPort]) return served;
     if (!(await answers(served.httpsPort, here.data.Self.TailscaleIPs))) return served;
     used.add(served.httpsPort);
   }
@@ -119,7 +127,8 @@ export async function servedAt(port: number, env: NodeJS.ProcessEnv = process.en
 
 /** What came of a press on the button that sets an address up. */
 export type SetUp =
-  | { is: 'done' }
+  /** It ended well. The words are empty when it said that the address is there. */
+  | { is: 'done'; words: string }
   /** Somebody has to allow https at this page of Tailscale's first. */
   | { is: 'asks'; page: string }
   /** It said no in these words of its own, or nothing at all. */
@@ -154,7 +163,8 @@ export class ServeSetUp {
       clearTimeout(limit);
       this.running = null;
       this.page = null;
-      tell(failed ? { is: 'refused', words: plainWords(said) } : { is: 'done' });
+      // It can also end well with nothing done, and say what is missing.
+      tell(failed ? { is: 'refused', words: plainWords(said) } : { is: 'done', words: /^available /im.test(said) ? '' : plainWords(said) });
     });
     let limit = setTimeout(() => child.kill(), ANSWERS_WITHIN_MS);
     const hear = (part: string) => {

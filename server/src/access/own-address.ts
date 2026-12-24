@@ -119,7 +119,7 @@ export class OwnAddress {
     const now = await this.forPhone();
     if (!came || !('missing' in now) || now.missing.problem !== 'forward') return now;
     if (came.is === 'asks') return { missing: { ...now.missing, allowAt: came.page } };
-    const refused = came.is === 'refused' ? came.words : '';
+    const refused = came.words;
     // Where Tailscale takes such orders only from an administrator, its own words say so.
     return { missing: { problem: 'forward', command: `${/\bsudo\b/.test(refused) ? 'sudo ' : ''}${now.missing.command}`, refused } };
   }
