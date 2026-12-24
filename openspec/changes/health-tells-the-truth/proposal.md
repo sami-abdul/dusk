@@ -11,6 +11,7 @@ Health is green when things are broken. With no T3 connected, with a machine off
 - The computer Dusk runs on gets one line in plain words at the end. What its agents check on their own is in a closed part above it.
 - The strip at the top of the other pages names the fault in the same words and opens Health. It is not shown on Health.
 - The copy of the activity list goes. The sidebar opens the full one.
+- "Pair it again" leads to a button that says so. The map of machines showed only a plus and a switch there.
 
 ## Capabilities
 
@@ -24,4 +25,4 @@ Health is green when things are broken. With no T3 connected, with a machine off
 - `packages/shared/src/contracts/environments.ts`, `types.ts`, `schemas.ts`, `sorting.ts`: how T3 stands, and what counts
 - `server/src/t3-host/machine-health.ts` (new), a few lines in `server/src/t3-host/routes.ts` and `server/src/sync.ts`, the words of the host row in `server/src/collectors/health.ts`, a row for unreadable WhatsApp chats in `server/src/whatsapp/intake.ts`
 - `GET /api/plans` (new), from `server/src/services/maintenance-plans.ts`
-- `web/src/components/HealthView.tsx`, new `web/src/components/health/` with the page's words, its reads and the strip, a few lines in `web/src/App.tsx`, `web/src/components/T3CoverageBanner.tsx`
+- `web/src/components/HealthView.tsx`, new `web/src/components/health/` with the page's words, its reads and the strip, a few lines in `web/src/App.tsx`, `web/src/components/T3CoverageBanner.tsx`, the button of a machine in `web/src/components/environments/EnvironmentsListView.tsx`

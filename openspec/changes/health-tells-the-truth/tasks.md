@@ -14,6 +14,7 @@
 - [x] 3.2 "Everything works" only when it is true, also when Dusk stops answering
 - [x] 3.3 Machines, tools and plans with their state, and one line about this computer
 - [x] 3.4 The strip and the T3 coverage notice in the same words
+- [x] 3.5 On the map of machines, a button that says "Pair again" on a machine that lets nobody in
 
 ## 4. Checks
 

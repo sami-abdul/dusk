@@ -40,6 +40,11 @@ Health SHALL list each paired machine by its name and state: connected and throu
 - **WHEN** a machine is reached through T3 Connect because Tailscale is off
 - **THEN** its row says that it is connected through T3 Connect
 
+#### Scenario: A machine that lets nobody in any more
+- **WHEN** a machine ends Dusk's sign-in
+- **THEN** Health says that it must be paired again, with a button
+- **AND** the page behind that button has one for this machine that says "Pair again"
+
 #### Scenario: T3 stops on this computer
 - **WHEN** T3 on this computer has not answered for a minute
 - **THEN** Health says that T3 on this computer does not answer and that Dusk connects by itself once it runs

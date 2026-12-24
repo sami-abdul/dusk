@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Cloud, Laptop, Link2, Plus, Server } from 'lucide-react';
+import { BRAND } from '@dusk/shared';
 import { Button } from '@/components/ui/button';
 import {
   environmentsApi as api, linkStatusLabel, routeLabel, routeLabels, statusLabel, type Machine, type Patch, type RouteKind,
@@ -29,8 +30,12 @@ export function MachineName({ machine }: { machine: Machine }) {
 
 export function MachineActions({ machine, controls }: { machine: Machine; controls: Controls }) {
   return <div className="ml-auto flex shrink-0 items-center gap-1">
-    <button type="button" className="env-icon" title="Add a route" aria-label={'Add a route to ' + machine.name}
-      disabled={controls.busy} onClick={() => controls.add({ machine })}><Plus /></button>
+    {machine.status === 'sign_in'
+      // Another route would not help here, so the button says what does.
+      ? <Button type="button" size="compact" variant="secondary" aria-label={'Pair ' + machine.name + ' again'}
+        disabled={controls.busy} onClick={() => controls.add({ machine })}>Pair again</Button>
+      : <button type="button" className="env-icon" title="Add a route" aria-label={'Add a route to ' + machine.name}
+        disabled={controls.busy} onClick={() => controls.add({ machine })}><Plus /></button>}
     <button type="button" className="env-switch" role="switch" aria-checked={machine.enabled}
       disabled={controls.busy} aria-label={'Enable ' + machine.name}
       onClick={() => controls.run(() => api.patch(machine.id, { enabled: !machine.enabled }))}><span /></button>
@@ -63,8 +68,7 @@ function MachineRow({ machine, controls }: { machine: Machine; controls: Control
     {activeRoute && preferred && activeRoute !== preferred &&
       <p>Using {routeLabel(activeRoute, machine.thisDevice)} until {routeLabel(preferred, machine.thisDevice)} is stable.</p>}
     {status === 'degraded' && <p>Offline. Open requests stay in the inbox until the machine reconnects.</p>}
-    {status === 'sign_in' && <p>Session expired. <button className="env-link" type="button"
-      onClick={() => controls.add({ machine })}>Pair again</button></p>}
+    {status === 'sign_in' && <p>T3 on it no longer lets {BRAND.name} in, so nothing new comes in from it.</p>}
     <fieldset className="grid grid-cols-1 gap-3 sm:grid-cols-3" disabled={controls.busy}>
       <label>Display name
         <input key={machine.name} maxLength={80} defaultValue={machine.name}
