@@ -24,13 +24,13 @@ Rejected: a second table for what a person did to a linked ask. Every route, lis
 
 Every card opens in the same view. The two routes that give a page the messages of a thread look at its name. `@machine/thread` is read over that machine's link. A thread of this computer is read over its link too while the history reader fails, from the first read that fails.
 
-- The newest messages come in one read. T3 also offers a longer list that leaves messages out. Dusk asks for the one without holes. What was said before comes in T3's own parts, as far back as the person goes. When a part does not come, the newest messages show without it, and the page can ask again.
+- The newest messages come in one read. T3 also offers a longer list that leaves messages out. Dusk asks for the one without holes. What was said before comes in T3's own parts, as far back as the person goes. The newest messages wait eight seconds at most for the ones before them. When a part does not come, they show without it, and the page can ask again.
 - T3 lists a message that waits for its turn with the newest ones, however long ago it was written. It says nothing about what was said since, so Dusk keeps it apart from the messages without holes and shows it where it was written. Once the agent begins with it, it stands there, as in T3.
 - Both ways give the same lines: the same ones left out, such as a message that was taken back, in the same order, with the same cut for a very long one and its whole text on request. One difference is left. The history reader leaves a message that waited at the time it was typed, which T3's older parts do not say.
-- Both ways hide the tokens and keys in a message. Over a link Dusk knows them by the form their service gives them. A web address keeps what it carries, since it leads nowhere without, except for a password before its host. That counts for the text of a card as well.
+- Both ways hide the tokens and keys in a message. Over a link Dusk knows them by the form their service gives them. A web address keeps what it carries, since it leads nowhere without, except for a password or a token before its host. That counts for the text of a card as well.
 - The last eight conversations of a machine are kept in memory, never on disk, so that going back does not start over. T3 is asked for the newest messages at most once a second, however many pages look.
 - T3 says when a thread changes, and a page that shows it reads again.
-- While the machine cannot be reached, the card keeps what it has, says so and reads on once the machine is back.
+- While the machine cannot be reached, the card keeps what it has, says so and reads on once the machine is back. An open card says it three seconds after the machine went away, so a connection that comes right back moves nothing. What the history reader brings is up to date without the link, so its cards never say it.
 
 A path that an agent of another machine names stays a path, with the name of the machine that has the file. On this computer the same path can be another file. The agents of this computer's own T3 name files that are here, so those show, with or without the history reader.
 

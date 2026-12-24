@@ -21,7 +21,7 @@ import { authorization, checkedJson, describe, target, verifySession, type Targe
 import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentView, LinkedEnvironmentStatus } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
-import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredential, routeOrder,
+import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredential, routeOrder, says,
   type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Projection, type Route,
   type RouteKind, type ShellThread, type StreamEvent } from './types.js';
 
@@ -144,7 +144,7 @@ const UNDER_WAY = ['preparing', 'starting', 'running', 'waiting', 'queued'];
 /** The newest message of a thread, when a person sent it in these very words and the agent has written nothing to it yet. */
 export function sentAlready({ messages, runs }: Projection, text: string): string | null {
   const last = inOrder(messages).messages.at(-1);
-  if (last?.text !== text || !markOf(last).human) return null;
+  if (!last || !says(last, text) || !markOf(last).human) return null;
   return runs.some((run) => run.userMessageId === last.id && UNDER_WAY.includes(run.status)) ? last.id : null;
 }
 
@@ -659,7 +659,7 @@ export class T3HostAdapter {
         }
         return live;
       },
-      part: async (cursor) => client().part(id, cursor),
+      part: async (cursor, ms) => client().part(id, cursor, ms),
     });
     this.conversations.delete(id);
     this.conversations.set(id, kept);

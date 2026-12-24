@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { CONVERSATION_BOUNDS } from '../t3-host/conversation.js';
-import type { ThreadMessageItem } from '../types.js';
+import type { InboxCard, ThreadMessageItem } from '../types.js';
 import {
   anotherMachine, at, cleanUp, database, dusk, later, listed, NEEDS, ownHistory, said, type Listed, type Machine, type Said,
 } from './fixtures/linked-machine.js';
@@ -242,7 +242,8 @@ describe('The conversation of a thread on another machine', () => {
       'task-list-of-2026-with-many-words', 'pk_orders_of_2026_by_customer', some.toLowerCase()];
     // A token next to an address is no part of it, whatever stands between them.
     const beside = (token: string) => [`{"url":"https://api.example","token":"${token}"}`, `live,https://api.example,${token}`,
-      `|https://api.example|${token}|`, `[the page](https://api.example)${token}`, `https://deploy:${token}@git.example/shop.git`].join('\n');
+      `|https://api.example|${token}|`, `[the page](https://api.example)${token}`, `https://deploy:${token}@git.example/shop.git`,
+      `https://${token}@git.example/shop.git`, `https://${token}:${token}@git.example/shop.git`, 'https://dana@git.example/@1.5,2'].join('\n');
     const words = [...hidden, ...kept].map((word) => `It is "${word}" now.`).join('\n') + beside(hidden[0]);
     const shown = [...hidden.map(() => '[masked:token]'), ...kept].map((word) => `It is "${word}" now.`).join('\n') + beside('[masked:token]');
     const t3 = await anotherMachine();
@@ -372,6 +373,36 @@ describe('The conversation of a thread on another machine', () => {
     expect(whole.more).toBeUndefined();
   });
 
+  it('does not hold back the newest messages for the ones before them on a slow line', async () => {
+    Object.assign(CONVERSATION_BOUNDS, { newestMs: 200 });
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'launch', 4);
+    t3.state.window = 6;
+    let arrives = () => {};
+    t3.state.parts = new Promise((done) => { arrives = done; });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    const newest = async () => {
+      const { more, messages: shown } = await read(d, '@studio/launch');
+      return { more, shown: texts(shown) };
+    };
+    expect(await newest()).toEqual({ more: true, shown: texts(messages.slice(-6)) });
+
+    // What the agent says next shows at once, and nobody waits for the slow line again.
+    messages.push(said('news', 'assistant', 'It is live.', 9));
+    t3.state.window = 7;
+    expect(await newest()).toEqual({ more: true, shown: texts(messages.slice(-7)) });
+    expect(t3.state.talk).toEqual(['newest', 'bounded', 'newest']);
+
+    // The person asks for the earlier ones and waits for them.
+    const [first] = (await read(d, '@studio/launch')).messages;
+    const earlier = read(d, '@studio/launch', first);
+    await later();
+    arrives();
+    expect(texts((await earlier).messages)).toEqual(texts(messages.slice(0, -7)));
+    expect(await newest()).toEqual({ more: undefined, shown: texts(messages.slice(-16)) });
+  });
+
   it('has no gap when a part failed and more was said since, in the middle of long work', async () => {
     const t3 = await anotherMachine();
     const { messages } = hold(t3, 'launch', 6);
@@ -494,6 +525,26 @@ describe('The conversation of a thread on this computer', () => {
     await d.environments.checkLocal();
     expect(await whole()).toEqual(read);
     expect(t3.state.talk).toEqual([]);
+  });
+
+  it('is on a card that is up to date while its history reader works, whether the link is there or not', async () => {
+    const t3 = await anotherMachine();
+    const ask: [Listed, Said[]] = [listed('shop', 'Colours of the shop'), [said('ask', 'assistant', NEEDS('Which blue?'), 1)]];
+    t3.hold(...ask);
+    const own = ownHistory();
+    own.hold(...ask);
+    const d = await dusk(t3, database(), own.config);
+    await d.sync.syncNow();
+    await d.shows('Colours of the shop');
+    const stale = async () => ((await d.board())['Colours of the shop'] as InboxCard & { stale?: boolean }).stale;
+    expect(await stale()).toBe(false);
+    t3.state.away = true;
+    t3.drop();
+    await vi.waitFor(async () => expect((await d.feed()).environments).not.toMatchObject([{ status: 'online' }]));
+    expect(await stale()).toBe(false);
+    own.breaks();
+    await d.environments.checkLocal();
+    expect(await stale()).toBe(true);
   });
 
   it('says on its card that the files it names are here, as no card of another machine does', async () => {

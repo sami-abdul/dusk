@@ -7,8 +7,8 @@ import { HostError, type Projection, type ThreadPart } from './types.js';
 export interface ThreadReader {
   /** The newest messages, the ones of a run that works or waits however old they are, and the runs of the thread. */
   newest(): Promise<Projection>;
-  /** The part before the place `cursor` names, or with `null` the newest part. */
-  part(cursor: string | null): Promise<ThreadPart>;
+  /** The part before the place `cursor` names, or with `null` the newest part. It fails when it takes longer than `ms`. */
+  part(cursor: string | null, ms?: number): Promise<ThreadPart>;
 }
 /** A place in a conversation: the message it stands at. */
 export type Place = Pick<ThreadMessageItem, 'createdAt' | 'id'>;
@@ -24,8 +24,12 @@ export const CONVERSATION_BOUNDS = {
   everyMs: 1_000,
   /** How long one answer reads on through earlier parts. The next one goes on from there. */
   readBackMs: 15_000,
+  /** How long the newest messages wait for the ones before them, which the page can ask for by themselves. */
+  newestMs: 8_000,
   /** After long work without a word T3's newest part names no message. What stands before the work is read again this often at most. */
   silentMs: 30_000,
+  /** The newest messages do not wait for a part again so soon after one that took too long. */
+  slowMs: 30_000,
 };
 /** The longest text one message brings, as the history reader has it. */
 const WHOLE_TEXT = 500_000;
@@ -109,6 +113,8 @@ export class Conversation {
   private readAt = -Infinity;
   /** When the last read began that showed the messages in `lines` to be the newest ones. */
   private newestAt = -Infinity;
+  /** When T3 last let the newest messages wait in vain. */
+  private slowAt = -Infinity;
   /** The answers are put together one after the other, so none changes what another one stands on. */
   private turn: Promise<unknown> = Promise.resolve();
 
@@ -132,7 +138,7 @@ export class Conversation {
       };
       let more = false;
       try {
-        await this.readBack(() => there().length >= limit);
+        await this.readBack(() => there().length >= limit, () => !before && there().length > 0);
       } catch (error) {
         // The newest messages show without the ones before them, which the page can ask for again.
         if (before || !there().length) throw error;
@@ -191,13 +197,21 @@ export class Conversation {
     this.readAt = began;
   }
 
-  /** Reads the parts before, one after the other, until there is enough or nothing is before them. */
-  private async readBack(enough: () => boolean) {
-    const until = now() + CONVERSATION_BOUNDS.readBackMs;
+  /**
+   * Reads the parts before, one after the other, until there is enough or nothing is before them. With `newest`
+   * there is something to show without them, so it does not wait long.
+   */
+  private async readBack(enough: () => boolean, newest = () => false) {
+    const { newestMs, readBackMs, slowMs } = CONVERSATION_BOUNDS;
+    const began = now();
     while (!enough() && this.cursor !== null) {
-      if (now() > until) throw new HostError('T3 is still looking for the earlier messages. Try again.', 503);
+      const short = newest();
+      const left = began + (short ? newestMs : readBackMs) - now();
+      if (left <= 0 || (short && now() - this.slowAt < slowMs)) {
+        throw new HostError('T3 is still looking for the earlier messages. Try again.', 503);
+      }
       try {
-        const part = await this.reader.part(this.cursor ?? null);
+        const part = await this.reader.part(this.cursor ?? null, short ? left : undefined);
         const lines = partLines(part);
         const named = new Set(lines.map((line) => line.id));
         // The part at the end stands next to what is known only when they share a message.
@@ -208,6 +222,7 @@ export class Conversation {
       } catch (error) {
         // T3 may no longer know the place, such as after a rollback. The next try looks for it from the end.
         this.cursor = undefined;
+        if (short && now() - began > newestMs / 2) this.slowAt = now();
         throw error;
       }
     }

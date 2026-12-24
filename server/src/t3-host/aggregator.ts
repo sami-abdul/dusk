@@ -1,3 +1,4 @@
+import { localHistoryState } from '../adapters/t3-history.js';
 import { classifyWorkspace } from '../config.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert, isWorkspaceHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
@@ -925,7 +926,9 @@ export class EnvironmentAggregator {
     const localTags = local ? tags(local) : {
       environmentId: localId, environmentName: 'This device', environmentKind: 'desktop', activeRoute: 'local', stale: false,
     };
-    const localMeta = (id: string) => ({ ...localTags, threadLink: link(localId, id) });
+    // What the history reader brings is as T3 has it, whether the link is there or not.
+    const stale = localTags.stale && localHistoryState(this.config) !== 'readable';
+    const localMeta = (id: string) => ({ ...localTags, stale, threadLink: link(localId, id) });
     const listed = new Set(base.workstreams.map((w) => w.threadId));
     // The store counted every open card, also those of machines that are off and of threads snoozed in T3.
     const away = this.store.listCards('open').filter((c) => !this.shows(c));

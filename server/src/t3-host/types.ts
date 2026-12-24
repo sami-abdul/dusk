@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import {
   ROUTE_KINDS, type EnvironmentPatch, type EnvironmentRoute, type HostStatus, type PairRequest, type RouteHealth,
@@ -62,21 +63,30 @@ const SECRETS = new RegExp(String.raw`https?://(?:[^\s<>"'\x60()[\]{}\\|,;]|[,;]
   + String.raw`|-----BEGIN [A-Z ]*PRIVATE KEY-----[^]*?-----END [A-Z ]*PRIVATE KEY-----|\b${TOKEN}`, 'g');
 /**
  * What was said in a thread. Tokens and keys in it are hidden, as T3's history reader does for this computer. A link
- * keeps what it carries, since it leads nowhere without, except for a password before its host.
+ * keeps what it carries, since it leads nowhere without, except for a password or a token before its host.
  */
-const spoken = z.string().transform((text) => text.replace(SECRETS, (found) => (
-  found.startsWith('http') ? found.replace(/^(\w+:\/\/[^/@]*:)[^/@]+@/, '$1[masked:token]@') : '[masked:token]')));
+const hide = (text: string): string => text.replace(SECRETS, (found) => (found.startsWith('http')
+  ? found.replace(/^(\w+:\/\/)([^/?#@:]*)(:[^/?#@]*)?@/, (_, to: string, name: string, password?: string) =>
+    `${to}${hide(name)}${password ? ':[masked:token]' : ''}@`)
+  : '[masked:token]'));
+const spoken = z.string().transform(hide);
+/** Marks a text by its very words. The key is new with each start, so the mark tells nobody what is hidden in it. */
+const wordsKey = randomBytes(32);
+const wordsOf = (text: string) => createHmac('sha256', wordsKey).update(text).digest('hex');
 
 // Pick fields at the wire boundary. Server config also contains private paths and account metadata.
 export const pending = z.object({
   id: threadId, kind: z.string().max(100), createdAt: z.string(), userOnly: z.boolean().optional(),
 });
 export const message = z.object({
-  id: threadId, text: spoken, role: z.enum(['user', 'assistant', 'system']), updatedAt: z.string(),
+  id: threadId, text: z.string(), role: z.enum(['user', 'assistant', 'system']), updatedAt: z.string(),
   createdAt: z.string().optional(), createdBy: z.string().optional(), runId: z.string().nullish(),
   streaming: z.boolean().optional(),
   // T3 lists messages with one of these from anywhere in the thread, also from before its newest part.
   delegatedCompletion: z.unknown().optional(), workflowScript: z.unknown().optional(),
+}).transform((said): typeof said & { words?: string } => {
+  const text = hide(said.text);
+  return text === said.text ? said : { ...said, text, words: wordsOf(said.text) };
 });
 // Who started a thread and where it hangs. The local reader uses the same fields to keep agent-made
 // threads out of the inbox, so a paired machine must not drop them at the wire.
@@ -99,6 +109,8 @@ export const shellThread = z.object({
 });
 export type ShellThread = z.infer<typeof shellThread>;
 export type Message = z.infer<typeof message>;
+/** Whether a message has these very words, also in what is hidden here. */
+export const says = ({ text, words }: Message, said: string) => (words ? words === wordsOf(said) : text === said);
 export const provider = z.object({
   instanceId: z.string(), driver: z.string(), displayName: z.string().optional(),
   enabled: z.boolean(), status: z.string(), auth: z.object({ status: z.string() }).optional(),

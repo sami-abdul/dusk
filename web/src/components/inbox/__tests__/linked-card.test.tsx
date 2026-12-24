@@ -1,6 +1,7 @@
 import { act, useState, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearAllCardOutboxes, createQueuedMessageItem, markQueueItemFailed, setCardOutboxItems } from '@/components/composer/useMessageQueue';
 import { SignInCard } from '@/components/environments/EnvironmentCard';
 import { buildCardChat, CardDetail } from '@/components/inbox/CardDetail';
 import { clearThreadTimelineCache } from '@/components/inbox/useThreadTimeline';
@@ -10,7 +11,6 @@ import { byAttr, call, click, findAll, json, mount, stubWindow, unmountAll } fro
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { Source } from '@/lib/environments-api';
-import { notifyTimelineUpdated } from '@/lib/live-events';
 import type { DashboardSnapshot, InboxCard, ThreadMessageItem } from '@/lib/types';
 
 const ASK = 'The shop has two shades of blue.\n\nNEEDS YOU\nNeeds operator: Which blue do you want?\nDefault: the light one';
@@ -56,6 +56,8 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await unmountAll();
+  clearAllCardOutboxes();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -191,13 +193,47 @@ describe('the card of a paired machine', () => {
     expect(page.markup()).not.toContain('data-thread-state="error"');
     expect(words(page.markup())).not.toContain('Out of date');
 
-    // Away again: what was read stays, and the line above it says why there is no more.
+    // Away again, with nothing else going on: what was read stays, and the line above it says why there is no more.
     read = cannotRead;
-    await page.show(away);
-    await act(async () => notifyTimelineUpdated({ threadIds: ['@studio/colours'], dbChanged: false, updatedAt: at(40) }));
-    await settle();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const passes = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const show = async (card: InboxCard) => {
+      let shown = false;
+      void page.show(card).then(() => { shown = true; });
+      while (!shown) await vi.advanceTimersByTimeAsync(1);
+    };
+    await show(away);
+    await passes(2_000);
+    expect(page.markup()).not.toContain('data-thread-state="error"');
+    await passes(1_000);
     expect(words(page.markup())).toContain('Studio cannot be reached right now. Showing saved messages.');
     expect(page.markup()).toContain('I look at the paint samples.');
+
+    // A connection that comes right back is worth no line.
+    read = () => json({ ok: true, threadId: '@studio/colours', messages: TALK, activeRun: null });
+    await show(linkedCard());
+    expect(page.markup()).not.toContain('data-thread-state="error"');
+    read = cannotRead;
+    await show(away);
+    read = () => json({ ok: true, threadId: '@studio/colours', messages: TALK, activeRun: null });
+    await show(linkedCard());
+    read = cannotRead;
+    await passes(10_000);
+    expect(page.markup()).not.toContain('data-thread-state="error"');
+  });
+
+  it('sends a reply again that failed before the link brought the card, and leaves its words out of the box', async () => {
+    const reply = createQueuedMessageItem('card-1', {
+      text: 'The dark one.', outgoingText: 'The dark one.', expectedAskMessageId: 'message-ask' } as Parameters<typeof createQueuedMessageItem>[1]);
+    setCardOutboxItems('card-1', () => markQueueItemFailed([reply], reply.id, { message: 'T3 did not answer.', status: 503, timedOut: false }));
+    const buttons = async (card: InboxCard) => {
+      const html = (await open(card)).markup();
+      expect(words(html)).toContain('The dark one.');
+      return [...html.matchAll(/data-(retry|edit)-message/g)].map((match) => match[1]);
+    };
+    // The box of a linked card sends by itself. With the words in both, they could arrive twice.
+    expect(await buttons(linkedCard())).toEqual(['retry']);
+    expect(await buttons({ ...linkedCard(), metadata: {} })).toEqual(['retry', 'edit']);
   });
 
   it('says where replies are allowed when its machine can only be read', () => {

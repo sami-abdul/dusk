@@ -94,6 +94,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     window: Infinity, part: 40,
     /** The reads of a conversation, in order, and how many of the next ones for a part fail. */
     talk: [] as ('newest' | 'bounded' | 'history')[], failParts: 0,
+    /** A slow line: a part comes once this is over. */
+    parts: Promise.resolve() as Promise<void>,
     /** What Dusk asked for with the thread list, on each connection. */
     listOptions: [] as object[],
     /** What T3 says of itself on each connection, where a test wants it other than usual. */
@@ -113,7 +115,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     /** T3 says that it took an answer once this is over. `null`: the connection breaks before it says so. */
     says: Promise.resolve() as Promise<void> | null,
   };
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     if (state.away) return void req.socket.destroy();
     const respond = (data: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -130,6 +132,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     const [, threadId = '', kind] = /^\/api\/orchestration\/threads\/([^/]+)\/(bounded|history)$/.exec(url.pathname) ?? [];
     if (!messages.has(decodeURIComponent(threadId))) return respond({ code: 'not_found', reason: 'thread_not_found' }, 404);
     state.talk.push(kind as 'bounded' | 'history');
+    await state.parts;
     if (state.failParts > 0) { state.failParts--; return respond({ code: 'internal_error' }, 500); }
     const all = entries(decodeURIComponent(threadId));
     // T3 names a place by a text of its own, which nobody but T3 can read.

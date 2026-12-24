@@ -567,14 +567,14 @@ export class RpcClient {
     }, { waits: SLOW_WAITS }));
   }
 
-  /** The part of a thread before the place `cursor` names, or with `null` its newest part. */
-  async part(id: string, cursor: string | null) {
+  /** The part of a thread before the place `cursor` names, or with `null` its newest part, within `ms`. */
+  async part(id: string, cursor: string | null, ms = PART_MS) {
     if (!this.ready) throw offline();
     const { target, session } = this.options;
     const path = `/api/orchestration/threads/${encodeURIComponent(threadId.parse(id))}/${cursor === null ? 'bounded' : 'history'}`;
     // What the tools gave back is most of a part, and nobody reads it here.
     const query = new URLSearchParams(cursor === null ? { compactTurnItems: '1', compactItemBodies: '1' } : { cursor, view: 'conversation' });
-    const answer = await requestJson(target, `${path}?${query}`, AbortSignal.any([this.controller!.signal, AbortSignal.timeout(PART_MS)]), {
+    const answer = await requestJson(target, `${path}?${query}`, AbortSignal.any([this.controller!.signal, AbortSignal.timeout(Math.ceil(ms))]), {
       headers: authorization(session), maxBytes: PART_BYTES,
     }).catch(() => null);
     const part = threadPart.safeParse(answer?.data).data;

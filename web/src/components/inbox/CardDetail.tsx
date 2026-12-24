@@ -72,6 +72,8 @@ import { cn } from '@/lib/utils';
 import { useThreadTimeline } from './useThreadTimeline';
 
 const HIDE_TITLE = "Why didn't this need you?";
+/** How long a machine has to be away before an open card says so in a line of its own. */
+const AWAY_MS = 3_000;
 const STATUS_LABELS: Record<InboxCard['status'], string> = {
   open: 'Open',
   snoozed: 'Snoozed',
@@ -302,9 +304,13 @@ export function CardDetail({
   const { refresh: refreshTimeline } = timeline;
   const wasStale = useRef(stale);
   useEffect(() => {
-    // What could not be read while the machine was away is read as soon as it is back.
-    if (wasStale.current && !stale) void refreshTimeline();
+    if (wasStale.current === stale) return;
     wasStale.current = stale;
+    // What could not be read while the machine was away is read as soon as it is back.
+    if (!stale) return void refreshTimeline();
+    // While it is away a read fails, and the page says why. A connection that comes right back needs no such line.
+    const timer = setTimeout(() => void refreshTimeline(), AWAY_MS);
+    return () => clearTimeout(timer);
   }, [stale, refreshTimeline]);
   const decision = useDecisionDraft(card);
   const cardRef = useRef(card);
@@ -1683,7 +1689,8 @@ export function CardDetail({
                 : null)
             }
             onRetry={messageQueue.retryItem}
-            onEdit={messageQueue.editItem}
+            // The box of a linked card sends for itself and leaves these as they are, so their words would go out twice.
+            onEdit={source ? undefined : messageQueue.editItem}
             onCancelEdit={messageQueue.cancelEdit}
             onCancelQueued={messageQueue.cancelQueued}
           />
