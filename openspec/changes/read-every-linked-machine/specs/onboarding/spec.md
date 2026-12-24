@@ -17,7 +17,7 @@ The scan's answer SHALL list this device when its T3 was read and every machine 
 
 #### Scenario: Pairing no longer accepted
 - **WHEN** the person ended the pairing in that machine's T3
-- **THEN** it is listed as signed out, not as offline, and when it brought no threads the answer says that it must be paired again
+- **THEN** it is listed as signed out, not as offline, and when it brought no threads the import step says that it needs connecting again
 
 #### Scenario: State that changes during a scan
 - **WHEN** a machine goes offline while a scan runs and is back right after it

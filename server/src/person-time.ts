@@ -1,44 +1,19 @@
-import { serverTimeZone, timeZoneOffsetMinutes } from './onboarding/quiet-hours.js';
+import { offsetMinutesIn, serverTimeZone } from './onboarding/quiet-hours.js';
 
 // One server serves one person, so their zone is kept once here. It is the zone their browser named
 // when they saved their quiet hours. Until then it is this server's own.
 let savedZone: string | null = null;
-const serverZone = serverTimeZone();
 
-const QUARTER_HOUR_MS = 15 * 60_000;
-/** How far the saved zone's clock is ahead of UTC, by quarter of an hour: no clock changes in between. */
-const offsets = new Map<number, number>();
-const MAX_OFFSETS = 5_000;
-
-/**
- * Takes the person's zone. Null follows the server's own, and so does a zone this runtime does not
- * know. Reads after this use it at once.
- */
+/** Takes the person's zone, or null to follow the server's own. Reads after this use it at once. */
 export function setPersonTimeZone(zone: string | null): void {
-  if (zone === savedZone) return;
-  offsets.clear();
   savedZone = zone;
-  try {
-    if (zone) timeZoneOffsetMinutes(zone, new Date());
-  } catch {
-    savedZone = null;
-  }
 }
 
 /** The name of the zone the person lives in, or null when nothing names it. */
-export const personTimeZone = (): string | null => savedZone ?? serverZone;
+export const personTimeZone = (): string | null => savedZone ?? serverTimeZone();
 
 /** How far the person's clock is ahead of UTC at a moment. Both are milliseconds. */
-export function personOffsetMs(at: number): number {
-  if (!savedZone) return -new Date(at).getTimezoneOffset() * 60_000;
-  const quarter = Math.floor(at / QUARTER_HOUR_MS);
-  const kept = offsets.get(quarter);
-  if (kept !== undefined) return kept;
-  const offset = timeZoneOffsetMinutes(savedZone, new Date(at)) * 60_000;
-  if (offsets.size >= MAX_OFFSETS) offsets.clear();
-  offsets.set(quarter, offset);
-  return offset;
-}
+export const personOffsetMs = (at: number): number => offsetMinutesIn(savedZone, new Date(at)) * 60_000;
 
 /**
  * The moment at which a clock shows a date and time. `wall` is that date and time written as if it
