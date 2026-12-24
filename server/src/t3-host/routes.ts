@@ -722,7 +722,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const { environmentId, environmentName, threadId } = source;
       const adapter = hosts.get(environmentId);
       const name = adapter?.host.name ?? environmentName;
-      const closedBy = aggregate.closedBy(source);
+      const closedBy = aggregate.closedBy(source, messageId);
       try {
         if (!adapter) throw unreachable(name);
         await adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {

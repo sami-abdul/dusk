@@ -573,14 +573,15 @@ export interface ThreadEvidence {
   humanAt: number;
   /** How new that is: when the thread last changed, by the same list. */
   listedAt: number;
-  /** Our own messages there that answered nothing, the newest first. */
+  /** Our own messages there that answered nothing. */
   asides?: readonly Aside[];
 }
 
 /** A message from this inbox that left its ask open, such as a question back. To T3 it is a person's message like any other. */
 export interface Aside {
   id: string;
-  askId: string;
+  /** When T3 wrote it, or null while T3 has not shown it. */
+  at: number | null;
 }
 
 export const MAX_MARKS = 200;
@@ -715,14 +716,13 @@ export function noteHuman(evidence: ThreadEvidence, at: string | null | undefine
 }
 
 /**
- * When a person last wrote, as T3's list says, for an ask they may have answered with it. An aside went out
- * while nobody had answered its ask, so that time says nothing when it is the newest aside's or an earlier one.
- * The list names an aside before its message is here, and after it is out of sight: null, when it may be one to this ask.
+ * When a person last wrote something other than an aside, as far as T3's list says. An aside went out while
+ * nobody had answered its ask, so its own time says nothing, nor does an earlier one. A later one may be that
+ * of an aside T3 has not shown yet: null.
  */
-function wroteAt({ marks, humanAt, asides = [] }: ThreadEvidence, askId: string): number | null {
-  const newest = marks.find((m) => m.id === asides[0]?.id);
-  if (newest) return humanAt <= newest.at ? -Infinity : humanAt;
-  return asides.some((aside) => aside.askId === askId) ? null : humanAt;
+function wroteAt({ humanAt, asides = [] }: ThreadEvidence): number | null {
+  if (asides.some(({ at }) => at !== null && humanAt <= at)) return -Infinity;
+  return asides.some(({ at }) => at === null) ? null : humanAt;
 }
 
 /** Messages with our own `asides` counted as no answer. */
@@ -746,7 +746,7 @@ export function openClosingAsk(evidence: ThreadEvidence): MessageMark | null {
     const mark = evidence.marks[i];
     if (mark.human) return null;
     if (mark.streaming || !mark.closing) continue;
-    if (!asksForSomething(mark.closing) || (wroteAt(evidence, mark.id) ?? -Infinity) > mark.at) return null;
+    if (!asksForSomething(mark.closing) || (wroteAt(evidence) ?? -Infinity) > mark.at) return null;
     return mark;
   }
   return null;
@@ -906,7 +906,7 @@ type Closable = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { kind: 'closing' 
  */
 export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed = true, runs: Iterable<RunStart> = []): Closed | null {
   const { marks } = evidence;
-  const humanAt = wroteAt(evidence, ask.askId) ?? -Infinity;
+  const humanAt = wroteAt(evidence) ?? -Infinity;
   // A placeholder filed before its run's report was finished is weighed from when that report was
   // finished, once its answer recorded it: a person's message written earlier answered something else.
   const askAt = Math.max(time(ask.askAt), ask.kind === 'failed' && isPlaceholder(ask) ? time(ask.closure?.reportAt) : -Infinity);
@@ -1015,7 +1015,7 @@ export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { co
   const last = markOf(sent);
   if (last.human) return null;
   if (known.listedAt < time(last.writtenAt)) return OUT_OF_SIGHT;
-  const wrote = known.humanAt > time(ask.askAt) ? wroteAt(withAsides(known, asides), ask.askId) : known.humanAt;
+  const wrote = known.humanAt > time(ask.askAt) ? wroteAt(withAsides(known, asides)) : known.humanAt;
   if (wrote === null || known.humanAt === -Infinity) return OUT_OF_SIGHT;
   return wrote > time(ask.askAt) ? 'answered_in_t3' : null;
 }

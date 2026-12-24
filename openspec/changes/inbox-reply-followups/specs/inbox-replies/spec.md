@@ -95,9 +95,21 @@ A card of a linked machine SHALL have the same reply box, messages and lines as 
 - **WHEN** a person answers one item of a card of a linked machine, or asks something back
 - **THEN** the card stays open with what is left, also after T3 sent the message back
 
+#### Scenario: A question back that arrives late
+- **WHEN** a question back reaches T3 only after the agent asked something newer
+- **THEN** the card of the newer ask stays open
+
 #### Scenario: The same default in two windows
 - **WHEN** two windows take the default of the same ask
 - **THEN** T3 has one message
+
+#### Scenario: A draft confirmed in two windows
+- **WHEN** two windows confirm that the draft on a card of a linked machine was sent
+- **THEN** T3 there has one message, which names the draft
+
+#### Scenario: A draft that Comms keeps too
+- **WHEN** a person confirms such a draft on a card that this device's own link keeps
+- **THEN** it is confirmed the way Comms does it, by the record that both share, and never over the link
 
 #### Scenario: A link that may only read
 - **WHEN** a person answers a card of a machine whose link may only read

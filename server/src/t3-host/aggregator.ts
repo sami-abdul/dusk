@@ -594,9 +594,15 @@ export class EnvironmentAggregator {
     clearTimeout(this.later);
   }
 
-  /** Our own messages on a thread that left their ask open, the newest first. */
+  /** Our own messages on a thread that left their ask open. When T3 wrote one is kept as soon as T3 shows it. */
   private asides(environmentId: string, threadId: string): Aside[] {
-    return this.store.repliesLeavingAskOpen(environmentId === this.config.t3EnvironmentId ? threadId : scoped(environmentId, threadId));
+    const { marks } = this.lookup(environmentId, threadId)?.evidence ?? { marks: [] };
+    const key = environmentId === this.config.t3EnvironmentId ? threadId : scoped(environmentId, threadId);
+    return this.store.repliesLeavingAskOpen(key).map(({ id, writtenAt }) => {
+      const shown = writtenAt ?? marks.find((mark) => mark.id === id)?.writtenAt;
+      if (shown && !writtenAt) this.store.noteReplyWritten(id, shown);
+      return { id, at: shown ? time(shown) : null };
+    });
   }
 
   /** Why the ask of a linked card takes no answer any more, as this inbox knows it, or null while it waits for one. */
@@ -608,16 +614,18 @@ export class EnvironmentAggregator {
   /**
    * The same, by what T3 says of the thread just now, for an answer that sets out now. The run's own report may
    * take the place of a failed run's ask while the answer is on its way, which is for that run all the same. So
-   * only an answer that came in meanwhile closes the ask here, and the read decides the rest.
+   * only an answer that came in meanwhile closes the ask here, and the read decides the rest. `messageId` is what
+   * T3 calls the answer once it has it, so that it is not taken for a message that is there.
    */
-  closedBy(source: LinkedSource): (live: Projection) => string | null {
+  closedBy(source: LinkedSource, messageId: string): (live: Projection) => string | null {
     const { environmentId, threadId } = source;
     const ask = this.asks.get(shownAsk(source));
     return ({ messages, runs }) => {
       const now = ask && this.asks.get(ask.id);
       if (!now || now.closure?.answered) return now?.resolutionNote ?? 'superseded_in_t3';
       if (ask.kind === 'failed' && runMovedOn(runs, failedRunOf(ask))) return RECOVERED;
-      return closedIn(ask, messages, runs, this.lookup(environmentId, threadId)?.evidence, this.asides(environmentId, threadId));
+      const asides = this.asides(environmentId, threadId).filter((aside) => aside.id !== messageId);
+      return closedIn(ask, messages, runs, this.lookup(environmentId, threadId)?.evidence, asides);
     };
   }
 
