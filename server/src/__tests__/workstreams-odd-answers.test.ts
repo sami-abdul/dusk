@@ -37,6 +37,12 @@ async function page(tool: ServiceId) {
   const issues = workstreams.flatMap((row) => row.issues.map((issue) => ({ ...issue, row: row.title })));
   return { issues, shows: issues.map(({ title }) => Number(/ (\d+)$/.exec(title)?.[1])).sort((a, b) => a - b), unavailable, unreadable };
 }
+/** The same with the row of each issue in place of all that the page shows of it. */
+async function rowsOf(tool: ServiceId) {
+  const { issues, shows, ...rest } = await page(tool);
+  const rows = Object.fromEntries(shows.map((n) => [n, issues.filter(({ title }) => title.endsWith(` ${n}`)).map(({ row }) => row).join(', ')]));
+  return { rows, ...rest };
+}
 
 /** Answers in place of a service for the requests that `when` picks. */
 function answers(id: ServiceId, when: (req: FakeRequest) => boolean, reply: FakeReply) {
@@ -44,7 +50,8 @@ function answers(id: ServiceId, when: (req: FakeRequest) => boolean, reply: Fake
 }
 const asBefore = (id: ServiceId) => { bench.services.services[id].instead = undefined; };
 
-const workspace = (id: string, over: Partial<WorkspaceDefinition> & { linearInitiatives?: string[]; linearProjects?: string[]; planeModules?: string[] }) =>
+type Claims = Partial<Record<'linearInitiatives' | 'linearProjects' | 'linearTeams' | 'planeModules' | 'planeProjects', string[]>>;
+const workspace = (id: string, over: Partial<WorkspaceDefinition> & Claims) =>
   ({ id, label: id, threadTitlePatterns: [], commsFilePatterns: [], trackerSources: ['linear', 'plane'], isolated: false, ...over }) as WorkspaceDefinition;
 
 describe('the work items of Plane in Workstreams', () => {
@@ -124,12 +131,17 @@ describe('the work items of Plane in Workstreams', () => {
     expect(await page('plane')).toMatchObject({ shows: [1, 3], unavailable: [], unreadable: { plane: 1 } });
   });
 
-  it('do not count an odd one that is finished, and need no label, day, urgency or change to show', async () => {
+  it('do not count an odd one that is finished, and need no label, day, urgency or change to show, nor the name of their state', async () => {
     await open();
-    put([item(1), item(2, { name: null, state: 'state-done' }), item(3, { labels: 'design', target_date: 20200101, priority: 5, updated_at: 7 })]);
+    const done = { id: 'state-9', group: 'completed' };
+    put([
+      item(1), item(2, { name: null, state: 'state-done' }), item(3, { labels: 'design', target_date: 20200101, priority: 5, updated_at: 7 }),
+      item(4, { state: done }), item(5, { name: null, state: done }),
+    ]);
     const { issues, ...rest } = await page('plane');
-    expect(rest).toEqual({ shows: [1, 3], unavailable: [], unreadable: undefined });
+    expect(rest).toEqual({ shows: [1, 3, 4], unavailable: [], unreadable: undefined });
     expect(issues.find(({ title }) => title.endsWith('3'))).toMatchObject({ labels: [], dueDate: null, priority: 'none', updatedAt: null });
+    expect(issues.find(({ title }) => title.endsWith('4'))).toMatchObject({ stateGroup: 'completed', stateName: 'completed', stateColor: null });
   });
 
   it('come for a guest, whom Plane does not show the members, and are not said to be nobody’s', async () => {
@@ -188,19 +200,35 @@ describe('the work items of Plane in Workstreams', () => {
     expect(await page('plane')).toMatchObject({ shows: [1], unavailable: ['plane'], issues: [{ row: 'Project 1' }] });
   });
 
-  it('go to no other workspace when it cannot be said which module they are in', async () => {
+  it('go by their project when their module is archived, which Plane does not list', async () => {
     await open([workspace('pay', { planeModules: ['Payroll'] }), workspace('rest', { fallback: true })]);
     put([item(1), item(2, { module: ['module-9'] }), item(3, { module: ['module-1'] }), item(4, { module: ['module-9', 'module-1'] })]);
     bench.services.plane.projects[0].modules = [payroll];
-    const { issues, ...rest } = await page('plane');
-    expect(rest).toEqual({ shows: [1, 3, 4], unavailable: [], unreadable: { plane: 1 } });
-    expect(issues.map(({ row }) => row).sort()).toEqual(['Payroll', 'Payroll', 'Project 1']);
-    // A server that lists what is in a module, and one of its rows says nothing.
+    expect(await rowsOf('plane')).toEqual({ rows: { 1: 'Project 1', 2: 'Project 1', 3: 'Payroll', 4: 'Payroll' }, unavailable: [], unreadable: undefined });
+  });
+
+  it('go to no other workspace when one does not say its modules and another one does, and stay where their project is claimed', async () => {
+    await open([workspace('pay', { planeModules: ['Payroll'] }), workspace('app', { planeProjects: ['Project 2'] }), workspace('rest', { fallback: true })]);
     bench.services.plane.expands = false;
-    put([item(1)], [item(5)]);
-    bench.services.plane.projects[0].modules = [payroll];
-    answers('plane', inProject(1, 'modules/module-1/'), { body: { results: [{ issue: null }] } });
-    expect(await page('plane')).toMatchObject({ unavailable: ['plane'] });
+    put([item(1, { module_ids: [] }), item(2)], [item(3, { module_ids: [] }), item(4)]);
+    expect(await rowsOf('plane')).toEqual({ rows: { 1: 'Project 1', 3: 'Project 2', 4: 'Project 2' }, unavailable: [], unreadable: { plane: 2 } });
+  });
+
+  it('are missing when it cannot be read what is in a module that a workspace claims, and not for any other module', async () => {
+    await open([workspace('pay', { planeModules: ['Payroll'] }), workspace('rest', { fallback: true })]);
+    bench.services.plane.expands = false;
+    put([item(1), item(2)], [item(3)]);
+    bench.services.plane.projects[0].modules = [payroll, { id: 'module-2', name: 'Website' }];
+    const inModules = (...replies: FakeReply[]) => {
+      bench.services.services.plane.instead = (req) => replies.find((_reply, i) => inProject(1, `modules/module-${i + 1}/`)(req));
+    };
+    inModules({ body: { results: [{ issue: 'plane-issue-1' }] } }, { status: 500 });
+    expect(await rowsOf('plane')).toEqual({ rows: { 1: 'Payroll', 2: 'Project 1', 3: 'Project 2' }, unavailable: ['plane'], unreadable: undefined });
+    // One of its rows says nothing, or Plane does not.
+    for (const reply of [{ body: { results: [{ issue: null }] } }, { status: 500 }, { status: 404 }]) {
+      inModules(reply, { body: { results: [] } });
+      expect(await rowsOf('plane')).toEqual({ rows: { 3: 'Project 2' }, unavailable: ['plane'], unreadable: undefined });
+    }
   });
 });
 
@@ -252,6 +280,15 @@ describe('the issues of Linear in Workstreams', () => {
     expect(issues.map(({ assigneeName }) => assigneeName).sort()).toEqual(['Dana Reyes', 'Member']);
   });
 
+  it('come with their project when Linear only could not say what that is for, and without the day it could not say', async () => {
+    await open();
+    put([issue(1, { project: { ...shop, initiatives: null } }), issue(2, { dueDate: null })]);
+    couldNotSay([0, 'project', 'initiatives'], [1, 'dueDate']);
+    const { issues, ...rest } = await page('linear');
+    expect(rest).toEqual({ shows: [1, 2], unavailable: [], unreadable: undefined });
+    expect(issues.map(({ row, dueDate }) => [row, dueDate]).sort()).toEqual([['Northwind', null], ['Shop', '2020-01-01']]);
+  });
+
   it('come from the pages before one that fails', async () => {
     await open();
     put(Array.from({ length: 180 }, (_, i) => issue(i + 1)));
@@ -288,6 +325,25 @@ describe('the issues of Linear in Workstreams', () => {
     const initiatives = { nodes: [], pageInfo: { hasNextPage: true, endCursor: 'more' } };
     put([issue(1), issue(2, { project: { ...shop, initiatives } }), issue(3, { project: { id: 'project-2', name: 'App', initiatives } })]);
     answers('linear', ({ body }) => body.includes('query Related'), { body: { data: { item: null } } });
-    expect(await page('linear')).toMatchObject({ shows: [1, 3], unavailable: [], unreadable: { linear: 1 } });
+    // Both are missing where a workspace may claim them by that, and asking again can help.
+    expect(await page('linear')).toMatchObject({ shows: [1, 3], unavailable: ['linear'], unreadable: { linear: 2 } });
+  });
+
+  it('are not judged by the odd project of another one, nor asked for twice', async () => {
+    await open([workspace('launch', { linearInitiatives: ['Launch'] }), workspace('rest', { fallback: true })]);
+    const first = { nodes: [], pageInfo: { hasNextPage: true, endCursor: 'more' } };
+    const all = { nodes: [{ id: 'i1', name: 'Launch' }], pageInfo: { hasNextPage: false, endCursor: null } };
+    put([issue(1, { project: { ...shop, initiatives: null } }), issue(2, { project: { ...shop, initiatives: all } })]);
+    expect(await rowsOf('linear')).toEqual({ rows: { 2: 'Launch' }, unavailable: [], unreadable: { linear: 1 } });
+    put([issue(3, { project: { ...shop, initiatives: first } }), issue(4, { project: { ...shop, initiatives: first } })]);
+    answers('linear', ({ body }) => body.includes('query Related'), { body: { data: { item: { related: all } } } });
+    expect(await rowsOf('linear')).toEqual({ rows: { 3: 'Launch', 4: 'Launch' }, unavailable: [], unreadable: undefined });
+    expect(bench.services.services.linear.requests.filter(({ body }) => body.includes('query Related'))).toHaveLength(1);
+  });
+
+  it('go to no other workspace without the team that one may claim them by', async () => {
+    await open([workspace('core', { linearTeams: ['Northwind'] }), workspace('app', { linearProjects: ['App'] }), workspace('rest', { fallback: true })]);
+    put([issue(1), issue(2, { team: null, project: shop }), issue(3, { team: null, project: { id: 'project-2', name: 'App' } })]);
+    expect(await rowsOf('linear')).toEqual({ rows: { 1: 'Northwind', 3: 'App' }, unavailable: [], unreadable: { linear: 2 } });
   });
 });

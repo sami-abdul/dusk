@@ -621,6 +621,30 @@ describe('a connected GitHub account', () => {
     expect(await plane({ waiting: true })).toEqual({ github: ['linked:2', false], plane: ['linked:7', false] });
   });
 
+  it('takes a part of a list for no answer until a whole one from before would be too old', async () => {
+    let time = Date.parse(timestamp);
+    let isDown = true;
+    const service = createTrackerWorkstreamsService({
+      config, readKey: () => null, now: () => time, runGh: async () => noPrs(), warn: () => undefined,
+      linkedAccess: () => ({ linear: { authorization: 'fixture', generation: 3 }, plane: null }),
+      request: async (url, init) => (isDown && String(init?.body).includes('"second"') ? new Response(null, { status: 500 }) : linearFetch(url, init)),
+    });
+    const after = async (minutes: number) => {
+      time += minutes * 60_000;
+      const { unavailable } = await service.get(true);
+      return [unavailable, service.asked().get('linear')?.hasAnswered];
+    };
+    expect(await after(0)).toEqual([['linear'], false]);
+    expect(await after(14)).toEqual([['linear'], false]);
+    expect(await after(2)).toEqual([['linear'], true]);
+    isDown = false;
+    expect(await after(2)).toEqual([[], true]);
+    // From here on the service has a whole list of its own to stand in.
+    isDown = true;
+    expect(await after(2)).toEqual([['linear'], true]);
+    expect(await after(20)).toEqual([['linear'], true]);
+  });
+
   it('lets the other tools and the GitHub CLI go on while the account waits for a new sign-in', async () => {
     let now = Date.parse(timestamp);
     const [page] = JSON.parse(githubPages());

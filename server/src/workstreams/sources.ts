@@ -1,5 +1,5 @@
 import { issueGroups, unsortable, type SignedInTracker } from '../collectors/signed-in-trackers.js';
-import { dropOddIssue, isEntity, isText, UNNAMED_MEMBER } from '../collectors/tracker-answers.js';
+import { isEntity, isText, markUnsaid, UNNAMED_MEMBER } from '../collectors/tracker-answers.js';
 import { TrackerAccessChangedError } from '../collectors/tracker-credentials.js';
 import {
   claimedGroups, planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, resolveTrackerOwners,
@@ -164,7 +164,7 @@ interface LinearIssue {
   url?: unknown;
   updatedAt?: unknown;
   dueDate?: unknown;
-  state: { name: string; type: string; color?: string };
+  state: { name: string; type: string; color?: unknown };
   assignee?: { name?: unknown } | null;
   team?: Named | null;
   project?: Named & { initiatives?: Connection<Named> } | null;
@@ -200,8 +200,9 @@ const linearQuery = `
 
 export async function readLinear(config: TrackerConfig, key: string, request: typeof fetch): Promise<TrackerRead> {
   const groups = new Groups('linear', config.workspaces);
-  // Initiatives decide ownership only when a workspace claims issues by initiative.
+  // Initiatives and teams decide ownership only when a workspace claims issues by them.
   const initiativesDecide = selectorsUse(config.workspaces, 'linear', 'linearInitiatives');
+  const teamsDecide = selectorsUse(config.workspaces, 'linear', 'linearTeams');
   let unreadable = 0;
   const leaveOut = (issue: unknown) => { if (isOpen(rec(rec(issue).state).type)) unreadable++; };
   let unanswered = 0;
@@ -219,7 +220,7 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
       if (isUnanswered(err)) unanswered++;
       throw err;
     }
-    const failed = listOf(json?.errors).some((error) => !dropOddIssue(json?.data, rec(error).path, ['assignee', 'labels']));
+    const failed = listOf(json?.errors).some((error) => !markUnsaid(json?.data, rec(error).path));
     if (failed || !json?.data) throw new TrackerReadError('Linear query failed', 'linear_query_failed');
     return json.data;
   }
@@ -227,10 +228,12 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
   /**
    * The labels of an issue or the initiatives of a project, and whether those are all. What Linear cannot
    * say of one costs no other its place. Only a refusal ends the read, as it is about the key or its limit.
+   * `hasAsked` says that the rest of them were asked for, and `fault` why those did not come.
    */
   async function related(first: Connection<Named> | undefined, field: 'labels' | 'initiatives', id: string) {
     const named: Named[] = [];
     let whole = true;
+    let hasAsked = false;
     const seen = new Set<string>();
     const repeated = samePageGuard();
     try {
@@ -239,9 +242,10 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
         repeated(idsOf(page.nodes));
         named.push(...page.nodes.filter(isEntity));
         whole &&= page.nodes.every(isEntity);
-        if (!page.more) return { named, whole };
+        if (!page.more) return { named, whole, hasAsked };
         if (pages >= PAGE_LIMIT) throw new TrackerReadError('Linear pagination exceeded the page limit', 'linear_page_limit');
         const after = advance(page.next, seen);
+        hasAsked = true;
         const next = await query<{ item?: { related?: Connection<Named> } }>(`
           query Related($id: String!, $after: String!) {
             item: ${field === 'labels' ? 'issue' : 'project'}(id: $id) {
@@ -252,7 +256,7 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
       }
     } catch (err) {
       if (endsLinearRead(err)) throw err;
-      return { named, whole: false };
+      return { named, whole: false, hasAsked, fault: hasAsked ? err : undefined };
     }
   }
 
@@ -288,23 +292,30 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
     }
     const { team, project, state } = issue;
     const scopes: TrackerGroup[] = team ? [{ scope: 'linearTeams', entity: team }] : [];
+    /** Whether all came that a workspace may claim it by. */
+    let isPlaced = Boolean(team) || !teamsDecide;
     if (project) {
       const initiatives = initiativeCache.get(project.id) ?? await related(project.initiatives, 'initiatives', project.id);
-      initiativeCache.set(project.id, initiatives);
+      // An odd copy at one issue says nothing of the copy at the next, and nothing is asked for twice.
+      if (initiatives.whole || initiatives.hasAsked) initiativeCache.set(project.id, initiatives);
       scopes.push({ scope: 'linearProjects', entity: project, parent: initiatives.named.map(i => i.name).join(', ') || team?.name });
       for (const entity of initiatives.named) scopes.push({ scope: 'linearInitiatives', entity });
-      // One that a workspace may claim by an initiative that did not come goes to no other workspace, unless that claims it too.
-      if (initiativesDecide && !initiatives.whole && !resolveTrackerOwners(config.workspaces, 'linear', scopes).explicit) {
-        leaveOut(issue);
-        continue;
+      if (initiativesDecide && !initiatives.whole) {
+        isPlaced = false;
+        fault ??= initiatives.fault;
       }
+    }
+    // It is missing where a workspace claims it by what did not come. It goes to no other one, unless that claims it by the rest.
+    if (!isPlaced) {
+      leaveOut(issue);
+      if (!resolveTrackerOwners(config.workspaces, 'linear', scopes).explicit) continue;
     }
     const labels = await related(issue.labels, 'labels', issue.id);
     const { url, priorityLabel, priority, assignee, updatedAt } = issue;
     groups.add({
       id: issue.id, issueKey: issue.identifier, title: issue.title, url: isText(url) ? url : LINEAR_HOME,
       priority: isText(priorityLabel) ? priorityLabel : ['None', 'Urgent', 'High', 'Medium', 'Low'][Number(priority)] ?? 'None',
-      stateName: state.name, stateGroup: category(state.type), stateColor: state.color ?? null,
+      stateName: state.name, stateGroup: category(state.type), stateColor: isText(state.color) ? state.color : null,
       assigneeName: assignee ? isText(assignee.name) ? assignee.name : UNNAMED_MEMBER : null, labels: labels.named.map(l => l.name),
       updatedAt: isText(updatedAt) ? updatedAt : null, dueDate: dayOf(issue.dueDate), pullRequests: [],
     }, scopes, project ? 'linearProjects' : 'linearTeams');
@@ -588,10 +599,12 @@ export async function readPlane(
     });
     const states = needsStates || rows.some(row => !rec(row.state).color)
       ? await list<PlaneState>(prefix + '/states', needsStates ? {} : { short: goOn }) : new Map<string, PlaneState>();
-    const stateOf = (row: unknown) => {
+    /** Its group says whether an item is still open, so a state without a name goes by that. */
+    const stateOf = (row: unknown): typeof UNKNOWN_STATE => {
       const { state } = rec(row);
-      const known = states.get(typeof state === 'string' ? state : String(rec(state).id)) ?? state;
-      return isEntity(known) && typeof (known as PlaneState).group === 'string' ? known as PlaneState : UNKNOWN_STATE;
+      const listed = states.get(typeof state === 'string' ? state : String(rec(state).id));
+      const { name, group, color } = [listed, state].map(rec).find((one) => isText(one.group)) ?? {};
+      return isText(group) ? { name: isText(name) ? name : group, group, color: isText(color) ? color : undefined } : UNKNOWN_STATE;
     };
     const labels = rows.some(row => listOf(row.labels).some(l => typeof l === 'string'))
       ? await list<Named>(prefix + '/labels', { short: goOn }) : new Map<string, Named>();
@@ -629,10 +642,11 @@ export async function readPlane(
           prefix + '/modules/' + encodeURIComponent(mod.id) + '/module-issues', {
             key: planeModuleIssueId, nameless: () => { if (isClaimed) throw planeMalformed(); },
             short: (err) => {
-              // A module removed since the list was read is skipped, unless a workspace claims it: its
-              // items must not fall to another workspace, so the read fails instead.
-              if (err instanceof PlaneNotFound && !isClaimed) missing++;
-              else loseModules(err);
+              // The items of a module that a workspace claims must not fall to another one, so the project fails
+              // instead. Any other module costs no item its place, and one removed since the list was read is skipped.
+              if (isClaimed) throw err;
+              if (err instanceof PlaneNotFound) missing++;
+              else lose(err);
             },
           });
         for (const id of linked.keys()) {
@@ -640,10 +654,10 @@ export async function readPlane(
           if (row) ((row.modules ??= []) as (string | Named)[]).push(mod);
         }
       }
-      // When every module asked for its members is gone, membership is unknown and a module's owner
-      // could lose its issues. A module that holds no work items is never asked, so it shows nothing.
+      // When every module asked for its members is gone, membership is unknown. A module that holds no
+      // work items is never asked, so it shows nothing.
       if (attempted > 0 && missing === attempted) {
-        loseModules(new TrackerReadError('Plane module membership unavailable', 'plane_modules_unavailable'));
+        lose(new TrackerReadError('Plane module membership unavailable', 'plane_modules_unavailable'));
       }
     }
 
@@ -655,16 +669,15 @@ export async function readPlane(
         return isText(m.display_name) ? m.display_name : [m.first_name, m.last_name].filter(isText).join(' ') || UNNAMED_MEMBER;
       });
       const scopes: TrackerGroup[] = [{ scope: 'planeProjects', entity: project }];
-      let isPlaced = true;
       for (const ref of modulesOf(row)) {
+        // Plane lists no archived module. What is in one goes by its project, as in the Inbox.
         const entity = typeof ref === 'string' ? modules.get(ref) : ref;
         if (entity) scopes.push({ scope: 'planeModules', entity, parent: project.name });
-        else isPlaced = false;
       }
-      // One of a module that is not in the list goes to no other workspace than one that claims it anyway.
-      if (modulesDecide && !isPlaced && !resolveTrackerOwners(config.workspaces, 'plane', scopes).explicit) {
+      // One that does not say its modules, where the others do, may be missing where a workspace claims it by module.
+      if (modulesDecide && !separateMembership && planeModuleRefs(row) === undefined) {
         if (isOpen(state.group)) unreadable++;
-        continue;
+        if (!resolveTrackerOwners(config.workspaces, 'plane', scopes).explicit) continue;
       }
       groups.add({
         id: row.id, issueKey: project.identifier + '-' + row.sequence_id, title: row.name,

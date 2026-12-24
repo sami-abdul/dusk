@@ -115,7 +115,7 @@ A read that stopped early or could not name one of its items SHALL show everythi
 - **THEN** its alert comes five minutes later, not fifteen
 
 ### Requirement: Workstreams Shows What A Tracker Could Give
-Workstreams SHALL show every item that Linear or Plane could give, whatever else of that read failed. An open item that cannot be used SHALL be left out, and the page SHALL say how many there are. What only gives names to what is shown, such as labels, the people of a task and modules that no workspace goes by, SHALL cost no item when it is missing. An item SHALL NOT show in another workspace because the server could not learn where it belongs. When a part of a list did not come, the last whole list SHALL stand in for it for 15 minutes. After that, or when there is none, what came SHALL show. The page SHALL say in both cases that the tracker could not be read. When the key is refused, the tracker asks for a pause or none of the person's projects can be read, the last list SHALL stay.
+Workstreams SHALL show every item that Linear or Plane could give, whatever else of that read failed. An open item that cannot be used SHALL be left out, and the page SHALL say how many there are. What only gives names to what is shown, such as labels, the people of a task and modules that no workspace goes by, SHALL cost no item when it is missing. An item SHALL NOT show in another workspace because the server could not learn where it belongs, and one that may be missing in a workspace for that reason SHALL be counted. When a part of a list did not come, the last whole list SHALL stand in for it for 15 minutes, in the found list also the one from before a restart. After that, or when there is none, what came SHALL show. The page SHALL say in both cases that the tracker could not be read. When the key is refused, the tracker asks for a pause or none of the person's projects can be read, the last list SHALL stay.
 
 #### Scenario: A Plane project of others in Workstreams
 - **WHEN** Plane lists a public project the person is not in
@@ -136,6 +136,14 @@ Workstreams SHALL show every item that Linear or Plane could give, whatever else
 #### Scenario: A long list stops in its middle
 - **WHEN** the third page of the issues in Linear fails, and there is no list from before
 - **THEN** the issues of the first two pages show, and the page says that Linear could not be read just now
+
+#### Scenario: Half a list after a restart
+- **WHEN** the server starts again and Linear sends the first page of the issues and not the next one
+- **THEN** the found list stays as it was before the restart until Linear sends all of them, and for 15 minutes at most
+
+#### Scenario: An archived module in Plane
+- **WHEN** a work item is in a module that Plane does not list any more
+- **THEN** it shows under its project, as it does in the Inbox
 
 #### Scenario: A tracker stops answering
 - **WHEN** Linear or Plane stops answering in the middle of a read

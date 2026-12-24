@@ -5,7 +5,7 @@ import { askedWaitMs, USUAL_WAIT_MS } from '../connectors/sign-in/http.js';
 import { CUT_SHORT_WORDS, LESS_OFTEN, lessOftenWords, missingWords } from '../connectors/sign-in/words.js';
 import { list, rec } from '../linked-accounts/ask.js';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
-import { dropOddIssue, isEntity, isText, UNNAMED_MEMBER } from './tracker-answers.js';
+import { isEntity, isText, markUnsaid, UNNAMED_MEMBER } from './tracker-answers.js';
 import { readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard, trackerDisconnected } from './tracker-credentials.js';
 import {
   planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, selectorsUse, trackerItemWorkspace,
@@ -379,7 +379,7 @@ export async function collectLinearTrackers(
     });
     if (!res.ok) throw new BadAnswer(`Linear HTTP ${res.status}`, res.status);
     const json = (await res.json()) as { data?: T; errors?: unknown } | null;
-    const error = list(json?.errors).map(rec).find(({ path }) => !dropOddIssue(json?.data, path));
+    const error = list(json?.errors).map(rec).find(({ path }) => !markUnsaid(json?.data, path));
     if (error) throw new BadAnswer(String(error.message ?? 'Linear refused the query'));
     if (!json?.data) throw new BadAnswer('Linear response malformed');
     return json.data;

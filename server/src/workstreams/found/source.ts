@@ -9,7 +9,7 @@ import { projectPlace, type WorkFacts } from './facts.js';
 import { unasked } from './seen.js';
 import type { OpenAsk } from './standing.js';
 
-/** The machines, by their environment, and the tools that sent nothing since the start. Their work is not gone, only nobody knows how it is now. */
+/** The machines, by their environment, and the tools that sent nothing since the start, or only a part. Their work is not gone, only nobody knows how it is now. */
 export interface Away {
   machines: ReadonlySet<string>;
   tools: ReadonlySet<string>;
