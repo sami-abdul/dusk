@@ -103,7 +103,8 @@ function checkWords(check: HealthCheck): Words {
       return { title: 'A plan needs a new sign-in', line: SIGN_IN_LINE };
     case 'linked:collection':
       return {
-        title: 'Your tools could not be read', line: `${name} could not open their saved sign-ins. The cards you have stay.`,
+        title: `${name} cannot open your saved keys and sign-ins`,
+        line: 'The tools that need them are not read until that is put right. The cards you have stay.',
         fix: { text: 'Open your tools', to: 'connectors' },
       };
     case 'connector:whatsapp': {
@@ -308,13 +309,14 @@ export interface HealthTool extends StateWords {
   name: string;
 }
 
-/** The tools that are connected, or were and need a new sign-in. The others are in Settings. */
+/** The tools that are connected, with those that need a new sign-in or whose saved one cannot be opened. The others are in Settings. */
 export function toolRows(setup: ConnectorSetupResponse | null, whatsapp: WhatsAppStatusResponse | null): HealthTool[] {
   const rows = (setup?.services ?? []).flatMap((service): HealthTool[] => {
     const { id, intake } = service;
     const row = (state: string, tone: HealthTone, line: string | null): HealthTool[] => [{ id, name: service.name, state, tone, line }];
     const state = toolState(service);
     if (state === 'sign_in_again') return row('Connect again', 'high', null);
+    if (state === 'locked') return row('Not read now', 'high', null);
     if (state !== 'connected') return [];
     if (intake?.state === 'failed') return row('Cannot be read', 'high', intake.line);
     if (intake?.state === 'reading') return row('Reading', 'neutral', intake.line);

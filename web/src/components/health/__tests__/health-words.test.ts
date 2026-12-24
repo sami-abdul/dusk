@@ -135,11 +135,12 @@ describe('what needs a look', () => {
       check({ id: 'connector:whatsapp', name: 'WhatsApp', state: 'broken', detail: 'needs_full_disk_access' }),
       check({ id: 'connector:whatsapp-bridge', name: 'WhatsApp bridge', state: 'degraded', lastSuccessAt: new Date(2026, 11, 23, 9, 5).toISOString() }),
       check({ id: 't3:history-reader', name: 'T3 history', state: 'broken' }),
-      check({ id: 'linked:collection', name: 'Connected accounts', state: 'broken' }),
+      check({ id: 'linked:collection', name: 'Saved keys and sign-ins', state: 'broken' }),
       check({ id: 'connector:notes', name: 'Notes', state: 'unknown' }),
     ];
     expect(entriesOf({ health }).map((entry) => entry.title)).toEqual([
-      'Sign in to claude-work again', `macOS no longer lets ${BRAND.name} read WhatsApp`, "T3's history could not be read", 'Your tools could not be read',
+      'Sign in to claude-work again', `macOS no longer lets ${BRAND.name} read WhatsApp`, "T3's history could not be read",
+      `${BRAND.name} cannot open your saved keys and sign-ins`,
       'No new WhatsApp messages for a while', 'Notes was not checked yet',
     ]);
     // A read that failed on its own, also for a reason this page does not know, is tried again without the person.
@@ -303,6 +304,12 @@ describe('machines, tools and plans', () => {
     methods: [], apiKey: null, ghLogin: null, usedBy: [], intake: null, ...patch,
   } as ConnectorSetupService);
   const setup = (...services: ConnectorSetupService[]) => ({ services }) as ConnectorSetupResponse;
+
+  it('lists a tool whose saved key cannot be opened, and does not call it good', () => {
+    expect(toolRows(setup(service('github'), service('linear', { locked: true })), null)).toMatchObject([
+      { id: 'github', state: 'Connected', tone: 'ok' }, { id: 'linear', state: 'Not read now', tone: 'high', line: null },
+    ]);
+  });
 
   it('lists the tools that are connected or were, each with what came in', () => {
     const rows = toolRows(setup(
