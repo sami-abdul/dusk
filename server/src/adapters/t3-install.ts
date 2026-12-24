@@ -102,6 +102,13 @@ export function t3InstallState(
   return installed ? 'not_opened' : 'not_installed';
 }
 
+/**
+ * Whether this computer has no T3 and this inbox never belonged to one either. That is no fault, so nothing says
+ * that T3 or a plan is missing. A T3 that was here before is another matter.
+ */
+export const withoutT3 = (config: Pick<RuntimeConfig, 't3DataDir' | 't3CliBin' | 't3BoundEnvironmentId'>): boolean =>
+  !config.t3BoundEnvironmentId && t3InstallState(config) !== 'ready';
+
 /** What to tell a newcomer when this device's T3 did not answer, by how far T3 is set up. */
 export function t3NotAnsweringMessage(state: T3InstallState): string {
   return state === 'not_installed' ? T3_NOT_INSTALLED : state === 'not_opened' ? T3_NOT_OPENED : T3_NOT_RUNNING;

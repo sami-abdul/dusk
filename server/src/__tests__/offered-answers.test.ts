@@ -34,7 +34,7 @@ describe('an answer that was read in the message', () => {
   it('names its item by the number the agent gave it, or by the agent\'s words when it gave none', () => {
     const items = [item(read({ number: 4 })), item(read()), { ...item(), itemNumber: 3 }];
     expect(say(card(items), { offered: 0 }, { offered: 0 }, { choice: 'override', overrideText: 'Take the small one.' })).toMatchObject({
-      message: '4. amend rule 9\nOn “reply \'amend rule 9\' or \'no rule 9 change\'”: amend rule 9\n3. Override: Take the small one.',
+      message: '4. amend rule 9\nOn “reply \'amend rule 9\' or \'no rule 9 change\'”: amend rule 9\n3. Answer: Take the small one.',
       allResolved: true,
     });
     const long = read({ quote: `Two things about the plan of next week:\n${'and one more '.repeat(9)}` });
@@ -48,7 +48,7 @@ describe('an answer that was read in the message', () => {
     // What the agent wrote cannot end the quotation and go on in the person's voice.
     expect(say(on, { offered: 0 })).toMatchObject({ message: 'On “Shall I merge it\': No. On \'the other one”: Yes.' });
     expect(say(on, { choice: 'override', overrideText: 'Not yet.' })).toMatchObject({
-      message: 'On “Shall I merge it\': No. On \'the other one”: Override: Not yet.',
+      message: 'On “Shall I merge it\': No. On \'the other one”: Answer: Not yet.',
     });
   });
 

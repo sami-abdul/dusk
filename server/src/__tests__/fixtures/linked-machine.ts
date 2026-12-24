@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { expect, vi } from 'vitest';
 import webpush from 'web-push';
 import { WebSocketServer, type WebSocket } from 'ws';
+import type { ReadAnswer } from '../../answers/question.js';
 import { Store } from '../../db.js';
 import { createApp } from '../../index.js';
 import { THIS_COMPUTER } from '../../own-devices.js';
@@ -70,6 +71,7 @@ export const listed = (id: string, title: string, extra: Record<string, unknown>
   modelSelection: { instanceId: 'claudeAgent', model: 'model-1' }, runtimeMode: 'full-access', interactionMode: 'default',
   lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id }, forkedFrom: null,
   latestRunId: `run:${id}:1`, latestRunStartedAt: at(0), latestRunCompletedAt: at(1), activeRunId: null, status: 'completed',
+  lastError: null, lastErrorClass: null, lastErrorCode: null, usageLimitResetAt: null, limitRecovery: null,
   pendingRuntimeRequest: null, latestVisibleMessage: null, latestUserMessageAt: at(0), latestUserAuthoredMessageAt: at(0),
   itemCount: 2, createdAt: at(0), updatedAt: at(1), archivedAt: null, settledOverride: null, settledAt: null, unsettledAt: null,
   snoozedUntil: null, deletedAt: null, ...extra,
@@ -110,6 +112,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     leavesOut: false, failEntries: 0,
     /** A thread's own list of its runs, when it says more than the thread's row. */
     runs: new Map<string, Run[]>(),
+    /** What went wrong in a thread, which T3 lists for who begins to follow it. */
+    wentWrong: new Map<string, object[]>(),
     /** How many commands an agent ran after a message, by the message's ID. */
     work: new Map<string, number>(),
     /** How many entries of a thread, commands and all, T3 has in its newest part and looks through for one before. */
@@ -304,7 +308,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         if (state.slowToTell) return;
         return void chunk(payload.threadId, { kind: 'snapshot', snapshotSequence: state.sequence,
           projection: { ...projection(payload.threadId), turnItems: [
-            ...asked.get(payload.threadId) ?? [], ...(state.leavesOut ? [] : [wanted.get(payload.threadId)].filter((one) => one !== undefined))] } });
+            ...asked.get(payload.threadId) ?? [], ...state.wentWrong.get(payload.threadId) ?? [],
+            ...(state.leavesOut ? [] : [wanted.get(payload.threadId)].filter((one) => one !== undefined))] } });
       }
       if (tag === 'orchestration.getThreadProjection') {
         state.reads.push(payload.threadId);
@@ -569,9 +574,10 @@ export function pair(dbPath: string, by: Partial<Record<'local' | 'lan', Pick<Ma
 /**
  * Dusk, with the other machine paired. Alerts go to `alerts` in place of a push service. `config` says
  * which T3 this computer has: without it, none, and no history reader either. Nothing runs by the clock,
- * except the quick watch of this computer's T3 when `watchMs` says how often.
+ * except the quick watch of this computer's T3 when `watchMs` says how often. `readAnswer` reads what a person writes, in place
+ * of a plan.
  */
-export async function dusk(t3: Machine | null, dbPath = database(), config: Partial<RuntimeConfig> = {}, watchMs?: number) {
+export async function dusk(t3: Machine | null, dbPath = database(), config: Partial<RuntimeConfig> = {}, watchMs?: number, readAnswer?: ReadAnswer) {
   if (t3) pair(dbPath, { local: t3 });
   const alerts: string[] = [];
   vi.spyOn(webpush, 'sendNotification').mockImplementation(async (_device, payload) => {
@@ -579,7 +585,7 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     return { statusCode: 201, body: '', headers: {} };
   });
   const none = path.join(path.dirname(dbPath), 'none');
-  const { app, store, sync, environments } = await createApp({ dbPath, disableTimer: true, fastWatchIntervalMs: watchMs, configOverride: {
+  const { app, store, sync, environments, pulls } = await createApp({ dbPath, disableTimer: true, fastWatchIntervalMs: watchMs, readAnswer, configOverride: {
     t3EnvironmentId: 'this-device', t3DataDir: none, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null }, ...config,
   } });
@@ -616,5 +622,5 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
       message, clientRequestId: randomUUID(), expectedAskMessageId: card.askMessageId });
     return [sent.status, sent.body.error];
   };
-  return { app, store, sync, environments, call, board, feed, threads, cards, asks, shows, alerts, answer, close, dbPath };
+  return { app, store, sync, environments, pulls, call, board, feed, threads, cards, asks, shows, alerts, answer, close, dbPath };
 }

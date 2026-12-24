@@ -50,12 +50,14 @@ import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useChosenInSight } from '@/hooks/useChosenInSight';
+import { useDayClock } from '@/hooks/useDayClock';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
+import { useT3Arrival } from '@/hooks/useT3Arrival';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
 import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
@@ -75,8 +77,8 @@ import {
   type SettingsPlace, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
+import { cardKeysClaimed, decisionDigitsClaimed, isOverlayTarget, isTypingTarget } from '@/lib/key-scope';
 import { keysHere } from '@/lib/keys';
-import { decisionDigitsClaimed, isOverlayTarget, isTypingTarget } from '@/lib/key-scope';
 import { useNewestPage } from '@/lib/newest-page';
 import {
   ensureShortcutGuardInstalled,
@@ -99,6 +101,7 @@ import { NoAnswerError } from '@/lib/reach';
 import { noteMachines, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
+import { useStillOpen } from '@/lib/still-open';
 import { THEME_KEY, themeWords } from '@/lib/theme';
 import { tidyNow, useTidying } from '@/lib/tidy-now';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
@@ -358,6 +361,12 @@ export function App() {
     linkedComms.itemId ? { commsId: linkedComms.itemId, tab: linkedComms.tab, nonce: 1 } : null
   );
   const [workJump, setWorkJump] = useState<{ id: string } | null>(null);
+  /** The card that Undo brought back while Workstreams showed. */
+  const [wantedAsk, setWantedAsk] = useState<string | null>(null);
+  const handleAskOpened = useCallback(() => setWantedAsk(null), []);
+  useEffect(() => {
+    if (view !== 'workstreams') setWantedAsk(null);
+  }, [view]);
   /** What Comms shows, for a page that is loaded anew. At first it is what the link names. */
   const commsPlace = useRef(linkedComms);
   const noteCommsPlace = useCallback((place: CommsPlace) => { commsPlace.current = place; }, []);
@@ -396,14 +405,17 @@ export function App() {
   // An answered card closes in the same moment as its message leaves the browser, so it never looks open again.
   useEffect(() => (letIn ? startSending((next) => flushSync(() => setSnapshot(next))) : undefined), [letIn, setSnapshot]);
   useEffect(() => noteMachines(snapshot?.cards ?? []), [snapshot?.cards]);
+  // The Inbox and the panel of a workstream keep a card that the person's own words closed for as long as they are at it.
+  const inboxSnapshot = useStillOpen(snapshot, setSnapshot);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
   const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
   const onboarding = useOnboardingController({ enabled: letIn });
   const onboardingOpen = onboarding.mode !== null;
-  // Suggestions to connect a tool an inbox card mentions (Phase 4), loaded while the inbox shows.
+  useT3Arrival(snapshot?.t3, onboardingOpen);
+  // Suggestions to connect a tool an inbox card mentions (Phase 4), loaded while cards can be open.
   const connectorNudges = useConnectorNudges(
-    letIn && view === 'inbox',
+    letIn && (view === 'inbox' || view === 'workstreams'),
     snapshot?.health ?? NO_HEALTH
   );
 
@@ -749,12 +761,14 @@ export function App() {
       if (undo) {
         // The Workstreams page took its own last change back with this press
         if (e.defaultPrevented) return;
-        if (e.repeat || takeBackLast(view === 'inbox')) e.preventDefault();
+        // Workstreams has cards too. Outside an open card, Z and Cmd+Z take a card back only while its notice shows.
+        const withCards = view === 'inbox' || (view === 'workstreams' && cardKeysClaimed());
+        if (e.repeat || takeBackLast(withCards)) e.preventDefault();
         return;
       }
-      if ((view === 'inbox' && inboxBusy) || (view === 'comms' && commsBusy)) return;
+      if (((view === 'inbox' || view === 'workstreams') && inboxBusy) || (view === 'comms' && commsBusy)) return;
       // On a card with several open decisions the digits pick a decision, not a view.
-      if (view === 'inbox' && decisionDigitsClaimed()) return;
+      if (decisionDigitsClaimed()) return;
       if (e.key === '1') {
         e.preventDefault();
         setView('inbox');
@@ -826,7 +840,9 @@ export function App() {
   // Undo opens the card it brings back, but never at the cost of a selection, a file that waits to be
   // sent or another screen. The notice names the card, and a press on the name opens it from anywhere.
   useEffect(() => openCardsWith((cardId) => {
-    if (view === 'inbox' && !inboxBusy) openFromNotice(cardId);
+    if (inboxBusy) return;
+    if (view === 'inbox') openFromNotice(cardId);
+    else if (view === 'workstreams') setWantedAsk(cardId);
   }), [view, inboxBusy, openFromNotice]);
 
   const handleJumpToThread = useCallback(
@@ -866,7 +882,9 @@ export function App() {
   const handleWorkJumped = useCallback(() => setWorkJump(null), []);
   // Whoever left before the page was there does not land on it the next time
   useEffect(() => {
-    if (view !== 'workstreams') setWorkJump(null);
+    if (view === 'workstreams') return;
+    setWorkJump(null);
+    setWantedAsk(null);
   }, [view]);
 
   const navRef = useRef<HTMLDivElement>(null);
@@ -881,15 +899,11 @@ export function App() {
   }, [snapshot]);
   const groupRow = useChosenInSight(groupTabs.find(({ value }) => value === workspaceFilter)?.value, groupTabs);
 
-  const [clockMs, setClockMs] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setClockMs(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const clockMs = useDayClock();
 
   const railBadges = useMemo(
-    () => computeRailBadges(snapshot, workspaceFilter, clockMs),
-    [snapshot, workspaceFilter, clockMs]
+    () => computeRailBadges(inboxSnapshot, workspaceFilter, clockMs),
+    [inboxSnapshot, workspaceFilter, clockMs]
   );
 
   const badgesStale = useMemo(
@@ -1228,7 +1242,7 @@ export function App() {
             ) : view === 'inbox' ? (
               <ChunkErrorBoundary key="inbox" label="Inbox" resetKey={`${selectedCardId} ${jumpRequest?.nonce}`}>
                 <InboxView
-                  snapshot={snapshot}
+                  snapshot={inboxSnapshot ?? snapshot}
                   workspaceFilter={workspaceFilter}
                   selectedCardId={selectedCardId}
                   jumpRequest={jumpRequest}
@@ -1258,7 +1272,21 @@ export function App() {
                     contexts={snapshot.contextVisibility?.contexts}
                     nowMs={clockMs}
                     offline={away !== null}
-                    onOpenCard={handleJumpToCard}
+                    asks={{
+                      snapshot: inboxSnapshot ?? snapshot,
+                      onSnapshot: setSnapshot,
+                      onOpenHealth: () => setView('health'),
+                      onBusyChange: setInboxBusy,
+                      keysEnabled: !(paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen),
+                      providerCatalog,
+                      onRefreshCatalog: refreshProviderCatalog,
+                      connectorNudges,
+                      onOpenComms: handleJumpToComms,
+                      onOpenConnectors: openConnectors,
+                      onOpenCard: openFromNotice,
+                      wanted: wantedAsk,
+                      onWanted: handleAskOpened,
+                    }}
                     onOpenConnectors={openConnectors}
                     onOpenPlan={openTidyingPlan}
                     onWorkspaceFilter={setWorkspaceFilter}
@@ -1495,7 +1523,6 @@ export function App() {
                   <ShortcutsModal
                     open={shortcutsOpen}
                     card={view === 'inbox' ? snapshot.cards.find(({ id }) => id === selectedCardId) : null}
-                    trackers={snapshot.trackers}
                     onClose={() => setShortcutsOpen(false)}
                   />
                 </Suspense>

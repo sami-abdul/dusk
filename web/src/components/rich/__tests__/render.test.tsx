@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { normalizeTypedBullets } from '@dusk/shared/markdown';
 import { FilesOn, RichContent } from '../RichContent';
 import { resolveImage } from '../ImageCard';
 import { localPathFromUrl, transformLocalMedia, type MdNode } from '../remarkLocalMedia';
-import { normalizeTypedBullets } from '../text';
 
 const render = (content: string) => renderToStaticMarkup(<RichContent content={content} />);
 
@@ -137,6 +137,20 @@ describe('RichContent rendering', () => {
     expect(html).toContain('src="/api/media?path=%2Fsrv%2Fshots%2Fhome.png"');
     expect(html).toContain('aria-label="Open image home.png"');
     expect(html).toContain('<p>Screenshot:</p>');
+  });
+
+  it('keeps the stars and underscores of a path, and shows the picture it leads to', () => {
+    const paths = 'Look at web/__tests__/a.ts, src/**/*.ts and lib/**/*.ts';
+    expect(render(paths)).toContain(paths);
+    expect(render('See /srv/__shots__/home.png')).toContain('path=%2Fsrv%2F__shots__%2Fhome.png');
+  });
+
+  it('keeps a sign that belongs to the words, and leaves code as it is', () => {
+    const html = render('How long?\n\n- < 1 week\n- > 1 week\n\n```\n- > 1 week\n```');
+    expect(html).toContain('&gt; 1 week</li>');
+    expect(html).not.toContain('<blockquote');
+    expect(html).not.toContain('\\');
+    expect(render(String.raw`Look at C:\Users\dana\.cache`)).toContain(String.raw`C:\Users\dana\.cache`);
   });
 
   it('lays two or more images out as a grid and holds remote ones until asked', () => {
