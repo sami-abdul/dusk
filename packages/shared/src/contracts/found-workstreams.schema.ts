@@ -2,9 +2,9 @@
 
 import { z } from 'zod';
 import {
-  WORK_NAME_MAX, WORK_PLACE_KINDS, WORKSTREAM_STANDINGS, WORKSTREAM_WAIT_KINDS, WORKSTREAMS_WITHOUT_PLAN,
-  type FoundTask, type FoundWorkstream, type FoundWorkstreamDetail, type WorkGroup, type WorkGroupChange,
-  type WorkGroupDetail, type WorkGroupMake, type WorkPlace, type WorkPlaceMove, type WorkstreamChange, type WorkstreamMerge,
+  WORK_CONTEXT_MAX, WORK_NAME_MAX, WORK_PLACE_KINDS, WORKSTREAM_DISMISSALS, WORKSTREAM_STANDINGS, WORKSTREAM_WAIT_KINDS, WORKSTREAMS_WITHOUT_PLAN,
+  type DismissedWorkstream, type FoundTask, type FoundWorkstream, type FoundWorkstreamDetail, type WorkGroup, type WorkGroupChange,
+  type WorkGroupDetail, type WorkGroupMake, type WorkPlace, type WorkPlaceMove, type WorkstreamChange, type WorkstreamDismiss, type WorkstreamMerge,
   type WorkstreamsAnswer, type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamsUndo,
   type WorkstreamWait,
 } from './found-workstreams.js';
@@ -16,6 +16,7 @@ export const workGroupSchema = z.object({
   id: z.string(),
   name: z.string(),
   hidden: z.boolean(),
+  context: z.string().nullable(),
   loose: z.object({ tasks: count, pullRequests: count }),
 }) satisfies z.ZodType<WorkGroup>;
 
@@ -37,8 +38,9 @@ export const foundWorkstreamSchema = z.object({
   name: z.string(),
   namedBy: z.enum(['person', 'plan', 'rule']),
   about: z.string().nullable(),
+  context: z.string().nullable(),
   pinned: z.boolean(),
-  hidden: z.boolean(),
+  backSince: z.string().nullable(),
   standing: z.enum(WORKSTREAM_STANDINGS),
   status: z.string().nullable(),
   next: z.object({ text: z.string(), url: z.string().nullable() }).nullable(),
@@ -77,9 +79,19 @@ const state = z.enum(['never', 'reading', 'asking', 'done', 'failed']);
 
 export const workstreamsFoundEventSchema = z.object({ state }) satisfies z.ZodType<WorkstreamsFoundEvent>;
 
+export const dismissedWorkstreamSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  groupId: z.string(),
+  why: z.enum(WORKSTREAM_DISMISSALS),
+  of: z.string().nullable(),
+  at: z.string(),
+}) satisfies z.ZodType<DismissedWorkstream>;
+
 export const workstreamsAnswerSchema = z.object({
   groups: z.array(workGroupSchema),
   workstreams: z.array(foundWorkstreamSchema),
+  dismissed: z.array(dismissedWorkstreamSchema),
   finding: z.object({
     state,
     by: z.enum(['plan', 'rules']).nullable(),
@@ -112,16 +124,26 @@ const name = z.string()
     .refine((value) => !UNREADABLE.test(value), 'This name holds characters that nobody can see. Type it instead of pasting it.')
     .refine((value) => value.length <= WORK_NAME_MAX, `Keep the name to ${WORK_NAME_MAX} characters.`));
 const id = z.string().min(1).max(200);
+/** A text as it is kept: with its lines, and without what nobody can see. Nothing but spaces is no text. */
+const context = z.string()
+  .transform((value) => value.replace(/\r\n?/gu, '\n').replace(INVISIBLE, '').replace(/[^\P{Cc}\n\t]|[\u202A-\u202E\u2066-\u2069]/gu, '').trim() || null)
+  .refine((value) => (value?.length ?? 0) <= WORK_CONTEXT_MAX, `Keep it to ${WORK_CONTEXT_MAX.toLocaleString('en')} characters.`);
+const contextChange = { context: context.nullable().optional(), contextWas: context.nullable().optional() };
 
 export const workstreamChangeSchema = z.object({
   name: name.nullable().optional(),
   groupId: id.optional(),
   newGroup: name.optional(),
   pinned: z.boolean().optional(),
-  hidden: z.boolean().optional(),
+  ...contextChange,
 }).strict().refine(({ groupId, newGroup }) => groupId === undefined || newGroup === undefined, {
   message: 'Send a group or the name of a new one, not both.', path: ['newGroup'],
 }) satisfies z.ZodType<WorkstreamChange, z.ZodTypeDef, unknown>;
+
+export const workstreamDismissSchema = z.discriminatedUnion('why', [
+  z.object({ why: z.enum(['out_of_date', 'wrong']) }).strict(),
+  z.object({ why: z.literal('duplicate'), of: id }).strict(),
+]) satisfies z.ZodType<WorkstreamDismiss>;
 
 export const workstreamMergeSchema = z.object({ into: id }).strict() satisfies z.ZodType<WorkstreamMerge>;
 
@@ -136,6 +158,7 @@ export const workGroupMakeSchema = z.object({ name }).strict() satisfies z.ZodTy
 export const workGroupChangeSchema = z.object({
   name: name.optional(),
   hidden: z.boolean().optional(),
+  ...contextChange,
 }).strict() satisfies z.ZodType<WorkGroupChange, z.ZodTypeDef, unknown>;
 
 export const workstreamsUndoSchema = z.object({ undo: id }).strict() satisfies z.ZodType<WorkstreamsUndo>;

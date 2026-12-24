@@ -83,6 +83,21 @@ describe('found workstreams', () => {
     const place = { id: 'place', kind: 'linear', name: 'Shop', url: null, part, shared: true };
     expect(schemas.workPlaceSchema.safeParse(place).success).toBe(right);
   });
+
+  it('keep the lines of what the person writes, and nothing that nobody can see', () => {
+    const context = (text: unknown) => schemas.workstreamChangeSchema.safeParse({ context: text, contextWas: text });
+    expect(context(' Dana\u200B leads it.\r\n\n\u0007Omar\ttests. \n').data).toEqual({ context: 'Dana leads it.\n\nOmar\ttests.', contextWas: 'Dana leads it.\n\nOmar\ttests.' });
+    expect(context(' \n ').data).toEqual({ context: null, contextWas: null });
+    expect(context('x'.repeat(2_000)).success).toBe(true);
+    expect(context('x'.repeat(2_001)).error?.issues[0].message).toBe('Keep it to 2,000 characters.');
+  });
+
+  it.each([
+    [{ why: 'out_of_date' }, true], [{ why: 'wrong' }, true], [{ why: 'duplicate', of: 'shop' }, true],
+    [{ why: 'duplicate' }, false], [{ why: 'wrong', of: 'shop' }, false], [{ why: 'boring' }, false], [{}, false],
+  ])('are dismissed for a reason, and a duplicate names the other one: %j', (body, right) => {
+    expect(schemas.workstreamDismissSchema.safeParse(body).success).toBe(right);
+  });
 });
 
 const route = (patch: Partial<EnvironmentRoute> = {}): EnvironmentRoute => ({
