@@ -888,7 +888,7 @@ function fixtureVault(channel: 'WhatsApp' | 'Missive') {
     t3HistoryBin: '', t3CliBin: '', t3WatchEntry: '', wattsonDir: '',
     linearEnvFile: '', linearEnvVar: '', planeEnvFile: '', planeBaseUrl: '', planeWorkspaceSlug: '',
     excludeThreadTitlePatterns: [], metaThreadTitlePatterns: [], prReviewerRules: [],
-    quietHoursPkt: { start: 0, end: 0 },
+    quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null },
     vaultDir, operatorNames: ['Operator'], operatorEmail: '',
     workspaces: [{
       id: 'test', label: 'Test', commsFilePatterns: [], threadTitlePatterns: [],

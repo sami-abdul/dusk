@@ -48,6 +48,7 @@ import { AccountReads, type FiledAccount } from './linked-accounts/account-reads
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
 import { classifyWorkspace, fallbackWorkspaceId, t3ProfileMismatch, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
+import { quietHoursToPkt } from './onboarding/quiet-hours.js';
 import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
 import { reconcileCards } from './services/card-dedup.js';
 import { connectorAlert } from './services/connector-alert.js';
@@ -598,7 +599,8 @@ export class SyncEngine {
         c.metadata.t3RuntimeRequest ||
         // The paired link may have filed it after this pass read the thread, and closes it itself.
         linkedSource(c) ||
-        this.settledDuringSync.has(c.threadId)
+        this.settledDuringSync.has(c.threadId) ||
+        this.store.isDraftHeld(c.metadata.draftId)
       ) {
         continue;
       }
@@ -979,6 +981,18 @@ export class SyncEngine {
     return refreshedEvalByThread;
   }
 
+  /**
+   * Closes the drafts a newer one replaced and those the agent finished. A DONE may answer a message
+   * this server sent after the pass took its list of them, so the next pass judges that thread by it.
+   */
+  private retireDrafts(t3Res: T3CollectionResult, initialDispatchIds: ReadonlySet<string>): void {
+    const doneAt = new Map(t3Res.latestDoneAtByThread);
+    for (const [threadId, sent] of this.store.getRecentDispatchedReplies(14)) {
+      if (sent.some((r) => !initialDispatchIds.has(r.id))) doneAt.delete(threadId);
+    }
+    this.store.retireSupersededThreadDrafts(t3Res.draftComms, doneAt, t3Res.finishedDraftIds);
+  }
+
   private reconcileSettlements(t3Res: T3CollectionResult): void {
     // collectFromT3 only includes unsettled projection rows, and lastActivityAt
     // is the thread's updated_at. A pass already reading at settle time cannot
@@ -1261,7 +1275,7 @@ export class SyncEngine {
         for (const c of t3Res.draftComms) {
           this.store.upsertCommsItem(c);
         }
-        this.store.retireSupersededThreadDrafts(t3Res.draftComms, t3Res.latestDoneAtByThread);
+        this.retireDrafts(t3Res, initialDispatchIds);
       }
 
       // Wake up snoozed cards whose snooze deadline passed before rule re-evaluation
@@ -1972,10 +1986,7 @@ export class SyncEngine {
       );
     }
     if (!t3Res.t3Error) {
-      this.store.retireSupersededThreadDrafts(
-        t3Res.draftComms,
-        t3Res.latestDoneAtByThread
-      );
+      this.retireDrafts(t3Res, initialDispatchIds);
     }
 
     // Resolve stale connector alerts, skipping sources that failed to read.
@@ -2150,6 +2161,8 @@ export class SyncEngine {
         this.store.updateCardStatus(card.id, evaluated.status, {
           resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : null,
         });
+        // Hiding a card with a rule archived its draft, so both come back when the rule goes.
+        if (card.status === 'hidden') this.store.moveDraftsWithCards([card.id]);
       }
     }
     this.store.reconcileWorkstreamsFromOpenCards();
@@ -2182,7 +2195,11 @@ export class SyncEngine {
           };
     });
     const workstreams = filterItemsByVisibleWorkspaces(this.store.listWorkstreams(), hidden);
-    const projects = filterItemsByVisibleWorkspaces(this.store.listProjects(), hidden);
+    // The page starts a new thread in one of these, and only T3's history reader can check a project for
+    // that. So the ones kept from a time with the reader are not sent without it.
+    const projects = t3HistoryAvailable(this.config)
+      ? filterItemsByVisibleWorkspaces(this.store.listProjects(), hidden)
+      : [];
     const comms = this.store.listComms(hiddenIds);
     const health = this.store.listHealthChecks();
     const subscriptions = this.store.listSubscriptions();
@@ -2246,7 +2263,9 @@ export class SyncEngine {
         enabled: Boolean(this.push.getPublicKey()),
         subscriptionCount: this.push.deviceCount ?? 0,
         vapidPublicKey: this.push.getPublicKey(),
-        quietHoursPkt: this.config.quietHoursPkt,
+        quietHoursPkt: quietHoursToPkt(this.push.alertSettings?.()?.quietHours ?? this.config.quietHours),
+        settings: this.push.alertSettings?.() ?? undefined,
+        refusal: this.push.lastRefusal?.() ?? null,
       },
       voiceStatus: this.adapters.voice.getStatus(),
     };

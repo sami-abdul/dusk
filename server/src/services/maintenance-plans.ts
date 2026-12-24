@@ -1,7 +1,7 @@
 import type { MaintenanceModelCandidate, MaintenanceModelConfig, TidyingModel, TidyingPlans } from '@dusk/shared/types';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type { SubscriptionStatus } from '../types.js';
-import type { ProviderCatalogEntry } from './provider-catalog.js';
+import { formatOptionValueLabel, type ProviderCatalogEntry } from './provider-catalog.js';
 
 /**
  * Which T3 subscription runs background tidying. Setup, Settings and the automation service all ask
@@ -27,8 +27,8 @@ export interface PlanInputs {
   /** The kit's readings, the fallback for quota. */
   subscriptions: readonly SubscriptionStatus[];
   canRun: (providerInstanceId: string, driver: string) => boolean;
-  /** The plan tidying runs on, which stays on the list while it is off in T3. */
-  inUse?: string | null;
+  /** The plan tidying runs on, which stays on the list while it is off in T3, with the model picked. */
+  inUse?: MaintenanceModelConfig | null;
 }
 
 function pickModel(models: ProviderCatalogEntry['models']): ProviderCatalogEntry['models'][number] | undefined {
@@ -125,6 +125,19 @@ function tidyingModel(model: ProviderCatalogEntry['models'][number]): TidyingMod
 }
 
 /**
+ * T3 names no models for a plan that is off or signed out, so those on its card are a guess. The model
+ * and level tidying runs on are not gone because of that, and the card keeps them. A guessed model that
+ * only lacks the level keeps its name and its other levels.
+ */
+function keepPicked(models: TidyingModel[], driver: string, { model, effort }: MaintenanceModelConfig): TidyingModel[] {
+  const level = effort === null ? [] : [{ value: effort, label: formatOptionValueLabel(driver, effort) }];
+  const known = models.find((m) => m.id === model);
+  if (!known) return [...models, { id: model, label: model, efforts: level, recommendedEffort: effort }];
+  if (effort === null || known.efforts.some((e) => e.value === effort)) return models;
+  return models.map((m) => (m === known ? { ...m, efforts: [...m.efforts, ...level], recommendedEffort: m.recommendedEffort ?? effort } : m));
+}
+
+/**
  * Every subscription this device could run tidying on. The lightest model at low effort is the default.
  * One that is off in T3 is left out, as T3's own lists do, unless tidying runs on it: then it is there
  * with that reason.
@@ -135,12 +148,18 @@ export function buildMaintenanceCandidates(inputs: PlanInputs): MaintenanceModel
   const out: MaintenanceModelCandidate[] = [];
   for (const entry of inputs.providers) {
     const id = entry.providerInstanceId;
-    if (entry.unused || !entry.models.length || !MAINTENANCE_DRIVERS.has(entry.driver)) continue;
+    if (entry.unused || !MAINTENANCE_DRIVERS.has(entry.driver)) continue;
+    const said = t3.get(id);
+    const picked = inputs.inUse?.providerInstanceId === id ? inputs.inUse : null;
+    const kept = picked && said && !said.models?.length ? picked : null;
+    // With no model to guess either, such as when the person hid them all, the card has the picked one.
+    const named: ProviderCatalogEntry['models'] = entry.models.length || !kept ? entry.models : [{ id: kept.model, label: kept.model, options: [] }];
     // Nothing starts on a plan that is off, so whether its program runs here is not asked.
-    if (isOff(entry, t3.get(id)) ? id !== inputs.inUse : !inputs.canRun(id, entry.driver)) continue;
-    const lightest = pickModel(entry.models)!;
+    if (!named.length || (isOff(entry, said) ? !picked : !inputs.canRun(id, entry.driver))) continue;
+    const lightest = pickModel(named)!;
     const model = tidyingModel(lightest);
-    const quota = quotaFor(entry, t3.get(id), inputs.connected ?? inputs.t3 !== null, subs.get(id));
+    const models = named.map(tidyingModel);
+    const quota = quotaFor(entry, said, inputs.connected ?? inputs.t3 !== null, subs.get(id));
     out.push({
       providerInstanceId: id,
       displayName: entry.displayName,
@@ -149,7 +168,7 @@ export function buildMaintenanceCandidates(inputs: PlanInputs): MaintenanceModel
       driver: entry.driver,
       status: quota.healthy ? 'ok' : quota.note === 'Signed out in T3' ? 'signed_out' : 'limited',
       quota,
-      models: entry.models.map(tidyingModel),
+      models: kept ? keepPicked(models, entry.driver, kept) : models,
       recommendedModel: model.id,
       recommendedEffort: model.recommendedEffort,
       effortOptionId: effortOption(lightest)?.id ?? null,
@@ -239,19 +258,22 @@ function stillTrue(answer: readonly T3ProviderLimits[], now: number): T3Provider
 
 export class MaintenancePlanner {
   private t3Cache: { at: number; profile: string | null; value: readonly T3ProviderLimits[] } | null = null;
+  /** The plans of T3's settings that its answer did not name when it was last asked about them. */
+  private askedAbout = '';
 
   constructor(private readonly deps: PlannerDeps) {}
 
   /**
    * This device's T3 as it answers now, or did within the last minute. While it does not, `answer` is
-   * null and `last` is what it said last for this T3 profile, however long ago that was.
+   * null and `last` is what it said last for this T3 profile, however long ago that was. `reused` says
+   * that the answer is one from before this call.
    */
-  private async t3(fresh: boolean): Promise<{ answer: readonly T3ProviderLimits[] | null; last: readonly T3ProviderLimits[] | null }> {
+  private async t3(fresh: boolean): Promise<{ answer: readonly T3ProviderLimits[] | null; last: readonly T3ProviderLimits[] | null; reused?: true }> {
     const now = (this.deps.now ?? Date.now)();
     const profile = this.deps.profile?.() ?? null;
     const kept = this.t3Cache?.profile === profile ? this.t3Cache : null;
     const recent = kept !== null && now - kept.at < (this.deps.t3TtlMs ?? 60_000);
-    if (kept && recent && !fresh) return { answer: kept.value, last: null };
+    if (kept && recent && !fresh) return { answer: kept.value, last: null, reused: true };
     let value: readonly T3ProviderLimits[] | null = null;
     try {
       value = (await this.deps.t3Limits?.()) ?? null;
@@ -276,6 +298,23 @@ export class MaintenancePlanner {
     }
   }
 
+  /** T3's answer, or what it said last, with the plans that this and its files name. */
+  private async read(fresh: boolean) {
+    const { answer, last, reused } = await this.t3(fresh);
+    const connected = this.deps.t3Connected?.();
+    // What a T3 that is silent now said last names more plans than its files do. One that is no longer
+    // connected may still answer another way, so there its last word comes second.
+    let t3 = answer ?? (connected === false ? null : last);
+    let catalog = await this.catalog(fresh, t3);
+    if (!t3 && last && !catalog.live) {
+      t3 = last;
+      catalog = await this.catalog(false, t3);
+    }
+    const named = new Set(answer?.map((p) => p.instanceId));
+    const unnamed = answer ? catalog.providers.map((p) => p.providerInstanceId).filter((id) => !named.has(id)).join(' ') : '';
+    return { answer, connected, t3, catalog, unnamed, reused };
+  }
+
   /**
    * Whether T3 may have this plan although a list it did not send itself does not name it: one that T3
    * has without any settings is only in its own answer.
@@ -295,25 +334,20 @@ export class MaintenancePlanner {
   /**
    * Every plan. `live` says whether T3 named them itself just now. When it did not, `notes` says why
    * they may be out of date, or why there are none. `options.fresh` asks T3 again instead of reusing an
-   * answer up to a minute old, as after signing in to a plan there. `options.inUse` names the plan
+   * answer up to a minute old, as after signing in to a plan there. `options.inUse` is the plan
    * tidying runs on, read once T3 has answered. Never throws.
    */
   async candidates(
-    options: { fresh?: boolean; inUse?: () => string | null } = {}
+    options: { fresh?: boolean; inUse?: () => MaintenanceModelConfig | null } = {}
   ): Promise<{ candidates: MaintenanceModelCandidate[]; notes: string[]; live: boolean }> {
     const refused = this.deps.profileProblem?.();
     if (refused) return { candidates: [], notes: [refused], live: false };
-    const fresh = options.fresh === true;
-    const { answer, last } = await this.t3(fresh);
-    const connected = this.deps.t3Connected?.();
-    // What a T3 that is silent now said last names more plans than its files do. One that is no longer
-    // connected may still answer another way, so there its last word comes second.
-    let t3 = answer ?? (connected === false ? null : last);
-    let catalog = await this.catalog(fresh, t3);
-    if (!t3 && last && !catalog.live) {
-      t3 = last;
-      catalog = await this.catalog(false, t3);
-    }
+    let read = await this.read(options.fresh === true);
+    // A plan in T3's settings that its answer from before does not name was added since. T3 is asked
+    // about it right away, but not again and again about one it never names, nor when it just answered.
+    if (read.reused && read.unnamed && read.unnamed !== this.askedAbout) read = await this.read(true);
+    if (read.answer) this.askedAbout = read.unnamed;
+    const { answer, connected, t3, catalog } = read;
     let subscriptions: SubscriptionStatus[] = [];
     try {
       subscriptions = this.deps.listSubscriptions();
@@ -344,6 +378,6 @@ export async function listTidyingPlans(
   options: { fresh?: boolean } = {}
 ): Promise<TidyingPlans> {
   const profile = read.profile();
-  const { candidates, notes } = await planner.candidates({ ...options, inUse: () => read.inUse()?.providerInstanceId ?? null });
+  const { candidates, notes } = await planner.candidates({ ...options, inUse: read.inUse });
   return { candidates: rankPlans(candidates), inUse: read.inUse(), profile, notes };
 }
