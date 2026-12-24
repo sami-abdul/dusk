@@ -11,6 +11,7 @@ A card the person opens again after such a DONE closes with the next sync, so th
 - What a DONE answers is read from the run T3 names on every message.
 - What an agent wrote before this version first started is read as before, so nothing comes back with the update.
 - A card the person opened again, also with Undo, stays open until it is answered, or until something newer settles it. Tidying never closes it: no rule, no merged pull request, no duplicate, no limit per thread, no older DONE.
+- A card that holds a draft and asks for more stays open when only the draft was dealt with in Comms.
 - The same for cards of linked machines.
 
 ## Capabilities

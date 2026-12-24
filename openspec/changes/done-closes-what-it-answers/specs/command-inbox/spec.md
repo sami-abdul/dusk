@@ -15,7 +15,7 @@ The collector SHALL suppress clause-bounded no-op closing lines (`None`, `None r
 ## ADDED Requirements
 
 ### Requirement: A DONE Closes Only What It Answers
-A DONE from the agent SHALL leave open every question that nobody answered, however many answers and DONEs came before it, also after a restart of the server. A DONE SHALL still close all questions of its thread when all it answers is a question the operator typed in T3 about how things stand. It SHALL close a question of its own run after which nobody wrote. It SHALL close a question whose default was due, and a failure that asked for nothing, when no message of the operator led to it. It SHALL close the question under which the operator typed words in T3 that name none of several open questions. What a DONE answers SHALL be read from the run T3 names on it, and from the order of the messages where T3 names none. A question a DONE left open SHALL close only by an answer on its card or by words that name it, unless the DONE answered a question back. What was written before the first start with this rule SHALL be read as before, so that no card comes back with an update. The draft of an open question SHALL wait as long as the question.
+A DONE from the agent SHALL leave open every question that nobody answered, however many answers and DONEs came before it, also after a restart of the server. A DONE SHALL still close all questions of its thread when all it answers is a question the operator typed in T3 about how things stand. It SHALL close a question of its own run after which nobody wrote. It SHALL close a question whose default was due, and a failure that asked for nothing, when no message of the operator led to it. It SHALL close the question under which the operator typed words in T3 that name none of several open questions. What a DONE answers SHALL be read from the run T3 names on it, and from the order of the messages where T3 names none. A question a DONE left open SHALL close only by an answer on its card or by words that name it, unless the DONE answered a question back. What was written before the first start with this rule SHALL be read as before, so that no card comes back with an update. The draft of an open question SHALL wait as long as the question. A card that asks for more than the drafts of its message SHALL stay open when these are confirmed or sent back in Comms, and when the agent is done with that.
 
 #### Scenario: Two of three answered
 - **WHEN** three questions wait in one thread, the operator answers two on their cards, one after the other, and the agent says DONE to each
@@ -40,6 +40,10 @@ A DONE from the agent SHALL leave open every question that nobody answered, howe
 #### Scenario: A note about a draft
 - **WHEN** a draft and a question wait in one thread, the operator confirms the draft, and the agent says DONE
 - **THEN** the draft is closed and the question's card is still open
+
+#### Scenario: A card with a draft and a second question
+- **WHEN** a card asks to send a draft and to pick a menu, the operator confirms the draft in Comms, and the agent says DONE
+- **THEN** the card is still open and takes an answer about the menu
 
 #### Scenario: Another agent's message
 - **WHEN** a question without a due default waits, another agent writes in the thread, and the agent says DONE

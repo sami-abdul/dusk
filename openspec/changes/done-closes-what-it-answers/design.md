@@ -11,7 +11,9 @@
 
 **What a DONE answers.** T3 names a run on every message, of a person, of an agent and of T3 itself. A DONE answers the messages of its own run. Measured on both versions of T3 on this host: a message that waits in the queue stands before the DONE it has nothing to do with, and still carries another run than that DONE. One that restarts a turn carries the run of the message before it, and one DONE answers both. Where T3 names no run, a DONE answers what was written since the last closing lines.
 
-**After a DONE the talk is over.** What the person types next in T3 is a new task as often as an answer. So a question that a DONE left open closes only by words that name it, or on its card. When the agent only answered a question back, the talk goes on.
+**After a DONE the talk is over.** What the person types next in T3 is a new task as often as an answer. So a question that a DONE left open closes only by words that name it, or on its card. Words name it when each topic word in them is one of the question's own: "Blue for the header" does, "Blue for the header, and look at the logs" does not. When the agent only answered a question back, the talk goes on.
+
+**Words typed under the newest question.** They count for it when they name no other one. A plain thanks counts for nothing. "Go ahead" does, because that is an answer.
 
 **The thread is read with its cards.** A question that was closed on its card would otherwise stand in the way of a yes typed in T3 for good, because the reading counts two open questions where the person sees one. So the reading is told which questions closed or opened on their cards, and when, and takes these in with the messages by time. Cards beyond the limit of ten per thread are judged by the same reading.
 
@@ -21,7 +23,13 @@
 
 **A card opened again.** The card keeps the time it was opened by hand, and each step that closes a card asks for something newer. An answer, a DONE or a settled thread has a time of its own. A step that only puts away has none, so it leaves such a card alone: a rule, a merged pull request, a duplicate, the limit per thread, a source that reads differently. The reading of the thread opens the question again at that time, so an answer typed later still closes it. The time goes when the card is answered or asked anew. A health alert, a tracker card, an item of a linked service and a request of T3 follow their source, as before.
 
-**Linked machines.** Dusk keeps the asks of a linked machine itself, and one question at a time per thread. A later closing block that asks for nothing closes that question only in the cases above. A card that is opened again opens its ask again. What T3 showed until then says nothing any more, only a message of a person or a new question after that.
+**A card that holds a draft and asks for more.** It stays open when its draft is confirmed or sent back in Comms, as it did when the draft was archived there. Nobody answered the rest. A card asks for more when it has more points than its message has drafts, so two points for two drafts still close with the first one, and the second draft waits in Comms.
+
+**Linked machines.** Dusk keeps the asks of a linked machine itself, one question at a time per thread. A later question still takes the place of the one before. A closing block that asks for nothing closes a question in two cases: the agent wrote both in one go, or it went on by itself after the default was due. RUNNING never closes one. Two kinds of messages are no answer: a prompt that T3's scheduler sends, which T3's own list does not count for the person either, and an answer from Dusk to another card of the thread. When a run fails after the agent went on from an open question, the failure shows beside the question, not in its place.
+
+**A linked card opened again.** Its ask opens again, whatever closed it, and keeps the newest time T3 showed on its thread. After that only a message of a person from after that time closes it, or its thread leaving T3's list. A DONE and a new question do not, because on this way nothing tells which question they are about. While T3 does not list the thread, or the machine is not in Connections, the card stays open and an answer says why it cannot go out. A question or an approval of T3's own closes again once T3 does not wait for it, because nothing takes an answer then.
+
+**A machine that is connected now.** What its agents passed over before that, and Dusk never stored, is read by the old rule. So connecting a machine brings no wave of old questions, and connecting it once more closes none that Dusk has.
 
 ## What stays
 
@@ -29,6 +37,7 @@
 - Words typed in T3 that name no question and were not typed under the newest one. They close nothing, and the card stays until it is answered or marked done.
 - An agent that lists all its open questions again in each closing block. When the list gets shorter, the older one can stay beside the newer one until it is marked done.
 - A draft that came without a question. It leaves Comms with the next DONE of the thread, as before.
+- A card that holds a draft and asks for more, when the draft is confirmed on the card itself. That closes the whole card, as before. The page has no way to answer the rest apart from the draft.
 - A default without a time. It never counts as due.
 - A question whose default was due closes when the agent goes on by itself and says DONE, also when it did not take the default.
 - A question more than 500 messages back when Dusk was off for all of them. A sync reads no further back.

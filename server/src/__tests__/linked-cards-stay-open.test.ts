@@ -27,7 +27,7 @@ const answer = async (inbox: Inbox, ask: string, message: string, extra: object 
  * rule of today, and `addedAt` when a person connected Studio. Both are before all that is said, unless a test
  * says otherwise.
  */
-async function studio({ text = NEEDS(COLOUR), rule = '2026-01-01T00:00:00.000Z', addedAt = at(0), before = (_t3: FakeT3): unknown => {} } = {}) {
+async function studio({ text = NEEDS(COLOUR), rule = '2026-01-01T00:00:00.000Z', addedAt = at(0), before = (_t3: FakeT3): void => {} } = {}) {
   const t3 = await fakeT3('studio', COLOUR, text);
   before(t3);
   const dbPath = path.join(folder(), 'inbox.sqlite');
