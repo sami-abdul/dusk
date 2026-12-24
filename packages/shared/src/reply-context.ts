@@ -8,9 +8,9 @@ const GENERIC_URL_TAIL_RE =
 
 function extractSafeUrlRef(url: string, extraDepth = 0): string {
   const pathOnly = url
-    .replace(/[?#].*$/, '')
+    .replace(/[?#][^]*$/, '')
     .replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '')
-    .replace(/^\/+|\/+$/g, '');
+    .replace(/^\/+|(?<!\/)\/+$/g, '');
   if (!pathOnly) return '';
   const segs = pathOnly
     .split('/')
@@ -33,9 +33,12 @@ function extractSafeUrlRef(url: string, extraDepth = 0): string {
   return segs.slice(-count).join('/');
 }
 
+/** An address ends where the next link would begin, so no part of a text is read for two links. */
+const MARKDOWN_LINK = /\[([^[\]]+)\]\(((?:[^)\s\]]|\](?!\())+)\)/g;
+
 export function expandReplyContextLinks(raw: string, extraDepth = 0): string {
   return raw
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, url: string) => {
+    .replace(MARKDOWN_LINK, (_m, label: string, url: string) => {
       const cleanLabel = label.trim();
       const ref = extractSafeUrlRef(url, extraDepth).replace(/[\[\]]/g, '').trim();
       if (!ref || cleanLabel.toLowerCase().includes(ref.toLowerCase())) return cleanLabel;
