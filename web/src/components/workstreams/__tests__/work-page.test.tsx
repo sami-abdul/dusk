@@ -78,6 +78,12 @@ describe('the list', () => {
   });
 });
 
+it('has no foot while the only thing in it is being sorted', () => {
+  const visible = answer([groups[1]], [some.workstreams[3]], { unsorted: 3 });
+  expect(page(visible)).toContain('data-work-unsorted="3"');
+  expect(page({ ...visible, finding: { ...visible.finding, state: 'asking' } })).not.toContain('data-work-foot');
+});
+
 describe('what stands above and in place of the list', () => {
   const told = (finding: Partial<WorkstreamsAnswer['finding']>, tools: Partial<WorkstreamsAnswer['tools']> = {}, list = some) =>
     text(page({ ...list, finding: { ...list.finding, ...finding }, tools: { ...list.tools, ...tools } }, { onOpenPlan: nothing, onOpenConnectors: nothing }));
@@ -134,6 +140,11 @@ describe('the panel', () => {
     expect(text(panelOf({ row: quiet, detail: undefined }))).not.toContain('Nothing waits on you.');
     expect(text(panelOf({ row: quiet }))).toContain('|Nothing waits on you.|');
     expect(text(panelOf({ row: quiet, detail: undefined, failed: true }))).toContain('|What waits in it could not be read.|Try again|');
+  });
+
+  it('says on a phone too that what it shows is from before', () => {
+    expect(text(panelOf({ row: shop, failed: true, page: true }))).toContain('|This is from before. It could not be read again.|Try again|');
+    expect(text(panelOf({ row: shop, detail: undefined, failed: true, page: true })).match(/Try again/g)).toHaveLength(1);
   });
 
   it('shows no place where there is none, and says the last move once', () => {

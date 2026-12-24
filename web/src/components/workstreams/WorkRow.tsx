@@ -48,6 +48,11 @@ export const WorkRow = memo(function WorkRow({ hit: { row, found }, index, chose
 
   const status = statusLine(row, nowMs);
   const { waitsOn } = row;
+  /** A press beside the name puts the focus on it too, so that Enter folds the row again. */
+  const press = () => {
+    ref.current?.querySelector<HTMLElement>('.work-name')?.focus({ preventScroll: true });
+    onOpen(row.id);
+  };
   return (
     <article
       data-work-row={row.id}
@@ -57,7 +62,7 @@ export const WorkRow = memo(function WorkRow({ hit: { row, found }, index, chose
       aria-label={row.name}
       className="relative"
     >
-      <div ref={ref} className="work-row" onClick={() => onOpen(row.id)} onMouseEnter={() => onNear(row.id)}>
+      <div ref={ref} className="work-row" onClick={press} onMouseEnter={() => onNear(row.id)}>
         <span className="work-mark">
           <StandingMark standing={row.standing} />
           <ChevronRight className="work-chevron size-[15px]" strokeWidth={1.8} aria-hidden />

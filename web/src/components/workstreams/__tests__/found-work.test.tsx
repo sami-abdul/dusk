@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installBrowser, mount } from '@/components/comms/__tests__/harness';
 import { answer, detailOf, group, row } from '@/lib/__tests__/work-builders';
 import { ApiError } from '@/lib/api';
+import { watchDusk } from '@/lib/away';
 import * as api from '@/lib/found-workstreams-api';
 import { notifyWorkstreamsFound } from '@/lib/live-events';
 import { forgetWorkForTest, useFoundWork, type Commit } from '../useFoundWork';
@@ -124,4 +125,55 @@ it('reads four at a time for a search, and says which one is gone', async () => 
   await settle();
   expect([one.mock.calls.length, view.now().missing(ids)]).toEqual([6, 0]);
   expect(view.now().failed({ kind: 'work', id: 'gone' })).toBe(true);
+});
+
+it('reads again what failed while the server was away, also for a search', async () => {
+  const dusk = watchDusk(() => {});
+  try {
+    one.mockRejectedValue(new TypeError('Failed to fetch'));
+    const view = await use(() => useWorkDetails(1, commit));
+    await act(async () => view.now().askAll(['a', 'b']));
+    await settle();
+    expect([view.now().failed({ kind: 'work', id: 'a' }), view.now().missing(['a', 'b'])]).toEqual([true, 0]);
+
+    one.mockImplementation(async (id) => detailOf({ ...shop, id }));
+    page.hidden = true;
+    await act(async () => { dusk.broken(); dusk.alive(); });
+    await settle();
+    expect([view.now().work('a')?.id, view.now().work('b')?.id, view.now().missing(['a', 'b'])]).toEqual(['a', 'b', 0]);
+
+    // One that fails for good after that says so, and is not read without an end
+    one.mockClear();
+    one.mockRejectedValue(new ApiError('Broken', 500));
+    await act(async () => view.now().ask({ kind: 'work', id: 'c' }));
+    await settle();
+    expect(view.now().failed({ kind: 'work', id: 'c' })).toBe(true);
+    expect(one.mock.calls.length).toBeLessThanOrEqual(2);
+  } finally {
+    dusk.stop();
+  }
+});
+
+it('says that it reads again as soon as somebody tries again', async () => {
+  one.mockRejectedValueOnce(new ApiError('Broken', 500));
+  const view = await use(() => useWorkDetails(1, commit));
+  await act(async () => view.now().ask({ kind: 'work', id: 'shop' }));
+  await settle();
+  expect(view.now().failed({ kind: 'work', id: 'shop' })).toBe(true);
+  one.mockReturnValue(new Promise(() => {}));
+  const before = view.now();
+  await act(async () => before.ask({ kind: 'work', id: 'shop' }));
+  // A new value is what makes the page draw it
+  expect(view.now()).not.toBe(before);
+  expect(view.now().failed({ kind: 'work', id: 'shop' })).toBe(false);
+});
+
+it('keeps all that a search over many workstreams reads', async () => {
+  one.mockImplementation(async (id) => detailOf({ ...shop, id }));
+  const ids = Array.from({ length: 230 }, (_, at) => `w${at}`);
+  const view = await use(() => useWorkDetails(1, commit));
+  await act(async () => view.now().askAll(ids));
+  await vi.waitFor(() => expect(one).toHaveBeenCalledTimes(230));
+  await settle();
+  expect(view.now().missing(ids)).toBe(0);
 });

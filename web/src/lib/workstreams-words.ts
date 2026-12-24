@@ -99,7 +99,12 @@ export function faceLetters(name: string, beside: readonly string[] = []): strin
   if (words.length > 1) return (first[0] + words.at(-1)![0]).toUpperCase();
   const pair = (letters: readonly string[]) => letters[0].toUpperCase() + (letters[1] ?? '').toLowerCase();
   const alike = beside.filter((other) => other !== name && faceLetters(other) === pair(first)).map((other) => other.toLowerCase());
-  const tells = alike.length === 0 ? undefined
-    : first.findIndex((letter, at) => at > 0 && alike.every((other) => Array.from(other)[at] !== letter.toLowerCase()));
-  return tells === undefined || tells < 2 ? pair(first) : pair([first[0], first[tells]]);
+  if (alike.length === 0) return pair(first);
+  const second = first[1]?.toLowerCase();
+  let tells = first.findIndex((letter, at) => at > 1 && alike.every((other) => Array.from(other)[at] !== letter.toLowerCase()));
+  // Dan ends before Dana does and keeps "Da", so the last letter of Dana would give both the same face
+  if (first[tells]?.toLowerCase() === second && alike.some((other) => Array.from(other).length <= tells)) {
+    tells = first.findIndex((letter, at) => at > 1 && letter.toLowerCase() !== second);
+  }
+  return tells < 0 ? pair(first) : pair([first[0], first[tells]]);
 }

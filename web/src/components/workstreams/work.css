@@ -11,6 +11,8 @@
   padding: 8px 8px 8px 12px;
   border-radius: 11px;
   cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
 }
 [data-work-chosen] > .work-row { background: var(--selected); }
 .work-mark { grid-area: mark; display: grid; place-items: center; height: 20px; }
@@ -39,8 +41,8 @@
   outline: none;
 }
 [data-standing="needs_you"] > .work-row .work-name { font-variation-settings: "wght" 620; }
-/* A press anywhere on the row is a press on the name */
-.work-name::after { content: ""; position: absolute; inset: 0; border-radius: 11px; }
+/* The ring of the focus goes around the whole row. The words under it keep their tooltips */
+.work-name::after { content: ""; position: absolute; inset: 0; border-radius: 11px; pointer-events: none; }
 .work-name:focus-visible::after { outline: 2px solid var(--brand); outline-offset: -2px; }
 .work-word { display: block; overflow: hidden; color: var(--ink-tertiary); font-size: 12px; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
 [data-standing="needs_you"] > .work-row .work-standing { color: var(--brand-ink); font-variation-settings: "wght" 570; }

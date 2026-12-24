@@ -34,6 +34,8 @@ describe('the words of a workstream', () => {
     const beside = ['Marta', 'Marlon'];
     expect(beside.map((name) => faceLetters(name, beside))).toEqual(['Mt', 'Ml']);
     expect(faceLetters('Theo', ['Theo', 'Mira'])).toBe('Th');
+    // One name is the start of the other
+    expect(['Dan', 'Dana'].map((name) => faceLetters(name, ['Dan', 'Dana']))).toEqual(['Da', 'Dn']);
   });
 });
 

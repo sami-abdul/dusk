@@ -13,7 +13,7 @@ import { contentsOf, pillsInOrder, pullsWith, tasksWith } from '@/lib/workstream
 import { pillWords, taskState, todayKey, waitWords } from '@/lib/workstreams-words';
 import { SearchField } from './SearchField';
 import { TaskMark } from './WorkMarks';
-import { MORE_IN_PANEL, PanelFailed, PanelTitle } from './WorkPanel';
+import { MORE_IN_PANEL, PanelFailed, PanelTitle, WAIT_ICON } from './WorkPanel';
 
 /** How many lines are added at a time. A group can hold hundreds of them. */
 const STEP = 40;
@@ -138,7 +138,7 @@ export function LoosePanel({ group, detail, failed, onRetry, nowMs, page = false
             {mine.map((one, at) => {
               const { title, meta, late } = waitWords(one, nowMs);
               return (
-                <SideLine key={`${one.ref}:${at}`} index={index++} register={hover.registerItem} icon={GitPullRequest} data-work-wait="you" text={title} meta={meta} metaTitle={fullMoment(one.since)} late={late} href={safeHttpUrl(one.url)} />
+                <SideLine key={`${one.ref}:${at}`} index={index++} register={hover.registerItem} icon={WAIT_ICON[one.kind]} data-work-wait="you" text={title} meta={meta} metaTitle={fullMoment(one.since)} late={late} href={safeHttpUrl(one.url)} />
               );
             })}
           </SideSection>

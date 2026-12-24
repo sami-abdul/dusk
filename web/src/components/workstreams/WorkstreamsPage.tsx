@@ -131,6 +131,12 @@ export function WorkstreamsPage({
   }, [tab, current, open, quiet]);
   const panelRow = row ?? shown.rows.find(({ id }) => id === first);
 
+  /** The group that would fold the open one away, once that is quiet or a search ends. */
+  const foldedIn = open === null || phone ? undefined : sections.find((one) => one.quiet.some((hit) => hit.row.id === open))?.id;
+  useIsoLayoutEffect(() => {
+    if (foldedIn !== undefined) setQuiet((now) => (now.has(foldedIn) ? now : new Set(now).add(foldedIn)));
+  }, [foldedIn, open]);
+
   // ---- What each one holds ----
   const { ask, askAll } = details;
   useEffect(() => {
@@ -349,11 +355,12 @@ export function WorkstreamsPage({
   const notes = (
     <WorkNotes answer={answer} failed={work.failed} onReadAgain={work.again} onSort={work.sort} onOpenPlan={onOpenPlan} onOpenConnectors={onOpenConnectors} />
   );
-  const foot = tab === 'all' && !searched && (answer.unsorted > 0 || hiddenGroups.length > 0) && (
-    <div className="mt-6 flex flex-wrap gap-x-5 gap-y-0.5 border-t border-[var(--hairline)] px-3 pt-3 text-[12.5px] leading-7 text-[var(--ink-tertiary)]">
-      {answer.unsorted > 0 && !looking && (
-        <span data-work-unsorted={answer.unsorted}>
-          {answer.unsorted === 1 ? 'One new thread or project is not sorted yet.' : `${answer.unsorted} new threads and projects are not sorted yet.`}
+  const unsorted = looking ? 0 : answer.unsorted;
+  const foot = tab === 'all' && !searched && (unsorted > 0 || hiddenGroups.length > 0) && (
+    <div data-work-foot className="mt-6 flex flex-wrap gap-x-5 gap-y-0.5 border-t border-[var(--hairline)] px-3 pt-3 text-[12.5px] leading-7 text-[var(--ink-tertiary)]">
+      {unsorted > 0 && (
+        <span data-work-unsorted={unsorted}>
+          {unsorted === 1 ? 'One new thread or project is not sorted yet.' : `${unsorted} new threads and projects are not sorted yet.`}
           <Button type="button" variant="ghost" loading={work.asking} disabled={work.asking || offline} className="ml-0.5 text-[var(--brand-ink)]" onClick={work.sort}>Sort now</Button>
         </span>
       )}
@@ -497,7 +504,7 @@ export function WorkstreamsPage({
               ) : (
                 <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" className="absolute top-2.5 right-2.5 z-10" onClick={() => closeSide()}><X /></Button>
               )}
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5 max-md:pt-1">{panel}</div>
+              <div key={current ? `${current.kind}:${current.id}` : 'none'} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5 max-md:pt-1">{panel}</div>
             </motion.aside>
           )}
         </AnimatePresence>

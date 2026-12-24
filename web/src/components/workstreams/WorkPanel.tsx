@@ -14,7 +14,7 @@ import { PLACE_TOOLS, counted, movedWords, partWords, statusLine, waitWords } fr
 import { FirstFew, WorkItems } from './WorkItems';
 import { PlaceMark, WorkFace } from './WorkMarks';
 
-const WAIT_ICON: Record<WorkstreamWait['kind'], LucideIcon> = { review: GitPullRequest, late: AlarmClock, due: CalendarClock, answer: MessageSquare };
+export const WAIT_ICON: Record<WorkstreamWait['kind'], LucideIcon> = { review: GitPullRequest, late: AlarmClock, due: CalendarClock, answer: MessageSquare };
 /** How many places of one kind show before the rest has to be asked for. */
 const PLACES_EACH = 3;
 const FEW_WAITS = 5;
@@ -164,7 +164,7 @@ export function WorkPanel({ row, groupName, detail, failed, onRetry, nowMs, onOp
           </SideSection>
         )}
       </div>
-      {failed && !page && <PanelFailed onRetry={onRetry}>{detail ? 'This is from before. It could not be read again.' : 'What waits in it could not be read.'}</PanelFailed>}
+      {failed && (detail || !page) && <PanelFailed onRetry={onRetry}>{detail ? 'This is from before. It could not be read again.' : 'What waits in it could not be read.'}</PanelFailed>}
     </div>
   );
 }
