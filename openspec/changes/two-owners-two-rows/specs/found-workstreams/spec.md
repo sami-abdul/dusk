@@ -28,3 +28,14 @@ A name alone SHALL NOT bring the things of two owners into one workstream. What 
 #### Scenario: One client only
 - **WHEN** all repositories are in one account beside the person's own, and no branch names a task yet
 - **THEN** the project "Patient app" and the repository `patient-app` are one workstream
+
+### Requirement: A Task Stays In Its Project
+A task of a tracker project that has a workstream of its own SHALL be in that workstream, whatever its title begins with and whichever other workstream the title names. The person put it into the project, and a title such as "Core: …" only says where in the software the work happens. It SHALL be in another workstream only when a thread there names the task, or when the person moved it. A project without a workstream of its own SHALL be shared out by the titles of its tasks, among the workstreams of its owner only.
+
+#### Scenario: A title that begins with the name of another workstream
+- **WHEN** the project "Front desk" is a workstream, and one of its tasks is called "Booking: a form for it" while "Booking" is a workstream too
+- **THEN** the task is in "Front desk", and "Booking" does not have it
+
+#### Scenario: A project for everything
+- **WHEN** most tasks of the project "Platform" begin with the names of other workstreams, and nothing else is called "Platform"
+- **THEN** each of them is in the workstream that it names, unless that is somebody else's
