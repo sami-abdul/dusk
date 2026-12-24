@@ -2,7 +2,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import type { NetworkInterfaceInfo } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as tailscale from '../adapters/tailscale.js';
-import { directTarget, routeKindOf, target, usableTargets, type Target } from '../t3-host/address.js';
+import { directTarget, routeKindOf, TAILSCALE_OFF, target, usableTargets, type Target } from '../t3-host/address.js';
 import { exchange } from '../t3-host/transport.js';
 
 const CONNECT = 'https://prod-0a1b2c3d4e5f6071.t3coderelay.com';
@@ -131,9 +131,9 @@ describe('Tailscale on this device', () => {
     const to: Target = { origin: 'http://127.0.0.1:' + (server.address() as AddressInfo).port, kind: 'tailscale' };
     const addresses = vi.spyOn(tailscale, 'tailscaleAddresses').mockReturnValue(new Set());
     try {
-      await expect(exchange(to, 'secret-code', AbortSignal.timeout(3000))).rejects.toThrow('Tailscale is off on this device.');
+      await expect(exchange(to, 'secret-code', AbortSignal.timeout(3000))).rejects.toThrow(TAILSCALE_OFF);
       addresses.mockReturnValue(new Set(['100.64.0.1']));
-      await expect(exchange(to, 'secret-code', AbortSignal.timeout(3000))).rejects.toThrow('Tailscale is off on this device.');
+      await expect(exchange(to, 'secret-code', AbortSignal.timeout(3000))).rejects.toThrow(TAILSCALE_OFF);
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(received).toBe('');
       // The connection leaves through Tailscale's own interface.

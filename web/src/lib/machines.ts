@@ -1,4 +1,4 @@
-import { ROUTE_LABELS, type MachineState, type SetupMapMachine } from '@dusk/shared';
+import { ROUTE_KINDS, ROUTE_LABELS, type MachineState, type RouteKind, type SetupMapMachine } from '@dusk/shared';
 
 /*
  * How a machine stands, in the words setup and Connections share. The server decides the state, the
@@ -11,13 +11,35 @@ const STATE_TEXT: Record<MachineState, string> = {
   asleep: 'Asleep or offline.', refused: 'Not connected.', off: 'Turned off.',
 };
 
-/** The line under a machine's name: what keeps it from being connected, the route in use, or who knows it. */
-export function machineText({ source, via, connection: { state, route, reason } }: Pick<SetupMapMachine, 'source' | 'via' | 'connection'>): string {
+const routeNames = (kinds: readonly RouteKind[]) => kinds.map((kind) => ROUTE_LABELS[kind]).join(' or ');
+
+/** The route in use, and what happens when it stops or a better one comes back. */
+function connectedOver(route: RouteKind, { reserve = [], better }: SetupMapMachine['connection']): string {
+  const then = [
+    ...reserve.length ? [`${routeNames(reserve)} takes over if that stops.`] : [],
+    ...better ? [`Goes back to ${ROUTE_LABELS[better]} when that answers.`] : [],
+  ];
+  return `Connected over ${ROUTE_LABELS[route]}${then.length ? `. ${then.join(' ')}` : ''}`;
+}
+
+/**
+ * How one press will reach a machine T3 links to, from the addresses T3 has for it. T3 does not know
+ * whether T3 Connect is on there. The machine says so itself once it is connected.
+ */
+function connectsOver(routes: SetupMapMachine['routes']): string | null {
+  const kinds = ROUTE_KINDS.filter((kind) => routes.some((route) => route.kind === kind));
+  if (!kinds.length) return null;
+  return `Connects over ${routeNames(kinds)}.${kinds.includes('t3_connect') ? '' : ' After that, T3 Connect works too, if it is on there.'}`;
+}
+
+/** The line under a machine's name: what keeps it from being connected, how it is reached, or who knows it. */
+export function machineText({ source, via, routes, connection }: Pick<SetupMapMachine, 'source' | 'via' | 'routes' | 'connection'>): string {
+  const { state, route, reason, fix } = connection;
   if (reason) return reason;
-  if (state === 'connected' && route && route !== 'local') return `Connected over ${ROUTE_LABELS[route]}`;
+  if (state === 'connected' && route && route !== 'local') return connectedOver(route, connection);
   if (state === 'ready' && source === 'tailnet') return 'Found through Tailscale';
   if (state === 'ready' && via) return `${via} links to it in T3`;
-  return STATE_TEXT[state];
+  return (state === 'ready' && source === 'linked' && fix === 'press' && connectsOver(routes)) || STATE_TEXT[state];
 }
 
 /** What a machine's one button says, or null when nothing here puts it right. */

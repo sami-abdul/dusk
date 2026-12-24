@@ -1,11 +1,13 @@
+import { BRAND } from '@dusk/shared/brand';
 import type { MachineConnection } from '@dusk/shared/types';
-import { tailscaleAddresses } from '../adapters/tailscale.js';
+import { tailscaleAddresses, tailscaleBin } from '../adapters/tailscale.js';
 import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import { discoverLocal, localCredentialProblem, type Linked, type T3HostAdapter } from './adapter.js';
 import { usableTargets, type Target } from './address.js';
 import { LinkAsker, LinkRefused, type Refusal } from './pair-client.js';
+import { standby } from './route-manager.js';
 import { describe, exchange } from './transport.js';
 import { AuthError, HostError, MACHINE_SCOPES, routeOrder, type AuthSession, type Descriptor, type RouteKind } from './types.js';
 
@@ -18,14 +20,14 @@ import { AuthError, HostError, MACHINE_SCOPES, routeOrder, type AuthSession, typ
 /** What a machine's row says, and what puts it right. */
 const SAY = {
   asleep: 'Asleep or offline. Wake it, then try again.',
-  tailscaleOff: 'Tailscale is off on this device. Turn it on, or turn on T3 Connect on that machine.',
+  asleepOnTailscale: 'Asleep, offline, or Tailscale is off there. Check it, then try again.',
   readOnly: 'It can be read, but not answered.',
   standard: 'It can be read, but not answered. In its T3, create a pairing link with Standard permissions.',
   ended: 'Its T3 ended this connection.',
   off: 'Turned off in Connections.',
   history: 'Its threads show, but cannot be answered yet. Open T3, then try again.',
   narrow: 'T3 links to it with limited access. In T3, link it again with full access, or pair it with a link.',
-  address: 'T3 has no address for it that works here. Turn on Tailscale or T3 Connect on that machine.',
+  address: `T3 has no address for it that ${BRAND.name} can use. Turn on Tailscale on both machines, then pair it with a link.`,
   expired: 'The link to it in T3 has ended. Link it again there, or pair it with a link.',
   local: 'Needs T3 open on this device.',
   code: 'T3 did not accept its own code. Try again.',
@@ -53,6 +55,24 @@ const REFUSED: Record<Exclude<Refusal, 'unreachable'>, Failure> = {
 /** T3 on this device is what pairs a linked machine, so none can be paired while it is closed. */
 const NEEDS_HERE: Failure = { state: 'asleep', reason: SAY.local, fix: 'press' };
 
+/** Whether Tailscale runs on this device. */
+const onTailscale = () => tailscaleAddresses().size > 0;
+/** Whether Tailscale is the one way to a machine. */
+const byTailscale = (kinds: ReadonlySet<RouteKind>) => kinds.size === 1 && kinds.has('tailscale');
+
+/** Nothing answers for a machine. When Tailscale is the one way there, that may be why, and is when it does not run here. */
+function asleep(kinds: ReadonlySet<RouteKind>, name: string, paired: boolean): Failure {
+  const reason = !byTailscale(kinds) ? SAY.asleep : onTailscale() ? SAY.asleepOnTailscale : withoutTailscale(name, paired);
+  return { state: 'asleep', reason, fix: 'press' };
+}
+
+/** What to do about Tailscale on this device to reach a machine. Once connected, the machine says itself whether T3 Connect is on there. */
+function withoutTailscale(name: string, paired: boolean): string {
+  const after = paired ? '' : ' After that, T3 Connect works too, if it is on there.';
+  if (!tailscaleBin()) return `${name} is reached over Tailscale. Install it from tailscale.com/download and sign in as on ${name}.${after}`;
+  return paired ? `Turn on Tailscale on this device to reach ${name}.` : `Turn on Tailscale once to connect ${name}.${after}`;
+}
+
 type Failure = Pick<MachineConnection, 'state' | 'reason' | 'fix'>;
 
 interface Attempt {
@@ -63,6 +83,8 @@ interface Attempt {
   failure: Failure | null;
   /** What T3 may say about the machine for this failure to hold. Other news makes it old. */
   news: Set<string>;
+  /** Tailscale ran on this device when it failed. */
+  onTailscale: boolean;
   /** Ends the press when the machine is disconnected or paired another way meanwhile. It then stores nothing. */
   cut: AbortController;
   /** The press handed that machine its code, so the T3 there may have let this app in. */
@@ -145,7 +167,9 @@ export class Connector {
     const attempt = this.attempts.get(key);
     if (!attempt?.failure) return attempt;
     const news = this.news(id);
-    const old = Date.now() - attempt.endedAt > PRESS_BOUNDS.keepMs || (attempt.failure === NEEDS_HERE && !this.hereClosed);
+    const old = Date.now() - attempt.endedAt > PRESS_BOUNDS.keepMs || (attempt.failure === NEEDS_HERE && !this.hereClosed)
+      // Tailscale came on or went off here since nothing answered.
+      || (attempt.failure.state === 'asleep' && attempt.onTailscale !== onTailscale());
     if (old || !attempt.news.has(news)) {
       this.attempts.delete(key);
       return undefined;
@@ -177,7 +201,7 @@ export class Connector {
     if (running && !running.failure) return running.done;
     const attempt: Attempt = {
       label: this.deps.machine(id)?.host.name ?? this.deps.link(id)?.label ?? label,
-      endedAt: 0, failure: null, news: new Set(), cut: new AbortController(), traded: false, done: Promise.resolve(),
+      endedAt: 0, failure: null, news: new Set(), onTailscale: false, cut: new AbortController(), traded: false, done: Promise.resolve(),
     };
     this.attempts.set(key, attempt);
     attempt.done = this.inTurn(() => this.run(id, key === '', attempt)).then(() => {
@@ -185,6 +209,7 @@ export class Connector {
     }, (error: unknown) => {
       attempt.failure = this.explain(id, key === '', error);
       attempt.endedAt = Date.now();
+      attempt.onTailscale = onTailscale();
       // T3's list still names a machine it no longer links to until it is read again.
       attempt.news = new Set([this.news(id), ...(error instanceof LinkRefused && error.refusal === 'unknown_link' ? [''] : [])]);
     }).finally(() => this.deps.changed(id, true));
@@ -302,17 +327,10 @@ export class Connector {
 
   /** Nothing answered a press. A machine that can be read all the same does not sleep, so it is not said to. */
   private silent(id: string): Failure {
-    return this.deps.machine(id)?.status === 'online' ? refused(SAY.silent) : this.asleep(this.kinds(id));
-  }
-
-  private kinds(id: string): ReadonlySet<RouteKind> {
-    return this.deps.machine(id)?.kinds ?? new Set(this.deps.link(id)?.targets.map((to) => to.kind));
-  }
-
-  /** A machine that nothing answers for. When only Tailscale leads there and it is off here, that is the reason. */
-  private asleep(kinds: ReadonlySet<RouteKind>): Failure {
-    const off = kinds.has('tailscale') && kinds.size === 1 && !tailscaleAddresses().size;
-    return { state: 'asleep', reason: off ? SAY.tailscaleOff : SAY.asleep, fix: 'press' };
+    const machine = this.deps.machine(id);
+    if (machine) return machine.status === 'online' ? refused(SAY.silent) : asleep(machine.kinds, machine.host.name, true);
+    const link = this.deps.link(id);
+    return asleep(new Set(link?.targets.map((to) => to.kind)), link?.label ?? id, false);
   }
 
   /** Whether one press can pair this machine: this device always, another only when this device's T3 links to it. */
@@ -334,6 +352,7 @@ export class Connector {
   /** How a paired machine stands. */
   paired(machine: T3HostAdapter): MachineConnection {
     const { id, activeRoute: route } = machine.host;
+    const inUse = { route, ...standby(machine.host) };
     const here = this.key(id) === '';
     const state = this.state(machine);
     if (state === 'off') return { state, route: null, reason: SAY.off, fix: null };
@@ -344,11 +363,11 @@ export class Connector {
       this.attempts.delete(this.key(id));
       attempt = undefined;
     }
-    if (state === 'connected') return { state, route, reason: null, fix: null };
+    if (state === 'connected') return { state, ...inUse, reason: null, fix: null };
     if (state === 'connecting' || (attempt && !attempt.failure)) return connecting;
     if (state === 'read_only') {
       const fix = attempt?.failure?.fix ?? this.again(id, here);
-      return { state, route, reason: attempt?.failure?.reason ?? (fix === 'link' ? SAY.standard : SAY.readOnly), fix };
+      return { state, ...inUse, reason: attempt?.failure?.reason ?? (fix === 'link' ? SAY.standard : SAY.readOnly), fix };
     }
     if (state === 'history') {
       const { reason, fix } = attempt?.failure ?? this.hereProblem() ?? { reason: SAY.history, fix: 'press' as const };
@@ -358,7 +377,7 @@ export class Connector {
     if (attempt?.failure) return { route: null, ...attempt.failure, fix: attempt.failure.fix ?? (here ? null : this.again(id, here)) };
     if (state === 'refused') return { state, route: null, reason: SAY.ended, fix: this.again(id, here) };
     if (here) return { route: null, ...(this.hereProblem() ?? { state: 'asleep', reason: t3NotAnsweringMessage(t3InstallState(this.deps.config)), fix: 'press' }) };
-    return { route: null, ...this.asleep(machine.kinds) };
+    return { route: null, ...asleep(machine.kinds, machine.host.name, true) };
   }
 
   /** How a machine this device's T3 links to stands before it is connected. */
@@ -370,7 +389,7 @@ export class Connector {
     if (link.unusable) return { route: null, ...refused(SAY.address, 'link') };
     const fix = this.again(link.environmentId, false);
     if (fix === 'press' && this.hereClosed) return { route: null, ...NEEDS_HERE };
-    if (link.status === 'unreachable') return { route: null, ...this.asleep(new Set(link.targets.map((to) => to.kind))) };
+    if (link.status === 'unreachable') return { route: null, ...asleep(new Set(link.targets.map((to) => to.kind)), link.label, false) };
     return { state: 'ready', route: null, reason: null, fix };
   }
 

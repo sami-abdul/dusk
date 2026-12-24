@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRAND, type MachineConnection, type SetupMap, type SetupMapMachine } from '@dusk/shared';
+import { BRAND, type MachineConnection, type RouteKind, type SetupMap, type SetupMapMachine } from '@dusk/shared';
 import { MACHINES_MOVING_MS, MACHINES_RECHECK_MS, useMachines, type Machines, type MachinesApi } from '@/hooks/use-machines';
 import { ApiError } from '@/lib/api';
 import { connectedCount, findMachines, isRead, machineButton, machineText } from '@/lib/machines';
@@ -130,7 +130,7 @@ describe('how a machine stands, in words', () => {
       const m = { ...withState(studio, connection), paired };
       return [machineText(m), machineButton(m)];
     };
-    expect(say(ready)).toEqual(['Not connected yet', 'Connect']);
+    expect(say(ready)).toEqual(['Connects over Tailscale. After that, T3 Connect works too, if it is on there.', 'Connect']);
     expect(say(working)).toEqual(['Connecting…', null]);
     expect(say(joined, true)).toEqual(['Connected over Tailscale', null]);
     expect(say({ ...joined, route: 't3_connect' }, true)).toEqual(['Connected over T3 Connect', null]);
@@ -144,6 +144,28 @@ describe('how a machine stands, in words', () => {
     expect(say({ state: 'off', route: null, fix: null }, true)).toEqual(['Turned off.', null]);
     // This device needs no route name, because there is only one.
     expect(machineText(here)).toBe('Connected');
+    expect(machineText(newHere)).toBe('Not connected yet');
+  });
+
+  it('says before a press which way it goes, and what T3 Connect does afterwards', () => {
+    const way = (...kinds: RouteKind[]) => machineText({ ...studio, routes: kinds.map((kind) => ({ kind, origin: null })) });
+    const after = 'After that, T3 Connect works too, if it is on there.';
+    expect(way('tailscale')).toBe(`Connects over Tailscale. ${after}`);
+    expect(way('lan', 'tailscale')).toBe(`Connects over Tailscale or LAN. ${after}`);
+    // T3 has its T3 Connect address already, so the first connection needs nothing else.
+    expect(way('t3_connect', 'tailscale')).toBe('Connects over Tailscale or T3 Connect.');
+    expect(way('t3_connect')).toBe('Connects over T3 Connect.');
+    // T3 only named it so far.
+    expect(way()).toBe('Not connected yet');
+  });
+
+  it('says what takes over when the route in use stops, and which one comes back', () => {
+    const uses = (connection: Partial<MachineConnection>) => machineText(withState(studio, { ...joined, ...connection }));
+    expect(uses({ reserve: ['t3_connect'] })).toBe('Connected over Tailscale. T3 Connect takes over if that stops.');
+    expect(uses({ reserve: ['lan', 't3_connect'] })).toBe('Connected over Tailscale. LAN or T3 Connect takes over if that stops.');
+    expect(uses({ route: 't3_connect', better: 'tailscale' })).toBe('Connected over T3 Connect. Goes back to Tailscale when that answers.');
+    expect(uses({ route: 'lan', reserve: ['t3_connect'], better: 'tailscale' }))
+      .toBe('Connected over LAN. T3 Connect takes over if that stops. Goes back to Tailscale when that answers.');
   });
 
   it('counts the connected ones, and finds a machine by its name or by the one that links to it', () => {

@@ -65,19 +65,17 @@ function MachineSettings({ machine, view, controls }: { machine: SetupMapMachine
   const [test, setTest] = useState('');
   const { id, name, routes, preferredRoute, enabled, thisDevice } = view;
   const label = (kind: RouteKind) => routeLabel(kind, thisDevice);
-  const inUse = machine.connection.route;
-  const preferred = preferredRoute ?? routes[0]?.kind;
+  const { route: inUse, reserve } = machine.connection;
   const patch = (values: Patch) => controls.run(() => api.patch(id, values));
   return <>
     <div className="flex flex-wrap items-center gap-2">
       {routes.map((route) => <span key={route.kind} data-active={route.kind === inUse} className="env-route-badge"
         title={route.origin ?? 'Reads the T3 history on this device'}>
-        {label(route.kind)} · {route.kind === inUse && 'in use · '}{routeText(route)}
+        {label(route.kind)} · {route.kind === inUse ? 'in use · ' : reserve?.includes(route.kind) && 'in reserve · '}{routeText(route)}
       </span>)}
       {!thisDevice && <button className="env-link" type="button" onClick={() => controls.add({ machine })}>
         <Plus size={14} />Add another address</button>}
     </div>
-    {inUse && preferred && inUse !== preferred && <p>Uses {label(inUse)} until {label(preferred)} answers steadily.</p>}
     <fieldset className="grid grid-cols-1 gap-3 sm:grid-cols-3" disabled={controls.busy}>
       <label>Name
         <input key={name} maxLength={80} defaultValue={name}

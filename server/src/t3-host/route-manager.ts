@@ -1,9 +1,18 @@
+import type { MachineConnection } from '@dusk/shared/types';
 import { AuthError, HostError, routeOrder, type Environment, type Health, type Route, type RouteKind } from './types.js';
 
 type Probe = (route: Route, signal: AbortSignal) => Promise<unknown>;
 
 /** The order routes are tried in: the one the operator prefers, then Tailscale, LAN and T3 Connect. */
 const ranked = (host: Environment): readonly RouteKind[] => host.preferredRoute ? [host.preferredRoute, ...routeOrder] : routeOrder;
+
+/** What stands behind the route in use: the ones that take over when it stops, and the better one it goes back to. */
+export function standby(host: Environment): Pick<MachineConnection, 'reserve' | 'better'> {
+  const routes = [...new Set(ranked(host))].flatMap((kind) => host.routes.filter((r) => r.kind === kind && r.health !== 'unauthorized'));
+  const at = routes.findIndex((r) => r.kind === host.activeRoute);
+  const reserve = routes.slice(at + 1).filter((r) => r.health === 'healthy').map((r) => r.kind);
+  return { ...(at >= 0 && reserve.length ? { reserve } : {}), ...(at > 0 ? { better: routes[0].kind } : {}) };
+}
 
 export function selectRoute(host: Environment, now = Date.now(), manual = false): RouteKind | null {
   if (!host.enabled) return null;

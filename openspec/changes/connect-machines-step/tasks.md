@@ -40,3 +40,10 @@
 - [x] 6.1 T3 opened only after step 2 did: setup waits until T3 has named its links, whatever its command said before
 - [x] 6.2 The line under the title of step 2 says again what it said before this change
 - [x] 6.3 The look for more machines is offered only where Tailscale is on, in words that need no knowledge of Tailscale
+
+## 7. How a machine is reached, said on the screen
+
+- [ ] 7.1 Each row says before the press over which routes it goes, and what T3 Connect does afterwards
+- [ ] 7.2 With Tailscale off or missing here, the row says only that, and the words change as soon as it is on
+- [ ] 7.3 A connected machine names the route in use, those in reserve and the better one it goes back to, in setup and in Connections
+- [ ] 7.4 The same on two linked T3 servers: Tailscale off before the press, on, connected, cut, and T3 Connect takes over on the screen

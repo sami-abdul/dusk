@@ -11,7 +11,7 @@ import * as tailscale from '../adapters/tailscale.js';
 import { createApp } from '../index.js';
 import { PRESS_BOUNDS } from '../t3-host/connector.js';
 import { LinkAsker } from '../t3-host/pair-client.js';
-import { ROUTE_BOUNDS, RouteManager } from '../t3-host/route-manager.js';
+import { ROUTE_BOUNDS, RouteManager, standby } from '../t3-host/route-manager.js';
 import { offline, RpcClient } from '../t3-host/rpc-client.js';
 import { EnvironmentStore } from '../t3-host/store.js';
 import { HostError, type AuthSession, type Environment, type Route, type RouteKind } from '../t3-host/types.js';
@@ -49,6 +49,8 @@ const PATIENT = { timeout: 8000, interval: 40 };
 /** What a disconnect says when only the person can end this app's access in T3. */
 const revokeOn = (where: string) =>
   `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${where} and revoke ${BRAND.name}, or Inbox from an earlier version.`;
+/** What the row of a sleeping machine says when only Tailscale leads there. */
+const ASLEEP = 'Asleep, offline, or Tailscale is off there. Check it, then try again.';
 /** What a T3 that does not do what it is asked for says. */
 const refusal = () => new HostError('T3 refused the request.', 502);
 /** A promise that a test settles. */
@@ -201,7 +203,7 @@ describe('One press connects a machine', () => {
     await dusk.press('laptop', 'studio');
     await dusk.until('laptop', 'connected');
     await dusk.until('studio', 'asleep');
-    expect(await dusk.stands('studio')).toEqual({ state: 'asleep', route: null, reason: 'Asleep or offline. Wake it, then try again.', fix: 'press' });
+    expect(await dusk.stands('studio')).toEqual({ state: 'asleep', route: null, reason: ASLEEP, fix: 'press' });
     const threads = async () => {
       const res = await dusk.app.inject({ method: 'POST', url: '/api/onboarding/scan-preview', payload: { refresh: true } });
       return res.json().preview.totals.userThreads;
@@ -582,6 +584,20 @@ describe('Where a code goes', () => {
     expect(await dusk.stands('studio')).toMatchObject({ state: 'connected', route: 't3_connect' });
   });
 
+  it('says that an address leads over Tailscale when that does not run here, and tries it all the same', async () => {
+    const d = await desk();
+    const studio = await standInT3('studio', cleanup);
+    const dusk = await d.open();
+    const pair = () => dusk.call('POST', '/pair', { mode: 'direct', link: TAILSCALE + '/pair#token=' + studio.code });
+    expect(await pair()).toEqual({ status: 502, body: { error: 'T3 did not answer. Check that the machine is on and T3 is open there, then try again.' } });
+    d.onTailscale.mockReturnValue(new Set());
+    expect(await pair()).toEqual({ status: 503, body: { repeat: true,
+      error: 'That address is on Tailscale, which does not run on this device. Turn it on or install it, then try again.' } });
+    // The network leads there another way, and the machine proves itself over https.
+    await d.net.lead(TAILSCALE, studio);
+    expect((await pair()).status).toBe(200);
+  });
+
   it('has no T3 Connect sign-in of its own', async () => {
     const d = await desk();
     const dusk = await d.open();
@@ -594,7 +610,7 @@ describe('Where a code goes', () => {
 
 describe('A machine that cannot be connected says why', () => {
   const cases: [string, Partial<Link> & { asleep?: true; hereOff?: true; hereOld?: true }, Partial<MachineConnection>][] = [
-    ['asleep', { asleep: true }, { state: 'asleep', reason: 'Asleep or offline. Wake it, then try again.', fix: 'press' }],
+    ['asleep', { asleep: true }, { state: 'asleep', reason: ASLEEP, fix: 'press' }],
     ['with a T3 that is too old', { refuses: 'version' },
       { state: 'refused', reason: 'Its T3 is too old for this. Update T3 on that machine, then try again.', fix: 'press' }],
     ['with a T3 that says no', { refuses: 'refused' },
@@ -608,7 +624,7 @@ describe('A machine that cannot be connected says why', () => {
     ['whose link has ended', { status: 'expired' },
       { state: 'refused', reason: 'The link to it in T3 has ended. Link it again there, or pair it with a link.', fix: 'link' }],
     ['with no address that can be used', { urls: ['http://192.168.1.20:3773'] },
-      { state: 'refused', reason: 'T3 has no address for it that works here. Turn on Tailscale or T3 Connect on that machine.', fix: 'link' }],
+      { state: 'refused', reason: `T3 has no address for it that ${BRAND.name} can use. Turn on Tailscale on both machines, then pair it with a link.`, fix: 'link' }],
   ];
   it.each(cases)('one %s', async (_name, { asleep, hereOff, hereOld, ...link }, expected) => {
     const d = await desk();
@@ -628,14 +644,70 @@ describe('A machine that cannot be connected says why', () => {
     expect(d.laptop.openSessions()).toEqual([]);
   });
 
-  it('one that only Tailscale leads to, while Tailscale is off here', async () => {
-    const d = await desk();
-    await d.link('studio', [TAILSCALE], { status: 'unreachable' });
-    d.onTailscale.mockReturnValue(new Set());
-    const dusk = await d.open();
-    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
-    expect(await dusk.stands('studio')).toEqual({ state: 'asleep', route: null, fix: 'press',
-      reason: 'Tailscale is off on this device. Turn it on, or turn on T3 Connect on that machine.' });
+  describe('one that only Tailscale leads to, while Tailscale does not run here', () => {
+    const says = (reason: string) => ({ state: 'asleep', route: null, reason, fix: 'press' });
+
+    it('says to turn it on once, before a press and after it, and no longer than it is off', async () => {
+      const d = await desk();
+      await d.link('studio', [TAILSCALE], { status: 'unreachable', refuses: 'unreachable' });
+      d.onTailscale.mockReturnValue(new Set());
+      const dusk = await d.open();
+      await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
+      const once = says('Turn on Tailscale once to connect Studio. After that, T3 Connect works too, if it is on there.');
+      expect(await dusk.stands('studio')).toEqual(once);
+      await dusk.press('studio');
+      await vi.waitFor(async () => expect((await dusk.stands('studio'))?.state).not.toBe('connecting'), PATIENT);
+      expect(await dusk.stands('studio')).toEqual(once);
+      // It is on now, and the machine sleeps all the same.
+      d.onTailscale.mockReturnValue(new Set(['100.64.0.1']));
+      expect(await dusk.stands('studio')).toEqual(says(ASLEEP));
+    });
+
+    it('says where to get it when it is not on this device', async () => {
+      const d = await desk();
+      await d.link('studio', [TAILSCALE], { status: 'unreachable' });
+      d.onTailscale.mockReturnValue(new Set());
+      d.tailscaleCommand.mockReturnValue(null);
+      const dusk = await d.open();
+      await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
+      expect(await dusk.stands('studio')).toEqual(says(
+        'Studio is reached over Tailscale. Install it from tailscale.com/download and sign in as on Studio. After that, T3 Connect works too, if it is on there.'));
+    });
+
+    it.each([
+      ['/usr/bin/tailscale', 'Turn on Tailscale on this device to reach My studio.'],
+      [null, 'My studio is reached over Tailscale. Install it from tailscale.com/download and sign in as on My studio.'],
+    ])('says the same of one that was connected before, and promises nothing more (%s)', async (command, reason) => {
+      const d = await desk();
+      const studio = await d.link('studio', [TAILSCALE], { status: 'unreachable' });
+      stored(d.dbPath, studio, ['orchestration:read', 'orchestration:operate']);
+      d.net.shut(TAILSCALE);
+      d.onTailscale.mockReturnValue(new Set());
+      d.tailscaleCommand.mockReturnValue(command);
+      const dusk = await d.open();
+      await dusk.until('studio', 'asleep');
+      expect(await dusk.stands('studio')).toEqual(says(reason));
+    });
+
+    it('can be connected as soon as it is on, because T3 is asked again at once', async () => {
+      const d = await desk();
+      await d.link('studio', [TAILSCALE], { status: 'unreachable' });
+      d.onTailscale.mockReturnValue(new Set());
+      const dusk = await d.open();
+      await dusk.press('laptop');
+      await dusk.until('laptop', 'connected');
+      await dusk.until('studio', 'asleep');
+      const asked = () => d.laptop.state.calls.filter((call) => call === 'peerLinks.list').length;
+      await vi.waitFor(() => expect(asked()).toBeGreaterThan(0), PATIENT);
+      const before = asked();
+      await dusk.map();
+      expect(asked()).toBe(before);
+      d.laptop.state.links = d.laptop.state.links.map((link) => ({ ...link, status: 'reachable' }));
+      d.onTailscale.mockReturnValue(new Set(['100.64.0.1']));
+      await dusk.until('studio', 'ready');
+      await dusk.press('studio');
+      await dusk.until('studio', 'connected');
+    });
   });
 
   it('one that T3 here was asked about when it closed: it can be tried again, and nothing calls T3 too old', async () => {
@@ -1206,11 +1278,17 @@ describe('The routes of one machine', () => {
     await vi.waitFor(async () => expect((await dusk.environment('studio'))?.routes.map((r) => r.health)).toEqual(['healthy', 'healthy', 'healthy']), PATIENT);
     const cards = async () => (await dusk.call('GET', '/feed')).body.cards.filter((c: MachineCard) => c.environmentId === 'studio').length;
     await vi.waitFor(async () => expect(await cards()).toBe(1), PATIENT);
+    /** What its row says: the route in use, those that would take over, and the one it goes back to. */
+    const shows = (route: RouteKind, more: Pick<MachineConnection, 'reserve' | 'better'>) => vi.waitFor(async () =>
+      expect(await dusk.stands('studio')).toEqual({ state: 'connected', route, ...more, reason: null, fix: null }), PATIENT);
+    await shows('tailscale', { reserve: ['lan', 't3_connect'] });
 
     d.net.shut(TAILSCALE);
     await moves(dusk, 'lan');
+    await shows('lan', { reserve: ['t3_connect'], better: 'tailscale' });
     d.net.shut(LAN);
     await moves(dusk, 't3_connect');
+    await shows('t3_connect', { better: 'tailscale' });
     // The machine's thread stays, once, and takes a reply over the route in use.
     expect(await cards()).toBe(1);
     expect((await dusk.reply('studio')).status).toBe(200);
@@ -1226,7 +1304,7 @@ describe('The routes of one machine', () => {
       await dusk.environments.checkLocal();
     }
     expect((await dusk.environment('studio'))?.activeRoute).toBe('tailscale');
-    await dusk.until('studio', 'connected');
+    await shows('tailscale', { reserve: ['lan', 't3_connect'] });
   }, 15_000);
 
   it('take the session that may reply, when an earlier build paired them one by one', async () => {
@@ -1312,6 +1390,24 @@ describe('Watching the route in use', () => {
     await again;
     expect(alone.activeRoute).toBe('tailscale');
     expect(alone.routes.map((r) => r.health)).toEqual(['healthy', 'offline']);
+  });
+
+  it('counts as reserve only what answers and comes after the route in use, in the order the person wants', () => {
+    const host = machine(['tailscale', 'lan', 't3_connect'], 'tailscale');
+    expect(standby(host)).toEqual({ reserve: ['lan', 't3_connect'] });
+    host.preferredRoute = 't3_connect';
+    expect(standby(host)).toEqual({ reserve: ['lan'], better: 't3_connect' });
+    host.preferredRoute = null;
+    host.activeRoute = 'lan';
+    expect(standby(host)).toEqual({ reserve: ['t3_connect'], better: 'tailscale' });
+    host.routes[2].health = 'offline';
+    expect(standby(host)).toEqual({ better: 'tailscale' });
+    // T3 takes the pairing no more there, so it goes back to nothing.
+    host.routes[0].health = 'unauthorized';
+    expect(standby(host)).toEqual({});
+    host.activeRoute = null;
+    for (const route of host.routes) route.health = 'healthy';
+    expect(standby(host)).toEqual({});
   });
 
   it('leaves T3 Connect in reserve alone for a minute at a time, and asks nothing of a machine with one route', async () => {

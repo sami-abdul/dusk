@@ -25,7 +25,7 @@ import { MOST_LINKS, readPeerLinks } from './rpc-client.js';
 import { EnvironmentStore } from './store.js';
 import { buildSetupMap, scanTailnet, tailnetOrigins, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
 import { tailnetPeers, tailscaleAddresses, tailscaleBin } from '../adapters/tailscale.js';
-import { badCode } from './address.js';
+import { badCode, TAILSCALE_OFF } from './address.js';
 import { describe, directTarget, exchange, verifySession, type Target } from './transport.js';
 import { BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, UnknownOutcome, environment, environmentId,
   pairRequest, patchRequest, routeOrder, threadId, type AuthSession, type Descriptor, type Environment, type PairRequest, type Route,
@@ -440,6 +440,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     return { environment: view(adapter), canReply: adapter.session()?.scopes.includes('orchestration:operate') ?? true };
   }
 
+  /** Who answers at an address the person gave. One on Tailscale is not waited for long while that does not run here. */
+  async function whoAnswers(to: Target, abort: AbortSignal, expected?: string): Promise<Descriptor> {
+    if (to.kind !== 'tailscale' || tailscaleAddresses().size) return describe(to, abort, expected);
+    return describe(to, AbortSignal.any([abort, signal(T3_ANSWER_MS)]), expected).catch((error: unknown) => {
+      // Without Tailscale its names lead nowhere, or to whatever the network answers for a name it does not know.
+      throw error instanceof HostError && error.status !== 400 ? error : new HostError(TAILSCALE_OFF, 503);
+    });
+  }
+
   async function pair(input: PairRequest, auto?: Automatic): Promise<EnvironmentPaired> {
     const began = disconnects;
     const time = signal(PAIRING_MS);
@@ -466,7 +475,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     }
     const credentials = input.mode === 'direct' ? directTarget(input, config.allowInsecureLan) : undefined;
     const to = credentials?.target ?? (input.mode === 'local' && !input.compatibility ? local?.target : undefined);
-    const info = credentials ? await describe(credentials.target, abort, input.environmentId) : local?.info;
+    const info = credentials ? await whoAnswers(credentials.target, abort, input.environmentId) : local?.info;
     const id = info?.environmentId ?? config.t3EnvironmentId;
     if (input.environmentId && input.environmentId !== id) throw new HostError('Check the selected machine.', 409);
     if (to && to.kind !== 'local' && id === config.t3EnvironmentId && !hosts.get(id)?.host.routes.some((r) => r.kind === 'local')) {
@@ -581,10 +590,17 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   let found: FoundServer[] = [];
   let scannedAt: string | null = null;
   let scanning: Promise<void> | undefined;
+  /** Whether Tailscale ran on this device when the map was last asked for. */
+  let onTailscale = tailscaleAddresses().size > 0;
 
   async function setupMap(): Promise<SetupMap> {
     const adapter = localAdapter();
-    void adapter?.refreshLinks(false, LINKS_MS);
+    const on = tailscaleAddresses().size > 0;
+    const turned = on !== onTailscale;
+    onTailscale = on;
+    // Which machines answered T3 is old news once Tailscale came on or went off here.
+    if (turned) nextList = -Infinity;
+    void adapter?.refreshLinks(turned, LINKS_MS);
     listLinks();
     const connection = adapter ? connector.paired(adapter) : await connector.here();
     // Read after that wait, so the answer holds the links that came in meanwhile.
@@ -594,7 +610,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       machines: [...hosts.values()].map(view), linkOrder: own.map((link) => link.environmentId), links: unpaired(own),
       pressed: connector.leftovers((id) => hosts.has(id) || own.some((link) => link.environmentId === id)),
       found, elsewhere: connector.elsewhere(), scannedAt, looking: looking(),
-      tailscale: tailscaleAddresses().size > 0 && tailscaleBin() !== null,
+      tailscale: on && tailscaleBin() !== null,
     });
   }
 

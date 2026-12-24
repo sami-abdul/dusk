@@ -24,8 +24,10 @@ import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
 const route = { health: 'healthy', mode: 'rpc', successes: 3, latencyMs: 12, checkedAt: null, lastSuccessAt: null } as const;
 const connected = { state: 'connected', route: 'tailscale', reason: null, fix: null } as const;
+/** The person prefers LAN, which does not answer now. */
+const overTailscale = { ...connected, better: 'lan' } as const;
 const studio: Machine = {
-  id: 'env-studio', name: 'Studio', enabled: true, status: 'online', connection: connected, kind: 'desktop',
+  id: 'env-studio', name: 'Studio', enabled: true, status: 'online', connection: overTailscale, kind: 'desktop',
   activeRoute: 'tailscale', preferredRoute: 'lan', localFallback: false, linkOut: 'app', addedAt: '',
   t3Version: null, switchedAt: 0, lastSyncedAt: null, linkedEnvironments: [], thisDevice: false, routes: [
     { ...route, kind: 'tailscale', origin: 'https://studio.example.ts.net' },
@@ -37,7 +39,7 @@ const laptop: Machine = {
   connection: { ...connected, route: 'local' }, routes: [{ ...route, kind: 'local', origin: 'http://127.0.0.1:3773' }],
 };
 const here = machine();
-const paired = machine({ environmentId: 'env-studio', label: 'Studio', source: 'paired', connection: connected });
+const paired = machine({ environmentId: 'env-studio', label: 'Studio', source: 'paired', connection: overTailscale });
 const attic = linkedMachine('Attic');
 const asleep = linkedMachine('Barn', { state: 'asleep', reason: 'Asleep or offline. Wake it, then try again.' });
 
@@ -96,7 +98,8 @@ describe('Connections', () => {
   it('maps every machine with how it stands, and only the routes some machine has', async () => {
     const html = (await open()).markup();
     for (const text of ['Your T3 machines', '2 of 4 connected', 'Laptop', 'This device', 'Studio', 'Connected over Tailscale',
-      'Attic', 'Not connected yet', 'Barn', 'Asleep or offline. Wake it, then try again.', 'A green line is the route in use.']) {
+      'Attic', 'Connects over Tailscale. After that, T3 Connect works too, if it is on there.', 'Barn',
+      'Asleep or offline. Wake it, then try again.', 'A green line is the route in use.']) {
       expect(html).toContain(text);
     }
     expect(html).toContain('aria-label="Connect, Attic"');
@@ -104,7 +107,7 @@ describe('Connections', () => {
     expect(html).toMatch(/env-route" data-active="true"[^>]*>.*?Tailscale/);
     expect(html).toMatch(/env-route" data-active="false"[^>]*><svg[^>]*>(?:(?!<\/svg>).)*<\/svg>LAN/);
     // No machine has T3 Connect, so the map does not draw it. The machines not connected have no line.
-    expect(html).not.toContain('T3 Connect');
+    expect(html).not.toContain('T3 Connect</div>');
     expect(html.match(/data-loose="true"/g)).toHaveLength(2);
   });
 
@@ -193,7 +196,7 @@ describe('Connections', () => {
 
   it('shows the routes, the settings and what each does in the list', async () => {
     const html = (await open('list')).markup();
-    for (const text of ['Tailscale · in use · 12 ms', 'LAN · no answer', 'Uses Tailscale until LAN answers steadily.', 'The best that answers',
+    for (const text of ['Connected over Tailscale. Goes back to LAN when that answers.', 'Tailscale · in use · 12 ms', 'LAN · no answer', 'The best that answers',
       'Use this machine. Turned off, its threads leave the inbox and nothing is sent to it.', 'Test replies', 'Check now',
       'Add another address', 'aria-label="Disconnect Studio"']) {
       expect(html).toContain(text);
@@ -207,6 +210,15 @@ describe('Connections', () => {
     const elsewhere = render(<EnvironmentsListView rows={[{ machine: near, view: other }]} controls={controls()} />);
     expect(elsewhere).toContain('Local address · in use');
     expect(elsewhere).not.toContain('Keep showing its threads');
+  });
+
+  it('names the route in reserve, in the line of the machine and beside its address', () => {
+    const connection = { ...connected, reserve: ['t3_connect' as const] };
+    const view: Machine = { ...studio, connection, preferredRoute: null,
+      routes: [studio.routes[0], { ...route, kind: 't3_connect', origin: 'https://prod-0a1b.t3coderelay.com', latencyMs: 80 }] };
+    const html = render(<EnvironmentsListView rows={[{ machine: { ...paired, connection }, view }]} controls={controls()} />);
+    expect(html).toContain('Connected over Tailscale. T3 Connect takes over if that stops.');
+    expect(html).toContain('T3 Connect · in reserve · 80 ms');
   });
 
   it('says what the server says about this device, and when it does not say how the machines stand', async () => {
