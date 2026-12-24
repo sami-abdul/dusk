@@ -233,12 +233,14 @@ export function waitingDrafts(
    */
   const places = new Map<string, { from: string | null; ids: Set<string> }>();
   const put = (item: CommsItem) => {
+    // The reader can mask the ID of a message like those of others, and then its time tells them apart.
+    const from = item.sourceMessageId?.includes('[masked:') ? item.createdAt : item.sourceMessageId ?? null;
     const place = `${item.contact.trim().toLowerCase()}::${item.channel.toLowerCase()}::${item.askKey ? `ask:${item.askKey}` : `id:${item.id}`}`;
     const here = places.get(place);
-    if (here && here.from !== null && here.from === item.sourceMessageId) here.ids.add(item.id);
+    if (here && from !== null && here.from === from) here.ids.add(item.id);
     else {
       for (const id of here?.ids ?? []) drop(id);
-      places.set(place, { from: item.sourceMessageId ?? null, ids: new Set([item.id]) });
+      places.set(place, { from, ids: new Set([item.id]) });
     }
     // The one that was put last stands last, so the first is the oldest.
     drop(item.id);

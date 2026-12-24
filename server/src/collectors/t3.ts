@@ -3335,13 +3335,16 @@ function withCollectedTexts(rows: RawCollectedMsgRow[]): RawCollectedMsgRow[] {
   return rows;
 }
 
-/** The drafts in very long messages of T3's history, by message ID, as long as the reader brings those messages. */
+type LongRow = Pick<RawCollectedMsgRow, 'thread_id' | 'created_at' | 'message_id' | 'drafts_length' | 'text'>;
+/** What tells a very long message from the others. The reader can mask its ID like theirs. */
+const longKey = (row: LongRow) => `${row.thread_id} ${row.created_at} ${row.message_id} ${row.drafts_length}`;
+/** The drafts in very long messages of T3's history, as long as the reader brings those messages. */
 const longDraftsOf = new WeakMap<RuntimeConfig, Map<string, { says: string; drafts: readonly DraftBlock[] }>>();
 
 /**
  * The history reader brings only the start and the end of a very long message, so its drafts are read once more
- * by its ID. Returns how many messages could not be read again: of those only the drafts in that start and end are
- * known, and the next pass tries again.
+ * by where it stands. Returns how many messages could not be read again: of those only the drafts in that start and
+ * end are known, and the next pass tries again.
  */
 async function readLongDrafts(config: RuntimeConfig, rows: readonly RawCollectedMsgRow[]): Promise<number> {
   const long = rows.filter((row) => row.drafts_length && !row.is_streaming);
@@ -3349,33 +3352,34 @@ async function readLongDrafts(config: RuntimeConfig, rows: readonly RawCollected
   const known: NonNullable<typeof before> = new Map();
   longDraftsOf.set(config, known);
   /** What the drafts were read under. T3 can change a message in place. */
-  const saysOf = (row: RawCollectedMsgRow) => `${row.msg_updated_at} ${row.drafts_length} ${row.text}`;
-  const batches: { ids: string[]; size: number }[] = [];
+  const saysOf = (row: RawCollectedMsgRow) => `${row.msg_updated_at} ${row.text}`;
+  const batches: { places: string[]; size: number }[] = [];
   for (const row of long) {
-    const kept = before?.get(row.message_id);
+    const kept = before?.get(longKey(row));
     if (kept?.says === saysOf(row)) {
-      known.set(row.message_id, kept);
+      known.set(longKey(row), kept);
       continue;
     }
-    const id = sqlId(row.message_id);
+    const place = `(${sqlId(row.thread_id)}, ${sqlId(row.created_at)})`;
     const size = Math.min(row.drafts_length!, MAX_DRAFT_TEXT);
     const last = batches.at(-1);
-    if (!id) continue;
-    if (last && last.size + size <= MAX_DRAFT_TEXT && last.ids.length < 50) {
-      last.ids.push(id);
+    if (last && last.size + size <= MAX_DRAFT_TEXT && last.places.length < 50) {
+      last.places.push(place);
       last.size += size;
-    } else batches.push({ ids: [id], size });
+    } else batches.push({ places: [place], size });
   }
-  // Kept as drafts, so not once more as the reader's answer.
-  const answers = await withT3KeptReads(null, () => runWithConcurrency(batches, T3_SQL_BATCH_CONCURRENCY, ({ ids }) =>
-    runT3Sql<{ message_id: string; text: string | null }>(config, `SELECT message_id, substr(text, instr(text, '${DRAFT_START}'), ${MAX_DRAFT_TEXT + 1}) AS text
-      FROM (SELECT message_id, json_extract(payload_json, '$.text') AS text FROM orchestration_v2_projection_messages
-        WHERE message_id IN (${ids.join(', ')}))`, ids.length)));
-  const texts = new Map(answers.flatMap((answer) => answer.rows).map(({ message_id: id, text }) => [id, text]));
+  // Kept as drafts, so not once more as the reader's answer. Two messages can have been written in the same moment.
+  const answers = await withT3KeptReads(null, () => runWithConcurrency(batches, T3_SQL_BATCH_CONCURRENCY, ({ places }) =>
+    runT3Sql<LongRow>(config, `SELECT thread_id, created_at, message_id, length(text) - instr(text, '${DRAFT_START}') + 1 AS drafts_length,
+        substr(text, instr(text, '${DRAFT_START}'), ${MAX_DRAFT_TEXT + 1}) AS text
+      FROM (SELECT thread_id, created_at, message_id, json_extract(payload_json, '$.text') AS text FROM orchestration_v2_projection_messages
+        WHERE (thread_id, created_at) IN (VALUES ${places.join(', ')}) AND role = 'assistant')
+      WHERE instr(text, '${DRAFT_START}') > 0`, places.length + 10)));
+  const texts = new Map(answers.flatMap((answer) => answer.rows).map((row) => [longKey(row), row.text]));
   for (const row of long) {
-    const text = texts.get(row.message_id);
-    if (typeof text === 'string') known.set(row.message_id, { says: saysOf(row), drafts: draftsIn(text) });
-    row.drafts = known.get(row.message_id)?.drafts;
+    const text = texts.get(longKey(row));
+    if (typeof text === 'string') known.set(longKey(row), { says: saysOf(row), drafts: draftsIn(text) });
+    row.drafts = known.get(longKey(row))?.drafts;
   }
   return long.filter((row) => !row.drafts).length;
 }

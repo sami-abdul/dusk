@@ -395,6 +395,23 @@ describe('The drafts of a very long message', () => {
     expect(cards(d)).toEqual([]);
   });
 
+  it('are found, each once, also when the reader masks the ID of every message like that of the others', async () => {
+    const history = ownHistory();
+    const reader = vi.mocked(adapter.runReader);
+    const read = reader.getMockImplementation()!;
+    reader.mockImplementation(async (...asked) => {
+      const answer = await read(...asked);
+      return { ...answer, stdout: answer.stdout.replace(/"plan-\d+"/g, '"[masked:high-entropy]"') };
+    });
+    const better = `${draft('Mira Vale', 'Mira, the plan is off.')}\n\n${ASKS('Send all three')}`;
+    history.hold(...thread('plan', 'Plan', ['assistant', LONG], ['assistant', LONG.replaceAll('Omar', 'Lee')], ['assistant', better]));
+    const d = await dusk(null, database(), history.config);
+    await d.sync.syncNow();
+    expect((await coverage(d))?.draftsUnread).toBeUndefined();
+    // The newest for each of them, since every message asks the same.
+    expect((await words(d)).sort()).toEqual([ALL[0], 'Lee Lindt: Hi Lee, the same for you.', 'Mira Vale: Mira, the plan is off.', ALL[2]]);
+  });
+
   it('keep their name and the most that was ever read of them', () => {
     const [[whole], [longer], [shorter]] = [LONG, asCollectedText(LONG), `${LONG.slice(0, 9_700)}\n${HOLE}`].map((text) => extractDraftBlocks(text));
     for (const [first, then, most] of [[whole, longer, whole], [longer, whole, whole], [shorter, longer, longer], [longer, shorter, longer]]) {
