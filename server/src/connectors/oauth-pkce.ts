@@ -589,6 +589,8 @@ export class OAuthPkceManager {
       form.client_secret = clientSecret;
     }
 
+    // A sign-in that could not be saved is not made at the provider either.
+    this.tokenStore.assertOpen();
     const response = await this.transport.postForm(entry.oauth.tokenUrl, form);
     const payload = parseTokenPayload(response.body);
     if (response.status < 200 || response.status >= 300 || payload.error) {

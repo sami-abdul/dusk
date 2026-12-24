@@ -186,7 +186,24 @@ describe('saved keys and sign-ins that cannot be opened', () => {
     const linear = await tool('linear');
     expect(linear).toMatchObject({ status: 'connected', authMode: 'settings_file' });
     expect(linear).not.toHaveProperty('locked');
+    // A new file has no key for either of them, and only one of them needs it.
+    expect((await post('/api/connectors/new-file')).statusCode).toBe(200);
+    for (let round = 0; round < 2; round++) await bench.tick();
+    expect(await bench.until(shows('Connect Slack again'))).toBe(true);
+    expect(shows('Connect Linear again')()).toBe(false);
+    expect(await tool('linear')).toMatchObject({ status: 'connected', authMode: 'settings_file' });
     fs.rmSync(settings, { recursive: true, force: true });
+  });
+
+  it('end a sign-in in the browser before the service is asked for a session', async () => {
+    const postForm = vi.fn(async () => ({ status: 200, body: JSON.stringify({ access_token: 'key-outlook-zoho', expires_in: 3600 }) }));
+    await open({ connectors: { oauthTransport: { postForm } } });
+    await bench.connect('linear');
+    const { state } = (await post('/api/connectors/outlook-zoho/oauth/start')).json();
+    fs.writeFileSync(vault(), '{}');
+    const back = await get(`/api/connectors/outlook-zoho/oauth/callback?code=made-up&state=${state}&format=json`);
+    expect([back.statusCode, back.json().error]).toEqual([409, PRESSED]);
+    expect(postForm).not.toHaveBeenCalled();
   });
 });
 
@@ -257,6 +274,31 @@ describe('the way back', () => {
     expect(bench.sync.linkedAccounts!.trackerAccess().linear).toMatchObject({ authorization: 'key-linear' });
     // What was connected since is not in the old file.
     expect(await tool('gitlab')).toMatchObject({ status: 'expired', gone: true });
+  });
+
+  it('brings back no tool that was disconnected since, or connected without a saved key', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await open();
+    for (const id of ['github', 'gitlab', 'outlook-zoho'] as const) await bench.connect(id);
+    const copy = path.join(bench.root, 'copy');
+    fs.cpSync(folder(), copy, { recursive: true });
+    await shut('key_missing');
+    await post('/api/connectors/new-file');
+    for (const id of ['gitlab', 'outlook-zoho']) await bench.disconnect(id);
+    await throughTheCli();
+    fs.cpSync(copy, folder(), { recursive: true });
+    // The sign-in in it has run out meanwhile.
+    vi.setSystemTime(Date.now() + 2 * 3_600_000);
+    for (let round = 0; round < 2; round++) await bench.tick();
+    for (const id of ['gitlab', 'outlook-zoho']) {
+      expect((await post(`/api/connectors/${id}/probe`)).json()).toMatchObject({ ok: false, probe: { status: 'disconnected' } });
+      expect(await tool(id)).toMatchObject({ status: 'disconnected', accountLabel: null });
+    }
+    expect((await post('/api/connectors/github/probe')).json()).toMatchObject({ ok: true });
+    expect(await tool('github')).toMatchObject({ status: 'connected', authMode: 'gh_cli' });
+    const listed = (await get('/api/connectors')).json().connectors as { id: string; status: string }[];
+    expect(listed.filter((one) => one.status !== 'disconnected').map((one) => one.id)).toEqual(['github']);
+    expect(bench.openCards()).toEqual([]);
   });
 
   it('is the right key put back while Dusk runs with another one', async () => {

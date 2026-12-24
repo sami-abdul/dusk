@@ -689,6 +689,17 @@ describe('saved keys and sign-ins that cannot be opened', () => {
     expect(toolWords({ ...gone('linear', 'Linear'), authMode: 'oauth_pkce' }, 'this Mac').line).toBe('Dusk no longer has this sign-in');
   });
 
+  it('take an open panel away with the ways in, instead of saying that there are none yet', async () => {
+    let now = setupOf([connectedGitHub(), service()]);
+    const list = await open({ getSetup: vi.fn(async () => now) });
+    await list.press('linear', 'data-onb-connect');
+    expect(await list.html('linear')).toContain('data-onb-connect-panel');
+    now = setupOf([connectedGitHub(null), service({ methods: [] })], { closed: CLOSED });
+    await later(5_000);
+    expect(list.tools().row('linear').open).toBe(true);
+    expect(await list.html('linear')).not.toMatch(/data-onb-connect-panel|not available yet/);
+  });
+
   it('say why no new file could be started', async () => {
     const text = 'Dusk could not start a new file in /data/dusk/connectors. Check that it may write there, then try again.';
     const list = await open({ getSetup: vi.fn(async () => shut()), startNewFile: vi.fn(async () => Promise.reject(new Error(text))) });

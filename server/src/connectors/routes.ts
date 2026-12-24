@@ -9,7 +9,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { isSetupService } from './api-keys.js';
 import { CONNECTOR_CATALOG, getConnectorCatalogEntry, isKnownConnectorId } from './catalog.js';
-import { TOKENLESS_AUTH_MODES } from './closed.js';
+import { savedCounts, TOKENLESS_AUTH_MODES } from './closed.js';
 import type { ConnectorHealthMonitor } from './health-monitor.js';
 import {
   confirmMcpImport,
@@ -233,7 +233,7 @@ function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicIte
   return CONNECTOR_CATALOG.map((entry) => {
     const state = deps.connectorStore.getConnector(entry.id);
     // Null while nobody can look at what is saved. The tool then stays as it was.
-    const saved = deps.tokenStore.lookUp(entry.id);
+    const saved = savedCounts(state) ? deps.tokenStore.lookUp(entry.id) : nothingSaved();
     const tokenMeta = saved ?? nothingSaved();
     const routing = deps.connectorStore.getWorkspaceRoute(entry.id);
 

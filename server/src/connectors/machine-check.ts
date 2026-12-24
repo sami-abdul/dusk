@@ -13,7 +13,7 @@ import {
   SETUP_BLURBS, SETUP_SERVICE_ORDER, type ApiKeyValues,
 } from './api-keys.js';
 import { getConnectorCatalogEntry } from './catalog.js';
-import { CLOSED_WHY, keptInFile, TOKENLESS_AUTH_MODES } from './closed.js';
+import { CLOSED_WHY, keptInFile, savedCounts, TOKENLESS_AUTH_MODES } from './closed.js';
 import type { HealthProbeTransport } from './health-monitor.js';
 import type { OAuthPkceManager } from './oauth-pkce.js';
 import { isSignInServiceId } from './sign-in/services.js';
@@ -230,7 +230,7 @@ export class ConnectorSetup {
     if (!entry) throw new ConnectorSetupError(404, 'Unknown service.');
     const state = this.deps.connectorStore.getConnector(id);
     // Null while nobody can look at what is saved. The tool then stays as it was.
-    const saved = this.deps.tokenStore.lookUp(id, this.now());
+    const saved = savedCounts(state) ? this.deps.tokenStore.lookUp(id, this.now()) : nothingSaved();
     const meta = saved ?? nothingSaved();
     let authMode = meta.authMode ?? state?.authMode ?? null;
     let accountLabel = meta.accountLabel ?? state?.accountLabel ?? null;
@@ -282,6 +282,11 @@ export class ConnectorSetup {
   /** Whether Dusk reads this tracker with the key in its own settings file now. */
   private fileKeyInUse(id: SettingsFileService): boolean {
     return this.settingsFileReady(id) && !this.deps.connectorStore.isFileKeyIgnored(id);
+  }
+
+  /** The same for one that was connected another way, whose own key or sign-in then does not matter. */
+  fileKeyWins(id: string): boolean {
+    return isSettingsFileService(id) && this.deps.connectorStore.getConnector(id)?.authMode !== 'settings_file' && this.fileKeyInUse(id);
   }
 
   /**
