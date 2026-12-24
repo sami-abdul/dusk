@@ -63,7 +63,7 @@ const newCardId = () => `card_${crypto.randomUUID().slice(0, 12)}`;
 
 /** A stored card of due tasks without its words. */
 export type DueCard = { kind: 'tracker_triage'; taskIds: string[] } & Pick<
-  InboxCard, 'id' | 'fingerprint' | 'workspace' | 'groupId' | 'status' | 'channel' | 'askCreatedAt' | 'snoozedUntil' | 'resolutionNote'
+  InboxCard, 'id' | 'fingerprint' | 'workspace' | 'groupId' | 'status' | 'channel' | 'askCreatedAt' | 'resolutionNote'
 >;
 
 function nextCardVersion(previous: string, nowMs = Date.now()): string {
@@ -3028,7 +3028,7 @@ export class Store {
   /** All of them in any state, in the order they were made. Without their words, because nearly all are closed ones. */
   listDueCards(): DueCard[] {
     const rows = this.db.prepare(
-      `SELECT id, fingerprint, workspace, group_id, status, channel, ask_created_at, snoozed_until, resolution_note, metadata_json
+      `SELECT id, fingerprint, workspace, group_id, status, channel, ask_created_at, resolution_note, metadata_json
          FROM cards WHERE kind = 'tracker_triage' ORDER BY rowid`
     ).all();
     return rows.map((row) => ({
@@ -3040,7 +3040,6 @@ export class Store {
       status: row.status as CardStatus,
       channel: row.channel ? String(row.channel) : null,
       askCreatedAt: String(row.ask_created_at),
-      snoozedUntil: row.snoozed_until ? String(row.snoozed_until) : null,
       resolutionNote: row.resolution_note ? String(row.resolution_note) : null,
       taskIds: dueTaskIds({ metadata: JSON.parse(String(row.metadata_json)) }),
     }));

@@ -21,11 +21,13 @@ export const trackerOfDueCard = ({ channel }: Pick<InboxCard, 'channel'>, id = '
 
 /**
  * The tasks of a card in the words it has for them. The store may know them in another state by now, or not at all.
- * One that the card has no words for is left out.
+ * One that the card has no words for is left out. A card without a line for each task does not say which line is whose.
  */
 export function tasksAsWritten(card: InboxCard): DueTask[] {
   const day = dayOfDueCard(card);
-  return dueTaskIds(card).flatMap((id, at) => {
+  const ids = dueTaskIds(card);
+  if (ids.length !== card.items.length) return [];
+  return ids.flatMap((id, at) => {
     const { ask = '', deadlinePkt: dueDate = null } = card.items[at] ?? {};
     const [, issueKey, title, stateName] = /^(\S+): (.*) \((.*)\)$/s.exec(ask) ?? [];
     if (issueKey === undefined) return [];

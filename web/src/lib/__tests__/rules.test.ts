@@ -40,7 +40,8 @@ it('has a sentence for every kind of rule, with its group where the settings fil
 
 describe('a rule about due tasks', () => {
   const contexts = ['Acme', 'Northwind'].map((label) => ({ contextId: label.toLowerCase(), label, workspaceIds: [], hidden: false }));
-  const groups = { ...page(['Work']), contextVisibility: { contexts } } as unknown as DashboardSnapshot;
+  // The work of "gone" is in Northwind now. A rule for it is not.
+  const groups = { ...page(['Work']), contextVisibility: { contexts, movedGroups: { gone: 'northwind' } } } as unknown as DashboardSnapshot;
   const card = (groupId: string | null, change: Partial<InboxCard> = {}) =>
     ({ id: `${groupId}`, kind: 'tracker_triage', threadId: null, sender: 'Plane', workspace: 'work', groupId, ...change }) as InboxCard;
 

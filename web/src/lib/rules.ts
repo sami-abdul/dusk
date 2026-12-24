@@ -1,6 +1,6 @@
 import { groupOf } from '@dusk/shared/groups';
 import { KIND_META } from './card-kinds';
-import { groupByNow, groupNamer, readGroups } from './groups';
+import { groupNamer, readGroups } from './groups';
 import type { DashboardSnapshot, InboxCard, PreferenceRule } from './types';
 
 /** What a rule that hides cards goes by. */
@@ -10,14 +10,14 @@ type Page = Pick<DashboardSnapshot, 'workspaces' | 'contextVisibility'>;
 
 /**
  * " in Northwind", by the group of the card that the rule was made from. One about due tasks is for that group alone and
- * always says so. Another keeps to the workspace of that card, which no screen names, so this is only said where the
- * settings file has several.
+ * always says so, and goes into no other one with its work. Another keeps to the workspace of that card, which no screen
+ * names, so this is only said where the settings file has several.
  */
 function inItsGroup({ matchField, workspace, groupId }: Pick<PreferenceRule, 'matchField' | 'workspace' | 'groupId'>, page: Page): string {
   if (matchField === 'due_tasks') {
-    const groups = readGroups(page);
-    if (groups.contexts.length === 0) return '';
-    return ` in ${groupId ? groupByNow(groups, groupId)?.label ?? 'a group that is gone' : 'no group'}`;
+    const { contexts } = readGroups(page);
+    if (contexts.length === 0) return '';
+    return ` in ${groupId ? contexts.find(({ contextId }) => contextId === groupId)?.label ?? 'a group that is gone' : 'no group'}`;
   }
   const name = workspace && page.workspaces.length > 1 ? groupNamer(page)({ workspace, groupId }) : null;
   return name ? ` in ${name}` : '';

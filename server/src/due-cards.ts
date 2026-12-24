@@ -44,10 +44,6 @@ export function sortDueCards(store: Store, stoodIn?: (card: DueCard, taskId: str
   const stored = tasksOf(store);
   const came = new Set<string>();
   for (const card of store.listDueCards()) {
-    if (card.status === 'snoozed' && Date.parse(card.snoozedUntil ?? '') <= Date.now()) {
-      store.updateCardStatus(card.id, 'open');
-      card.status = 'open';
-    }
     const here = keyOf(placeOf(card));
     const parts = new Map<string, DueTaskPlace & { ids: string[] }>();
     for (const id of card.taskIds) {

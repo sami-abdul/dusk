@@ -416,14 +416,14 @@ describe('due tasks that go to another group', () => {
 describe('the first start after the update', () => {
   const PLANE_KEYS = ['OPS-1', 'OPS-2', 'OPS-3'];
   /** The card of today as the version before left it: all due tasks, in no group, with the group of each beside it. */
-  async function before(status: string, note: string | null, extra: { snoozedUntil?: string; groups?: string } = {}): Promise<string> {
+  async function before(status: string, note: string | null, extra: { snoozedUntil?: string; groups?: string; lines?: string[] } = {}): Promise<string> {
     plane(...PLANE_KEYS);
     linear('WEB-1');
     await read();
     const { store } = server;
     const [keep, ...rest] = store.listCards().filter(isDue);
     const ids = [...PLANE_KEYS.map((key) => `plane:${key}`), 'linear:WEB-1', 'plane:PAY-7'];
-    const names = [...PLANE_KEYS, 'WEB-1', 'PAY-7'];
+    const names = extra.lines ?? [...PLANE_KEYS, 'WEB-1', 'PAY-7'];
     for (const { id } of rest) store.db.prepare('DELETE FROM cards WHERE id = ?').run(id);
     store.db.exec('ALTER TABLE cards ADD COLUMN task_groups_json TEXT');
     store.db.prepare(
@@ -467,6 +467,14 @@ describe('the first start after the update', () => {
     const now = await snapshot();
     expect(shown(now)).toEqual([['Plane', 'Northwind', 'done', PLANE_KEYS]]);
     expect(JSON.stringify(now.cards)).not.toMatch(/PAY-7|WEB-1/);
+  });
+
+  it('gives no task the words of another when the card has not a line for each', async () => {
+    await before('done', 'manual_done', { lines: [...PLANE_KEYS, 'WEB-1'] });
+    server.store.db.exec(`UPDATE cards SET metadata_json = '{"trackerItemIds":["plane:PAY-7","plane:OPS-1","plane:OPS-2","plane:OPS-3","linear:WEB-1"]}' WHERE kind = 'tracker_triage'`);
+    await restart();
+    const said = Object.fromEntries((await snapshot()).cards.filter(isDue).map((card) => [`${card.sender} ${NAMES[card.groupId!]}`, card.items.map(({ ask }) => ask.split(':')[0])]));
+    expect(said).toEqual({ 'Plane Acme': [], 'Plane Northwind': PLANE_KEYS, 'Linear Acme': ['WEB-1'] });
   });
 
   it('starts also when the groups of a card cannot be read', async () => {
