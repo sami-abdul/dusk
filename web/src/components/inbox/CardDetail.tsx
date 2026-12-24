@@ -777,8 +777,9 @@ export function CardDetail({
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
   const reading = useReading(card);
-  // What the person wrote can close the card some seconds later. Not while they write more, or have something open.
-  useStaysFor(card.id, !leaving && (busy || decision.dirty || onItsWay || snoozeOpen || priorityOpen || moreOpen), detailRef);
+  // What the person wrote can close the card some seconds later. Not while they write more, or have something open, and not
+  // before all of it is read: a question back opens it again.
+  useStaysFor(card.id, !leaving && (busy || decision.dirty || onItsWay || reading || snoozeOpen || priorityOpen || moreOpen), detailRef);
 
   const { link: threadLink, inBrowser: threadInBrowser, place: threadPlace } = useOpenInT3()(card.threadLink);
 

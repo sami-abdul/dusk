@@ -439,6 +439,24 @@ export function isPending(row: RowModel, draft: DecisionDraft): boolean {
   );
 }
 
+/**
+ * The draft once later words of the person, or Undo, have opened items again that their words had settled. What was chosen or
+ * typed for such an item stands as it is, and one that was only opened by hand is open by itself now.
+ */
+export function openedByWords(draft: DecisionDraft, before: RowModel[], now: RowModel[]): DecisionDraft {
+  const opened = now.filter(({ index, ask, answered }) =>
+    answered === null && before.some((row) => row.index === index && row.ask === ask && settledByWords(row)) &&
+    (draft.rows[index] || draft.reopened.includes(index)));
+  if (opened.length === 0) return draft;
+  const rows = { ...draft.rows };
+  for (const row of opened) {
+    const entry = rows[row.index];
+    if (entry?.choice || entry?.text.trim()) rows[row.index] = { ...entry, baseAnsweredAt: rowRevision(row) };
+    else delete rows[row.index];
+  }
+  return { ...draft, rows, reopened: draft.reopened.filter((index) => !opened.some((row) => row.index === index)) };
+}
+
 export function pendingRows(rows: RowModel[], draft: DecisionDraft): RowModel[] {
   return rows.filter((row) => isPending(row, draft));
 }
