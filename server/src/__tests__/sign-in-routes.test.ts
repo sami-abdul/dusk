@@ -198,20 +198,29 @@ describe('Dusk open from another device', () => {
     await start({ apiToken: TOKEN });
     const { phone, signOut } = await phoneIn();
     const { gitlab } = dusk.companies;
-    const back = await phone.press((await phone.panel('gitlab')).openPath);
+    const { openPath } = await phone.panel('gitlab');
+    const back = await phone.press(openPath);
+    const computer = new Browser(dusk, HERE, { authorization: `Bearer ${TOKEN}` });
+    const { attempt, openPath: second } = await computer.panel('gitlab');
+    const secondBack = await computer.press(second);
     let answer!: () => void;
     const answered = new Promise<void>((resolve) => { answer = resolve; });
     gitlab.odd = { wait: (part) => (part === 'token' ? answered : undefined) };
     const page = phone.visit(back, 'cross-site');
     await vi.waitFor(() => expect(gitlab.count('POST /token')).toBe(1));
+    // One more came back meanwhile and waits for the first.
+    const waiting = computer.visit(secondBack, 'cross-site');
+    await vi.waitFor(async () => expect((await computer.status('gitlab', attempt)).state).toBe('finishing'));
     await signOut();
     answer();
     const { body } = await page;
     expect(body).toContain('A browser was signed out of Dusk while you signed in, so nothing was connected.');
-    const again = /href="([^"]+)"/.exec(body)![1].replaceAll('&amp;', '&');
-    expect((await phone.visit(again, 'same-origin')).statusCode).toBe(410);
-    // GitLab hears that the session it made is not used.
+    expect(body).not.toContain('Try again');
+    expect((await phone.visit(openPath, 'same-origin')).statusCode).toBe(410);
+    // GitLab hears that the session it made is not used, and makes none for the second.
     expect(gitlab.count('POST /revoke')).toBeGreaterThan(0);
+    expect((await waiting).body).toContain('A browser was signed out of Dusk');
+    expect(gitlab.count('POST /token')).toBe(1);
     const { phone: other } = await phoneIn();
     expect((await other.connector('gitlab')).status).toBe('disconnected');
     gitlab.odd = {};

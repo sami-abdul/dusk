@@ -146,6 +146,8 @@ export class SignInAttempts {
   private readonly onlyLocal = new Set<SignInServiceId>();
   /** The last sign-in being stored, by service, so two never store at once. */
   private readonly storing = new Map<SignInServiceId, Promise<void>>();
+  /** How often all of them were ended. */
+  private ends = 0;
 
   constructor(private readonly deps: SignInAttemptsDeps) {}
 
@@ -268,6 +270,7 @@ export class SignInAttempts {
   /** Ends all of them: their links open nothing, one that came back already stores nothing, and whoever wants to go on presses again. */
   endAll(): void {
     this.attempts.clear();
+    this.ends++;
   }
 
   // ---- What is kept ----
@@ -391,11 +394,12 @@ export class SignInAttempts {
     // Agreed in two tabs: the first one counts.
     const running = attempt.flows.find((one) => one.finishing && attempt.state === 'finishing');
     if (running) return running.finishing!;
-    // Taken before the wait for another sign-in, so a Disconnect during that wait counts too.
+    // Taken before the wait for another sign-in, so a Disconnect or a signing out during that wait counts too.
     const disconnects = this.deps.connectorStore.getDisconnectCount(attempt.service);
+    const { ends } = this;
     Object.assign(attempt, { state: 'finishing', problem: null, pressedAt: null, stuck: 0 });
     const before = this.storing.get(attempt.service) ?? Promise.resolve();
-    flow.finishing = before.then(() => this.connect(attempt, flow, query, disconnects)).then(
+    flow.finishing = before.then(() => this.connect(attempt, flow, query, disconnects, ends)).then(
       (account) => {
         Object.assign(attempt, { state: 'connected', account, done: secret() });
       },
@@ -407,7 +411,7 @@ export class SignInAttempts {
     return flow.finishing;
   }
 
-  private async connect(attempt: Attempt, flow: Flow, query: ReturnQuery, disconnects: number): Promise<string> {
+  private async connect(attempt: Attempt, flow: Flow, query: ReturnQuery, disconnects: number, ends: number): Promise<string> {
     const { service: id } = attempt;
     const service = this.deps.services[id];
     const { connectorStore } = this.deps;
@@ -421,6 +425,8 @@ export class SignInAttempts {
     // An earlier session that is just being ended, as after a Disconnect, ends before the new one is
     // made: some services end every session of a person with one of them.
     await this.deps.sessions.settled(id);
+    // Signed out during those waits: no session is made that would only have to be ended again.
+    if (this.ends !== ends) throw new SignInFailed('signed_out');
     const generation = connectorStore.getGeneration(id);
     let grant: Grant;
     try {
@@ -454,7 +460,7 @@ export class SignInAttempts {
       });
       if (connectorStore.getDisconnectCount(id) !== disconnects) throw new SignInFailed('disconnected');
       if (connectorStore.getGeneration(id) !== generation) throw new SignInFailed('replaced');
-      if (!this.attempts.has(attempt.id)) throw new SignInFailed('signed_out');
+      if (this.ends !== ends) throw new SignInFailed('signed_out');
       account = this.store(id, grant, signIn, who, first);
     } catch (error) {
       // Nothing was stored, so the session must not live on at the service.

@@ -33,7 +33,7 @@ export function problemWords(id: SignInServiceId, problem: SignInProblem): strin
     case 'not_saved': return `${BRAND.name} could not save the sign-in on the computer it runs on, so nothing was connected. Restart ${BRAND.name} and try again.`;
     case 'disconnected': return `${tool} was disconnected while you signed in, so nothing was connected.`;
     case 'replaced': return `${tool} was connected another way while you signed in, so this sign-in was not used.`;
-    case 'signed_out': return `A browser was signed out of ${BRAND.name} while you signed in, so nothing was connected. Press the button again.`;
+    case 'signed_out': return `A browser was signed out of ${BRAND.name} while you signed in, so nothing was connected.`;
   }
 }
 

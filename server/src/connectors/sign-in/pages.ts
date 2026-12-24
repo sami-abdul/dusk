@@ -41,7 +41,11 @@ const finishing = (id: SignInServiceId): SignInPage => ({
 });
 
 const failed = (id: SignInServiceId, problem: SignInProblem, again: string): SignInPage => ({
-  status: 200, title: `${toolName(id)} is not connected`, lines: [problemWords(id, problem)], action: { label: 'Try again', href: again },
+  status: 200, title: `${toolName(id)} is not connected`,
+  // A signing out ended the link too.
+  ...(problem === 'signed_out'
+    ? { lines: [problemWords(id, problem), `Go back to ${BRAND.name} and press ${button(id)} again.`] }
+    : { lines: [problemWords(id, problem)], action: { label: 'Try again', href: again } }),
 });
 
 /** The page for an opened link. `again` is that link. */

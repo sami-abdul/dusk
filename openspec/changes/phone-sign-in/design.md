@@ -62,7 +62,7 @@ A wrong token in the `Authorization` header counts per visitor too. Otherwise th
 
 The row goes. `LivePages` ends every open page that the rule would not let in now, alerts stop because the same rule is asked before each one, and the next request gets 401.
 
-Dusk asks the rule again right before a request acts: once the whole request is here, before it makes a code, before anything goes to an agent or a tracker, and before it stores a file, a key or a machine that it had to wait for. The question travels with the answer to the request (`access/asker.ts`), and the few places that send or store something ask it there. So a new route cannot forget it. What Dusk does by itself has nobody to ask about and goes on. A request has five minutes to arrive.
+Dusk asks the rule again right before a request acts: once the whole request is here, before it makes a code, before anything goes to an agent or a tracker, and before it stores something that it had to wait for, such as a file, a key or a machine. The question travels with the answer to the request (`access/asker.ts`), and the few places that send or store something ask it there. So a new route cannot forget it. What Dusk does by itself has nobody to ask about and goes on. A request has five minutes to arrive.
 
 The pages that sign Dusk in to a tool ask for no sign-in to Dusk, because a phone may open them in another browser than its Home Screen. Their link is a secret that a signed-in page was given. So signing somebody out ends all of these that are under way, also one that just came back, as it does with a code nobody used yet. Nothing is stored for it, and whoever wants to go on presses again.
 
