@@ -12,7 +12,8 @@ import { WorkRowBones } from '@/components/LoadingSkeleton';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import type { Point } from '@/hooks/useHold';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
-import { isTypingTarget } from '@/lib/key-scope';
+import { lastMoveAt } from '@/lib/card-moves';
+import { cardKeysClaimed, claimCardKeys, isTypingTarget } from '@/lib/key-scope';
 import { spring } from '@/lib/springs';
 import type { ContextVisibilityEntry, DismissedWorkstream, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamsAnswer } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -22,13 +23,15 @@ import {
   describeWork, dismissWork, hideGroup, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import {
-  WORK_TABS, contentsOf, countWork, firstToShow, listWork, partShown, partsOf, rowsInOrder, shownWork, type PanelPart, type WorkTab,
+  WORK_TABS, contentsOf, countWork, firstToShow, listWork, orderOf, partShown, partsOf, rowsInOrder, shownWork, takeIn, type PanelPart, type WorkTab,
 } from '@/lib/workstreams-list';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
+import { waitingIn, waitingOf } from './asks';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
 import { PanelEdge, usePanelWidth } from './PanelEdge';
+import type { AsksFromApp } from './WorkAsks';
 import { WorkItems } from './WorkItems';
 import { WorkList } from './WorkList';
 import { WorkMenu, type OpenMenu, type WorkAct } from './WorkMenu';
@@ -39,6 +42,7 @@ import { FOUND_NAME } from './WorkRow';
 import { WORK_TAB_PREFIX, WorkTitleBar } from './WorkTitleBar';
 import type { Commit, FoundWork } from './useFoundWork';
 import { useFilterBack } from './useFilterBack';
+import { useSteadyOrder } from './useSteadyOrder';
 import { useWorkBack } from './useWorkBack';
 import { useWorkChanges } from './useWorkChanges';
 import { useWorkDetails, type Chosen } from './useWorkDetails';
@@ -55,13 +59,13 @@ const SLIDE = {
   away: (instant: boolean) => ({ x: '100%', transition: instant ? { duration: 0 } : spring.moderate.exit }),
 };
 
-/** The part of the panel that was asked for, and of which workstream. Another one begins with its own first part. */
+/** The part of the panel that was asked for, and of which workstream or group. Another one begins with its own first part. */
 interface AskedPart {
   of: string;
   part: PanelPart;
 }
 /** One that is opened begins with its first part, unless something was typed about it that is not saved yet. */
-const beginsWith = (one: Chosen | null): AskedPart | null => (one?.kind === 'work' && typedContext('work', one.id) ? { of: one.id, part: 'about' } : null);
+const beginsWith = (one: Chosen | null): AskedPart | null => (one && typedContext(one.kind, one.id) ? { of: one.id, part: 'about' } : null);
 
 /** How the page was left, so that coming back to it finds it the same. */
 interface Left {
@@ -113,7 +117,8 @@ export interface WorkstreamsPageProps extends WorkJump {
   nowMs: number;
   /** The server does not answer, so nothing can be asked of it. */
   offline?: boolean;
-  onOpenCard?: (cardId: string) => void;
+  /** What a card of Needs you takes from the app, so that it can be answered here. */
+  asks?: AsksFromApp;
   onOpenConnectors?: (toolId: string | null) => void;
   onOpenPlan?: () => void;
   onWorkspaceFilter?: (filter: string) => void;
@@ -123,7 +128,7 @@ export interface WorkstreamsPageProps extends WorkJump {
 
 /** Everything the person works on, by group, the one that needs them first. */
 export function WorkstreamsPage({
-  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover, jump, onJumped,
+  work, commit, workspaceFilter, contexts, nowMs, offline = false, asks, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover, jump, onJumped,
 }: WorkstreamsPageProps) {
   const { round } = work;
   const changes = useWorkChanges(work, commit);
@@ -174,7 +179,22 @@ export function WorkstreamsPage({
     const held = details.group(id);
     return held && { ...contentsOf(held, today, 'newest'), waits: held.waits };
   } : undefined), [searched, details, today]);
-  const sections = useMemo(() => listWork(shown, { tab, query: words, inside, without }), [shown, tab, words, inside, without]);
+  /** Everything that a search reads. */
+  const every = useMemo<Chosen[]>(() => [
+    ...shown.rows.map(({ id }) => ({ kind: 'work' as const, id })),
+    ...shown.groups.filter(({ loose }) => loose.tasks + loose.pullRequests > 0).map(({ id }) => ({ kind: 'group' as const, id })),
+  ], [shown]);
+  const unread = searched ? details.missing(every) : 0;
+  const order = useSteadyOrder(
+    () => orderOf(listWork(shown, { tab, query: words, inside, without })),
+    // While a search is still read, what it finds comes in by the way
+    { of: `${tab} ${groupId} ${words}`, open: (wide || side) && unread === 0, nowMs },
+  );
+  const sections = useMemo(() => listWork(shown, { tab, query: words, inside, without, order }), [shown, tab, words, inside, without, order]);
+  // What came in since keeps the place that it got, also once it is answered
+  useEffect(() => {
+    if (order) takeIn(order, sections);
+  }, [order, sections]);
   const names = useMemo(() => new Map(answer.groups.map(({ id, name }) => [id, name])), [answer]);
   const groupName = (id: string) => names.get(id) ?? '';
   const workOf = (id: string | null | undefined) => answer.workstreams.find((one) => one.id === id);
@@ -197,8 +217,14 @@ export function WorkstreamsPage({
     left = { ...left, tab, chosen: current, part: asked, open, quiet };
   }, [tab, current, asked, open, quiet]);
   const panelRow = row ?? shown.rows.find(({ id }) => id === first);
-  const part = asked && asked.of === panelRow?.id ? asked.part : null;
-  const parts = panelRow ? partsOf(panelRow, details.work(panelRow.id)) : [];
+  const part = asked && asked.of === (group ?? panelRow)?.id ? asked.part : null;
+  /** The questions that wait where the panel is, from the cards that the app holds. One that was answered is gone at once. */
+  const held = asks?.snapshot.cards;
+  const waiting = useMemo(() => {
+    if (!held) return [];
+    return group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
+  }, [held, group, panelRow, answer.workstreams]);
+  const parts = panelRow ? partsOf({ ...panelRow, asks: waiting.length }, details.work(panelRow.id)) : [];
   /** Its pull requests are what the panel shows just now. */
   const pullsShown = !phone && (wide || side) && panelRow !== undefined && partShown(parts, part) === 'pulls';
   const latest = useRef({ wide, current, parts, pullsShown });
@@ -223,11 +249,6 @@ export function WorkstreamsPage({
   useEffect(() => {
     if (open && !phone) ask({ kind: 'work', id: open });
   }, [ask, open, phone, round]);
-  /** Everything that a search reads. */
-  const every = useMemo<Chosen[]>(() => [
-    ...shown.rows.map(({ id }) => ({ kind: 'work' as const, id })),
-    ...shown.groups.filter(({ loose }) => loose.tasks + loose.pullRequests > 0).map(({ id }) => ({ kind: 'group' as const, id })),
-  ], [shown]);
   const toRead = useRef(every);
   toRead.current = every;
   // Once as a search begins, and not with every answer that comes in meanwhile
@@ -235,7 +256,6 @@ export function WorkstreamsPage({
   useEffect(() => {
     if (searched) askAll(toRead.current);
   }, [askAll, everyId, searched]);
-  const unread = searched ? details.missing(every) : 0;
   /** What a search knows nothing of, because it could not be read. */
   const lost = searched ? every.filter((one) => !details[one.kind](one.id) && details.failed(one)).length : 0;
 
@@ -342,9 +362,9 @@ export function WorkstreamsPage({
   /** What the search found in the group that was pressed there. */
   const [sought, setSought] = useState<{ id: string; words: string } | null>(null);
   useEffect(() => setSought(null), [query]);
-  const openGroup = (id: string, words?: string) => {
-    choose({ kind: 'group', id });
-    setSought(words ? { id, words } : null);
+  const openGroup = (id: string, about?: { words?: string }) => {
+    choose({ kind: 'group', id }, about && { of: id, part: 'about' });
+    setSought(about?.words ? { id, words: about.words } : null);
     if (!wide) showSide();
   };
   const resting = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -366,6 +386,7 @@ export function WorkstreamsPage({
   }, [side, current]);
   const goingBack = useRef(false);
   const closeSide = useCallback((instant = false) => {
+    claimCardKeys(false);
     goingBack.current = true;
     setSlid(instant);
     setSide(false);
@@ -381,7 +402,10 @@ export function WorkstreamsPage({
     // A field in it may have the focus already
     if (sideShown) return sideRef.current?.contains(document.activeElement) ? undefined : sideRef.current?.focus({ preventScroll: true });
     // Only now, because the list takes no focus while a page covers it
-    if (back && left.chosen) focusLine(listRef.current, left.chosen);
+    if (back) {
+      if (left.chosen && lineOf(listRef.current, left.chosen)) focusLine(listRef.current, left.chosen);
+      else if ((document.activeElement as HTMLElement | null)?.closest?.('[data-work-side]')) (document.activeElement as HTMLElement).blur();
+    }
   }, [sideShown]);
 
   const search = (next: string) => {
@@ -425,7 +449,59 @@ export function WorkstreamsPage({
     line.scrollIntoView({ block: 'nearest' });
   });
 
+  // Undo has brought a question back, so the panel goes to where it waits.
+  // If the page cannot show it (filtered out, hidden, or not listed), drop it so it never jumps later.
+  const wanted = asks?.wanted ?? null;
+  const onWanted = asks?.onWanted;
+  /** The one that the page went to already. While the panel is closed nothing opens it, and the person can go on to other work. */
+  const wentTo = useRef<string | null>(null);
+  const wantedScope = useRef<{ id: string; scope: string } | null>(null);
+  const scope = `${groupId ?? ''} ${tab} ${query}`;
+  useEffect(() => {
+    if (!wanted) return;
+    const drop = setTimeout(() => onWanted?.(), 4_000);
+    return () => clearTimeout(drop);
+  }, [wanted, onWanted]);
+  useEffect(() => {
+    if (!wanted) {
+      wentTo.current = null;
+      wantedScope.current = null;
+      return;
+    }
+    if (wantedScope.current?.id !== wanted) wantedScope.current = { id: wanted, scope };
+    else if (wantedScope.current.scope !== scope) {
+      onWanted?.();
+      return;
+    }
+    if (wentTo.current === wanted) return;
+    const there = waiting.some(({ id }) => id === wanted) ? current : null;
+    const holder = there ? undefined : shown.rows.find(({ askCards }) => askCards.includes(wanted));
+    const groupHolder = there || holder || !held ? undefined : shown.groups.find((g) => waitingIn(g, answer.workstreams, held).some(({ id }) => id === wanted));
+    if (there || holder || groupHolder) {
+      wentTo.current = wanted;
+      choose(holder ? { kind: 'work', id: holder.id } : groupHolder ? { kind: 'group', id: groupHolder.id } : there, null);
+      if (!wide && !side) onWanted?.();
+      return;
+    }
+    // Already known to live in a hidden or filtered-out workstream: drop it instead of jumping when the filter clears.
+    if (answer.workstreams.some(({ askCards }) => askCards.includes(wanted))) onWanted?.();
+  }, [choose, wanted, onWanted, waiting, current, shown, held, answer.workstreams, scope, wide, side]);
+
   // ---- By keyboard ----
+  /** Leaves a question for the line that it belongs to. */
+  const backToLine = useCallback(() => {
+    claimCardKeys(false);
+    if (!listRef.current?.isConnected) return;
+    const { current: one } = latest.current;
+    const line = one && lineOf(listRef.current, one);
+    if (!one || !line) {
+      const at = document.activeElement as HTMLElement | null;
+      if (at?.closest?.('[data-work-side]')) at.blur();
+      return;
+    }
+    focusLine(listRef.current, one);
+    (line.querySelector('.work-row') ?? line).scrollIntoView({ block: 'nearest' });
+  }, []);
   /** The one with the focus, or else the one that is chosen. */
   const aimed = () => focusedLine() ?? current;
   const goTo = (id: string) => {
@@ -434,16 +510,16 @@ export function WorkstreamsPage({
     focusLine(listRef.current, one);
     lineOf(listRef.current, one)?.querySelector<HTMLElement>('.work-row')?.scrollIntoView({ block: 'nearest' });
   };
-  const order = rowsInOrder(sections, quiet);
+  const listed = rowsInOrder(sections, quiet);
   const step = (by: 1 | -1) => {
-    if (covered || order.length === 0) return;
+    if (covered || listed.length === 0) return;
     const from = aimed();
-    const at = order.findIndex(({ id }) => from?.kind === 'work' && id === from.id);
+    const at = listed.findIndex(({ id }) => from?.kind === 'work' && id === from.id);
     // The name of a group stands above its first row
     const above = from?.kind === 'group' ? rowsInOrder(sections.slice(0, Math.max(0, sections.findIndex(({ id }) => id === from.id))), quiet).length : 0;
     // The first press on a page where nobody chose anything goes to the first row
     const to = at >= 0 ? at + by : by < 0 ? above - 1 : above;
-    goTo(order[Math.max(0, Math.min(order.length - 1, to))].id);
+    goTo(listed[Math.max(0, Math.min(listed.length - 1, to))].id);
   };
 
   // ---- What the person changes ----
@@ -502,8 +578,8 @@ export function WorkstreamsPage({
   };
   /** Goes on to the next one, because this one leaves the list. */
   const leave = ({ id }: FoundWorkstream, change: WorkChange) => {
-    const at = order.findIndex((one) => one.id === id);
-    const next = at < 0 ? undefined : order[at + 1] ?? order[at - 1];
+    const at = listed.findIndex((one) => one.id === id);
+    const next = at < 0 ? undefined : listed[at + 1] ?? listed[at - 1];
     void changes.make({ ...change, ...goingTo(next ? { kind: 'work', id: next.id } : null, open === id ? null : open) });
     if (next && !phone) goTo(next.id);
   };
@@ -578,7 +654,7 @@ export function WorkstreamsPage({
     const own = kind === 'work' ? workOf(id) : undefined;
     if (!own) return;
     if (what.do === 'about') {
-      openGroup(own.groupId);
+      openGroup(own.groupId, {});
       // The menu can hang from a panel that is another one now
       requestAnimationFrame(() => panelDots()?.focus({ preventScroll: true }));
     } else if (what.do === 'pin') void changes.make(pinWork(own, groupName(own.groupId)));
@@ -601,11 +677,22 @@ export function WorkstreamsPage({
       if (into) bring(what.place, into);
     } else if (what.do === 'alone') apart(own, what.place);
   };
+  /** Goes into the question that is open there. False when none waits. */
+  const answerIn = (one: Chosen, own: FoundWorkstream | undefined): boolean => {
+    if (!held || (own ? waitingOf(own.askCards, held) : waitingIn(one, answer.workstreams, held)).length === 0) return false;
+    flushSync(() => {
+      choose(one, null);
+      if (!wide) showSide();
+    });
+    document.querySelector<HTMLElement>('[data-work-ask-card]')?.focus({ preventScroll: true });
+    return true;
+  };
   /** A letter for the chosen one. The menus that it opens hang from its line. */
   const letter = (what: WorkLetter): boolean => {
     const one = aimed();
     const own = one?.kind === 'work' ? workOf(one.id) : undefined;
     if (!one || (one.kind === 'work' && !own)) return false;
+    if (what === 'answer') return answerIn(one, own);
     if (what === 'rename') startNaming(one, 'row');
     else if (what === 'context') write(one);
     else if (!own) return false;
@@ -635,13 +722,14 @@ export function WorkstreamsPage({
     },
     escape: () => {
       if (sideShown) closeSide();
-      else if (open && !phone && order.some(({ id }) => id === open)) steady({ kind: 'work', id: open }, () => setOpen(null));
+      else if (cardKeysClaimed()) backToLine();
+      else if (open && !phone && listed.some(({ id }) => id === open)) steady({ kind: 'work', id: open }, () => setOpen(null));
       else if (query) setQuery('');
       else return false;
       return true;
     },
     change: letter,
-    undo: changes.undo,
+    undo: () => changes.undo(lastMoveAt(cardKeysClaimed())),
   });
   const drags = !useFingers();
   const placeOf = (id: string) => panelRow?.places.find((place) => place.id === id);
@@ -680,20 +768,24 @@ export function WorkstreamsPage({
   const contextFor = (one: Chosen, { name, context }: WorkGroup | FoundWorkstream, about?: string | null) => (
     <ContextField {...one} name={name} value={context} about={about} asked={same(writing, one)} onAsked={() => setWriting(null)} onSave={(text, was) => changes.make(describeWork(one.kind, one.id, text, was))} />
   );
+  const questions = { cards: waiting, asks: asks && { ...asks, keysEnabled: asks.keysEnabled && (wide || sideShown) }, onLeave: backToLine };
   const panel = current?.kind === 'group' && group ? (
-    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5 max-md:pt-1">
-      <GroupPanel
-        key={`group:${group.id}`}
-        group={group}
-        title={!phone && title}
-        context={contextFor(current, group)}
-        detail={details.group(group.id)}
-        failed={details.failed(current)}
-        onRetry={retry}
-        nowMs={nowMs}
-        sought={sought?.id === group.id ? sought : null}
-      />
-    </div>
+    <GroupPanel
+      key={`group:${group.id}`}
+      group={group}
+      title={!phone && title}
+      context={contextFor(current, group)}
+      detail={details.group(group.id)}
+      failed={details.failed(current)}
+      onRetry={retry}
+      nowMs={nowMs}
+      part={part}
+      onPart={(next) => setAsked({ of: group.id, part: next })}
+      {...questions}
+      more={shown.rows.some(({ groupId: its, standing, asks: open }) => its === group.id && standing === 'needs_you' && open === 0)}
+      nameOf={(card) => answer.workstreams.find(({ askCards }) => askCards.includes(card.id))?.name ?? null}
+      sought={sought?.id === group.id ? sought : null}
+    />
   ) : panelRow && (
     <WorkPanel
       key={`work:${panelRow.id}`}
@@ -706,7 +798,7 @@ export function WorkstreamsPage({
       nowMs={nowMs}
       part={part}
       onPart={(next) => setAsked({ of: panelRow.id, part: next })}
-      onOpenCard={onOpenCard}
+      {...questions}
       onPlaceMenu={(button, place) => openMenu({ kind: 'work', id: panelRow.id }, button, { from: 'panel', place, page: place ? 'place' : 'add', end: place !== undefined })}
       heldPlace={menu?.from === 'panel' ? menu.place : null}
       drags={drags}
@@ -797,7 +889,7 @@ export function WorkstreamsPage({
         onTab={showTab}
         query={query}
         onQuery={search}
-        onSearched={() => order[0] && goTo(order[0].id)}
+        onSearched={() => listed[0] && goTo(listed[0].id)}
         searchRef={searchRef}
         checkedAt={answer.tools.configured.length > 0 ? answer.tools.syncedAt : undefined}
         nowMs={nowMs}

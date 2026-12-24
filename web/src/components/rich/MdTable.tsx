@@ -92,7 +92,7 @@ export function MdTable({ node, children }: ComponentProps<'table'> & ExtraProps
       </div>
       <div className={TABLE_SCROLL}>
         <MdTableContext.Provider value={ctx}>
-          <Table size="compact" style={{ minWidth: tableMinWidth(columns) }}>
+          <Table size="compact" style={{ minWidth: tableMinWidth(columns, model.numeric) }}>
             {children}
           </Table>
         </MdTableContext.Provider>

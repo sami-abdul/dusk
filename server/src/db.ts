@@ -833,7 +833,7 @@ export class Store {
         else dropTracker.run(row.id);
       }
 
-      const cards = this.db.prepare(`SELECT id, kind, thread_title, title, channel, metadata_json FROM cards
+      const cards = this.db.prepare(`SELECT id, kind, status, thread_title, title, channel, metadata_json, snoozed_until FROM cards
         WHERE status IN ('open', 'snoozed') AND ${retired}`).all(...ids);
       const moveCard = this.db.prepare('UPDATE cards SET workspace = ? WHERE id = ?');
       for (const row of cards) {
@@ -843,8 +843,10 @@ export class Store {
         }
 
         // The daily triage fingerprint includes the workspace. Reuse the card when the source
-        // is offline so the same cached issues do not open a second card after a split. A card none
-        // of whose items has an owner any more is closed, not handed to another context.
+        // is offline so the same cached issues do not open a second card after a split. Only an open
+        // card there takes its place, as one that the person put away takes nothing. One that the person
+        // put off stays as it is beside that one. A card none of whose items has an owner any more is
+        // closed, not handed to another context.
         const itemIds = JSON.parse(String(row.metadata_json)).trackerItemIds;
         const first = (Array.isArray(itemIds) ? itemIds : [])
           .map((id: unknown) => this.getTrackerItemById(String(id)))
@@ -854,15 +856,14 @@ export class Store {
           continue;
         }
         const workspace = first.workspace;
-        const source = `tracker:${workspace}`;
-        const fingerprint = fingerprintAsk(source, 'tracker_triage', todayPkt);
-        const existing = this.getCardByFingerprint(fingerprint);
-        if (existing && existing.id !== row.id) {
+        const { cards: there, next } = this.triageCardsOf(workspace, todayPkt);
+        const isPutOff = row.status === 'snoozed' && !(Date.parse(String(row.snoozed_until)) <= Date.now());
+        if (there.some(({ status }) => status === 'open') && !isPutOff) {
           moveCard.run(workspace, row.id);
           this.updateCardStatus(String(row.id), 'done', { resolutionNote: 'superseded_duplicate' });
         } else {
           this.db.prepare('UPDATE cards SET workspace = ?, source_ref = ?, fingerprint = ? WHERE id = ?')
-            .run(workspace, source, fingerprint, row.id);
+            .run(workspace, `tracker:${workspace}`, next, row.id);
         }
       }
 
@@ -1409,6 +1410,28 @@ export class Store {
              id ASC`
         ).all();
     return rows.map((r) => this.rowToCard(r));
+  }
+
+  /**
+   * The cards of due tasks that a workspace has for a day, and the fingerprint of the next one. A second one comes when
+   * the person put the first away and something else is due.
+   */
+  triageCardsOf(workspace: string, day: string): { cards: InboxCard[]; next: string } {
+    const cards: InboxCard[] = [];
+    for (;;) {
+      const next = fingerprintAsk(`tracker:${workspace}`, 'tracker_triage', cards.length === 0 ? day : `${day}/${cards.length + 1}`);
+      const card = this.getCardByFingerprint(next);
+      if (!card) return { cards, next };
+      cards.push(card);
+    }
+  }
+
+  /** The cards of due tasks that wait, and those closed or hidden on that day, wherever on earth the day began. */
+  listTriageCards(today: string): InboxCard[] {
+    const since = new Date(Date.parse(today) - 86_400_000).toISOString();
+    return this.keptCards.list(idsOf(this.db.prepare(
+      `SELECT id FROM cards WHERE kind = 'tracker_triage' AND (status IN ('open', 'snoozed') OR resolved_at >= ?)`
+    ).all(since)));
   }
 
   /** Cards the limit of open cards per thread set aside. They open again once there is room. */
@@ -3161,26 +3184,33 @@ export class Store {
    * hold, so no item shows on two open cards. When the current card holds every one, that card
    * replaces it and it closes. A card whose items all come from trackers that answered closes as
    * usual, whatever happened to another tracker in the same workspace, and so does one that would wait
-   * only for `changed`, an item the person just changed from here. Last, no card in any state keeps an
-   * item that moved to another workspace.
+   * only for `changed`, an item the person just changed from here. `putOff` names, for each card whose
+   * snooze goes on, the items that still wait on it: it stays as long as there are any. Last, no card in
+   * any state keeps an item that moved to another workspace.
    */
   resolveStaleTrackerCards(
     activeFingerprints: Set<string>,
     failedSources: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
     current: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
-    changed?: string
+    changed?: string,
+    putOff: ReadonlyMap<string, readonly string[]> = new Map()
   ): void {
     const now = new Date().toISOString();
     const close = this.db.prepare(
       `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'all_due_items_cleared', updated_at = ? WHERE id = ?`
     );
-    // A snoozed card closes too. Its items may have moved to another workspace, hidden or not, and
-    // waking it later would show them again under the workspace that no longer owns them.
+    // A snoozed card without any of those closes too. Its items may have moved to another workspace, hidden
+    // or not, and waking it later would show them again under the workspace that no longer owns them.
     const rows = this.db
       .prepare(`SELECT id, fingerprint, workspace, metadata_json FROM cards WHERE kind = 'tracker_triage' AND status IN ('open', 'snoozed')`)
       .all() as { id: string; fingerprint: string; workspace: string; metadata_json: string }[];
     for (const row of rows) {
       if (activeFingerprints.has(row.fingerprint)) continue;
+      const later = putOff.get(row.id);
+      if (later?.length) {
+        this.keepTrackerItems(row.id, later);
+        continue;
+      }
       const failed = failedSources.get(row.workspace);
       if (failed?.size) {
         const items = this.trackerItemsOfCard(row.metadata_json);
@@ -3255,12 +3285,14 @@ export class Store {
     return items;
   }
 
-  /** Writes a triage card again with only the items `keep` names, from what the store holds of them. */
+  /** Writes a triage card again with only the items `keep` names, from what the store holds of them, unless it says so already. */
   keepTrackerItems(id: string, keep: readonly string[]): void {
     const card = this.getCardById(id);
     if (!card) return;
     const rows = keep.map((itemId) => this.getTrackerItemById(itemId)).filter((t): t is TrackerItem => Boolean(t));
     const kept = withDueItems(card, keep, rows, this.listRules());
+    const says = ({ title, body, basePriority, metadata }: InboxCard) => [title, body, basePriority, metadata.trackerItemIds];
+    if (isDeepStrictEqual(says(kept), says(card))) return;
     this.updateCardColumns(id, {
       title: kept.title,
       summary: kept.summary,
