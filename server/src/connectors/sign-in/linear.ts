@@ -227,7 +227,7 @@ export function linearTasks(ask: AskTool, service: SignInService): TaskLists {
       const filter = 'project' in place ? { project: { $is: place.project } } : { team: { $is: place.team }, project: { $is: 'missing' } };
       const rows = await rowsOf({ filter, archiveMode: 'all', orderBy: 'createdAt', orderDirection: 'ASC' }, MOST_TASKS);
       const tasks = rows?.flatMap((row) => task(row) ?? []) ?? [];
-      return tasks.length === rows?.length && tasks.every((one) => isIn(place, one)) ? tasks : null;
+      return tasks.length === rows?.length && tasks.length <= MOST_TASKS && tasks.every((one) => isIn(place, one)) ? tasks : null;
     },
     async moved(since) {
       const newestFirst = { orderBy: 'updatedAt', orderDirection: 'DESC' };

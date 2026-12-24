@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: A Task Says What It Is Part Of And When
-Each task of Linear and Plane SHALL carry the key of the task it is a step of, its milestone in Linear or its module in Plane, and when it was made, begun and done, as far as the tracker says so. This SHALL hold with a key and with a browser sign-in. A cancelled task SHALL carry no day on which it was done. A task SHALL never be left out because one of these is missing or odd.
+Each task of Linear and Plane SHALL carry the ID of the task it is a step of, its milestone in Linear or its module in Plane, and when it was made, begun and done, as far as the tracker says so. This SHALL hold with a key and with a browser sign-in, and the ID of a task SHALL be the same with both. A cancelled task SHALL carry no day on which it was done. A task SHALL never be left out because one of these is missing or odd.
 
 #### Scenario: A step of a larger task
 - **WHEN** Linear or Plane says that a task is a step of another one
-- **THEN** the task carries the key of that other one
+- **THEN** the task carries the ID of that other one, which no other account can have too
 
 #### Scenario: A done task and a cancelled one
 - **WHEN** one task of a project is done and another one was cancelled
@@ -15,12 +15,12 @@ Each task of Linear and Plane SHALL carry the key of the task it is a step of, i
 - **WHEN** Linear refuses to say the new fields to a browser sign-in
 - **THEN** every task shows as before, without them, and the Inbox is read as before
 
-#### Scenario: A parent that nobody knows
-- **WHEN** Plane names a parent only by an ID that no task in the project has
-- **THEN** the task shows without a parent
+#### Scenario: The modules of Plane
+- **WHEN** Plane is connected and some tasks of a project are in a module, archived ones among them
+- **THEN** each of them carries that module, with a key and with a browser sign-in
 
 ### Requirement: All Tasks Of A Project Or None
-For each project of a workstream the server SHALL know either every task of it, with those that are done, cancelled or archived, however old they are, or that it does not know them. It SHALL never give out a part as if it were the whole. A project SHALL count as not known until the first whole read of it, when it has more than 5,000 tasks, and when one of its tasks came without its ID, its key, its title or its state. When a later read fails, what was known SHALL stay. A project that cannot be read whole SHALL cost no other project its count. An archived task SHALL show nowhere as open work. A task that was deleted SHALL be gone from the count within six hours, and at the next read wherever the tracker says so.
+For each project of a workstream the server SHALL know either every task of it, with those that are done, cancelled or archived, however old they are, or that it does not know them. It SHALL never give out a part as if it were the whole. A project SHALL count as not known until the first whole read of it, when it has more than 5,000 tasks, when one of its tasks came without its ID, its key, its title or its state, and when the tracker cannot say whether archived tasks are missing. When a later read fails, what was known SHALL stay. A project that cannot be read whole SHALL cost no other project its count. An archived task SHALL show nowhere as open work, and one that was archived before anybody finished it SHALL not be among the tasks at all. A task that was deleted SHALL be gone from the count within six hours, and at the next read wherever the tracker says so.
 
 #### Scenario: Tasks that Linear archived
 - **WHEN** a project in Linear has tasks that were done a year ago and that Linear archived since
@@ -29,6 +29,14 @@ For each project of a workstream the server SHALL know either every task of it, 
 #### Scenario: A browser sign-in
 - **WHEN** Linear or Plane is connected with a browser sign-in
 - **THEN** the done tasks of a project are known as with a key
+
+#### Scenario: A sign-in to Linear with its older tools
+- **WHEN** a browser sign-in reaches only the older tools of Linear, which do not say whether archived tasks are missing
+- **THEN** its projects count as not known, and its open tasks show as before
+
+#### Scenario: A Plane without a list of archived tasks
+- **WHEN** a Plane server has no such list and a project in it archives nothing by itself
+- **THEN** the tasks of that project are known, and those of a project that does archive are not
 
 #### Scenario: The list breaks off
 - **WHEN** the second page of a project's tasks does not come
@@ -56,6 +64,10 @@ The server SHALL read the whole of a project once, and after that only the tasks
 #### Scenario: The next read
 - **WHEN** a project was read whole and one of its tasks is done since
 - **THEN** the server asks once for what moved, and not for the project again
+
+#### Scenario: Several projects do not come
+- **WHEN** three projects in a row do not come from a tracker
+- **THEN** the server leaves it alone for a minute before it asks for the next one
 
 #### Scenario: A project outside every workstream
 - **WHEN** a tracker has a project that is in no workstream

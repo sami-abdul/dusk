@@ -8,6 +8,10 @@ vi.mock('../collectors/t3.js', async (real) => ({ ...(await real<object>()), ...
 vi.mock('../collectors/t3-runtime-requests.js', async (real) => ({ ...(await real<object>()), ...(await import('./quiet-collectors.js')).quietRequests }));
 vi.mock('../collectors/comms.js', async (real) => ({ ...(await real<object>()), ...(await import('./quiet-collectors.js')).quietComms }));
 
+/** Dusk counts the tasks of a project when they are 5,000 at most. Here a few are enough to see that. */
+const { MOST } = vi.hoisted(() => ({ MOST: 8 }));
+vi.mock('../connectors/sign-in/reading.js', async (real) => ({ ...(await real<object>()), MOST_TASKS: MOST }));
+
 /** Every task of a project, in each of the four ways that Linear and Plane can be connected. */
 
 type Tracker = 'linear' | 'plane';
@@ -32,12 +36,14 @@ let clock: number;
 let isWatched: boolean;
 let news: number;
 let warnings: object[];
-/** Every request for the tasks of whole projects, as text. */
+/** Every request, as text, the refused ones too. */
 let asked: string[];
 let service: ReturnType<typeof createTrackerWorkstreamsService>;
+/** Which requests are turned down, by their text, and how. */
+let refused: { isIt: (request: string) => boolean; status: number; headers?: Record<string, string> } | null;
 
 beforeEach(() => {
-  [isWatched, news, warnings, asked] = [true, 0, [], []];
+  [isWatched, news, warnings, asked, refused] = [true, 0, [], [], null];
   clock = Date.parse('2026-12-24T12:00:00Z');
 });
 afterEach(async () => {
@@ -46,20 +52,23 @@ afterEach(async () => {
 });
 
 /** What was asked since the last time this was called. */
-const requests = () => {
-  const [sent, calls] = [asked.splice(0), company.calls.splice(0)];
-  return [...sent, ...calls.map(({ tool, args }) => `${tool} ${JSON.stringify(args)}`)];
-};
-/** Those of them that ask for all of a project. */
-const wholeReads = () => requests().filter((one) => /"orderBy":"createdAt"|"order_by":"created_at"|archived-work-items/.test(one));
+const requests = () => asked.splice(0);
+/** Whether a request is for all of a project. */
+const isWhole = (request: string) => /"orderBy":"createdAt"|"order_by":"created_at"|archived-work-items/.test(request);
+const wholeReads = () => requests().filter(isWhole);
 
 async function connect(tracker: Tracker, way: Way, issues = tasks()) {
   dusk = await startSignInApp();
   company = dusk.companies[tracker];
   company.issues = issues;
+  const turnedDown = (request: string) => {
+    asked.push(request);
+    return refused?.isIt(request) ? { status: refused.status, headers: refused.headers } : undefined;
+  };
+  company.odd.toolStatus = (tool, args) => turnedDown(`${tool} ${JSON.stringify(args)}`);
   company.odd.keyAnswer = (url, body) => {
-    asked.push(`${url.pathname}${decodeURIComponent(url.search)} ${body}`);
-    return undefined;
+    const no = turnedDown(`${url.pathname}${url.searchParams} ${body}`);
+    return no && new Response('{}', no);
   };
   const browser = new Browser(dusk);
   if (way === 'a key') await browser.useKey(tracker);
@@ -78,17 +87,20 @@ const byKey = (list: readonly SourceIssue[] | undefined) => list && Object.fromE
 async function readAgain(minutes = 3) {
   clock += minutes * MINUTE;
   dusk.pass(minutes * MINUTE);
+  // A browser sign-in runs out after an hour, and the sync renews it.
+  if (minutes >= 60) await dusk.read();
   await service.get(true);
   await idle();
 }
-/** Waits until nothing was asked for a moment. */
+/** Waits until nothing was asked for some looks in a row. One look could fall between two requests on a busy computer. */
 async function idle() {
-  let last = -1;
+  let [last, quiet] = [-1, 0];
   await vi.waitFor(() => {
-    const [now, before] = [asked.length + company.asked.length, last];
+    const now = company.asked.length + asked.length;
+    quiet = now === last ? quiet + 1 : 0;
     last = now;
-    expect(now).toBe(before);
-  }, { timeout: 8_000, interval: 150 });
+    expect(quiet).toBeGreaterThanOrEqual(5);
+  }, { timeout: 8_000, interval: 30 });
 }
 /** Reads the board and then the tasks of these places, and gives them by their keys. */
 async function whole(...places: string[]) {
@@ -196,6 +208,58 @@ describe.each(WAYS)('the tasks of a project in %s, read with %s', (tracker, way)
     expect(Object.keys(byKey(service.whole([checkout]).get(checkout))!)).toHaveLength(4);
   });
 
+  it('cost no other project anything when they do not come, and are asked for again later', async () => {
+    await connect(tracker, way);
+    const isOfCheckout = (request: string) => isWhole(request) && request.includes(fakeId('Checkout'));
+    refused = { isIt: isOfCheckout, status: 500 };
+    const [all, others] = await whole(checkout, handbook);
+    expect(all).toBeUndefined();
+    expect(Object.keys(others!)).toEqual(['WEB-5', 'WEB-6']);
+    refused = null;
+    requests();
+    await readAgain();
+    expect(wholeReads()).toEqual([]);
+    await readAgain(8);
+    expect(Object.keys(byKey(service.whole([checkout]).get(checkout))!)).toHaveLength(4);
+
+    // What was known stays when it is read again after some hours and does not come.
+    refused = { isIt: isOfCheckout, status: 500 };
+    requests();
+    await readAgain(7 * 60);
+    await readAgain();
+    expect(wholeReads().filter(isOfCheckout).length).toBeGreaterThan(0);
+    expect(Object.keys(byKey(service.whole([checkout]).get(checkout))!)).toHaveLength(4);
+  });
+
+  it('are left alone for as long as the tracker asks, and stay as they were', async () => {
+    await connect(tracker, way);
+    await whole(handbook);
+    refused = { isIt: isWhole, status: 429, headers: { 'retry-after': '600' } };
+    expect(await whole(checkout, handbook)).toEqual([undefined, expect.objectContaining({ 'WEB-5': expect.anything() })]);
+    expect(warnings).toContainEqual({ tracker, reason: expect.objectContaining({ code: expect.stringMatching(/unavailable|busy|rate_limited/) }) });
+    refused = null;
+    requests();
+    for (const _ of [1, 2, 3]) {
+      await readAgain();
+      service.whole([checkout, handbook]);
+      await idle();
+    }
+    expect(wholeReads()).toEqual([]);
+    expect(Object.keys((await whole(checkout))[0]!)).toHaveLength(4);
+  });
+
+  it('are not known when they are too many, and cost no other project anything', async () => {
+    const many = (count: number) => Array.from({ length: count }, (_, n) => fakeIssue(n + 10, { project: 'Checkout', created: `2026-12-01T08:${n + 10}:00.000Z`, ...(n ? done('02') : {}) }));
+    await connect(tracker, way, [...tasks().slice(4), ...many(MOST + 1)]);
+    company.odd.pageOf = MOST / 2;
+    const [all, others] = await whole(checkout, handbook);
+    expect(all).toBeUndefined();
+    expect(Object.keys(others!)).toEqual(['WEB-5', 'WEB-6']);
+    company.issues = [...tasks().slice(4), ...many(MOST)];
+    await readAgain(12);
+    expect(service.whole([checkout]).get(checkout)).toHaveLength(MOST);
+  });
+
   it('are gone with the account that they were read with', async () => {
     const browser = await connect(tracker, way);
     await whole(checkout);
@@ -206,5 +270,100 @@ describe.each(WAYS)('the tasks of a project in %s, read with %s', (tracker, way)
     await readAgain();
     expect(service.whole([checkout]).size).toBe(0);
     expect(requests()).toEqual([]);
+  });
+});
+
+describe('the tasks of a project', () => {
+  it('in a team of Linear are those without a project, and one that was archived before anybody finished it is left out', async () => {
+    const issues = [fakeIssue(1, { project: '' }), fakeIssue(2, { project: '', ...done('10') }), fakeIssue(3, { project: '', archived: true }), fakeIssue(4)];
+    for (const way of ['a key', 'a browser sign-in'] as const) {
+      await connect('linear', way, issues);
+      expect(Object.keys((await whole(`linear:linearTeams:${FAKE_TEAM}`))[0]!)).toEqual(['WEB-1', 'WEB-2']);
+      if (way === 'a key') {
+        service.stop();
+        await dusk.close();
+      }
+    }
+  });
+
+  it('come page by page, and are read once more when the list moves meanwhile', async () => {
+    await connect('linear', 'a browser sign-in', Array.from({ length: 7 }, (_, n) => fakeIssue(n + 1, { created: `2026-12-0${n + 1}T08:00:00.000Z` })));
+    company.odd.pageOf = 3;
+    let pages = 0;
+    company.odd.wait = async (part, tool) => {
+      // The first one goes while the second page is on its way, so all the others move up by one.
+      if (part === 'tools' && tool === 'ListIssues' && isWhole(`${tool} ${JSON.stringify(company.calls.at(-1)?.args)}`) && ++pages === 1) company.issues = company.issues.slice(1);
+    };
+    expect(Object.keys((await whole(placeOf('linear', 'Website')))[0]!)).toEqual(['WEB-2', 'WEB-3', 'WEB-4', 'WEB-5', 'WEB-6', 'WEB-7']);
+  });
+
+  it('are not known with the older tools of Linear, nor with those that do not say what a task is a step of', async () => {
+    const place = placeOf('linear', 'Checkout');
+    await connect('linear', 'a browser sign-in');
+    company.odd.toolAnswer = (_tool, args) => (JSON.stringify(args).includes('parentIssue') ? { result: { isError: true, content: [{ type: 'text', text: 'Unknown field parentIssue' }] } } : undefined);
+    expect(await whole(place)).toEqual([undefined]);
+    const open = async () => (await service.get()).workstreams.flatMap(({ issues }) => issues.map(({ issueKey }) => issueKey)).sort();
+    expect(await open()).toEqual(['WEB-1', 'WEB-5']);
+    company.linearStyle = 'old';
+    company.odd = {};
+    company.issues.push(fakeIssue(7, { project: 'Checkout' }));
+    for (const _ of [1, 2, 3, 4]) await readAgain(60);
+    expect(await open()).toEqual(['WEB-1', 'WEB-5', 'WEB-7']);
+    expect(service.whole([place]).size).toBe(0);
+  });
+});
+
+describe('the modules of Plane', () => {
+  const modules: FakeIssue[] = [
+    fakeIssue(1, { project: 'Checkout', modules: ['Beta'] }), fakeIssue(2, { project: 'Checkout', modules: ['Beta', 'Print'], ...done('10') }),
+    fakeIssue(3, { project: 'Checkout', modules: ['Beta'], ...done('02'), archived: true }), fakeIssue(4, { project: 'Checkout', ...done('03'), archived: true }), fakeIssue(5, { project: 'Checkout' }),
+  ];
+  const [checkout, beta, print] = [placeOf('plane', 'Checkout'), `plane:planeModules:${fakeId('Beta')}`, `plane:planeModules:${fakeId('Print')}`];
+  const keysOf = (known: (Record<string, SourceIssue> | undefined)[]) => known.map((one) => one && Object.keys(one));
+
+  it.each([['says', false], ['does not say', true]])('are places of their own with a key, when Plane %s them with an item', async (_, hidesModules) => {
+    await connect('plane', 'a key', modules);
+    company.hidesModules = hidesModules;
+    const known = await whole(checkout, beta, print);
+    expect(keysOf(known)).toEqual([['WEB-4', 'WEB-5'], ['WEB-1', 'WEB-2', 'WEB-3'], ['WEB-2']]);
+    expect(known[1]!['WEB-3'].milestone).toEqual({ id: fakeId('Beta'), name: 'Beta' });
+    expect(known[0]!['WEB-4'].milestone).toBeNull();
+  });
+
+  it('are on each task with a browser sign-in, the archived ones too', async () => {
+    await connect('plane', 'a browser sign-in', modules);
+    const [all] = await whole(checkout);
+    expect(Object.values(all!).map(({ milestone }) => milestone?.name)).toEqual(['Beta', 'Beta', 'Beta', undefined, undefined]);
+    expect(await whole(beta)).toEqual([undefined]);
+    // A module that Plane does not give costs the count nothing.
+    company.issues = company.issues.map((one) => (one.key === 'WEB-5' ? { ...one, trashed: true } : one));
+    refused = { isIt: (request) => request.startsWith('module '), status: 403 };
+    await readAgain();
+    expect(Object.values(byKey(service.whole([checkout]).get(checkout))!).map(({ milestone }) => milestone)).toEqual([null, null, null, null]);
+  });
+
+  it('make a project unknown when Plane cannot tell which of them an archived task is in', async () => {
+    await connect('plane', 'a key', modules);
+    company.hidesModules = true;
+    const answer = company.odd.keyAnswer!;
+    // An older server takes no notice of a search.
+    company.odd.keyAnswer = (url, body) => {
+      url.searchParams.delete('pql');
+      return answer(url, body);
+    };
+    expect(await whole(checkout, beta)).toEqual([undefined, undefined]);
+  });
+
+  it.each([['nothing by itself', 0, 4], ['what is over', 3, null]])('and an older Plane without a list of the archived tasks: a project that archives %s', async (_, archiveIn, count) => {
+    const open = modules.filter(({ archived }) => !archived).map((one) => ({ ...one, modules: [] }));
+    await connect('plane', 'a key', [...open, fakeIssue(6, { project: 'Checkout', ...done('09') })]);
+    const answer = company.odd.keyAnswer!;
+    company.odd.keyAnswer = (url, body) => {
+      const project = { id: fakeId('Checkout'), name: 'Checkout', identifier: 'WEB', archive_in: archiveIn };
+      if (url.pathname.endsWith('/projects/')) return Response.json({ results: [project] });
+      return url.pathname.endsWith('/archived-work-items/') ? new Response('{}', { status: 404 }) : answer(url, body);
+    };
+    const [all] = await whole(checkout);
+    expect(all ? Object.keys(all).length : null).toBe(count);
   });
 });

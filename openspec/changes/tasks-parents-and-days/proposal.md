@@ -20,5 +20,5 @@ A workstream is to show how far it is, and which smaller builds are in it. Dusk 
 
 - `server/src/workstreams/whole.ts`, new: the tasks of a project from its first day on. `service.ts` and `routes.ts` hand them to the found list, which makes the bars of it in another change.
 - `server/src/workstreams/sources.ts`, `server/src/connectors/sign-in/`, `server/src/collectors/signed-in-trackers.ts`: the new fields, and the reading of whole projects.
-- A browser sign-in in Plane asks with two more calls that only read: the archived work items of a project, and its modules. No new permission.
+- A browser sign-in in Plane asks for more, always only to read: the archived work items of a project, its modules with what is in them, and how many work items each project has. No new permission.
 - No change to a screen, to settings or to the database.

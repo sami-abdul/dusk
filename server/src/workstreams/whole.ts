@@ -70,7 +70,7 @@ export const AGAIN_MS = 6 * 3_600_000;
 const PROJECT_REST_MS = 10 * 60_000;
 export const TRACKER_REST_MS = 60_000;
 const MOST_TRACKER_REST_MS = 3_600_000;
-/** So many projects in a row that do not come say something of the tracker, so the others wait for the next time. */
+/** So many projects in a row that do not come say something of the tracker, so the others wait a little. */
 const MOST_REFUSED = 3;
 /** A project that nobody asked about for this long is not read again. */
 const WISH_MS = 24 * 3_600_000;
@@ -159,6 +159,7 @@ class Account {
         this.tell(TELL_MS);
       }
       this.failures = 0;
+      if (refused === MOST_REFUSED) this.restsUntil = deps.now() + TRACKER_REST_MS;
     } catch (err) {
       if (err instanceof AccountGoneError) this.isOver = true;
       if (this.isOver) return;
