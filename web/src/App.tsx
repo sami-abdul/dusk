@@ -229,7 +229,7 @@ function NavItem({
           role="img"
           aria-label={dot}
           data-nav-dot
-          className={`z-10 size-2 shrink-0 rounded-full bg-[var(--done)] ${row ? 'relative mr-[5px]' : 'absolute top-1.5 left-1/2 ml-2'}`}
+          className={`z-10 size-2 shrink-0 rounded-full bg-[var(--done)] ring-1 ring-[var(--ok)] ${row ? 'relative mr-[5px]' : 'absolute top-1.5 left-1/2 ml-2'}`}
         />
       )}
     </AnimatePresence>

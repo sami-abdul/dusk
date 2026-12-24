@@ -16,9 +16,8 @@ export function useWordsBack(rows: readonly FoundWorkstream[], cards: readonly I
       if (!stopped || request.to !== 'finished' || rows.some(({ finished }) => finished.some((piece) => finishedCardId(piece) === cardId))) continue;
       const card = cards?.find(({ status, threadId }) => status === 'open' && threadId === threadOfFinished(cardId));
       if (!card) continue;
-      for (const message of take(id, true)) {
-        if (message.request.to === 'finished') appendVoiceTranscriptToStoredCardDraft(card.id, card.askMessageId ?? null, message.request.message, wordsAsked(card));
-      }
+      const words = take(id, true).flatMap((message) => (message.request.to === 'finished' ? message.request.message : []));
+      appendVoiceTranscriptToStoredCardDraft(card.id, card.askMessageId ?? null, words.join('\n\n'), wordsAsked(card));
     }
   }, [messages, rows, cards]);
 }

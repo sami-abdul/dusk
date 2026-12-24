@@ -1,11 +1,11 @@
 import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installBrowser, mount } from '@/components/comms/__tests__/harness';
-import { answer, group, row } from '@/lib/__tests__/work-builders';
+import { answer, group, piece, row } from '@/lib/__tests__/work-builders';
 import { ApiError } from '@/lib/api';
 import * as api from '@/lib/found-workstreams-api';
 import type { WorkstreamsAnswer, WorkstreamsChanged } from '@/lib/types';
-import { describeWork, dismissWork, moveWork, pinWork } from '@/lib/workstreams-changes';
+import { describeWork, dismissWork, looksGood, moveWork, pinWork } from '@/lib/workstreams-changes';
 import type { Commit } from '../useFoundWork';
 import { useWorkChanges, type WorkNote } from '../useWorkChanges';
 
@@ -197,4 +197,37 @@ it('brings a dismissed one back by its note, also when texts were saved meanwhil
   await act(async () => notes[0]!.undo!());
   await settle();
   expect([undone.mock.calls, restoring.mock.calls, groupOfShop(), notes.at(-1)]).toEqual([[['dismissed']], [['shop']], 'north', null]);
+});
+
+it('knows when the way back from a change is gone: with its note, or with the next one, and not when it was taken back', async () => {
+  vi.mocked(api.seenFinished).mockResolvedValue({ ...list, undo: 'good' });
+  sent.mockResolvedValue({ ...inLumen, undo: 'moved' });
+  undone.mockResolvedValue(list);
+  const good = async () => {
+    const over = vi.fn();
+    await act(async () => void (await view.now().make({ ...looksGood(piece('flow', 'The booking flow')), over })));
+    return over;
+  };
+  const byItself = await good();
+  const { onGone } = notes.at(-1)!;
+  expect(byItself).not.toHaveBeenCalled();
+  onGone!();
+  onGone!();
+  expect(byItself).toHaveBeenCalledTimes(1);
+
+  const byTheNext = await good();
+  await act(async () => void (await view.now().make(moveWork(shop, lumen))));
+  expect(byTheNext).toHaveBeenCalledTimes(1);
+
+  const back = await good();
+  await act(async () => expect(await notes.at(-1)!.undo!()).toBeNull());
+  expect(back).not.toHaveBeenCalled();
+
+  // It was too late for that, so the change stays, and says so until that note has gone
+  const late = await good();
+  undone.mockRejectedValueOnce(new ApiError('This can no longer be taken back.', 404));
+  await act(async () => void (await notes.at(-1)!.undo!()));
+  expect([notes.at(-1)!.title, late.mock.calls.length]).toEqual(['This could not be taken back', 0]);
+  notes.at(-1)!.onGone!();
+  expect(late).toHaveBeenCalledTimes(1);
 });

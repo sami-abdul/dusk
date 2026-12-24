@@ -137,6 +137,12 @@ add('High pill on active surface row', '--u-high-ink', ['--surface', '--active',
 add('Normal pill on active surface row', '--u-normal-ink', ['--surface', '--active', '--u-normal-soft']);
 add('Low pill on active surface row', '--u-low-ink', ['--surface', '--active', '--u-low-soft']);
 
+// What an agent finished, on the Workstreams page. The highlight of the mouse lies under its row, and a chosen one has the wash twice
+for (const layers of [['--done-soft'], ['--hover', '--done-soft'], ['--done-soft', '--done-soft']]) {
+  for (const ink of ['--ink', '--ink-secondary']) add(`${ink} of finished work`, ink, ['--surface', ...layers]);
+}
+add('Done, its number and Looks good', '--on-done', ['--done']);
+
 // Buttons
 add('primary button label', '--primary-foreground', ['--primary']);
 add('brand button label', '--on-brand', ['--brand']);

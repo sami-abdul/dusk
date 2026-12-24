@@ -1,6 +1,6 @@
 import { NO_BUILDS } from '@dusk/shared';
 import type {
-  DashboardSnapshot, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, InboxCard, ReviewPill, WorkGroup, WorkPlace, WorkstreamsAnswer,
+  DashboardSnapshot, FinishedWork, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, InboxCard, ReviewPill, WorkGroup, WorkPlace, WorkstreamsAnswer,
 } from '@/lib/types';
 
 /** Made-up workstreams for the tests of the Workstreams page. */
@@ -35,6 +35,11 @@ export const answer = (groups: WorkGroup[], workstreams: FoundWorkstream[], more
   groups, workstreams, dismissed: [], unsorted: 0,
   finding: { state: 'done', by: 'plan', plan: 'Studio Max', reason: null, note: null, foundAt: ago(1), missing: [] },
   tools: { configured: ['github', 'linear'], syncedAt: ago(0.05), unavailable: [] }, ...more,
+});
+
+/** Something that an agent finished for the person. */
+export const piece = (id: string, what: string, more: Partial<FinishedWork> = {}): FinishedWork => ({
+  id, threadId: `thread-${id}`, thread: `Thread ${id}`, link: `t3-thread://v2/local/thread-${id}`, machine: 'Studio', what, look: null, url: null, at: ago(1), by: 'plan', ...more,
 });
 
 /** A question of an agent that waits on the person. */

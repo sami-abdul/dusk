@@ -26,29 +26,34 @@ const onSight = (tell: () => void) => {
 };
 const inSight = () => typeof document === 'undefined' || !document.hidden;
 
-/** What the person wrote to the agent, as long as T3 does not have it. */
-function OnItsWay({ messages, card, onEdit }: { messages: readonly Outgoing[]; card: InboxCard; onEdit: (id: string) => void }) {
+/** What the button beside it does. While T3 does not have what the person wrote to the agent, that and how far it is. */
+function BesideGood({ messages, card, onEdit }: { messages: readonly Outgoing[]; card: InboxCard; onEdit: (id: string) => void }) {
   const now = useDeliveryClock(messages);
+  const canReach = useCanReach();
   const [first] = messages;
-  const { state, label, why, busy } = deliveryOf(first, undefined, now, useCanReach());
+  const { state, label, why, busy = false } = first ? deliveryOf(first, undefined, now, canReach) : {};
   const spins = busy && state !== 'failed';
-  const Icon = spins ? Loader2 : DELIVERY_ICONS[state];
+  const Icon = spins || !state ? Loader2 : DELIVERY_ICONS[state];
   const words = messages.length === 1 ? `“${first.text}”` : `${messages.length} messages`;
   return (
-    <div data-work-told={state} className="min-w-0 flex-1 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
-      <p className={cn('flex min-w-0 items-center gap-1.5', state === 'sending' && 'min-h-7')}>
-        <Icon className={cn('size-3 shrink-0', spins && 'motion-safe:animate-spin', state === 'failed' ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]')} strokeWidth={2} aria-hidden />
-        <span className="shrink-0">{label}</span>
-        {state !== 'sending' && <span className="min-w-0 truncate text-[var(--ink)]" {...whenCut(words)}>{words}</span>}
-      </p>
-      {state !== 'sending' && (
-        <>
-          {why && <p className="[overflow-wrap:anywhere]">{why}</p>}
-          <span className="-ml-2 flex flex-wrap">
-            <Button type="button" variant="ghost" disabled={busy} onClick={() => onEdit(first.id)}>Edit</Button>
-            <Button type="button" variant="ghost" disabled={busy} onClick={() => removeMessage(first.id, card, true)}>Remove</Button>
-          </span>
-        </>
+    <div data-work-told={state} className="min-w-0 flex-1 self-center text-[12px] leading-[17px] text-[var(--ink-secondary)]">
+      <div role="status">
+        {state ? (
+          <>
+            <p className="flex min-w-0 items-center gap-1.5">
+              <Icon className={cn('size-3 shrink-0', spins && 'motion-safe:animate-spin', state === 'failed' ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]')} strokeWidth={2} aria-hidden />
+              <span className="shrink-0">{label}</span>
+              {state !== 'sending' && <span className="min-w-0 truncate text-[var(--ink)]" {...whenCut(words)}>{words}</span>}
+            </p>
+            {state !== 'sending' && why && <p className="[overflow-wrap:anywhere]">{why}</p>}
+          </>
+        ) : <p className="text-[var(--ink-tertiary)]">Takes it off the list. Nothing is sent.</p>}
+      </div>
+      {state && state !== 'sending' && (
+        <span className="-ml-2 flex flex-wrap">
+          <Button type="button" variant="ghost" disabled={busy} onClick={() => onEdit(first.id)}>Edit</Button>
+          <Button type="button" variant="ghost" disabled={busy} onClick={() => removeMessage(first.id, card, true)}>Remove</Button>
+        </span>
       )}
     </div>
   );
@@ -121,11 +126,9 @@ export function WorkDoneFoot({ piece, groupId, onGood, onLeave, snapshot, onSnap
       }}
       className="shrink-0 border-t border-[var(--hairline)] px-3 pt-2.5 pb-[max(12px,env(safe-area-inset-bottom))]"
     >
-      <div role="status" className="mb-2.5 flex items-start gap-2.5">
+      <div className="mb-2.5 flex items-start gap-2.5">
         <Button type="button" variant="primary" size="default" leadingIcon={Check} disabled={mine.length > 0} data-work-good className="work-good" onClick={onGood}>Looks good</Button>
-        {mine.length > 0
-          ? <OnItsWay messages={mine} card={card} onEdit={(id) => outbox.edit(id, reply)} />
-          : <p className="min-w-0 self-center text-[12px] leading-[16px] text-[var(--ink-tertiary)]">Takes it off the list. Nothing is sent.</p>}
+        <BesideGood messages={mine} card={card} onEdit={(id) => outbox.edit(id, reply)} />
       </div>
       {refused && !reply.askChangedLine && (
         <Banner role="status" status="warning" size="compact" className="mb-2" data-work-refused><BannerTitle>Not sent. {refused}</BannerTitle></Banner>
