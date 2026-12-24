@@ -133,7 +133,7 @@ export function mayHold({ places, apart }: Pick<Work, 'places' | 'apart'>, group
 
 const DONE = new Set(['completed', 'cancelled']);
 const timeOf = (at: string | null | undefined) => (at ? Date.parse(at) || 0 : 0);
-const pullId = (url: string) => url.trim().toLowerCase().replace(/[/?#]+$/, '');
+const pullId = (url: string) => url.trim().toLowerCase().replace(/(?<![/?#])[/?#]+$/, '');
 export const repositoryId = (key: string) => `repository:${key.toLowerCase()}`;
 /** The place of a T3 project: its repository, or the project itself. */
 export const projectPlace = (environmentId: string, { id, repository }: Pick<WorkProject, 'id' | 'repository'>) =>
