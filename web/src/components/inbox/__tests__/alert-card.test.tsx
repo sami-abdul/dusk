@@ -8,7 +8,7 @@ import { linkedMachine, setupMap } from '@/components/onboarding/__tests__/fixtu
 import {
   byAttr, call, click, findAll, hasAttr, json, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted, type Props,
 } from '@/components/onboarding/__tests__/harness';
-import { MACHINES_MOVING_MS } from '@/hooks/use-machines';
+import { MACHINES_MOVING_MS, MACHINES_RECHECK_MS } from '@/hooks/use-machines';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
@@ -238,14 +238,29 @@ describe('the card of a machine that can be connected', () => {
     expect(hasAttr(part.view(), 'data-alert-fix')).toBe(false);
   });
 
-  it('says what keeps it away with the one button that helps, and what the server said to a press', async () => {
-    answers = [studio({ state: 'asleep', reason: 'Asleep, offline, or T3 is closed there.' })];
+  it('shows a press at once, also before the server has said how the machine stands', async () => {
+    answers = [new Promise(() => undefined), new Promise(() => undefined)];
+    const part = await connecting();
+    await click(button(part));
+    expect(button(part)).toMatchObject({ children: 'Connecting…', loading: true });
+    expect(sent.at(-1)).toEqual({ url: '/api/environments/connect', body: { environmentIds: ['env-studio'] } });
+  });
+
+  it('says what keeps it away, as long as that is so, with the one button that helps, and what the server said to a press', async () => {
+    vi.useFakeTimers();
+    const away = { state: 'asleep', reason: 'Asleep, offline, or T3 is closed there.' } as const;
+    answers = [studio(away), studio(), studio(away)];
     const asleep = await connecting();
-    expect([button(asleep).children, said(asleep)]).toEqual(['Try again', 'Asleep, offline, or T3 is closed there.']);
-    answers = [reply({ error: 'Needs T3 open on this device.' }, 404)];
+    expect([button(asleep).children, said(asleep)]).toEqual(['Try again', away.reason]);
+    for (const now of [['Connect', ''], ['Try again', away.reason]]) {
+      await call(() => vi.advanceTimersByTimeAsync(MACHINES_RECHECK_MS));
+      await settle();
+      expect([button(asleep).children, said(asleep)]).toEqual(now);
+    }
+    answers = [reply({ error: 'T3 has not listed its machines yet.' }, 404)];
     await click(button(asleep));
     await settle();
-    expect(said(asleep)).toBe('Needs T3 open on this device.');
+    expect(said(asleep)).toBe('T3 has not listed its machines yet.');
 
     answers = [studio({ state: 'refused', fix: 'link', reason: 'Only a link connects it.' })];
     const html = (await connecting()).markup();

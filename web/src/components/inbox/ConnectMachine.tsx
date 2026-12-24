@@ -7,9 +7,10 @@ import { isConnected, isConnecting, machineButton } from '@/lib/machines';
  * under the button, in the words of Connections.
  */
 export function ConnectMachine({ machine: id, className }: { machine: string; className?: string }) {
-  const { machines, note, connect } = useMachines(false);
+  const { machines, pressed, note, connect } = useMachines(true);
   const machine = machines?.find((one) => one.environmentId === id);
-  const connecting = machine !== undefined && isConnecting(machine);
+  // Also before the list is there: the press goes out all the same.
+  const connecting = pressed.includes(id) || (machine !== undefined && isConnecting(machine));
   const label = connecting ? 'Connecting…' : machine ? machineButton(machine) : 'Connect';
   return (
     <>

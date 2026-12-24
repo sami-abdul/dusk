@@ -70,9 +70,10 @@ describe('queue order', () => {
     expect(getUrgencyLevel(answered, NOW)).toBe('normal');
   });
 
-  it('shows an alert as high, and one that only offers something as low', () => {
-    const alert = { kind: 'connector_alert' } as const;
-    expect([card({ ...alert }), card({ ...alert, priority: 'low' }), card({ ...alert, priority: 'low', dueAt: at(1) })]
+  it('shows an alert as high whatever a rule made of it, and an offer as low', () => {
+    const alert = { kind: 'connector_alert', priority: 'low' } as const;
+    const offer = { ...alert, metadata: { checkId: 'connect-machine' } };
+    expect([card({ ...alert, metadata: { checkId: 'connector:github' } }), card(offer), card({ ...offer, dueAt: at(1) })]
       .map((one) => getUrgencyLevel(one, NOW))).toEqual(['high', 'low', 'high']);
   });
 

@@ -645,6 +645,18 @@ describe('Where a code goes', () => {
       // This device used the one code its own command made.
       expect([d.laptop.state.codesTried.length, d.laptop.state.codesTried.includes(link.split('=')[1])]).toEqual([1, false]);
       expect((await dusk.stands('laptop'))?.state).toBe('connected');
+      await dusk.call('PATCH', '/laptop', { enabled: false });
+      expect(await answer(dusk, link)).toEqual([400, `${says} If it is this device's own: Turned off in Connections.`]);
+    });
+
+    it('goes nowhere while one press gives this device what it lacks', async () => {
+      const d = await desk();
+      stored(d.dbPath, d.laptop, ['orchestration:read'], { local: d.laptop.origin });
+      const dusk = await d.open();
+      await dusk.until('laptop', 'read_only');
+      expect(await answer(dusk, `${d.laptop.origin}/pair#token=WRNG2345CDEF`))
+        .toEqual([400, `${says} If it is this device's own, press the button in its row instead.`]);
+      expect(d.laptop.state.codesTried).toEqual([]);
     });
 
     it('goes to T3 on this device while only a link connects it, and a refusal then names both causes', async () => {
@@ -667,7 +679,8 @@ describe('Where a code goes', () => {
       d.runs(CLOSED);
       const dusk = await d.open();
       const link = 'http://127.0.0.1:3773/pair#token=WRNG2345CDEF';
-      expect(await answer(dusk, link)).toEqual([400, `${says} If it is this device's own, open T3 here first.`]);
+      expect(await answer(dusk, link)).toEqual([400,
+        `${says} If it is this device's own: T3 Code is not running on this machine. Open T3 Code, then try again.`]);
       expect(await answer(dusk, link, 'laptop')).toEqual([404, 'T3 Code is not running on this machine. Open T3 Code, then try again.']);
       await dusk.close();
 
@@ -1896,7 +1909,7 @@ describe('A machine that T3 links to and that was left out', () => {
   const done = { status: 'done', note: 'marked_done_in_inbox' };
 
   it('is named in the inbox once it can be reached, quietly and with the press that connects it, and the card then closes', async () => {
-    const { d, dusk, finish } = await settled('unreachable');
+    const { d, studio, dusk, finish } = await settled('unreachable');
     await finish();
     await look(d, dusk);
     expect(offers(dusk)).toEqual([]);
@@ -1920,8 +1933,16 @@ describe('A machine that T3 links to and that was left out', () => {
     await look(d, dusk, 'unreachable');
     expect(offers(dusk)).toEqual([['open', null]]);
 
-    // Connected from Connections instead, while the card was put off.
+    // The press gave reading alone, so the card stays and holds what helps.
     await look(d, dusk, 'reachable');
+    studio.state.codesAllow = ['orchestration:read'];
+    await dusk.press('studio');
+    await dusk.until('studio', 'read_only');
+    await dusk.environments.pressesEnded();
+    expect(offers(dusk)).toEqual([['open', null]]);
+    studio.state.codesAllow = null;
+
+    // Connected from Connections instead, while the card was put off.
     await put(dusk, { status: 'snoozed', snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() });
     await dusk.press('studio');
     await vi.waitFor(() => expect(offers(dusk)).toEqual([['done', 'machine_connected']]), PATIENT);
@@ -1976,9 +1997,13 @@ describe('A machine that T3 links to and that was left out', () => {
     // T3 is closed when Dusk starts, and names no machine.
     d.runs(1024);
     const again = await d.open();
+    const pressed = async () => { const { status, body } = await again.press('studio'); return [status, body.error]; };
+    expect(await pressed()).toEqual([404, 'T3 has not listed its machines yet. Open it if it is closed, then try again.']);
+    await again.call('PATCH', '/laptop', { enabled: false });
+    expect(await pressed()).toEqual([404, 'This device is turned off in Connections. Turn it on there, then try again.']);
+    await again.call('PATCH', '/laptop', { enabled: true });
     await again.environments.checkLocal();
     expect(offers(again)).toEqual([['open', null]]);
-    expect(await again.press('studio')).toMatchObject({ status: 404, body: { error: 'Needs T3 open on this device.' } });
 
     d.runs();
     await again.call('POST', '/probe-all');

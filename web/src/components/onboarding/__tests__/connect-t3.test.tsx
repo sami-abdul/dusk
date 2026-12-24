@@ -763,7 +763,7 @@ describe('step 2 in setup', () => {
 
 describe('the list of machines', () => {
   const machines = (over: Partial<Machines> = {}): Machines => ({
-    machines: [here, studio], looking: false, tailscale: true, lost: false, note: null, scanning: false,
+    machines: [here, studio], pressed: [], looking: false, tailscale: true, lost: false, note: null, scanning: false,
     connect: vi.fn(), scan: vi.fn(), reload: vi.fn(), pair: vi.fn(async () => 'Connected Studio.'), ...over,
   });
   const focus = vi.fn();
@@ -889,7 +889,7 @@ describe('pairing with a link or a code', () => {
 describe('the connect screen', () => {
   it('says what connecting does, and offers a pairing link only in a first run', async () => {
     const machines: Machines = {
-      machines: [here], looking: false, tailscale: true, lost: false, note: null, scanning: false,
+      machines: [here], pressed: [], looking: false, tailscale: true, lost: false, note: null, scanning: false,
       connect: vi.fn(), scan: vi.fn(), reload: vi.fn(), pair: vi.fn(async () => ''),
     };
     const props = {

@@ -96,6 +96,10 @@ export function getNearestDueMs(card: DueCard, nowMs = Date.now()): number | nul
   return effectiveDeadline(card, nowMs).ms;
 }
 
+/** Cards that offer something and tell of no fault: a plan for tidying, or a machine to connect. Whoever wants none of it may be done with them. */
+const OFFERS = new Set<unknown>(['pick-tidying-plan', 'maintenance-plan', 'connect-machine']);
+export const isOffer = ({ metadata }: Partial<Pick<InboxCard, 'metadata'>>) => OFFERS.has(metadata?.checkId);
+
 export function getUrgencyLevel(
   card: Partial<Pick<InboxCard, 'askMessageId' | 'metadata'>> & Pick<InboxCard, 'priority' | 'kind' | 'dueAt' | 'items'>,
   nowMs = Date.now()
@@ -106,7 +110,8 @@ export function getUrgencyLevel(
   const dueMs = getNearestDueMs(card, nowMs);
   if (
     card.priority === 'high' ||
-    (card.kind === 'connector_alert' && card.priority !== 'low') ||
+    // A fault stays high, also when a rule lowers everything from its tool.
+    (card.kind === 'connector_alert' && !(card.priority === 'low' && isOffer(card))) ||
     card.kind === 'failed_run' ||
     (dueMs !== null && dueMs - nowMs <= 6 * 3600 * 1000)
   ) {

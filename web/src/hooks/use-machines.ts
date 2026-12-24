@@ -20,6 +20,8 @@ export const MACHINES_MOVING_MS = 1_000;
 export interface Machines {
   /** Every machine this app can see, this device first. Null until the server has answered. */
   machines: readonly SetupMapMachine[] | null;
+  /** The machines pressed here that the server has not answered for yet. In the list they show as connecting. */
+  pressed: readonly string[];
   /** T3 is still being asked which machines it links to. */
   looking: boolean;
   /** Tailscale is on where this app runs, so `scan` can find more, or this page has looked before. */
@@ -45,7 +47,6 @@ const connecting: MachineConnection = { state: 'connecting', route: null, reason
  */
 export function useMachines(open: boolean, api: MachinesApi = environmentsApi): Machines {
   const [map, setMap] = useState<SetupMap | null>(null);
-  /** Pressed here, and not yet confirmed by the server. They show as connecting at once. */
   const [pressed, setPressed] = useState<readonly string[]>([]);
   const [lost, setLost] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -138,5 +139,5 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   const machines = useMemo(() => (map && pressed.length
     ? map.machines.map((m) => (pressed.includes(m.environmentId) ? { ...m, connection: connecting } : m))
     : map?.machines ?? null), [map, pressed]);
-  return { machines, looking: map?.looking ?? false, tailscale: looked || (map?.tailscale ?? false), lost, note, scanning, connect, scan, reload, pair };
+  return { machines, pressed, looking: map?.looking ?? false, tailscale: looked || (map?.tailscale ?? false), lost, note, scanning, connect, scan, reload, pair };
 }

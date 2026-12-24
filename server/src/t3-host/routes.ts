@@ -19,7 +19,7 @@ import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCrede
 import { EnvironmentAggregator, listState } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { ConnectOffers } from './connect-offers.js';
-import { Connector, hasTailscale, onTailscale, SAY } from './connector.js';
+import { Connector, hasTailscale, onTailscale } from './connector.js';
 import { scoped, shownAsk, whyClosed } from './linked-cards.js';
 import type { LinkedSource } from './linked-source.js';
 import { t3Health } from './machine-health.js';
@@ -352,8 +352,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const known = localAdapter()?.host.enabled && listsLinks();
     const closed = offers.close((id) => {
       const machine = hosts.get(id);
-      // Connected by a press that still runs, it closes when that ends.
-      if (machine) return connector.paired(machine).state === 'connecting' ? null : 'machine_connected';
+      // One that can only be read, or that slept before it was there, keeps its card with what helps.
+      if (machine) return connector.paired(machine).state === 'connected' ? 'machine_connected' : null;
       return known && !linked.some((link) => link.environmentId === id) ? 'no_longer_linked' : null;
     });
     // While setup runs, its own list says so.
@@ -588,22 +588,24 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   /**
    * This device's ID, for an address on the loopback that the person gave. T3 makes a link with one where it has no better,
    * and it works only on the machine it was made on. So its code goes to T3 on this device only when it may be meant for that:
-   * it was given for this device, or this device needs a link. Any other is refused with what helps, before it is tried.
+   * it was given for this device, or nothing but a link connects this device. Any other is refused with what helps, before it is tried.
    */
   async function ownAddress(to: Target, { link, environmentId: wanted }: Extract<PairRequest, { mode: 'direct' }>): Promise<string> {
-    const refuse = (own = '') => onlyThere(link ? 'link' : 'address', t3InstallState(config) !== 'not_installed', own);
+    const refuse = (own = '') => onlyThere(link ? 'link' : 'address', t3InstallState(config) !== 'not_installed', own && ` If it is this device's own${own}`);
     if (wanted && wanted !== config.t3EnvironmentId) throw refuse();
     if (!wanted) {
       const adapter = localAdapter();
-      const { state, fix } = adapter ? connector.paired(adapter) : await connector.here();
-      if (!fix) throw refuse();
-      if (state === 'ready') throw refuse(" If it is this device's own, press Connect instead.");
+      const { state, reason, fix } = adapter ? connector.paired(adapter) : await connector.here();
+      if (state === 'ready') throw refuse(', press Connect instead.');
+      if (state === 'asleep' || !fix) throw refuse(reason ? `: ${reason}` : '');
+      // Without its command, T3 here takes a link alone.
+      if (fix === 'press' && !localCredentialProblem(config)) throw refuse(', press the button in its row instead.');
     }
     const local = await discover(signal(3500)).catch((error: unknown) => {
       if (wanted) throw error;
       return null;
     });
-    if (!local) throw refuse(" If it is this device's own, open T3 here first.");
+    if (!local) throw refuse(', open T3 here first.');
     if (to.origin.replace('://localhost', '://127.0.0.1') !== local.target.origin) throw refuse();
     return local.info.environmentId;
   }
@@ -944,7 +946,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       for (const id of ids) {
         if (id === config.t3EnvironmentId || hosts.has(id) || seen.has(id)) continue;
         // A card in the inbox can name one before T3 did in this run.
-        throw new HostError(listsLinks() ? 'Machine not found.' : SAY.local, 404);
+        throw new HostError(listsLinks() ? 'Machine not found.'
+          : localAdapter()?.host.enabled === false ? 'This device is turned off in Connections. Turn it on there, then try again.'
+            : 'T3 has not listed its machines yet. Open it if it is closed, then try again.', 404);
       }
       for (const id of ids) void connector.connect(id, seen.get(id));
       return setupMap();

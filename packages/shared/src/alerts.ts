@@ -1,5 +1,5 @@
 import { BRAND } from './brand.js';
-import { isTrackerAuthError, planMachine } from './sorting.js';
+import { isOffer, isTrackerAuthError, planMachine } from './sorting.js';
 import type { HealthCheck, InboxCard } from './types.js';
 
 /**
@@ -181,14 +181,12 @@ export function isHostAlert(card: Pick<InboxCard, 'source' | 'metadata'>): boole
   return card.source === 'health' || pairsAgain(card);
 }
 
-/** Cards that offer something and tell of no fault: a plan for tidying, or a machine to connect. Whoever wants none of it may be done with them. */
-const OFFERS = new Set<unknown>(['pick-tidying-plan', 'maintenance-plan', 'connect-machine']);
 /** Alerts that say only that nothing new came, or that some plan is signed out. Nobody can tell a fault there from something the person no longer uses. */
 const UNSURE = new Set<unknown>(['connector:whatsapp-bridge', 'wattson:stale', 'wattson:logins']);
 
 /** Whether the card closes once its cause is gone. */
 export function closesByItself(card: Pick<InboxCard, 'source' | 'metadata'>): boolean {
-  return isHostAlert(card) && !OFFERS.has(card.metadata.checkId);
+  return isHostAlert(card) && !isOffer(card);
 }
 
 /**
