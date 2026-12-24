@@ -29,4 +29,5 @@ An update from a version older than this one still shows the old words once: the
 - `web/src/App.tsx`, `web/src/components/away/AwayStrip.tsx`, `web/src/components/away/away.css`, `web/src/components/AutomationSettingsView.tsx`, `web/src/hooks/useVoiceRecorder.ts`.
 - `web/shell/away.html`, `web/vite/brand-shell.ts`.
 - `scripts/lib/update.mjs`, `README.md`, `DESIGN.md`, `docs/running.md`.
-- The tests of these parts, with `server/src/__tests__/fixtures/small-product.ts`, and the two checks with the real program, `scripts/e2e-smoke.mjs` and `scripts/ci/try-commands.mjs`.
+- The tests of these parts: `server/src/__tests__/about.test.ts`, `server/src/__tests__/live-pages.test.ts`, `server/src/__tests__/update-command.test.ts`, `server/src/__tests__/fixtures/small-product.ts`, `web/src/lib/__tests__/away.test.tsx`, `web/src/lib/__tests__/location-links.test.tsx`, `web/src/lib/__tests__/newest-page.test.tsx` (new).
+- The two checks with the real program, `scripts/e2e-smoke.mjs` and `scripts/ci/try-commands.mjs`.
