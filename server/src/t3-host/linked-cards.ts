@@ -4,7 +4,7 @@ import { asCollectedText, parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
-import { pushKey, runKey } from '../services/push.js';
+import { askPushAlias, pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 import { isPlaceholder, onOneRun, sameFailure, time, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
@@ -191,13 +191,15 @@ export class LinkedCards {
     }, { card, askedAgain });
     this.asks.filed(ask.id, filed.card.id);
     // An earlier version named the card by its ask. An ask that alerted then, or before this inbox kept
-    // every ask, is no news, nor is a card that was worded anew. Nor is what waited on another machine
-    // before that machine was connected, where dozens can wait at once.
-    const old = time(ask.askAt) <= this.oldUntil || this.store.hasPushBeenSent(ask.id + ':' + ask.askAt)
-      || (ask.environmentId !== this.config.t3EnvironmentId && time(ask.askAt) < time(machine.addedAt));
+    // every ask, is no news, nor is a card that was worded anew.
+    const old = time(ask.askAt) <= this.oldUntil || this.store.hasPushBeenSent(ask.id + ':' + ask.askAt);
     if (old || alerted) this.store.markPushSent(pushKey(filed.card), filed.card.id);
+    // Nor is what waited on another machine before the person connected that, where dozens can wait at
+    // once. This holds for the ask alone: when the agent asks the same again later, the card alerts.
+    const waited = ask.environmentId !== this.config.t3EnvironmentId && time(ask.askAt) < time(machine.addedAt);
+    if (waited) this.store.markPushSent(askPushAlias(filed.card, this.config.t3EnvironmentId)!, filed.card.id);
     result.changed ||= filed.changed || Boolean(back);
-    if (filed.isNew && filed.card.status === 'open' && !old) result.opened.push(filed.card);
+    if (filed.isNew && filed.card.status === 'open' && !old && !waited) result.opened.push(filed.card);
     return 0;
   }
 

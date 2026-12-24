@@ -565,9 +565,12 @@ describe('A machine that was paired before', () => {
     await dusk.call('POST', '/probe-all');
     await dusk.until('studio', 'refused');
     expect(await dusk.stands('studio')).toEqual({ state: 'refused', route: null, reason: 'Its T3 ended this connection.', fix: 'press' });
+    const pressed = Date.now();
     await dusk.press('studio');
     await dusk.until('studio', 'connected');
     expect((await dusk.reply('studio')).status).toBe(200);
+    // It counts as connected from then on, so what its agents asked in between alerts nobody.
+    expect(Date.parse((await dusk.environment('studio'))!.addedAt)).toBeGreaterThanOrEqual(pressed);
   });
 
   it('still takes a pairing link when T3 dropped its link and a press finds that out', async () => {
@@ -635,6 +638,22 @@ describe('A machine that was paired before', () => {
     await dusk.until('studio', 'connected');
     expect((await dusk.environment('studio'))?.routes.map((r) => r.origin)).toEqual([TAILSCALE]);
     expect(studio.state.sockets).toBe(sockets + 1);
+  });
+
+  it('is not paired again by a press while its thread list is on its way, which would start the list over', async () => {
+    const d = await desk();
+    Object.assign(PRESS_BOUNDS, { onlineMs: 200 });
+    const dusk = await d.open();
+    await dusk.press('laptop');
+    await dusk.until('laptop', 'connected');
+    const { sockets } = d.laptop.state;
+    // T3 starts again and needs longer for its list than a press waits.
+    d.laptop.state.shellDelayMs = 1_200;
+    d.laptop.drop();
+    await vi.waitFor(() => expect(d.laptop.state.sockets).toBe(sockets + 1), PATIENT);
+    await dusk.press('laptop');
+    await dusk.until('laptop', 'connected');
+    expect(d.laptop.state.sockets).toBe(sockets + 1);
   });
 
   it('is not signed out while T3 has taken its pairing on one address, whatever it said on another', async () => {

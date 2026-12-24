@@ -744,6 +744,18 @@ describe('The first list of a machine', () => {
     await vi.waitFor(() => expect(inbox.alerts.map((id) => id.split('/')[1])).toContain('totals'), { timeout: 5000 });
     await later();
     expect(inbox.alerts).toHaveLength(1);
+
+    // The agent asks again what waited before, word for word. The card stays, and it rings once.
+    t3.hold({ ...t3.rows.get('colour')!, updatedAt: at(7) }, [
+      said('ask-colour', 'assistant', NEEDS('pick a colour'), 1), said('ask-again', 'assistant', NEEDS('pick a colour'), 7)]);
+    t3.send(t3.updated(t3.rows.get('colour')!));
+    await vi.waitFor(() => expect(inbox.asks()).toMatchObject({ 'colour/ask-again': 'open' }), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await vi.waitFor(() => expect(inbox.alerts.map((id) => id.split('/')[1])).toEqual(['totals', 'colour']), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await later();
+    expect(inbox.alerts).toHaveLength(2);
+    expect(await inbox.cards()).toEqual(['colour', 'import', 'labels', 'totals']);
   }, 20_000);
 
   it('is given up when nothing more of it came for a minute', async () => {
@@ -941,6 +953,8 @@ describe('A machine whose T3 is newer', () => {
     t3.send(t3.updated({ ...t3.rows.get('colour')!, title: 'Header colour, lighter', updatedAt: at(5) }));
     await inbox.shows('Header colour, lighter');
     expect([await inbox.cards(), t3.state.sockets]).toEqual([['colour'], 1]);
+    // The stand-in answers the check without naming itself.
+    expect(await inbox.call('POST', '/environments/studio/test-dispatch')).toMatchObject({ status: 200, body: { canDispatch: true } });
   }, 20_000);
 
   it('keeps the providers it named when later news of them cannot be read', async () => {
@@ -950,7 +964,8 @@ describe('A machine whose T3 is newer', () => {
     const inbox = await dusk(t3);
     const providers = async () => (await inbox.feed()).providers.map((p) => p.instanceId);
     await vi.waitFor(async () => expect(await providers()).toEqual(['claudeAgent']), { timeout: 5000 });
-    t3.sendSettings({ type: 'providerStatuses', payload: { providers: { claudeAgent: {} } } });
+    t3.sendSettings({ type: 'providerStatuses', payload: { providers: { claudeAgent: {} } } },
+      { type: 'providerStatuses', payload: { providers: [{ claudeAgent: {} }] } });
     t3.send(t3.updated({ ...t3.rows.get('colour')!, title: 'Header colour, lighter', updatedAt: at(5) }));
     await inbox.shows('Header colour, lighter');
     expect(await providers()).toEqual(['claudeAgent']);

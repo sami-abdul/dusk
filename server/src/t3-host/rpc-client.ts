@@ -312,7 +312,9 @@ export class RpcClient {
     const { environment, providers, directEndpoints } = config.parse(event.type === 'snapshot' ? event.config : event.payload);
     if (environment && environment.environmentId !== this.options.environmentId) throw offline();
     if (event.type === 'snapshot') this.configReady = true;
-    if (providers) this.options.onEvent({ type: 'catalog', providers: providers.flatMap((p) => provider.safeParse(p).data ?? []) });
+    const known = providers?.flatMap((p) => provider.safeParse(p).data ?? []);
+    // A list of which nothing can be read says nothing, so the providers known before stay.
+    if (known && (known.length || !providers?.length)) this.options.onEvent({ type: 'catalog', providers: known });
     if (directEndpoints) this.options.onDiscovery?.(directEndpoints.flatMap((e) => endpoint.safeParse(e).data ?? []));
   }
 
@@ -513,8 +515,9 @@ export class RpcClient {
   }
 
   async check() {
-    const info = z.object({ environment: z.object({ environmentId: z.string() }) }).parse(await this.call('server.getConfig', {}));
-    if (info.environment.environmentId !== this.options.environmentId) throw offline();
+    // As on the connection itself, a T3 that names itself in a way not known here still answered.
+    const { environment } = config.parse(await this.call('server.getConfig', {}));
+    if (environment && environment.environmentId !== this.options.environmentId) throw offline();
     return this.canReply;
   }
 

@@ -348,6 +348,9 @@ export class T3HostAdapter {
     }));
   }
 
+  /** T3 has taken a connection, and the machine's thread list is on its way. */
+  get loading() { return this.client?.loading ?? false; }
+
   /** Whether another address may take a route's place. Not once T3 has taken a new connection on it, whose list would start over. */
   private replaceable(route: Route) {
     return route.health === 'offline' && !(route === this.selected && this.client?.open);
