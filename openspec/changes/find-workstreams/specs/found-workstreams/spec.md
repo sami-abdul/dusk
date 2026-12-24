@@ -23,7 +23,7 @@ A repository SHALL be able to belong to several workstreams, and so SHALL a trac
 - **THEN** the group counts it, and neither workstream does
 
 ### Requirement: Calls That Change The List
-The person SHALL be able to rename, pin and dismiss a workstream, to move it to another group, to merge one into another, to move a repository or tracker project to another workstream or to one of its own, and to add, rename and hide groups. Each call SHALL answer with the whole list as it is afterwards, and the live stream SHALL say that the list changed. A call for something that is no longer in the list SHALL answer with status 404 and say so. A name SHALL NOT be empty, longer than 60 characters, or hold characters that nobody can see. Hiding a group SHALL hide it in Settings and on every other screen too, and the other way round.
+The person SHALL be able to rename, pin and dismiss a workstream, to move it to another group, to merge one into another, to move a repository or tracker project to another workstream or to one of its own, and to add, rename and hide groups. Each call SHALL answer with the whole list as it is afterwards, and the live stream SHALL say that the list changed. A call for something that is no longer in the list SHALL answer with status 404 and say so, except that dismissing one that is gone SHALL answer with the list. A name SHALL NOT be empty, longer than 60 characters, or hold characters that nobody can see. Hiding a group SHALL hide it in Settings and on every other screen too, and the other way round.
 
 #### Scenario: Another window merged it away
 - **WHEN** the person renames a workstream that another window merged into another one
@@ -34,7 +34,7 @@ The person SHALL be able to rename, pin and dismiss a workstream, to move it to 
 - **THEN** the call is refused with a reason in words, and the old name stays
 
 ### Requirement: The Person's Own Words
-The person SHALL be able to write a context for every workstream and every group, of up to 2,000 characters with its lines kept. When Dusk sorts, it SHALL count more than titles, repositories and projects, but not more than what the person moved by hand or the settings file names. A context that was written while another window saved a different one SHALL be refused with status 409, and nothing of that call SHALL be kept.
+The person SHALL be able to write a context for every workstream and every group, of up to 2,000 characters with its lines kept. When Dusk sorts, it SHALL count more than titles, repositories and projects, but not more than what the person moved by hand or the settings file names. A call that sends a context SHALL say which text was there before. When another window saved a different one since, the call SHALL be refused with status 409, and nothing of it SHALL be kept.
 
 #### Scenario: Two windows write at once
 - **WHEN** a window sends a context and names the text it saw before, and another window has saved a different one since

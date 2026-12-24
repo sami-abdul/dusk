@@ -215,8 +215,9 @@ export const WORK_CONTEXT_MAX = 2_000;
 interface ContextChange {
   context?: string | null;
   /**
-   * The text that the person saw when they began to write. When another one is stored by then, the change is refused
-   * with status 409 and nothing of it is kept, so that two windows never overwrite each other without a word.
+   * The text that the person saw when they began to write. It has to go with every `context`. When another one is stored
+   * by then, the change is refused with status 409 and nothing of it is kept, so that two windows never overwrite each
+   * other without a word.
    */
   contextWas?: string | null;
 }

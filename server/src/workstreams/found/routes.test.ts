@@ -132,10 +132,12 @@ describe('the calls for found workstreams', () => {
     expect(await write({ context: 'All for\nNorthwind.', contextWas: null })).toBe('All for\nNorthwind.');
     const refused = [409, expect.stringMatching(/^Another window .+\.$/)];
     expect(await write({ context: 'Mine', contextWas: null, name: 'Shop' })).toEqual(refused);
+    // Without a new text there is nothing to write over.
+    expect(await write({ contextWas: null, hidden: false })).toBe('All for\nNorthwind.');
     const again = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], tools: without });
     expect(again.answer().groups[0]).toEqual({ id: 'work', name: 'Work', ...plain, context: 'All for\nNorthwind.' });
     expect(await write({ context: 'Mine', contextWas: 'All for\nNorthwind.' })).toBe('Mine');
-    expect(await write({ context: '  ' })).toBeNull();
+    expect(await write({ context: '  ', contextWas: 'Mine' })).toBeNull();
   });
 
   it('answers with the list when another window dismissed the same one a moment ago', async () => {
