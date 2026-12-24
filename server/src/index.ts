@@ -25,6 +25,7 @@ import { askTextHash, matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
 import { isCut } from '@dusk/shared/long-text';
+import { isOnItsWay } from '@dusk/shared/sorting';
 import { answersFor, answersMark, readQuestions, type T3Answers, type T3Drafts, type ToldAnswer } from '@dusk/shared/t3-asks';
 import { consentFor, KEEP_NOTHING_HEADER, type ReplyFailure } from '@dusk/shared/types';
 import {
@@ -176,6 +177,7 @@ import { registerSignInRoutes, SIGN_IN_OPEN_ROUTE, SIGN_IN_RETURN_ROUTE } from '
 import {
   createLinkedAccountsProvider, linkedItemWorkspace, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
+import { createOutgoingReplies } from './linked-accounts/outgoing.js';
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
@@ -5010,6 +5012,9 @@ export async function createApp(opts?: {
     try {
       const item = store.getCommsById(id);
       if (!item) return reply.code(404).send({ error: 'Comms item not found' });
+      if (body.action === 'archive' && isOnItsWay(item.linkedReply?.outgoing)) {
+        return reply.code(409).send({ error: 'Your reply is on its way there. Take it back first, or wait until it is out.', dispatchFailedBeforeDelivery: true });
+      }
 
       const isDraft = item.direction === 'outbound_draft';
       if (body.action === 'dismiss' || body.action === 'undismiss') {
@@ -5819,7 +5824,15 @@ export async function createApp(opts?: {
   };
   oauthCallbackCorrelated = (connectorId, state, cookie) =>
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
-  connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
+  const delivery = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
+  connectorRuntime.deliverReply = delivery.deliver;
+  const outgoing = createOutgoingReplies({
+    store, delivery, changed: () => sync.emitSnapshot(), undoMs: opts?.linkedAccounts?.undoMs,
+  });
+  connectorRuntime.outgoing = outgoing;
+  // Only once the page can reach the server, so that an Undo from before a restart is in time. A server that cannot
+  // listen, because another one runs here, leaves that one's replies alone.
+  app.addHook('onListen', async () => outgoing.resume());
   registerConnectorRoutes(app, connectorRuntime);
   registerSignInRoutes(app, connectorRuntime.signIn);
   registerAccessRoutes(app, {
@@ -5894,6 +5907,7 @@ export async function createApp(opts?: {
 
   // Fastify waits for open connections before onClose, including hijacked SSE streams.
   app.addHook('preClose', async () => {
+    outgoing.stop();
     answers.close();
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
@@ -5914,6 +5928,7 @@ export async function createApp(opts?: {
   app.addHook('onClose', async () => {
     automation.close();
     await scheduledRun;
+    await outgoing.settled();
     await sync.close();
     await connectorRuntime.signIn.sessions.close();
     voice.close();
