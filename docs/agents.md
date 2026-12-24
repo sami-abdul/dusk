@@ -1,6 +1,6 @@
 # What your agents write
 
-Dusk reads the last thing an agent wrote in a thread and makes a card when it waits for you. That works with every agent T3 runs, as they are. With a few lines in their instructions the cards say more.
+Dusk reads the last thing an agent wrote in [your threads](t3.md#which-threads-show-up) and makes a card when it waits for you. That works with every agent T3 runs, as they are. With a few lines in their instructions the cards say more.
 
 ## What becomes a card
 
