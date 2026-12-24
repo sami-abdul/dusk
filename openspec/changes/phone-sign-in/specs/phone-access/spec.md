@@ -91,7 +91,7 @@ A sign-in SHALL last while it is used and SHALL end after 90 days without use. I
 
 ### Requirement: Signed-in devices are listed and can be signed out
 
-Settings SHALL list every signed-in phone and browser with a plain name, when it signed in and when it was last used, and SHALL mark the one in use. Signing one out SHALL refuse its next request, close its live updates and stop its alerts at once. It SHALL end every sign-in to a tool that is under way, since the pages of those ask for no sign-in to Dusk. On a copy without an access token it SHALL also keep out the Tailscale device of that sign-in, until it signs in with a new code. Where Tailscale lets the owner's devices in, the question before it SHALL say to remove a lost phone in Tailscale too. The list SHALL hold no text that a browser sent. The server SHALL ask the rule again right before a request acts, and a request SHALL have five minutes to arrive. Browsers that signed up for alerts before they had a sign-in of their own SHALL go on getting them, and the list SHALL say how many there are, with a button that ends those alerts.
+Settings SHALL list every signed-in phone and browser with a plain name, when it signed in and when it was last used, and SHALL mark the one in use. Signing one out SHALL refuse its next request, close its live updates and stop its alerts at once. It SHALL end every sign-in to a tool that is under way, since the pages of those ask for no sign-in to Dusk. On a copy without an access token it SHALL also keep out the Tailscale device of that sign-in, until it signs in with a new code. Where Tailscale lets the owner's devices in, the question before it SHALL say to remove a lost phone in Tailscale too. The list SHALL hold no text that a browser sent. The server SHALL ask the rule again right before a request acts or stores something, and a request SHALL have five minutes to arrive. Browsers that signed up for alerts before they had a sign-in of their own SHALL go on getting them, and the list SHALL say how many there are, with a button that ends those alerts.
 
 #### Scenario: A lost phone
 
@@ -101,8 +101,8 @@ Settings SHALL list every signed-in phone and browser with a plain name, when it
 
 #### Scenario: The rule is asked again
 
-- **WHEN** a request would make a code, answer an agent or change something in a tracker, and its phone is signed out by then
-- **THEN** nothing is made and nothing is sent, and the same answer can still be sent from somewhere else
+- **WHEN** a request would make a code, answer an agent, change something in a tracker, or store a file, a key or a machine, and its phone is signed out by then
+- **THEN** nothing is made, sent or stored, and the same can still be done from somewhere else
 
 #### Scenario: A sign-in to a tool is under way
 

@@ -265,9 +265,9 @@ export class SignInAttempts {
     }
   }
 
-  /** Ends all of them but those that came back already. Their links open nothing, and whoever is on a company's page presses again. */
+  /** Ends all of them: their links open nothing, and whoever is on a company's page presses again. One that came back already runs to its end. */
   endAll(): void {
-    for (const [key, { state }] of this.attempts) if (state !== 'finishing') this.attempts.delete(key);
+    this.attempts.clear();
   }
 
   // ---- What is kept ----

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { AccessState } from '@dusk/shared/types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import { SIGN_IN_SERVICE_IDS, type SignInServiceId } from '../connectors/sign-in/services.js';
 import { pressOnPage } from './fake-company.js';
 import { Browser, HERE, PORT, REMOTE, startSignInApp, words, type SignInApp } from './sign-in-app.js';
@@ -170,18 +171,60 @@ describe('Dusk open from another device', () => {
     expect((await other.ask('POST', `/api/connectors/gitlab/sign-in/${attempt}/return`, { address: back })).status).toBe(401);
   });
 
-  it('ends when a phone is signed out of Dusk, because its link and the way back ask for no session', async () => {
-    await start({ apiToken: TOKEN });
+  /** A phone that is signed in to Dusk with the token, and what signs it out in Settings. */
+  async function phoneIn() {
     const headers = { authorization: `Bearer ${TOKEN}` };
     const phone = new Browser(dusk, REMOTE);
     await phone.ask('POST', '/api/auth/session', { typed: TOKEN });
+    const signOut = async () => {
+      const { signIns } = (await dusk.app.inject({ url: '/api/access', headers })).json() as AccessState;
+      await dusk.app.inject({ method: 'DELETE', url: `/api/access/sign-ins/${signIns[0].id}`, headers });
+    };
+    return { phone, signOut };
+  }
+
+  it('ends when a phone is signed out of Dusk, because its link and the way back ask for no session', async () => {
+    await start({ apiToken: TOKEN });
+    const { phone, signOut } = await phoneIn();
     const { openPath } = await phone.panel('linear');
     const back = await phone.press((await phone.panel('gitlab')).openPath);
-    const { signIns } = (await dusk.app.inject({ url: '/api/access', headers })).json() as AccessState;
-    await dusk.app.inject({ method: 'DELETE', url: `/api/access/sign-ins/${signIns[0].id}`, headers });
+    await signOut();
     expect((await phone.visit(openPath, 'same-origin')).statusCode).toBe(410);
     expect((await phone.visit(back, 'cross-site')).statusCode).toBe(410);
     expect(dusk.companies.gitlab.count('POST /token')).toBe(0);
+  });
+
+  it('leaves no link that works to a phone whose sign-in fails while it is signed out', async () => {
+    await start({ apiToken: TOKEN });
+    const { phone, signOut } = await phoneIn();
+    const { gitlab } = dusk.companies;
+    const back = await phone.press((await phone.panel('gitlab')).openPath);
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => { answer = resolve; });
+    gitlab.odd = { wait: () => answered, status: { token: { status: 500 } } };
+    const page = phone.visit(back, 'cross-site');
+    await vi.waitFor(() => expect(gitlab.count('POST /token')).toBe(1));
+    await signOut();
+    answer();
+    const { body } = await page;
+    expect(body).toContain('GitLab is not connected');
+    const again = /href="([^"]+)"/.exec(body)![1].replaceAll('&amp;', '&');
+    expect((await phone.visit(again, 'same-origin')).statusCode).toBe(410);
+  });
+
+  it('nor is a key stored for a phone that is signed out while the company checks it', async () => {
+    let answer!: () => void;
+    await start({ apiToken: TOKEN, keyChecked: new Promise<void>((resolve) => { answer = resolve; }) });
+    const { phone, signOut } = await phoneIn();
+    const connecting = phone.useKey('linear');
+    await vi.waitFor(() => expect(dusk.keyed).toHaveLength(1));
+    await signOut();
+    answer();
+    expect(await connecting).toEqual({ status: 409, body: { error: SIGNED_OUT_UNSAVED } });
+    const { phone: other } = await phoneIn();
+    expect((await other.connector('linear')).status).toBe('disconnected');
+    expect((await other.useKey('linear')).status).toBe(200);
+    expect((await other.connector('linear')).status).toBe('connected');
   });
 
   it("without a token, somebody else's device on the same tailnet gets no link, and the two pages do nothing for it", async () => {

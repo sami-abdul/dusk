@@ -6,6 +6,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentView, MachineConnection, SetupMap, SetupMapMachine } from '@dusk/shared/types';
+import { SIGNED_OUT_UNSAVED } from '../access/asker.js';
+import { SignIns } from '../access/sign-ins.js';
+import type { Asked } from '../access/where-from.js';
 import * as t3Links from '../adapters/t3-links.js';
 import * as tailscale from '../adapters/tailscale.js';
 import { createApp } from '../index.js';
@@ -953,6 +956,33 @@ describe('A machine that the person disconnects', () => {
     if (early) d.net.open(TAILSCALE);
     answer();
     expect(await pairing).toEqual({ status: 409, body: { error: 'That machine was disconnected.' + (early ? '' : ' ' + revokeOn('Studio')) } });
+    expect(studio.state.codesTried).toHaveLength(early ? 0 : 1);
+    expect(await dusk.environment('studio')).toBeUndefined();
+  });
+
+  it.each(['before its code is handed in', 'after it'])('is not stored for a phone that is signed out while its pairing link is on the way, %s', async (when) => {
+    const d = await desk();
+    const studio = await standInT3('studio', cleanup);
+    studio.state.label = 'Studio';
+    await d.net.lead(TAILSCALE, studio);
+    const dusk = await d.open();
+    const signIns = new SignIns(dusk.store, '');
+    const asked = { headers: {}, socket: {} } as Asked;
+    const phone = signIns.make(asked, { device: 'iphone', browser: 'safari', tailscaleDevice: null });
+    const { until, settle: answer } = held();
+    const early = when === 'before its code is handed in';
+    if (early) d.net.shut(TAILSCALE);
+    else studio.state.tradeGate = until;
+    const tried = d.net.tried(TAILSCALE);
+    const pairing = dusk.app.inject({
+      method: 'POST', url: '/api/environments/pair', payload: { mode: 'direct', link: TAILSCALE + '/pair#token=' + studio.code },
+      headers: { cookie: signIns.cookie(phone.secret, asked) },
+    }).then((res) => ({ status: res.statusCode, body: res.json() }));
+    await vi.waitFor(() => (early ? expect(d.net.tried(TAILSCALE)).toBeGreaterThan(tried) : expect(studio.state.codesTried).toHaveLength(1)), PATIENT);
+    signIns.end(phone.id);
+    if (early) d.net.open(TAILSCALE);
+    answer();
+    expect(await pairing).toEqual({ status: 409, body: { error: SIGNED_OUT_UNSAVED + (early ? '' : ' ' + revokeOn('Studio')) } });
     expect(studio.state.codesTried).toHaveLength(early ? 0 : 1);
     expect(await dusk.environment('studio')).toBeUndefined();
   });
