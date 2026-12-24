@@ -90,7 +90,7 @@ export const reviews = (pulls: TrackerPullRequest[], workspace = 'work'): BoardR
 const config = { excludeThreadTitlePatterns: ['^private'], metaThreadTitlePatterns: ['^Morning brief$'] } as unknown as RuntimeConfig;
 export const facts = (given: Partial<WorkFacts>): WorkFacts => ({
   workspaces: STARTING_WORKSPACES, ownWorkspaces: false, me: { names: ['Dana Reyes'], logins: ['danareyes'] }, machines: [], board: [], mine: new Set(),
-  started: (one) => isOperatorRootThread(config, one), leftOut: (title) => /^private|^Morning brief$/i.test(title), now: NOW, ...given,
+  started: (one) => isOperatorRootThread(config, one), leftOut: (title) => /^private|^Morning brief$/i.test(title), hidden: new Set(), now: NOW, ...given,
 });
 
 export const many = <T>(count: number, make: (letter: string, i: number) => T) => Array.from({ length: count }, (_, i) => make(String.fromCharCode(97 + i), i));
@@ -135,6 +135,40 @@ export const busy = () => facts({
     row('plane:planeModules', 'Website relaunch', 'Website relaunch', [['WEB-1', 'New start page']]),
     row('plane:planeProjects', 'Website relaunch', null, [['WEB-2', 'Move the blog']]),
     reviews([pull('northwind/platform', 90, 'Bump the build tools'), pull('contoso/www', 7, 'Correct the footer', true)]),
+  ],
+});
+
+/** Two clients whose work is spread over two machines and three tools, so that none of these alone tells what is what. */
+export const scattered = () => facts({
+  machines: [
+    machine('Studio', [
+      project('site', 'site', 'contoso/site'), project('desk', 'desk', 'northwind/desk'), project('ops', 'ops', 'northwind/ops'), project('misc', 'misc'),
+      project('dots', 'dotfiles', 'danareyes/dotfiles'), project('recipes', 'recipes', 'danareyes/recipes'),
+    ], [
+      thread('dots', 'Sort the aliases', { made: 7 }), thread('recipes', 'Scale by guests', { made: 11 }),
+      thread('site', 'Contoso: Shop', { id: 'shop', made: 30, issues: ['CT-1'] }), thread('site', 'Contoso: Newsletter', { made: 12, branch: 'news/header' }),
+      thread('desk', 'Northwind: Rota', { made: 20 }), thread('desk', 'Northwind: Stock', { made: 9 }),
+      // Only agents work here.
+      thread('ops', 'Rotate the logs', { by: 'agent', moved: 1, pulls: [['northwind/ops', 12, 'Rotate the logs']] }), thread('ops', 'Look at the disk', { by: 'agent', moved: 2 }),
+      thread('misc', 'Lisbon trip', { made: 4 }),
+    ]),
+    machine('Laptop', [project('site', 'site', 'contoso/site'), project('desk', 'desk', 'northwind/desk'), project('ops', 'ops', 'northwind/ops'), project('blog', 'blog', 'contoso/blog')], [
+      thread('site', 'Contoso: Blog', { made: 25, branch: 'blog/tags' }), thread('site', 'Fix the cart', { id: 'cart', made: 1, issues: ['CT-2'] }),
+      thread('desk', 'Northwind: Menu', { made: 6 }), thread('blog', 'Contoso: Podcast', { made: 40, moved: 9 }),
+      ...many(4, (letter, i) => thread('site', `Cart step ${letter}`, { by: 'agent', from: 'Studio:shop', moved: i })),
+    ]),
+  ],
+  board: [
+    row('linear:linearProjects', 'Shop', 'Contoso', [
+      ['CT-1', 'Shop: Gift cards', { by: 'Dana Reyes', due: '2026-12-20', pulls: [pull('contoso/site', 5, 'CT-1 Gift cards')] }], ['CT-2', 'Shop: Empty the cart', { pulls: [pull('contoso/site', 6, 'CT-2 Cart', true)] }],
+    ]),
+    row('linear:linearProjects', 'Data cleanup', 'Northwind', [['NW-5', 'Remove doubled guests', { by: 'Dana Reyes', moved: 21 }]]),
+    row('plane:planeProjects', 'Rota', null, [['ROT-1', 'Swap two shifts', { by: 'Omar Haddad', due: '2026-12-22' }], ['ROT-2', 'Print it']]),
+    row('plane:planeProjects', 'Kitchen', null, [['KIT-1', 'Order the new oven', { by: 'Dana Reyes', state: 'completed', moved: 3 }], ['KIT-2', 'Clean the vents']]),
+    reviews([
+      { ...pull('northwind/ops', 12, 'Rotate the logs'), reviewers: ['danareyes'], pills: [{ kind: 'blocked_on_reviewer', label: 'PR open · Code review blocked on danareyes' }] },
+      pull('contoso/site', 9, 'Bump the build tools'), pull('contoso/blog', 3, 'Correct the feed', true),
+    ]),
   ],
 });
 

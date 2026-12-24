@@ -1,7 +1,9 @@
 import { BRAND } from '@dusk/shared/brand';
 import type { WorkstreamsFinding } from '../../types.js';
+import { foundKey } from './groups.js';
 import type { KeptWorkstream } from './kept.js';
 import { listOf, looking, type FoundList, type Listed } from './look.js';
+import { Memory } from './seen.js';
 import { looseOf } from './shown.js';
 import { inTurns } from './slices.js';
 import type { WorkSource } from './source.js';
@@ -19,10 +21,10 @@ const PAUSE_MS = 15_000;
 const PAUSE_TIMES = 50;
 /** Work gets old without any news. */
 const ANYWAY_MS = 3_600_000;
-/** How long the first look waits for machines that still connect, and how long one that the person asked for does. */
+/** How long the very first look waits for machines that still connect, and how long one that the person asked for does. */
 const ARRIVAL_MS = 60_000;
 const READ_MS = 20_000;
-/** How often the list is written when only its numbers changed. */
+/** How often the list is written when only its numbers changed, and what the machines and the tools said. */
 const WRITE_MS = 600_000;
 
 export interface FinderDependencies {
@@ -64,15 +66,18 @@ export class Finder {
   /** What was known at the last look, when that ended, and when the next one may begin. */
   private stamp: string | null = null;
   private lookedAt = 0;
+  /** Everything had answered by then. */
+  private wasRead = false;
   private nextAt = 0;
   private written = '';
   private writtenAt = 0;
+  private readonly memory: Memory;
 
   constructor(private readonly deps: FinderDependencies) {
+    this.memory = new Memory(deps.saved, WRITE_MS);
     const stored = deps.saved.list();
     this.kept = stored?.workstreams ?? [];
-    // Nobody can look at any of it yet.
-    this.rows = this.kept.filter(({ shown }) => shown).map((one) => ({ one, share: { threads: [], tasks: [], pulls: [] }, unread: { threads: true, tasks: true, pulls: true } }));
+    this.rows = this.kept.filter(({ shown }) => shown).map((one) => ({ one, share: null }));
     this.went = stored?.went ?? {};
     this.loose = new Map(Object.entries(stored?.groups ?? {}));
     if (stored) this.finding = { state: 'done', ...stored.finding };
@@ -91,7 +96,9 @@ export class Finder {
     this.isStopped = true;
     clearTimeout(this.timer);
     this.timer = undefined;
-    if (this.list) this.write(true);
+    if (!this.list) return;
+    this.write(true);
+    this.memory.storeNow();
   }
 
   /** To call on any news from the machines, the Inbox or the tools. */
@@ -124,19 +131,35 @@ export class Finder {
     const { source } = this.deps;
     const now = Date.now();
     const waitsUntil = this.startedAt + ARRIVAL_MS;
-    if (!source.isThere()) return;
-    if (!this.lookedAt && !source.isRead() && now < waitsUntil) return this.wake(waitsUntil - now);
-    if (source.stamp() === this.stamp && now < this.lookedAt + ANYWAY_MS) return this.wake(this.lookedAt + ANYWAY_MS - now);
-    if (now < this.nextAt) return this.wake(this.nextAt - now);
+    if (!source.isThere() && !this.rows.length) return;
+    // Without a list there is nothing to go on with, and names that half of the work gave would stay.
+    if (this.finding.foundAt === null && !source.isRead() && now < waitsUntil) return this.wake(waitsUntil - now);
+    if (this.stampNow() === this.stamp && now < this.lookedAt + ANYWAY_MS) return this.wake(this.lookedAt + ANYWAY_MS - now);
+    // The first look after a start goes by what was known before it. When all have answered, the next one follows at once.
+    if (now < this.nextAt && (this.wasRead || !source.isRead())) return this.wake(this.nextAt - now);
     void this.work();
   }
 
   private async work(): Promise<void> {
     if (this.isLooking) return;
     this.isLooking = true;
-    do await this.look(); while (this.isAsked && !this.isStopped);
+    do {
+      await this.look();
+      await this.memory.store(() => this.isStopped).catch((err: unknown) => this.deps.warn?.(err));
+    } while (this.isAsked && !this.isStopped);
     this.isLooking = false;
     this.check();
+  }
+
+  /** The keys of the groups that the person hid. One of the settings file has its ID for a key, and takes in the found one of the name they gave it. */
+  private hidden(): Set<string> {
+    const hidden = this.deps.saved.hiddenGroups();
+    const stored = this.deps.saved.groups().filter(({ id }) => hidden.has(id));
+    return new Set([...hidden, ...stored.flatMap(({ key, givenName }) => [...(key ? [key] : []), ...(givenName ? [foundKey(givenName)] : [])])]);
+  }
+
+  private stampNow(): string {
+    return JSON.stringify([this.deps.source.stamp(), [...this.hidden()].sort()]);
   }
 
   private async look(): Promise<void> {
@@ -149,10 +172,9 @@ export class Finder {
     if (this.isStopped) return;
     const began = performance.now();
     try {
-      this.stamp = source.stamp();
-      // Of the same moment as the facts. A machine that sends its list during the sorting is not in them, and its work is not gone.
-      const [facts, away] = [source.facts(), source.away()];
-      const sight = await inTurns(looking(facts));
+      [this.stamp, this.wasRead] = [this.stampNow(), source.isRead()];
+      const away = source.away();
+      const sight = await inTurns(looking(this.memory.complete({ ...source.facts(), hidden: this.hidden() }, away)));
       if (this.isStopped) return;
       const list = listOf(sight, { kept: this.kept, groups: saved.groups(), away, asked: asked || isFirst });
       this.keepGroups(list, asked);

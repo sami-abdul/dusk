@@ -4,7 +4,6 @@ import type { Work } from './facts.js';
 import { nameKey } from './names.js';
 import type { SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
-import type { Away } from './source.js';
 
 /*
  * Every look sorts from the start, and knows nothing of the list before. Here its rows meet the ones that are kept:
@@ -79,31 +78,4 @@ export function match<R extends Row>(work: Work, rows: readonly R[], kept: reado
     taken.add(one);
   }
   return found;
-}
-
-/** The same place once. All of it wins over a part. */
-export function joinPlaces(...all: readonly (readonly PlaceShare[])[]): PlaceShare[] {
-  const union = (a: readonly string[] = [], b: readonly string[] = []) => [...new Set([...a, ...b])];
-  const kept = new Map<string, PlaceShare>();
-  for (const place of all.flat()) {
-    const known = kept.get(placeKey(place));
-    const [tasks, starts, main] = [union(known?.tasks, place.tasks), union(known?.starts, place.starts), known?.main ?? place.main];
-    kept.set(placeKey(place), { id: place.id, part: place.part, ...(tasks.length ? { tasks } : {}), ...(main ? { main } : {}), ...(starts.length ? { starts } : {}) });
-  }
-  const whole = new Set([...kept.values()].filter(({ part }) => !part).map(({ id }) => id));
-  return [...kept.values()].filter(({ id, part }) => !part || !whole.has(id));
-}
-
-/** What a kept one has on machines and in tools that sent nothing since the start. Nobody knows how that is now. */
-export function awayOf({ places: known }: Pick<Work, 'places'>, { threads, places }: Pick<KeptWorkstream, 'threads' | 'places'>, { machines, tools }: Away): Pick<KeptWorkstream, 'threads' | 'places'> {
-  const isOn = (text: string, before = '') => [...machines].some((id) => text.startsWith(`${before}${id}:`));
-  return {
-    threads: threads.filter((ref) => isOn(ref)),
-    places: places.filter(({ id }) => {
-      if (known.has(id)) return false;
-      const [kind] = id.split(':');
-      // The machines name a repository, and GitHub does.
-      return kind === 'repository' ? machines.size > 0 || tools.has('github') : kind === 't3_project' ? isOn(id, 't3_project:') : tools.has(kind);
-    }),
-  };
 }

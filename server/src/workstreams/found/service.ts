@@ -167,6 +167,8 @@ export class FoundWorkstreams {
       if (hidden !== undefined) this.saved.hideGroup(id, hidden);
     });
     if (hidden !== undefined) this.deps.visibilityChanged?.();
+    // What nothing places never stands in a hidden group.
+    if (hidden !== undefined) this.finder.noticed();
     return this.changed();
   }
 
@@ -209,7 +211,7 @@ export class FoundWorkstreams {
   }
 
   /**
-   * The groups of the settings file first, in its order, then those that were found or made. What the person named or wrote
+   * The groups of the settings file first, in its order, then those that were found or made. What the person named, hid or wrote
    * about stays, and a found one that nothing is in goes. "Work" and "Personal" of a fresh copy give way to the first found ones.
    */
   private groups(): WorkGroup[] {
@@ -218,7 +220,7 @@ export class FoundWorkstreams {
     const hidden = this.saved.hiddenGroups();
     const known = new Map(stored.map((group) => [group.id, group]));
     const isTouched = (id: string) => hidden.has(id) || known.get(id)?.givenName != null || known.get(id)?.context != null;
-    const found = stored.filter(({ id, configured }) => !configured && (loose.has(id) || (known.get(id)!.givenName ?? known.get(id)!.context) !== null))
+    const found = stored.filter(({ id, configured }) => !configured && (loose.has(id) || isTouched(id)))
       .map(({ id, givenName, foundName }) => ({ id, name: givenName ?? foundName ?? '' }));
     const gives = !hasOwnWorkspaces(this.deps.config) && found.some(({ id }) => loose.has(id));
     const configured = this.configured().filter(({ id }) => !gives || loose.has(id) || isTouched(id)).map(({ id, label }) => ({ id, name: known.get(id)?.givenName ?? label }));
@@ -236,7 +238,7 @@ export class FoundWorkstreams {
     const { rows, list } = this.finder;
     const groups = this.groups();
     const there = new Set(groups.map(({ id }) => id));
-    // The settings file can lose a group while the machine is off that has its work. Nothing is lost for that.
+    // Until the first look after a start, the settings file can lack a group that the list from before has.
     return showRows(rows, list, this.deps.source.asks(), this.now()).map((row) => (there.has(row.groupId) ? row : { ...row, groupId: groups[0]?.id ?? row.groupId }));
   }
 

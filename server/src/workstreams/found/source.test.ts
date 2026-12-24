@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { machine, project, reviews, row, thread } from '../../__tests__/made-up-work.js';
+import { machine, project, pull, reviews, row, thread } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
-import type { RuntimeConfig } from '../../types.js';
+import type { RuntimeConfig, TrackerPullRequest } from '../../types.js';
 import type { SourceSnapshot } from '../service.js';
 import { workSource } from './source.js';
 
@@ -33,8 +33,15 @@ describe('what the server knows of the work', () => {
   it('says what is away, and when everything that can answer did', () => {
     const tools = (configured: string[], held: Partial<SourceSnapshot> = {}) => ({ configured, ...held }) as Partial<SourceSnapshot>;
     const all = [list('Studio', 'read', true), list('Laptop', 'offline', true), list('Desk', 'offline'), list('Attic', 'off'), list('Porch', 'sending')];
-    expect(from({ machines: all, held: tools(['github', 'linear', 'plane'], { unavailable: ['linear', 'plane'], syncedAt: '2026-12-24T09:00:00.000Z', workstreams: [row('plane:planeProjects', 'Shop', null, [['SHOP-1', 'Photos']])] }) }).away())
+    const at = { syncedAt: '2026-12-24T09:00:00.000Z' };
+    const shop = (pulls: TrackerPullRequest[] = []) => [row('plane:planeProjects', 'Shop', null, [['SHOP-1', 'Photos', { pulls }]])];
+    expect(from({ machines: all, held: tools(['github', 'linear', 'plane'], { unavailable: ['linear', 'plane'], ...at, workstreams: shop() }) }).away())
       .toEqual({ machines: new Set(['Desk', 'Porch']), tools: new Set(['linear']) });
+    // The GitHub CLI brings pull requests without an account, and they stand at the tasks.
+    expect(from({ held: tools(['plane']) }).away().tools).toEqual(new Set(['github', 'plane']));
+    expect(from({ held: tools(['plane'], { ...at, unavailable: ['github'], workstreams: shop() }) }).away().tools).toEqual(new Set(['github']));
+    expect(from({ held: tools(['plane'], { ...at, unavailable: ['github'], workstreams: shop([pull('northwind/app', 1, 'Photos')]) }) }).away().tools).toEqual(new Set());
+    expect(from().away().tools).toEqual(new Set());
     // GitHub says nothing of a day without pull requests. Before its first read that means nothing.
     expect(from({ held: tools(['github'], { syncedAt: '2026-12-24T09:00:00.000Z' }) }).away().tools).toEqual(new Set());
     expect(from({ held: tools(['github']) }).away().tools).toEqual(new Set(['github']));
@@ -44,10 +51,14 @@ describe('what the server knows of the work', () => {
     expect([from().isThere(), from({ machines: [list('Attic', 'off')] }).isThere(), from({ machines: [], held: tools(['linear']) }).isThere()]).toEqual([true, false, true]);
   });
 
-  it('changes its stamp with the board and with what is the own, and names the thread of an ask', () => {
-    const board = (more: Partial<SourceSnapshot>) => from({ held: { workstreams: [reviews([])], ...more } }).stamp();
-    expect(board({})).toBe(board({}));
-    expect(board({ syncedAt: '2026-12-24T09:00:00.000Z' })).not.toBe(board({}));
+  it('changes its stamp with what the board says, not with each read of it, and names the thread of an ask', () => {
+    const board = (more: Partial<SourceSnapshot> = {}) => from({ held: { workstreams: [reviews([])], configured: ['github'], ...more } }).stamp();
+    const at = (time: string) => ({ syncedAt: `2026-12-24T${time}:00.000Z` });
+    expect(board()).toBe(board());
+    expect(board(at('09:00'))).toBe(board(at('09:02')));
+    // Now it is known that a tool has nothing, and one more pull request came.
+    expect(board({ ...at('09:00'), workstreams: [] })).not.toBe(board({ workstreams: [] }));
+    expect(board({ workstreams: [reviews([pull('northwind/app', 1, 'Photos')])] })).not.toBe(board());
     expect(from({ items: [{ ownerBucket: 'me', assigneeName: null, issueKey: 'NW-1' }] }).stamp()).not.toBe(from().stamp());
     expect(from().asks()).toEqual([{ card: 'card-1', ref: 'Studio:app', text: 'Which colour?' }]);
     expect(['app', 'notes', 'gone'].map((id) => from().placeOf('Studio', id))).toEqual(['repository:github.com/northwind/app', 't3_project:Studio:b', null]);

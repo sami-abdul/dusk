@@ -65,7 +65,7 @@ class Filed {
     this.rest = list?.rest ? { groupId: list.rest, workstreamId: null } : null;
     this.groupsAt = Map.groupBy(rows.flatMap(({ one }) => one.places.map(({ id }) => ({ id, group: one.group }))), ({ id }) => id);
     for (const { one, share } of rows) {
-      for (const ref of new Set([...one.threads, ...share.threads.map((thread) => thread.ref)])) {
+      for (const ref of new Set([...one.threads, ...share?.threads.map((thread) => thread.ref) ?? []])) {
         // One that works on two workstreams stays with the one that it was filed under.
         if (!this.threads.has(ref) || before.get(ref)?.workstreamId === one.id) this.threads.set(ref, { groupId: one.group, workstreamId: one.id });
       }
@@ -92,7 +92,7 @@ class Filed {
       const filed = isIn(ref) ?? isIn(leader) ?? inGroup(heads.get(ref) ?? heads.get(leader ?? '')) ?? inGroup(this.places.get(place ?? '')) ?? this.rest;
       if (!this.threads.has(ref)) this.threads.set(ref, filed);
     }
-    const holding = Map.groupBy(rows.flatMap(({ one, share }) => share.tasks.map(({ id }) => ({ id, group: one.group }))), ({ id }) => id);
+    const holding = Map.groupBy(rows.flatMap(({ one, share }) => share?.tasks.map(({ id }) => ({ id, group: one.group })) ?? []), ({ id }) => id);
     for (const { id, tracker, issue, place } of work.tasks.values()) {
       const held = onlyOne(holding.get(id)?.map((one) => one.group) ?? []);
       const group = held === undefined ? this.places.get(place) ?? null : held;
@@ -151,10 +151,10 @@ export class Filer {
       this.filed = new Filed(rows, list, this.filed.threads);
       this.of = { rows, list };
     }
-    const { threads, places, tasks, rest, seen } = this.filed;
+    const { threads, places, tasks, rest, seen, projects } = this.filed;
     const shown = groups.map(({ id, name, hidden }) => ({ id, name, hidden }));
     const away = list && [[...list.away.machines], [...list.away.tools]];
-    const said = createHash('sha1').update(JSON.stringify([shown, went, rest, away, [...threads], [...places], [...tasks], [...seen]])).digest('hex');
+    const said = createHash('sha1').update(JSON.stringify([shown, went, rest, away, [...threads], [...places], [...tasks], [...seen], [...projects]])).digest('hex');
     if (said === this.said) return false;
     this.said = said;
     this.renew({ groups: shown, went });
