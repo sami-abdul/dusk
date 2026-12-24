@@ -11,7 +11,7 @@ import { CLOSED_WHY, SignInsClosedError } from '../connectors/closed.js';
 import { MAX_WAIT_MS } from '../connectors/sign-in/http.js';
 import { CUT_SHORT_WORDS } from '../connectors/sign-in/words.js';
 import type { Store } from '../db.js';
-import { alignDueCards } from '../due-cards.js';
+import { alignDueCards, sortDueCards } from '../due-cards.js';
 import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import type { RuntimeConfig } from '../types.js';
@@ -252,7 +252,9 @@ export class AccountReads {
     store.redateTrackerItems(today);
     const heard = (source: Tracker) => this.heardOn.get(source) === today;
     const answered = (source: Tracker) => this.trackerItems.get(source) === 'read' && heard(source);
-    this.fileCards(alignDueCards(store, { today, nowIso, heard, answered, changed }));
+    const due = alignDueCards(store, { today, nowIso, heard, answered, changed });
+    this.fileCards(due);
+    if (due.length > 0) sortDueCards(store);
   }
 
   private ids(): string[] {

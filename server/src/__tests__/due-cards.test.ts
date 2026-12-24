@@ -274,10 +274,19 @@ describe('what the person does to a card of due tasks', () => {
     await read();
     const { snapshot: { rules } } = await post('/api/rules', hide(NORTHWIND));
     plane('OPS-1', 'OPS-2');
-    await read();
     expect(shown(await read())).toEqual([['Plane', 'Northwind', 'hidden', ['OPS-1', 'OPS-2']]]);
     const { snapshot: after } = (await server.app.inject({ method: 'DELETE', url: `/api/rules/${rules[0]!.id}` })).json() as { snapshot: DashboardSnapshot };
     expect(shown(after)).toEqual([['Plane', 'Northwind', 'open', ['OPS-1', 'OPS-2']]]);
+  });
+
+  it('brings nothing back when all tasks on a card held by a rule are done before the rule goes', async () => {
+    plane('OPS-1');
+    await read();
+    const { snapshot: { rules } } = await post('/api/rules', hide(NORTHWIND));
+    plane();
+    await read();
+    const { snapshot: after } = (await server.app.inject({ method: 'DELETE', url: `/api/rules/${rules[0]!.id}` })).json() as { snapshot: DashboardSnapshot };
+    expect(shown(after).filter(([, , status]) => status === 'open')).toEqual([]);
   });
 
   it('brings back the card of today alone when such a rule goes after some days', async () => {

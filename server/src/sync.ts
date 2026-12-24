@@ -58,6 +58,7 @@ import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.
 import { classifyWorkspace, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
 import type { GroupOf } from './contexts/grouping.js';
 import type { Store } from './db.js';
+import { sortDueCards } from './due-cards.js';
 import { KeptConversations } from './kept-conversations.js';
 import { quietHoursToPkt } from './onboarding/quiet-hours.js';
 import { alertCard, closeAlertsWithoutCheck, immediateHealthCards, longUnread, resolveRecoveredHealth } from './services/alert-cards.js';
@@ -2413,6 +2414,7 @@ export class SyncEngine {
         if (card.status === 'hidden') this.store.moveDraftsWithCards([card.id]);
       }
     }
+    sortDueCards(this.store);
     this.store.reconcileWorkstreamsFromOpenCards();
     this.announce();
   }

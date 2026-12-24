@@ -18,4 +18,4 @@
 
 ## 4. Proof
 
-- [ ] 4.1 A made-up life with two trackers and three groups, without a settings file, on GitHub's machines, with pictures of "All", "Acme" and "Northwind", before and after
+- [x] 4.1 A made-up life with two trackers and three groups, without a settings file, on GitHub's machines, with pictures of "All", "Acme" and "Northwind", before and after

@@ -130,7 +130,7 @@ export function alignDueCards(store: Store, { today, nowIso, heard, answered, ch
       store.listDueTasks(id, placeOf(card), left.map((task) => task.id), left);
       continue;
     }
-    if (status !== 'open' && status !== 'snoozed') continue;
+    if (status !== 'open' && status !== 'snoozed' && !isHeldByRule(card)) continue;
     const waiting = taskIds.filter((task) => task !== changed && !listed.has(task) && (ofToday.has(card) || !putAway.has(task)));
     // One that does not say its tasks waits for every tracker.
     const isWaiting = taskIds.length === 0 ? !TRACKERS.every(answered) : waiting.length > 0 && !answered(trackerOfDueCard(card));
