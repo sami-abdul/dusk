@@ -303,11 +303,11 @@ describe('ticked cards', () => {
     const failed = vi.spyOn(toast, 'error').mockReturnValue('failed');
     await mount(cards(['a'], ['b']));
     await act(async () => queue().onToggleSelectMode());
-    await act(async () => queue().onToggleSelected('a'));
+    for (const id of ['a', 'b']) await act(async () => queue().onToggleSelected(id));
     await act(async () => queue().onBatch('done'));
     await back();
     await act(async () => refuse(new Error('Nobody answered')));
-    expect([queue().selectMode, queue().selectedCount]).toEqual([true, 1]);
+    expect([queue().selectMode, queue().selectedCount]).toEqual([true, 2]);
     await back();
     expect([queue().selectMode, queue().selectedCount]).toEqual([false, 0]);
     save.mockRestore();
@@ -332,8 +332,8 @@ describe('an alert that closes by itself', () => {
     // The card of a machine is not kept once the machine is connected again.
     await receive(gone('alert').filter((card) => card.id !== 'pair'));
     expect(closed()).toEqual([
-      ['Card closed, its cause is gone', 'Sign in to Gemini again'],
-      ['Card closed, its cause is gone', 'Connect Studio again'],
+      ['Card closed, its cause is gone', '“Sign in to Gemini again”'],
+      ['Card closed, its cause is gone', '“Connect Studio again”'],
     ]);
   });
 

@@ -178,7 +178,7 @@ describe('the card that asks for a plan for tidying', () => {
   });
 
   it('is done with the key E, which does nothing on an alert that closes by itself', async () => {
-    vi.spyOn(toasts, 'toast').mockReturnValue('toast');
+    const notice = vi.spyOn(toasts, 'toast').mockReturnValue('toast');
     const onSnapshot = vi.fn();
     const after = snapshotOf(pickPlan({ status: 'done', resolutionNote: 'marked_done_in_inbox' }));
     answers = [json({ ok: true, snapshot: after })];
@@ -188,6 +188,10 @@ describe('the card that asks for a plan for tidying', () => {
     expect(sent).toEqual([{ url: '/api/cards/auto-health:pick-tidying-plan/status', body: {
       status: 'done', note: 'marked_done_in_inbox', expectedStatus: 'open', expectedUpdatedAt: WEDNESDAY, expectedAskMessageId: null } }]);
     expect(onSnapshot).toHaveBeenCalledWith(after);
+    expect(notice).toHaveBeenCalledExactlyOnceWith('Marked done', expect.objectContaining({
+      data: { cardId: 'auto-health:pick-tidying-plan', cardTitle: 'Pick a plan for tidying' },
+      action: expect.objectContaining({ label: 'Undo' }),
+    }));
 
     await unmountAll();
     await show(plan());
