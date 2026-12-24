@@ -114,7 +114,8 @@ async function main() {
     const messages = Array.from({ length: 40 }, (_, i) => ({ ...chat.messages.at(-1), id: `mac-${i}`, text: `Line ${i + 1}` }));
     synthetic.store.upsertCommsItem({ ...chat, id: 'comm_e2e_mac', contact: 'Contact Mac', conversationKey: 'whatsapp-mac:900000000001@s.whatsapp.net', messages, state });
     await browser.navigate(`${synthetic.baseUrl}/?view=comms`);
-    await until(`document.querySelectorAll('[data-comms-row]').length === ${state === 'archived' ? 3 : 4}`, `the list with the chat of this Mac ${state}`);
+    const rows = `Array.from(document.querySelectorAll('[data-comms-row]'))`;
+    await until(`${rows}.length > 0 && ${rows}.some((row) => row.innerText.includes('Contact Mac')) === ${state !== 'archived'}`, `the list with the chat of this Mac ${state}`);
   };
   /** Shows other people in Comms. A tab carries its count in the label, and switches on pointer down. */
   const showPeople = async (tab) => {
@@ -1202,18 +1203,15 @@ async function main() {
         requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
         body: Buffer.from('<script type="module" src="/assets/index-other.js"></script>').toString('base64'),
       }));
-      const offline = (on) => cdp.send('Network.emulateNetworkConditions', { offline: on, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-      /** The server is away for a moment, and then gives out a page that is made of other files. */
+      /** The live connection breaks, as when the server starts again, and from then on it gives out a page that is made of other files. */
       const update = async () => {
         const errors = browser.consoleErrors.length;
         await js('(window.olderPage = true)');
         await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${synthetic.baseUrl}/`, resourceType: 'Fetch' }] });
-        await offline(true);
-        await sleep(200);
-        await offline(false);
+        synthetic.app.server.closeAllConnections();
         await until(`document.querySelector('[data-away-strip]')?.innerText.includes('runs another version now')`, 'one line says that another version runs');
         await cdp.send('Fetch.disable');
-        // The browser reports each request that fails while the server is away.
+        // The browser reports the connection that broke.
         browser.consoleErrors.splice(errors);
       };
       const reload = async (place, label) => {
