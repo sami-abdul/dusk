@@ -229,6 +229,13 @@ describe('the notification while the page is closed', () => {
     expect(silent()).toEqual([false]);
   });
 
+  it('comes also in a browser that is too old to ask with a time limit, and so does the next one', async () => {
+    vi.stubGlobal('AbortSignal', {});
+    await comes({ silent: false, cardId: 'card-1' });
+    await comes({ silent: true, cardId: 'card-2' });
+    expect(silent()).toEqual([false, true]);
+  });
+
   it('rings once for several that come together, and again ten seconds later', async () => {
     await Promise.all(['card-1', 'card-2', 'card-3'].map((cardId) => comes({ silent: false, cardId, tag: cardId })));
     expect(silent()).toEqual([false, true, true]);

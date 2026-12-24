@@ -47,10 +47,12 @@ let lastTurn = Promise.resolve();
 // alerts late, so it asks whether the card still waits. Without an answer in time it rings.
 async function rings({ silent, cardId }) {
   if (silent !== false || Date.now() - rangAt < ALERT_BURST_MS) return false;
-  const answer = await fetch(`/api/push/may-ring?card=${encodeURIComponent(cardId)}`, { signal: AbortSignal.timeout(1500) })
-    .then((said) => said.json())
-    .catch(() => null);
-  if (answer && answer.ring === false) return false;
+  try {
+    const said = await fetch(`/api/push/may-ring?card=${encodeURIComponent(cardId)}`, { signal: AbortSignal.timeout(1500) });
+    if ((await said.json()).ring === false) return false;
+  } catch {
+    // It rings. A failure that left here would keep back this alert and all after it.
+  }
   rangAt = Date.now();
   return true;
 }
