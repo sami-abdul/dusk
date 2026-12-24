@@ -250,6 +250,61 @@ describe('tidying plan at run time', () => {
     expect(store.getCardById(PLAN_CARD_ID)?.summary).toBe('None of your plans can tidy right now.');
   });
 
+  it('says of the summaries what they wait for, and keeps no record of a run that could do nothing', async () => {
+    let state = [limits('claude-main', 40), limits('codex-main', 100)];
+    const { automation } = setup(() => state);
+    const summaries = () => automation.settings.tasks.find(({ id }) => id === 'summarize_comms')!;
+    const ids = (records: readonly { taskId: string }[]) => records.map(({ taskId }) => taskId);
+    const others = ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health'];
+    const doesNothing = async (waitsFor: string) => {
+      expect(summaries()).toMatchObject({ waitsFor, lastStatus: 'idle', lastRunAt: null, lastSummary: null });
+      const all = await automation.run();
+      expect(ids(all.runs)).toEqual(others);
+      expect(all.summary).not.toContain('summaries');
+      // As an older window asks, whose row still has the button.
+      expect(await automation.run('summarize_comms')).toMatchObject({ ok: true, summary: waitsFor, run: { status: 'skipped', summary: waitsFor } });
+      expect(ids(automation.settings.recentRuns)).not.toContain('summarize_comms');
+      for (const { waitsFor: none, id } of automation.settings.tasks) if (id !== 'summarize_comms') expect(none).toBeUndefined();
+    };
+    await doesNothing('Pick a plan to get summaries.');
+    // With nothing else to do either, that is what a run says.
+    automation.update({ tasks: Object.fromEntries(others.map((id) => [id, false])) });
+    expect(await automation.run()).toMatchObject({ ok: true, runs: [], summary: 'Pick a plan to get summaries.' });
+    automation.update({ tasks: Object.fromEntries(others.map((id) => [id, true])) });
+
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
+    automation.update({ enabled: false });
+    await doesNothing('Turn tidying on to get summaries.');
+    automation.update({ enabled: true });
+    state = [limits('claude-main', 100), limits('codex-main', 100)];
+    await automation.choosePlan();
+    await doesNothing('None of your plans can write summaries right now.');
+
+    // The next run finds that a plan has room again.
+    state = [limits('claude-main', 40)];
+    expect(ids((await automation.run()).runs)).toEqual([...others, 'summarize_comms']);
+    expect(summaries()).toMatchObject({ lastStatus: 'ok', lastRunAt: expect.any(String) });
+    expect(summaries().waitsFor).toBeUndefined();
+    expect(automation.settings.recentRuns[0].taskId).toBe('summarize_comms');
+  });
+
+  it('forgets what an earlier version kept of summaries that had only waited', () => {
+    const { store } = setup(() => null);
+    const saved = JSON.parse(store.getMeta('automation_settings')!);
+    const ran = { lastRunAt: '2026-12-23T08:00:00.000Z', lastStatus: 'ok', lastDurationMs: 3 };
+    for (const waited of ['Pick a plan to get summaries.', 'Tidying is off, so no summary was written.']) {
+      store.setMeta('automation_settings', JSON.stringify({
+        ...saved, tasks: saved.tasks.map((task: { id: string }) =>
+          ({ ...task, ...ran, enabled: false, lastSummary: task.id === 'summarize_comms' ? waited : 'No old asks to clear.' })),
+        recentRuns: [{ id: 'waited', taskId: 'summarize_comms', summary: waited }, { id: 'ran', taskId: 'reconcile_cards', summary: 'No old asks to clear.' }],
+      }));
+      const { tasks, recentRuns } = setup(() => null, store).automation.settings;
+      expect(tasks.at(-1)).toMatchObject({ id: 'summarize_comms', enabled: false, lastStatus: 'idle', lastRunAt: null, lastSummary: null, lastDurationMs: null });
+      expect(tasks[0]).toMatchObject({ ...ran, lastSummary: 'No old asks to clear.' });
+      expect(recentRuns.map(({ id }) => id)).toEqual(['ran']);
+    }
+  });
+
   it('says in today\'s words why an earlier version\'s run failed, and passes over what is no run', () => {
     const { store } = setup(() => null);
     const said = [
