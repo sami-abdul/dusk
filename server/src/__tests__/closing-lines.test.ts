@@ -73,6 +73,41 @@ describe('the list below the line', () => {
     expect(read('RUNNING', 'Needs operator:', '- none', 'Default: none').items).toEqual([]);
   });
 
+  it('takes ordinary text below the list for no question of its own', () => {
+    const PAGE = 'Pull request: https://example.com/shop/12?tab=files';
+    for (const state of ['RUNNING', 'DONE']) {
+      // An empty line says as little as before, also with a link or a remark further down.
+      expect(read(state, 'Needs operator:', '', PAGE)).toEqual({ state, items: [], hadExplicitAskLine: false });
+      expect(points(state, 'Needs operator:', '', 'Pick the name.')).toEqual(['1. Pick the name. -> -']);
+      expect(points(state, 'Needs operator:', '', 'The invoice still has to come from you.')).toHaveLength(1);
+      expect(points(state, 'Needs operator:', '', '- the new title')).toHaveLength(1);
+    }
+    // An agent that stopped needs somebody, whatever it writes.
+    expect(points('NEEDS YOU', 'Needs operator:', '', PAGE)).toHaveLength(1);
+
+    const { items } = read('RUNNING', 'Needs operator:', 'Pick the name.', '', 'The import goes well.', 'Page 3 is in.', '', 'Which day fits?');
+    expect(items.map((i) => [i.ask, i.context ?? null])).toEqual([['Pick the name.', 'The import goes well.\nPage 3 is in.'], ['Which day fits?', null]]);
+    // What stands above a default is still a question.
+    expect(points('RUNNING', 'Needs operator:', 'The name, old or new.', '', 'The day, Monday or Tuesday.', '', 'Default:', 'Old.', 'Monday.')).toEqual([
+      '1. The name, old or new. -> Old.', '2. The day, Monday or Tuesday. -> Monday.']);
+  });
+
+  it('reads the number of a day as a part of it', () => {
+    for (const day of ['24. December', '1. March at 18:00', '3. May.']) {
+      expect(points('RUNNING', 'Needs operator:', 'Pick the day.', `Default: ${day}`), day).toEqual([`1. Pick the day. -> ${day}`]);
+      expect(points('RUNNING', 'Needs operator:', 'Pick the day.', 'Default:', day), day).toEqual([`1. Pick the day. -> ${day}`]);
+    }
+    expect(points('RUNNING', 'Needs operator:', '24. December or 31. December for the party?', 'Default: 31. December')).toEqual([
+      '1. 24. December or 31. December for the party? -> 31. December']);
+    expect(points('RUNNING', 'Needs operator:', '1. Pick the name.', '2. Pick the day.', 'Default: 24. December').map((point) => point.split(' -> ')[1]))
+      .toEqual(['24. December', '24. December']);
+    // With a list, or before a question, the number is that of the point.
+    expect(points('RUNNING', 'Needs operator:', '1. Pick the name.', '2. Pick the month.', 'Default:', '1. Keep the old one.', '2. March.')).toEqual([
+      '1. Pick the name. -> Keep the old one.', '2. Pick the month. -> March.']);
+    expect(points('RUNNING', 'Needs operator:', '3. May I send the letter?', 'Default: 3. Yes.')).toEqual(['3. May I send the letter? -> Yes.']);
+    expect(points('RUNNING', 'Needs operator:', 'Take (1) the old or (2) the new name.', 'Default: 2.')).toEqual(['1. Take (1) the old or (2) the new name. -> 2.']);
+  });
+
   it('keeps the time of each default', () => {
     const { items } = read('RUNNING', 'Needs operator:', '1. Pick the name.', '2. Pick the day.',
       'Default:', '1. Keep the old name at 18:00.', '2. Use Monday.');
@@ -134,14 +169,18 @@ describe('asks under RUNNING and DONE', () => {
 
   it('takes "none until" and its like for nothing, but not under NEEDS YOU', () => {
     for (const words of ['none', 'none right now', 'nothing', 'None until the import has ended.', 'none unless the test fails',
-      'nothing for now, once the import ends the numbers follow', 'None, unless you want another colour.']) {
+      'nothing for now, once the import ends the numbers follow', 'None, unless you want another colour.', '(none)', '[none]', '- none', '— none',
+      '(No)', 'nothing to approve', 'Nothing to sign off yet.', 'nothing for you to decide', 'nothing further', 'nothing outstanding', 'none remaining',
+      'none left', 'not at the moment', 'not right now', 'nothing required of you', 'Nothing needs your attention.', 'nothing waits on you', 'no longer needed',
+      'no open items', 'All good.', 'None. Please ignore the earlier alert.']) {
       expect(read('RUNNING', `Needs operator: ${words}`).items, words).toEqual([]);
       expect(read('DONE', `Needs operator: ${words}`).items, words).toEqual([]);
     }
     // What follows after a blank line is no longer the answer to who is needed.
     expect(read('RUNNING', 'Needs operator: none', '', 'Please note that the import takes an hour.').items).toEqual([]);
     for (const words of ['none until you say yes to the price', 'None of the pictures fit, pick another.', 'None, but please pick the name.',
-      'none if the name is fine, is it?']) {
+      'none if the name is fine, is it?', 'Nothing to add: pick the name.', 'All set, please pick the time.', 'None. Please ignore the old list, and pick a new name.',
+      'Nothing needs your attention but the name.']) {
       expect(read('RUNNING', `Needs operator: ${words}`).items, words).toHaveLength(1);
     }
     expect(read('NEEDS YOU', 'Needs operator: none until the test fails').items).toHaveLength(1);

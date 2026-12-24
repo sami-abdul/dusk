@@ -2307,7 +2307,7 @@ function readClosingBlock(
   const goesOn = state === 'RUNNING' || state === 'DONE';
   const isNothing = (ask: string, said = ask) => (goesOn ? asksNothing(said) : isNoOpAsk(ask));
 
-  const pairs = readClosingPairs(rows.slice(stateIdx + 1));
+  const pairs = readClosingPairs(rows.slice(stateIdx + 1), goesOn);
   const hadExplicitAskLine = pairs.some((pair) => pair.points.length > 0);
   const numbers = pairs.flatMap((pair) => pair.points.map((point) => point.number));
   const keepsNumbers = pairs.length === 1 && !numbers.includes(null) && new Set(numbers).size === numbers.length;
@@ -4250,6 +4250,11 @@ export interface EvaluatedThreadAsk {
   openedAtMs?: number;
 }
 
+/** What an ask says, by the words of its question and its whole message. */
+type Worded = Pick<EvaluatedThreadAsk, 'askText' | 'bodyText'>;
+/** What the asks of a thread are compared with each other by. */
+export type ComparedAsk = Asked & Pick<EvaluatedThreadAsk, 'kind' | 'createdAt'>;
+
 export interface ThreadEvalInput extends ThreadReadingRules {
   messages: ThreadEvalMessage[];
   dispatches: Map<number, DispatchedReplyRecord>;
@@ -4810,8 +4815,8 @@ function extractGrantTimeTag(text: string): string | null {
 }
 
 /** Keeps what was read in an ask and its message, because each new ask is compared with each open one of its thread. */
-function perAsk<T>(read: (ask: EvaluatedThreadAsk) => T): (ask: EvaluatedThreadAsk) => T {
-  const kept = new WeakMap<EvaluatedThreadAsk, { askText: string; bodyText: string; found: T }>();
+function perAsk<T>(read: (ask: Worded) => T): (ask: Worded) => T {
+  const kept = new WeakMap<Worded, { askText: string; bodyText: string; found: T }>();
   return (ask) => {
     const known = kept.get(ask);
     if (known && known.askText === ask.askText && known.bodyText === ask.bodyText) return known.found;
@@ -4827,6 +4832,8 @@ const grantDateOf = perAsk((ask) => extractGrantDateTag(ask.askText, ask.bodyTex
 const grantTimeOf = perAsk((ask) => extractGrantTimeTag(`${ask.askText}\n${ask.bodyText}`));
 const grantPermissionsOf = perAsk((ask) => extractGrantPermissionSets(ask.askText, ask.bodyText));
 const draftsOf = perAsk((ask) => extractDraftBlocks(ask.bodyText));
+/** Whether the message of an ask holds the text that a person is to approve. */
+const hasDraft = (ask: Worded): boolean => draftsOf(ask).length > 0;
 
 const asksForAnotherGrant = perAsk((ask) =>
   /\b(?:separate\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|another\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|second\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|additional\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|also\s+(?:file|submit|request|need|approve|create)\b|again\s+(?:tomorrow|later|tonight|this\s+afternoon|this\s+evening))\b/i.test(
@@ -4841,7 +4848,8 @@ const replacesAGrant = perAsk((ask) =>
 const pointsToAnEarlierGrant = perAsk((ask) =>
   /\b(?:using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message|same\s+justification|grant\s+above)\b/i.test(ask.bodyText));
 
-function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedThreadAsk): boolean {
+/** Whether a newer ask takes the place of an older one, although the words of the two differ. */
+export function supersedesOpenAskInThread(older: ComparedAsk, newer: ComparedAsk): boolean {
   const oldAccount = older.isAuthAsk ? grantAccountOf(older) : null;
   const newAccount = newer.isAuthAsk ? grantAccountOf(newer) : null;
   if (oldAccount && newAccount && oldAccount !== newAccount) return false;
@@ -6075,10 +6083,14 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
 
     const asked = timelineAskByIdx.get(i);
     const standing = asked ? [...leftOpen, ...openAsks].filter((ask) => !isReport(ask)) : [];
+    /** What asks for a yes without the text to say it to leaves that to the open question which has the text. */
+    const isWithoutText = (ask: EvaluatedThreadAsk) => isWish(asked!) && hasDraft(ask) && !hasDraft(asked!);
     /** Older wishes that this message asks again in full. */
-    const wishes = asked && !isReport(asked) ? standing.filter((ask) => isWish(ask) && takesOver(asked.items, ask.items, 'DONE')) : [];
-    // What another open question asks already makes no wish. That question keeps its priority.
-    const asking = asked && isWish(asked) ? standing.filter((ask) => !wishes.includes(ask) &&
+    const wishes = asked && !isReport(asked)
+      ? standing.filter((ask) => isWish(ask) && takesOver(asked.items, ask.items, 'DONE') && !isWithoutText(ask)) : [];
+    // What another open question asks already makes no wish, unless it brings a text to send, which can be a newer one.
+    // That question keeps its priority.
+    const asking = asked && isWish(asked) && !hasDraft(asked) ? standing.filter((ask) => !wishes.includes(ask) &&
       (ask.dedupKey === asked.dedupKey || asked.items.some((item) => isAskedIn(item, ask.items)))) : [];
     const isKnown = asking.some((ask) => ask.dedupKey === asked?.dedupKey) ||
       (asking.length > 0 && asked!.items.every((item) => asking.some((ask) => isAskedIn(item, ask.items))));
@@ -6117,7 +6129,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       } else {
         // Retire any open ask on the same thread that this newer message directly restates/supersedes
         // (same grant permission set, same quoted choice, same draft target, or same-issue restatement).
-        for (const prev of isWish(newAsk) ? [] : [...leftOpen, ...openAsks]) {
+        for (const prev of isWish(newAsk) && !hasDraft(newAsk) ? [] : [...leftOpen, ...openAsks]) {
           if (!isReport(prev) && supersedesOpenAskInThread(prev, newAsk)) {
             resolveAsk(prev, newAsk.createdAt);
             leaveCycle(prev);

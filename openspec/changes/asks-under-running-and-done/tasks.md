@@ -23,8 +23,9 @@
 - [x] 3.5 The page leaves the closing lines out only when the card's decisions say all of them
 - [x] 3.6 A question in plain words and what the agent asks without stopping, on one thread
 - [x] 3.7 The alert of an agent that goes on names the sign-in it rings for
+- [x] 3.8 A draft in a message that does not stop has a card of its own with its newest text, for both readers
 
 ## 4. Proof
 
-- [ ] 4.1 Scenes on two real T3 servers, both versions, with the history reader and without
-- [ ] 4.2 A read-only run on real threads before it lands
+- [x] 4.1 Scenes on two real T3 servers, both versions, with the history reader and without
+- [x] 4.2 A read-only run on real threads before it lands

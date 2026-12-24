@@ -37,6 +37,8 @@ A linked thread keeps its ten newest wishes, as many as the inbox shows of one t
 ### 4. Two points are the same when nothing speaks against it
 `repeats` compares the words that name something, without word endings and filler. Words that only ask, such as "pick" and "which", count as one. Numbers, names and quoted words of the newer point must stand in the older one. If each side has a word the other lacks, the two are not the same. In doubt a point is shown: a card too many costs a press, one too few costs an answer. Only the snooze uses a looser rule, because a wrong guess there delays a point and does not lose it.
 
+A point that somebody dealt with hides a newer one only when it knows each thing that one names, by the last word of the thing. "Approve the production deploy" does not hide "Approve the production deploy rollback". Rejected: any further word shows it again, because a report words the same point anew every hour.
+
 ### 5. What the person dealt with stays away
 Decided once, when a report or a wish is first filed. A point is left out when an older open card of the thread already asks it. It is also left out when the person answered it and the run that wrote the report cannot have read that very answer, by the run T3 names on each message. The card keeps such a point with the time of its answer, so the next report of that run leaves it out as well, and the first one that knew the answer shows it again. If the person marked a point done or hid it without an answer, it stays away for as long as every message with the line still names it. When the agent drops it and asks later, or names another default, it shows again.
 
@@ -47,8 +49,12 @@ A card under `RUNNING` alerts only for a sign-in or a grant, whatever priority a
 
 The first start with this version finds asks that earlier ones could not read, such as the list below an empty line, and they can be days old. They alert nobody. What an earlier version last read tells them from an ask that came while the app was off for the update, which is news. A card that was there and had yet to alert, such as at the end of the quiet hours, still does. Rejected: holding back only what stands under `RUNNING`, because the old lists under `NEEDS YOU` would then all alert at once.
 
+A linked machine can have been away when the earlier version last read, and what its agents stopped for meanwhile is news. So of its asks only those stay silent that no earlier version could read.
+
 ### 7. The list below the line
-Lines below an empty `Needs operator:`, or below one that ends with a colon and is followed by a list, are read up to `Default:`, a state word or a rule. The first line decides: numbers, bullets or plain lines are one point each. Lines that are indented further belong to the point above. Defaults are matched by number, else by order, and a single one counts for all.
+Lines below an empty `Needs operator:`, or below one that ends with a colon and is followed by a list, are read up to `Default:`, a state word or a rule. The first line decides: numbers, bullets or plain lines are one point each. Lines that are indented further belong to the point above. Defaults are matched by number, else by order, and a single one counts for all. The number of a day, as in "24. December", stays a part of the text.
+
+Ordinary text after an empty line below the points is no question. It goes with the point above it as its explanation, unless it speaks to the person or a `Default:` follows it.
 
 ### 8. A message that is read in other words than before
 The new parser words some old messages differently. A card is the same card when it shows the same message with the same text, so an answered one stays closed and an open one gets its list, without a second card.
@@ -68,6 +74,9 @@ A list below `Default:` starts with its own numbers. Before, Markdown went on co
 Only the connection to T3 reads those. The agent stopped for such a question, so what it asks without stopping never stands in front of it, and both have a card. "Yes" typed in T3 is for the one it stopped for.
 
 A report that asks something takes the question's place, because it says what is open now. A `DONE` with a wish takes only the place of a question from its own run. Rejected: of any question, as a `NEEDS YOU` does, because a schedule or another agent can lead to that `DONE`. The question would be gone without an answer, and the quiet wish would be all that is left. When a report or a wish asks what the question asked, the question's card goes on with it. Rejected: a new card, because it would lose the snooze, and the link in the alert would lead to a closed card.
+
+### 13. A draft in a message that does not stop
+A draft goes out from its card, so the card has to show the text the agent means. A message with a draft therefore waits for a yes of its own under every state word. It is never folded into the card of a report, nor hidden behind another question. A newer text to the same person in the same place takes the older one's place. A `DONE` that asks for the yes again without the text leaves the question to the card that has the text. Rejected: the rules for reports and wishes, because the card would then keep the older text, and a yes would send that one.
 
 ## Risks / Trade-offs
 

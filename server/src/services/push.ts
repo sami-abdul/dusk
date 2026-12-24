@@ -202,8 +202,12 @@ export interface AlertAccess {
 const NOBODY_LEFT_OUT_SINCE_KEY = 'alerts_leave_nobody_out_since';
 /** What there was before the first start of a version that finds more in an agent's closing lines. */
 const BEFORE_MORE_FINDS_KEY = 'before_more_finds';
+/** What an agent needs stands in a list below this line, where no earlier version read it. */
+const LISTED_BELOW = /^[^\w\n]*Needs operator:[^\w\n]*$/im;
 /** The cards that alert together with the others of their machine, by their ID. */
 const TOGETHER_KEY = 'alerts_together';
+
+const cameBefore = (card: InboxCard, time: string | null) => time !== null && Date.parse(card.askCreatedAt) < Date.parse(time);
 
 export class PushService {
   private keys: VapidKeys | null = null;
@@ -349,12 +353,23 @@ export class PushService {
   /** The browsers these cards alert: the ones signed up when one of them came, so a new one gets no old cards. */
   private browsersFor(...cards: readonly InboxCard[]) {
     return this.devices().filter((sub) => cards.some((card) => {
-      const cameBefore = (time: string | null) => time !== null && Date.parse(card.askCreatedAt) < Date.parse(time);
-      const isFoundLate = Boolean(card.askMessageId && card.metadata?.closingState) && cameBefore(this.before.lookedAt) && !this.before.untold.includes(card.id);
       // What was left out until the update stays so while it waits, or all of it rings at once.
-      const leftOut = isFoundLate || (cameBefore(this.nobodyLeftOutSince) && (card.kind === 'pr_review' || pushServiceOf(sub.endpoint) === 'Apple'));
-      return !leftOut && !cameBefore(sub.createdAt);
+      const leftOut = this.isFoundLate(card) ||
+        (cameBefore(card, this.nobodyLeftOutSince) && (card.kind === 'pr_review' || pushServiceOf(sub.endpoint) === 'Apple'));
+      return !leftOut && !cameBefore(card, sub.createdAt);
     }));
+  }
+
+  /**
+   * Whether an agent asked this in closing lines that an earlier version had read, and that version showed no card
+   * for it. A linked machine can have been away until the update. Of what was asked there, that is only what no
+   * earlier version read as a question: what an agent asks while it goes on or when it is done, and a list below an
+   * empty line.
+   */
+  private isFoundLate(card: InboxCard): boolean {
+    const state = card.metadata?.closingState;
+    if (!state || !card.askMessageId || !cameBefore(card, this.before.lookedAt) || this.before.untold.includes(card.id)) return false;
+    return !linkedSource(card) || state === 'RUNNING' || state === 'DONE' || LISTED_BELOW.test(card.body);
   }
 
   /** Whether the person wants alerts for a card like this. */

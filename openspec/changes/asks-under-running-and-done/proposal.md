@@ -13,6 +13,7 @@ Agents also write `Needs operator:` with nothing behind it and a list on the lin
 - The list below an empty `Needs operator:` is read, numbered, with bullets or as plain lines, and so is the one below `Default:`.
 - The page cuts the closing lines out of a message only when the card's decisions say all of them.
 - Words typed in T3 close such a question only when they fit it, because the agent did not stop for an answer.
+- A message that holds a draft to somebody keeps a card of its own under every state word, always with the newest text.
 - A question in plain words gives way to a later report that asks something, and its card goes on when the report asks the same. A quiet wish never hides it.
 - All of this in the same way for the threads of this computer and of linked machines.
 

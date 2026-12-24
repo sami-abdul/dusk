@@ -91,16 +91,20 @@ export function inlineNumbered(text: string): { lead: string | null; parts: stri
 
 const words = (list: string) => `(?:${list.trim().split(/\s*\|\s*/).map((word) => word.replace(/ /g, '\\s+')).join('|')})`;
 
+const NOW = 'right now|for now|now|yet|at the moment|at present|at this point|at this stage|at this time|for the moment|for the time being|currently';
 /** "none", and what agents write for it: "nothing right now", "no action needed", "none until the import has ended". */
 const NOTHING = new RegExp(
-  '^(?:none|nil|nobody|no\\s+one|n\\s*/\\s*a|not\\s+(?:applicable|needed|required|yet|now)' +
-    `|nothing(?:\\s+${words('else|new|more|open|specific|blocking|urgent')})*(?:\\s+(?:that\\s+)?` +
-    `${words('you need to do|you have to do|needs you|to do|for you to do|is needed|is required|is pending|is open|is waiting|is blocked')})?` +
-    `|no(?:\\s+${words('operator|human|further|new|immediate|more|other|additional|open|blocking')})*` +
-    `\\s+${words('action|input|decision|answer|reply|response|approval|question|blocker|step|change|help|need|ask')}s?(?:\\s+(?:is|are))?)` +
-    `(?:\\s+${words('right now|for now|now|yet|at the moment|at this point|at this stage|at this time|for the moment|today|tonight|so far|' +
-      'currently|here|pending|needed|required|necessary|on your side|on you|from you|from your side|from the operator|for you')})*` +
-    `(?=\\s*(?:$|\\n|[.,;:!()/\\[\\u2013\\u2014-])|\\s+${words('until|till|unless|if|while|when|once|before|after|as|because|since|for|from|on|in|at|and|that')}\\b)`,
+  `^(?:none|nil|nobody|no\\s+one|n\\s*/\\s*a|not\\s+${words(`applicable|needed|required|necessary|${NOW}`)}|all\\s+${words('good|set|clear|done|fine')}` +
+    `|nothing(?:\\s+${words('else|new|more|further|open|specific|blocking|urgent|outstanding|pending|left|remaining')})*(?:\\s+(?:that\\s+)?` +
+    `${words('you need to do|you have to do|needs you|needs your(?: \\w+){1,3}|needs the operator|requires you|requires your(?: \\w+){1,3}|requires action|waits|depends|' +
+      '(?:for you )?to(?: [a-z]+){1,2}|is needed|is required|is pending|is open|is left|is outstanding|is waiting|is blocked')})?` +
+    `|no\\s+longer\\s+${words('needed|required|necessary|open|blocked')}` +
+    `|no(?:\\s+${words('operator|human|further|new|immediate|more|other|additional|open|blocking|outstanding|pending|remaining|urgent|manual')})*` +
+    `\\s+${words('action|input|decision|answer|reply|response|approval|question|blocker|step|change|help|need|ask|item|request|confirmation|review|' +
+      'sign-off|intervention|task|issue')}s?(?:\\s+(?:is|are))?)` +
+    `(?:\\s+${words(`${NOW}|today|tonight|so far|this time|at all|here|pending|open|left|remaining|outstanding|further|needed|required|necessary|` +
+      'on your side|on your end|on you|of you|from you|from your side|from your end|from the operator|of the operator|for the operator|for you|on the operator')})*` +
+    `(?=\\s*(?:$|\\n|[.,;:!()/\\[\\]\\u2013\\u2014-])|\\s+${words('until|till|unless|if|while|when|once|before|after|as|because|since|for|from|on|in|at|and|that')}\\b)`,
   'i'
 );
 const NO = /^(?:no|[-\u2013\u2014]+)\s*[.!]?$/i;
@@ -113,7 +117,7 @@ const VERBS = words('say|tell|confirm|approve|reject|reply to|respond to|answer|
 const OBJECT = words("the|this|that|these|those|a|an|it|them|one|two|both|each|every|another|either|your|my|our|me|us|whether|if|which|what|who|" +
   "when|where|how|yes|between|pull|pr");
 /** The start of a request, such as "review the" or "sign in". "Merge follows" is none, and "tell me if you want more" is an offer. */
-const ORDER = `(?:${words('please|just|only|then|also|now|first')}\\s+)*(?!${words('tell me|ask me')}\\s+${words('if|when|once|should|in case')}\\b)` +
+const ORDER = `(?:${words('and|please|just|only|then|also|now|first')}\\s+)*(?!${words('tell me|ask me')}\\s+${words('if|when|once|should|in case')}\\b)` +
   `(?:(?:sign|log)[ -]?in\\b(?!\\s+${words('is|was|works|page|flow|follows')}\\b)|${VERBS}\\s+(?:${OBJECT}\\b|[#"'\u201c\\d]))`;
 const STARTS_WITH_ORDER = new RegExp(`^[*_"'\u201c]*${ORDER}`, 'i');
 /** What makes a request of a line that begins with "none". */
@@ -130,7 +134,9 @@ const ASKS_ALL_THE_SAME = new RegExp(
   'i'
 );
 
-const withoutMarks = (text: string) => text.replace(/[*_`"\u201c\u201d]/g, '').trim();
+/** Without the marks around a word, the brackets around it all, and the mark of a list. */
+const withoutMarks = (text: string) =>
+  text.replace(/[*_`"\u201c\u201d]/g, '').trim().replace(/^(?:[-+\u2013\u2014\u2022]\s+|[([]\s*)+/, '').replace(/[)\]]$/, '');
 
 /**
  * Whether the words behind `Needs operator:` say that nothing is needed. This is for `RUNNING` and `DONE`,
@@ -140,7 +146,8 @@ export function asksNothing(text: string): boolean {
   const plain = withoutMarks(text);
   if (!plain || NO.test(plain)) return true;
   const nothing = plain.match(NOTHING);
-  return Boolean(nothing) && !ASKS_ALL_THE_SAME.test(plain.slice(nothing![0].length));
+  // "Please ignore the earlier alert" is no request to do something.
+  return Boolean(nothing) && !ASKS_ALL_THE_SAME.test(plain.slice(nothing![0].length).replace(/\bplease\s+(?=(?:ignore|disregard)\b)/gi, ''));
 }
 
 // ---- Lists ----
@@ -155,6 +162,13 @@ function numberOf(text: string): Mark | null {
   const number = text.match(/^(?:#{1,6}\s+)?(\*\*)?\(?(\d{1,2})[.):]+(\*\*)?(?:\s+(.*))?$/);
   return number && { number: Number(number[2]), words: `${number[1] && !number[3] ? '**' : ''}${number[4] ?? ''}`.trim() };
 }
+
+/** What stands behind the number of a day, as in "24. December". "2. May I send it?" is no day. */
+const NAMES_MONTH = new RegExp(
+  `^(?:${words('january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec')}\\b` +
+    `|may\\b(?!\\s+${words('i|we|you|he|she|they|it|the|this|that|our|your')}\\b))`,
+  'i'
+);
 
 /** The mark that starts a line of a list: "1.", "2)", "(3)", "**4.**", "-", "•" or "- [ ]". A bullet with a number behind it is a number. */
 function markOf(text: string): Mark | null {
@@ -192,6 +206,9 @@ interface Entry {
 /** Several lines as one text, with a mark between those that end without one. */
 const inOneLine = (lines: string[]) => lines.reduce((all, line) => (all ? `${all}${/[.!?:;,…]$/.test(all) ? '' : ';'} ${line}` : line), '');
 
+/** What speaks to the person, and not only of the work, such as a link to it. */
+const mayAsk = (text: string) => /[?\uff1f]|\b(?:you|yours?|please|operator)\b/i.test(text.replace(/https?:\/\/\S+/g, ' ')) || STARTS_WITH_ORDER.test(text);
+
 /** "I go on with the import" is no question of its own among others. */
 const TELLS = /^(?:I|We)(?:['\u2019](?:m|re|ll|ve))?\s(?!.*(?:[?\uff1f]|\b(?:you|your|need|please)\b))/i;
 
@@ -200,8 +217,10 @@ function readEntries(rows: ClosingRow[], asks: boolean): { entries: Entry[]; res
   const base = rows[0].depth + 1;
   const kind = kindOf(markOf(rows[0].text));
   const entries: Entry[] = [];
+  const lastDefault = rows.findLastIndex((row) => OWN_DEFAULT.test(row.text));
   let before = '';
   let inDefault = false;
+  let inText = false;
   let apart = false;
 
   /** Whether the default in row `at` is for the point above it alone. */
@@ -227,7 +246,9 @@ function readEntries(rows: ClosingRow[], asks: boolean): { entries: Entry[]; res
     const last = entries.at(-1);
     const own = last && text.match(OWN_DEFAULT);
     const mark = own ? null : markOf(text);
-    const told = asks && kind === 'plain' && !mark && TELLS.test(text);
+    // Ordinary text can follow a list without marks and its defaults. It belongs to what stands above it.
+    if (apart) inText = asks && kind === 'plain' && at > lastDefault && !mayAsk(untilBlank(rows.slice(at)));
+    const told = asks && kind === 'plain' && !mark && (inText || TELLS.test(text));
     const goesOn = !apart && !SENTENCE_END.test(before) && (/^\p{Ll}/u.test(text) || before.length >= WRAPPED_AT);
     if (own) {
       if (!isOwn(at, own[1].trim())) return { entries, rest: rows.slice(at) };
@@ -252,9 +273,12 @@ function readEntries(rows: ClosingRow[], asks: boolean): { entries: Entry[]; res
 }
 
 const wordsOf = (entry: Entry) => inOneLine([entry.words, ...entry.more]);
+/** The same with its number, unless that only says that it is the first: "24. December", or "2." for the second choice. */
+const inWords = (entry: Entry) =>
+  (entry.number === null || (entry.number === 1 && !NAMES_MONTH.test(entry.words)) ? wordsOf(entry) : `${entry.number}. ${wordsOf(entry)}`.trim());
 /** All defaults of a list as one text. */
 function asOneText(entries: Entry[]): string | null {
-  if (entries.length < 2) return entries.length ? wordsOf(entries[0]) : null;
+  if (entries.length < 2) return entries.length ? inWords(entries[0]) : null;
   if (entries.every((entry) => entry.number !== null)) return entries.map((entry) => `${entry.number}. ${wordsOf(entry)}`).join(' ');
   return inOneLine(entries.map(wordsOf));
 }
@@ -293,10 +317,11 @@ function readDefaults(below: ClosingRow[], spaced: boolean): { intro: string | n
 function assignDefaults(entries: Entry[], given: Entry[]): (string | null)[] {
   const numbers = given.map((entry) => entry.number);
   const places = entries.map((entry, i) => entry.number ?? i + 1);
-  if (given.length && new Set(numbers).size === numbers.length && numbers.every((number) => number !== null && places.includes(number))) {
+  const isDay = given.length === 1 && places.length === 1 && entries[0].number === null && NAMES_MONTH.test(given[0].words);
+  if (given.length && !isDay && new Set(numbers).size === numbers.length && numbers.every((number) => number !== null && places.includes(number))) {
     return places.map((place) => given.filter((entry) => entry.number === place).map(wordsOf)[0] ?? null);
   }
-  if (given.length === entries.length) return given.map(wordsOf);
+  if (given.length === entries.length) return given.map(numbers.every((number, i) => number === i + 1) && !isDay ? wordsOf : inWords);
   // One for all. When the numbers do not fit, every question shows the whole text, and nothing is guessed.
   return entries.map(() => asOneText(given));
 }
@@ -312,7 +337,9 @@ function readList(line: string, below: ClosingRow[]): ClosingPair {
       rows = rows.slice(next);
     }
   }
-  const { entries, rest } = readEntries(rows, true);
+  const { entries: found, rest } = readEntries(rows, true);
+  const isDay = found.length === 1 && found[0].number !== null && NAMES_MONTH.test(found[0].words);
+  const entries = isDay ? [{ ...found[0], number: null, words: `${found[0].number}. ${found[0].words}` }] : found;
   const spaced = entries.length > 1 && rows.some((row, i) => !row.text && i < rows.length - rest.length - 1);
   const { intro: defaultIntro, entries: given } = readDefaults(rest, spaced);
 
@@ -364,23 +391,26 @@ function readText(line: string, below: ClosingRow[]): ClosingPair {
   return { isChoice: false, intro: null, defaultIntro: null, points: ask ? [{ number: null, ask, more: [], rawDefault, said }] : [] };
 }
 
-function readPair(line: string, below: ClosingRow[]): ClosingPair {
+function readPair(line: string, below: ClosingRow[], goesOn: boolean): ClosingPair {
   const first = below.find((row) => row.text);
   const mark = first && !DEFAULT.test(first.text) ? markOf(first.text) : null;
   if (line) return mark && (announces(line) || /[?\uff1f]$/.test(line)) ? readList(line, below) : readText(line, below);
   if (!first || DEFAULT.test(first.text)) return readText('', []);
+  // Below an empty line, a blank one and a state word that says that the agent needs nobody, a link or a remark is no question.
+  const isAside = goesOn && !below[0].text && !below.some((row) => markOf(row.text) || DEFAULT.test(row.text) || mayAsk(row.text));
+  if (isAside) return readText('', []);
   // "none" on the line below, with more words after it, is one text.
   return !mark && NOTHING.test(withoutMarks(first.text)) ? readText(first.text, below.slice(below.indexOf(first) + 1)) : readList('', below);
 }
 
-/** Every `Needs operator:` in the rows below the closing word. */
-export function readClosingPairs(rows: ClosingRow[]): ClosingPair[] {
+/** Every `Needs operator:` in the rows below the closing word. `goesOn`: that word is RUNNING or DONE. */
+export function readClosingPairs(rows: ClosingRow[], goesOn: boolean): ClosingPair[] {
   const pairs: ClosingPair[] = [];
   let start = -1;
   for (let at = 0; at <= rows.length; at++) {
     const ask = rows[at]?.text.match(ASK);
     if (rows[at] && !ask && !ENDS_PAIR.test(rows[at].text)) continue;
-    if (start >= 0) pairs.push(readPair(rows[start].text.match(ASK)![1].trim(), rows.slice(start + 1, at)));
+    if (start >= 0) pairs.push(readPair(rows[start].text.match(ASK)![1].trim(), rows.slice(start + 1, at), goesOn));
     start = ask ? at : -1;
   }
   return pairs;

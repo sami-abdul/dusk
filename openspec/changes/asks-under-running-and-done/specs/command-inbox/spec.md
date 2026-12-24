@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Tier-1 Filtered Web Push Notifications
-The system SHALL manage local VAPID Web Push subscriptions and send push notifications strictly for Tier-1 events (new unresolved human blockers, auth/grant requests, newly broken connectors/subscriptions, or urgent inbound items), never for routine agent turn completions. An ask under `RUNNING` SHALL alert only when it is a sign-in or a grant, the alert SHALL name that one, and an ask under `DONE` SHALL never alert. An ask that an earlier version had read past without a card SHALL NOT alert after the update.
+The system SHALL manage local VAPID Web Push subscriptions and send push notifications strictly for Tier-1 events (new unresolved human blockers, auth/grant requests, newly broken connectors/subscriptions, or urgent inbound items), never for routine agent turn completions. An ask under `RUNNING` SHALL alert only when it is a sign-in or a grant, the alert SHALL name that one, and an ask under `DONE` SHALL never alert. An ask that an earlier version had read past without a card SHALL NOT alert after the update. One of a linked machine that was away until the update SHALL alert when an earlier version would have shown it.
 
 #### Scenario: Routine turn completion emits no push notification
 - **WHEN** a T3 thread completes a run with status `DONE` or `RUNNING` and no unresolved human blocker
@@ -22,6 +22,10 @@ The system SHALL manage local VAPID Web Push subscriptions and send push notific
 #### Scenario: The first start after an update
 - **WHEN** a new version finds a question from yesterday that the version before it did not show, and a card of last night still waits for the end of the quiet hours
 - **THEN** both are on the list, and only the card of last night alerts
+
+#### Scenario: A machine that was away during the update
+- **WHEN** an agent on a linked machine stopped for a question while that machine could not be reached, and it can be reached again after the update
+- **THEN** the question alerts
 
 ### Requirement: Inline Thread Timeline, Safe Markdown, and Editable Drafts
 The decision workspace SHALL render card bodies, thread messages, and comms content as safe formatted Markdown without raw HTML injection, SHALL show the recent timestamped T3 thread inline as chat bubbles with the ask message always expanded and scrolled into view, SHALL allow local editing of extracted outbound drafts before copying, and SHALL expose recent audit entries in an on-demand Activity drawer. It SHALL leave the closing lines out of the ask message only when the card's decisions say all of them.
@@ -45,7 +49,7 @@ The decision workspace SHALL render card bodies, thread messages, and comms cont
 ## ADDED Requirements
 
 ### Requirement: An Ask Counts Under Every State Word
-A real `Needs operator:` line SHALL make a card whatever state word stands above it. "none", "nothing", an empty line and their like SHALL make none. Under `RUNNING` the card SHALL have normal priority, except for a sign-in or a grant, and under `DONE` low priority. Several pairs in one message SHALL be several points on one card, each with its own default and time. Words a person types in T3 SHALL close such a card only when they fit what it asks.
+A real `Needs operator:` line SHALL make a card whatever state word stands above it. "none", "nothing", an empty line and their like SHALL make none. Under `RUNNING` the card SHALL have normal priority, except for a sign-in or a grant, and under `DONE` low priority. Several pairs in one message SHALL be several points on one card, each with its own default and time. Words a person types in T3 SHALL close such a card only when they fit what it asks. A message that holds a draft to somebody SHALL have a card of its own under every state word, and a newer text to the same person in the same place SHALL take the older one's place.
 
 #### Scenario: The agent goes on while a decision waits
 - **WHEN** an agent closes with `RUNNING`, `Needs operator: Pick the launch day.` and `Default: Monday at 18:00`
@@ -58,6 +62,18 @@ A real `Needs operator:` line SHALL make a card whatever state word stands above
 #### Scenario: A wish under DONE
 - **WHEN** a question waits, and the agent closes another task with `DONE` and `Needs operator: One listen to the recording, whenever convenient.`
 - **THEN** the wish is a card with low priority, and the question is still open
+
+#### Scenario: A draft while the agent goes on
+- **WHEN** an agent closes with `RUNNING` or `DONE`, and its message holds a draft to somebody and asks whether it may go out
+- **THEN** a card shows that draft, whatever else the thread asks
+
+#### Scenario: A newer text
+- **WHEN** a later message under `DONE` holds another text to the same person in the same place
+- **THEN** the thread's card for it shows the newer text, and no card offers the older one
+
+#### Scenario: Asked again without the text
+- **WHEN** a later message under `DONE` asks again whether the draft may go out, and does not hold it
+- **THEN** the card with the text stays
 
 #### Scenario: Answered in T3
 - **WHEN** a report is the only thing that waits in a thread and the person types an answer in T3
@@ -111,6 +127,10 @@ A report or a wish SHALL leave out a point that an older open card of its thread
 - **WHEN** the report after that asks one more thing
 - **THEN** a card opens with that one point
 
+#### Scenario: Another thing in nearly the same words
+- **WHEN** the person marked "Approve the production deploy." done, and the next report asks "Approve the production deploy rollback."
+- **THEN** a card opens with it
+
 #### Scenario: Dropped and asked again
 - **WHEN** a report leaves out a point that was marked done, and a later one asks it again
 - **THEN** a card opens with it
@@ -121,6 +141,14 @@ When nothing stands behind `Needs operator:`, or a text that ends with a colon a
 #### Scenario: Two numbered lists
 - **WHEN** an agent writes `Needs operator:` with two numbered lines below it and `Default:` with two numbered lines below that
 - **THEN** the card has two points, each with its own default
+
+#### Scenario: Text below the list
+- **WHEN** an agent writes its questions and their defaults, and then a paragraph that explains more
+- **THEN** the paragraph is no question of its own
+
+#### Scenario: A day as the default
+- **WHEN** the default says `24. December`
+- **THEN** the card says that day
 
 #### Scenario: One default for all
 - **WHEN** two points stand below the line and one default follows

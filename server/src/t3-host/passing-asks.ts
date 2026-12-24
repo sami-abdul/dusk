@@ -2,7 +2,7 @@ import { plainLines, readClosingAsk, type ClosingAsk } from '../collectors/closi
 import type { PlainAsk } from '../collectors/plain-ask.js';
 import { isAskedIn, takesOver, type Turn } from '../collectors/reports.js';
 import {
-  answersAsk, asksAgent, canBeFor, isForAsk, PER_THREAD_OPEN_ASK_CAP, quotesAsk, type Asked, type ParsedClosingBlock,
+  answersAsk, asksAgent, canBeFor, isForAsk, PER_THREAD_OPEN_ASK_CAP, quotesAsk, supersedesOpenAskInThread, type ComparedAsk, type ParsedClosingBlock,
 } from '../collectors/t3.js';
 import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
@@ -42,8 +42,10 @@ interface Waiting {
   id: string;
   kind: 'report' | 'wish' | 'closing';
   items: readonly NeedsOperatorItem[];
-  /** The question, as typed words are compared with it. */
-  asked: Asked;
+  /** The question, as typed words and other questions are compared with it. */
+  asked: ComparedAsk;
+  /** Its message holds the text that the person is to approve. */
+  hasDraft: boolean;
   /** What was said up to this time is no answer to it. */
   since: number;
   /** A person opened it again. */
@@ -57,9 +59,31 @@ interface Waiting {
 const isAsked = { since: -Infinity, isReopened: false, isCurrent: true, isHeard: false };
 
 function waiting(mark: ClosingMark, kind: Waiting['kind']): Waiting {
-  const { items, askText, kind: card } = askOf(mark);
-  const asked = { dedupKey: mark.id, askText, bodyText: mark.text ?? '', isAuthAsk: card === 'auth_grant', block: mark.closing };
-  return { id: mark.id, kind, items, asked, ...isAsked };
+  const { items, askText, kind: card, drafts } = askOf(mark);
+  const asked = { dedupKey: mark.id, askText, bodyText: mark.text ?? '', kind: card, isAuthAsk: card === 'auth_grant', block: mark.closing, createdAt: mark.writtenAt };
+  return { id: mark.id, kind, items, asked, hasDraft: drafts.length > 0, ...isAsked };
+}
+
+/** A question that waits in the inbox, when T3 does not show its message. */
+function fromInbox({ askId: id, askAt, content }: Pick<Closable, 'askId' | 'content'> & { askAt?: string }, kind: Waiting['kind']): Waiting {
+  const closing: ParsedClosingBlock = { state: 'NEEDS YOU', items: content?.items ?? [], hadExplicitAskLine: true };
+  return waiting({ id, closing, text: content?.body ?? '', writtenAt: content?.writtenAt ?? askAt ?? '' } as ClosingMark, kind);
+}
+
+/**
+ * Whether a message asks all of an older question again. A newer text of a draft takes the place of the older one,
+ * whatever words ask for the yes to it. A wish that asks for that yes without the text leaves it to the one that has it.
+ */
+function asksAgain(newer: Waiting, older: Waiting): boolean {
+  if (newer.hasDraft && supersedesOpenAskInThread(older.asked, newer.asked)) return true;
+  return takesOver(newer.items, older.items, 'DONE') && !(newer.kind === 'wish' && older.hasDraft && !newer.hasDraft);
+}
+
+/** Whether a message that the agent did not stop for has the newest text of a draft that it did stop for. */
+export function bringsItsDraft(mark: MessageMark, ask: Pick<Closable, 'askId' | 'content'>, own: MessageMark | undefined): boolean {
+  if (mark.passing !== 'wish' || (own && !own.closing)) return false;
+  const newer = waiting(mark as ClosingMark, 'wish');
+  return newer.hasDraft && asksAgain(newer, own ? waiting(own as ClosingMark, 'closing') : fromInbox(ask, 'closing'));
 }
 
 /** Whether people only asked something back before a message with closing lines, or how it all stands. */
@@ -101,12 +125,8 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
     return wish.items.every((item) => cards.some((ask) => isAskedIn(item, ask.items))) ? cards : [];
   };
   const reopenedAt = stored?.reopenedAt ?? null;
-  const held = (since: number, isCurrent: boolean) => {
-    const items = stored!.content?.items ?? [];
-    const closing: ParsedClosingBlock = { state: 'NEEDS YOU', items, hadExplicitAskLine: true };
-    const mark = { id: stored!.askId, closing, text: stored!.content?.body ?? '' } as ClosingMark;
-    return { ...waiting(mark, stored!.kind === 'report' ? 'report' : 'wish'), since, isReopened: reopenedAt !== null, isCurrent };
-  };
+  const held = (since: number, isCurrent: boolean): Waiting =>
+    ({ ...fromInbox(stored!, stored!.kind === 'report' ? 'report' : 'wish'), since, isReopened: reopenedAt !== null, isCurrent });
   if (reopenedAt !== null) open.push(held(time(reopenedAt), true));
   else if (stored && !marks.some((m) => m.id === stored.askId)) open.push(held(time(stored.askAt), false));
 
@@ -174,12 +194,13 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
     }
     const left = earlier.filter((ask) => open.includes(ask) || behind.includes(ask));
     if (needed !== null || closing.state === 'NEEDS YOU') for (const ask of left) if (ask.kind === 'report') close(ask, REPLACED);
+    const asked = closing.items.length ? waiting({ ...mark, closing }, mark.passing ?? 'closing') : null;
     /** Older wishes that this message asks again in full. */
-    const again = needed === null || mark.passing === 'report' ? []
-      : left.filter((ask) => ask.kind === 'wish' && takesOver(needed, ask.items, 'DONE'));
-    const its = mark.passing && !(isStored && reopenedAt !== null) ? waiting({ ...mark, closing }, mark.passing) : null;
-    // What other cards ask already, together, gets none of its own. Those keep their priority, and are what was asked last.
-    const cards = its?.kind === 'wish' ? askedBy(its, again) : [];
+    const again = asked && asked.kind !== 'report' ? left.filter((ask) => ask.kind === 'wish' && asksAgain(asked, ask)) : [];
+    const its = mark.passing && !(isStored && reopenedAt !== null) ? asked : null;
+    // What other cards ask already, together, gets none of its own, unless it brings a text to send. Those keep their
+    // priority, and are what was asked last.
+    const cards = its?.kind === 'wish' && !its.hasDraft ? askedBy(its, again) : [];
     if (its && cards.length) {
       for (const ask of cards) ask.isCurrent = true;
       for (const ask of again) if (behind.includes(ask)) close(ask, REPLACED);

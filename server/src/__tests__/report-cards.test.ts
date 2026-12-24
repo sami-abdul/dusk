@@ -161,6 +161,13 @@ describe.each(SIDES)('the card of what an agent asks while it goes on, %s', { ti
     expect(only()).toMatchObject({ id, items: [{ ask: LOGO }] });
   });
 
+  it('hides no question about another thing in nearly the same words, once it was closed', async () => {
+    await reports(['Approve the production deploy.']);
+    await closes(only());
+    await reports(['Approve the production deploy rollback.']);
+    expect(asks()).toEqual([['Approve the production deploy rollback.']]);
+  });
+
   it('stays open beside the reports when its closing was undone, as one card', async () => {
     await reports([DAY, LIST]);
     const card = only();
@@ -321,6 +328,55 @@ describe.each(SIDES)('what an agent stopped for and asks again when it is done, 
     await deals(only());
     await agent('NEEDS YOU', [LOGO]);
     expect(asks()).toEqual([[LOGO]]);
+  });
+});
+
+describe.each(SIDES)('a draft that an agent hands over without stopping, %s', { timeout: 60_000 }, (_where, make) => {
+  happens(make);
+
+  const [YES, YES_AGAIN] = ['Approve the draft for Dana Reyes above.', 'Say whether the shorter text can go out.'];
+  const [LONG, SHORT] = ['Dear Dana,\n\nthe price list is ready, and so is the letter that goes with it.', 'Hi Dana, the price list is ready.'];
+  const hands = (state: string, text: string, ask = YES, to = '') => agent(state, [ask], { to, words: `**Draft for Dana Reyes, email**\n${text}` });
+  const texts = () => waiting().map((card) => card.metadata.draftBody ?? null);
+
+  it.each([['RUNNING', 'normal'], ['DONE', 'low']])('has a card with its text under %s, which later messages leave alone', async (state, priority) => {
+    await hands(state, LONG);
+    const { id } = only();
+    expect(only()).toMatchObject({ kind: 'outbound_draft', priority, items: [{ ask: YES }], metadata: { draftBody: LONG, draftContact: 'Dana Reyes' } });
+    await reports([DAY]);
+    await reports([]);
+    await agent('DONE', [LIST]);
+    expect(waiting().map((card) => [card.id === id, card.metadata.draftBody ?? null])).toEqual([[true, LONG], [false, null]]);
+  });
+
+  it.each(['NEEDS YOU', 'RUNNING', 'DONE'].flatMap((state) => [YES, YES_AGAIN].map((ask) => [state, ask])))(
+    'gives way to its newer text, first under %s and then with "%s"', async (state, ask) => {
+      await hands(state, LONG);
+      for (const [next, text] of [['DONE', SHORT], ['RUNNING', LONG]]) {
+        await hands(next, text, ask);
+        expect(texts()).toEqual([text]);
+      }
+      const typed = await types('Can you make it shorter?');
+      await hands('DONE', SHORT, YES, typed);
+      expect(texts()).toEqual([SHORT]);
+      await side.restart();
+      expect(texts()).toEqual([SHORT]);
+    });
+
+  it('gives way to the text that the person asked for when the agent stopped with the first one', async () => {
+    await hands('NEEDS YOU', LONG);
+    const typed = await types('Can you make it shorter?');
+    await hands('DONE', SHORT, YES, typed);
+    expect(texts()).toEqual([SHORT]);
+  });
+
+  it.each(['NEEDS YOU', 'RUNNING', 'DONE'])('keeps its text when the agent asks for the yes again without it, first under %s', async (state) => {
+    await hands(state, LONG);
+    const { id } = only();
+    await agent('DONE', [YES]);
+    expect(only()).toMatchObject({ id, metadata: { draftBody: LONG } });
+    await agent('DONE', [YES, LIST]);
+    expect(waiting().map((card) => [card.items.map((item) => item.ask), card.metadata.draftBody ?? null])).toEqual([[[YES], LONG], [[LIST], null]]);
   });
 });
 

@@ -305,14 +305,22 @@ describe('which cards alert', () => {
       card({ id, fingerprint: id, askMessageId: id, askCreatedAt, metadata: { closingState: 'NEEDS YOU' }, ...over });
     file(store, ask('waited for the end of the night'));
     const { push, alerted } = copy(store);
+    // The machine of these was away until the update.
+    const linked = (id: string, closingState: string, over: Partial<InboxCard> = {}) => ask(id, NIGHT, {
+      metadata: { closingState, environment: { environmentId: 'studio', environmentName: 'Studio', threadId: id, askId: id } }, ...over,
+    });
     const asked = [ask('waited for the end of the night'), ask('found now'), ask('came during the update', WHILE_IT_UPDATED), ask('T3 waits for an approval', NIGHT, { askMessageId: null }),
-      ask('a sign-in of an agent that goes on', NIGHT, { kind: 'auth_grant', metadata: { closingState: 'RUNNING' } })];
-    expect(asked.filter((one) => push.wouldNotify(one)).map(({ id }) => id)).toEqual([asked[0], asked[2], asked[3]].map(({ id }) => id));
+      ask('a sign-in of an agent that goes on', NIGHT, { kind: 'auth_grant', metadata: { closingState: 'RUNNING' } }),
+      linked('asked while its machine was away', 'NEEDS YOU', { body: 'NEEDS YOU\nNeeds operator: Approve the new price?\nDefault: none' }),
+      linked('a sign-in of an agent there that goes on', 'RUNNING', { kind: 'auth_grant' }),
+      linked('a list there below an empty line', 'NEEDS YOU', { body: 'NEEDS YOU\n**Needs operator:**\n1. Approve the new price?\nDefault: none' })];
+    const rings = [asked[0], asked[2], asked[3], asked[5]].map(({ id }) => id);
+    expect(asked.filter((one) => push.wouldNotify(one)).map(({ id }) => id)).toEqual(rings);
     // After a restart it is still so, also for a card that is there by then.
     file(store, ask('found now'));
     const again = new PushService(store, { quietHours: NEVER_QUIET, t3EnvironmentId: 'here' } as RuntimeConfig, null, ANYBODY);
     for (const one of asked) await again.notifyForCard(one);
-    expect(alerted()).toEqual([asked[0], asked[2], asked[3]].map(({ id }) => id));
+    expect(alerted()).toEqual(rings);
   });
 
   it('an iPhone that never got one hears only of what comes after the update', async () => {

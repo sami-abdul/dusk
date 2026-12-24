@@ -218,9 +218,10 @@ export class LinkedCards {
     let words = this.words(ask, threadId, card);
     // T3 waits once more on a question that was answered.
     let askedAgain = ask.kind === 'request' && card?.status === 'done' && wasAnswered(card);
-    if (isInPassing(ask)) {
-      // The history reader read the thread since, and left this out because the person had dealt with it.
-      if (readers && !card && this.store.lastActivityOf(threadId) >= time(ask.askAt)) return this.done(ask, null);
+    // The history reader read the thread since, and left this out because the person had dealt with it.
+    if (isInPassing(ask) && readers && !card && this.store.lastActivityOf(threadId) >= time(ask.askAt)) return this.done(ask, null);
+    // A draft waits for a yes to its own text, so it has a card like that of a question which the agent stopped for.
+    if (isInPassing(ask) && asksInPassing(words)) {
       const evidence = this.evidence(ask) ?? emptyEvidence();
       // Only its thread says what of it was dealt with, so without a card it waits until T3 shows that.
       if (!card && !evidence.marks.length) return 0;

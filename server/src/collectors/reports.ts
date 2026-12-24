@@ -231,6 +231,22 @@ function bringsNews(newer: NeedsOperatorItem, older: NeedsOperatorItem): boolean
   return isOther(lacks(older, wordsOf(newer.context ?? ''))) && isOther(lacks(newer, wordsOf(older.context ?? '')));
 }
 
+/** When and why something is asked. Those words change from report to report. */
+const WHEN_AND_WHY = /\b(?:before|after|until|till|because|since|while|once|unless|by|so(?=\s+(?:that|we|i|it|they|the)\b))\b[^.,;:?!\n]*/gi;
+
+const BETWEEN_THINGS = new RegExp(`[.,;:?!]+(?=\\s|$)|[()\\n]|\\b(?:${[...FILLER, ...ASKING, ...OPPOSITE].join('|')})\\b`, 'gi');
+
+/**
+ * Whether it names a thing that the older one does not speak of. The last word says which: "the spring workshop" is the
+ * workshop, and "the deploy rollback" is not the deploy.
+ */
+function namesMore(newer: NeedsOperatorItem, older: NeedsOperatorItem): boolean {
+  if (signInAtOnePlace(readOf(newer), readOf(older))) return false;
+  const known = wordsOf(`${inFull(older)}\n${older.defaultAction}`).all;
+  const things = newer.ask.replace(DEADLINE, ' ').replace(WHEN_AND_WHY, ' ').split(BETWEEN_THINGS);
+  return things.some((thing) => [...wordsOf(thing.trim().split(/\s+/).at(-1)!).all].some((word) => word !== '?' && !known.has(word)));
+}
+
 /** The same question with nothing new to it. */
 function sameness(newer: NeedsOperatorItem, older: NeedsOperatorItem): number {
   const alike = likeness(newer, older);
@@ -320,7 +336,8 @@ function dealtWithBy(found: NewCard, its: readonly InboxCard[], cards: readonly 
       const answer = answeredAt ? said.get(card.id)?.find(({ sentAt }) => sentAt >= answeredAt) : undefined;
       const keeps = answeredAt ? !hadRead(turns, answer?.at ?? -1, at) : isOpen ? !its.includes(card) : fate === 'put away';
       for (const one of new Set([now[i], ...(isOpen || answeredAt ? found.items.filter((other) => sameness(other, item) > 0) : [])])) {
-        if (one && !verdicts.has(one)) verdicts.set(one, keeps ? { card, answeredAt } : null);
+        // Whoever dealt with a question did not deal with more than it asked. While it is open, the person still gets there.
+        if (one && !verdicts.has(one) && (isOpen || !namesMore(one, item))) verdicts.set(one, keeps ? { card, answeredAt } : null);
       }
     });
   }

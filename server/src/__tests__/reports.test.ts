@@ -286,6 +286,23 @@ describe('what the person dealt with', () => {
     expect(planAsk(two, [done(one)], talk([agent(one), agent(two)])).items.length > 0).toBe(shows);
   });
 
+  it.each([
+    ['Approve the production deploy.', 'Approve the production deploy rollback.', true],
+    ['Approve the production deploy.', 'Approve the rollback of the production deploy.', true],
+    ['Merge pull request 12.', 'Merge pull request 12 into the release.', true],
+    ['Approve the price list.', 'Approve the price list and the logo.', true],
+    ['Approve the price list.', 'The new price list still waits for your approval, so that the printers can start.', false],
+    ['Approve the price list.', 'Approve the price list by 14:00 PKT.', false],
+    ['Sign in to the Paper connector to resume.', 'Please finish signing in to Paper.', false],
+  ])('"%s" says nothing about more than that. After it "%s" shows: %s', (older, newer, shows) => {
+    const [one, two] = [found('m1', 'RUNNING', older), found('m2', 'RUNNING', newer)];
+    expect(repeats(two.items[0], one.items[0])).toBe(true);
+    expect(planAsk(two, [done(one)], talk([agent(one), agent(two)])).items.length > 0).toBe(shows);
+    // The same for a yes that the agent has not heard yet.
+    const answered = done(one, 'operator_confirmed');
+    expect(planAsk(two, [answered], talk([agent(one, 'r1'), agent(two, 'r1'), person('p1', 'r2')], { [answered.id]: 2 })).items.length > 0).toBe(shows);
+  });
+
   it('is asked anew when a newer card shows it', () => {
     // It was put away, dropped by the agent and asked again. The message that dropped it is out of sight by now.
     const old = { ...done(found('m0', 'RUNNING', DAY)), fingerprint: 'left to the card after it' };

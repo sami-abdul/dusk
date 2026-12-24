@@ -6,7 +6,7 @@ import type { Store } from '../db.js';
 import { cutText, readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import type { ToldAnswer } from '@dusk/shared/t3-asks';
-import { closureInPassing } from './passing-asks.js';
+import { bringsItsDraft, closureInPassing } from './passing-asks.js';
 import type { KeptQuestion } from './questions.js';
 import type { Message } from './types.js';
 
@@ -998,12 +998,14 @@ export function isDoneWith(marks: readonly MessageMark[], ask: Pick<Closable, 'a
 
 /**
  * Whether a later closing block deals with an ask that nobody answered. One that the agent stops with takes its
- * place. Any other says only that the agent is done with what it was sent, or at work on it.
+ * place, and so does a newer text of the draft that waits for a yes. Any other says only that the agent is done with
+ * what it was sent, or at work on it.
  */
 export function settles({ marks, doneRuleFrom = Infinity }: ThreadEvidence, ask: Pick<Closable, 'askId' | 'content'>, at: number): boolean {
   const { closing, at: writtenAt } = marks[at];
   if (asksForSomething(closing) || !(writtenAt >= doneRuleFrom)) return true;
   const own = marks.find((m) => m.id === ask.askId);
+  if (bringsItsDraft(marks[at], ask, own)) return true;
   // What the agent asks while it goes on takes the place of a question in plain words, and leaves one that it stopped for.
   if (closing!.state === 'RUNNING') return Boolean(own?.plain && closing!.items.length);
   // A DONE that asks it again leaves it open.
