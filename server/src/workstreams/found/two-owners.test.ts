@@ -22,6 +22,13 @@ const rowsOf = ({ sorted, work }: Got) => sorted.workstreams.map(({ name, thread
   ])].sort(),
 }));
 const withThis = (got: Got, thing: string) => rowsOf(got).filter(({ has }) => has.includes(thing)).map(({ has }) => has);
+/** The group that an entry of the question is in. */
+const groupOf = (ids: Ids, name: string) => ids.sent.list.find((one) => one.name === name)!.group;
+/** The list after an answer, and at the next look without one. */
+const twice = async (given: WorkFacts, say: (ids: Ids) => unknown, last: LastList | null = null) => {
+  const got = await askPlan(given, say, { last });
+  return [got, await askPlan(given, () => null, { last: got.result.last, ask: silent })];
+};
 /** The rows that hold something of two of these three: one client, the other one, and what the person makes themself. */
 const mixed = (got: Got) => rowsOf(got).filter(({ has }) => [/^fabrikam|^plane: /i, /^boiler|^linear: boiler/i, /^launch|^linear: (?:rocket|website)/i].filter((side) => has.some((one) => side.test(one))).length > 1);
 
@@ -167,25 +174,54 @@ describe('what works for two owners at once', () => {
 });
 
 describe('an answer that takes things out of a row', () => {
-  /** With agents for the doors: a repository in the person's own account, where nothing is open, and a project of the one client. */
-  const life = () => {
-    const { machines: [one], board, ...rest } = clients();
-    return { ...rest, machines: [{ ...one, projects: [...one.projects, project('doors', 'door-agents', 'danareyes/door-agents')], threads: [...one.threads, thread('doors', 'Open a door', { id: 'open', by: 'agent', moved: 9 })] }], board: [...board, row('plane:planeProjects', 'Door agents', null, [['DA-1', 'Open the door']], 'work')] };
-  };
   const [PROJECT, REPOSITORY] = ['Door agents (Plane, fabrikam-labs)', 'door-agents'];
-  it.each<[string, (ids: Ids) => [string[], string[]]]>([
-    ['the project by its ID, and the row to another entry', (ids) => [[ids.place(PROJECT)], [ids.row('Door agents')]]],
-    ['the repository by its ID, and the row to another entry', (ids) => [[ids.row('Door agents')], [ids.place(REPOSITORY)]]],
-    ['both by their IDs', (ids) => [[ids.place(PROJECT)], [ids.place(REPOSITORY)]]],
-  ])('puts each where it says: %s', async (_what, say) => {
-    const got = await askPlan(life(), (ids) => {
-      const [theirs, own] = say(ids);
-      return but(ids, [{ name: 'Security', group: ids.group('Fabrikam labs'), has: [ids.row('Security'), ...theirs] }, { name: 'Launch security', group: ids.group('Personal'), has: [ids.row('Launch security'), ...own] }]);
+  const [OWN, THEIRS] = ['danareyes/door-agents', 'fabrikam-labs/door-agents'];
+  /** With agents for the doors: a project of the one client, which a settings file names, and a repository in the person's own account, where something `isOpen` or nothing is. */
+  const life = ({ own = false, isOpen = false, repositories = [OWN] } = {}) => {
+    const { machines: [one], board, workspaces, ...rest } = clients({ own });
+    const agents = repositories.map((name) => thread(name, 'Open a door', { id: name, by: 'agent', made: 40, moved: isOpen ? 1 : 30 }));
+    return {
+      ...rest, workspaces: own ? workspaces.map((group) => (group.id === 'fabrikam' ? { ...group, planeProjects: ['Door agents'] } : group)) : workspaces,
+      machines: [{ ...one, projects: [...one.projects, ...repositories.map((name) => project(name, 'door-agents', name))], threads: [...one.threads, ...agents] }],
+      board: [...board, row('plane:planeProjects', 'Door agents', null, [['DA-1', 'Open the door']], own ? 'fabrikam' : 'work')],
+    };
+  };
+  /** An answer with more in these two entries. The doors are in one of them or nowhere. */
+  const giving = (theirs: (ids: Ids) => string[], own: (ids: Ids) => string[]) => (ids: Ids) => but(ids, [
+    { name: 'Security', group: groupOf(ids, 'Security'), has: [ids.row('Security'), ...theirs(ids)] }, { name: 'Launch security', group: groupOf(ids, 'Launch security'), has: [ids.row('Launch security'), ...own(ids)] },
+  ], [], ['Door agents']);
+
+  describe.each(LIVES.flatMap(([what, own]) => [[`${what} and work in the repository`, own, true], [`${what} and nothing open there`, own, false]] as const))('with %s', (_, own, isOpen) => {
+    const given = life({ own, isOpen });
+    it.each<[string, (ids: Ids) => string[], (ids: Ids) => string[]]>([
+      ['the project by its ID, and the row to another entry', (ids) => [ids.place(PROJECT)], (ids) => [ids.row('Door agents')]],
+      ['the repository by its ID, and the row to another entry', (ids) => [ids.row('Door agents')], (ids) => [ids.place(REPOSITORY)]],
+      ['both by their IDs', (ids) => [ids.place(PROJECT)], (ids) => [ids.place(REPOSITORY)]],
+    ])('puts each where it says: %s', async (_what, theirs, its) => {
+      const { list: before } = await askPlan(given, (ids) => ids.same());
+      for (const one of await twice(given, giving(theirs, its))) {
+        expect(withThis(one, 'plane: Door agents')).toEqual([expect.arrayContaining(['Fabrikam: Security HQ'])]);
+        expect(withThis(one, OWN)).toEqual([expect.arrayContaining(['Launch: Security'])]);
+        expect(mixed(one)).toEqual([]);
+        // What left says nothing of the group of the rest.
+        expect(one.list).toEqual(Object.fromEntries(Object.entries(before).map(([group, names]) => [group, names.filter((name) => name !== 'Door agents')])));
+      }
     });
-    for (const one of [got, await askPlan(life(), () => null, { last: got.result.last, ask: silent })]) {
-      expect(withThis(one, 'plane: Door agents')).toEqual([expect.arrayContaining(['Fabrikam: Security HQ'])]);
-      expect(withThis(one, 'danareyes/door-agents')).toEqual([expect.arrayContaining(['Launch: Security'])]);
-      expect(mixed(one)).toEqual([]);
+  });
+
+  it.each<[string, string, (ids: Ids) => string[]]>([
+    ['its one open project and calls it otherwise', 'Doors', (ids) => [ids.place(PROJECT)]], ['all that it has', 'Door agents', (ids) => [ids.place(PROJECT), ids.place(REPOSITORY)]],
+  ])('leaves a row whole when it names %s', async (_what, name, has) => {
+    for (const one of await twice(life(), (ids) => but(ids, [{ name, group: ids.group('Fabrikam labs'), has: has(ids) }], [], ['Door agents']))) {
+      expect(rowsOf(one)).toContainEqual({ name, has: [OWN, 'plane: Door agents'] });
+      expect(one.list['Fabrikam labs']).toContain(name);
+    }
+  });
+
+  it('decides for each place whether it goes along', async () => {
+    for (const one of await twice(life({ repositories: [OWN, THEIRS] }), giving((ids) => [ids.place(PROJECT)], (ids) => [ids.row('Door agents')]))) {
+      expect(withThis(one, THEIRS)).toEqual([expect.arrayContaining(['Fabrikam: Security HQ', 'plane: Door agents'])]);
+      expect(withThis(one, OWN)).toEqual([expect.arrayContaining(['Launch: Security'])]);
     }
   });
 });
@@ -251,6 +287,38 @@ describe('where a thread works for two owners', () => {
     const got = await taking('')();
     expect(withThis(got, 'plane: API')).toEqual([LOCKS]);
     expect(withThis(got, 'Fabrikam: Security HQ')[0]).not.toContain('boiler-shop/agents');
+  });
+
+  it('what an entry gets after all does not count for the row that it left', async () => {
+    // This thread ties the agents of the one to the bookings of the other. The entry that takes it out there has no name, so it stays.
+    const { machines: [one], ...rest } = life;
+    const given = { ...rest, machines: [{ ...one, threads: [...one.threads, thread('f-app', 'Fabrikam: Reminders', { id: 'reminders', issues: ['BOOK-1'], pulls: [['boiler-shop/agents', 12, 'Ask for the queue']] })] }] };
+    const { result: { last } } = await askPlan(given, (ids) => but(ids, [
+      { name: 'Door locks', group: groupOf(ids, 'Booking'), has: [ids.row('API'), ids.place('boiler-shop/agents')] }, { name: 'Booking', group: groupOf(ids, 'Booking'), has: ids.rows('Booking', 'Reminders') },
+    ]));
+    for (const got of await twice(given, (ids) => but(ids, [
+      { name: 'Booking', group: groupOf(ids, 'Booking'), has: [ids.row('Booking'), ids.place('boiler-shop/agents')] }, { name: '', group: groupOf(ids, 'Booking'), has: [ids.thread('Fabrikam: Reminders')] },
+      { name: 'Security', group: groupOf(ids, 'Security'), has: ids.rows('Security', 'Door locks') },
+    ]), last)) {
+      expect(withThis(got, 'Fabrikam: Reminders')).toEqual([['Fabrikam: Booking', 'Fabrikam: Reminders', 'boiler-shop/agents', 'fabrikam-labs/app', 'plane: Booking']]);
+      expect(withThis(got, 'plane: API')).toEqual([expect.arrayContaining(['Fabrikam: Security HQ', 'fabrikam-labs/api'])]);
+    }
+  });
+
+  it('what no entry names goes along with the rest of its owner when two take the row apart', async () => {
+    const { result: { last } } = await joining();
+    for (const got of await twice(life, (ids) => but(ids, [
+      { name: 'Boiler Shop', group: groupOf(ids, 'Boiler Shop'), has: [ids.row('Boiler Shop'), ids.place('boiler-shop/agents')] }, { name: 'Security', group: groupOf(ids, 'Security'), has: [ids.row('Security'), ids.place('API (Plane, fabrikam-labs)')] },
+    ], [], ['Door locks']), last)) expect(withThis(got, 'fabrikam-labs/api')).toEqual([expect.arrayContaining(['Fabrikam: Security HQ', 'plane: API'])]);
+  });
+
+  it('an entry that names a thread beside its row has both, and what that works for', async () => {
+    const given = facts({ machines: [machine('Studio', [project('desk', 'desk', 'northwind/desk'), project('shop', 'shop', 'contoso/shop')], [
+      thread('desk', 'Price list', { id: 'prices', made: 20, pulls: [['contoso/shop', 5, 'Show the prices']] }), thread('desk', 'Price list again', { id: 'again', made: 19 }), thread('shop', 'Newsletter', { id: 'news', made: 20 }),
+    ])] });
+    for (const got of await twice(given, (ids) => but(ids, [{ name: 'Prices', group: groupOf(ids, 'Price list'), has: [ids.row('Price list'), ids.thread('Price list'), ids.row('Newsletter')] }]))) {
+      expect(withThis(got, 'Newsletter')).toEqual([expect.arrayContaining(['Price list', 'Price list again'])]);
+    }
   });
 
   it('what comes to a part of it later stays out, although the rules have both together', async () => {
