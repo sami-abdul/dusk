@@ -29,7 +29,7 @@
 
 - [ ] 5.1 One read checks all due alerts, and a failed check is tried again on the next pass
 - [ ] 5.2 The old doubled Linear alert closes after an upgrade
-- [ ] 5.3 Plain words when the saved sign-ins cannot be opened
+- [x] 5.3 Plain words when the saved keys and sign-ins cannot be opened: every tool stays listed, what needs none of them goes on, and there is a way back
 - [ ] 5.4 Check the Plane mark once the logos are merged
 
 ## 6. The whole thing

@@ -59,7 +59,7 @@ export function buildApp({ repo, folder, temp }) {
   return folder;
 }
 
-/** The login service of `scripts/keep-running.sh`, and what docs/running.md has a person type for it. */
+/** The login service of `scripts/keep-running.sh`, and what a person types for it in the folder of a copy. */
 export const SERVICE = 'command-inbox';
 export const INSTALL = 'sh scripts/keep-running.sh install';
 export const UNINSTALL = 'sh scripts/keep-running.sh uninstall';
