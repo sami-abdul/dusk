@@ -4,7 +4,8 @@ import path from 'node:path';
 import { sizeOf } from './copies.mjs';
 import { rightsProblem, roomProblem } from './make.mjs';
 import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
-import { canStart, closedFolder, howItRuns, keepRunning, lastWords, quit, refuseServiceByHand, servicesOf, waitUntilItAnswers } from './running.mjs';
+import { canStart, closedFolder, howItRuns, keepRunning, lastWords, otherCopyAt, quit, refuseServiceByHand, servicesOf, waitUntilItAnswers } from './running.mjs';
+import { address } from './settings.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { alone, fill, inPlace, places, refuseHalfAnUpdate } from './versions.mjs';
@@ -96,6 +97,9 @@ async function move(p, named, given) {
   }
   const to = target(p.root, named);
   const runner = await howItRuns(p);
+  // `keep-running.sh` would refuse the service in the new folder, and then in the old one too, and it would be gone.
+  const other = service && await otherCopyAt(address().port, p.root, 'this copy could not start from its new folder', 'To move this one');
+  if (other) throw new Stop(other);
 
   say(`This moves ${APP} with your inbox`, `  from ${p.root}`, `  to   ${to}`, '',
     service ? `${APP} stops for a few seconds and starts again from there, also whenever you log in.`
