@@ -3,10 +3,14 @@ import type { HealthCheck, InboxCard } from '@dusk/shared/types';
 import { getConnectorCatalogEntry } from '../connectors/catalog.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
 import { classifyWorkspace, fallbackWorkspaceId } from '../config.js';
+import { cutText } from '../long-texts.js';
 import type { RuntimeConfig } from '../types.js';
 import type { LinkedItem } from './types.js';
 
 export type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
+
+/** GitLab names some to-dos by a whole comment. */
+const TITLE_CHARS = 300;
 
 export function linkedItemFingerprint(item: Pick<LinkedItem, 'connectorId' | 'externalId'>): string {
   return `linked:${item.connectorId}:${item.externalId}`;
@@ -53,7 +57,7 @@ export function messageWorkspace(config: Pick<RuntimeConfig, 'workspaces'>, rout
 export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: string): NewCard {
   const name = connectorName(item.connectorId);
   const fingerprint = linkedItemFingerprint(item);
-  const headline = `${item.reason}: ${item.title}`;
+  const headline = `${item.reason}: ${cutText(item.title, TITLE_CHARS)}`;
   const lines = [
     headline,
     item.where ? `${name}, ${item.where}` : name,
