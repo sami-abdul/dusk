@@ -92,6 +92,8 @@ function notes<T>(name: string, folder = 'bin'): T[] {
   const file = at(folder, name);
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as T) : [];
 }
+/** Waits until the program has written that down. On a busy computer it takes a while to start. */
+const written = (name: string) => vi.waitFor(() => expect(notes(name)).toHaveLength(1), { timeout: 5000 });
 interface Started {
   pid: number; args: string[]; env: Record<string, string>; files: string[]; schema: unknown; cwd: string; inCwd: string[]; agent: string; signIn: string;
   rules: { toolPermission: string; permissions: { deny: string[] } };
@@ -249,15 +251,15 @@ describe('A tidying run on an Antigravity plan', () => {
     expect(await run()).toEqual({ ok: false, error: NOT_STARTED });
   });
 
-  it('ends when it is stopped, whatever the program does at that moment', async () => {
-    for (const [says, sent] of [[{ version: null }, false], [{ goesOn: true }, true]] as const) {
-      program('bin', says);
-      const stop = new AbortController();
-      const result = run(undefined, { signal: stop.signal });
-      await vi.waitFor(() => expect(notes(sent ? 'asked' : 'versions').length).toBeGreaterThan(0));
-      stop.abort();
-      expect(await result).toEqual({ ok: false, error: INTERRUPTED, ...(sent ? { sent } : {}) });
-    }
+  it.each([
+    ['is asked for its version', 'versions', { version: null }, {}], ['has the question', 'asked', { goesOn: true }, { sent: true }],
+  ])('ends when it is stopped while the program %s', async (_when, name, says, more) => {
+    program('bin', says);
+    const stop = new AbortController();
+    const result = run(undefined, { signal: stop.signal });
+    await written(name);
+    stop.abort();
+    expect(await result).toEqual({ ok: false, error: INTERRUPTED, ...more });
     expect(fs.readdirSync(at('tmp'))).toEqual([]);
   });
 
@@ -307,7 +309,7 @@ describe('A tidying run on an Antigravity plan', () => {
     program('bin', { goesOn: true, locks: true });
     const stop = new AbortController();
     const first = run(undefined, { signal: stop.signal });
-    await vi.waitFor(() => expect(asked()).toHaveLength(1));
+    await written('asked');
     const { HOME } = started().env;
     fs.utimesSync(HOME, old, old);
     program('bin', {});
@@ -425,7 +427,7 @@ describe('The Antigravity that a run starts', () => {
     program('bin', { version: null });
     const stop = new AbortController();
     const result = run(undefined, { signal: stop.signal });
-    await vi.waitFor(() => expect(notes('versions')).toHaveLength(1));
+    await written('versions');
     stop.abort();
     expect(await result).toEqual({ ok: false, error: INTERRUPTED });
     expect(why()).toBeNull();
