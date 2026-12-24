@@ -13,6 +13,7 @@ import { Filer, type Filing } from './filing.js';
 import { Finder, type Stand } from './finder.js';
 import { newId, type KeptWorkstream } from './kept.js';
 import { People } from './people.js';
+import type { Sorter } from './planning.js';
 import { detailOf, looseOf, placeIdOf, showRows } from './shown.js';
 import { hasOwnWorkspaces, type WorkSource } from './source.js';
 import type { Now } from './standing.js';
@@ -34,6 +35,8 @@ export interface FoundDependencies {
   source: WorkSource;
   /** Waits as long as this at most for machines that are about to send their threads. */
   settled?: (ms: number) => Promise<void>;
+  /** The plan that the person picked to sort their work. */
+  sorter?: Sorter;
   /** Tells every open window that the list changed. */
   announce?: (event: WorkstreamsFoundEvent) => void;
   /** A group was hidden or shown, which changes what every other screen shows. */
@@ -91,7 +94,7 @@ export class FoundWorkstreams {
   constructor(private readonly deps: FoundDependencies) {
     this.saved = new FoundStore(deps.store);
     this.finder = new Finder({
-      source: deps.source, saved: this.saved, read: () => deps.tools.read(), settled: deps.settled, warn: deps.warn,
+      source: deps.source, saved: this.saved, read: () => deps.tools.read(), settled: deps.settled, sorter: deps.sorter, warn: deps.warn,
       changed: () => this.announce(), news: () => this.tell(),
       shown: () => new Map(this.workstreams().map((row) => [row.id, row])), groups: () => this.groups().map(({ id }) => id),
     });
@@ -111,7 +114,7 @@ export class FoundWorkstreams {
 
   answer(): WorkstreamsAnswer {
     return {
-      groups: this.groups(), workstreams: this.workstreams(), dismissed: this.dismissed(), finding: this.finding(), tools: this.tools(), unsorted: 0,
+      groups: this.groups(), workstreams: this.workstreams(), dismissed: this.dismissed(), finding: this.finding(), tools: this.tools(), unsorted: this.finder.unsorted,
     };
   }
 
@@ -236,6 +239,11 @@ export class FoundWorkstreams {
   announce(): void {
     this.file(this.deps.refiled);
     this.tell(true);
+  }
+
+  /** To call when another plan may sort than before, or none any more. */
+  sorterChanged(): void {
+    this.finder.sorterChanged();
   }
 
   /** To call on any news from the machines, the Inbox or the tools. Open windows hear of it when it changed the list. */

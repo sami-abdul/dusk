@@ -10,7 +10,7 @@ const LONG_MS = 5_000;
 export const canReach = (): boolean =>
   awayNow() === null && (onDuskComputer() || typeof navigator === 'undefined' || navigator.onLine !== false);
 
-function subscribe(reader: () => void): () => void {
+export function subscribeReach(reader: () => void): () => void {
   const leave = subscribeAway(reader);
   window.addEventListener('online', reader);
   window.addEventListener('offline', reader);
@@ -21,7 +21,7 @@ function subscribe(reader: () => void): () => void {
   };
 }
 
-export const useCanReach = (): boolean => useSyncExternalStore(subscribe, canReach, canReach);
+export const useCanReach = (): boolean => useSyncExternalStore(subscribeReach, canReach, canReach);
 
 /** Why no request gets through, in one sentence. It is the reason the line on top gives, or will give. */
 export function unreachable(): string {

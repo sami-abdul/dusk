@@ -139,10 +139,14 @@ export function listOf(sight: Sight, { kept, groups: stored, rows: were, away, a
   const nameOf = (key: string) => sorted.groups.find((group) => group.key === key)!.name;
   const naming = new Map(listed.map((laid): [Laid, Naming] => {
     const { one, row } = laid;
-    // As long as anything still calls it so, a workstream keeps the name that the person knows.
+    // A plan got the names that the person gave, and none of those was found.
+    const own = nameKey(one?.given?.name ?? '');
+    const found = row ? [row.name, ...row.others].filter((name) => nameKey(name) !== own) : [];
+    // As long as anything still calls it so, a workstream keeps the name that the person knows. One that a plan gave wins over that, and stays by itself.
     const isKnown = one && (!row || (!asked && (one.given?.own || [row.name, ...row.others].some((name) => nameKey(name) === nameKey(one.name)))));
+    const known = row?.namedBy === 'plan' && found.length ? found[0] : isKnown ? one.name : undefined;
     return [laid, {
-      group: groups.get(laid)!, isFirst: one?.given?.own !== undefined, given: given.get(laid)?.name, known: isKnown ? one.name : undefined, names: row ? [row.name, ...row.others] : [one!.name],
+      group: groups.get(laid)!, isFirst: one?.given?.own !== undefined, given: given.get(laid)?.name, known, names: found.length ? found : [one?.name ?? row!.name],
       prefix: row ? nameOf(row.group) : stored.map(({ id, givenName, foundName }) => (id === groups.get(laid) ? givenName ?? foundName : null)).find(Boolean) ?? 'Other',
     }];
   }));

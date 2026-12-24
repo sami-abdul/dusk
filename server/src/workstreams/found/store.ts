@@ -3,6 +3,8 @@ import { ContextStore } from '../../contexts/store.js';
 import type { Store } from '../../db.js';
 import type { WorkGroup, WorkstreamsFinding } from '../../types.js';
 import type { KeptWorkstream } from './kept.js';
+import type { LastList } from './last.js';
+import type { WhyNot } from './plan.js';
 
 /** A group that Dusk found or the person made, or the name they gave to one of the settings file. */
 export interface StoredGroup {
@@ -31,6 +33,25 @@ export interface StoredList {
   finding: Pick<WorkstreamsFinding, 'by' | 'plan' | 'reason' | 'note' | 'foundAt'>;
 }
 
+/** What the plan said last, so that it holds over a restart and nobody asks again without need. */
+export interface StoredPlanning {
+  version: 1;
+  /** The newest list that a plan made, and what that plan is called. */
+  last: LastList | null;
+  plan: string | null;
+  /** The ID of that plan. It stays when the list is lost. */
+  planId: string | null;
+  /** Why the last question got no answer. */
+  failure: WhyNot | null;
+  /** The person wants a question that got neither an answer nor a reason so far. */
+  isDue: boolean;
+  /** They wait for an answer, also after a reason why there is none, or want to read that reason. */
+  isWanted: boolean;
+  /** When the last question went out, and how many in a row got no answer. */
+  askedAt: number;
+  fails: number;
+}
+
 /** What Dusk keeps of the found workstreams. Whether a group is hidden is kept with the contexts. */
 export class FoundStore {
   private readonly flags: ContextStore;
@@ -55,6 +76,10 @@ export class FoundStore {
       CREATE TABLE IF NOT EXISTS work_seen (
         source TEXT PRIMARY KEY,
         seen TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS work_plan (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        planning TEXT NOT NULL
       )
     `);
     const columns = store.db.prepare('PRAGMA table_info(work_groups)').all() as { name: string }[];
@@ -81,6 +106,23 @@ export class FoundStore {
          ON CONFLICT(id) DO UPDATE SET list = excluded.list, saved_at = excluded.saved_at`
       )
       .run(JSON.stringify(list), new Date().toISOString());
+  }
+
+  /** Null before a plan was asked, and for what a later version of Dusk wrote. */
+  planning(): StoredPlanning | null {
+    const row = this.store.db.prepare('SELECT planning FROM work_plan WHERE id = 1').get() as { planning: string } | undefined;
+    try {
+      const planning = JSON.parse(row?.planning ?? 'null') as StoredPlanning | null;
+      return planning?.version === 1 ? planning : null;
+    } catch {
+      return null;
+    }
+  }
+
+  keepPlanning(planning: StoredPlanning): void {
+    this.store.db
+      .prepare('INSERT INTO work_plan (id, planning) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET planning = excluded.planning')
+      .run(JSON.stringify(planning));
   }
 
   /** What each machine and the tools last said, by its source. One that cannot be read is as if it was never there. */

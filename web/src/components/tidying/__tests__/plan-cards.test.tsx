@@ -28,12 +28,18 @@ async function cards(
   patch: Partial<TidyingPlans> = {},
   disabled = false
 ) {
-  const box: { pick: MaintenanceModelConfig | null; show: (next: MaintenanceModelCandidate[]) => void } = { pick: start, show: () => undefined };
+  const box: {
+    pick: MaintenanceModelConfig | null;
+    show: (next: MaintenanceModelCandidate[]) => void;
+    /** A pick that comes from another window. */
+    save: (next: MaintenanceModelConfig) => void;
+  } = { pick: start, show: () => undefined, save: () => undefined };
   const screen = await mount(() => {
     const [pick, setPick] = useState(start);
     const [shown, setShown] = useState(list);
     box.pick = pick;
     box.show = setShown;
+    box.save = setPick;
     const plans: TidyingPlans = { candidates: shown, inUse: null, profile: 'env-A', notes: [], ...patch };
     return PlanCards({ plans, pick, labelledBy: 'ask', disabled, onPick: (next) => { onPick(next); setPick(next); } });
   });
@@ -177,6 +183,34 @@ describe('a picked card', () => {
     await click(byAttr(screen.view(), 'data-plan-anyway', 'full'));
     expect(scroll.mock.calls).toEqual([['full']]);
     await act(async () => box.show([codex, { ...full }]));
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
+  it('comes into view whole as its lists open and as its model changes, and stays where it is as they close', async () => {
+    const { screen } = await cards([codex, claude], codexPick);
+    const scroll = vi.fn();
+    (card(screen, codex.providerInstanceId).ref as (el: unknown) => void)({ focus() {}, parentElement: { scrollIntoView: scroll } });
+    await click(byAttr(screen.view(), 'data-plan-change'));
+    expect(scroll.mock.calls).toEqual([[{ block: 'nearest' }]]);
+    // Another model can bring a list of levels, or a note that it is out of room.
+    await type(byAttr(screen.view(), 'data-plan-model-select'), 'model-large');
+    expect(scroll).toHaveBeenCalledTimes(2);
+    await click(byAttr(screen.view(), 'data-plan-change'));
+    expect(scroll).toHaveBeenCalledTimes(2);
+  });
+
+  it('stays where it is for a new list and for a model saved elsewhere, also while its lists are open', async () => {
+    const { screen, box } = await cards([codex, claude], codexPick);
+    const scroll = vi.fn();
+    (card(screen, codex.providerInstanceId).ref as (el: unknown) => void)({ focus() {}, parentElement: { scrollIntoView: scroll } });
+    await click(byAttr(screen.view(), 'data-plan-change'));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    // A reading that misses the plan once, and the next one that has it again.
+    await act(async () => box.show([claude]));
+    await act(async () => box.show([codex, claude]));
+    await act(async () => box.save({ ...codexPick, model: 'model-large', effort: 'medium' }));
+    expect(screen.markup()).toContain('Model Large');
+    expect(hasAttr(screen.view(), 'data-plan-model-select')).toBe(true);
     expect(scroll).toHaveBeenCalledTimes(1);
   });
 });
