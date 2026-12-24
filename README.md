@@ -46,6 +46,8 @@ Dusk begins with a sample inbox to try. Then choose **Set up mine**:
 
 **Skip** leaves the rest for later. You find it again in **Settings** under **Run setup again**.
 
+Dusk shows your own threads and not those that agents open for each other. To T3, a script or an agent that types `t3 thread start` looks like you, so what it asks shows up too. [Which threads show up](docs/t3.md#which-threads-show-up) has the whole rule.
+
 [What Dusk can do](docs/features.md) goes through the screens.
 
 ## Access from another machine

@@ -34,6 +34,7 @@ import { TidyNowButton, type TidyNow } from '@/components/tidying/TidyNowButton'
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { useBringIntoView } from '@/hooks/useBringIntoView';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, formatLocalTime, formatRelativeTime } from '@/lib/api';
@@ -52,7 +53,7 @@ import type {
 import { spring } from '@/lib/springs';
 import { followRuns, forgetRunForTest } from '@/lib/tidy-now';
 import type { DashboardSnapshot } from '@/lib/types';
-import { sectionFromLocation, SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links';
+import { sectionFromLocation, SETTINGS_PARTS, SETTINGS_SECTIONS, type SettingsPart, type SettingsSectionId } from '@/lib/location-links';
 import { cn } from '@/lib/utils';
 
 const ConnectorsView = lazyPart(() =>
@@ -137,6 +138,8 @@ const activeWrites = new Map<number, ActiveWrite>();
 const activeReads = new Set<number>();
 const supersededWrites: SupersededWrite[] = [];
 let activeView: SettingsViewSubscriber | null = null;
+/** When tidying changed elsewhere, until a read that began after that is done. */
+let changedElsewhere = '';
 
 function snapshotBusyKeys(): Set<string> {
   const keys = new Set<string>();
@@ -168,6 +171,7 @@ export function resetAutomationSettingsCoordinatorForTest(): void {
   activeReads.clear();
   supersededWrites.length = 0;
   activeView = null;
+  changedElsewhere = '';
   forgetRunForTest();
 }
 
@@ -194,7 +198,6 @@ function hasCurrentActiveRead(): boolean {
 
 function reconcileSupersededIfSettled(): void {
   if (activeWrites.size > 0 || hasCurrentActiveRead()) return;
-  if (supersededWrites.length === 0) return;
   const view = activeView;
   const current = view?.getSettings() ?? null;
   if (!view || !current) return;
@@ -204,7 +207,10 @@ function reconcileSupersededIfSettled(): void {
       ? current.tasks.some((task) => task.lastStatus === 'running')
       : !matchesPatch(current, entry.mutation)
   );
-  if (!needsRefresh) return;
+  if (!needsRefresh) {
+    if (changedElsewhere > (current.updatedAt ?? '')) readQuietly();
+    return;
+  }
   const unmatchedUncertain = changes.find(
     (entry) =>
       entry.outcome === 'uncertain' &&
@@ -220,11 +226,13 @@ function reconcileSupersededIfSettled(): void {
 
 async function loadAutomationSettings(
   pending?: PendingSave,
+  /** `quiet` leaves the page as it is when the read fails. */
   opts?: { keepExistingNotice?: boolean; quiet?: boolean }
 ): Promise<void> {
   const readSeq = ++nextSettingsSeq;
   latestReadSeq = readSeq;
   activeReads.add(readSeq);
+  const known = changedElsewhere;
   // Kept from the start, so a read that overtakes this check can take it over.
   if (pending) activePendingVerify = pending;
   if (!opts?.keepExistingNotice) {
@@ -245,6 +253,7 @@ async function loadAutomationSettings(
       reconcileSupersededIfSettled();
       return;
     }
+    if (changedElsewhere === known) changedElsewhere = '';
     const view = activeView;
     if (!view) return;
     view.applySettings(data);
@@ -276,9 +285,14 @@ async function loadAutomationSettings(
       reconcileSupersededIfSettled();
       return;
     }
+    // The next state names it again.
+    if (changedElsewhere === known) changedElsewhere = '';
     const view = activeView;
-    // What stands on the page is still good enough.
-    if (!view || opts?.quiet) return;
+    if (!view) return;
+    if (opts?.quiet) {
+      reconcileSupersededIfSettled();
+      return;
+    }
     const detail = err instanceof Error ? err.message : 'Server unavailable';
     if (pending) activePendingVerify = pending;
     view.setNotice({
@@ -294,6 +308,18 @@ async function loadAutomationSettings(
 
 /** Reads the settings again for the page itself. A save that is not confirmed yet is still checked, and its Retry stays. */
 const reloadAutomationSettings = () => void loadAutomationSettings(activePendingVerify ?? undefined);
+
+const readQuietly = () => void loadAutomationSettings(activePendingVerify ?? undefined, { keepExistingNotice: true, quiet: true });
+
+/**
+ * Reads them again, without a word, because they changed elsewhere. What the page itself reads or saves comes first. A
+ * run saves no setting and can take minutes, so it holds nothing back.
+ */
+function followAutomationSettings(changedAt: string): void {
+  changedElsewhere = changedAt;
+  const saving = [...activeWrites.values()].some((write) => write.mutation !== 'run');
+  if (!saving && !hasCurrentActiveRead()) readQuietly();
+}
 
 async function saveAutomationPatch(
   key: string,
@@ -444,7 +470,6 @@ export interface AutomationSettingsViewProps {
   onSnapshot: (snap: DashboardSnapshot) => void;
   /** How this browser's alerts are kept coming while the page is open. */
   alerts?: RenewedAlerts;
-  onOpenHealth?: () => void;
   /** A section shown under the page header, such as the setup tour entry. */
   intro?: ReactNode;
   /** The tab to open on. Without it, a `?tab=` link in the address decides, then General. */
@@ -453,12 +478,12 @@ export interface AutomationSettingsViewProps {
   onSection?: (section: SettingsSectionId) => void;
   /** "Tidy now", as the sidebar has it. */
   tidyNow?: TidyNow;
-  /** Bring the tidying plans into view once they are read, as the pick card asks. */
-  focusTidyingPlan?: boolean;
-  /** Bring the switch of tidying into view, or the list of what it does. */
-  focusTidying?: 'switch' | 'parts' | null;
+  /** The part of the first tab to bring into view, as the pick card, a notice or Search asks. */
+  part?: SettingsPart | null;
   /** The tool whose row Connectors opens at, as a suggestion in the inbox asks. */
   openTool?: string | null;
+  /** Goes up each time one of these three is asked for. Then an open page goes there, and keeps what was begun on it. */
+  visit?: number;
 }
 
 /**
@@ -475,14 +500,13 @@ export function AutomationSettingsView({
   onRefreshCatalog,
   onSnapshot,
   alerts,
-  onOpenHealth,
   intro,
   initialSection,
   onSection,
   tidyNow,
-  focusTidyingPlan = false,
-  focusTidying = null,
+  part = null,
   openTool,
+  visit = 0,
 }: AutomationSettingsViewProps) {
   // An explicit section wins, so a stale `?tab=` in the address never overrides an in-app choice.
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
@@ -496,33 +520,18 @@ export function AutomationSettingsView({
   useAgainWhenBack(Boolean(notice?.unread), () => notice?.retry?.());
   // What this page was opened for comes into view once: another tab and back mounts it again, and must not scroll.
   const [movedOn, setMovedOn] = useState(false);
+  const [visited, setVisited] = useState(visit);
+  if (visit !== visited) {
+    setVisited(visit);
+    setActiveSection(initialSection ?? 'general');
+    setMovedOn(false);
+  }
   const loading = !settings && !notice;
   const settingsRef = useRef<AutomationSettingsState | null>(settings);
   settingsRef.current = settings;
   const onSnapshotRef = useRef(onSnapshot);
   onSnapshotRef.current = onSnapshot;
   const [runsOpen, setRunsOpen] = useState(false);
-
-  const switchPlace = useRef<HTMLElement>(null);
-  const partsPlace = useRef<HTMLElement>(null);
-  const ready = settings !== null;
-  // The plans stand above the parts, and push them down once they are read.
-  const [plansSettled, setPlansSettled] = useState(false);
-  const onPlansSettled = useCallback(() => setPlansSettled(true), []);
-  const place = ready && !movedOn && (focusTidying !== 'parts' || plansSettled) ? focusTidying : null;
-  useEffect(() => {
-    if (place) (place === 'switch' ? switchPlace : partsPlace).current?.scrollIntoView?.({ block: 'start' });
-  }, [place]);
-
-  // A run that began in another window, by itself or before this page was there changes the list of runs too.
-  const tidying = tidyNow?.tidying ?? false;
-  const wasTidying = useRef(tidying);
-  useEffect(() => {
-    const ended = wasTidying.current && !tidying;
-    wasTidying.current = tidying;
-    if (!ended || !settingsRef.current || activeWrites.size > 0 || activePendingVerify || hasCurrentActiveRead()) return;
-    void loadAutomationSettings(undefined, { keepExistingNotice: true, quiet: true });
-  }, [tidying]);
 
   const actions = useActionFeedback();
   const { clearConfirmation, setConfirmation } = actions;
@@ -533,6 +542,8 @@ export function AutomationSettingsView({
         settingsRef.current = next;
         setSettings(next);
         setSlowLoad(false);
+        // They are here now, so a note that they could not be read is over.
+        setNotice((now) => (now?.unread ? null : now));
       },
       setNotice: (next) => {
         setNotice(next);
@@ -578,6 +589,12 @@ export function AutomationSettingsView({
     onRefreshCatalog?.(true);
   }, [providerCatalogProfile, settings?.profile, onRefreshCatalog]);
 
+  // Tidying also runs by itself and is changed in other windows. A read that fails is tried again with the next state.
+  useEffect(() => {
+    const changedAt = snapshot.tidyingUpdatedAt ?? '';
+    if (settings && changedAt > (settings.updatedAt ?? '')) followAutomationSettings(changedAt);
+  }, [snapshot, settings?.updatedAt]);
+
   const savePatch = useCallback(
     async (key: string, patch: AutomationSettingsPatch, confirmLabel = 'Saved') => {
       await saveAutomationPatch(key, patch, confirmLabel);
@@ -589,11 +606,23 @@ export function AutomationSettingsView({
   // another one.
   const savePlan = useCallback((change: PlanChange) => void savePatch('model-effort', { ...change }, 'Plan saved'), [savePatch]);
 
+  const page = useRef<HTMLDivElement>(null);
+  // A tab that is asked for shows from its top, wherever the page was, and has the keyboard. A part or a tool then takes both.
+  useEffect(() => {
+    if (!visit || !page.current) return;
+    page.current.scrollTop = 0;
+    page.current.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+  }, [visit]);
+  // On a computer that is no Mac a note about WhatsApp stands where its row would be.
+  const place = openTool ? `[data-onb-service="${openTool}"], [data-no-${openTool}]` : part && `[${SETTINGS_PARTS[part]}]`;
+  useBringIntoView(page, movedOn ? null : place, visit);
+
   const intervalConfirm = actions.getConfirmation('interval');
   const narrow = useMediaQuery('(max-width: 480px)');
 
   return (
     <div
+      ref={page}
       data-settings-view
       // While the note below stays at the top, what the keyboard moves to stops under it, not behind it.
       className={cn('ci-view-reveal h-full overflow-y-auto px-5 py-6 sm:px-8', notice?.retry && 'scroll-pt-52 sm:scroll-pt-40')}
@@ -611,16 +640,6 @@ export function AutomationSettingsView({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {onOpenHealth && activeSection !== 'connections' && activeSection !== 'about' && (
-                <Button
-                  type="button"
-                  size="compact"
-                  variant="tertiary"
-                  onClick={onOpenHealth}
-                >
-                  Open Health
-                </Button>
-              )}
               {activeSection === 'general' && tidyNow && (
                 <TidyNowButton
                   {...tidyNow}
@@ -659,6 +678,7 @@ export function AutomationSettingsView({
             <ConnectorsView
               groups={readGroups(snapshot)}
               openTool={movedOn ? null : openTool}
+              visit={visit}
             />
           </Suspense>
         </TabsPanel>
@@ -747,7 +767,7 @@ export function AutomationSettingsView({
         ) : settings ? (
           <>
             {/* Master Controls Card */}
-            <section ref={switchPlace} className="scroll-mt-4 divide-y divide-[var(--hairline)] rounded-2xl border border-[var(--hairline)] bg-[var(--surface)]">
+            <section data-settings-tidying className="divide-y divide-[var(--hairline)] rounded-2xl border border-[var(--hairline)] bg-[var(--surface)]">
               {/* Row 1: Master toggle */}
               <div className="flex items-center justify-between gap-4 px-5 py-4">
                 <div className="min-w-0">
@@ -782,8 +802,6 @@ export function AutomationSettingsView({
                 settings={settings}
                 saving={busyKeys.has('model-effort')}
                 saved={actions.getConfirmation('model-effort')?.label}
-                focus={focusTidyingPlan && !movedOn}
-                onSettled={onPlansSettled}
                 onSave={savePlan}
                 onReload={reloadAutomationSettings}
               />
@@ -845,7 +863,7 @@ export function AutomationSettingsView({
             <RememberedSection />
 
             {/* What tidying does */}
-            <section ref={partsPlace} className="scroll-mt-4 space-y-3">
+            <section data-tidying-parts className="space-y-3">
               <SectionLabel count={settings.tasks.length} className="px-1">
                 What tidying does
               </SectionLabel>

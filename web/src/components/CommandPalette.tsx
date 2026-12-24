@@ -1,4 +1,4 @@
-import { getActionableHealthSummary, inGroup, isPutAway, sortOpenCards, THREAD_STATES, type Grouped } from '@dusk/shared';
+import { BRAND, getActionableHealthSummary, inGroup, isPutAway, OFFERED_TOOLS, sortOpenCards, THREAD_STATES, type Grouped } from '@dusk/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -8,19 +8,24 @@ import {
   EyeOff,
   History,
   Inbox,
+  Keyboard,
   ListChecks,
   MessageCircle,
   MessageSquare,
+  Moon,
+  Network,
+  Plug,
   Plus,
   RefreshCw,
   Search,
   Server,
   Settings,
+  Sun,
   X,
 } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { Kbd } from '@/components/FluidLabel';
-import { healthEntries } from '@/components/health/health-words';
+import { healthEntries, machineWords } from '@/components/health/health-words';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { pendingStart, readDraft } from '@/components/new-thread/starts';
 import { SignalMeter } from '@/components/SignalMeter';
@@ -35,7 +40,9 @@ import { cardText, issuesOf } from '@/lib/card-search';
 import type { Source } from '@/lib/environments-api';
 import { readFoundWorkstreams } from '@/lib/found-workstreams-api';
 import { groupNamer } from '@/lib/groups';
+import type { SettingsPlace } from '@/lib/location-links';
 import { spring } from '@/lib/springs';
+import { themeWords } from '@/lib/theme';
 import type { CardStatus, DashboardSnapshot, InboxCard, Workstream, WorkstreamsAnswer } from '@/lib/types';
 import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
 import { listWork, shownWork, type WorkHit } from '@/lib/workstreams-list';
@@ -51,6 +58,47 @@ const CARD_PLACE: Record<CardStatus, { group: string; icon: typeof Inbox }> = {
   done: { group: 'Closed', icon: CheckCheck },
   hidden: { group: 'Closed', icon: EyeOff },
 };
+
+interface Place<To> {
+  to: To;
+  label: string;
+  line: string;
+  /** What else it is called, also in earlier versions. */
+  names: string[];
+  /** What a person may type for it too. Cards say these words as well, so they find it below the cards. */
+  about: string;
+}
+
+const SCREENS: (Place<'inbox' | 'workstreams' | 'comms' | 'health'> & { icon: typeof Inbox })[] = [
+  { to: 'inbox', label: 'Needs you', line: 'The cards that wait for your answer', names: ['inbox'], about: 'cards', icon: Inbox },
+  {
+    to: 'workstreams', label: 'Workstreams', line: 'What you work on, where it stands and what comes next', names: [],
+    about: 'plane linear issues tasks projects pull requests reviews', icon: Activity,
+  },
+  { to: 'comms', label: 'Comms', line: 'The people who wrote to you, and your drafts', names: ['messages'], about: 'people mail drafts', icon: MessageSquare },
+  { to: 'health', label: 'Health', line: 'How your machines, tools and plans are doing', names: [], about: 'status checks plans usage limits', icon: Server },
+];
+
+/** The parts of Settings by the names they have there. */
+const SETTINGS_PLACES: Place<SettingsPlace>[] = [
+  { to: 'alerts', label: 'Alerts', line: 'Where and when you are alerted, and the quiet hours', names: ['notifications', 'quiet hours'], about: 'push' },
+  { to: 'signed-in', label: 'Phones and browsers', line: 'Add a phone, or sign one out', names: ['browsers', 'devices'], about: 'signed in out' },
+  { to: 'groups', label: 'Groups', line: 'Which ones you see', names: ['workspaces', 'contexts'], about: 'show hide' },
+  {
+    to: 'tidying', label: 'Tidying', line: 'What clears your inbox by itself, how often and with which plan', names: ['automation'],
+    about: 'plan schedule cleanup reconcile maintenance',
+  },
+  {
+    to: 'remembered', label: 'What your plan knows about your work', line: 'What you told the maintenance agent, to change or to remove', names: [],
+    about: 'remembered sentences',
+  },
+  { to: 'rules', label: 'Rules for cards', line: 'Which cards are urgent and which stay hidden', names: ['priority & noise rules'], about: 'hide' },
+  { to: 'voice', label: 'Speak your answers', line: 'Set up dictation', names: ['voice', 'dictation'], about: 'microphone' },
+  { to: 'connections', label: 'Connections', line: 'The machines that feed your inbox', names: [], about: 'machines computers t3 environments tailscale pair' },
+  { to: 'connectors', label: 'Connectors', line: 'What needs you in GitHub, Slack and your other tools', names: [], about: 'tools accounts sign in' },
+  { to: 'setup', label: `${BRAND.name} setup`, line: 'Replay the tour, or run setup again', names: ['setup', 'tour'], about: 'replay welcome' },
+  { to: 'about', label: `About ${BRAND.name}`, line: 'Which version runs, and how to update it', names: [], about: 'version update licenses notices' },
+];
 
 /**
  * The first lines of each group. Every group shows `least`, so many hits of one kind never hide another.
@@ -156,12 +204,16 @@ export function CommandPalette({
   onOpenActivity,
   onNewWorkstream,
   onOpenChat,
+  onOpenSettings,
+  onShowShortcuts,
+  dark = false,
+  onToggleTheme,
 }: {
   open: boolean;
   onClose: () => void;
   snapshot: DashboardSnapshot;
   workspaceFilter?: string;
-  onNavigate: (view: 'inbox' | 'workstreams' | 'comms' | 'health' | 'settings') => void;
+  onNavigate: (view: 'inbox' | 'workstreams' | 'comms' | 'health') => void;
   onSelectCard: (id: string) => void;
   /** A thread. */
   onSelectWorkstream?: (ws: Workstream) => void;
@@ -172,6 +224,11 @@ export function CommandPalette({
   onOpenActivity?: () => void;
   onNewWorkstream?: () => void;
   onOpenChat?: () => void;
+  /** Opens Settings at a part, or at the row of a tool. */
+  onOpenSettings: (place: SettingsPlace, toolId?: string) => void;
+  onShowShortcuts?: () => void;
+  dark?: boolean;
+  onToggleTheme?: () => void;
 }) {
   const touch = useFinger();
   const [query, setQuery] = useState('');
@@ -203,50 +260,42 @@ export function CommandPalette({
     }
   }, [open]);
 
-  const results = useMemo<PaletteResult[]>(() => {
+  const { results, leftOut } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const out: PaletteResult[] = [];
 
     const typed = wordsOf(q);
     const mentioned: PaletteResult[] = [];
+    const allBegin = (text: string) => typed.length > 0 && typed.every((word) => wordsOf(text).some((one) => one.startsWith(word)));
     /**
-     * A command is found by its keys and by the words of its name. Enter takes the first line, so a command
-     * that only mentions a typed word, as "Open recent activity" does "recent", stands below the cards and threads.
-     * So do the words in `also`, which a card can have in its title too.
+     * Enter takes the first line, so a command stands above the cards and threads only when the typed words begin its
+     * label or another of its names. One that only mentions them, as "Open recent activity" does "recent", stands below.
+     * One or two letters begin too many words, so they put a command first by its label alone, and one finds no other.
      */
-    const command = (keys: string, item: PaletteResult, also = '') => {
-      const allBegin = (text: string) =>
-        typed.every((word) => wordsOf(text).some((one) => one.startsWith(word)));
-      if (q && !typed.length) return;
-      if (allBegin(keys) || item.label.toLowerCase().startsWith(q)) out.push(item);
-      else if (allBegin(`${item.label} ${keys} ${also}`)) mentioned.push(item);
+    const command = (names: string[], about: string, item: PaletteResult) => {
+      const called = q.length > 2 ? [item.label, ...names] : [item.label];
+      if (called.some((name) => name.toLowerCase().startsWith(q))) out.push(item);
+      else if (q.length > 1 && allBegin(`${item.label} ${names.join(' ')} ${about}`)) mentioned.push(item);
+    };
+    const pick = (run: () => void) => () => {
+      run();
+      onClose();
     };
 
     // Actions
-    command('check everything sync refresh now', {
+    command(['sync', 'refresh'], '', {
       id: 'act_sync',
       group: 'Action',
       label: 'Check everything now',
       sublabel: 'Read T3, your trackers and your messages again',
       icon: RefreshCw,
-      onSelect: () => {
-        onSyncNow();
-        onClose();
-      },
+      onSelect: pick(onSyncNow),
     });
 
     if (q) {
-      command('workstreams plane linear issues reviews', {
-        id: 'nav_workstreams',
-        group: 'Navigation',
-        label: 'Workstreams',
-        sublabel: 'What you work on, where it stands and what comes next',
-        icon: Activity,
-        onSelect: () => {
-          onNavigate('workstreams');
-          onClose();
-        },
-      });
+      for (const { to, label, line, names, about, icon } of SCREENS) {
+        command(names, about, { id: `screen:${to}`, group: 'Screen', label, sublabel: line, icon, onSelect: pick(() => onNavigate(to)) });
+      }
     }
 
     // This is the only way into the window. With no project to start in, it still says why a machine takes no thread, and
@@ -259,59 +308,62 @@ export function CommandPalette({
       : snapshot.t3?.machines.length ? 'No project to start it in right now'
       : null;
     if (onNewWorkstream && line) {
-      command('new start create launch threads workstream', {
+      command(['new threads', 'threads'], 'create launch workstream', {
         id: 'act_new_workstream',
         group: 'Action',
         label: 'Start a new thread',
         sublabel: line,
         icon: Plus,
-        onSelect: () => {
-          onNewWorkstream();
-          onClose();
-        },
+        onSelect: pick(onNewWorkstream),
       });
     }
 
     if (onOpenActivity) {
-      command('activity history audit log', {
+      command(['activity', 'history'], 'audit log', {
         id: 'act_history',
         group: 'Action',
         label: 'Open recent activity',
         sublabel: 'What you sent, changed and closed',
         icon: History,
-        onSelect: () => {
-          onOpenActivity();
-          onClose();
-        },
+        onSelect: pick(onOpenActivity),
       });
     }
 
     if (onOpenChat) {
-      command('maintenance chat', {
+      command(['maintenance agent', 'chat'], 'something is wrong here tell ask say fix change undo help', {
         id: 'act_maintenance',
         group: 'Action',
         label: 'Talk to the maintenance agent',
         sublabel: 'Say what is wrong or what you want changed',
         icon: MessageCircle,
-        onSelect: () => {
-          onOpenChat();
-          onClose();
-        },
-      }, 'something is wrong here ask tell say fix change undo help');
+        onSelect: pick(onOpenChat),
+      });
     }
 
-    // The second half is what earlier versions called these.
-    command('settings general alerts quiet hours phones browsers signed in out groups tidying plan schedule priority noise rules speak voice machines connections connectors about workspaces contexts automation cleanup reconcile maintenance', {
+    command(['general'], 'preferences', {
       id: 'act_settings',
-      group: 'Navigation',
+      group: 'Screen',
       label: 'Settings',
       sublabel: 'Alerts, your phone, groups, and the plan that tidies your inbox',
       icon: Settings,
-      onSelect: () => {
-        onNavigate('settings');
-        onClose();
-      },
+      onSelect: pick(() => onOpenSettings('general')),
     });
+
+    if (q) {
+      for (const { to, label, line, names, about } of SETTINGS_PLACES) {
+        command(names, about, { id: `settings:${to}`, group: 'Settings', label, sublabel: line, icon: Settings, onSelect: pick(() => onOpenSettings(to)) });
+      }
+      if (onToggleTheme) {
+        command([dark ? 'light mode' : 'dark mode', 'theme'], 'dark light night colors colours', {
+          id: 'act_theme', group: 'Action', label: themeWords(dark), sublabel: 'In this browser', icon: dark ? Sun : Moon, onSelect: pick(onToggleTheme),
+        });
+      }
+      if (onShowShortcuts && !touch) {
+        command(['shortcuts', 'hotkeys'], 'keys', {
+          id: 'act_shortcuts', group: 'Action', label: 'Keyboard shortcuts', sublabel: 'What each key does', icon: Keyboard, onSelect: pick(onShowShortcuts),
+        });
+      }
+    }
 
     const nameOf = groupNamer(snapshot);
     const trackerById = new Map(snapshot.trackers.map((t) => [t.id, t]));
@@ -337,10 +389,7 @@ export function CommandPalette({
             label: cardHeadline(c),
             sublabel: withGroup(c, issue ? `${issue.issueKey} · ${issue.title}` : cardSource(c)),
             urgency: c.status === 'open' ? getUrgencyLevel(c) : undefined,
-            onSelect: () => {
-              onSelectCard(c.id);
-              onClose();
-            },
+            onSelect: pick(() => onSelectCard(c.id)),
           };
         });
     };
@@ -358,10 +407,7 @@ export function CommandPalette({
         label: row.name,
         sublabel: `${groupNames.get(row.groupId)} · ${found?.text ?? statusLine(row, Date.now())}`,
         icon: ListChecks,
-        onSelect: () => {
-          onSelectWork(row.id);
-          onClose();
-        },
+        onSelect: pick(() => onSelectWork(row.id)),
       }));
 
     const threads: PaletteResult[] = [];
@@ -380,14 +426,7 @@ export function CommandPalette({
             machine, stale ? 'Out of date' : THREAD_STATES[w.status], w.lastActivityAt && formatRelativeTime(w.lastActivityAt),
           ].filter(Boolean).join(' · ')),
           icon: Activity,
-          onSelect: () => {
-            if (onSelectWorkstream) {
-              onSelectWorkstream(w);
-            } else {
-              onNavigate('inbox');
-            }
-            onClose();
-          },
+          onSelect: pick(() => (onSelectWorkstream ? onSelectWorkstream(w) : onNavigate('inbox'))),
         });
       }
     }
@@ -412,10 +451,7 @@ export function CommandPalette({
           label: cm.contact,
           sublabel: withGroup(cm, cm.preview),
           icon: MessageSquare,
-          onSelect: () => {
-            onSelectComms(cm.id);
-            onClose();
-          },
+          onSelect: pick(() => onSelectComms(cm.id)),
         });
         if (!q && messages.length >= 20) break;
       }
@@ -430,21 +466,44 @@ export function CommandPalette({
         label: title,
         sublabel: line,
         icon: Server,
-        onSelect: () => {
-          onNavigate('health');
-          onClose();
-        },
+        onSelect: pick(() => onNavigate('health')),
       }));
+
+    // Machines and tools stand after what is about them, because their names are mostly typed for that. Health may list the
+    // same machine, by an ID like its own.
+    const named: PaletteResult[] = [
+      ...(snapshot.t3?.machines ?? []).filter(({ name }) => allBegin(name)).map((machine): PaletteResult => ({
+        id: `settings:machine:${machine.id}`,
+        group: 'Machine',
+        label: machine.name,
+        sublabel: `${machineWords(machine, { otherProfile: snapshot.t3?.otherProfile }).state} · Settings, Connections`,
+        icon: Network,
+        onSelect: pick(() => onOpenSettings('connections')),
+      })),
+      ...Object.entries(OFFERED_TOOLS).filter(([, name]) => allBegin(name)).map(([id, name]): PaletteResult => ({
+        id: `settings:tool:${id}`,
+        group: 'Tool',
+        label: name,
+        sublabel: 'Settings, Connectors',
+        icon: Plug,
+        onSelect: pick(() => onOpenSettings('connectors', id)),
+      })),
+    ];
 
     // What waits comes first and what is over comes last. Cards in Later and Closed show once words are typed.
     const later = q ? cardsThatAre('snoozed') : [];
     const groups = [
       out, hitsOf(sortOpenCards(cardsThatAre('open'))), hitsOf(later.filter(hasItInItsName)), workstreams, threads, hitsOf(later.filter((c) => !hasItInItsName(c))),
-      messages, health, hitsOf(q ? cardsThatAre('done', 'hidden') : []),
+      messages, health, named, hitsOf(q ? cardsThatAre('done', 'hidden') : []),
     ];
-    return [...firstOf(groups, 14 - mentioned.length, q ? 2 : 0), ...mentioned];
+    const lines = [...firstOf(groups, 14 - mentioned.length, q ? 2 : 0), ...mentioned];
+    // Without typed words the list is only a start, and leaves nothing out.
+    return { results: lines, leftOut: q ? groups.flat().length + mentioned.length - lines.length : 0 };
     // A start or a text is kept while this is closed.
-  }, [open, query, snapshot, work, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectWork, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onOpenChat, onClose]);
+  }, [
+    open, query, snapshot, work, workspaceFilter, touch, dark, onNavigate, onSelectCard, onSelectWorkstream, onSelectWork, onSelectComms, onSyncNow,
+    onOpenActivity, onNewWorkstream, onOpenChat, onOpenSettings, onShowShortcuts, onToggleTheme, onClose,
+  ]);
 
   const resolvedIndex = useMemo(() => {
     if (results.length === 0) return -1;
@@ -573,8 +632,9 @@ export function CommandPalette({
                   setQuery(e.target.value);
                   setSelectedId(null);
                 }}
-                placeholder="Search cards, work, threads and messages"
-                className="flex-1 bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+                aria-label="Search"
+                placeholder="Cards, work, people, settings"
+                className="flex-1 text-ellipsis bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
               {touch ? (
                 <Button type="button" size="icon-compact" variant="ghost" aria-label="Close search" className="-my-1.5 -mr-2" onClick={onClose}>
@@ -616,6 +676,10 @@ export function CommandPalette({
                 )}
               </div>
             </div>
+            {/* Always here, because a screen reader says only what changes in a line it knows. */}
+            <p role="status" className={leftOut > 0 ? 'border-t border-[var(--hairline)] px-4 py-2 text-xs text-[var(--ink-tertiary)]' : undefined}>
+              {leftOut > 0 && `${leftOut} more. Add a word to narrow it down.`}
+            </p>
           </motion.div>
         </motion.div>
       )}
