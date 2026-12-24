@@ -281,8 +281,6 @@ const COMPONENTS = {
   'local-file': InlineLocalFile,
 } as unknown as Components;
 
-const REMARK_PLUGINS = [remarkGfm, remarkLocalMedia, remarkLimits];
-
 /** A text as it was written, line by line. */
 function AsWritten({ text }: { text: string }) {
   return (
@@ -297,7 +295,9 @@ function MarkdownOrAsWritten({ source, text }: { source: string; text: string })
   if (source.length > MAX_MARKDOWN_CHARS) return <AsWritten text={text} />;
   try {
     // A plain function: called here, what it throws is caught here.
-    return Markdown({ children: source, remarkPlugins: REMARK_PLUGINS, components: COMPONENTS, urlTransform });
+    return Markdown({
+      children: source, remarkPlugins: [remarkGfm, remarkLocalMedia, remarkLimits(source.length)], components: COMPONENTS, urlTransform,
+    });
   } catch (error) {
     if (error instanceof TooMuchMarkdown) return <AsWritten text={text} />;
     throw error;

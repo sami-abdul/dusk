@@ -12,15 +12,16 @@ export class TooMuchMarkdown extends Error {}
 
 /** A text over this length is a log or a whole file, and is not read at all. */
 export const MAX_MARKDOWN_CHARS = 60_000;
-/** About a second on a computer. The longest text people write takes a third of it. */
-const MOST_STEPS = 10_000_000;
+/** What a text may take: some steps to begin with, and some for each character. That is a second for the longest one on a computer. */
+const FIRST_STEPS = 2_000_000;
+const STEPS_EACH = 130;
 /** Lists in lists and quotes in quotes, deeper than this, end the drawing of a page in an error. */
 const MOST_DEPTH = 200;
 
 type Spend = (steps: number) => void;
 
-function budget(): Spend {
-  let left = MOST_STEPS;
+function budget(length: number): Spend {
+  let left = FIRST_STEPS + STEPS_EACH * length;
   return (steps) => {
     left -= steps;
     if (left < 0) throw new TooMuchMarkdown();
@@ -33,9 +34,9 @@ type State = (code: Code) => State | undefined;
 type Attempt = (...tries: unknown[]) => State;
 interface Token {
   type: string;
+  _open?: boolean;
   _close?: boolean;
   _balanced?: boolean;
-  _gfmAutolinkLiteralWalkedInto?: boolean;
 }
 interface Reader {
   events: [kind: 'enter' | 'exit', token: Token, context: unknown][];
@@ -75,13 +76,14 @@ function containers(reader: Reader, effects: Effects, spend: Spend): Work {
     }
     return exit(type);
   };
-  // Each mark on a line goes through those that stand open.
+  // Each mark on a line goes through those that stand open. A line takes at most three tries for each level.
   for (const how of ['attempt', 'check', 'interrupt'] as const) {
     const real = effects[how];
     effects[how] = (...tries) => {
       const begin = real(...tries);
       return (code) => {
-        spend(++tried);
+        if (++tried > 3 * MOST_DEPTH) throw new TooMuchMarkdown();
+        spend(tried);
         return begin(code);
       };
     };
@@ -112,35 +114,47 @@ function blocks(reader: Reader, _effects: Effects, spend: Spend): Work {
 
 /** What stands in a paragraph, a heading or a cell. */
 function words(reader: Reader, _effects: Effects, spend: Spend): Work {
-  /** Each mark that may end something looks for the one that began it, at most as far as here. */
-  const close = (from: number) => {
+  /** No label is open before this event. */
+  let clean = 0;
+  /** Where the last label that is still open begins, or -1. */
+  const openLabel = () => {
     const { events } = reader;
-    for (let at = from; at < events.length; at++) if (events[at][1]._close) spend((at - from) / 2);
+    let at = events.length;
+    while (at-- > clean && !opensLabel(events[at][1]));
+    if (at < clean) clean = events.length;
+    return at < clean ? -1 : at;
+  };
+  /** Each mark that may end something looks for the one that began it, and what is between them is moved. */
+  const pairUp = (from: number) => {
+    let opened = 0;
+    for (let at = from; at < reader.events.length; at++) {
+      const [kind, { _open, _close }] = reader.events[at];
+      if (kind === 'exit') continue;
+      if (_close) spend(3 * opened + (at - from) / 8);
+      if (_open) opened++;
+    }
   };
   return {
     tries: (code) => {
       if (code !== 93) return;
+      const from = openLabel();
+      if (from < 0) return spend(reader.events.length / 2);
       // What stands in a label is read once more when the label ends.
-      const { events } = reader;
-      let from = events.length;
-      while (from-- && !opensLabel(events[from][1]));
-      spend(from < 0 ? events.length / 4 : 8 * (events.length - from));
-      close(Math.max(from, 0));
+      spend(8 * (reader.events.length - from));
+      pairUp(from);
     },
     enters: (type) => {
+      clean = Math.min(clean, reader.events.length);
       if (type !== 'data') return;
       // In a label that is still open, each word looks back for its beginning.
-      const { events } = reader;
-      for (let at = events.length; at--; ) {
-        if (opensLabel(events[at][1]) || events[at][1]._gfmAutolinkLiteralWalkedInto) break;
-        spend(1);
-      }
+      const from = openLabel();
+      if (from >= 0) spend(reader.events.length - from);
     },
     consumes: (code) => {
       if (code !== null) return;
       // At the end the pieces are put together, and each time all that follow move up.
       spend(reader.events.length ** 2 / 128);
-      close(0);
+      pairUp(0);
     },
   };
 }
@@ -218,10 +232,11 @@ function weigh(tree: MdNode, spend: Spend): void {
   spend(uses * address);
 }
 
-/** A plugin for one drawing. It has to be the last one, so that it sees each character before the others do. */
-export function remarkLimits(this: { data: () => object }): void {
-  const spend = budget();
-  const data = this.data() as { micromarkExtensions?: object[]; fromMarkdownExtensions?: object[] };
-  (data.micromarkExtensions ??= []).push(countsWork(spend));
-  (data.fromMarkdownExtensions ??= []).unshift({ transforms: [(tree: MdNode) => weigh(tree, spend)] });
-}
+/** The plugin for one drawing of a text of this length. It has to be the last one, so that it sees each character before the others do. */
+export const remarkLimits = (length: number) =>
+  function (this: { data: () => object }): void {
+    const spend = budget(length);
+    const data = this.data() as { micromarkExtensions?: object[]; fromMarkdownExtensions?: object[] };
+    (data.micromarkExtensions ??= []).push(countsWork(spend));
+    (data.fromMarkdownExtensions ??= []).unshift({ transforms: [(tree: MdNode) => weigh(tree, spend)] });
+  };

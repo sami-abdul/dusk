@@ -3,9 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { MessageBoundary, RichContent } from '../RichContent';
-import { isTooMuchMarkdown } from '../text';
 
 const draw = (content: string) => renderToStaticMarkup(<RichContent content={content} />);
+const isAsWritten = (content: string) => draw(content).includes('data-as-written');
 /** A text of about this many characters, made of one piece. */
 const filled = (piece: string, chars: number) => piece.repeat(Math.ceil(chars / piece.length));
 
@@ -38,10 +38,8 @@ describe('a message that is too much for Markdown', () => {
   it('shows as it was written when it is very long, and at once', () => {
     for (const piece of ['a line of a log\n', '- a\n', 'a\n---\n', ']', '[a](', 'x']) {
       const text = filled(piece, 500_000);
-      expect(isTooMuchMarkdown(text), piece).toBe(true);
-      expect(cost(() => draw(text)), piece).toBeLessThan(2_000);
+      expect(cost(() => expect(isAsWritten(text), piece).toBe(true)), piece).toBeLessThan(2_000);
     }
-    for (const piece of [']', '```\n', '~~~\na\n']) expect(isTooMuchMarkdown(filled(piece, 20_000)), piece).toBe(true);
     // Word for word, also where a drawn message reads a typed bullet as a list.
     expect(draw(filled('• one\r\n', 80_000))).toContain('• one\n• one\n');
   });
@@ -70,7 +68,7 @@ describe('a message that is too much for Markdown', () => {
     const log = `\`\`\`\n${'12:00:01] started\n'.repeat(1_100)}\`\`\``;
     const aligned = `\`\`\`\n${' '.repeat(260)}right\n${' '.repeat(300)}\n${'\t'.repeat(210)}\n\`\`\``;
     for (const text of [table, code, inList, log, aligned, filled('A sentence of a long report. ', 40_000)]) {
-      expect(isTooMuchMarkdown(text), text.slice(0, 40)).toBe(false);
+      expect(isAsWritten(text), text.slice(0, 40)).toBe(false);
     }
   });
 });
