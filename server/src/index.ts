@@ -2249,6 +2249,7 @@ export async function createApp(opts?: {
       return { providers, live: source === 'live' };
     },
     t3Limits: () => environments.localProviderLimits(),
+    t3Sent: () => environments.localLimitsSent(),
     t3Connected: () => environments.localConnected(),
     settingsUnread: () => t3SettingsUnread(config),
     listSubscriptions: () => store.listSubscriptions(),
@@ -2256,6 +2257,7 @@ export async function createApp(opts?: {
     profileProblem: () => t3ProfileProblem(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
+  sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
@@ -2279,6 +2281,12 @@ export async function createApp(opts?: {
     }, intervalMinutes * 60_000);
     automationInterval.unref();
   }
+
+  // The plans of the T3 on this computer and the room they have, for Health. `?fresh=1` asks T3 again.
+  app.get('/api/plans', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return maintenancePlanner.plans({ fresh: (req.query as { fresh?: string }).fresh === '1' });
+  });
 
   app.get('/api/automation/settings', async (_req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
@@ -2308,6 +2316,7 @@ export async function createApp(opts?: {
     try {
       const settings = automation.update(patch, { profile });
       configureAutomationTimer();
+      sync.announce();
       return { ok: true, settings };
     } catch (error) {
       if (!(error instanceof PickProfileChangedError)) throw error;
