@@ -4,7 +4,7 @@ The tools step tells two stories at once. The check says "T3 did not let Dusk re
 
 ## What Changes
 
-- **BREAKING** The check no longer asks T3. Its source, its text, its calls to T3 and its field in the API answer go.
+- **BREAKING** The check no longer asks T3. Its source, its text, its calls to T3 and its field in the API answer go. Settings had a list of its own of T3's servers, from an address that only environment variables set and that no T3 answers. That reader goes too, with its switch, its field in `GET /api/connectors` and the variables `T3_MCP_BRIDGE_URL`, `T3_MCP_BRIDGE_TOKEN` and `DUSK_T3_MCP_LIST_URL`.
 - The scan asks first. One button starts it, next to one line on what Dusk looks at and that nothing leaves the computer. That yes is kept, so later scans run by themselves, in setup and in Settings. The step shows what the scan found by tool name, and offers "Scan again".
 - The scan reads the GitHub CLI's own settings and does not ask GitHub. GitHub is asked when the person presses the sign-in that was found.
 - Every tool is in one state with its own words and one button: connected, sign in again, found on this computer, or not connected. Setup and Settings take the state from one shared rule. Connected tools come first, then found, then the rest, and no row moves under the person's pointer.
@@ -14,7 +14,9 @@ The tools step tells two stories at once. The check says "T3 did not let Dusk re
 - Disconnect is in the row, quiet, and asks once.
 - Outlook and Zoho Mail are no longer one tool. A tool nobody can connect on this install is not listed. Connections, rules and cards stored under the old id keep working.
 - Every tool and plan has its real logo everywhere it is drawn, with the source and terms of each in one file. A test fails when a listed tool falls back to letters.
-- Settings, Connectors shows the same rows, states and logos.
+- Settings, Connectors shows the same scan, rows, states and logos. A connected tool also says which workspace shows its items. What nothing reads is gone from the page: T3's servers, Add Remote and Import. Messages that are already here move with that workspace.
+- **BREAKING** A tool no longer connects with a made-up account when this install has no client ID for it. The sign-in is refused, and such an account from an older version is removed when Dusk starts.
+- A suggestion in the inbox opens that page at the tool it names, and names only tools that can be connected on this computer.
 
 ## Capabilities
 
@@ -26,6 +28,9 @@ The tools step tells two stories at once. The check says "T3 did not let Dusk re
 
 ## Impact
 
-- Server: `connectors/machine-check.ts`, `connectors/routes.ts`, `connectors/index.ts`, `connectors/catalog.ts`, `connectors/api-keys.ts`, a new `linked-accounts/intake.ts`, wiring in `index.ts`, the end of a full pass in `sync.ts`, and the unused T3 call in `t3-host/`.
-- Shared: `contracts/connectors.ts`.
-- Web: `onboarding/ConnectorsStep.tsx`, new shared rows and hook in `components/connectors/`, `ConnectPanel.tsx`, `ConnectorsView.tsx`, `service-logos.tsx`, `ProviderLogo.tsx`, `whatsapp/WhatsAppSetupRow.tsx`.
+- Server: `server/src/connectors/`, with the check, the routes, the catalog, the keys and the stored accounts. `t3-mcp-reuse.ts` goes. `server/src/linked-accounts/`, for what came in and for messages that move with their account, and `server/src/db.ts` for that move. Wiring in `server/src/index.ts`, the end of a full pass in `server/src/sync.ts`, and the unused T3 call in `server/src/t3-host/`.
+- Shared: `packages/shared/src/contracts/connectors.ts`.
+- Web: the shared rows and their hook in `web/src/components/connectors/`, with `web/src/lib/connectors-api.ts`. The tools step in `web/src/components/onboarding/ConnectorsStep.tsx`, the logos in `web/src/components/logos/`, and WhatsApp's row in `web/src/components/whatsapp/`.
+- Web, around the page in Settings: a suggestion opens it at a tool in `web/src/App.tsx`, `web/src/components/AutomationSettingsView.tsx`, `web/src/components/InboxView.tsx` and `web/src/components/inbox/CardDetail.tsx`. The empty Comms screen in `web/src/components/comms/states.tsx` counts the same accounts. `web/src/lib/comms-typed.ts` and `web/src/lib/draft-store.ts` keep a typed reply with its message when its account moves.
+- Tests: `server/src/__tests__/`, `web/src/lib/__tests__/`, `web/src/components/comms/__tests__/`, `web/src/components/onboarding/__tests__/`, and the walks through the app in `scripts/e2e-smoke.mjs` and `scripts/capture-screens.mjs`.
+- The older change `openspec/changes/dusk-platform-phases-1-4/` no longer promises what this one takes out.

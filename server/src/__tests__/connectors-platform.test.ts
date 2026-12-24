@@ -11,7 +11,6 @@ import {
   ConnectorStore,
   ConfirmationRequiredError,
   createConnectorRuntime,
-  createPairedT3McpProvider,
   deriveCodeChallenge,
   EncryptedTokenStore,
   generateCodeVerifier,
@@ -23,12 +22,10 @@ import {
   redactTokenSecrets,
   recoveryAlertFingerprint,
   registerRemoteMcpServer,
-  T3McpReuseService,
   validateRedirectUri,
   validateRemoteMcpUrl,
   type HealthProbeTransport,
   type OAuthHttpTransport,
-  type T3McpProvider,
 } from '../connectors/index.js';
 
 const tempDirs: string[] = [];
@@ -52,7 +49,7 @@ afterEach(() => {
 });
 
 describe('Phase 4 Connectors Platform — Security & Privacy Guarantees', () => {
-  it('performs ZERO silent disk sweeps on initialization, overview, health, and T3 reuse listing', async () => {
+  it('performs ZERO silent disk sweeps on initialization, overview and health', async () => {
     const dir = makeTempDir();
     const vaultDir = path.join(dir, 'vault');
     const forbiddenSegments = [
@@ -100,9 +97,6 @@ describe('Phase 4 Connectors Platform — Security & Privacy Guarantees', () => 
       defaultOrigin: 'http://127.0.0.1:8470',
       env: {},
     });
-
-    const t3List = await runtime.t3McpReuse.listServers();
-    expect(t3List).toEqual({ available: false, servers: [] });
 
     const scan = runtime.healthMonitor.scanAllConnectors();
     expect(scan.checkedCount).toBe(0);
@@ -782,17 +776,17 @@ describe('Phase 4 — Deduplicated Expired-Token Recovery Alerts & Auto-Clear', 
       tokenStore,
       connectorStore: store,
       allowedOrigins: new Set(['http://127.0.0.1:8470']),
-      env: { DUSK_OAUTH_GMAIL_CLIENT_ID: 'gmail-client' },
+      env: { DUSK_OAUTH_OUTLOOK_ZOHO_CLIENT_ID: 'outlook-client' },
       now: () => nowMs,
       transport: {
         async postForm() {
           return {
             status: 200,
             body: JSON.stringify({
-              access_token: `gmail_tok_${nowMs}`,
-              refresh_token: 'gmail_ref',
+              access_token: `outlook_tok_${nowMs}`,
+              refresh_token: 'outlook_ref',
               expires_in: 120,
-              scope: 'https://www.googleapis.com/auth/gmail.readonly',
+              scope: 'Mail.Read',
             }),
           };
         },
@@ -800,16 +794,16 @@ describe('Phase 4 — Deduplicated Expired-Token Recovery Alerts & Auto-Clear', 
       onReauthenticated: (id) => healthMonitor.clearRecoveryAlert(id, true),
     });
 
-    // Connect Gmail
+    // Connect Outlook
     const s1 = oauth.startAuthorization({
-      connectorId: 'gmail',
-      redirectUri: 'http://127.0.0.1:8470/api/connectors/gmail/oauth/callback',
+      connectorId: 'outlook-zoho',
+      redirectUri: 'http://127.0.0.1:8470/api/connectors/outlook-zoho/oauth/callback',
     });
-    await oauth.handleCallback({ connectorId: 'gmail', code: 'c1', state: s1.state });
+    await oauth.handleCallback({ connectorId: 'outlook-zoho', code: 'c1', state: s1.state });
 
     // Trigger 401 revoked probe multiple times + token expiration scans multiple times
-    await healthMonitor.probeConnector('gmail');
-    await healthMonitor.probeConnector('gmail');
+    await healthMonitor.probeConnector('outlook-zoho');
+    await healthMonitor.probeConnector('outlook-zoho');
     nowMs += 300_000; // past expires_in
     healthMonitor.scanAllConnectors();
     healthMonitor.scanAllConnectors();
@@ -819,33 +813,33 @@ describe('Phase 4 — Deduplicated Expired-Token Recovery Alerts & Auto-Clear', 
     const alerts = healthMonitor.listRecoveryAlertCards();
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toMatchObject({
-      fingerprint: recoveryAlertFingerprint('gmail'),
-      connectorId: 'gmail',
+      fingerprint: recoveryAlertFingerprint('outlook-zoho'),
+      connectorId: 'outlook-zoho',
       kind: 'connector_alert',
       priority: 'high',
       status: 'open',
-      title: 'Reconnect Gmail',
+      title: 'Reconnect Outlook',
     });
 
-    // Also verify DB table only has ONE unresolved alert row for Gmail
+    // Also verify DB table only has ONE unresolved alert row for Outlook
     const openRows = store.listOpenAlerts();
     expect(openRows).toHaveLength(1);
-    expect(upsertedFingerprints.every((fp) => fp === 'connector_auth_recovery:gmail')).toBe(true);
+    expect(upsertedFingerprints.every((fp) => fp === 'connector_auth_recovery:outlook-zoho')).toBe(true);
 
-    // Re-authenticate Gmail -> alert card MUST auto-clear cleanly
+    // Re-authenticate Outlook -> alert card MUST auto-clear cleanly
     probeStatus = 200;
     const s2 = oauth.startAuthorization({
-      connectorId: 'gmail',
-      redirectUri: 'http://127.0.0.1:8470/api/connectors/gmail/oauth/callback',
+      connectorId: 'outlook-zoho',
+      redirectUri: 'http://127.0.0.1:8470/api/connectors/outlook-zoho/oauth/callback',
     });
-    await oauth.handleCallback({ connectorId: 'gmail', code: 'c2', state: s2.state });
+    await oauth.handleCallback({ connectorId: 'outlook-zoho', code: 'c2', state: s2.state });
 
     expect(healthMonitor.listRecoveryAlertCards()).toEqual([]);
     expect(store.listOpenAlerts()).toEqual([]);
-    expect(resolvedFingerprints).toContain('connector_auth_recovery:gmail');
-    expect(store.getConnector('gmail')?.status).toBe('connected');
+    expect(resolvedFingerprints).toContain('connector_auth_recovery:outlook-zoho');
+    expect(store.getConnector('outlook-zoho')?.status).toBe('connected');
 
-    const probeAfter = await healthMonitor.probeConnector('gmail');
+    const probeAfter = await healthMonitor.probeConnector('outlook-zoho');
     expect(probeAfter.ok).toBe(true);
     expect(probeAfter.needsReconnect).toBe(false);
 
@@ -853,72 +847,21 @@ describe('Phase 4 — Deduplicated Expired-Token Recovery Alerts & Auto-Clear', 
   });
 });
 
-describe('Phase 4 — Tier A Paired-T3 MCP Reuse, Workspace Routing & Contextual Nudge Dismissal', () => {
-  it('lists paired T3 MCPs via injectable provider, toggles reuse, persists routing, and dismisses nudges', async () => {
-    const mockT3Provider: T3McpProvider = {
-      async listRegisteredServers() {
-        return {
-          available: true,
-          servers: [
-            {
-              name: 'linear',
-              transport: 'sse',
-              endpointSummary: 'https://mcp.linear.app/sse',
-              capabilities: ['issues', 'cycles', 'projects'],
-              status: 'available',
-              source: 't3_api',
-            },
-            {
-              name: 'github-mcp',
-              transport: 'http',
-              endpointSummary: 'https://api.githubcopilot.com/mcp',
-              capabilities: ['prs', 'issues', 'repos'],
-              status: 'available',
-              source: 't3_api',
-            },
-          ],
-        };
-      },
-    };
-
+describe('Phase 4: Workspace Routing & Contextual Nudge Dismissal', () => {
+  it('lists every tool of the catalog, persists routing, and dismisses nudges', async () => {
     const { app } = await createApp({
       dbPath: ':memory:',
       disableTimer: true,
       connectors: {
         vaultDir: null,
         masterKey: crypto.randomBytes(32),
-        t3McpProvider: mockT3Provider,
       },
     });
 
     try {
-      // Overview lists Tier A servers
-      const initial = (await app.inject({ method: 'GET', url: '/api/connectors' })).json() as {
-        t3Bridge: { available: boolean; servers: Array<{ name: string; enabled: boolean }> };
-        connectors: Array<{ id: string }>;
-      };
-      expect(initial.t3Bridge.available).toBe(true);
-      expect(initial.t3Bridge.servers).toHaveLength(2);
-      expect(initial.t3Bridge.servers[0].enabled).toBe(false);
+      const initial = (await app.inject({ method: 'GET', url: '/api/connectors' })).json() as { connectors: Array<{ id: string }> };
       expect(initial.connectors).toHaveLength(9);
 
-      // 1-tap toggle enable + routing for Tier A linear
-      const toggleRes = await app.inject({
-        method: 'POST',
-        url: '/api/connectors/t3-mcp/linear/toggle',
-        payload: { enabled: true, routing: { mode: 'selected', workspaceIds: ['workspace-b'] } },
-      });
-      expect(toggleRes.statusCode).toBe(200);
-      expect(toggleRes.json()).toMatchObject({
-        ok: true,
-        server: {
-          name: 'linear',
-          enabled: true,
-          routing: { mode: 'selected', workspaceIds: ['workspace-b'] },
-        },
-      });
-
-      // Workspace routing PATCH works for Tier B connectors too
       const routeRes = await app.inject({
         method: 'PATCH',
         url: '/api/connectors/plane/routing',
@@ -943,78 +886,13 @@ describe('Phase 4 — Tier A Paired-T3 MCP Reuse, Workspace Routing & Contextual
         dismissedNudges: ['jira'],
       });
 
-      // Local demo OAuth completion when client ID isn't configured warns clearly and encrypts token
-      const demoStart = await app.inject({
-        method: 'POST',
-        url: '/api/connectors/slack/oauth/start',
-        payload: {},
-      });
-      expect(demoStart.statusCode).toBe(200);
-      const demoPayload = demoStart.json() as {
-        demoMode: boolean;
-        warning: string;
-        authorizationUrl: string;
-      };
-      expect(demoPayload.demoMode).toBe(true);
-      expect(demoPayload.warning).toContain('DUSK_OAUTH_SLACK_CLIENT_ID');
-
-      const demoCbUrl = new URL(demoPayload.authorizationUrl);
-      const demoCb = await app.inject({
-        method: 'GET',
-        url: `${demoCbUrl.pathname}${demoCbUrl.search}&format=json`,
-      });
-      expect(demoCb.statusCode).toBe(200);
-      expect(demoCb.json()).toMatchObject({
-        ok: true,
-        connectorId: 'slack',
-        status: 'connected',
-        authMode: 'local_demo',
-      });
     } finally {
       await app.close();
     }
   });
 
-  it('sanitizes paired T3 HTTP API responses and falls back cleanly when T3 API is unreachable', async () => {
+  it('registers a remote server that still needs its sign-in', () => {
     const store = new ConnectorStore(':memory:');
-    const provider = createPairedT3McpProvider({
-      t3ApiBaseUrl: 'http://127.0.0.1:3773',
-      fetchImpl: (async () =>
-        new Response(
-          JSON.stringify({
-            servers: [
-              {
-                name: 'plane',
-                type: 'http',
-                url: 'https://user:secret@mcp.plane.so/v1?api_key=leak',
-                env: { PLANE_API_KEY: 'must_be_ignored' },
-              },
-            ],
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } }
-        )) as typeof fetch,
-    });
-    const service = new T3McpReuseService(store, provider);
-    const listed = await service.listServers();
-    expect(listed.available).toBe(true);
-    expect(listed.servers).toHaveLength(1);
-    expect(listed.servers[0].endpointSummary).toBe('https://mcp.plane.so/v1');
-    expect(JSON.stringify(listed)).not.toContain('secret');
-    expect(JSON.stringify(listed)).not.toContain('leak');
-    expect(JSON.stringify(listed)).not.toContain('must_be_ignored');
-
-    // Unreachable T3 API fails gracefully with empty list
-    const unreachableProvider = createPairedT3McpProvider({
-      t3ApiBaseUrl: 'http://127.0.0.1:3773',
-      fetchImpl: (async () => {
-        throw new Error('ECONNREFUSED');
-      }) as typeof fetch,
-    });
-    const offline = await unreachableProvider.listRegisteredServers();
-    expect(offline.available).toBe(false);
-    expect(offline.servers).toEqual([]);
-
-    // Also test registerRemoteMcpServer directly
     const registered = registerRemoteMcpServer(store, {
       name: 'Direct Remote',
       endpoint: 'https://mcp.example.org/v1',
@@ -1025,20 +903,27 @@ describe('Phase 4 — Tier A Paired-T3 MCP Reuse, Workspace Routing & Contextual
   });
 
   it('handles browser OAuth navigate callback HTML safely while still blocking cross-site CORS fetches', async () => {
-    const { app } = await createApp({ dbPath: ':memory:', disableTimer: true });
+    const { app } = await createApp({
+      dbPath: ':memory:',
+      disableTimer: true,
+      connectors: {
+        env: { DUSK_OAUTH_JIRA_CLIENT_ID: 'jira-client' },
+        oauthTransport: { postForm: async () => ({ status: 200, body: JSON.stringify({ access_token: 'jira_made_up_token' }) }) },
+      },
+    });
     try {
       const startRes = await app.inject({
         method: 'POST',
         url: '/api/connectors/jira/oauth/start',
         payload: {},
       });
-      const started = startRes.json() as { authorizationUrl: string };
-      const cbUrl = new URL(started.authorizationUrl);
+      const { state } = startRes.json() as { state: string };
+      const callback = `/api/connectors/jira/oauth/callback?code=c&state=${encodeURIComponent(state)}`;
 
       // Cross-site CORS fetch to callback is rejected by CSRF guard
       const corsCrossSite = await app.inject({
         method: 'GET',
-        url: `${cbUrl.pathname}${cbUrl.search}`,
+        url: callback,
         headers: {
           'sec-fetch-site': 'cross-site',
           'sec-fetch-mode': 'cors',
@@ -1049,7 +934,7 @@ describe('Phase 4 — Tier A Paired-T3 MCP Reuse, Workspace Routing & Contextual
       // Browser top-level redirect (sec-fetch-mode: navigate) succeeds with safe HTML
       const browserNav = await app.inject({
         method: 'GET',
-        url: `${cbUrl.pathname}${cbUrl.search}`,
+        url: callback,
         headers: {
           accept: 'text/html',
           'sec-fetch-site': 'cross-site',
@@ -1059,7 +944,7 @@ describe('Phase 4 — Tier A Paired-T3 MCP Reuse, Workspace Routing & Contextual
       expect(browserNav.statusCode).toBe(200);
       expect(browserNav.headers['content-type']).toContain('text/html');
       expect(browserNav.body).toContain('Jira connected');
-      expect(browserNav.body).not.toContain('dusk_demo_tok_');
+      expect(browserNav.body).not.toContain('jira_made_up_token');
 
       // Revoking clears session and returns disconnected
       const revokeRes = await app.inject({
