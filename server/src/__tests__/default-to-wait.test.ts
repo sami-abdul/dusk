@@ -105,6 +105,6 @@ describe('the default of a question, also when it is to wait', () => {
       }).unresolvedAsks.map(({ messageId }) => messageId);
     };
     expect(openAfter('The mill.')).toEqual(['m1']);
-    for (const words of ['leave it open', 'keep this open', 'wait']) expect(openAfter(agreesToWait(words, null)), words).toEqual(['m1']);
+    for (const words of ['leave it open', 'keep this open', 'wait', 'wait, because I never merge without approval', "none, I don't mark it as done"]) expect(openAfter(agreesToWait(words, null)), words).toEqual(['m1']);
   });
 });

@@ -3150,8 +3150,8 @@ export async function createApp(opts?: {
       // Guard post-dispatch state update: only record progress or close if the same ask is still active
       // and the card is not a live native T3 runtime request.
       const freshCard = store.getCardById(card.id);
-      const progress = freshCard && !freshCard.metadata.t3RuntimeRequest && stillShows(freshCard, card)
-        ? progressFor(freshCard) : null;
+      const progress = freshCard && !freshCard.metadata.t3RuntimeRequest && stillShows(freshCard, card) &&
+        sameOwnDefaults(freshCard.items, card.items, defaultsTaken) ? progressFor(freshCard) : null;
       const stillSameAsk = progress?.ok === true;
       let resolvedNow = false;
       if (freshCard && stillSameAsk) {

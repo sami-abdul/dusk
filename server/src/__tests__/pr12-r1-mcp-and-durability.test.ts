@@ -1327,6 +1327,33 @@ describe('individual decisions from two tabs', () => {
     expect(store.getCardById(card.id)).toMatchObject({ status: 'open', remainingCount: 1 });
   });
 
+  it('asks again when the default to wait becomes another one, on its way out and also later', async () => {
+    const { card, store, post, send, current, answers } = await decisionsFixture();
+    const ask = 'Merge pull request 214?';
+    const asked = (defaultNote: string) => ({ ...card, sourceRef: `t3:${card.threadId}`, items: [{ ...card.items[0], itemNumber: 1, ask, defaultNote }] });
+    const agentSays = (words: string) => {
+      vi.spyOn(t3, 'checkLiveT3ThreadAskState').mockResolvedValue({ status: 'open', ask: { bodyText: '', block: { items: asked(words).items } } } as never);
+      return store.upsertCard(asked(words)).card;
+    };
+    const agree = (expectedDefaultAction: string) => post([{ index: 0, choice: 'default', expectedAsk: ask, expectedDefaultAction, expectedPriorAnsweredAt: null }]);
+    const later = 'wait until 18:00, then I close it';
+
+    agentSays('wait');
+    send.mockImplementationOnce(async () => {
+      agentSays(later);
+      return { ok: true, stdout: '', stderr: '' };
+    });
+    expect((await agree('wait')).json()).toMatchObject({ allResolved: false, askSuperseded: true });
+    expect([current().status, answers()]).toEqual(['open', {}]);
+
+    expect((await agree(later)).json()).toMatchObject({ allResolved: true, askSuperseded: false });
+    expect([agentSays(later).status, agentSays('wait until Friday').status]).toEqual(['done', 'open']);
+
+    // Another answer than its default stands, whatever becomes of the default.
+    expect((await post([{ index: 0, choice: 'override', overrideText: 'Not today.', expectedAsk: ask, expectedPriorAnsweredAt: null }])).json()).toMatchObject({ allResolved: true });
+    expect(agentSays('wait').status).toBe('done');
+  });
+
   it.each(['preflight', 'dispatch'])('keeps a hold that arrives during take-default %s', async (stage) => {
     const { card, policy, store, send, current } = await decisionsFixture();
     const items = [{ ...card.items[0], defaultAction: 'Use three retries', hasDefault: true, reversible: true }];

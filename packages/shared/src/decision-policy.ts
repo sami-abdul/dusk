@@ -106,13 +106,38 @@ const NAMES_A_STEP = new RegExp(
 const AND_MORE = /\b(?:and|or|but|plus) (?!(?:no|not|see|nothing|do nothing|hold|wait|leave it|keep it|ask (?:you|again))\b)/i;
 // "No action needed", "I will make no changes": the same as "none".
 const NO_CHANGE =
-  /^(?:(?:please|kindly|just|simply|i|we|i['\u2019]ll|we['\u2019]ll|will|shall) )*(?:(?:take|make) )?no (?:(?:further|additional|more|other) )?(?:actions?|changes?)(?: (?:is|are|needed|required|necessary|planned|for now|right now|at this (?:time|point)|here))*(?=$|[.,;:!]| [(\u2013\u2014-]| (?:because|since)\b)/i;
+  /^(?:(?:please|kindly|just|simply|i|we|i'll|we'll|will|shall) )*(?:(?:take|make) )?no (?:(?:further|additional|more|other) )?(?:actions?|changes?)\b/i;
+// "Wait for the build" ends by itself, "wait for your reply" and "wait for the sign-in" do not.
+const WAITS_FOR_SOMETHING =
+  /\b(?:(?:wait|hold)(?:s|ing)?(?: (?!(?:for|on)\b)\w+){0,3} (?:for|on)|await(?:s|ing)?) (?!(?:you|yours?|now|this|that|it|the (?:moment|time being)|(?:the |an? |any |some )?(?:operator|person|answer|reply|response|approval|decision|confirmation|feedback|(?:log|sign)-?(?:in|off)|go-ahead|green light|ok|okay|word|choice|input|permission))\b)/i;
+const COMES_BY_ITSELF =
+  /(?<!\bat )\b(?:once|as soon as|when|whenever|after)\b(?! (?:i|we|you)\b)|(?<!\b(?:i|we) ?)(?:\bwill(?! not\b)|'ll\b)|\b(?:later|going to)\b/i;
+const CLAUSES = /(?<![,.;:!?)])[,.;:!?)]+(?: |$)| \(| [\u2013\u2014-]+ | (?=(?:because|since)\b)/i;
+// Why the agent waits says how things are: "main is red", "the key is missing", "blocked by a red test". A clause without
+// a subject of its own is a step, such as "going with the small plan" and "discard the branch".
+const HOW_THINGS_ARE = new RegExp(
+  '^(?:(?:and|so|just|only|now|simply|still) )*(?:' +
+  '(?:the|an?|this|that|these|those|my|your|our|its|their|his|her|i|we|you|it|he|she|they|there|here|who|what|which|where|why|how|' +
+  'no|not|nothing|nobody|none|neither|both|all|every[a-z]*|some[a-z]*|any[a-z]*|because|since|as|when|once|if|unless|until|till|while|before|after|' +
+  'for|in|on|at|by|with|without|from|of|per|given|(?:due|up)? ?to|please|see|wait|hold|waiting|missing|pending|same|too|very|maybe|perhaps|probably|already|done|sent|' +
+  "needs?|cannot|can't)\\b|" +
+  '\\d|(?:leave|keep) (?:it|this|that|them|everything|things|all|open|as)\\b|(?!(?:embed|shred|shed)\\b)[a-z]+[^e\\W]ed\\b|' +
+  "(?!(?:let|have|get|make|help|put) )\\S+(?: (?!(?:the|an?|your|my|our|it|them|that|what|which|when|if|once|because|and|or|to|for|with|on|in|all|everything)\\b)\\S+)? " +
+  "(?:(?:is|are|was|were|has|have|had|does|do|did|could|would|should|must)(?:n't)?|can(?:not|'t)?|may|might|needs?|stays?|remains?|fail(?:s|ed)?|broke|lacks?|depends?|exists?|expired|seems?|belongs?|says?|said|waits?|" +
+  '(?:needed|required|missing|pending)(?=$| (?:for|by|before|from|in|on|here|now)\\b))\\b)',
+  'i'
+);
 
 /** Nothing happens by such a line: "wait", "I wait for you", "none, because main is red". In doubt it is not one of them. */
 function onlyRests(raw: string): boolean {
-  const text = raw.replace(/\s+/g, ' ').trim().replace(NO_CHANGE, 'none');
-  return !proposedDefaultAction(text) && !NAMES_A_STEP.test(text) && !AGENT_ACTS.test(text) &&
-    !AND_MORE.test(text.slice(0, text.match(BEFORE_A_REASON)?.index)) && (readDefaultNote(text)?.waits ?? true);
+  const text = raw.replace(/\s+/g, ' ').replace(/[\u2018\u2019]/g, "'").trim().replace(NO_CHANGE, 'none');
+  // What was cut off could be a step.
+  if (text.endsWith('…') || proposedDefaultAction(text) || AGENT_ACTS.test(text) || NAMES_A_STEP.test(text)) return false;
+  const [lead, ...reasons] = text.split(CLAUSES).filter(Boolean);
+  return WAITING.test(lead) && ![NAMES_A_TIME, UNTIL_SOMETHING, WAITS_FOR_SOMETHING, AND_MORE].some((more) => more.test(lead)) &&
+    reasons.every((clause) => HOW_THINGS_ARE.test(clause) &&
+      (/^(?:because|since|as(?! soon\b))\b/i.test(clause) ||
+        ![NAMES_A_DAY, UNTIL_SOMETHING, COMES_BY_ITSELF].some((more) => more.test(clause))));
 }
 
 /** "n/a", "tbd" and "no default" say that there is none. */

@@ -100,9 +100,17 @@ describe('row models', () => {
     expect([yes[0].expectedDefaultAction, previewReply([row], yes)]).toEqual(['', 'Approved. Please proceed.']);
   });
 
-  it.each([undefined, 'n/a', 'no default', 'TBD'])('has nothing to agree with when the text gives no default: %s', (defaultNote) => {
+  it.each([
+    [undefined, 'The agent waits for your answer.'],
+    ['n/a', 'The agent waits for your answer.'],
+    ['TBD', 'The agent waits for your answer.'],
+    ['no default, because a sent message cannot be taken back', 'The agent waits for your answer: a sent message cannot be taken back.'],
+    ['No default. The domain cannot be returned.', 'The agent waits for your answer. The domain cannot be returned.'],
+    ['No default: I use the small plan at 18:00', 'If you do not answer: No default: I use the small plan at 18:00'],
+  ])('has nothing to agree with when the text gives no default, and says why: %s', (defaultNote, line) => {
     const [row] = buildRowModels(card([waits('Merge pull request 214?', defaultNote)]));
-    expect(proposalLine(row)).toEqual({ lead: 'The agent waits for your answer.', text: null });
+    const { lead, text } = proposalLine(row);
+    expect([lead, text].filter(Boolean).join(' ')).toBe(line);
     expect(labels(row)).toEqual(['Approve', 'Override', 'Defer']);
   });
 

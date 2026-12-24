@@ -9,7 +9,9 @@ import {
   offeredWords,
   ownDefault,
   proposedDefaultAction,
+  readDefaultNote,
   requiresExplicitAnswer,
+  type DefaultNote,
   type OwnDefault,
 } from '@dusk/shared';
 
@@ -38,6 +40,8 @@ export interface RowModel {
   proposal: ProposalKind;
   /** A default that names no step, such as "wait". `hasDefault` is false then, and the person can agree with it all the same. */
   own: OwnDefault | null;
+  /** With nothing to agree with: why the agent waits, or what it does by itself. */
+  note: DefaultNote | null;
   /** The yes to the step of the default, or to the ask. Sign-ins and outbound messages require a separate human action. */
   accept: 'default' | 'approve' | null;
   /**
@@ -259,6 +263,7 @@ function describeItem(
     requiresAnswer,
     proposal: !hasDefault ? 'none' : takes === 'default' ? 'will' : 'needs_approval',
     own,
+    note: hasDefault || own ? null : readDefaultNote(item.defaultNote),
     accept: item.reading ? null : takes,
     safe: undoable && !item.reading,
     canDone: sensitive && card.kind === 'auth_grant' && !card.metadata?.t3RuntimeRequest,
@@ -311,7 +316,16 @@ export const choiceLabel = (choice: DecisionChoice, row: Pick<RowModel, 'hasDefa
 /** The line under an ask that says what the agent does next: a lead, and its own words after it. */
 export function proposalLine(row: RowModel): { lead: string; text: string | null } {
   if (row.own) return { lead: 'Default:', text: row.own.text };
-  if (row.proposal === 'none') return { lead: 'The agent waits for your answer.', text: null };
+  if (row.proposal === 'none') {
+    if (!row.note) return { lead: 'The agent waits for your answer.', text: null };
+    if (!row.note.waits) return { lead: 'If you do not answer:', text: row.note.text };
+    const reason = row.note.text;
+    // A reason that is a sentence of its own starts with a capital.
+    return {
+      lead: `The agent waits for your answer${/^\p{Lu}/u.test(reason) ? '.' : ':'}`,
+      text: /[!?]$/.test(reason) ? reason : `${reason}.`,
+    };
+  }
   const lead = row.sensitive
     ? 'Proposed step:'
     : row.proposal === 'will'

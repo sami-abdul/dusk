@@ -115,10 +115,12 @@ export function classifyDefaultAction(
   };
 }
 
-/** The default line as the agent wrote it, when it proposes no step. */
+/** The default line as the agent wrote it, when it proposes no step and says more than that there is none. */
 function defaultNote(rawDef: string | null | undefined): Pick<NeedsOperatorItem, 'defaultNote'> {
-  const own = proposedDefaultAction(rawDef) ? null : ownDefault({ defaultAction: '', defaultNote: rawDef });
-  return own ? { defaultNote: own.text.slice(0, 500) } : {};
+  const text = rawDef?.trim() ?? '';
+  if (proposedDefaultAction(text) || !(ownDefault({ defaultAction: '', defaultNote: text }) ?? readDefaultNote(text))) return {};
+  // The mark tells `ownDefault` that a part is missing, which can hold a step.
+  return { defaultNote: text.length > 500 ? `${text.slice(0, 499)}…` : text };
 }
 
 function splitInlineNumbered(text: string): string[] | null {
@@ -856,9 +858,11 @@ function isPureStatusOrLaneHousekeeping(txt: string): boolean {
   );
 }
 
+const HOLDS_BACK_RE = /\b(?:without\s+approval|(?:do\s+not|don['’]?t)\s+mark)\b/i;
+
 function isHousekeepingText(txt: string): boolean {
   if (isPureStatusOrLaneHousekeeping(txt)) return true;
-  return /\b(?:without\s+approval|(?:do\s+not|don['’]?t)\s+mark)\b/i.test(txt);
+  return HOLDS_BACK_RE.test(txt) && HOLDS_BACK_RE.test(personsWords(txt));
 }
 
 function stripReplyEnvelope(txt: string): string {

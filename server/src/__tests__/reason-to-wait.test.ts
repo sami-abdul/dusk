@@ -24,6 +24,13 @@ describe('the reason an agent gives for having no default', () => {
     }
   });
 
+  it('is kept beside "no default" too, and says when a part of it is missing', () => {
+    expect(notes('NEEDS YOU\nNeeds operator: Send the report?\nDefault: no default, because a sent message cannot be taken back'))
+      .toEqual(['no default, because a sent message cannot be taken back']);
+    const [note] = notes(`NEEDS YOU\nNeeds operator: Send the report?\nDefault: wait, because ${'the list is long and '.repeat(30)}then I send it to Dana`);
+    expect([note!.length, note!.endsWith('…')]).toEqual([500, true]);
+  });
+
   it('is kept per question', () => {
     expect(notes([
       'NEEDS YOU',
