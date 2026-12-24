@@ -184,7 +184,7 @@ const TITLE_PARTS_RE = /[,;:/|\\()[\]{}<>=@&+!?•·→–—]|\s-+\s/u;
  */
 export function spelledForNames(title: string): string {
   // "Dana Reyes's offer", "Dana Reyes' offer" and "'Dana Reyes' offer".
-  const parts = fold(title).split(TITLE_PARTS_RE).map((part) => wordsIn(part).map((word) => word.replace(/^'+|'+s?$/g, '')).join(' '));
+  const parts = fold(title).split(TITLE_PARTS_RE).map((part) => wordsIn(part).map((word) => word.replace(/^'+|(?<!')'+s?$/g, '')).join(' '));
   return ` ${parts.filter(Boolean).join(' / ')} `;
 }
 

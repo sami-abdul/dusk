@@ -43,7 +43,7 @@ function normalizeGithubPrLinks(text: string): string | null {
   // Normalize Markdown PR links [label](https://github.com/owner/repo/pull/123) only when any
   // repo or #num named in the label agrees with the target URL.
   const afterMd = text.replace(
-    /\[([^\]]{1,500})\]\((https?:\/\/[^\s)]+)\)/gi,
+    /\[([^\]]{1,500})\]\((https?:\/\/(?:[^\s)\]]|\](?!\())+)\)/gi,
     (full, label: string, url: string) => {
       const gh = url.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:\/(?:files|commits)?)?(?:[?#][^\s)]*)?$/i);
       if (!gh) {
@@ -138,7 +138,7 @@ function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason |
         : before
     )
       .replace(/^(?:\s*(?:please|can you|could you|need(?:s|ed)?(?:\s+you)?\s+to|ready\s+to|the|this|pr|pull\s+request))+/i, '')
-      .replace(/^[\s:,-]+|[\s:,-]+$/g, '')
+      .replace(/^[\s:,-]+|(?<![\s:,-])[\s:,-]+$/g, '')
       .trim();
     if (beforeResidual.length > 0) return;
     // Reject compound asks with remaining actions after the PR reference (e.g. ", publish results",

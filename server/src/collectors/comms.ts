@@ -531,7 +531,7 @@ function stripEmailSignOff(text: string): string {
     if (!trimmed) continue;
     if (/^(?:--+|__+)$/.test(trimmed)) break;
     if (
-      /^(?:best|best regards|best wishes|kind regards|warm regards|regards|sincerely|yours|thanks (?:and|&) regards|sent from my .+|get outlook for .+)[,.!]*$/i.test(
+      /^(?:(?:best|best regards|best wishes|kind regards|warm regards|regards|sincerely|yours|thanks (?:and|&) regards)[,.!]*|sent from my .+|get outlook for .+)$/i.test(
         trimmed
       )
     ) {
@@ -787,7 +787,7 @@ function decisionSubject(reply: string): string {
     .filter((part) => !mentionsSchedule(part) || APPROVAL_REPLY_RE.test(part) || DECISION_VERDICT_RE.test(part))
     .join(' ')
     // In "I approve the budget review call", the object is the call.
-    .replace(/\b[\w-]+\s+(?:review\s+)?(meeting|call|sync|appointment)\b/gi, '$1');
+    .replace(/\b(?<!\w-*)[\w-]+\s+(?:review\s+)?(meeting|call|sync|appointment)\b/gi, '$1');
 }
 
 const ASSENT_RE =
@@ -1050,12 +1050,20 @@ function analyzeMessageAsks(
   };
 }
 
+const APPROVE = String.raw`\b(?:approve|authorize|sign[ -]?off on)\s`;
+/** A sentence with its first request, the two things to approve and the mark at its end. */
+const JOINT_APPROVAL_RE = new RegExp(`^((?:(?!${APPROVE}).)*${APPROVE}+)([^.!?;]+?)\\s+and\\s+([^.!?;]+)([.!?;]?)$`, 'i');
+
 // Keep a joint request intact for a single "yes". Once a reply distinguishes
 // its objects, each one needs its own answer, just like two separate questions.
 function splitApprovalObjects(ask: PendingAsk, topic: string, both: boolean): PendingAsk[] {
-  const match = /^(.*?\b(?:approve|authorize|sign[ -]?off on)\s+)([^.!?;]+?)\s+and\s+([^.!?;]+)([.!?;]?)$/i.exec(ask.text);
+  // The two things stand in the last sentence, so only that one is read.
+  const start = Math.max(...Array.from('.!?;', (mark) => ask.text.lastIndexOf(mark, ask.text.length - 2))) + 1;
+  const before = ask.text.slice(0, start);
+  const match = /[\n\r\u2028\u2029]/.test(before) ? null : JOINT_APPROVAL_RE.exec(ask.text.slice(start));
   if (!match || !asksForDecision(ask.text)) return [ask];
-  const [, request, first, second, ending] = match;
+  const [, words, first, second, ending] = match;
+  const request = before + words;
   if (ACTIVE_ASK_RE.test(second) || !contentTopics(first, false).size || !contentTopics(second, false).size) return [ask];
   const objects = [first, second];
   if (!both && objects.filter((object) => topicMatch(object, topic) === true).length !== 1) return [ask];
@@ -2531,9 +2539,9 @@ const OFFER_RE = new RegExp(`^\\W*(?:and |but |so )?if ${HAVE_QUESTIONS}[^?]*|\\
   `\\bdo you (?:have (?:any )?(?:(?:more|further|other) )?(?:questions?|queries)|need (?:any (?:more |further )?help|anything))\\b[^,;.?!]*|` +
   `(?:please )?(?:\\bfeel free|\\b(?:do not|don['’]?t) hesitate)\\b[^,;.?!]*`, 'gi');
 /** What goes with an offer. Alone, "let me know" asks. */
-const GET_IN_TOUCH_RE = /\b(?:(?:please|just|do|and) )*(?:let (?:me|us) know|(?:contact|call|ask|write|message|text) (?:me|us)|reach out|get in touch)\b/gi;
+const GET_IN_TOUCH_RE = /\b(?<!\b(?:please|just|do|and) )(?:(?:please|just|do|and) )*(?:let (?:me|us) know|(?:contact|call|ask|write|message|text) (?:me|us)|reach out|get in touch)\b/gi;
 /** A way to say that a file is attached, or that something is so. */
-const POLITE_STATEMENT_RE = /\bplease (?:(?:find|see)\b[^?]*\b(?:attached|attachment|enclosed|below|above)|note)\b/gi;
+const POLITE_STATEMENT_RE = /\bplease (?:(?:find|see)\b[^?]{0,300}\b(?:attached|attachment|enclosed|below|above)|note)\b/gi;
 
 const GREETING = `^\\W*(?:hi|hey|hello|good (?:morning|afternoon|evening)|hallo|moin|servus|guten (?:morgen|tag|abend)|hola|` +
   `buen[oa]s(?: d[ií]as| tardes| noches)?|salut|bonjour|bonsoir|coucou|ciao|buongiorno|buonasera|ol[áa]|oi|bom dia|boa tarde|merhaba|selam|cześć|hej|` +
@@ -2588,10 +2596,11 @@ const statementsIn = (text: string, names: string[] = []): string =>
 
 /** Asks for something to be done. "Can you send the logo?" does, "Can you tell me when it starts?" asks to know. */
 const ASKS_TO_DO_RE = new RegExp(`\\b(?:please|(?:can|could|would|will) you|(?:i|we) (?:still )?need)\\b` +
-  `(?!\\W+(?:(?:please|just|maybe|also|kindly|to)\\W+)*(?:tell|say|know|explain|confirm|advise|remember|let (?:me|us) know|be|come|join|make it|like|want|prefer|think)\\b)`, 'i');
+  `(?!\\W+(?:(?:please|just|maybe|also|kindly|to)\\W+){0,8}(?:tell|say|know|explain|confirm|advise|remember|let (?:me|us) know|be|come|join|make it|like|want|prefer|think)\\b)`, 'i');
 
 /** "We need two more days" asks for nothing. "I need your signature" does. */
-const CLEAR_REQUEST_RE = /[?？؟]|\b(?:please|let me know|(?:can|could|would|will) you|need\b.*\byou(?:rs?)?)\b/i;
+const CLEAR_REQUEST_RE =
+  /[?？؟]|\b(?:please|let me know|(?:can|could|would|will) you)\b|^(?:(?!\bneed\b).)*\bneed\b.*\byou(?:rs?)?\b/im;
 
 const whatItSays = keeping((text) => statementsIn(ownWords(text)));
 

@@ -8,7 +8,7 @@ const GENERIC_URL_TAIL_RE =
 
 function extractSafeUrlRef(url: string, extraDepth = 0): string {
   const pathOnly = url
-    .replace(/[?#].*$/, '')
+    .replace(/[?#][^]*$/, '')
     .replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '')
     .replace(/^\/+|(?<!\/)\/+$/g, '');
   if (!pathOnly) return '';

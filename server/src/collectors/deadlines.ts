@@ -94,7 +94,7 @@ const ZONE = [
 const CLOCK = String.raw`(\d{1,2})(?::(\d{2})(?::\d{2}(?:\.\d+)?)?|(?=\s*[AaPp][Mm]\b))(?:\s*([AaPp][Mm]))?`;
 /** "18:00", "5 pm ET", or a span with its end, "09:00-11:00 UTC". */
 const CLOCK_TOKEN = new RegExp(
-  String.raw`(?:\b|(?<=\dT))${CLOCK}(?:(?!${ZONE})-${CLOCK})?(?:[*_\x60]*\s*[*_\x60(\[]*(${ZONE}))?\b`,
+  String.raw`(?:\b|(?<=\dT))${CLOCK}(?:(?!${ZONE})-${CLOCK})?(?:[*_\x60]{0,20}\s*[*_\x60(\[]{0,20}(${ZONE}))?\b`,
   'g'
 );
 const HAS_CLOCK = /\d(?::\d|\s*[ap]\.?m\b)/i;
@@ -136,7 +136,7 @@ const FINISH_CUE = /\b(?:by|before|until|due|deadline|no later than)\s*:?\s*(?:(
 const START_CUE = /\b(?:from|since|starting|starts?|started|began|opened|merged|verified|shipped|deployed|published|created|ran|checked|landed|completed|finished|ended|stopped|arrived|occurred|happened|took\s+place|tested|last\s+update(?:d)?|updated|sent|posted|logged|recorded|captured|saved|built|generated|synced|exported|imported|fetched|no earlier than|not before|no sooner than)\s*(?:(?:was|were)\s+)?(?:yesterday\s+)?(?:(?:on|at)\s*)?(?:(?:this|next|the)\s+)?[`"'*_(\[]*$/i;
 const PAST_EVENT_CUE = /\b(?:failed|crashed|broke|timed\s+out|expired|previous\s+deadline\s+was|deadline\s+was)\s*(?:yesterday\s+)?(?:(?:on|at|before|by|around)\s*)?[`"'*_(\[]*$|\byesterday\s*(?:(?:on|at|before|by|around)\s*)?[`"'*_(\[]*$/i;
 const CANCELLED_DEADLINE_SENTENCE_RE =
-  /\bdeadline(?:\s+(?:of|at|for|on)\s+[^,;.\n]{1,25})?\s+(?:was|is|has\s+been)\s+(?:cancelled|canceled|removed|dropped|lifted|waived|cleared|revoked)\b|\b(?:cancelled|canceled|removed|dropped|lifted|waived)\s+(?:the\s+)?(?:[\w: -]{0,20}\s+)?deadline\b/i;
+  /\bdeadline(?:\s+(?:of|at|for|on)\s+(?=\S)[^,;.\n]{1,25})?\s+(?:was|is|has\s+been)\s+(?:cancelled|canceled|removed|dropped|lifted|waived|cleared|revoked)\b|\b(?:cancelled|canceled|removed|dropped|lifted|waived)\s+(?:the\s+)?(?:[\w: -]{0,20}\s+)?deadline\b/i;
 const NON_URGENT_NOW_SENTENCE_RE =
   /\b(?:no\s+(?:deadline|rush|hurry|time\s+limit|need\s+to|action\s+(?:is\s+)?(?:needed|required))|(?:do|does|did)\s+not\s+(?:need|have)\s+to|don['’]?t\s+(?:need|have)\s+to|not\s+(?:needed|required)\s+(?:right\s+)?now|(?:is|are|was|were|seems?|looks?)\s+(?:ready|live|available|done|complete|completed|finished|open|closed|running|pending|active|green|healthy|working|fixed|resolved|clear|set|up)\s+(?:right\s+)?now)\b/i;
 const IMMEDIATE_DECISION_CUE =
@@ -181,7 +181,7 @@ const ASKS_THE_PERSON = new RegExp(
 );
 const ANSWER_NEEDED = new RegExp(
   `\\b(?:${ANSWER})\\s+(?:(?:is|are)\\s+)?(?:needed|required|wanted|due)\\b|^(?:your\\s+)?(?:${ANSWER})\\s+(?:by|before|until|today|now)\\b|` +
-    `\\b(?:need|want|require)(?:s|ed)?\\s+(?:(?:an?|the|this)\\s+)?(?:${ANSWER})\\b|\\bdeadline\\s*:?\\s*(?=\\d|today|tomorrow|${WEEKDAY})`,
+    `\\b(?:need|want|require)(?:s|ed)?\\s+(?:(?:an?|the|this)\\s+)?(?:${ANSWER})\\b|\\bdeadline\\s*(?::\\s*)?(?=\\d|today|tomorrow|${WEEKDAY})`,
   'i'
 );
 // "Any objections before I publish at 22:00?", "at 22:00, unless you object": the agent's own plan.
@@ -214,7 +214,7 @@ const IS_SO_THEN =
   /\b(?:open|closed|shut|off|away|free|busy|live|back|there|here|ready|done|over|finished|paid|needed|required|wanted|expected|planned|scheduled|due|deadline)\s+(?:(?:by|at|on|until|before|from|today|tomorrow|now)\b|\d)[^,;]*/gi;
 const FACT_TO_CHECK = new RegExp(`(\\b(?:whether|if|that|confirm|check|verify)\\b[^,;]{0,150}?)${HAPPENS}`, 'gi');
 const SENTENCES = /[\r\n]+|(?<=(?<!\.)[.!?])\s+/;
-const QUESTION = /[?\uff1f][^\p{L}\p{N}]*$/u;
+const QUESTION = /(?<![^\p{L}\p{N}])[^\p{L}\p{N}?\uff1f]*[?\uff1f][^\p{L}\p{N}]*$/u;
 // "A: ship now", "(b) ship on Friday": what one can choose, with the times that belong to it.
 const OPTION = /^(?:option\s+\w{1,2}\s*[:.)]|[a-h]\s*[:)])\s/i;
 const OPTIONS = /\([a-h]\)\s[^,;()]*/gi;
@@ -397,7 +397,7 @@ function readDeadline(plain: string, line: Line): DeadlineReading | null {
       const trailingDate = days.find(
         (day) =>
           day.index >= clock.index + clock[0].length &&
-          /^[`"'*_)\]]*\s*(?:on\s+)?[`"'*_(\[]*$/i.test(
+          /^[`"'*_)\]]{0,20}\s*(?:on\s+)?[`"'*_(\[]{0,20}$/i.test(
             sentence.slice(clock.index + clock[0].length, day.index)
           )
       );
