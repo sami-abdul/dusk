@@ -12,7 +12,7 @@ import { FinishedStore, pieceId, type StoredPiece } from './store.js';
 
 /*
  * Knows what agents have finished for the person, and what of it still waits for their look. The plan says whether something
- * is finished. For what it has not read yet, and without a plan, the first look goes by the facts that T3 has.
+ * is finished. For what it has not read yet, and without a plan, the first look goes by what T3 saw and what the agent names.
  */
 
 /** What nobody looked at for so long is no news any more. */
@@ -57,10 +57,10 @@ const refOf = (environmentId: string, threadId: string) => `${environmentId}:${t
 const refOfPiece = ({ environmentId, threadId }: StoredPiece) => refOf(environmentId, threadId);
 const isOld = (at: string) => Date.now() - time(at) >= STANDS_MS;
 
-/** Whether a piece no longer waits: the person wrote there or went back to before it, or the agent asked something after it. */
+/** Whether a piece no longer waits: the person wrote there or went back to before it, or the agent asked something after it or along with it. */
 function isOver({ at, messageId }: Pick<StoredPiece, 'at' | 'messageId'>, { wroteAt, undone: { after, until } }: Thread, ask: Ask | undefined): boolean {
   const saidAt = time(at);
-  return wroteAt > saidAt || (saidAt > after && saidAt <= until) || (ask !== undefined && ask.at > saidAt && ask.messageId !== messageId);
+  return wroteAt > saidAt || (saidAt > after && saidAt <= until) || (ask !== undefined && (ask.at > saidAt || ask.messageId === messageId));
 }
 
 export class Finished {
@@ -89,8 +89,9 @@ export class Finished {
     if (this.isStopped) return;
     const machines = this.deps.threads.lastWords();
     this.machines = new Map(machines.map((one) => [one.environmentId, one]));
-    this.threads = new Map(machines.flatMap(({ environmentId, label, threads }) =>
-      threads.map((one) => [refOf(environmentId, one.id), { ...one, environmentId, machine: label }] as const)));
+    // Where no person ever wrote, an agent works for somebody else.
+    this.threads = new Map(machines.flatMap(({ environmentId, label, threads }) => threads.filter(({ wroteAt }) => wroteAt > -Infinity)
+      .map((one) => [refOf(environmentId, one.id), { ...one, environmentId, machine: label }] as const)));
     const asks = this.asks();
     for (const [ref, thread] of this.threads) this.hear(ref, thread, asks.get(ref));
     for (const piece of this.stored()) {
@@ -244,11 +245,15 @@ export class Finished {
       this.note(id, messageId, !text);
       if (text) this.write((store) => store.keepReport(id, cutText(text, REPORT_CHARS)));
     }
-    if (!this.isNew(thread, this.asks().get(ref))) return;
-    const { id: messageId } = thread.said!;
-    const found = ending && messageOf(messageId) ? firstLook(ending, thread.id, Date.now()) : 'later';
-    this.note(ref, messageId, found === 'later');
-    if (found && found !== 'later') this.file(thread, { ...found, what: headOf(found.text), look: null, by: 'rule' }, cutText(found.text, REPORT_CHARS));
+    const ask = this.asks().get(ref);
+    if (!this.isNew(thread, ask)) return;
+    const { environmentId, id: threadId, wroteAt, said } = thread;
+    const known = { threadId, wroteAt, pieceAt: time(this.store.of([ref])[0]?.at), readTo: this.deps.told?.(environmentId, threadId)?.upTo };
+    const found = ending && messageOf(said!.id) ? firstLook(ending, known, Date.now()) : 'later';
+    this.note(ref, said!.id, found === 'later');
+    // It can stand in a message from before the newest one.
+    if (!found || found === 'later' || isOld(found.at) || isOver(found, thread, ask)) return;
+    this.file(thread, { ...found, what: headOf(found.text), look: null, by: 'rule' }, cutText(found.text, REPORT_CHARS));
   }
 
   /** Remembers that T3 was asked for this, and that it has more to say `later`. */

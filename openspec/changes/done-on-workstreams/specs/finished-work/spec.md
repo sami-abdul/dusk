@@ -12,18 +12,27 @@ Finished work SHALL be a piece of work that the person ordered in one of their o
 - **THEN** nothing is finished for the person
 
 ### Requirement: Facts Before The Plan
-When a plan has read the newest message of an agent, its word SHALL decide whether something is finished, what it is and how to look at it. Until then, and without a plan, a piece SHALL count as finished only when all of these are known: the message ends with the state `DONE`, it names nothing that the agent needs from the person, it is newer than the last words of the person, it belongs to a run that the person began with a message of their own, and that run changed something. No rule SHALL guess from other words.
+When a plan has read the newest message of an agent, its word SHALL decide whether something is finished, what it is and how to look at it. Until then, and without a plan, a piece SHALL count as finished when all of these hold: the newest message ends with the state `DONE` and names nothing that the agent needs from the person, the person has written in that thread at least once and nothing since the report, and there is something to look at. Something to look at SHALL be a file that T3 saw change, a pull request that the agent opened or linked, or a page, a pull request or a file that the report itself links or shows. Who began the last run SHALL make no difference, and neither SHALL a look at the files that T3 could not take. A report SHALL count with all that changed since the last words of the person and since the report before it. When there is nothing to look at in the newest report, the one before it SHALL count. No rule SHALL guess from other words. A message that asks the person for something SHALL be an ask and no finished work.
 
 #### Scenario: Without a plan
-- **WHEN** no plan is picked, and an agent answers a question of the person without changing anything, with `DONE` at the end
+- **WHEN** no plan is picked, and an agent answers a question of the person with `DONE` at the end, changes nothing and links nothing
 - **THEN** nothing is finished
+
+#### Scenario: Work in another folder
+- **WHEN** an agent works in a folder that T3 does not look at, and its report ends with `DONE` and links the pull request
+- **THEN** the workstream has a finished piece that leads to the pull request
+
+#### Scenario: Other agents write in the thread
+- **WHEN** the person orders something, messages of other agents begin the next runs, and the last of them ends with `DONE` and a change
+- **THEN** that piece is finished for the person
+- **AND** a later "nothing to do" in that thread leaves it as it is
 
 #### Scenario: The plan knows better
 - **WHEN** the first look calls a piece finished, and the plan then says that the message is only a status
 - **THEN** the piece leaves the list
 
 ### Requirement: Where Finished Work Stands
-The standings SHALL be in this order: needs you, done, moving, waiting, quiet. A workstream with finished work SHALL be done, also while an agent works in it, unless something in it needs the person. One that needs the person SHALL name its finished work all the same. Every finished piece SHALL say in one line what is finished, and SHALL have its thread, the machine, the message that says so and the time of it. It SHALL say how to look at it and where that opens as far as that is known, and never a guess. The same SHALL hold for a thread on this computer and for one on a linked machine.
+The standings SHALL be in this order: needs you, done, moving, waiting, quiet. A workstream with finished work SHALL be done, also while an agent works in it, unless something in it needs the person. One that needs the person SHALL name its finished work all the same. Every finished piece SHALL say in one line what is finished, and SHALL have its thread, the machine, the message that says so and the time of it. It SHALL say how to look at it and where that opens as far as that is known, and never a guess. The same SHALL hold for a thread on this computer and for one on another machine, since T3 on each of them says it over its connection. Without a T3 that is connected in this way there SHALL be no finished work. A piece SHALL be out of the list while its thread is settled, archived or put away for a while in T3, and SHALL be there again with its thread.
 
 #### Scenario: Another agent is still at work
 - **WHEN** one thread of a workstream has finished its work and another one runs
@@ -34,11 +43,15 @@ The standings SHALL be in this order: needs you, done, moving, waiting, quiet. A
 - **THEN** the workstream needs the person, and its finished piece is there as well
 
 ### Requirement: How It Ends
-A finished piece SHALL end when the person writes in its thread, in Dusk or in T3, when the person says that it looks good, when the agent asks the person something in that thread, and when the agent finishes something newer there. After 14 days it SHALL end by itself. What ended SHALL stay in the detail of the workstream with its day.
+A finished piece SHALL end when the person writes in its thread, in Dusk or in T3, or goes back in it to before the piece, when the person says that it looks good, when the agent asks the person something in that thread, and when the agent finishes something newer there. After 14 days it SHALL end by itself. What ended SHALL stay in the detail of the workstream with its day. When the person disconnects a machine, nothing that its agents wrote SHALL stay in Dusk.
 
 #### Scenario: The person answers in T3
 - **WHEN** the person writes in the thread on another machine
 - **THEN** the piece is gone from the list within the time that Dusk takes to hear of it
+
+#### Scenario: The person puts the thread away
+- **WHEN** the person settles the thread in T3, and opens it again the next day without writing in it
+- **THEN** the piece is gone from the list meanwhile, and is there again the next day
 
 #### Scenario: Nobody looks
 - **WHEN** a piece is 14 days old
@@ -52,7 +65,7 @@ The person SHALL be able to say that a finished piece looks good. That SHALL sen
 - **THEN** the workstream is done again, with the new piece
 
 ### Requirement: Say What To Change
-The person SHALL be able to write to the agent about a finished piece. The message SHALL go into the thread of that piece, on whichever machine it is, the way an answer to a card goes, and SHALL arrive once however often the page sends it. Once T3 has it, the piece SHALL end. When the agent has finished something newer meanwhile, the message SHALL NOT go out, and the answer SHALL say so in words.
+The person SHALL be able to write to the agent about a finished piece. The message SHALL go into the thread of that piece, on whichever machine it is, the way an answer to a card goes, and SHALL arrive once however often the page sends it. Once T3 has it, the piece SHALL end. When the agent has finished something newer meanwhile, or T3 itself waits for an answer of the person in that thread, the message SHALL NOT go out, and the answer SHALL say so in words.
 
 #### Scenario: The answer got lost
 - **WHEN** the page sends the same message a second time because the first answer never arrived

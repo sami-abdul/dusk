@@ -1,4 +1,5 @@
 import { cutText, readableText } from '../../long-texts.js';
+import { pageOf } from '../../t3-host/types.js';
 import { wordsOf } from '../found/standing.js';
 
 /** How long what is finished may be, and how to look at it. */
@@ -30,4 +31,29 @@ export function headOf(report: string): string | null {
   const sentence = lines.find((line) => !ENTRY.test(line) && !TITLE.test(line) && said(line).length >= LEAST);
   const entry = lines.find((line) => ENTRY.test(line))?.replace(ENTRY, '');
   return (sentence && said(sentence)) || (entry && said(entry)) || null;
+}
+
+/** What somebody else said. */
+const QUOTE = /^[^\S\n]*>.*$/gmu;
+const IN_CODE = /`[^`\n]*`/gu;
+/** Where a link of Markdown leads, also to a place with blanks or brackets in it, or an address that stands by itself. */
+const PLACE = /\]\(\s*(?:<([^<>\n]+)>|((?:[^\s()<>]|\([^\s()]*\))+))|\bhttps?:\/\/(?:[^\s<>()[\]{}"'`*|\\]|\([^\s<>()]*\))+/giu;
+/** What ends the sentence and not the address. */
+const AFTER = /(?<![.,;:!?_~])[.,;:!?_~]+$/u;
+const FILE = /^(?!#|(?!file:)[a-z][a-z\d+.-]+:)[^]*[/\\.]/iu;
+/** An agent that shows where something stands links the file with its line. */
+const LINE = /:\d+(?:[-:]\d+)*$|#L\d/u;
+/** It leads somewhere only on the computer that the agent runs on. */
+const NEAR = /^https?:\/\/(?:(?:[^/?#]*\.)?localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])(?=[:/?#]|$)/iu;
+
+/**
+ * Whether a report names something to look at: a page, or a file that it links or shows as a whole. `url` is the page that
+ * opens anywhere, when it names just one.
+ */
+export function namedIn(report: string): { isThere: boolean; url: string | null } {
+  const text = readableText(report).replace(CODE, '\n').replace(QUOTE, '').replace(IN_CODE, (code) => code.replaceAll('](', '] ('));
+  const places = [...text.matchAll(PLACE)].map(([all, inside, plain]) => inside ?? plain ?? all.replace(AFTER, ''));
+  const pages = [...new Set(places.flatMap((place) => pageOf(place) ?? []))];
+  const open = pages.filter((page) => !NEAR.test(page));
+  return { isThere: pages.length > 0 || places.some((place) => FILE.test(place) && !LINE.test(place)), url: open.length === 1 ? open[0] : null };
 }
