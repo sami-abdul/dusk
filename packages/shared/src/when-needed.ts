@@ -744,11 +744,21 @@ export function formatNextNeededLine(
   return `Nothing needs you today. Next: ${pieces.join(', ')}.`;
 }
 
-/** When a card is needed, as an alert says it: `"Needed today, 14:00"`, `"Needed today"`, or `"Needed since Mon 28 Dec"` for one from before. */
+/**
+ * When a card is needed, as an alert says it: `"Needed today, 14:00"`, `"Needed today"`, `"Needed since Mon 28 Dec"` for one
+ * from before, or `"Needed tomorrow by 07:05"` on the evening before an early deadline.
+ */
 export function neededWords(card: ScheduleCard, nowMs = Date.now(), timeZone?: string): string {
   const { item } = whenCardNeeded(card, nowMs, timeZone);
   if (!item) return '';
   const at = item.atMs === null ? null : new Date(item.atMs).toISOString();
   const words = whenWordsInSentence({ day: item.day.iso, at, is: item.is }, nowMs, timeZone);
-  return `Needed ${item.day.ordinal < calendarDayOf(nowMs, timeZone).ordinal ? 'since ' : ''}${words}`;
+  const ahead = item.day.ordinal - calendarDayOf(nowMs, timeZone).ordinal;
+  return `Needed ${ahead < 0 ? 'since ' : ''}${ahead > 0 && item.is === 'by' ? words.replace(', ', ' by ') : words}`;
+}
+
+/** The same for several cards in one alert: `"today"`, `"by tomorrow morning"` on the evening before, or `""` when they differ. */
+export function neededTogether(cards: readonly ScheduleCard[], nowMs = Date.now(), timeZone?: string): string {
+  const today = cards.filter((card) => isNeededTodayOrOverdue(card, nowMs, timeZone)).length;
+  return today === cards.length ? 'today' : today === 0 ? 'by tomorrow morning' : '';
 }

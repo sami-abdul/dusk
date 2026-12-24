@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { BRAND } from '@dusk/shared';
-import { isNeededTodayOrOverdue, neededWords, whenCardNeeded } from '@dusk/shared/when-needed';
+import { isNeededTodayOrOverdue, neededTogether, neededWords, whenCardNeeded } from '@dusk/shared/when-needed';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { newerInThread } from '@/components/inbox/NewerInThread';
 import { createToaster, toast } from '@/components/liquid-glass/glass-toast';
@@ -41,8 +41,9 @@ export function newCardWords(
     const [areNew, areOfTheDay] = [!cards.some(ofTheDay), cards.every(ofTheDay)];
     const parts = [...new Set(cards.map(areOfTheDay ? nameOf : cardSource))];
     const more = parts.length - 3;
+    const when = areOfTheDay ? neededTogether(cards) : '';
     return {
-      title: areOfTheDay ? `${cards.length} ${beside ? 'more ' : ''}cards need you today` : `${cards.length} ${areNew ? 'new ' : ''}cards need you`,
+      title: `${cards.length} ${beside && when === 'today' ? 'more ' : ''}${areNew ? 'new ' : ''}cards need you${when && ` ${when}`}`,
       from: more > 0 ? `${parts.slice(0, 3).join(', ')} and ${more} more` : parts.join(', '),
     };
   }

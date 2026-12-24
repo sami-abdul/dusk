@@ -4,7 +4,7 @@ import webpush from 'web-push';
 import { BRAND, brandLink } from '@dusk/shared/brand';
 import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { TEST_ALERT_TAG, type AlertRefusal, type AlertSettings, type QuietHoursConfig, type TestAlertResult } from '@dusk/shared/types';
-import { compareCardWhen, neededWords, whenCardNeeded } from '@dusk/shared/when-needed';
+import { compareCardWhen, isNeededTodayOrOverdue, neededTogether, neededWords, whenCardNeeded } from '@dusk/shared/when-needed';
 import type { Store } from '../db.js';
 import { lineOf } from '../long-texts.js';
 import { isQuietAt } from '../onboarding/quiet-hours.js';
@@ -504,7 +504,10 @@ export class PushService {
     const when = (card: InboxCard) => whenCardNeeded(card, nowDate.getTime(), personTimeZone() ?? undefined);
     const due = cards.flatMap((card) => this.newsOf(card, nowDate) ?? []).filter((news) => news.day && this.mayGo(news, nowDate)).sort((a, b) =>
       Number(b.priority === 'urgent') - Number(a.priority === 'urgent') || compareCardWhen(when(a), when(b)));
-    return due.length > 0 && this.send(due, nowDate);
+    // What is due early tomorrow is an alert of its own beside one for today.
+    const isToday = (card: InboxCard) => isNeededTodayOrOverdue(card, nowDate.getTime(), personTimeZone() ?? undefined);
+    const told = await Promise.all([due.filter(isToday), due.filter((card) => !isToday(card))].map((cards) => cards.length > 0 && this.send(cards, nowDate)));
+    return told.some(Boolean);
   }
 
   async notifyForCard(card: InboxCard, nowDate = new Date()): Promise<boolean> {
@@ -561,11 +564,12 @@ export class PushService {
   /** What a browser is sent. `silent` is always named: Safari on a Mac rings only when it is told not to be, and others ring when it is left out. */
   private alertFor(cards: readonly News[], silent: boolean): string {
     const [card] = cards;
+    const zone = personTimeZone() ?? undefined;
     const names = cards.slice(0, NAMED).map(({ title }) => lineOf(title, 80));
     const [title, body] =
-      cards.length > 1 && card.day ? [`${cards.length} cards need you today`, [...names, ...(cards.length > NAMED ? [`and ${cards.length - NAMED} more`] : [])].join('\n')]
+      cards.length > 1 && card.day ? [`${cards.length} cards need you ${neededTogether(cards, Date.now(), zone)}`, [...names, ...(cards.length > NAMED ? [`and ${cards.length - NAMED} more`] : [])].join('\n')]
       : cards.length > 1 ? [`${linkedSource(card)?.environmentName}: ${cards.length} cards need you`, lineOf(card.title, 180)]
-      : card.day ? [card.title, lineOf(`${neededWords(card, Date.now(), personTimeZone() ?? undefined)}. ${card.summary}`, 180)]
+      : card.day ? [card.title, lineOf(`${neededWords(card, Date.now(), zone)}. ${card.summary}`, 180)]
       : [card.title, lineOf(card.summary, 180)];
     return JSON.stringify({
       // A push service refuses an alert of more than about 4,000 bytes.

@@ -6,7 +6,11 @@ import type { InboxCard } from '../types.js';
 
 /** When a day alone alerts, on the person's clock. */
 const DAY_BEGINS = '09:00';
-/** So long before a deadline the person hears of it at the latest. */
+/** What has to be done before this hour alerts on the evening before. In the morning the person could hear of it too late. */
+const EARLY_UNTIL = '10:00';
+const EVENING = '18:00';
+const DAY_MS = 86_400_000;
+/** An alert that comes later than this before a deadline is too late. */
 const NOTICE_MS = 3_600_000;
 
 /** For when a card asks something, and what its alert makes of that. */
@@ -27,11 +31,14 @@ export function askDay(card: InboxCard, now: number, quietHours: QuietHoursConfi
   if (!item || item.isNow) return null;
   const { atMs, day, is } = item;
   if (is === 'from' && atMs !== null) return { names: new Date(atMs).toISOString(), alertsAt: atMs, waits: atMs > now, isLate: false };
-  const clock = (time: string) => momentOf(Date.parse(`${day.iso}T${time}:00Z`));
+  const clock = (time: string, days = 0) => momentOf(Date.parse(`${day.iso}T${time}:00Z`) + days * DAY_MS);
   const isLater = heading.standing === 'later';
-  if (atMs === null) return { names: day.iso, alertsAt: clock(DAY_BEGINS), waits: isLater, isLate: false };
-  const lastCall = Math.max(clock('00:00'), atMs - NOTICE_MS);
-  const alertsAt = Math.min(clock(DAY_BEGINS), lastCall);
-  const isLate = card.priority !== 'urgent' && [alertsAt, lastCall].every((time) => isQuietAt(quietHours, new Date(time)));
-  return { names: day.iso, alertsAt, waits: isLater && !isLate, isLate };
+  const morning = clock(DAY_BEGINS);
+  if (atMs === null) return { names: day.iso, alertsAt: morning, waits: isLater, isLate: false };
+  const lastCall = atMs - NOTICE_MS;
+  const isHeld = (time: number) => card.priority !== 'urgent' && isQuietAt(quietHours, new Date(time));
+  const isEarly = atMs < clock(EARLY_UNTIL) || (isHeld(morning) && isHeld(lastCall));
+  const alertsAt = isEarly ? clock(EVENING, -1) : morning;
+  const isLate = isHeld(alertsAt) && isHeld(lastCall);
+  return { names: day.iso, alertsAt, waits: isLater && alertsAt > now && !isLate, isLate };
 }

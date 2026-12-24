@@ -82,8 +82,7 @@ describe('an ask for a later day', () => {
     ['a time from which on the person is needed at that time', on(TUESDAY, '14:00', 'from'), '14:00', 'Needed today, 14:00'],
     ['such a time in the early morning too', on(TUESDAY, '06:00', 'from'), '06:00', 'Needed today, 06:00'],
     ['a deadline at 09:00', on(TUESDAY, '17:00'), '09:00', 'Needed today, 17:00'],
-    ['an early deadline one hour before it', on(TUESDAY, '08:30'), '07:30', 'Needed today, 08:30'],
-    ['a deadline right after midnight when its day begins', on(TUESDAY, '00:20'), '00:00', 'Needed today, 00:20'],
+    ['a deadline at 10:00 at 09:00 too', on(TUESDAY, '10:00'), '09:00', 'Needed today, 10:00'],
   ])('alerts for %s, once, and not before', async (_what, day, at, words) => {
     ask('a', [day]);
     const time = Date.parse(`${TUESDAY}T${at}:00Z`);
@@ -218,30 +217,67 @@ describe('an ask for a later day', () => {
       .toEqual([[], ['Ask a: Needed today, 06:00. Pick a date'], []]);
   });
 
-  it('alerts when it comes where the quiet hours would hold it until its deadline is near', async () => {
-    vi.setSystemTime(new Date('2026-12-28T15:00:00Z'));
-    quietHours = NIGHT;
-    for (const at of ['08:00', '08:30', '09:30']) ask(at, [on(TUESDAY, at)]);
+  // The server stands in Karachi, as the agent does, and the person is in Istanbul, two hours behind them.
+  describe('while the server has another clock than the person', () => {
+    const MONDAY_18 = '2026-12-28T15:00:00Z';
+    beforeEach(() => {
+      vi.stubEnv('TZ', 'Asia/Karachi');
+      setPersonTimeZone('Europe/Istanbul');
+      quietHours = { ...NIGHT, timezone: 'Europe/Istanbul' };
+    });
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it('alerts for what is needed by an early hour on the evening before, once, and together with the others of that kind', async () => {
+      // 09:05 on Tuesday for the agent and the server is 07:05 for the person, and 09:30 is the last of that kind.
+      expect(new Date(`${TUESDAY}T04:05:00Z`).getHours()).toBe(9);
+      ask('file', [on(TUESDAY, '04:05')]);
+      ask('call', [on(TUESDAY, '06:30')]);
+      ask('ten', [on(TUESDAY, '07:00')]);
+      expect([await look(), await look('2026-12-28T14:59:59Z')]).toEqual([[], []]);
+      expect(await look(MONDAY_18)).toEqual(['2 cards need you by tomorrow morning: Ask file\nAsk call']);
+      startAgain();
+      expect([await look('2026-12-28T18:00:00Z'), await look(`${TUESDAY}T05:00:00Z`)]).toEqual([[], []]);
+      expect(await look(`${TUESDAY}T06:00:00Z`)).toEqual(['Ask ten: Needed today, 10:00. Pick a date']);
+    });
+
+    it('says by when on the evening before, beside an alert for what is needed that same evening', async () => {
+      ask('file', [on(TUESDAY, '04:05')]);
+      ask('tonight', [on('2026-12-28', '15:00', 'from')]);
+      await look();
+      expect((await look(MONDAY_18)).sort()).toEqual(['Ask file: Needed tomorrow by 07:05. Pick a date', 'Ask tonight: Needed today, 18:00. Pick a date']);
+    });
+
+    it('alerts for it at once when it comes after that hour', async () => {
+      vi.setSystemTime(new Date('2026-12-28T15:01:00Z'));
+      ask('file', [on(TUESDAY, '04:05')]);
+      expect([await look(), await look(`${TUESDAY}T03:05:00Z`), await look(`${TUESDAY}T05:00:00Z`)]).toEqual([['Ask file: Pick a date'], [], []]);
+    });
+
+    it('alerts for what is needed from that hour on when it has come, or once the quiet hours end', async () => {
+      ask('held', [on(TUESDAY, '04:05', 'from')]);
+      expect([await look(), await look(MONDAY_18), await look(`${TUESDAY}T04:05:00Z`)]).toEqual([[], [], []]);
+      expect(await look(`${TUESDAY}T05:00:00Z`)).toEqual(['Ask held: Needed today, 07:05. Pick a date']);
+      quietHours = NEVER;
+      ask('free', [on('2026-12-30', '04:05', 'from')]);
+      expect([await look(), await look('2026-12-30T04:04:59Z'), await look('2026-12-30T04:05:00Z')]).toEqual([[], [], ['Ask free: Needed today, 07:05. Pick a date']]);
+    });
+  });
+
+  it('alerts on the evening before as well where the quiet hours would hold it until its deadline is near', async () => {
+    quietHours = { ...NIGHT, end: '11:00' };
+    ask('late', [on(TUESDAY, '11:30')]);
     // They do not hold back what is urgent.
-    ask('urgent', [on(TUESDAY, '08:00')], { priority: 'urgent', basePriority: 'urgent' });
-    expect((await look()).sort()).toEqual(['Ask 08:00: Pick a date', 'Ask 08:30: Pick a date']);
-    expect(await look(`${TUESDAY}T07:00:00Z`)).toEqual(['[Urgent] Ask urgent: Needed today, 08:00. Pick a date']);
-    expect([await look(`${TUESDAY}T08:00:00Z`), await look(`${TUESDAY}T08:30:00Z`)]).toEqual([[], ['Ask 09:30: Needed today, 09:30. Pick a date']]);
-    // An hour before this one is still the day before, on which nothing alerts for it.
-    quietHours = { ...NIGHT, start: '00:00' };
-    ask('midnight', [on('2026-12-30', '00:20')]);
-    expect(await look()).toEqual(['Ask midnight: Pick a date']);
-    // The same for one that waited already when the person chose these hours, and then once.
+    ask('urgent', [on(TUESDAY, '11:30')], { priority: 'urgent', basePriority: 'urgent' });
+    expect([await look(), await look('2026-12-28T18:00:00Z')]).toEqual([[], ['Ask late: Needed tomorrow by 11:30. Pick a date']]);
+    expect([await look(`${TUESDAY}T09:00:00Z`), await look(`${TUESDAY}T11:00:00Z`)]).toEqual([['[Urgent] Ask urgent: Needed today, 11:30. Pick a date'], []]);
+    // Where they hold that evening too, it alerts when it comes. So does one that waited already when the person chose these hours.
     quietHours = NEVER;
-    ask('chosen', [on('2026-12-30', '08:00')]);
+    ask('chosen', [on('2026-12-31', '08:00')]);
     expect(await look()).toEqual([]);
-    quietHours = NIGHT;
-    expect([await look(), await look('2026-12-30T08:00:00Z')]).toEqual([['Ask chosen: Pick a date'], []]);
-    // Without quiet hours nothing holds them back.
-    quietHours = NEVER;
-    vi.setSystemTime(new Date('2026-12-30T15:00:00Z'));
-    ask('later', [on('2026-12-31', '08:00')]);
-    expect([await look(), await look('2026-12-31T07:00:00Z')]).toEqual([[], ['Ask later: Needed today, 08:00. Pick a date']]);
+    quietHours = { ...NIGHT, start: '17:00' };
+    ask('early', [on('2026-12-31', '08:00')]);
+    expect((await look('2026-12-30T15:00:00Z')).sort()).toEqual(['Ask chosen: Pick a date', 'Ask early: Pick a date']);
+    expect([await look('2026-12-30T18:00:00Z'), await look('2026-12-31T08:00:00Z')]).toEqual([[], []]);
   });
 
   it('alerts once the server runs again when it was off as the day came', async () => {
