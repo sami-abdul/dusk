@@ -4231,6 +4231,7 @@ export class Store {
   }
 
   /**
+   * Newest first, also of what happened in the same millisecond.
    * Leaves out entries about a hidden workspace's rows. Once such a row is gone, its entries show.
    * The hidden targets are one list of plain keys, which SQLite builds once and can look up fast.
    */
@@ -4251,8 +4252,8 @@ export class Store {
                  WHERE workspace IN hidden AND thread_id IS NOT NULL
                    AND thread_id NOT IN (SELECT thread_id FROM workstreams)
              )
-             ORDER BY created_at DESC LIMIT ?`
-          : 'SELECT * FROM audit_log ORDER BY created_at DESC LIMIT ?'
+             ORDER BY created_at DESC, rowid DESC LIMIT ?`
+          : 'SELECT * FROM audit_log ORDER BY created_at DESC, rowid DESC LIMIT ?'
       )
       .all(...hiddenWorkspaces, limit) as Record<string, unknown>[];
     return rows.map((r) => ({

@@ -46,7 +46,7 @@ import {
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
 import type { MacOs } from './adapters/macos.js';
 import { createWhatsAppMacAdapter, type WhatsAppMacOptions } from './adapters/whatsapp-mac.js';
-import { createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
+import { CLOSE_LIMIT_MS, createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
@@ -3851,15 +3851,6 @@ export async function createApp(opts?: {
     if (!isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }
-    const msgExclusion = await checkThreadExclusionStatus(config, threadId);
-    if (msgExclusion === 'unavailable') {
-      return reply.code(503).send({
-        error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
-      });
-    }
-    if (msgExclusion === 'excluded') {
-      return reply.code(403).send({ error: 'Thread is excluded by policy' });
-    }
     const query = req.query as { limit?: string; before?: string; beforeId?: string } | undefined;
     const rawLimit = Number(query?.limit ?? 20);
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(40, Math.floor(rawLimit))) : 20;
@@ -3869,10 +3860,22 @@ export async function createApp(opts?: {
     // including fractional seconds that Date.toISOString() would discard.
     const beforeIso = !Number.isFinite(beforeMs) ? undefined
       : beforeId === undefined ? new Date(beforeMs).toISOString() : query?.before;
-    if (beforeId !== undefined && (!beforeIso || typeof beforeId !== 'string' || !isValidMessageId(beforeId))) {
-      return reply.code(400).send({ error: 'Invalid thread history cursor' });
+    const badCursor = beforeId !== undefined &&
+      (!beforeIso || typeof beforeId !== 'string' || !isValidMessageId(beforeId));
+    // Both reads in one start of the history reader. Nothing of the messages leaves before the policy is known.
+    const [msgExclusion, timeline] = await Promise.all([
+      checkThreadExclusionStatus(config, threadId),
+      badCursor ? null : getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId),
+    ]);
+    if (msgExclusion === 'unavailable') {
+      return reply.code(503).send({
+        error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
+      });
     }
-    const timeline = await getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId);
+    if (msgExclusion === 'excluded') {
+      return reply.code(403).send({ error: 'Thread is excluded by policy' });
+    }
+    if (badCursor) return reply.code(400).send({ error: 'Invalid thread history cursor' });
     if (timeline === null) {
       // The CLI does not redact credentials. Never use its full text as a timeline fallback.
       return reply.code(502).send({ error: 'Failed to load thread messages' });
@@ -5351,25 +5354,37 @@ export async function createApp(opts?: {
 /** How long the process may live on after an orderly close before it ends itself. */
 const STOP_LIMIT_MS = 3_000;
 
-export function installShutdownHandlers(app: { close(): Promise<void> }): void {
+export function installShutdownHandlers(app: { close(): Promise<void> }, closeLimitMs = CLOSE_LIMIT_MS): void {
   let closing = false;
+  let closed = false;
+  // It waits twice, since a computer that sleeps or stalls can use up one wait without this process running.
+  const after = (ms: number, then: () => void) => {
+    setTimeout(() => setTimeout(then, ms / 2).unref(), ms / 2).unref();
+  };
+  const end = () => process.kill(process.pid, 'SIGKILL');
   const shutdown = async () => {
+    // A second signal is no sign of impatience: `start.mjs` hands on the Ctrl+C that this process got as well.
     if (closing) return;
     closing = true;
+    // What it waits for may never come. The inbox is whole either way, since each change is stored in one step.
+    after(closeLimitMs, () => {
+      if (closed) return;
+      console.error(`${BRAND.name} took too long to close, so it was ended.`);
+      end();
+    });
     try {
       await app.close();
     } catch {
       console.error(`${BRAND.name} shutdown failed`);
       process.exitCode = 1;
     } finally {
+      closed = true;
       process.off('SIGTERM', shutdown);
       process.off('SIGINT', shutdown);
       process.off('SIGHUP', shutdown);
       // Node.js ends only once every file open has returned, and macOS can hold one for as long as its
-      // own question about it stays on the screen. Everything is closed and stored by now. It waits
-      // twice, since a computer that sleeps or stalls can use up one wait without this process running.
-      const end = () => process.kill(process.pid, 'SIGKILL');
-      setTimeout(() => setTimeout(end, STOP_LIMIT_MS / 2).unref(), STOP_LIMIT_MS / 2).unref();
+      // own question about it stays on the screen. Everything is closed and stored by now.
+      after(STOP_LIMIT_MS, end);
     }
   };
   process.on('SIGTERM', shutdown);

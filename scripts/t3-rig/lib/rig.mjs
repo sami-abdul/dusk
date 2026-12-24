@@ -860,8 +860,8 @@ export class Rig {
 
   /**
    * Starts a thread with a first message and lets the agent play `steps`. A person's thread is made
-   * the way T3's own page makes one. An agent's comes from T3's command, as T3 takes every thread
-   * made through its page's interface for a person's.
+   * the way T3's own page makes one, and with `text: null` nobody has written in it yet. An agent's
+   * comes from T3's command, as T3 takes every thread made through its page's interface for a person's.
    */
   async thread(machine, { title, project = 'Website', text = `${title}, please.`, steps, by = 'user', plan, approvals = false, wait = true }) {
     // T3's command has no option for it, and T3 allows every command in the threads it starts.
@@ -881,7 +881,7 @@ export class Rig {
       modelSelection: { instanceId, model }, runtimeMode: approvals ? 'approval-required' : 'full-access',
       interactionMode: 'default', branch: null, worktreePath: null,
     });
-    await this.message(machine, threadId, text, { steps, wait });
+    if (text !== null) await this.message(machine, threadId, text, { steps, wait });
     return threadId;
   }
 
@@ -920,7 +920,7 @@ export class Rig {
     const client = await this.client(machine);
     const until = Date.now() + seconds * 1000;
     for (let still = 0; still < 4; await sleep(500)) {
-      if (Date.now() > until) throw new RigError(`Threads on ${label(machine)} were still running after ${seconds} seconds, so they cannot be copied yet.`);
+      if (Date.now() > until) throw new RigError(`Threads on ${label(machine)} were still running after ${seconds} seconds.`);
       const { threads, projects } = await client.list();
       const old = projects.find((one) => one.title === 'Old work')?.id;
       still = threads.some((one) => one.projectId === old && one.activeRunId) ? 0 : still + 1;
