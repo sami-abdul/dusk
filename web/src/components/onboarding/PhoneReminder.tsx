@@ -3,18 +3,15 @@ import { createPortal } from 'react-dom';
 import { Smartphone, X } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import { PhoneCode } from '@/components/access/PhoneCode';
-import { useBackLayer } from '@/hooks/useBackLayer';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import './onboarding.css';
-
-/** Over every other layer that the back gesture closes. */
-const BACK_LEVEL = 9;
 
 /** The window with the code for a phone. The reminder opens it, and Settings. */
 export function PhoneDialog({ onClose }: { onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(true, ref);
-  useBackLayer(BACK_LEVEL, true, onClose);
+  useBackLayer(BACK.window, true, onClose);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
