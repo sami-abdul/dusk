@@ -48,6 +48,8 @@ describe('the Workstreams step in words', () => {
     // Dusk does not say why, and setup knows that nobody picked one.
     const WITHOUT = `Without a plan, ${BRAND.name} can only sort by T3 project. You can add one later in Settings.`;
     expect(why(byRules, true)).toBe(WITHOUT);
+    // That there was no T3 for one is nothing to say. Where there is one by now, one can be picked.
+    expect([why({ ...byRules, reason: 'no_t3' }, false), why({ ...byRules, reason: 'no_t3', note: 'There is no T3 here.' }, true)]).toEqual([null, WITHOUT]);
     // It says why, and that counts.
     expect(why({ ...byRules, reason: 'not_agreed' }, true)).toBe('Your plan sorts your work as soon as you agree to it. Until then the list goes by T3 project.');
     // The next look has dropped the note of the last one and kept its reason
@@ -64,11 +66,18 @@ describe('the Workstreams step in words', () => {
     expect(why({ ...before, plan: 'Dana Pro', reason: 'not_agreed' }, false)).toBe('Studio Max sorts your work as soon as you agree to it. This is the list from before.');
   });
 
+  it('names what it looks through, and no threads to somebody who has none', () => {
+    const looks = (['here', 'elsewhere', 'none'] as const).map((t3) => wordsFor('finding', true, null, t3).copy);
+    expect(looks[0]).toBe(`${BRAND.name} looks through your threads, projects, pull requests and tasks. You can go on, the list fills by itself.`);
+    expect(looks[1]).toBe(looks[0]);
+    expect(looks[2]).toBe(`${BRAND.name} looks through your pull requests and tasks. You can go on, the list fills by itself.`);
+  });
+
   it('tells nobody to press a button that a replay does not have', () => {
     const views: WorkView[] = ['loading', 'unread', 'finding', 'unfound', 'empty', 'cleared', 'list'];
-    for (const view of views) expect(wordsFor(view, false, null).copy).not.toMatch(/Look again|Press a name|cross|dots/);
+    for (const view of views) expect(wordsFor(view, false, null, 'here').copy).not.toMatch(/Look again|Press a name|cross|dots/);
     // While a plan sorts, a name that somebody changes can still change under them.
-    expect(wordsFor('list', true, 'Studio Max').copy).toBe('Studio Max is still sorting, so names and groups can change in a moment. You can go on.');
+    expect(wordsFor('list', true, 'Studio Max', 'here').copy).toBe('Studio Max is still sorting, so names and groups can change in a moment. You can go on.');
   });
 });
 

@@ -9,8 +9,10 @@ type Status = { tone: 'ok' | 'warn'; text: string } | null;
  * Pairs a machine with a link from its own T3, or with its address and a code. Opened for one machine
  * of the list it takes a link alone, and a link of another machine is refused.
  */
-export function PairMachine({ machine, onPair, onClose }: {
+export function PairMachine({ machine, elsewhere, onPair, onClose }: {
   machine?: Pick<SetupMapMachine, 'environmentId' | 'label'>;
+  /** The person's T3 is on another computer than this one, which may have no screen. */
+  elsewhere?: boolean;
   /** Resolves with what happened, and fails with the reason. */
   onPair: (request: PairRequest) => Promise<string>;
   /** Closes the form. Its field, which goes away with it, had the keyboard's place. */
@@ -75,7 +77,14 @@ export function PairMachine({ machine, onPair, onClose }: {
           ))}
         </div>
       )}
-      <span className="onb-note">{pairingSteps(kind, machine?.label)}</span>
+      <span className="onb-note">
+        {elsewhere && kind === 'link' ? (
+          <>
+            In T3 on that computer, open Settings, Sharing & access, and create a pairing link with Standard permissions.
+            Or run <code>t3 pair</code> in its terminal. Paste the link here.
+          </>
+        ) : pairingSteps(kind, machine?.label)}
+      </span>
       {kind === 'code' && (
         <input
           className="onb-input"
