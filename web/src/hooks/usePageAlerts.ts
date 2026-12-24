@@ -1,0 +1,46 @@
+import { useEffect, useRef } from 'react';
+import type { PageSound } from '@dusk/shared';
+import { chosenAlerts, useAlertChoice } from '@/lib/alert-choice';
+import { allowSoundWithAPress, playSound, soundReady } from '@/lib/alert-sound';
+import { systemRings } from '@/lib/alert-words';
+import { alertsApi } from '@/lib/alerts-api';
+import { thisBrowser } from '@/lib/browser-push';
+import { subscribePageAlerts } from '@/lib/live-events';
+
+export interface PageInView {
+  /** The card on the screen. */
+  openCardId: string | null;
+  /** Something that fills the window hides the page, such as setup. */
+  covered: boolean;
+}
+
+/**
+ * Answers the server when cards newly need the person. It asks every open page at once and then decides: where the
+ * person works in Dusk the page tells them and the system says nothing, and one page of each browser rings.
+ * `show` gets the cards that this page tells of, `couldNotRing` hears of a sound that nothing in this browser played.
+ */
+export function usePageAlerts(page: PageInView, show: (cardIds: string[]) => void, couldNotRing: () => void): void {
+  const now = useRef({ page, show, couldNotRing });
+  now.current = { page, show, couldNotRing };
+  const withSound = useAlertChoice() === 'sound';
+  useEffect(() => (withSound ? allowSoundWithAPress() : undefined), [withSound]);
+
+  useEffect(() => subscribePageAlerts(({ id, cardIds }) => {
+    const { openCardId, covered } = now.current.page;
+    const choice = chosenAlerts() ?? 'off';
+    const inView = choice !== 'off' && !document.hidden && !covered;
+    const inUse = inView && document.hasFocus();
+    const readsIt = inUse && cardIds.every((card) => card === openCardId);
+    const sound = async (): Promise<PageSound> => (choice !== 'sound' || readsIt ? 'off' : (await soundReady()) ? 'ready' : 'blocked');
+    void (async () => {
+      const [browser, canRing] = await Promise.all([thisBrowser(), sound()]);
+      const verdict = await alertsApi.answer({ id, browser: browser.name, inUse, sound: canRing });
+      if (verdict.sound === 'play') void playSound();
+      // Out of view the system tells of them. Where it cannot, the notice waits for the next look at the page.
+      if (inView || (choice !== 'off' && !covered && !browser.signedUp)) now.current.show(verdict.due);
+      const systemRang = browser.signedUp && !inUse && systemRings() !== 'no';
+      if (verdict.sound === 'missed' && !systemRang) now.current.couldNotRing();
+      // Without an answer the server takes this page for closed, and the card stands in the list either way.
+    })().catch(() => undefined);
+  }), []);
+}

@@ -39,6 +39,22 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
+const ALERT_BURST_MS = 10000;
+let rangAt = 0;
+let lastTurn = Promise.resolve();
+
+// An alert has a sound only where the server says so, and several at once ring once. A device that slept gets its
+// alerts late, so it asks whether the card still waits. Without an answer in time it rings.
+async function rings({ silent, cardId }) {
+  if (silent !== false || Date.now() - rangAt < ALERT_BURST_MS) return false;
+  const answer = await fetch(`/api/push/may-ring?card=${encodeURIComponent(cardId)}`, { signal: AbortSignal.timeout(1500) })
+    .then((said) => said.json())
+    .catch(() => null);
+  if (answer && answer.ring === false) return false;
+  rangAt = Date.now();
+  return true;
+}
+
 self.addEventListener('push', (event) => {
   if (!event.data) return;
   let data = { title: __BRAND_NAME__, body: 'An item needs your decision.', url: '/' };
@@ -48,16 +64,22 @@ self.addEventListener('push', (event) => {
     data.body = event.data.text();
   }
   const tag = data.tag || 'command-inbox';
+  // One after the other, or two that come at once would both ring.
+  const turn = (lastTurn = lastTurn.then(() => rings(data)));
   event.waitUntil(
-    self.registration
-      .showNotification(data.title, {
-        body: data.body,
-        tag,
-        // Without this, one that comes while the last with its tag still stands takes its place in silence.
-        renotify: true,
-        data: { url: data.url || '/' },
-        requireInteraction: false,
-      })
+    turn
+      .then((loud) =>
+        self.registration.showNotification(data.title, {
+          body: data.body,
+          tag,
+          // Without this, one that comes while the last with its tag still stands takes its place unseen.
+          renotify: true,
+          // Always said outright: where nothing is said, Safari on a Mac shows it without a sound and others with one.
+          silent: !loud,
+          data: { url: data.url || '/' },
+          requireInteraction: false,
+        })
+      )
       .then(() => tellPages({ type: 'ALERT_SHOWN', tag }))
   );
 });

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, RefreshCw, Send } from 'lucide-react';
 import { BRAND, combinePatches, mergeAlertSettings, type AlertSettings, type AlertSettingsPatch } from '@dusk/shared';
+import { AlertChoices } from '@/components/AlertChoices';
 import { browserTimeZone } from '@/components/onboarding/onboarding-types';
 import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
 import { ToneBadge } from '@/components/ToneBadge';
@@ -47,7 +48,7 @@ function RowButton(props: ButtonProps) {
 function Row({ title, text, control, failure, onRetry, children }: {
   title: string;
   text: ReactNode;
-  control: ReactNode;
+  control?: ReactNode;
   /** Why the last change here was not saved. It stands in the row, so it is in view where the change was made. */
   failure?: string;
   onRetry?: () => void;
@@ -121,8 +122,8 @@ const heldIn = (settings: AlertSettings | undefined, row: SavedRow) =>
   JSON.stringify(row === 'quietHours' ? settings?.quietHours : settings?.alerts[row]);
 
 /**
- * When Dusk may alert the person: in this browser or not, about what, and not at which hours. The
- * server holds it all, so a change counts for the next alert and shows in every open window.
+ * How Dusk alerts the person in this browser, about what, and not at which hours. The server holds all
+ * but the first, so a change counts for the next alert and shows in every open window.
  */
 export function AlertsSection({
   pushStatus,
@@ -199,12 +200,11 @@ export function AlertsSection({
     ? pending.reduce((shown, change) => mergeAlertSettings(shown, change.patch), pushStatus.settings)
     : null;
   const saved = getConfirmation('saved');
-  const on = browser.state === 'on';
-  const turningOn = browser.busy === 'asks' || browser.busy === 'on';
+  const on = browser.choice !== 'off' && browser.state === 'on';
   // In these states the server may still count this browser, so nobody can say how many others there are.
   const uncounted = browser.stopped || ['checking', 'unknown', 'blocked'].includes(browser.state);
   const others = uncounted ? 0 : Math.max(0, pushStatus.subscriptionCount - (on ? 1 : 0));
-  const { message } = browser;
+  const { again, limit, message } = browser;
 
   return (
     <section
@@ -239,47 +239,46 @@ export function AlertsSection({
               {others > 0 && ` ${others === 1 ? 'One other browser gets' : `${others} other browsers get`} alerts${on ? ' too' : ''}.`}
             </span>
           }
-          control={
-            browser.state === 'unknown' ? (
-              <RowButton leadingIcon={RefreshCw} onClick={() => void browser.check()}>
-                Check again
-              </RowButton>
-            ) : (
-              <ToggleSwitch
-                checked={turningOn || (on && browser.busy !== 'off')}
-                busy={turningOn || browser.busy === 'off'}
-                disabled={!on && browser.state !== 'off'}
-                label="Alerts in this browser"
-                dataAttr="browser-alerts"
-                onChange={(next) => void (next ? browser.turnOn() : browser.turnOff())}
-              />
-            )
-          }
-        >
-          {(on || message) && (
-            <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
-              {on && (
-                <RowButton
-                  leadingIcon={Send}
-                  data-send-test-alert
-                  loading={browser.busy === 'test'}
-                  onClick={() => void browser.sendTest()}
-                >
-                  Send a test
-                </RowButton>
-              )}
-              <p
-                role="status"
-                data-alert-message={message?.tone}
-                className={cn(
-                  'min-w-0 flex-[1_1_16rem] text-[12.5px] leading-[18px]',
-                  message?.tone === 'high' ? 'text-[var(--u-high-ink)]' : 'text-[var(--ink-secondary)]'
-                )}
-              >
-                {message?.text}
-              </p>
-            </div>
+          control={browser.choice !== 'off' && browser.state === 'unknown' && (
+            <RowButton leadingIcon={RefreshCw} onClick={() => void browser.check()}>
+              Check again
+            </RowButton>
           )}
+        >
+          <div className="mt-2.5 flex flex-col gap-2">
+            <AlertChoices choice={browser.choice} onChoose={browser.choose} onPlay={() => void browser.play()} />
+            {limit && (
+              <p data-alert-limit className="text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{limit}</p>
+            )}
+            {(on || again || message) && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                {on ? (
+                  <RowButton
+                    leadingIcon={Send}
+                    data-send-test-alert
+                    loading={browser.busy === 'test'}
+                    onClick={() => void browser.sendTest()}
+                  >
+                    Send a test
+                  </RowButton>
+                ) : again && (
+                  <RowButton leadingIcon={RefreshCw} data-alert-again onClick={() => void browser.turnOn()}>
+                    {again}
+                  </RowButton>
+                )}
+                <p
+                  role="status"
+                  data-alert-message={message?.tone}
+                  className={cn(
+                    'min-w-0 flex-[1_1_16rem] text-[12.5px] leading-[18px]',
+                    message?.tone === 'high' ? 'text-[var(--u-high-ink)]' : 'text-[var(--ink-secondary)]'
+                  )}
+                >
+                  {message?.text}
+                </p>
+              </div>
+            )}
+          </div>
         </Row>
 
         {settings && (
@@ -338,7 +337,7 @@ function QuietHours({ settings, onSave, failure, onRetry }: {
           ? 'Off. Alerts can come at any hour.'
           : start === end
             ? 'Both times are the same, so there are no quiet hours.'
-            : 'Only urgent cards alert you then. The others wait until the quiet hours end.'
+            : 'Only urgent cards alert you then, without a sound. The others wait until the quiet hours end.'
       }
       control={
         <ToggleSwitch

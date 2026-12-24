@@ -14,7 +14,7 @@ import { StepLayout } from './StepLayout';
 /**
  * The last screen: alerts in this browser, what may wake the operator, when to stay quiet, and Dusk on a
  * phone. Routine agent turns are always muted here; only blockers and failures reach the phone. "Open
- * Dusk" saves the picks. Alerts themselves are on once the person turned them on in a browser.
+ * Dusk" saves the picks. Alerts themselves are on once the person chose them in a browser.
  */
 export function QuietHoursMobileStep({
   live,
@@ -134,7 +134,7 @@ export function QuietHoursMobileStep({
           </div>
           <span className="onb-note" data-onb-zone>
             {quiet.enabled
-              ? `${zone ? zone.replace(/_/g, ' ') : 'Server time'}. Urgent blockers still come through.`
+              ? `${zone ? zone.replace(/_/g, ' ') : 'Server time'}. Urgent blockers still come through, without a sound.`
               : 'Alerts can arrive at any hour.'}
           </span>
         </>

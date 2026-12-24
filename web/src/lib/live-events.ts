@@ -1,4 +1,4 @@
-import { stateName } from '@dusk/shared';
+import { stateName, type PageAlert } from '@dusk/shared';
 import { watchDusk } from './away';
 import { rememberUpdate } from './dusk-about';
 import { stateFrom } from './known-state';
@@ -7,11 +7,34 @@ import type { DashboardSnapshot, TimelineUpdatedEvent, WorkstreamSource, Workstr
 type TimelineListener = (event: TimelineUpdatedEvent) => void;
 type SnapshotListener = (snapshot: DashboardSnapshot) => void;
 type WorkstreamsListener = (event: WorkstreamsUpdatedEvent) => void;
+type PageAlertListener = (alert: PageAlert) => void;
 
 const timelineListeners = new Set<TimelineListener>();
 const snapshotListeners = new Set<SnapshotListener>();
 const workstreamsListeners = new Set<WorkstreamsListener>();
 const foundListeners = new Set<() => void>();
+const pageAlertListeners = new Set<PageAlertListener>();
+
+/** Calls the listener when cards newly need the person. The server waits for its answer: see `usePageAlerts`. */
+export function subscribePageAlerts(listener: PageAlertListener): () => void {
+  pageAlertListeners.add(listener);
+  return () => {
+    pageAlertListeners.delete(listener);
+  };
+}
+
+/** Passes on an `alert` event. One that is not whole is dropped, and the server then takes this page for closed. */
+export function notifyPageAlert(rawData: string): void {
+  let alert: Partial<PageAlert> | null;
+  try {
+    alert = JSON.parse(rawData) as Partial<PageAlert> | null;
+  } catch {
+    return;
+  }
+  const { id, cardIds } = alert ?? {};
+  if (typeof id !== 'string' || !Array.isArray(cardIds)) return;
+  for (const listener of pageAlertListeners) listener({ id, cardIds: cardIds.filter((card) => typeof card === 'string') });
+}
 
 /**
  * Calls the listener when the list of found workstreams changed, or how far the finding is. It also calls
@@ -313,6 +336,12 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       notifyWorkstreamsFound();
     });
 
+    source.addEventListener('alert', (ev) => {
+      if (!active || es !== source) return;
+      recordLiveActivity();
+      notifyPageAlert((ev as MessageEvent).data);
+    });
+
     source.addEventListener('catalog', (ev) => {
       if (!active || es !== source) return;
       recordLiveActivity();
@@ -383,4 +412,5 @@ export function clearLiveEventListeners(): void {
   timelineListeners.clear();
   snapshotListeners.clear();
   workstreamsListeners.clear();
+  pageAlertListeners.clear();
 }

@@ -1,19 +1,17 @@
 import { useEffect } from 'react';
 import { Bell, BellOff } from 'lucide-react';
+import { AlertChoices } from '@/components/AlertChoices';
 import { useBrowserAlerts } from '@/hooks/useBrowserAlerts';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import type { DashboardSnapshot } from '@/lib/types';
 
-/**
- * Whether this browser gets alerts, and the one press that turns them on, as in Settings. A replay
- * changes nothing, so there the row says where that is done.
- */
+/** How this browser alerts, as in Settings. A replay changes nothing, so there the row says where that is done. */
 export function BrowserAlertsRow({ live, pushStatus, alerts }: {
   live: boolean;
   pushStatus: DashboardSnapshot['pushStatus'];
   alerts?: RenewedAlerts;
 }) {
-  const { state, text, busy, message, check, turnOn, sendTest } = useBrowserAlerts(pushStatus, alerts);
+  const { choice, state, text, limit, again, busy, message, check, choose, turnOn, sendTest, play } = useBrowserAlerts(pushStatus, alerts);
 
   // Escape takes the browser's question away. When the page hears it too, it must not end setup.
   const asked = busy === 'asks';
@@ -26,9 +24,9 @@ export function BrowserAlertsRow({ live, pushStatus, alerts }: {
     return () => window.removeEventListener('keydown', stay, { capture: true });
   }, [asked]);
 
-  const action = { off: ['Turn on alerts', turnOn], on: ['Send a test', sendTest], unknown: ['Check again', check] } as const;
-  const [label, act] = (live && action[state as keyof typeof action]) || [];
-  const Icon = state === 'on' ? Bell : BellOff;
+  const on = choice !== null && choice !== 'off';
+  const [label, act] = !live || choice === 'off' ? [] : state === 'on' ? ['Send a test', sendTest] : state === 'unknown' ? ['Check again', check] : [again, turnOn];
+  const Icon = on ? Bell : BellOff;
   return (
     <div className="onb-machine onb-alerts" data-onb-alerts={state}>
       <div className="onb-machine-row">
@@ -37,22 +35,17 @@ export function BrowserAlertsRow({ live, pushStatus, alerts }: {
           <strong>Alerts in this browser</strong>
           <span className="onb-machine-sub">
             {text}
-            {!live && state === 'off' && ' You turn them on in Settings.'}
+            {!live && ' You choose it in Settings.'}
           </span>
         </span>
         {label && (
-          <button
-            type="button"
-            className="onb-btn"
-            data-variant={state === 'off' ? 'glow' : undefined}
-            data-onb-alerts-act
-            aria-disabled={busy !== null && !asked}
-            onClick={() => void act?.()}
-          >
+          <button type="button" className="onb-btn" data-onb-alerts-act aria-disabled={busy !== null && !asked} onClick={() => void act?.()}>
             {label}
           </button>
         )}
       </div>
+      <AlertChoices choice={choice} disabled={!live} onChoose={choose} onPlay={() => void play()} />
+      {limit && <span className="onb-machine-sub" data-onb-alerts-limit>{limit}</span>}
       <span className="onb-status" data-tone={message?.tone === 'high' ? 'warn' : undefined} role="status" data-onb-alerts-said>
         {message?.text}
       </span>
