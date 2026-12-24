@@ -30,6 +30,7 @@ import {
   withTimeZone,
   type SeenPlan,
 } from './flow-state';
+import { waitsForThreads } from './import-plan';
 import { ImportPreviewStep } from './ImportPreviewStep';
 import { onboardingApi, OnboardingConflictError, type SaveHooks } from './onboarding-api';
 import {
@@ -72,7 +73,7 @@ export const CONNECTING_RESCAN_MS = 1_000;
  * time, not a count of reads.
  */
 export const CONNECTING_RESCAN_FOR_MS = 60_000;
-/** What the import screen says when that time is up. */
+/** What the import screen says when that time is up and no thread came at all. */
 export const CONNECTING_GAVE_UP = 'T3 is paired, and its threads have not arrived yet. Scan again in a moment.';
 
 /** What the last screen says when another window saved setup while this one finished it. */
@@ -372,7 +373,7 @@ export function OnboardingFlow({
         dispatch({ type: 'scan-done', result });
       } catch (err) {
         if (!mounted.current || id !== scanSeq.current) return;
-        dispatch({ type: 'scan-failed', error: errorMessage(err, 'The scan did not finish. Try again.') });
+        dispatch({ type: 'scan-failed', error: errorMessage(err, 'The scan did not finish. Try again.'), quiet });
       }
     },
     []
@@ -381,12 +382,15 @@ export function OnboardingFlow({
   /** "Scan again" and "Check again": the person wants to see what is in T3 now, plans included. */
   const readAgain = useCallback(() => void loadScan(true, false, true), [loadScan]);
   useAgainWhenBack(flow.scan.status === 'error', readAgain);
-  // A paired machine is still sending its threads. Only while the import or the tidying screen is open
-  // and waiting, setup reads again quietly, each read a second after the last answer, for one minute of
-  // waiting. Then the import screen says so and offers the scan, and the plans read so far stand.
+  // A paired machine is still sending its threads, or is offline and may be back. Only while the import
+  // or the tidying screen is open and waiting, setup reads again quietly, each read a second after the
+  // last answer, for one minute of waiting. The server reads T3 again for each while a machine is
+  // sending or no thread is here yet, and otherwise may answer from its last read. Then the import
+  // screen says so and offers the scan, and what was read so far stands. The plans come from this
+  // computer's T3, so the tidying screen does not wait for another machine.
   // Leaving the two screens cancels the next read, and coming back to a scan still waiting starts a
   // new minute.
-  const waitingScan = (flow.step === 3 || flow.step === TIDYING_STEP) && flow.scan.status === 'ready' && Boolean(flow.scan.result?.connecting);
+  const waitingScan = (flow.step === 3 || flow.step === TIDYING_STEP) && waitsForThreads(flow.scan, flow.step === TIDYING_STEP);
   useEffect(() => {
     if (!waitingScan) {
       waitingSince.current = 0;
@@ -395,10 +399,10 @@ export function OnboardingFlow({
     const now = Date.now();
     if (!waitingSince.current) waitingSince.current = now;
     if (now - waitingSince.current >= CONNECTING_RESCAN_FOR_MS) {
-      dispatch({ type: 'scan-failed', error: CONNECTING_GAVE_UP, threadsOnly: true });
+      dispatch(flow.scan.result?.connecting ? { type: 'scan-failed', error: CONNECTING_GAVE_UP, threadsOnly: true } : { type: 'scan-waited' });
       return;
     }
-    const timer = setTimeout(() => void loadScanRef.current(true, true), CONNECTING_RESCAN_MS);
+    const timer = setTimeout(() => void loadScanRef.current(false, true), CONNECTING_RESCAN_MS);
     return () => clearTimeout(timer);
   }, [waitingScan, flow.scan]);
 

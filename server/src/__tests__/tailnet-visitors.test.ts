@@ -333,9 +333,10 @@ describe('Alerts go only where the page would open', () => {
     expect(pushStatus.subscriptionCount).toBe(sent.length);
     return [...sent].sort();
   };
+  /** Asked after every browser here signed up, because a browser gets no alert for what came before it. */
   const question = (id: string) => ({
     id, fingerprint: id, kind: 'decision', status: 'open', priority: 'urgent', title: 'Pick a colour', summary: 'Pick a colour',
-    threadId: null, askMessageId: null, askCreatedAt: '2026-01-01T00:00:00.000Z', metadata: {}, workspace: 'work',
+    threadId: null, askMessageId: null, askCreatedAt: '2099-01-01T00:00:00.000Z', metadata: {}, workspace: 'work',
   } as unknown as InboxCard);
   const alert = (id: string) => (made.sync as unknown as { push: PushService }).push.notifyForCard(question(id));
   /** The browsers the alert for a question reaches. */

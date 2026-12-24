@@ -52,7 +52,7 @@ import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
-import { useRenewedAlerts } from '@/hooks/usePushNotifications';
+import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
