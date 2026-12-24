@@ -508,17 +508,17 @@ export class EnvironmentAskStore {
   /**
    * Whether a FAILED report is another run's: an ask on the thread, other than `except`, filed for the
    * report or naming it for its run, is stored for a run T3 named that is not `runId`. A report holds
-   * only the run it was first held for, so a later run that fails gets its own card.
+   * only the run it was first held for, so a later run that fails gets its own card. So does any run that
+   * fails when the report was filed for one that ended well.
    */
   reportOfAnotherRun(environmentId: string, nativeThreadId: string, report: string, except: string, runId: string | null): boolean {
     const rows = this.db.prepare(
-      `SELECT content_json FROM environment_asks WHERE environment_id = ? AND native_thread_id = ?
-         AND (kind = 'failed' OR json_extract(content_json, '$.cardKind') = 'failed_run')
+      `SELECT kind, content_json FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND kind IN ('failed', 'closing')
          AND id != ? AND (ask_id = ? OR json_extract(content_json, '$.untiedReport') = ?)`
-    ).all(environmentId, nativeThreadId, except, report, report) as { content_json: string }[];
+    ).all(environmentId, nativeThreadId, except, report, report) as { kind: AskKind; content_json: string }[];
     return rows.some((row) => {
       const other = (JSON.parse(row.content_json) as AskContent).runId || null;
-      return Boolean(other && runId && other !== runId);
+      return row.kind === 'closing' || Boolean(other && runId && other !== runId);
     });
   }
 }

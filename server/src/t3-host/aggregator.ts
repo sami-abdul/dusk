@@ -578,6 +578,8 @@ export class EnvironmentAggregator {
       }
       const current = new Set(live.map((ask) => ask.id));
       const failing = live.filter((ask) => tellsOfFailure(ask) || ask.content.runFailed);
+      // A report on a run that ended well can be older than the failure: that run is being tried again.
+      const newer = (ask: StoredAsk) => failing.some((f) => f.kind === 'failed' || f.content.runFailed || time(f.askAt) >= time(ask.askAt));
       const answer = [...answers.values()][0] ?? null;
       for (const ask of stored) {
         if (current.has(ask.id)) continue;
@@ -589,7 +591,7 @@ export class EnvironmentAggregator {
         }
         // Another ask on the thread that tells of a failure is newer news: a later one, or the agent's
         // own report on this one, which this device's reader files under the report's message.
-        if (tellsOfFailure(ask) && failing.length) this.asks.resolve(ask.id, 'superseded_in_t3');
+        if (tellsOfFailure(ask) && newer(ask)) this.asks.resolve(ask.id, 'superseded_in_t3');
         // A person answered the thread's latest failure, so the run's placeholder, or an older
         // report, waits on nobody either, whatever time the thread list gave it.
         else if (ask.kind === 'failed' && answer) this.asks.resolve(ask.id, 'answered_in_t3', answer);

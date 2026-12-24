@@ -529,15 +529,17 @@ describe('A report that says FAILED on a run that ended well', () => {
     expect([...d.alerts, ...next.alerts]).toEqual([id]);
   });
 
-  it.each([['names its run', true], ['names no run', false]])(
-    'is no ask when its run had failed and a later one had gone well before Dusk first saw the thread, and it %s', async (_which, names) => {
-      const t3 = await anotherMachine();
-      recovers(t3, names).goesOn();
-      const d = await dusk(t3);
-      await vi.waitFor(() => expect(t3.state.reads).toContain('pages'), { timeout: 5000 });
-      await later();
-      expect(stored(d)).toEqual([]);
-    });
+  it.each([
+    ['names its run', true],
+    ['names no run', false],
+  ])('is no ask when it %s, and that had failed and a later one had gone well before Dusk first saw the thread', async (_which, names) => {
+    const t3 = await anotherMachine();
+    recovers(t3, names).goesOn();
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.reads).toContain('pages'), { timeout: 5000 });
+    await later();
+    expect(stored(d)).toEqual([]);
+  });
 
   it('waits for T3 to say how its run ended when the link broke before that', async () => {
     const t3 = await anotherMachine();
@@ -613,11 +615,14 @@ describe('A report that says FAILED on a run that ended well', () => {
     await vi.waitFor(() => expect(d.alerts).toEqual([id, '@studio/pages/pages-other']));
   });
 
-  it('does not lend its card to a newer run that fails, which T3 names without saying when it began', async () => {
+  it.each([
+    ['of the newer one', at(0)],
+    ['of either', null],
+  ])('does not lend its card to a newer run that fails, when T3 does not say the start %s', async (_which, startedAt) => {
     const t3 = await anotherMachine();
     const [row, messages] = pages();
-    t3.state.runs.set('pages', [run(1, 'completed', 0)]);
-    t3.hold(row, messages);
+    t3.state.runs.set('pages', [{ ...run(1, 'completed', 0), startedAt }]);
+    t3.hold({ ...row, latestRunStartedAt: startedAt }, messages);
     const d = await dusk(t3);
     await have(d, TITLE);
     const { id } = (await d.board())[TITLE];
@@ -626,6 +631,29 @@ describe('A report that says FAILED on a run that ended well', () => {
     await vi.waitFor(() => expect(d.store.getCardById(id)).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' }), { timeout: 5000 });
     expect(d.store.listCards('open')).toMatchObject([{ kind: 'failed_run', askMessageId: null }]);
     await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+  });
+
+  it('leaves the card to a newer run that fails, also when T3 tries that one again and it fails again', async () => {
+    const t3 = await anotherMachine();
+    const [row, messages] = pages();
+    const list = (...runs: ReturnType<typeof run>[]) => {
+      t3.state.runs.set('pages', runs);
+      t3.hold({ ...row, ...latest(runs.at(-1)!) }, messages);
+    };
+    list(run(1, 'completed', 0));
+    const d = await dusk(t3);
+    await have(d, TITLE);
+    const only = (id: string) => vi.waitFor(() => expect(d.store.listCards('open').map((card) => card.id)).toEqual([id]), { timeout: 5000 });
+    list(run(1, 'completed', 0), run(2, 'failed', 3));
+    t3.drop();
+    await only('@studio/pages/failed:run:pages:2');
+    list(run(1, 'completed', 0), run(2, 'running', 3));
+    t3.drop();
+    await only('@studio/pages/pages-ask');
+    expect(d.asks()).toEqual({ 'pages/pages-ask': 'open', 'pages/failed:run:pages:2': 'run_recovered' });
+    list(run(1, 'completed', 0), run(2, 'failed', 3));
+    t3.drop();
+    await only('@studio/pages/failed:run:pages:2');
   });
 
   it('is back, without an alert, once a newer failure is over, since nobody answered it', async () => {
