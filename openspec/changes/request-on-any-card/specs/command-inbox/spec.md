@@ -67,6 +67,14 @@ When a run of the agent ends while the card is open, the tool of the card SHALL 
 - **WHEN** the agent cannot tell which task is meant and asks
 - **THEN** the card says that the agent asks, shows the question, no second card is in the list, and an answer typed there reaches the same thread
 
+#### Scenario: The agent asks, and its thread is in a workstream
+- **WHEN** the thread of the agent belongs to a workstream and asks something
+- **THEN** the panel of that workstream shows the card with the question in it
+
+#### Scenario: The network was away
+- **WHEN** the first try of the words got no answer because the page was offline, and the next one is refused
+- **THEN** the card says that they were not sent, and does not send the person to T3 to look for them
+
 #### Scenario: Midnight
 - **WHEN** the card of the next day comes while the agent starts, works, or is on a machine that is away
 - **THEN** that card shows the agent from its first moment on, and words on it go to the same thread

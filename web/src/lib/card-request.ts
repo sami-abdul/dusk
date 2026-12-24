@@ -15,6 +15,9 @@ export const asksNothing = (card: InboxCard): boolean => (card.request ? !card.r
 export const askedOn = (card: InboxCard): InboxCard =>
   card.request?.ask ? { ...card.request.ask, id: card.id } : asksNothing(card) ? { ...card, items: [] } : card;
 
+/** The IDs that a card waits under: its own, and that of what its agent asks. */
+export const waitsAs = ({ id, request }: InboxCard): string[] => (request?.ask ? [id, request.ask.id] : [id]);
+
 /**
  * The card that a link names. A failed run alerts once, maybe before the agent's own report on it arrives. That report
  * then has a card of its own in place of the one the alert names, so the link opens it. What the agent of a card asks

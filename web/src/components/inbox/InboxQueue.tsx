@@ -1,7 +1,7 @@
 import { isHostAlert } from '@dusk/shared';
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
-import { AlertCircle, AlertTriangle, Check, CheckCheck, Clock, Loader2, RotateCcw, Search, X } from 'lucide-react';
+import { Check, CheckCheck, Clock, RotateCcw, Search, X } from 'lucide-react';
 import { useOutboxBadges, type CardOutboxBadge } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { InlineMarkdown } from '@/components/MarkdownText';
@@ -29,6 +29,7 @@ import {
   type OpenCardSection,
 } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
+import { OutboxMark } from './OutboxMark';
 import { listScrolls, revealQueueRow } from './queue-place';
 
 export type QueueStatusTab = 'open' | 'later' | 'closed';
@@ -199,38 +200,7 @@ function QueueRow({
         </span>
         {(urgentPill || due || back || how || workspaceLabel || remainingDecisions > 1 || outboxBadge || agent) && (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
-            {outboxBadge?.status === 'sending' && (
-              <ToneBadge
-                tone="brand"
-                data-queue-outbox="sending"
-                icon={<Loader2 className="size-2.5 motion-safe:animate-spin" strokeWidth={2.2} aria-hidden />}
-              >
-                Sending
-              </ToneBadge>
-            )}
-            {outboxBadge?.status === 'queued' && (
-              <ToneBadge tone="neutral" data-queue-outbox="queued" numeric>
-                {outboxBadge.count} queued
-              </ToneBadge>
-            )}
-            {outboxBadge?.status === 'unconfirmed' && (
-              <ToneBadge
-                tone="high"
-                data-queue-outbox="unconfirmed"
-                icon={<AlertTriangle className="size-2.5" strokeWidth={2.2} aria-hidden />}
-              >
-                Unconfirmed
-              </ToneBadge>
-            )}
-            {outboxBadge?.status === 'failed' && (
-              <ToneBadge
-                tone="urgent"
-                data-queue-outbox="failed"
-                icon={<AlertCircle className="size-2.5" strokeWidth={2.2} aria-hidden />}
-              >
-                Send failed
-              </ToneBadge>
-            )}
+            {outboxBadge && <OutboxMark badge={outboxBadge} />}
             {agent && <ToneBadge tone={agent.tone} data-queue-agent={card.request!.state}>{agent.words}</ToneBadge>}
             {urgentPill && <ToneBadge tone="urgent">Urgent</ToneBadge>}
             {back && (
