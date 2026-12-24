@@ -3,12 +3,15 @@ import type { DecisionChoice } from '@dusk/shared/decisions';
 
 /**
  * What one message of a person says of one item. `words` settle it. `again`: earlier words had settled it, and this message
- * opens it again. `choice` is there when they pressed a button instead.
+ * opens it again. `moved`: it stays open, and `words` give it another day. `choice` is there when they pressed a button instead.
  */
 export interface Verdict {
-  settled: 'yes' | 'no' | 'unsure' | 'again';
+  settled: 'yes' | 'no' | 'unsure' | 'again' | 'moved';
   words: string;
   choice?: DecisionChoice;
+  /** With `moved`: the day where the person is, such as "2026-12-29", and the time, such as "09:30", when they named one. */
+  day?: string;
+  time?: string | null;
 }
 
 /** One message of a person, read for one ask. */
@@ -56,6 +59,11 @@ export class AnswerReadings {
       PRIMARY KEY (thread_id, message_id, ask_message_id)
     )`);
     this.threads = new Set((db.prepare('SELECT DISTINCT thread_id AS id FROM answer_readings').all() as { id: string }[]).map((row) => row.id));
+  }
+
+  /** Whether any message of a thread was read. */
+  hasAny(threadId: string): boolean {
+    return this.threads.has(threadId);
   }
 
   /** Whether a message was read for any ask. */

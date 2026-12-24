@@ -8,7 +8,14 @@ const FOLD: KeyframeAnimationOptions = { duration: 160, easing: 'cubic-bezier(0.
 const isPicked = (row: Element | null) =>
   document.hasFocus() && row !== null && (row.matches(':focus-visible') || row.querySelector(':focus-visible') !== null);
 
+/** Whether somebody types in one of the rows. A change in any row would push the field away from the caret. */
+const isTyping = (panel: Element | null) => document.hasFocus() && panel?.querySelector('textarea:focus') != null;
+
 type Folded = ReadonlyMap<number, RowModel>;
+
+/** Which move of the person gave a row its day, if one did. */
+const moveOf = ({ moved }: RowModel) => moved && `${moved.day} ${moved.messageId}`;
+const dayOf = (row: RowModel) => JSON.stringify([row.ask, row.deadline, moveOf(row)]);
 
 export interface WaitingRows {
   /** The rows that the person's words settled, and that still stand open. */
@@ -17,13 +24,19 @@ export interface WaitingRows {
   opened: Folded;
   /** Opens one of these now, because the person pressed it. */
   open: (index: number) => void;
+  /** The rows that got another day from the person's words, or their old one back, and that still show the one before. */
+  moves: ReadonlySet<number>;
+  /** A row with the day that it shows. */
+  shown: (row: RowModel) => RowModel;
+  /** The next day of this row shows at once, because the person pressed Undo there. */
+  movesNow: (index: number) => void;
 }
 
 /**
- * The rows that the person's own words settled or opened again, but that still stand as before because somebody is at
- * them. The words are read some seconds after they were sent, and by then a finger, the pointer or the focus may be on
- * the panel. Nothing changes its place below them. Such a row folds or opens, and the card leaves, as soon as they are
- * elsewhere.
+ * The rows that the person's own words settled, opened again or moved to another day, but that still stand as before because
+ * somebody is at them. The words are read some seconds after they were sent, and by then a finger, the pointer or the focus
+ * may be on the panel. Nothing changes its place below them. Such a row folds, opens or shows its new day, and the card
+ * leaves, as soon as they are elsewhere.
  */
 export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObject<HTMLElement | null>): WaitingRows {
   // What was settled when the card opened is folded from the start.
@@ -35,12 +48,26 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
   const waiting = [...settled, ...opened];
   // A button answered them since, or they are gone with an older ask.
   const over = rows.filter((row) => folded.has(row.index) && (!isFolded(row) || (row.answered && !settledByWords(row))));
+  /** The rows as they were when their day last came through. */
+  const [days, setDays] = useState<ReadonlyMap<number, RowModel>>(() => new Map(rows.map((row) => [row.index, row])));
+  const isMove = (row: RowModel) => {
+    const before = days.get(row.index);
+    return before?.ask === row.ask && moveOf(before) !== moveOf(row);
+  };
+  const undone = useRef(new Set<number>());
   const hand = useRef<Hand | null>(null);
   const heights = useRef(new Map<number, number>());
   const rowOf = (index: number) => panel.current?.querySelector<HTMLElement>(`[data-decision-row][data-index="${index}"]`) ?? null;
 
   const fold = () => {
-    const free = hand.current?.here() ? [] : waiting.filter(({ index }) => !isPicked(rowOf(index)));
+    const held = hand.current !== null && (hand.current.here() || isTyping(panel.current));
+    const isFree = ({ index }: RowModel) => !held && !isPicked(rowOf(index));
+    const due = rows.filter((row) => {
+      const before = days.get(row.index);
+      return (!before || dayOf(before) !== dayOf(row)) && (!isMove(row) || undone.current.delete(row.index) || isFree(row));
+    });
+    if (due.length > 0) setDays((before) => new Map([...before, ...due.map((row) => [row.index, row] as const)]));
+    const free = waiting.filter(isFree);
     if (free.length + over.length === 0) return;
     for (const { index } of free) heights.current.set(index, rowOf(index)?.offsetHeight ?? 0);
     setFolded((before) => {
@@ -93,5 +120,8 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
     settled: new Set(settled.map(({ index }) => index)),
     opened: new Map(opened.map(({ index }) => [index, folded.get(index)!])),
     open: (index) => setFolded((before) => new Map([...before].filter(([one]) => one !== index))),
+    moves: new Set(rows.filter(isMove).map(({ index }) => index)),
+    shown: (row) => (isMove(row) ? { ...row, deadline: days.get(row.index)!.deadline, moved: days.get(row.index)!.moved } : row),
+    movesNow: (index) => void undone.current.add(index),
   };
 }

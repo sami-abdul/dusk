@@ -53,7 +53,7 @@ import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { useCardKeys } from '@/hooks/useCardKeys';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
-import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
+import { ApiError, api, failureText, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
 import { cardHeadline, cardSource, KIND_META, URGENCY_TONE } from '@/lib/card-kinds';
 import { moveCards, prioritizeCard } from '@/lib/card-moves';
 import { agentState, askedOn, asksNothing } from '@/lib/card-request';
@@ -75,7 +75,7 @@ import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import { askOf, isHeld, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
-import { isKept, letGo, useReading, useStaysFor } from '@/lib/still-open';
+import { unlessKept, useReading, useStaysFor } from '@/lib/still-open';
 import type { DashboardSnapshot, InboxCard, Priority, ThreadMessageItem, TrackerItem } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -654,19 +654,18 @@ export function CardDetail({
   }, [phone]);
 
   const markDone = useCallback(
-    // The person's own words closed it already, and it only stayed for what they have in it.
-    () => (isKept(card.id) ? letGo(card.id) : actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot }))),
+    () => unlessKept(card.id, () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot }))),
     [actions, card, onSnapshot]
   );
-  const setPriority = (priority: Priority) => {
+  const setPriority = (priority: Priority) => unlessKept(card.id, () => {
     const send = () => prioritizeCard(card, priority, onSnapshot);
     // The last choice counts, also one that is made while the one before it is still on its way.
     return actions.isBusy('header:priority') ? send() : actions.runAction('header:priority', priority, send);
-  };
-  const snooze = (snoozedUntil: string) =>
-    actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil }));
+  });
+  const snooze = (snoozedUntil: string) => unlessKept(card.id, () =>
+    actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil })));
 
-  const hide = () => actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot }));
+  const hide = () => unlessKept(card.id, () => actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot })));
 
   const reopen = () =>
     actions.runAction('header:reopen', 'reopen', () => moveCards([card], 'open', { show: onSnapshot }));
@@ -901,6 +900,10 @@ export function CardDetail({
       onSendSelections={async (selections) => {
         if (!reply.submit(selections)) throw new Error('Not sent');
       }}
+      onUndoMove={(index, move) => void actions.runAction(`move:${index}`, 'undo', async () => {
+        onSnapshot((await api.undoMove(card.id, index, move)).snapshot);
+      }, { onError: (err) => cardToast.error('Not moved back', { ...toastLink, description: failureText(err) }) })}
+      movingBack={(index) => actions.isBusy(`move:${index}`)}
       keysEnabled={keysEnabled}
       phone={phone}
       sendSlot={sendSlot}

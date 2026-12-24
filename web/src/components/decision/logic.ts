@@ -12,6 +12,7 @@ import {
   readDefaultNote,
   requiresExplicitAnswer,
   type DefaultNote,
+  type Needed,
   type OwnDefault,
 } from '@dusk/shared';
 
@@ -58,6 +59,8 @@ export interface RowModel {
   answered: StoredAnswer | null;
   /** Latest server revision timestamp for this item (advances on answers and defers), or null if untouched. */
   revision: string | null;
+  /** The person moved it to another day in their own words. It is still open, and stands under that day. */
+  moved?: Needed;
   /** What the picked plan read of this item. */
   reading?: NeedsOperatorItem['reading'];
 }
@@ -253,6 +256,7 @@ function describeItem(
   const undoable = (reversible || Boolean(own?.rests)) && !sensitive && !humanAction && !card.metadata?.t3RuntimeRequest &&
     !isImplicitReferenceApproval(item.ask);
   const takes = sensitive || requiresAnswer ? null : undoable && hasDefault ? 'default' : 'approve';
+  const moved = item.needed?.saidBy === 'person' ? item.needed : null;
   return {
     index,
     number: item.itemNumber ?? index + 1,
@@ -266,12 +270,13 @@ function describeItem(
     own,
     note: hasDefault || own ? null : readDefaultNote(item.defaultNote),
     accept: item.reading ? null : takes,
-    safe: undoable && !item.reading,
+    safe: undoable && !item.reading && !moved,
     canDone: sensitive && card.kind === 'auth_grant' && !card.metadata?.t3RuntimeRequest,
     sensitive,
     deadline: { deadlineAt: item.deadlineAt ?? null, deadlinePkt: item.deadlinePkt ?? null },
     answered,
     revision,
+    ...(moved && { moved }),
     ...(item.reading && { reading: item.reading }),
   };
 }
@@ -343,6 +348,15 @@ export function rowDue(row: Pick<RowModel, 'deadline'>, nowMs = Date.now()): Due
     nowMs
   );
   return due.ms === null ? null : due;
+}
+
+/** "Tue 29 Dec", or "Tue 29 Dec, 09:30" where they named a time. A day alone is a date on a calendar, the same in every zone. */
+export function dayWords({ day, at }: Pick<Needed, 'day' | 'at'>): string {
+  const when = new Date(at ?? day);
+  if (Number.isNaN(when.getTime())) return day;
+  const say = (part: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-GB', { ...part, ...(!at && { timeZone: 'UTC' }) }).format(when);
+  const date = `${say({ weekday: 'short' })} ${say({ day: 'numeric', month: 'short' })}`;
+  return at ? `${date}, ${say({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}` : date;
 }
 
 /**

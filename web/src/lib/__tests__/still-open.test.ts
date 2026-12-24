@@ -2,7 +2,7 @@ import { act, createElement, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sayAnswered } from '@/lib/card-moves';
-import { answeredSince, letGo, useReading, useStaysFor, useStillOpen, watchCard, withOpenOnes } from '@/lib/still-open';
+import { answeredSince, letGo, unlessKept, useReading, useStaysFor, useStillOpen, watchCard, withOpenOnes } from '@/lib/still-open';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
 vi.mock('@/lib/card-moves', async (original) => ({ ...(await original<typeof import('@/lib/card-moves')>()), sayAnswered: vi.fn() }));
@@ -87,9 +87,30 @@ describe('a page with that card open', () => {
     return now.status === 'open' ? createElement(OpenCard, { card: now }) : null;
   }
 
-  it('lets it go with the state that says the last words are read', async () => {
+  /** The page, and how it receives a state with this card. */
+  const openPage = () => {
     const root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
-    const receive = (card: InboxCard) => act(async () => root.render(createElement(Page, { card })));
+    return { root, receive: (card: InboxCard) => act(async () => root.render(createElement(Page, { card }))) };
+  };
+
+  it('lets it go instead of moving it when the person presses Snooze, Hide, Priority or Done', async () => {
+    const { root, receive } = openPage();
+    const press = vi.fn();
+    await receive({ ...open, ...reading });
+    unlessKept('card-1', press);
+    expect(press).toHaveBeenCalledTimes(1);
+    // Words closed it on the server, which would refuse a press that takes it for open.
+    await receive({ ...closed, ...reading });
+    expect(now!.status).toBe('open');
+    await act(async () => unlessKept('card-1', press));
+    expect(press).toHaveBeenCalledTimes(1);
+    expect(now!.status).toBe('done');
+    expect(sayAnswered).toHaveBeenCalledTimes(1);
+    await act(async () => root.unmount());
+  });
+
+  it('lets it go with the state that says the last words are read', async () => {
+    const { root, receive } = openPage();
     await receive({ ...open, ...reading });
     // Earlier words closed it, and what the person wrote after them is still read.
     await receive({ ...closed, ...reading });

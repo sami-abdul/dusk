@@ -5,10 +5,15 @@ import type { InboxCard } from '../../types.js';
 export function plan() {
   const asked: { question: AnswerQuestion; signal: AbortSignal; answer: (reading: AnswerReading | null) => void }[] = [];
   const readAnswer: ReadAnswer = (question, signal) => new Promise((answer) => { asked.push({ question, signal, answer }); });
-  /** Answers the newest question, or the one `at` this place: these items are settled by these words, `again` are open again, and the rest is not settled. */
-  const says = (settled: Record<number, string>, { rest = 'no' as 'no' | 'unsure', again = [] as number[], asksBack = false, at = -1 } = {}) => {
+  /**
+   * Answers the newest question, or the one `at` this place: these items are settled by these words, `again` are open again, `moved`
+   * stand under another day, and the rest is not settled.
+   */
+  const says = (settled: Record<number, string>, { rest = 'no' as 'no' | 'unsure', again = [] as number[], asksBack = false, at = -1,
+    moved = {} as Record<number, { words: string; day: string; time?: string }> } = {}) => {
     const { question, answer } = asked.at(at)!;
     answer({ asksBack: asksBack || again.length > 0, items: question.items.map(({ number, settledBy }) => (number in settled ? { number, settled: 'yes', words: settled[number] }
+      : number in moved ? { number, settled: 'moved', time: '', ...moved[number] }
       : { number, settled: again.includes(number) ? 'open_again' : settledBy === null ? rest : 'unsure', words: '' })) });
   };
   return { asked, readAnswer, says };

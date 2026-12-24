@@ -11,6 +11,7 @@ import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { environmentIdSchema, t3HealthSchema } from './contracts/environments.schema.js';
 import { workstreamsFoundEventSchema } from './contracts/found-workstreams.schema.js';
+import { neededSchema } from './contracts/needed.schema.js';
 import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './contracts/onboarding.schema.js';
 import { pageAlertSchema } from './contracts/page-alerts.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
@@ -31,6 +32,7 @@ export * from './contracts/asks.schema.js';
 export * from './contracts/comms.schema.js';
 export * from './contracts/environments.schema.js';
 export * from './contracts/found-workstreams.schema.js';
+export * from './contracts/needed.schema.js';
 export * from './contracts/onboarding.schema.js';
 export * from './contracts/page-alerts.schema.js';
 export * from './contracts/contexts.schema.js';
@@ -81,6 +83,7 @@ export const needsOperatorItemSchema = z.object({
   sensitive: z.boolean().optional(),
   deadlinePkt: nullableText,
   deadlineAt: nullableText.optional(),
+  needed: neededSchema.nullish(),
   reading: askItemSchema.optional(),
 }) satisfies z.ZodType<NeedsOperatorItem>;
 
@@ -678,6 +681,13 @@ export const takeDefaultRequestSchema = z.object({
     .optional(),
 })
 .optional();
+
+/** `POST /api/cards/:id/undo-move`. It names the move that the person saw, by the day and the message of its `needed`. */
+export const undoMoveRequestSchema = z.object({
+  index: z.number().int().min(0),
+  day: z.string(),
+  messageId: nullableText,
+});
 
 /** `POST /api/cards/:id/status`. */
 export const cardStatusRequestSchema = cardExpectations.extend({

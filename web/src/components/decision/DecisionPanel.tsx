@@ -56,6 +56,10 @@ export interface DecisionPanelProps {
   onSend: () => void;
   /** Send these answers at once, without going through the per-row choices. */
   onSendSelections: (selections: DecisionSelection[]) => Promise<void>;
+  /** Gives an item its old day back, which the person had moved to another one in their own words. */
+  onUndoMove?: (index: number, move: NonNullable<RowModel['moved']>) => void;
+  /** Whether that is on its way for an item. */
+  movingBack?: (index: number) => boolean;
   /** False while another surface owns the keyboard (batch select, the palette). */
   keysEnabled: boolean;
   /**
@@ -91,6 +95,8 @@ export function DecisionPanel({
   previewText,
   onSend,
   onSendSelections,
+  onUndoMove,
+  movingBack,
   keysEnabled,
   phone = false,
   sendSlot = null,
@@ -113,9 +119,9 @@ export function DecisionPanel({
   const focusRowFor = useRef<number | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
-  /** The rows that the person's words settled or opened again while somebody is at the panel. */
+  /** The rows that the person's words settled, opened again or moved while somebody is at the panel. */
   const waiting = useWaitingRows(cardId, rows, panelRef);
-  const waits = waiting.settled.size + waiting.opened.size > 0;
+  const waits = waiting.settled.size + waiting.opened.size + waiting.moves.size > 0;
   /** A row that still stands folded, as it stood. One that something is chosen for stands open. */
   const foldedStill = ({ index }: RowModel) => {
     const stood = waiting.opened.get(index);
@@ -417,6 +423,7 @@ export function DecisionPanel({
             draft.reopened.includes(row.index)
           );
           const stood = foldedStill(row);
+          const shown = stood ?? waiting.shown(row);
           return (
           <DecisionRow
             key={row.index}
@@ -424,8 +431,9 @@ export function DecisionPanel({
               if (el) rowRefs.current.set(row.index, el);
               else rowRefs.current.delete(row.index);
             }}
-            row={stood ?? row}
+            row={shown}
             openAgain={stood !== undefined}
+            moves={waiting.moves.has(row.index)}
             draft={draft.rows[String(row.index)] ?? EMPTY_ROW}
             pending={waiting.settled.has(row.index) || (!stood && isPending(row, draft))}
             waiting={waiting.settled.has(row.index)}
@@ -445,6 +453,13 @@ export function DecisionPanel({
             }}
             onKeepAnswer={() => closeReopened(row.index)}
             onReviewLatest={() => reviewLatest(row.index)}
+            onUndoMove={onUndoMove && shown.moved && (() => {
+              waiting.movesNow(row.index);
+              // Its button goes away with the day, and the keyboard would start again at the top of the page
+              rowRefs.current.get(row.index)?.focus({ preventScroll: true });
+              onUndoMove(row.index, shown.moved!);
+            })}
+            movingBack={movingBack?.(row.index)}
             onActivate={() => setActiveIndex(row.index)}
             registerInput={(el) => {
               if (el) inputRefs.current.set(row.index, el);

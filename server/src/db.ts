@@ -32,7 +32,7 @@ import {
 } from './collectors/tracker-ownership.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
-import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary } from './services/decisions.js';
+import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary, withTheirDays } from './services/decisions.js';
 import type { LinkedReadFrom, OldLinkedCard } from './linked-accounts/types.js';
 import type {
   AuditEntry,
@@ -90,6 +90,10 @@ function withOthers(kept: ReturnType<typeof extractDecisionProgress>, input: Pic
     if (kept.items[index] || kept.revisions[index]) continue;
     kept.items[index] = answer;
     kept.revisions[index] = brought.revisions[index] ?? answer.answeredAt;
+    delete kept.moved?.[index];
+  }
+  for (const [index, moved] of Object.entries(brought.moved ?? {})) {
+    if (!kept.items[index] && !kept.revisions[index]) (kept.moved ??= {})[index] ??= moved;
   }
   return kept;
 }
@@ -1202,6 +1206,14 @@ export class Store {
     ).get(threadId, messageId) ?? null) as ReturnType<Store['replyByMessage']>;
   }
 
+  /** Whether this ask had replies from here, and each of them left it open. */
+  everyReplyLeftOpen(threadId: string, askId: string): boolean {
+    const row = this.db.prepare(
+      'SELECT COUNT(*) AS n, COUNT(open_ask) AS open FROM dispatched_replies WHERE thread_id = ? AND ask_message_id = ?'
+    ).get(threadId, askId) as { n: number; open: number };
+    return row.n > 0 && row.n === row.open;
+  }
+
   /** The replies on a thread that left their ask open, by their ID in T3, each with that ask. */
   repliesLeavingAskOpen(threadId: string): { id: string; askId: string; writtenAt: string | null }[] {
     return this.db.prepare(
@@ -1637,7 +1649,9 @@ export class Store {
   rewordCard(id: string, words: (text: string) => string): void {
     const card = this.getCardById(id);
     if (!card) return;
-    const items = card.items.map((item) => ({ ...item, ask: words(item.ask) }));
+    // As they are stored, without the days that the person gave them.
+    const { items_json: stored } = this.db.prepare('SELECT items_json FROM cards WHERE id = ?').get(id) as { items_json: string };
+    const items = (JSON.parse(stored) as InboxCard['items']).map((item) => ({ ...item, ask: words(item.ask) }));
     const next = { title: words(card.title), summary: words(card.summary), body: words(card.body), items_json: JSON.stringify(items) };
     if (next.body === card.body && next.title === card.title && next.summary === card.summary) return;
     this.updateCardColumns(id, { ...next, updated_at: nextCardVersion(card.updatedAt) });
@@ -1863,6 +1877,8 @@ export class Store {
           ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : restored ? restored.note ?? null : input.resolutionNote
           : null;
       const nextResolvedAt = keepStatus ? existing.resolvedAt
+        // The person's own words closed it, when they wrote them.
+        : nextStatus === 'done' && input.metadata.closedByWords ? input.resolvedAt ?? now
         : nextStatus === 'done' || (nextStatus === 'hidden' && !restored) ? now : null;
       const nextSnoozedUntil =
         nextStatus === 'snoozed' ? (restored ?? existing).snoozedUntil ?? null : null;
@@ -1920,7 +1936,7 @@ export class Store {
       const mergedMetadata: Record<string, unknown> = {
         ...input.metadata,
         ...(keepStatus && linkedGoneFor ? { linkedGoneFor } : {}),
-        ...(preserved && (Object.keys(preserved.items).length || Object.keys(preserved.revisions).length)
+        ...(preserved && (Object.keys(preserved.items).length || Object.keys(preserved.revisions).length || preserved.moved)
           ? { answeredDecisions: withOthers(preserved, input) }
           : {}),
         ...(keepStatus && existing.metadata.closedByWords ? { closedByWords: existing.metadata.closedByWords } : {}),
@@ -3342,12 +3358,13 @@ export class Store {
     const rows = this.db
       .prepare(
         `SELECT id, kind, thread_id, ask_created_at, json_type(metadata_json, '$.t3RuntimeRequest') AS runtime,
-           json_extract(metadata_json, '$.draftId') AS draft_id, json_extract(metadata_json, '$.draftIds') AS draft_ids, reopened_at
+           json_extract(metadata_json, '$.draftId') AS draft_id, json_extract(metadata_json, '$.draftIds') AS draft_ids, reopened_at,
+           json_type(metadata_json, '$.answeredDecisions.moved') AS moved
          FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
       )
       .all() as {
         id: string; kind: string; thread_id: string; ask_created_at: string; runtime: string | null; draft_id: string | null;
-        draft_ids: string | null; reopened_at: string | null;
+        draft_ids: string | null; reopened_at: string | null; moved: string | null;
       }[];
 
     const openCountByThread = new Map<string, number>();
@@ -3369,7 +3386,8 @@ export class Store {
         continue;
       }
       const askMs = Date.parse(row.ask_created_at);
-      if (!Number.isFinite(askMs)) continue;
+      // What the person moved to another day waits for that day.
+      if (!Number.isFinite(askMs) || row.moved) continue;
 
       const doneAt = latestDoneAtByThread.get(row.thread_id);
       const openCount = openCountByThread.get(row.thread_id) ?? 1;
@@ -3450,6 +3468,7 @@ export class Store {
         })
       : [];
     const metadata = JSON.parse(String(r.metadata_json || '{}'));
+    const askMessageId = r.ask_message_id ? String(r.ask_message_id) : null;
     const resolutionNote = r.resolution_note ? String(r.resolution_note) : null;
     const reason = ['superseded_duplicate', 'pr_merged', 'pr_closed', 'recovered_automatically', 'settled_in_t3'].find((value) => value === resolutionNote);
     const recommendedDefault = proposedDefaultAction(String(r.recommended_default ?? '')) || null;
@@ -3477,9 +3496,9 @@ export class Store {
       recommendedDefault,
       defaultDeadlinePkt: r.default_deadline_pkt ? String(r.default_deadline_pkt) : null,
       dueAt: r.due_at ? String(r.due_at) : null,
-      askMessageId: r.ask_message_id ? String(r.ask_message_id) : null,
+      askMessageId,
       reversibleDefault: effectiveReversibleDefault,
-      items: normalizedItems,
+      items: withTheirDays({ askMessageId, items: normalizedItems, metadata }),
       threadId: r.thread_id ? String(r.thread_id) : null,
       threadTitle: r.thread_title ? String(r.thread_title) : null,
       threadLink: r.thread_link ? String(r.thread_link) : null,
