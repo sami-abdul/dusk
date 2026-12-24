@@ -54,6 +54,8 @@ export function watchCard(cardId: string, atIt: AtIt): () => void {
 /** The cards that words closed and this window still shows open. */
 let kept: ReadonlySet<string> = new Set();
 export const isKept = (cardId: string): boolean => kept.has(cardId);
+/** Whether one of them has nobody at it any more. */
+const isOver = () => ![...kept].every(isAtIt);
 
 /** The person is done with a card that is kept, whatever they still have in it. */
 export function letGo(cardId: string): void {
@@ -122,7 +124,7 @@ export function useStillOpen(snapshot: DashboardSnapshot | null, show: (snapshot
   const [looks, lookAgain] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
     const reader = () => {
-      if (![...kept].every(isAtIt)) lookAgain();
+      if (isOver()) lookAgain();
     };
     readers.add(reader);
     return () => void readers.delete(reader);
@@ -133,6 +135,8 @@ export function useStillOpen(snapshot: DashboardSnapshot | null, show: (snapshot
     const stayed = kept;
     before.current = shown;
     kept = new Set(shown === snapshot ? [] : shown?.cards.filter((card, index) => card !== snapshot?.cards[index]).map(({ id }) => id));
+    // The open card was drawn with this state first, and what it stayed for may have ended with it.
+    if (isOver()) lookAgain();
     if (!was || !shown) return;
     const closed = answeredSince(was, shown, stayed);
     if (closed.length > 0) sayAnswered(closed, show, closed.some(({ card }) => hasDraft(card)));
