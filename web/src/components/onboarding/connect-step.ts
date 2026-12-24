@@ -73,7 +73,6 @@ export function connectPlan({ machines, looking, lost }: {
   }
   const left = machines.filter(holds);
   const without = left.length ? goOnWithout(left, machines) : null;
-  if (left.some(isConnecting)) return { main: { kind: 'wait', label: 'Connecting…' }, without };
   const press = left.filter((m) => m.connection.fix === 'press');
   const next = press.filter((m) => m.connection.state === 'ready' || isReadOnly(m));
   const ids = (list: readonly SetupMapMachine[]) => list.map((m) => m.environmentId);
@@ -81,6 +80,8 @@ export function connectPlan({ machines, looking, lost }: {
     const label = `${next.every(isReadOnly) ? 'Allow replies on' : 'Connect'} ${several(next)}`;
     return { main: { kind: 'connect', ids: ids(next), label }, without };
   }
+  // Only after those that can be connected: one that connects by itself or from its own row keeps no other waiting.
+  if (left.some(isConnecting)) return { main: { kind: 'wait', label: 'Connecting…' }, without };
   if (press.length) return { main: { kind: 'connect', ids: ids(press), label: 'Try again' }, without };
   if (without) return { main: { kind: 'without', label: without }, without: null };
   // More machines may come, and going on now would leave them out without a word.

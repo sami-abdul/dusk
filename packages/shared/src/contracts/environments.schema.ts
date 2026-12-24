@@ -31,6 +31,8 @@ export const routeHintSchema = z.object({
 export const machineConnectionSchema = z.object({
   state: z.enum(MACHINE_STATES),
   route: routeKindSchema.nullable(),
+  reserve: z.array(routeKindSchema).optional(),
+  better: routeKindSchema.optional(),
   reason: z.string().max(400).nullable(),
   fix: z.enum(['press', 'link']).nullable(),
 }) satisfies z.ZodType<MachineConnection>;
