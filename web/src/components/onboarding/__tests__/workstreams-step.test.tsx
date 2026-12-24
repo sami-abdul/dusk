@@ -1,32 +1,47 @@
 import { act } from 'react';
 import { BRAND } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { group, row } from '@/lib/__tests__/work-builders';
 import { notifyWorkstreamsFound } from '@/lib/live-events';
 import type { WorkstreamsAnswer } from '@/lib/types';
-import { foundWork, group, workServer, workstream } from '../../workstreams/__tests__/found-work';
-import { GroupMenu, WorkMenu } from '../../workstreams/WorkMenu';
-import { WorkNameField } from '../../workstreams/WorkNameField';
+import { ContextField, type ContextFieldProps } from '../../workstreams/ContextField';
+import { NameField, type NameFieldProps } from '../../workstreams/NameField';
+import { forgetWorkForTest } from '../../workstreams/useFoundWork';
+import { WorkMenu, type WorkAct, type WorkMenuProps } from '../../workstreams/WorkMenu';
+import { FOUND_NAME } from '../../workstreams/WorkRow';
 import { WorkstreamsStep } from '../WorkstreamsStep';
 import { byAttr, byType, call, click, findAll, hasAttr, mount, reply, settle, stubWindow, unmountAll, type Mounted } from './harness';
+import { dismissed, foundWork, workServer } from './work-server';
 
 const http = vi.fn<typeof fetch>();
 const onPickPlan = vi.fn();
 const onContinue = vi.fn();
 let server: ReturnType<typeof workServer>;
 let saver: { current: (() => Promise<boolean>) | null };
-/** The places the keyboard was sent to. */
+/** The places that stand on the page, and those that the keyboard was sent to. */
+let places: string[];
 let went: string[];
-/** Set by a test for something that has the focus. */
-let focused: unknown;
+/** What has the focus. Nothing, unless a test sets it. */
+let focused: { closest: (selector: string) => unknown } | null;
+/** What waits for the next frame. */
+let frames: (() => void)[];
 
 beforeEach(() => {
+  forgetWorkForTest();
   vi.stubGlobal('fetch', http);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   stubWindow();
-  server = workServer();
-  saver = { current: null };
-  went = [];
-  focused = null;
+  [server, saver, places, went, focused, frames] = [workServer(), { current: null }, [], [], null, []];
+  vi.stubGlobal('CSS', { escape: (text: string) => text });
+  vi.stubGlobal('requestAnimationFrame', (frame: () => void) => frames.push(frame));
+  vi.stubGlobal('document', {
+    hidden: false, body: {}, addEventListener() {}, removeEventListener() {},
+    get activeElement() { return focused; },
+    querySelector: (selector: string) => {
+      const mark = /^\[data-work-at="(.*)"\]$/.exec(selector)?.[1];
+      return mark && places.includes(mark) ? { focus: () => went.push(mark), matches: () => false } : null;
+    },
+  });
   onPickPlan.mockReset();
   onContinue.mockReset();
   http.mockImplementation(async (url, init) => {
@@ -42,16 +57,21 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+/** Lets the answers and the next frame come. */
+async function come() {
+  await settle();
+  await act(async () => { for (const frame of frames.splice(0)) frame(); });
+}
 /** The step as somebody opens it, with a list on the server. */
 async function openStep(list?: WorkstreamsAnswer, more: Partial<Parameters<typeof WorkstreamsStep>[0]> = {}) {
   if (list) server.list = list;
   const screen = await mount(() => WorkstreamsStep({ live: true, planName: 'Studio Max', touch: false, saver, onPickPlan, onContinue, onBack: vi.fn(), ...more }));
-  await settle();
+  await come();
   return screen;
 }
 const plain = (html: string) => html.replace(/<[^>]*>/g, ' ').replaceAll('&#x27;', "'").replaceAll('&amp;', '&').replace(/\s+/g, ' ').trim();
 const part = (html: string, start: RegExp) => plain(html.match(start)?.[1] ?? '');
-/** What the screen says: its title, its text, and why no plan sorted the list. */
+/** The title and the text under it. */
 const words = (screen: Mounted) => {
   const html = screen.markup();
   return [part(html, /data-onb-title="true">(.*?)<\/h1>/), part(html, /class="onb-copy">(.*?)<\/p>/)];
@@ -61,38 +81,44 @@ const why = (screen: Mounted) => part(screen.markup(), /data-work-why="[^"]*"><p
 const notes = (screen: Mounted) => [...screen.markup().matchAll(/data-work-note="true">(.*?)<\/p>/g)].map((m) => plain(m[1]));
 const said = (screen: Mounted) => part(screen.markup(), /data-work-said="true">(.*?)<\/p>/);
 const refused = (screen: Mounted) => part(screen.markup(), /data-work-refused="true">(.*?)<\/p>/);
-const COUNTED = 'Only your own open threads count, not settled ones or those that agents started.';
+const COUNTED = 'Only your own open threads count, since they say what you work on. Settled ones and those that agents started stay out.';
 /** Each group with its rows, as they are read. */
 const rows = (screen: Mounted) => [...screen.markup().matchAll(/<section[^>]*data-work-group.*?<\/section>/g)].map(([html]) => [
   part(html, /<h2[^>]*>(.*?)<\/h2>/), ...[...html.matchAll(/<li[^>]*>(.*?)<\/li>/g)].map((m) => plain(m[1])),
 ]);
+/** What stands folded at the end, once it is open. */
+const away = (screen: Mounted) => [...(screen.markup().split('class="onb-work-away"')[1] ?? '').matchAll(/<li[^>]*>(.*?)<\/li>/g)].map((m) => plain(m[1]));
+const lit = (screen: Mounted) => findAll(screen.view(), (el) => el.props['data-changed'] === true).map(({ props }) => props['data-work'] ?? 'a group');
 const at = (screen: Mounted, mark: string) => byAttr(screen.view(), 'data-work-at', mark);
-const menu = (screen: Mounted, id: string) => {
-  const found = findAll(screen.view(), (el) => el.type === WorkMenu && (el.props.work as { id: string }).id === id)[0];
-  if (!found) throw new Error(`No menu for ${id}`);
-  return found.props;
-};
-const field = (screen: Mounted) => byType(screen.view(), WorkNameField) as unknown as Parameters<typeof WorkNameField>[0];
+const has = (screen: Mounted, mark: string) => hasAttr(screen.view(), 'data-work-at', mark);
+const menu = (screen: Mounted) => byType(screen.view(), WorkMenu) as unknown as WorkMenuProps;
+const nameField = (screen: Mounted) => byType(screen.view(), NameField) as unknown as NameFieldProps;
+const contextField = (screen: Mounted) => byType(screen.view(), ContextField) as unknown as ContextFieldProps;
+const isOpen = (screen: Mounted, type: unknown) => findAll(screen.view(), (el) => el.type === type).length > 0;
 const changes = () => server.asked.filter((one) => one !== 'GET');
-const news = async () => { await act(async () => notifyWorkstreamsFound()); await settle(); };
-/** A page with these places on it, for what the keyboard goes on to. */
-const withPlaces = (...marks: string[]) => {
-  vi.stubGlobal('CSS', { escape: (text: string) => text });
-  vi.stubGlobal('document', {
-    get activeElement() { return focused; },
-    body: {},
-    querySelector: (selector: string) => {
-      const mark = /data-work-at="(.*)"\]$/.exec(selector)?.[1];
-      return mark && marks.includes(mark) ? { focus: () => went.push(mark), matches: () => false, scrollIntoView: vi.fn() } : null;
-    },
+const news = async () => { await act(async () => notifyWorkstreamsFound()); await come(); };
+const openMenu = (screen: Mounted, button: string) =>
+  call(at(screen, button).onClick, { currentTarget: { getBoundingClientRect: () => ({ left: 300, top: 200, width: 30, height: 30 }) } });
+/** Picks something in the menu of a row, which closes with it. */
+async function pick(screen: Mounted, button: string, what: WorkAct) {
+  await openMenu(screen, button);
+  const { menu: open, onAct, onClose } = menu(screen);
+  await call(() => {
+    onAct(open!, what);
+    onClose();
   });
-};
+  await come();
+}
+const undo = async (screen: Mounted) => { await click(byAttr(screen.view(), 'data-work-undo')); await come(); };
+const NO_ANSWER = { status: 500, error: 'It did not answer.' };
 
 describe('what the workstreams step shows', () => {
   it('lists the groups with their workstreams and what each has, under a name a person would use', async () => {
     const screen = await openStep(foundWork({ groups: [group('g1', 'Northwind', { loose: { tasks: 1, pullRequests: 0 } }), group('g2', 'Studio')] }));
     expect(view(screen)).toBe('list');
-    expect(words(screen)).toEqual(["Here's what you're working on", 'Press a name to change it. The menu beside it moves, merges or hides it.']);
+    expect(words(screen)).toEqual([
+      "Here's what you're working on", 'Press a name to change it. The cross takes out what is old, doubled or wrong. The dots have the rest: move, merge, add context.',
+    ]);
     expect(rows(screen)).toEqual([
       ['Northwind', 'Online store 12 threads · 4 pull requests · 6 tasks', 'Billing 1 thread · 1 pull request', '1 task without a workstream'],
       ['Studio', 'Website relaunch 3 threads · 2 tasks', 'Hiring Nothing open'],
@@ -111,14 +137,14 @@ describe('what the workstreams step shows', () => {
     expect(view(waiting)).toBe('loading');
     expect(words(waiting)[0]).toBe('Finding your workstreams');
     await waiting.unmount();
-    server.refusals.push({ status: 500, error: 'It did not answer.' });
+    server.refusals.push(NO_ANSWER);
     const screen = await openStep();
     expect(view(screen)).toBe('unread');
     expect(words(screen)).toEqual(['Your workstreams could not be read', 'Press Try again, or Continue to go on without them for now.']);
     expect(screen.markup()).toContain(`${BRAND.name} did not send the list.`);
     expect(plain(screen.markup())).toContain('Try again');
     await click(at(screen, 'look'));
-    await settle();
+    await come();
     expect(view(screen)).toBe('list');
     // Trying again only reads. It does not start a new look.
     expect(server.asked).toEqual(['GET', 'GET']);
@@ -146,6 +172,7 @@ describe('what the workstreams step shows', () => {
 
   it('looks once more on opening when work came since or the last look failed, and not when nothing did', async () => {
     const opened = async (list: WorkstreamsAnswer, live = true) => {
+      forgetWorkForTest();
       server.asked = [];
       const screen = await openStep(list, { live });
       await news();
@@ -162,6 +189,23 @@ describe('what the workstreams step shows', () => {
     expect(await opened(foundWork({ finding: { state: 'failed' } }), false)).toEqual([]);
   });
 
+  it('shows the list of the last visit at once, and lets the newest one say whether to look', async () => {
+    const first = await openStep(foundWork({ unsorted: 2 }));
+    server.look = (list) => ({ ...list, unsorted: 0 });
+    await click(at(first, 'look'));
+    await come();
+    await first.unmount();
+    server.asked = [];
+    let answer = (_: Response) => {};
+    http.mockImplementationOnce(() => new Promise((done) => { answer = done; }));
+    const screen = await openStep();
+    expect(rows(screen)).toHaveLength(2);
+    expect(changes()).toEqual([]);
+    await act(async () => answer(reply(foundWork({ unsorted: 1 })) as Response));
+    await come();
+    expect(changes()).toEqual(['POST find']);
+  });
+
   it('says that there is nothing yet, or that the look did not work, and never one for the other', async () => {
     const nothing = { groups: [group('g1', 'Northwind')], workstreams: [] };
     const none = await openStep(foundWork(nothing));
@@ -169,14 +213,17 @@ describe('what the workstreams step shows', () => {
     expect(words(none)).toEqual(['No workstreams yet', 'You can go on. Workstreams appear by themselves as soon as there is work.']);
     expect(rows(none)).toEqual([]);
     await none.unmount();
+    forgetWorkForTest();
     const failed = await openStep(foundWork({ ...nothing, finding: { state: 'failed', by: null, plan: null, note: 'T3 did not answer.' } }));
     expect(view(failed)).toBe('unfound');
     expect(words(failed)).toEqual(['Your workstreams could not be found', 'Press Look again, or Continue to go on without them for now.']);
     expect(failed.markup()).toContain('T3 did not answer.');
     server.asked = [];
+    server.refusals.push(NO_ANSWER);
     await click(at(failed, 'look'));
-    await settle();
+    await come();
     expect(changes()).toEqual(['POST find']);
+    expect(refused(failed)).toBe(`${BRAND.name} could not look again. It did not answer.`);
   });
 
   it.each([
@@ -205,191 +252,315 @@ describe('what the workstreams step shows', () => {
       'Tower has not sent its threads yet. Its work comes in as soon as they are here.',
       COUNTED,
     ]);
-    server.refusals.push({ status: 500, error: 'It did not answer.' });
+    server.refusals.push(NO_ANSWER);
     await news();
     expect(rows(screen)).toHaveLength(2);
     expect(notes(screen)[0]).toBe('The newest list could not be read, so this one may be old.');
   });
 
   it('shows a replay as it is, with nothing to change', async () => {
-    const screen = await openStep(foundWork({ workstreams: [...foundWork().workstreams, workstream('w5', 'g2', 'Archive', { hidden: true })] }), { live: false });
+    const screen = await openStep(foundWork({ dismissed: [dismissed('d1', 'g2', 'Archive')] }), { live: false });
     expect(rows(screen)).toHaveLength(2);
     expect(words(screen)[1]).toBe('This is a preview, so nothing changes here.');
-    expect(findAll(screen.view(), (el) => el.type === WorkMenu || el.type === GroupMenu)).toEqual([]);
-    expect(findAll(screen.view(), (el) => el.type === 'button' && String(el.props['data-work-at'] ?? '').startsWith('name'))).toEqual([]);
-    expect(hasAttr(screen.view(), 'data-work-at', 'look')).toBe(false);
-    await click(at(screen, 'hidden'));
-    expect(screen.markup()).toContain('Archive');
-    expect(hasAttr(screen.view(), 'data-work-show')).toBe(false);
+    expect(isOpen(screen, WorkMenu)).toBe(false);
+    const buttons = () => findAll(screen.view(), (el) => el.props['data-work-at'] !== undefined).map(({ props }) => props['data-work-at']);
+    expect(buttons()).toEqual(['away']);
+    await click(at(screen, 'away'));
+    expect(away(screen)).toEqual(['Archive Studio · Out of date']);
+    expect(buttons()).toEqual(['away']);
   });
 });
 
 describe('putting the list right in setup', () => {
   it('changes a name where it stands, and the keyboard stays there', async () => {
-    withPlaces('name work:w2', 'look');
+    places = ['name work:w2', 'look'];
     const screen = await openStep();
     await click(at(screen, 'name work:w2'));
-    expect(field(screen)).toMatchObject({ name: 'Billing', label: 'Name of the workstream' });
-    // The menu of that row is gone, or it would take the keyboard back as it closes.
-    expect(() => menu(screen, 'w2')).toThrow();
-    await call(field(screen).onSave, 'Invoices', true);
+    expect(nameField(screen)).toMatchObject({ value: 'Billing', label: 'New name for Billing', placeholder: FOUND_NAME });
+    await call(nameField(screen).onDone, 'Invoices', true);
+    await come();
     expect(changes()).toEqual(['PATCH w2 {"name":"Invoices"}']);
     expect(rows(screen)[0][2]).toBe('Invoices 1 thread · 1 pull request');
-    expect(hasAttr(screen.view(), 'data-changed', true)).toBe(true);
-    expect(went).toEqual(['name work:w2']);
+    expect(said(screen)).toBe('Renamed “Billing” to “Invoices”.');
+    expect(lit(screen)).toEqual(['w2']);
+    expect(new Set(went)).toEqual(new Set(['name work:w2']));
     // Left with the mouse, the focus is wherever that went.
+    went = [];
     await click(at(screen, 'name group:g2'));
-    expect(field(screen).label).toBe('Name of the group');
-    await call(field(screen).onSave, 'Office', false);
+    expect(nameField(screen)).toMatchObject({ label: 'New name for Studio', placeholder: undefined });
+    await call(nameField(screen).onDone, 'Office', false);
+    await come();
     expect(changes().slice(1)).toEqual(['PATCH groups/g2 {"name":"Office"}']);
-    expect(went).toHaveLength(1);
-    await click(at(screen, 'name work:w2'));
-    await call(field(screen).onKeep, true);
+    expect(went).toEqual([]);
+    // Giving it up changes nothing, and neither does the same name.
+    for (const typed of [null, 'Invoices']) {
+      await click(at(screen, 'name work:w2'));
+      await call(nameField(screen).onDone, typed, true);
+      await come();
+    }
     expect(changes()).toHaveLength(2);
     expect(went).toEqual(['name work:w2', 'name work:w2']);
   });
 
-  it('says in the field why a name was not saved, and says when what it named is gone', async () => {
+  it('takes a name back that the server refuses, and says why', async () => {
+    places = ['name work:w2'];
     const screen = await openStep();
     await click(at(screen, 'name work:w2'));
     server.refusals.push({ status: 409, error: 'There is one with this name.' });
-    let answer: string | null = null;
-    await call(async () => { answer = await field(screen).onSave('Online store', true); });
-    expect(answer).toBe('There is one with this name.');
-    expect(field(screen).name).toBe('Billing');
-    expect(refused(screen)).toBe('');
-    server.refusals.push({ status: 404, error: 'It is gone.' });
-    server.list = foundWork({ workstreams: foundWork().workstreams.filter((one) => one.id !== 'w2') });
-    await call(async () => { answer = await field(screen).onSave('Invoices', true); });
-    await settle();
-    expect(answer).toBeNull();
-    expect(findAll(screen.view(), (el) => el.type === WorkNameField)).toEqual([]);
-    expect(refused(screen)).toBe('“Billing” is no longer in the list. This is the list as it is now.');
-    expect(rows(screen)[0]).toHaveLength(2);
+    await call(nameField(screen).onDone, 'Online store', false);
+    await come();
+    expect(rows(screen)[0][2]).toBe('Billing 1 thread · 1 pull request');
+    expect(refused(screen)).toBe('“Billing” could not be renamed. There is one with this name.');
+    expect([said(screen), hasAttr(screen.view(), 'data-work-undo')]).toEqual(['', false]);
+    expect(went).toEqual(['name work:w2']);
   });
 
-  it('moves, merges and hides, says what came of it, and takes it back', async () => {
-    withPlaces('menu work:w1', 'menu work:w2', 'menu work:w3', 'menu work:w4', 'hidden');
+  it('moves, merges and dismisses, says what came of it, and takes it back', async () => {
+    places = ['menu work:w1', 'menu work:w2', 'menu work:w3', 'menu work:w4', 'dismiss work:w3', 'dismiss work:w4', 'away'];
     const screen = await openStep();
-    await call(menu(screen, 'w1').onMove, { groupId: 'g2' });
-    await settle();
+    await openMenu(screen, 'menu work:w1');
+    expect(menu(screen)).toMatchObject({ without: ['pin'], menu: { kind: 'work', id: 'w1', page: 'all', at: { left: 300, top: 200, width: 30, height: 30 }, end: true } });
+    expect([at(screen, 'menu work:w1')['aria-expanded'], at(screen, 'dismiss work:w1')['aria-expanded'], at(screen, 'menu work:w2')['aria-expanded']]).toEqual([true, false, false]);
+    // The menu has the keyboard now, and gives it back to its button.
+    expect(went).toEqual([]);
+    await call(menu(screen).onClose);
+    await come();
+    expect(went).toEqual(['menu work:w1']);
+
+    await pick(screen, 'menu work:w1', { do: 'move', groupId: 'g2' });
     expect(said(screen)).toBe('“Online store” moved to Studio.');
     expect(rows(screen).map((one) => one.length)).toEqual([2, 4]);
-    await click(byAttr(screen.view(), 'data-work-undo'));
-    await settle();
-    expect(said(screen)).toBe('“Online store” is back as it was.');
-    expect(hasAttr(screen.view(), 'data-work-undo')).toBe(false);
+    expect(lit(screen)).toEqual(['w1']);
+    await undo(screen);
+    expect([said(screen), refused(screen), hasAttr(screen.view(), 'data-work-undo')]).toEqual(['', '', false]);
     expect(rows(screen).map((one) => one.length)).toEqual([3, 3]);
+    expect([lit(screen), went.at(-1)]).toEqual([['w1'], 'menu work:w1']);
 
-    await call(menu(screen, 'w1').onMove, { newGroup: 'Harbour' });
-    await settle();
+    await pick(screen, 'menu work:w1', { do: 'newGroup', name: 'Harbour' });
     expect(said(screen)).toBe('“Online store” moved to the new group Harbour.');
     expect(rows(screen).at(-1)?.[0]).toBe('Harbour');
 
-    await call(menu(screen, 'w2').onMerge, server.list.workstreams[2]);
-    await settle();
+    await pick(screen, 'menu work:w2', { do: 'merge', into: 'w3' });
     expect(said(screen)).toBe('“Billing” is part of “Website relaunch” now.');
-    expect(went.at(-1)).toBe('menu work:w3');
+    expect([lit(screen), went.at(-1)]).toEqual([['w3'], 'menu work:w3']);
 
-    await call(menu(screen, 'w3').onHide);
-    await settle();
-    expect(said(screen)).toBe('“Website relaunch” is hidden. The work goes on.');
-    expect(plain(screen.markup())).toContain('1 workstream hidden');
-    // The row after it takes the keyboard.
-    expect(went.at(-1)).toBe('menu work:w4');
+    // The cross leads straight to the reasons. The same button of the next row takes the keyboard.
+    await openMenu(screen, 'dismiss work:w3');
+    expect(menu(screen).menu).toMatchObject({ id: 'w3', page: 'dismiss' });
+    await call(menu(screen).onClose);
+    await pick(screen, 'dismiss work:w3', { do: 'dismiss', how: { why: 'out_of_date' } });
+    expect(said(screen)).toBe('“Website relaunch” is dismissed.');
+    expect(plain(screen.markup())).toContain('1 dismissed');
+    expect([lit(screen), went.at(-1)]).toEqual([[], 'dismiss work:w4']);
+    await undo(screen);
+    expect([lit(screen), went.at(-1)]).toEqual([['w3'], 'dismiss work:w3']);
+    await pick(screen, 'dismiss work:w4', { do: 'dismiss', how: { why: 'duplicate', of: 'w3' } });
+    expect(said(screen)).toBe('“Hiring” is part of “Website relaunch” now.');
+    expect([lit(screen), went.at(-1)]).toEqual([['w3'], 'dismiss work:w3']);
     expect(changes()).toEqual([
-      'PATCH w1 {"groupId":"g2"}', 'POST undo {"undo":"back"}', 'PATCH w1 {"newGroup":"Harbour"}', 'POST w2/merge {"into":"w3"}', 'PATCH w3 {"hidden":true}',
+      'PATCH w1 {"groupId":"g2"}', 'POST undo {"undo":"back"}', 'PATCH w1 {"newGroup":"Harbour"}', 'POST w2/merge {"into":"w3"}',
+      'POST w3/dismiss {"why":"out_of_date"}', 'POST undo {"undo":"back"}', 'POST w4/dismiss {"why":"duplicate","of":"w3"}',
     ]);
   });
 
-  it('shows again what was hidden, a workstream or a whole group', async () => {
+  it('brings back what was dismissed, and shows a hidden group again', async () => {
+    places = ['menu group:g1', 'menu work:w3', 'back group:g2', 'back work:w2', 'away'];
     const screen = await openStep();
-    const groupMenu = findAll(screen.view(), (el) => el.type === GroupMenu)[1].props;
-    await call(groupMenu.onHide);
-    await settle();
+    await pick(screen, 'menu group:g2', { do: 'hide' });
     expect(said(screen)).toBe('Studio is hidden. The work in it goes on.');
     expect(rows(screen).map((one) => one[0])).toEqual(['Northwind']);
-    expect(at(screen, 'hidden')['aria-expanded']).toBe(false);
-    await click(at(screen, 'hidden'));
-    expect(plain(screen.markup())).toContain('Studio Group with 2 workstreams Show again');
-    await click(byAttr(screen.view(), 'data-work-show', 'g2'));
-    await settle();
-    expect(said(screen)).toBe('“Studio” shows again.');
+    expect(went.at(-1)).toBe('menu group:g1');
+    await pick(screen, 'dismiss work:w2', { do: 'dismiss', how: { why: 'wrong' } });
+    expect(said(screen)).toBe('“Billing” is taken apart.');
+    expect(at(screen, 'away')['aria-expanded']).toBe(false);
+    expect(plain(screen.markup())).toContain('1 dismissed and 1 hidden group');
+    await click(at(screen, 'away'));
+    expect(away(screen)).toEqual(['Billing Northwind · Wrong Bring back', 'Studio Group with 2 workstreams Show again']);
+
+    await click(at(screen, 'back work:w2'));
+    await come();
+    expect(said(screen)).toBe('“Billing” is back.');
+    expect(rows(screen)[0]).toHaveLength(3);
+    // The next line of the fold takes the keyboard.
+    expect([lit(screen), went.at(-1)]).toEqual([['w2'], 'back group:g2']);
+    await click(at(screen, 'back group:g2'));
+    await come();
+    expect(said(screen)).toBe('Studio shows again.');
     expect(rows(screen).map((one) => one[0])).toEqual(['Northwind', 'Studio']);
-    expect(changes()).toEqual(['PATCH groups/g2 {"hidden":true}', 'PATCH groups/g2 {"hidden":false}']);
+    expect(has(screen, 'away')).toBe(false);
+    expect(changes()).toEqual(['PATCH groups/g2 {"hidden":true}', 'POST w2/dismiss {"why":"wrong"}', 'POST w2/restore', 'PATCH groups/g2 {"hidden":false}']);
+  });
+
+  it('says which hidden group a workstream went back into', async () => {
+    const screen = await openStep(foundWork({ groups: [group('g1', 'Northwind'), group('g2', 'Studio', { hidden: true })], dismissed: [dismissed('d1', 'g2', 'Archive')] }));
+    await click(at(screen, 'away'));
+    await click(at(screen, 'back work:d1'));
+    await come();
+    expect(said(screen)).toBe('“Archive” is back. Its group Studio is hidden.');
+  });
+
+  it('tells somebody who took everything out that it can come back', async () => {
+    places = ['away'];
+    const screen = await openStep(foundWork({ workstreams: foundWork().workstreams.slice(0, 1) }));
+    await pick(screen, 'dismiss work:w1', { do: 'dismiss', how: { why: 'out_of_date' } });
+    expect(rows(screen)).toEqual([]);
+    expect(view(screen)).toBe('cleared');
+    expect(words(screen)).toEqual(['No workstream is left', 'You can go on. New work comes up by itself, and you can bring back what you took out.']);
+    expect(went.at(-1)).toBe('away');
+  });
+
+  it('opens a field for the context under the row, and keeps what is written there', async () => {
+    places = ['menu work:w2'];
+    const screen = await openStep();
+    await pick(screen, 'menu work:w2', { do: 'context' });
+    expect(contextField(screen)).toMatchObject({ kind: 'work', id: 'w2', name: 'Billing', value: null, asked: true });
+    // The field takes the keyboard by itself.
+    expect(went).toEqual([]);
+    await call(contextField(screen).onAsked);
+    expect(contextField(screen).asked).toBe(false);
+    let error: unknown;
+    server.refusals.push({ status: 409, error: 'It changed meanwhile.' });
+    await call(async () => { error = await contextField(screen).onSave('Invoices of the shop', null); });
+    await come();
+    // The field says so itself, next to what was typed.
+    expect(error).toMatchObject({ message: 'It changed meanwhile.', status: 409 });
+    expect([refused(screen), said(screen), isOpen(screen, ContextField)]).toEqual(['', '', true]);
+    await call(async () => { error = await contextField(screen).onSave('Invoices of the shop', null); });
+    await call(contextField(screen).onDone);
+    await come();
+    expect([error, said(screen), isOpen(screen, ContextField)]).toEqual([null, 'The context of “Billing” is saved.', false]);
+    expect([lit(screen), went.at(-1)]).toEqual([['w2'], 'menu work:w2']);
+    expect(changes().at(-1)).toBe('PATCH w2 {"context":"Invoices of the shop","contextWas":null}');
+
+    await pick(screen, 'menu group:g1', { do: 'context' });
+    expect(contextField(screen)).toMatchObject({ kind: 'group', id: 'g1', name: 'Northwind' });
+    await call(async () => { await contextField(screen).onSave(null, 'Old words'); });
+    await come();
+    expect(said(screen)).toBe('The context of “Northwind” is gone.');
   });
 
   it('says what did not work and why, and leaves the list as it is', async () => {
+    places = ['dismiss work:w1', 'look'];
     const screen = await openStep();
-    server.refusals.push({ status: 500, error: 'It did not answer.' });
-    await call(menu(screen, 'w1').onHide);
-    await settle();
-    expect(refused(screen)).toBe('“Online store” was not hidden. It did not answer.');
-    expect(said(screen)).toBe('');
-    expect(hasAttr(screen.view(), 'data-work-undo')).toBe(false);
-    expect(rows(screen)[0]).toHaveLength(3);
-    await call(menu(screen, 'w1').onMove, { groupId: 'g2' });
-    await settle();
+    server.refusals.push(NO_ANSWER);
+    await pick(screen, 'dismiss work:w1', { do: 'dismiss', how: { why: 'out_of_date' } });
+    expect(refused(screen)).toBe('“Online store” could not be dismissed. It did not answer.');
+    expect([said(screen), hasAttr(screen.view(), 'data-work-undo'), rows(screen)[0].length]).toEqual(['', false, 3]);
+    expect(went.at(-1)).toBe('dismiss work:w1');
+    await pick(screen, 'menu work:w1', { do: 'move', groupId: 'g2' });
     expect(refused(screen)).toBe('');
     server.refusals.push({ status: 404, error: 'No such change.' });
-    await click(byAttr(screen.view(), 'data-work-undo'));
-    await settle();
-    expect(refused(screen)).toBe('This can no longer be taken back.');
-  });
-
-  it('sends the keyboard to what was hidden once no row is left', async () => {
-    withPlaces('hidden');
-    const screen = await openStep(foundWork({ workstreams: foundWork().workstreams.slice(0, 1) }));
-    await call(menu(screen, 'w1').onHide);
-    await settle();
-    expect(rows(screen)).toEqual([]);
-    expect(view(screen)).toBe('list');
-    expect(went).toEqual(['hidden']);
+    await undo(screen);
+    expect(refused(screen)).toBe('This could not be taken back. No such change.');
+    // The button that was pressed is gone.
+    expect(went.at(-1)).toBe('look');
+    expect(rows(screen).map((one) => one.length)).toEqual([2, 4]);
   });
 
   it('leaves the keyboard with somebody who went on to something else meanwhile', async () => {
-    withPlaces('menu work:w1');
-    focused = { id: 'another field' };
+    places = ['name work:w1'];
     const screen = await openStep();
-    await call(menu(screen, 'w1').onMove, { groupId: 'g2' });
-    await settle();
+    await click(at(screen, 'name work:w1'));
+    focused = { closest: () => null };
+    await call(nameField(screen).onDone, 'Shop', true);
+    await come();
     expect(went).toEqual([]);
   });
 
-  it('holds a newer list back while a menu or a name is open, and shows it after that', async () => {
+  it('holds a newer list back while a menu, a name or a context is open, and shows it after that', async () => {
     const screen = await openStep();
-    await call(menu(screen, 'w1').onOpenChange, true);
-    server.list = foundWork({ groups: [group('g1', 'Northwind Trading'), group('g2', 'Studio')] });
-    await news();
-    expect(rows(screen)[0][0]).toBe('Northwind');
-    await call(menu(screen, 'w1').onOpenChange, false);
-    expect(rows(screen)[0][0]).toBe('Northwind Trading');
-  });
+    const first = () => rows(screen)[0][0];
+    const renamed = async (name: string) => {
+      server.list = foundWork({ groups: [group('g1', name), group('g2', 'Studio')] });
+      await news();
+    };
+    await openMenu(screen, 'menu work:w1');
+    await renamed('Northwind Trading');
+    expect(menu(screen).groups[0].name).toBe('Northwind');
+    await call(menu(screen).onClose);
+    expect(first()).toBe('Northwind Trading');
 
-  it('closes what is open when its row leaves the list, so the next list is not held back for ever', async () => {
-    const screen = await openStep();
-    await call(menu(screen, 'w1').onMove, { groupId: 'g2' });
-    await settle();
     await click(at(screen, 'name work:w2'));
-    // Taking the move back brings a list in which another window has merged that row away.
-    const gone = foundWork();
-    server.before = { ...gone, workstreams: gone.workstreams.filter((one) => one.id !== 'w2') };
-    await call(at(screen, 'name work:w3').onClick);
-    await call(at(screen, 'name work:w2').onClick);
-    server.look = () => server.before!;
-    await click(at(screen, 'look'));
-    await settle();
-    expect(findAll(screen.view(), (el) => el.type === WorkNameField)).toEqual([]);
-    server.list = foundWork({ groups: [group('g1', 'Northwind Trading'), group('g2', 'Studio')] });
-    await news();
-    expect(rows(screen)[0][0]).toBe('Northwind Trading');
-  });
+    await renamed('Harbour');
+    expect(first()).toBe('Northwind Trading');
+    await call(nameField(screen).onDone, null, true);
+    expect(first()).toBe('Harbour');
 
-  it('gives the open name to whoever leads away from the step', async () => {
+    await pick(screen, 'menu work:w2', { do: 'context' });
+    const box = () => findAll(screen.view(), (el) => el.props.className === 'onb-work-context')[0].props;
+    await call(box().onFocus);
+    await renamed('Studio North');
+    expect(first()).toBe('Harbour');
+    // Somebody who looks at something else is not writing. The field stays.
+    await call(box().onBlur);
+    expect([first(), isOpen(screen, ContextField)]).toEqual(['Studio North', true]);
+    // It can close with the keyboard still in it, and then nothing says that it was left.
+    await call(box().onFocus);
+    await call(contextField(screen).onDone);
+    await renamed('Office');
+    expect(first()).toBe('Office');
+  });
+});
+
+describe('leaving the workstreams step', () => {
+  /** The field that is open gives up the keyboard, as a press on another button does it. */
+  const leaving = (selector: string, blur: () => void) => { focused = { closest: (asked) => (asked.includes(selector) ? { blur } : null) }; };
+  const leave = async () => {
+    let free: boolean | 'still waits' = 'still waits';
+    await act(async () => { void saver.current!().then((answer) => { free = answer; }); });
+    await settle();
+    return () => free;
+  };
+
+  it('has nothing to wait for while nothing is typed or on its way', async () => {
     const screen = await openStep();
-    await click(at(screen, 'name work:w2'));
-    expect(field(screen).saver).toBe(saver);
+    expect((await leave())()).toBe(true);
     await click(byAttr(screen.view(), 'data-onb-continue', true));
     expect(onContinue).toHaveBeenCalledTimes(1);
+    expect(changes()).toEqual([]);
+    await screen.unmount();
+    expect(saver.current).toBeNull();
+  });
+
+  it('saves a name that is still typed, and stays when it was refused', async () => {
+    const screen = await openStep();
+    await click(at(screen, 'name work:w2'));
+    leaving('data-work-rename', () => nameField(screen).onDone('Invoices', false));
+    expect((await leave())()).toBe(true);
+    expect(changes()).toEqual(['PATCH w2 {"name":"Invoices"}']);
+
+    focused = null;
+    await click(at(screen, 'name work:w2'));
+    leaving('data-work-rename', () => nameField(screen).onDone('Online store', false));
+    server.refusals.push({ status: 409, error: 'There is one with this name.' });
+    expect((await leave())()).toBe(false);
+    expect(refused(screen)).toBe('“Invoices” could not be renamed. There is one with this name.');
+    // Whoever has read that can go.
+    focused = null;
+    expect((await leave())()).toBe(true);
+  });
+
+  it('saves a context that is still written', async () => {
+    const screen = await openStep();
+    await pick(screen, 'menu work:w2', { do: 'context' });
+    leaving('data-work-context-field', () => void contextField(screen).onSave('Invoices of the shop', null));
+    expect((await leave())()).toBe(true);
+    expect(changes()).toEqual(['PATCH w2 {"context":"Invoices of the shop","contextWas":null}']);
+  });
+
+  it('holds nobody up for longer than a moment when no answer comes', async () => {
+    const screen = await openStep();
+    vi.useFakeTimers();
+    http.mockImplementation(() => new Promise(() => undefined));
+    await pick(screen, 'menu work:w1', { do: 'move', groupId: 'g2' });
+    // It shows at once all the same.
+    expect(rows(screen).map((one) => one.length)).toEqual([2, 4]);
+    const free = await leave();
+    expect(free()).toBe('still waits');
+    await act(async () => vi.advanceTimersByTime(3_900));
+    expect(free()).toBe('still waits');
+    await act(async () => vi.advanceTimersByTime(200));
+    await settle();
+    expect(free()).toBe(true);
   });
 });

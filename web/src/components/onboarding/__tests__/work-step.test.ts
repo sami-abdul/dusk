@@ -1,0 +1,78 @@
+import { BRAND } from '@dusk/shared';
+import { describe, expect, it } from 'vitest';
+import { group, row } from '@/lib/__tests__/work-builders';
+import { arrangeWork, awayText, countsText, missingText, noteText, reasonText, threadsText, toolTexts, wordsFor, type WorkView } from '../work-step';
+import { dismissed, foundWork } from './work-server';
+
+describe('the Workstreams step in words', () => {
+  it('counts only what there is', () => {
+    expect(countsText({ threads: 12, pullRequests: 4, tasks: 6 })).toBe('12 threads · 4 pull requests · 6 tasks');
+    expect(countsText({ threads: 1, pullRequests: 0, tasks: 1 })).toBe('1 thread · 1 task');
+    expect(countsText({ threads: 0, pullRequests: 0, tasks: 0 })).toBe('Nothing open');
+  });
+
+  it('says which threads count as long as a number of threads shows', () => {
+    const text = (threads: number, hidden = false) => threadsText(arrangeWork(foundWork({
+      groups: [group('g1', 'Northwind', { hidden })], workstreams: [row('w1', 'g1', { counts: { threads, tasks: 2, pullRequests: 0 } })],
+    })).shown);
+    expect(text(1)).toBe('Only your own open threads count, since they say what you work on. Settled ones and those that agents started stay out.');
+    expect([text(0), text(3, true), threadsText([])]).toEqual([null, null, null]);
+  });
+
+  it('names machines and tools whose work is not there, in one line for each thing that helps', () => {
+    expect(missingText([])).toBeNull();
+    expect(missingText(['Studio'])).toBe('Studio has not sent its threads yet. Its work comes in as soon as they are here.');
+    expect(missingText(['Studio', 'Laptop', 'Tower'])).toBe('Studio, Laptop and Tower have not sent their threads yet. Their work comes in as soon as they are here.');
+    const tools = { configured: ['github' as const, 'linear' as const, 'plane' as const], syncedAt: null };
+    expect(toolTexts({ ...tools, unavailable: [] })).toEqual([]);
+    // A tool that waits for a new sign-in is not read again by itself, so nothing says that it is.
+    expect(toolTexts({ ...tools, unavailable: ['linear', 'plane'], signedOut: ['linear'] })).toEqual([
+      'Linear waits for a new sign-in. The work from there may be old or missing.',
+      `Plane could not be read just now. The work from there may be old or missing. ${BRAND.name} tries again by itself.`,
+    ]);
+    expect(toolTexts({ ...tools, unavailable: ['linear', 'plane'], signedOut: ['linear', 'plane'] })).toEqual([
+      'Linear and Plane wait for a new sign-in. The work from there may be old or missing.',
+    ]);
+  });
+
+  it('writes a note as whole sentences', () => {
+    expect(noteText({ title: '“Billing” is back' })).toBe('“Billing” is back.');
+    expect(noteText({ title: 'It could not be moved', description: 'The list is gone. Try again?' })).toBe('It could not be moved. The list is gone. Try again?');
+  });
+
+  it('blames no plan while one sorted the list, or while nobody can tell yet', () => {
+    const finding = foundWork().finding;
+    expect(reasonText(finding, null)).toBeNull();
+    expect(reasonText({ ...finding, plan: null, reason: 'not_agreed' }, null)).toBe('Your plan sorts your work as soon as you agree to it. Until then the list goes by T3 project.');
+  });
+
+  it('tells nobody to press a button that a replay does not have', () => {
+    const views: WorkView[] = ['loading', 'unread', 'finding', 'unfound', 'empty', 'cleared', 'list'];
+    for (const view of views) expect(wordsFor(view, false, null).copy).not.toMatch(/Look again|Press a name|cross|dots/);
+    // While a plan sorts, a name that somebody changes can still change under them.
+    expect(wordsFor('list', true, 'Studio Max').copy).toBe('Studio Max is still sorting, so names and groups can change in a moment. You can go on.');
+  });
+});
+
+describe('what the Workstreams step shows', () => {
+  it("keeps the server's order, leaves out what is empty, and puts to one side what the person took out", () => {
+    const { shown, away } = arrangeWork(foundWork({
+      groups: [group('g2', 'Studio'), group('g1', 'Northwind'), group('g3', 'Empty'), group('g4', 'Loose', { loose: { tasks: 2, pullRequests: 0 } }), group('g5', 'Old', { hidden: true }), group('g6', 'Gone', { hidden: true })],
+      workstreams: [row('Billing', 'g1'), row('Online store', 'g1'), row('Hiring', 'g2'), row('Old one', 'g5'), row('Old two', 'g5')],
+      dismissed: [
+        dismissed('d1', 'g1', 'Archive'), dismissed('d2', 'g5', 'Shop', { why: 'duplicate', of: 'Online store' }),
+        // What it was a part of can be gone, and so can its group
+        dismissed('d3', 'g9', 'Old shop', { why: 'duplicate', of: 'gone' }), dismissed('d4', 'g2', 'Both', { why: 'wrong' }), dismissed('d5', 'g1', 'Second', { why: 'duplicate', of: 'd1' }),
+      ],
+    }));
+    expect(shown.map((one) => [one.group.name, ...one.rows.map(({ name }) => name)])).toEqual([['Studio', 'Hiring'], ['Northwind', 'Billing', 'Online store'], ['Loose']]);
+    expect(away.dismissed.map(({ one, what }) => `${one.name}: ${what}`)).toEqual([
+      'Archive: Northwind · Out of date', 'Shop: Old · Part of “Online store”', 'Old shop: Duplicate', 'Both: Studio · Wrong', 'Second: Northwind · Part of “Archive”',
+    ]);
+    // A hidden group with nothing in it is not worth a line either
+    expect(away.groups.map(({ one, what }) => `${one.name}: ${what}`)).toEqual(['Old: Group with 2 workstreams']);
+    expect(awayText(away)).toBe('5 dismissed and 1 hidden group');
+    expect(awayText({ ...away, groups: [] })).toBe('5 dismissed');
+    expect(awayText({ dismissed: [], groups: [] })).toBeNull();
+  });
+});

@@ -140,8 +140,8 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
     const marks = goesTo.current;
     if (marks.length === 0 || typeof document === 'undefined') return;
     const at = document.activeElement;
-    // An open menu has the keyboard, and one that closes gives it up a frame later.
-    if (!menuClosed && at?.closest?.('[role="menu"]')) return;
+    // A menu takes the keyboard a moment after it opens, and gives it up a frame after it closes.
+    if (!menuClosed && (menuNow.current || at?.closest?.('[role="menu"]'))) return;
     goesTo.current = [];
     // Somebody who went on to something else meanwhile stays there.
     if (!menuClosed && at && at !== document.body) return;

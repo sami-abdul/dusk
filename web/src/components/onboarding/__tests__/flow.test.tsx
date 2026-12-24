@@ -23,7 +23,7 @@ import { SampleInboxStep } from '../SampleInboxStep';
 import { TidyingStep } from '../TidyingStep';
 import { WorkstreamsStep } from '../WorkstreamsStep';
 import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
-import { foundWork } from '../../workstreams/__tests__/found-work';
+import { foundWork } from './work-server';
 import { useOnboardingController, type OnboardingController } from '../useOnboardingController';
 import { claudePick, codexPick, scanResult, setupMap, stateDto } from './fixtures';
 import { byAttr, byType, call, click, comeBack, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted } from './harness';
