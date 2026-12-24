@@ -15,5 +15,5 @@
 ## 4. Checks
 
 - [x] 4.1 Tests for copying, for the reasons of the microphone and for a recording that waits
-- [ ] 4.2 The first opening measured at 400 kbit per second, light and dark
-- [ ] 4.3 Copying and dictation pressed at a plain address in a browser
+- [x] 4.2 The first opening measured at 400 kbit per second, light and dark
+- [x] 4.3 Copying and dictation pressed at a plain address in a browser
