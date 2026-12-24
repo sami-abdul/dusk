@@ -128,6 +128,17 @@ describe('the card of an alert', () => {
     expect(hasAttr(page.view(), 'data-check-again')).toBe(false);
   });
 
+  it("leads to T3's own page for the plans of a machine, in a new tab", async () => {
+    const card = plan();
+    const fix = { text: 'Open Providers in T3', to: 't3-plans', machine: 'laptop 2' };
+    const html = (await show({ ...card, metadata: { ...card.metadata, alert: { since: MONDAY, fix } } })).markup();
+    const link = /<a[^>]*data-alert-fix[^>]*>/.exec(html)![0];
+    expect(link).toContain('href="https://app.t3.codes/settings/providers?environmentId=laptop%202"');
+    expect(link).toMatch(/target="_blank"[^>]*rel="noopener noreferrer"/);
+    expect(html).toContain('Open Providers in T3');
+    expect(html).toContain('data-check-again');
+  });
+
   it('leads to Connections for a machine, which can not be put off because it is no stored card', async () => {
     for (const onPhone of [false, true]) {
       phone = onPhone;

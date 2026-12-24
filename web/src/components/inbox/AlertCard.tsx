@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ArrowLeft, CheckCheck, Clock, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
+import { ArrowLeft, CheckCheck, Clock, ExternalLink, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { alertInfo, BRAND, canCheckAgain, closesByItself, onlyClosesByItself, type AlertFix } from '@dusk/shared';
 import { SNOOZE_CHOICES } from '@/components/inbox/card-actions';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
@@ -16,7 +16,7 @@ import { cardSource } from '@/lib/card-kinds';
 import { moveCards } from '@/lib/card-moves';
 import { closedReason } from '@/lib/closed-reason';
 import { capital, momentWords, plannedWords, sinceWords, whenWords } from '@/lib/comms-words';
-import { saidByServer, type Source } from '@/lib/environments-api';
+import { plansPage, saidByServer, type Source } from '@/lib/environments-api';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -214,6 +214,13 @@ function FixButton({ fix, className, onOpenConnectors, onOpenTidyingPlan }: {
 } & Pick<AlertCardProps, 'onOpenConnectors' | 'onOpenTidyingPlan'>) {
   if (fix.to === 'connections') {
     return <Button asChild className={className}><a data-alert-fix href="?view=settings&tab=connections">{fix.text}</a></Button>;
+  }
+  if (fix.to === 't3-plans') {
+    return (
+      <Button asChild className={className} trailingIcon={ExternalLink}>
+        <a data-alert-fix href={plansPage(fix.machine ?? '')} target="_blank" rel="noopener noreferrer">{fix.text}</a>
+      </Button>
+    );
   }
   const go = fix.to === 'connectors' ? () => onOpenConnectors?.(fix.tool ?? null) : () => onOpenTidyingPlan?.();
   return <Button type="button" data-alert-fix className={className} onClick={go}>{fix.text}</Button>;
