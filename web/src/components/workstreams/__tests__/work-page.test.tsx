@@ -48,7 +48,7 @@ describe('the list', () => {
   });
 
   it('has an arrow for the tasks and a button for the pull requests, each only where there are some', () => {
-    const [act, held] = [{ onOpen: nothing, onFold: nothing, onPulls: nothing, onNear: nothing, onMenu: nothing, onNamed: nothing, registerItem: nothing }, { held: false, naming: false, drags: false }];
+    const [act, held] = [{ onOpen: nothing, onFold: nothing, onPulls: nothing, onNeed: nothing, onNear: nothing, onMenu: nothing, onNamed: nothing, registerItem: nothing }, { held: false, naming: false, drags: false }];
     const line = (counts: { tasks: number; pullRequests: number }, open: boolean | null = false, pulls = false) =>
       renderToStaticMarkup(<WorkRow hit={{ row: { ...shop, counts: { threads: 1, ...counts } }, found: null }} index={0} chosen={pulls} open={open} pulls={pulls} groupName={null} nowMs={NOW} {...held} {...act} />);
     const both = line({ tasks: 7, pullRequests: 1 });

@@ -452,7 +452,7 @@ export class FoundWorkstreams {
     const gives = !hasOwnWorkspaces(this.deps.config) && found.some(({ id }) => loose.has(id));
     const configured = this.configured().filter(({ id }) => !gives || loose.has(id) || isTouched(id)).map(({ id, label }) => ({ id, name: known.get(id)?.givenName ?? label }));
     return (gives ? [...found, ...configured] : [...configured, ...found]).map(({ id, name }) => ({
-      id, name, hidden: hidden.has(id), context: known.get(id)?.context ?? null, loose: loose.get(id) ?? { tasks: 0, pullRequests: 0 },
+      id, name, hidden: hidden.has(id), context: known.get(id)?.context ?? null, loose: loose.get(id) ?? { tasks: 0, pullRequests: 0 }, nextNeeded: null,
     }));
   }
 

@@ -4,7 +4,7 @@ import { installBrowser, mount } from '@/components/comms/__tests__/harness';
 import { NOW, group, row } from '@/lib/__tests__/work-builders';
 import type { FoundWorkstream } from '@/lib/types';
 import { listWork, orderOf, shownWork, type WorkOrder } from '@/lib/workstreams-list';
-import { AWAY_MS, useSteadyOrder } from '../useSteadyOrder';
+import { AWAY_MS, useReturns, useSteadyOrder } from '../useSteadyOrder';
 
 const groups = [group('north', 'Northwind'), group('harbor', 'Harbor Studio')];
 const before = [row('shop', 'north', { standing: 'needs_you' }), row('prices', 'north'), row('archive', 'harbor')];
@@ -18,8 +18,8 @@ let view: Awaited<ReturnType<typeof mount<string>>>;
 
 const list = (rows: FoundWorkstream[], { of = 'all', open = true, nowMs = NOW } = {}) => function List() {
   const shown = shownWork({ groups, workstreams: rows });
-  const listed = (order: WorkOrder | null) => listWork(shown, { tab: 'all', query: '', order });
-  const steady = useSteadyOrder(() => orderOf(listed(null)), { of, open, nowMs });
+  const listed = (order: WorkOrder | null) => listWork(shown, { tab: 'all', query: '', nowMs, order });
+  const steady = useSteadyOrder(() => orderOf(listed(null)), { of, open, returns: useReturns(nowMs) });
   letGo = steady.letGo;
   return listed(steady.order).flatMap(({ rows: all, quiet }) => [...all, ...quiet]).map((hit) => hit.row.id).join(' ');
 };
