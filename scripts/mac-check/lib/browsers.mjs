@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { insist } from './outside.mjs';
-import { pointNow } from './report.mjs';
+import { closedNow, pointNow } from './report.mjs';
 
 const PLAYWRIGHT = '1.66.1';
 
@@ -25,9 +25,15 @@ export function installBrowsers(temp) {
   };
 }
 
+const NOT_LOADED = 'Failed to load resource:';
+const pathOf = (url) => (URL.canParse(url) ? new URL(url).pathname : url);
+
+/** Before a fault that is none, since the check caused it and the page got over it. The list still shows it. */
+const EXPECTED = 'as it should be: ';
+
 /**
  * A page that notes what a person would only see as "it does not work": errors, and requests that fail, each with
- * the point it came in. `answered` says for each question how many faults there were when it last got a good answer.
+ * the point it came in.
  * `notes` holds what is this machine's fault and not the page's: its graphics card is a virtual one, and WebKit
  * loses it now and then.
  */
@@ -41,40 +47,43 @@ export async function openPage(browser, { width = 1440, height = 900, dark = fal
   const page = await context.newPage();
   const faults = [];
   const notes = [];
-  const answered = new Map();
   const met = (fault) => faults.push(`${fault}, in "${pointNow()}"`);
   const where = () => new URL(page.url()).search || new URL(page.url()).pathname;
   page.on('pageerror', (err) => met(`error on the page: ${err.message}`));
   page.on('console', (message) => {
     if (message.type() !== 'error') return;
     if (/^WebGL: context lost/.test(message.text())) notes.push(`${message.text()} on ${where()}`);
-    // What did not load is noted below, with its address.
-    else if (!/^Failed to load resource:/.test(message.text())) met(`console: ${message.text()}`);
+    else met(`console: ${message.text()}${message.text().startsWith(NOT_LOADED) ? ` at ${pathOf(message.location().url)}` : ''}`);
   });
   page.on('response', (response) => {
-    const question = `${response.request().method()} ${new URL(response.url()).pathname}`;
-    if (response.status() >= 400) met(`${response.status()} ${question}`);
-    else answered.set(question, faults.length);
+    // The messages from further back are a question of their own.
+    const asked = `${response.request().method()} ${pathOf(response.url())}${/[?&]before=/.test(response.url()) ? ' before' : ''}`;
+    const missed = `503 ${asked} while something was closed`;
+    if (response.status() < 400) {
+      // The page asked for that conversation again, and has it now.
+      faults.forEach((one, at) => {
+        if (one.startsWith(`${missed}, `)) faults[at] = `${EXPECTED}${one}`;
+      });
+    } else if (response.status() === 503 && closedNow() && /^GET \/api\/threads\/[^/]+\/messages/.test(asked)) met(missed);
+    else met(`${response.status()} ${asked}`);
   });
   page.on('requestfailed', (request) => {
     const reason = request.failure()?.errorText ?? '';
     // The live stream is cut when the page moves on, which is no fault.
     if (!/abort|cancel/i.test(reason)) met(`no answer: ${request.method()} ${new URL(request.url()).pathname} ${reason}`);
   });
-  return { page, faults, answered, notes, close: () => context.close() };
+  return { page, faults, notes, close: () => context.close() };
 }
 
-/** Before a fault that the check itself had to cause. It stays in the list, so that the list shows it. */
-export const EXPECTED = 'as it should be: ';
+/** The console repeats a request that failed. Its line counts when nothing else tells of that address. */
+const repeated = (one, faults) => {
+  const [, path] = one.startsWith(`console: ${NOT_LOADED}`) ? / at (\S+), in "/.exec(one) ?? [] : [];
+  return path && faults.some((other) => !other.startsWith('console: ') && [',', ' '].some((end) => other.includes(` ${path}${end}`)));
+};
 
-/**
- * What an open page met, without what it got over by itself: what a restart cut off, and a conversation of a T3 that
- * was away. That is 503 until the page asks again and has it. Each once for a point.
- */
-export const realFaults = ({ faults, answered }) => [...new Set(faults.filter((one, at) => {
-  const conversation = /^503 (GET \/api\/threads\/\S+\/messages), /.exec(one)?.[1];
-  return !one.startsWith(EXPECTED) && !(answered.get(conversation) > at) && !/ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_INCOMPLETE_CHUNKED_ENCODING/.test(one);
-}))];
+/** What an open page met, without what it got over by itself, such as what a restart cuts off. Each once for a point. */
+export const realFaults = (faults) => [...new Set(faults)].filter((one) => !one.startsWith(EXPECTED) && !repeated(one, faults)
+  && !/ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_INCOMPLETE_CHUNKED_ENCODING/.test(one));
 
 const MAIN_BUTTON = '[data-onb-step] :is([data-onb-continue], [data-onb-finish])';
 

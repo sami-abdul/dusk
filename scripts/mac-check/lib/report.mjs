@@ -13,8 +13,15 @@ export function check(truth, message) {
 }
 
 let trying = '';
+let closing = false;
 /** The point that is tried at this moment, so that a fault a page meets can name it. */
 export const pointNow = () => trying;
+/** Whether that point has closed something the page needs. */
+export const closedNow = () => closing;
+/** Says so: Dusk, a T3 or this whole Mac is away for a while, from here to the end of the point. */
+export const closes = () => {
+  closing = true;
+};
 
 export class Report {
   constructor(part, out) {
@@ -43,6 +50,7 @@ export class Report {
    */
   async point(title, work, { needs = [] } = {}) {
     trying = title;
+    closing = false;
     const started = Date.now();
     const point = { title, state: 'ok', saw: '' };
     const missing = [needs].flat().filter((name) => this.points.find((p) => p.title === name)?.state !== 'ok');
