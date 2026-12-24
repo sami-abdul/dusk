@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useUnsentWork } from '@/lib/chunk-recovery';
 import { microphoneWords, writeDown } from '@/lib/dictation';
 import { emptyLevels, pushLevel, rmsLevel } from '@/lib/voice-levels';
 
@@ -49,6 +50,8 @@ export function useVoiceRecorder(
   const [error, setError] = useState<string | null>(null);
   const [levels, setLevels] = useState<number[]>(() => emptyLevels());
   const [elapsedMs, setElapsedMs] = useState(0);
+  // What was said is nowhere else yet. While it is written down, `writeDown` keeps the page.
+  useUnsentWork(recording);
 
   const activeTakeRef = useRef<ActiveTake | null>(null);
   const writingRef = useRef<AbortController | null>(null);

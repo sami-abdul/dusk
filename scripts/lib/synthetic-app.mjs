@@ -306,7 +306,7 @@ export class CdpClient {
 }
 
 /** Starts Chrome with a profile of its own. Both are gone after `close()`, and whenever this script ends. */
-async function launchChrome(chromeBin, url) {
+async function launchChrome(chromeBin, url, more) {
   const chrome = tempFolder('ci-e2e-chrome-', (userDataDir) => [
     chromeBin,
     '--headless',
@@ -325,6 +325,7 @@ async function launchChrome(chromeBin, url) {
     '--remote-allow-origins=*',
     `--user-data-dir=${userDataDir}`,
     '--window-size=1440,900',
+    ...more,
     url,
   ]);
 
@@ -361,10 +362,10 @@ async function launchChrome(chromeBin, url) {
 
 /**
  * Starts Chrome on a blank page and wires error capture before the app loads, so an exception
- * during boot is recorded too.
+ * during boot is recorded too. `more` are further options for Chrome.
  */
-export async function openBrowser() {
-  const launched = await launchChrome(findChromeBin(), 'about:blank');
+export async function openBrowser(more = []) {
+  const launched = await launchChrome(findChromeBin(), 'about:blank', more);
   const cdp = new CdpClient(launched.wsUrl);
   const consoleErrors = [];
   const pageErrors = [];
@@ -1542,9 +1543,12 @@ const PLANS = [
 
 /** Lets the made-up T3 answer with those plans, as once this device is connected. */
 export function connectPlans(synthetic) {
+  // A plan is offered only when its program is there. This one is never asked anything, and answers nothing.
+  const binaryPath = path.join(synthetic.tmpRoot, 'bin', 'agent');
+  writeExecutable(binaryPath, 'process.exit(1);\n');
   fs.writeFileSync(path.join(synthetic.tmpRoot, 't3', 'userdata', 'settings.json'), JSON.stringify({
     providerInstances: Object.fromEntries(PLANS.map(({ instanceId, driver, displayName }) =>
-      [instanceId, { driver, displayName, config: { homePath: `~/.${instanceId}` } }])),
+      [instanceId, { driver, displayName, config: { homePath: `~/.${instanceId}`, binaryPath } }])),
   }));
   const levels = ['low', 'medium', 'high'].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) }));
   synthetic.environments.localProviderLimits = async () => PLANS.map(({ instanceId, driver, displayName, used, model: [id, label] }) => ({

@@ -25,4 +25,4 @@
 - [x] 5.1 Tests for copying, for the reasons of the microphone, for a recording that waits and for a page that was frozen
 - [x] 5.2 The first opening measured at 400 kbit per second, light and dark
 - [x] 5.3 Copying and dictation pressed at a plain address in a browser
-- [ ] 5.4 A lost stylesheet, a browser stopped for 30 and for 95 seconds, and a newer ask while a recording waits, in a browser
+- [x] 5.4 A lost stylesheet, a browser stopped for 30 and for 95 seconds, and a newer ask while a recording waits, in a browser

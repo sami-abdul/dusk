@@ -74,6 +74,12 @@ export type SourceSnapshot = Omit<TrackerSnapshot, 'workstreams'> & { workstream
  */
 interface SourceRead { rows: SourceWorkstream[]; prs?: GitHubPr[]; unreadable?: number; partial?: boolean }
 
+/**
+ * The account that each source of the last read was asked with, by a name that holds no secret, and whether that read has
+ * an answer of it, if an old one. GitHub is there without an account too, for its CLI.
+ */
+export type AskedSources = ReadonlyMap<WorkstreamSource, { account: string; hasAnswered: boolean }>;
+
 export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   const { config, request = fetch, readKey = readEnvValue, now = Date.now } = deps;
   const warn = deps.warn ?? ((message, details) => console.warn('[workstreams] ' + message, details));
@@ -158,7 +164,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     return { plane, linear, github, accounts, pins, signedIn, signedOut };
   }
 
-  async function refresh(): Promise<{ result: SourceSnapshot; cold: boolean; retryMs: number; stale: boolean }> {
+  async function refresh(): Promise<{ result: SourceSnapshot; asked?: AskedSources; cold: boolean; retryMs: number; stale: boolean }> {
     const sources = new Map<WorkstreamSource, () => Promise<SourceRead>>();
     const { plane, linear, github: account, accounts, pins, signedIn, signedOut } = chooseKeys();
     // Every request of a read, retries included, goes out only while the account it started with is
@@ -249,12 +255,17 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     // One that waits for the person is not read any more. Its age would stand for all while the others go on.
     const going = [...readAt].filter(([tracker]) => !signedOut.has(tracker));
     const times = (going.length ? going : [...readAt]).map(([, at]) => at);
+    // Without where it reads, which one that waits for a new key no longer says.
+    const nameOf = (account = '') => account.split(':').slice(0, 2).join(':');
+    // One repository that the GitHub CLI may not read is no silence of GitHub.
+    const cli = { account: 'cli', hasAnswered: github.whole.size > 0 || !github.partial };
     return {
       result: {
         configured, unavailable, workstreams, ...(signedOut.size ? { signedOut: [...signedOut] } : {}),
         ...(Object.keys(unreadable).length ? { unreadable } : {}),
         syncedAt: times.length ? new Date(Math.min(...times)).toISOString() : null,
       },
+      asked: new Map([['github', cli], ...configured.map((tracker) => [tracker, { account: nameOf(accounts.get(tracker)), hasAnswered: readAt.has(tracker) }] as const)]),
       cold,
       // Every source is read again together, so a longer wait a tracker asked for holds them all back.
       retryMs: cold ? Math.max(COLD_RETRY_MS, Math.min(asked, MAX_COLD_RETRY_MS)) : CACHE_MS,
@@ -267,6 +278,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   /** The accounts the snapshot was read with, and the reload it belongs to. */
   let snapshotAccounts = '';
   let snapshotGeneration = -1;
+  let snapshotAsked: AskedSources = new Map();
   const keyOf = (accounts: Map<WorkstreamSource, string>) => JSON.stringify([...accounts].sort());
   /**
    * The last read, unless the accounts it was read with are no longer the ones in use. One that began to wait
@@ -303,9 +315,10 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       for (let attempt = 0; attempt < MAX_READS_PER_GET; attempt++) {
         const startedIn = generation;
         const startedWith = keyOf(chooseKeys().accounts);
-        const { result, cold, retryMs, stale } = await refresh();
+        const { result, asked = new Map(), cold, retryMs, stale } = await refresh();
         if (stale || startedIn !== generation) continue;
         snapshot = result;
+        snapshotAsked = asked;
         snapshotAccounts = startedWith;
         snapshotGeneration = startedIn;
         expiresAt = now() + retryMs;
@@ -348,6 +361,10 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     latest: async () => current() ?? get(),
     /** The same without asking. */
     held: () => current() ?? unread(),
+    /** Whom the held rows are from. Nobody before the first read, nor while an account that was just connected is asked. */
+    asked: (): AskedSources => (current() ? snapshotAsked : new Map()),
+    /** The logins that GitHub knows the person by, as far as the last reads said. */
+    logins: () => [...new Set([...previousPrs, ...previous.get('github')?.prs ?? []].flatMap(({ viewerLogin }) => viewerLogin?.trim() || []))],
     /**
      * Whether a source that failed with nothing cached is still waiting out its retry. Only a
      * person's refresh asks the trackers before then; the server's own schedule waits.

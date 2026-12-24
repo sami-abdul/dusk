@@ -150,7 +150,7 @@ export interface WorkstreamsFinding {
   /** The same in words for the person, with what they can do about it. */
   note: string | null;
   foundAt: string | null;
-  /** Machines whose threads have not arrived, by name. Their work is not in the list. */
+  /** Machines whose threads have not arrived since the start, by name. Their work stands as it was last seen. */
   missing: string[];
 }
 

@@ -37,7 +37,8 @@ class Connection extends EventEmitter {
     return !this.slow;
   }
 
-  end() {
+  end(last?: Buffer) {
+    if (last) this.taken.push(last);
     this.writableEnded = true;
     this.emit('close');
   }
@@ -233,6 +234,19 @@ describe('open pages', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(again.writableEnded).toBe(true);
     expect(pages.size).toBe(1);
+  });
+
+  it('tells every page as its last word that an update takes over, and speaks of none otherwise', async () => {
+    const [page, slow] = [open(), open(true)];
+    await vi.advanceTimersByTimeAsync(0);
+    pages.close({ updating: true });
+    expect(page.messages().at(-1)).toEqual({ event: 'updating', data: {} });
+    expect([page.writableEnded, slow.destroyed]).toEqual([true, true]);
+    const later = open();
+    await vi.advanceTimersByTimeAsync(0);
+    pages.close();
+    expect(later.messages().map(({ event }) => event)).toEqual(['snapshot']);
+    expect(later.writableEnded).toBe(true);
   });
 
   it('keeps a page on a slow connection that takes a part now and then', async () => {
