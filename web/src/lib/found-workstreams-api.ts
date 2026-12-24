@@ -1,6 +1,6 @@
 import { apiFetch } from './api';
 import type {
-  FoundWorkstreamDetail, WorkGroupChange, WorkGroupDetail, WorkGroupMake, WorkPlaceMove, WorkstreamChange, WorkstreamMerge,
+  FoundWorkstreamDetail, WorkGroupChange, WorkGroupDetail, WorkGroupMake, WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamMerge,
   WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsUndo,
 } from './types';
 
@@ -8,7 +8,7 @@ const base = '/api/workstreams';
 const at = (...parts: string[]) => [base, ...parts.map(encodeURIComponent)].join('/');
 
 function whole<T extends WorkstreamsAnswer>(answer: T): T {
-  if (!Array.isArray(answer?.groups) || !Array.isArray(answer.workstreams) || !answer.finding || !Array.isArray(answer.tools?.configured)) {
+  if (![answer?.groups, answer?.workstreams, answer?.dismissed, answer?.tools?.configured].every(Array.isArray) || !answer.finding) {
     throw new Error('Incomplete answer from the server');
   }
   return answer;
@@ -40,6 +40,10 @@ export const readWorkGroup = (id: string, signal?: AbortSignal) => opened<WorkGr
 /** Looks again. It answers at once, and `finding.state` moves on from there. */
 export const findWorkstreams = () => send('POST', at('find'));
 export const changeWorkstream = (id: string, change: WorkstreamChange) => send('PATCH', at(id), change);
+/** Takes one out of the list. A duplicate goes into another one. */
+export const dismissWorkstream = (id: string, why: WorkstreamDismiss) => send('POST', at(id, 'dismiss'), why);
+/** Brings a dismissed one back, a duplicate too, with the ID it had. */
+export const restoreWorkstream = (id: string) => send('POST', at(id, 'restore'));
 export const mergeWorkstream = (id: string, into: string) => send('POST', at(id, 'merge'), { into } satisfies WorkstreamMerge);
 export const movePlace = (placeId: string, to: WorkPlaceMove) => send('PATCH', at('places', placeId), to);
 export const makeWorkGroup = (name: string) => send('POST', at('groups'), { name } satisfies WorkGroupMake);
