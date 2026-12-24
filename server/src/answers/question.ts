@@ -166,6 +166,24 @@ export const safeWords = (text: string, isPasswordAsked = false) => withoutPassw
 /** Whether nothing that may be a password has to be left out of these words. */
 export const saysAll = (text: string) => !safeWords(text).includes(LEFT_OUT);
 
+/** Where one part of a sentence ends and the next begins. */
+const BETWEEN = /(\s*[,()]\s*|\s-\s)/;
+const OTHER_SECRETS = wordsOf('pin otp code token secret key');
+/** Plain words that are an answer by themselves. A bare yes is none here: it may be about the password. */
+const ANSWERS = wordsOf('skip stop done fertig');
+const isWord = (one: string) => /[\p{L}\p{N}]/u.test(one);
+/** Whether a part of a sentence speaks of a password alone, as "the password is [left out]". Nobody knows what it says, and the parts beside it stand without it. */
+const isOnPassword = (part: string) => part.includes(LEFT_OUT) &&
+  part.replaceAll(LEFT_OUT, '').split(' ').every((one) => PASSWORD.test(one) || !isWord(one) || PLAIN.has(bare(one)) || OTHER_SECRETS.has(bare(one)));
+const saysMore = (part: string) => part.split(' ').some((one) => isWord(one) && (!PLAIN.has(bare(one)) || ANSWERS.has(bare(one))));
+/** A quote without such parts at its ends. A plan copies more than it needs at times. */
+function besidePassword(quote: string): string {
+  const parts = quote.split(BETWEEN);
+  while (parts.length > 1 && isOnPassword(parts[0])) parts.splice(0, 2);
+  while (parts.length > 1 && isOnPassword(parts.at(-1)!)) parts.splice(-2);
+  return parts.join('');
+}
+
 /** The items of an ask as the plan sees them, by the numbers the person sees. An ask without a list of items is one item. */
 export function itemsOf({ items, summary, recommendedDefault }: Pick<InboxCard, 'items' | 'summary' | 'recommendedDefault'>) {
   if (!items.length) {
@@ -305,11 +323,11 @@ const NUMBER_ALONE = /^\W{0,3}(\d{1,3})[*_]{0,3} ?[.):]?[*_]{0,3}$/;
 
 /**
  * The person's own words that settle an item or move it, as they wrote them, or null when these say nothing: they have to stand in
- * the message, from the start of a word to the end of one, and not in a question, in what the person quotes or beside a word
- * that was left out. A line under the number of another open item is about that one.
+ * the message, from the start of a word to the end of one, and not in a question or in what the person quotes. In a sentence with a
+ * word that was left out, only what stands apart from it counts. A line under the number of another open item is about that one.
  */
 function settledBy(quote: string, words: string, number: number, numbers: ReadonlySet<number>): string | null {
-  const part = even(quote).toLowerCase();
+  const part = besidePassword(even(quote).toLowerCase());
   if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(part) || part.includes(LEFT_OUT)) return null;
   const text = withoutQuotes(words).split('\n').map(even).filter(Boolean).join('\n');
   const all = text.toLowerCase().replace(/\n/g, ' ');
@@ -324,7 +342,11 @@ function settledBy(quote: string, words: string, number: number, numbers: Readon
     mark.lastIndex = to - 1;
     const stop = mark.exec(text);
     if (/[?\u061f]/.test(stop?.[0] ?? '')) continue;
-    if ((text.slice(0, at).split(/[.!;\n?\u061f]/).at(-1)! + text.slice(at, stop?.index)).includes(LEFT_OUT)) continue;
+    const sentence = text.slice(0, at).split(/[.!;\n?\u061f]/).at(-1)! + text.slice(at, stop?.index);
+    if (sentence.includes(LEFT_OUT)) {
+      const beside = sentence.split(BETWEEN).filter((one) => !isOnPassword(one)).join('').toLowerCase();
+      if (beside.includes(LEFT_OUT) || !beside.includes(part.replace(/[.!;]+$/, '')) || !saysMore(part)) continue;
+    }
     const line = text.slice(0, at).split('\n').length - 1;
     const other = Number((NUMBERED.exec(lines[line]) ?? NUMBER_ALONE.exec(lines[line - 1] ?? ''))?.[1] ?? number);
     if (other !== number && numbers.has(other) && !new RegExp(`(?<!\\d)${number}(?!\\d)`).test(lines[line])) continue;

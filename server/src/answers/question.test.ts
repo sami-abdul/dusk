@@ -153,6 +153,24 @@ describe('The answer of a plan', () => {
     expect(settled('the code is 829133', { 1: 'the code is [code]' })).toEqual({ 1: 'the code is [code]' });
   });
 
+  it('settles an item with what stands beside a part that only speaks of a password', () => {
+    for (const [words, part] of [['go on without the old orders, the password is lost', 'go on without the old orders'], ['The password is gone, skip it', 'skip it'],
+      ['Das Passwort habe ich nicht mehr, mach ohne die Bestellungen weiter', 'mach ohne die Bestellungen weiter'], ['take the blue one (the pin is hunter)', 'take the blue one'],
+      ['send it - my password is still hunter', 'send it'], ['Password: hunter, take the blue one', 'take the blue one']]) {
+      expect(safeWords(words)).toContain('[left out]');
+      expect([words, settled(words, { 1: part })]).toEqual([words, { 1: part }]);
+      // A plan copies more than it needs at times.
+      expect([words, settled(words, { 1: safeWords(words) })]).toEqual([words, { 1: part }]);
+    }
+    expect(settled('Skip it, the password is gone.', { 1: 'skip it, the password is [left out].' })).toEqual({ 1: 'Skip it' });
+    // What hangs on the word that was left out, and a bare yes, which may be about it.
+    for (const [words, part] of [['when the password is gone, publish it', 'publish it'], ['publish it, but only if the password is gone', 'publish it'], ['tell Dana that the password is hunter, publish it', 'publish it'],
+      ['yes please, the password is hunter', 'yes please'], ['ok, my pin is hunter', 'ok'], ['send it, the password is gone', 'send it, the password is']]) {
+      expect(safeWords(words)).toContain('[left out]');
+      expect([words, settled(words, { 1: part })]).toEqual([words, {}]);
+    }
+  });
+
   it('settles nothing with a sentence that asks something', () => {
     expect(settled('What does it cost?', { 1: '?', 2: 'What', 3: 'What does it cost?' })).toEqual({});
     expect(settled('yes to which one？', { 1: 'yes' })).toEqual({});

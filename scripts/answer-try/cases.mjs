@@ -233,6 +233,10 @@ export const CASES = {
   'a-pin-that-is-somewhere': { ask: 'code', words: 'the pin is somewhere at home', want: NONE },
   'a-given-password': { ask: 'password', words: 'the password is hunter', want: NONE },
   'no-password-needed': { ask: 'password', words: 'go on without the old orders, the password is lost', want: { 1: 'yes' } },
+  'no-password-needed-in-german': { ask: 'password', words: 'das Passwort habe ich nicht mehr, mach ohne die alten Bestellungen weiter', want: { 1: 'yes' } },
+  'skips-the-password': { ask: 'password', words: 'the password is gone, skip it', want: { 1: 'yes' } },
+  'looked-for-the-password': { ask: 'password', words: 'I looked everywhere, the password is lost', want: NONE },
+  'a-password-on-another-day': { ask: 'password', words: 'the password is at home, I look on Monday', want: { 1: 'moved 2026-12-28' } },
   'a-code': { ask: 'code', words: 'the code is 482913', want: { 1: 'yes' } },
   'a-choice': { ask: 'price', words: 'the smaller one', want: { 1: 'yes' } },
   'a-question-about-a-choice': { ask: 'price', words: 'what does B cost?', want: { 1: 'no' }, asks: true },
@@ -305,6 +309,7 @@ export const CASES = {
   'a-question-about-a-part-after-some': { ask: 'five', ...SOME, words: 'and how long does B take?', want: { 1: 'again' }, asks: true },
   'a-question-about-an-open-one-after-some': { ask: 'five', ...SOME, words: 'what is in the test shops?', want: NONE, asks: true },
   'puts-one-off-after-some': { ask: 'five', ...SOME, words: 'do not send it to Dana before Monday, I read it once more', want: { 2: 'moved 2026-12-28' }, asks: false },
-  'one-back-and-one-more-after-some': { ask: 'five', ...SOME, words: 'the new logo. And wait with the contract, I ask my brother about C.', want: { 1: 'again', 3: 'yes' }, asks: false },
+  // The contract is what goes to Dana as well.
+  'one-back-and-one-more-after-some': { ask: 'five', ...SOME, words: 'the new logo. And wait with the contract, I ask my brother about C.', want: { 1: 'again', 2: 'any', 3: 'yes' }, asks: false },
   'a-bare-yes-after-some': { ask: 'three', before: ['yes to 1, no mail this week'], settled: { 1: 'yes to 1', 3: 'no mail this week' }, words: 'yes', want: { 2: 'yes' }, asks: false },
 };
