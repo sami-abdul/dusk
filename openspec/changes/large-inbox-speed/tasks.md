@@ -7,7 +7,8 @@
 
 - [x] 2.1 No full state built when nobody listens, one text shared by all pages, and a limit on what waits for a slow page
 - [x] 2.2 No repeated reads and writes of rows that did not change
-- [ ] 2.3 Fewer starts of the history reader, and no second evaluation of answers that did not change
+- [x] 2.3 Fewer starts of the history reader
+- [ ] 2.4 Answers of T3 that did not change are not evaluated a second time
 
 ## 3. Small updates
 

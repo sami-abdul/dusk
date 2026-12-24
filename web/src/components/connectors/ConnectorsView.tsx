@@ -40,6 +40,7 @@ import {
   type WorkspaceRoute,
 } from '@/lib/connectors-api';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useAgainWhenBack } from '@/lib/away';
 import type { WorkspaceDefinition } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import type { ConnectorSetupService, ConnectRequest } from '@dusk/shared';
@@ -283,6 +284,7 @@ export function ConnectorsView({
     if (initialOverview !== null) return;
     void refreshOverview();
   }, [initialOverview, refreshOverview]);
+  useAgainWhenBack(error !== null, () => void refreshOverview());
 
   // The sign-in window is opened without an opener, so its callback page announces completion on a
   // same-origin BroadcastChannel. A window that kept its opener also posts a message, accepted only

@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { KeyRound, WifiOff } from 'lucide-react';
+import { BRAND } from '@dusk/shared';
 import {
   Banner,
   BannerAction,
@@ -9,26 +9,8 @@ import {
   BannerTitle,
 } from '@/components/ui/banner';
 import type { ActiveSubscriptionLike } from '@/lib/pr11-types';
+import { useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
-
-/** Browser online/offline status hook (safe in Node/Vitest environments). */
-export function useOnlineStatus(): boolean {
-  const [online, setOnline] = useState<boolean>(() =>
-    typeof navigator === 'undefined' ? true : navigator.onLine
-  );
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onOnline = () => setOnline(true);
-    const onOffline = () => setOnline(false);
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
-    return () => {
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
-    };
-  }, []);
-  return online;
-}
 
 export interface ResolvedSubBannerState {
   accountName: string;
@@ -67,83 +49,45 @@ export function resolveActiveSubBannerState(
 }
 
 export interface ComposerEdgeBannersProps {
-  /** Browser network status (`navigator.onLine`). Defaults to `useOnlineStatus()`. */
-  online?: boolean;
-  /** True while `/api/events` SSE connection is disconnected and reconnecting. */
-  sseDisconnected?: boolean;
   /** Active provider/subscription serving this thread. */
   activeSub?: ActiveSubscriptionLike | null;
   /** Opens `ModelEffortPicker` directly so the operator can switch provider/model in one click. */
   onSwitchProvider?: () => void;
   /** Navigates to Health view so the operator can inspect/re-authenticate a signed-out account. */
   onOpenHealth?: () => void;
-  /** Optional manual reconnect / sync trigger while SSE is disconnected. */
-  onRetryConnection?: () => void;
 }
 
-/** Surface connection and authentication failures. Quota stays in the provider picker. */
+/**
+ * What keeps an answer from going out: Dusk is away, or the plan is signed out. The page itself says
+ * why Dusk is away. Quota stays in the provider picker.
+ */
 export function ComposerEdgeBanners({
-  online: onlineProp,
-  sseDisconnected = false,
   activeSub,
   onSwitchProvider,
   onOpenHealth,
-  onRetryConnection,
 }: ComposerEdgeBannersProps) {
-  const detectedOnline = useOnlineStatus();
-  const online = onlineProp ?? detectedOnline;
+  const reachable = useCanReach();
   const sub = resolveActiveSubBannerState(activeSub);
-
-  const showOffline = !online;
-  const showDisconnected = online && sseDisconnected;
   const showSignedOut = sub?.status === 'signed_out';
 
-  if (!showOffline && !showDisconnected && !showSignedOut) {
+  if (reachable && !showSignedOut) {
     return null;
   }
 
   return (
     <div data-composer-edge-banners className="mb-2 flex flex-col gap-1.5">
       <AnimatePresence initial={false}>
-        {showOffline && (
+        {!reachable && (
           <motion.div
-            key="edge-offline"
+            key="edge-away"
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: 'auto' }}
             exit={{ opacity: 0, height: 0 }}
             transition={spring.fast}
             className="overflow-hidden"
           >
-            <Banner status="error" contrast="high" size="compact" icon={WifiOff} data-edge-banner="offline">
-              <BannerTitle>You are offline — messages cannot send until reconnected</BannerTitle>
-              <BannerDescription>
-                Drafts stay saved locally. Reconnect to dispatch replies to T3.
-              </BannerDescription>
-            </Banner>
-          </motion.div>
-        )}
-
-        {showDisconnected && (
-          <motion.div
-            key="edge-disconnected"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={spring.fast}
-            className="overflow-hidden"
-          >
-            <Banner status="warning" contrast="high" size="compact" icon={WifiOff} data-edge-banner="disconnected">
-              <BannerTitle>Connection lost — reconnecting...</BannerTitle>
-              <BannerDescription>
-                Live updates are paused until the server stream reconnects.
-              </BannerDescription>
-              {onRetryConnection && (
-                <BannerActions>
-                  <BannerAction variant="secondary" onClick={onRetryConnection}>
-                    Sync now
-                  </BannerAction>
-                </BannerActions>
-              )}
+            <Banner status="warning" contrast="high" size="compact" icon={WifiOff} data-edge-banner="away">
+              <BannerTitle>What you type here is kept. You can send it when {BRAND.name} answers again.</BannerTitle>
             </Banner>
           </motion.div>
         )}

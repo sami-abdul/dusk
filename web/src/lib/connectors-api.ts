@@ -1,4 +1,5 @@
 import { ApiError, notifyUnauthorized } from './api';
+import { reach } from './reach';
 
 import type {
   ConnectorHealthResponse, ConnectorProbeResponse, ConnectorsOverviewResponse, ConnectorSetupResponse,
@@ -17,7 +18,7 @@ export type {
 export type RemoteMcpServerItem = RemoteMcpServer;
 
 async function connectorFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await reach(url, {
     credentials: 'same-origin',
     ...init,
     headers: {
