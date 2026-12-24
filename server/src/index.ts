@@ -137,7 +137,7 @@ import { WrongTries } from './access/wrong-tries.js';
 import { alwaysHides, cardCount, dayWords, planWords, pressed, sentFrom } from './activity.js';
 import { OwnDevices, type LetInAs } from './own-devices.js';
 import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './services/reply-context.js';
-import { ruleTargets } from './services/preferences.js';
+import { PRIORITY_RANK, ruleTargets } from './services/preferences.js';
 import {
   machineCatalog,
   ProviderCatalogService,
@@ -1460,6 +1460,7 @@ export async function createApp(opts?: {
     return state;
   });
   sync.subscribe(() => pages.changed());
+  push.openPages?.follow(pages);
   // A page that says which state it has gets what changed since, in every answer that holds the state.
   app.addHook('preSerialization', async (req, _reply, payload) => {
     const has = req.headers['x-state'];
@@ -2493,9 +2494,9 @@ export async function createApp(opts?: {
     // No hook sees this answer.
     for (const [name, value] of Object.entries(NOT_FOR_OTHER_PAGES)) reply.raw.setHeader(name, value);
     // A page from before an update of the server names nothing and gets whole states, as it knows them.
-    const { changes, since } = req.query as { changes?: unknown; since?: unknown };
+    const { changes, since, open } = req.query as { changes?: unknown; since?: unknown; open?: unknown };
     const { letInAs: mark } = req;
-    pages.open(req.raw, reply.raw, { changes: changes === '1', since }, () => mark !== null && stillLetIn(mark) !== false);
+    pages.open(req.raw, reply.raw, { changes: changes === '1', since, open }, () => mark !== null && stillLetIn(mark) !== false);
     // A browser that connects or reconnects gets T3 read again, not answers kept from earlier.
     // A pass already running refuses the forced read, so what is kept is dropped first and the next
     // tick reads everything.
@@ -3797,12 +3798,11 @@ export async function createApp(opts?: {
       return reply.code(409).send({ error: 'This card changed. Refresh before updating its priority.' });
     }
 
-    const priorityRank = { low: 0, normal: 1, high: 2, urgent: 3 } as const;
     const remembered = Boolean(body.remember && (card.threadId || card.sender));
     if (remembered) {
       const matchField = card.threadId ? 'thread_id' : 'sender';
       const matchValue = card.threadId ?? card.sender ?? card.title;
-      const isBoost = priorityRank[body.priority] >= priorityRank[card.basePriority];
+      const isBoost = PRIORITY_RANK[body.priority] >= PRIORITY_RANK[card.basePriority];
       // Replace any prior boost/demote rule for this same target so the latest operator choice wins
       for (const name of ruleTargets(matchValue)) store.deletePriorityRulesForTarget(matchField, name);
       store.addRule({
@@ -3827,6 +3827,7 @@ export async function createApp(opts?: {
         true
       );
     }
+    if (PRIORITY_RANK[body.priority] > PRIORITY_RANK[card.priority]) push.markTold(card);
 
     store.recordAudit({
       action: 'priority_change',

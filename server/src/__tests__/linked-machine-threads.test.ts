@@ -599,6 +599,7 @@ describe('A failed run on another machine', () => {
     const { t3, inbox } = await watched();
     const first = failedNow().row;
     t3.live('import', 'run.updated', { id: 'run:import:1', status: 'failed', startedAt: at(0), completedAt: first.latestRunCompletedAt });
+    await vi.waitFor(() => expect(inbox.alerts).toEqual(['@studio/import/failed:run:import:1']), { timeout: 5000 });
     const before = t3.state.sequence;
     t3.live('import', 'run.updated', { id: 'run:import:2', status: 'running', startedAt: first.updatedAt, completedAt: null });
     const { row } = failedNow();
