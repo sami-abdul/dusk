@@ -255,6 +255,8 @@ export interface CommsItem {
   /** Stable identity of the conversation across dated snapshot files. */
   conversationKey?: string | null;
   sourceMessageId?: string | null;
+  /** Stands for the question at the end of a draft's message. Two versions of a draft that ask the same share it. */
+  askKey?: string;
   lastInboundAt?: string | null;
   lastActivityAt?: string | null;
   /**
@@ -503,6 +505,8 @@ export interface T3Coverage {
   threadsOmitted: number;
   messageWindowsTruncated: number;
   asksOmitted: number;
+  /** Very long messages of which not every draft could be read. Missing on servers from before those are read whole. */
+  draftsUnread?: number;
   /** Threads that hold something that cannot be read. Their cards stay as they were. */
   threadsUnread?: number;
 }
