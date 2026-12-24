@@ -11,6 +11,7 @@ The rule on `main` stays, for both ways:
 - Every draft block of a finished message is a row in Comms.
 - A card in the Inbox comes only with a message that asks for something. A draft whose message asks nothing stays in Comms alone. Rejected: a card for every draft, because the same thread would then fill the Inbox over the link and not through the reader.
 - Drafts for one person that ask for different things stay side by side. A newer one takes the place of an older one when it asks for the same, when the agent says to use it instead, when it is the first one after the person's own message, or when the person asked for a change of the older one. The last of the four is new, for both ways: the draft that was sent back stayed next to the better one.
+- One message can hold two drafts for one person that ask the same, since an agent writes two and asks which one to send. Both wait. Only a draft of a later message takes the place of an older one. Rejected: the last of the message alone, as on `main`, because the person could then not choose.
 
 `thread-drafts.ts` holds what was inside the reader's loop: the name of a draft, which drafts of a thread still wait, the facts a card keeps about its draft, and what came after a draft. The reader and the link give it the same thing: the thread's messages, oldest first, and what the shared evaluator found in them. The formula of a draft's ID does not change, so stored drafts keep theirs.
 
@@ -30,7 +31,7 @@ The link already keeps marks of the newest messages of a thread, up to 200, for 
 
 `linked-drafts.ts` looks at a thread once T3 has sent its messages, and again when a finished message, the title or the runs changed. It leaves out messages of runs that were rolled back or still wait in the queue, as the reader does. It then asks the shared evaluator what the person answered and what the agent finished, and files and retires rows exactly as the sync does for the reader. When a draft could not be stored, the next check looks at its thread again.
 
-Both ways read long messages and threads in bounded time. Over the link the drafts of a thread are read from its newest messages, as many as fit in 400,000 characters, each counted as long as the collector leaves it. What was said before them counts as far back, so a draft there waits until the agent is done. When T3 says that such a message was taken back, or it holds no draft any more, its draft goes by the rules of every other one that is gone. An ordinary thread does not come near this, since the marks hold 200 messages at most. Rejected: leaving out a thread that is too long, because its newest draft is the one a person waits for.
+Both ways read long messages and threads in bounded time. Over the link the drafts of a thread are read from its newest messages, as many as fit in 400,000 characters. A message counts there with 24,000 characters at most, which is what the rules read of a longer one, or with 100,000 when its drafts were read from more than that. What was said before them counts as far back, so a draft there waits until the agent is done. When T3 says that such a message was taken back, or it holds no draft any more, its draft goes by the rules of every other one that is gone. An ordinary thread does not come near this, since the marks hold 200 messages at most. Rejected: leaving out a thread that is too long, because its newest draft is the one a person waits for.
 
 For both ways one look at a thread files at most its newest 500 drafts. Those that wait already stay, so a thread that is read as it grows keeps all of them. Rejected: putting the oldest away once more than 500 wait, because a draft would then be gone without a word.
 
@@ -39,6 +40,17 @@ The reader looks at threads of the last 14 days, and at older ones with somethin
 A thread's row is named as its card is: by T3's own ID on this computer, with the machine in front elsewhere. A machine can turn out to be this computer after its threads were filed under the machine's name. Those rows, and the notes sent about them, then take the name without the machine. That comes before the cards of its threads are filed, which find their drafts by the thread.
 
 While the history reader works, it brings this computer's drafts, and the link leaves them alone. Once the reader has failed for as long as the cards wait, the link takes over, and the reader takes them back when it reads again.
+
+## Drafts in a very long message
+
+Of a message with more than 24,000 characters the rules read the first 10,000 and the last 13,500, as the cards show it. A draft that was read from those two parts could have the end of another person's draft under its own words, and a draft between them was missed. So the drafts are read from all the words of the message where it comes in, and go along with the shortened text:
+
+- The link has the whole text.
+- The history reader brings the two parts, and says how long the message is from its first draft on. It then reads such a message once more by its ID. What it found is kept until the message changes. When that second read fails, the drafts that can be seen are filed, the coverage counts the message, Health and the Inbox say that drafts may be missing, and the next pass tries again.
+
+Wherever a part of a message is missing, a draft ends there and says so. Nobody sees all of its words, so it can be read and put away, but it is not copied, confirmed or sent back for a change, on the page or on the server. Its thread in T3 has the rest. Once the message is read whole, the whole draft takes the place of the cut one, in the same row and on the same card. A question whose message is known only in part is not closed by a newer draft, because another draft can stand in the missing part. Drafts and cards that an older version stored with such a gap are put right when the server starts.
+
+Of one message 1,000,000 characters from its first draft on are read for drafts, and 100,000 of one draft. What goes beyond shows as cut off. Rejected: a smaller sum for all drafts of a message and only the start of each after that, because it is more code for messages that no agent writes. Rejected: leaving out a draft with a gap, because it would be gone without a word.
 
 ## One draft, one row
 
@@ -53,7 +65,7 @@ The routes stay as they are. What they ask T3 goes one of two ways, by the threa
 - The thread belongs to another machine, or to this computer while no reader works and T3's connection is there: one fresh read of the thread over the link answers all questions (`thread-read.ts`). It says whether T3 waits for something else, whether the note of an earlier try is there, whether the draft still stands and what came after it. The note then goes out over the same connection, under the ID of its record. Rejected: answering from the marks in memory, because they can be older than what a person just wrote in T3. While a draft is open on the page, the page asks what came after it every 30 seconds, and each time that is one such read. Nothing is read while no draft is open.
 - Otherwise the reader answers and the note goes as before.
 
-The judgement about what came after a draft is one function with two ways to fetch the rows. When the draft's own message is older than what T3 sends of a thread, the read cannot show it. If the read reaches back past the draft, the message was removed and the answer is no. If not, everything in the read came later and is asked about.
+The judgement about what came after a draft is one function with two ways to fetch the rows. T3 leaves messages out of a long thread, does not say so, and deletes none. So what Dusk saw of the thread before counts together with the read, and a draft whose message is in neither still stands: what came after it is asked about. A draft is refused only when the person went back in the thread to before it, or when its message has other words now. Rejected: refusing it when the read reaches back past it, because T3 also leaves messages out in between.
 
 An earlier note is found by its ID, in the messages or as the message that started a run. The `t3` command gives a note an ID of T3's own, so on this computer a note is also looked for by its exact words.
 
@@ -79,9 +91,14 @@ A thread that is settled, archived or deleted in T3 keeps its rows, as with the 
 
 ## Inbox
 
-A linked card keeps the same four facts about its draft as a card from the reader, so Comms leaves out of "Drafts" what "Needs you" already shows, also when the two name the thread differently. The card's box for a draft is the one Comms uses, with its person, its channel, "Mark sent" and "Ask for a change". Another change gives linked cards the same view as every other card. This one stays small so that the two fit together.
+A linked card keeps the same facts about its drafts as a card from the reader: the person, the channel and the words of the first, and the names of all when its message holds several. So Comms leaves out of "Drafts" what "Needs you" already shows, also when the two name the thread differently.
+
+The card shows its drafts one by one below the question, in the order they were written, each in the box that Comms has for it: copy it, ask for a change, and slide once it is sent. A card of this computer's reader does the same when its message holds several drafts or one that is cut off. With one whole draft it keeps the bubble in which that can be edited.
+
+A card with several drafts stays until none of them waits, so confirming one leaves it for the others. A reply on the card in other words is for all of them, and so is marking it as done or hiding it. A DONE of the agent closes it only when it answers the question (`done-closes-what-it-answers`). Rejected: closing it with the first draft, because the others would lose their question although nobody answered it.
 
 ## Risks
 
-- Memory: marks keep more text. The worst case is measured and written into the tasks.
-- T3's connection brings the newest messages of a thread, about 40, and the reader up to 500. In a long thread the link can miss an old draft that the reader has. It stays in Comms once it was filed.
+- Memory: marks keep more text. The worst case is measured and written into the tasks. Of a very long message with a draft the marks keep what the rules read and its drafts, and all of it only when it closes with a question or a report, as before.
+- T3's connection looks at the 75 newest items of a thread, where each message is one and so is each use of a tool, and the reader looks at up to 500 messages. A draft from the middle of a long turn that ended while Dusk was not running can be out of the link's sight, and is then not filed. One that was filed stays in Comms.
+- Two drafts for one person in one message that differ only in a part which the history reader masks have the same words there, so Comms shows one of them until the link reads the thread.

@@ -20,11 +20,15 @@ Dusk SHALL file every draft that an agent addressed to a person in a finished me
 - **THEN** nothing is filed until the message is finished
 
 ### Requirement: A draft waits as long as its thread does
-Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew, also when that message has no words, such as a picture alone. A draft SHALL leave the list once the agent says DONE after it, and once a newer one for the same person and channel takes its place: one that asks for the same, one that the agent says to use instead, the first one after the person's own message, or the answer to a change the person asked for. Its card SHALL close with it when the newer one asks nothing, unless the card asks for something else, alone or as well. Other drafts for the same person SHALL stay side by side. All of this SHALL hold also for a draft from before the part of the thread that was read. A message of a run that was rolled back SHALL NOT count.
+Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew, also when that message has no words, such as a picture alone. A draft SHALL leave the list once the agent says DONE after it, unless a question in its message is still open, and once a newer one from a later message for the same person and channel takes its place: one that asks for the same, one that the agent says to use instead, the first one after the person's own message, or the answer to a change the person asked for. Its card SHALL close with it when the newer one asks nothing, unless the card asks for something else, alone or as well. Other drafts for the same person SHALL stay side by side. All of this SHALL hold also for a draft from before the part of the thread that was read. A message of a run that was rolled back SHALL NOT count.
 
 #### Scenario: The agent finishes
 - **WHEN** the agent writes DONE after the draft
 - **THEN** the draft leaves Comms on a linked machine as it does on this computer
+
+#### Scenario: The agent finishes something else
+- **WHEN** the agent asks whether to send a draft, and then says DONE about other work, which leaves the question open
+- **THEN** the draft stays in Comms and its card in the Inbox
 
 #### Scenario: The answer to a requested change
 - **WHEN** a person asks for a change of a draft and the agent writes a newer one for the same person and channel
@@ -49,6 +53,32 @@ Both ways of reading SHALL decide alike which drafts still wait. A draft that th
 #### Scenario: An old thread
 - **WHEN** a linked machine is paired and one of its threads was last used a month ago
 - **THEN** a draft in that thread is not filed
+
+### Requirement: Each draft of a message shows by itself
+A message can hold several drafts, also for the same person on the same channel. Dusk SHALL file each of them, and SHALL show each on the card of their message with its own way to copy, change and confirm it. That card SHALL stay until none of them waits, and a reply on it in other words SHALL count for all of them.
+
+#### Scenario: Two ways to say it
+- **WHEN** an agent writes two drafts for Dana Reyes in one message and asks which one to send
+- **THEN** Comms shows both under Dana Reyes, and the one card in the Inbox shows both in the order they were written
+
+#### Scenario: One of two is sent
+- **WHEN** the person confirms one of them
+- **THEN** the other stays in Comms, and the card stays with it
+
+### Requirement: A draft has its own words and all of them
+Dusk SHALL read the drafts of a message from all of its words, also when it shows only the start and the end of that message. It SHALL never show words from somewhere else as part of a draft. A draft of which a part is missing SHALL end there and say so. It SHALL lead to its thread in T3, and Dusk SHALL let the person put it away but not copy it, change it or confirm it, until all of it is read. When drafts of a very long message could not be read, Health and the Inbox SHALL say so, and Dusk SHALL try again.
+
+#### Scenario: Many drafts in one long message
+- **WHEN** an agent writes drafts for twenty people in one message of 60,000 characters
+- **THEN** Comms shows all twenty, each whole and with its own words only, whichever way Dusk read the message
+
+#### Scenario: Only a part of a long message can be read
+- **WHEN** the history reader brings the start and the end of such a message and cannot read the rest
+- **THEN** a draft that goes on into the missing part shows as cut off, without a way to copy or confirm it, and Health says that drafts may be missing
+
+#### Scenario: The rest comes later
+- **WHEN** the whole message can be read again
+- **THEN** the same draft shows with all of its words on the same card, and the drafts from the middle show too
 
 ### Requirement: Long threads are read in bounded time
 Dusk SHALL read a message or a thread of any length without holding up everything else it does. Over a machine's connection it SHALL read the drafts of a thread from the newest 400,000 characters of it, and a draft from before them SHALL wait until the agent is done. One look at a thread SHALL file at most its newest 500 drafts, and SHALL drop none that waits already.
@@ -90,6 +120,10 @@ Confirming a draft or asking for a change SHALL write one note into the thread o
 #### Scenario: Something came after the draft
 - **WHEN** the person wrote in the thread after the draft
 - **THEN** Dusk asks before it confirms, and says what came later
+
+#### Scenario: The agent went on working for long
+- **WHEN** T3 no longer sends the message with the draft, because the agent used many tools since
+- **THEN** the draft still stands and can be confirmed
 
 #### Scenario: The draft is not there any more
 - **WHEN** the message with the draft was rolled back, or no longer holds the draft

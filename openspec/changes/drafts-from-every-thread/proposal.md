@@ -8,6 +8,8 @@ A draft that an agent writes in a thread reaches Comms only through the history 
 - One piece of code finds the drafts in a thread. Both ways use it, so they name, keep and retire a draft alike.
 - A draft counts once, also when both ways bring it, and also when one of them shows it with a masked link or token.
 - A linked card for a draft knows its draft, so Comms and the Inbox show one draft, not two.
+- A message can hold several drafts, also for one person. Each shows by itself, in Comms and on its card, and the card stays until none of them waits.
+- The drafts of a very long message are read from all of its words. One of which a part is missing says so, and can be read but not copied or confirmed.
 - Confirming a draft, or asking for a change, reaches the thread on its own machine, with the same questions first as for a draft on this computer. Without the reader it works for this computer's own threads too.
 - A machine that is taken out of Connections, or turned off there, takes its waiting drafts along. They come back with the machine.
 
@@ -21,6 +23,12 @@ A draft that an agent writes in a thread reaches Comms only through the history 
 ## Impact
 
 - Server: a new file for the drafts of a thread in `server/src/collectors/`, which `t3.ts`, `closing-card.ts` and the link share; a new keeper of linked drafts in `server/src/t3-host/`; small hooks in `aggregator.ts`, `asks.ts`, `linked-cards.ts`, `routes.ts`, `adapter.ts`, `sync.ts`, `db.ts` and `index.ts`; `comms/linked-work.ts` for the threads of a person.
-- Web: how Comms pairs a draft with its card, and the draft box on a linked card.
+- Web: how Comms pairs a draft with its card, the draft box on a card, a draft that is cut off, and the line on Health and in the Inbox about what was left out of T3's history.
 - Checks: a new part of the check on a real T3, `drafts`.
-- Three things change for a computer whose history reader works. The answer to a change that a person asked for takes the place of the old draft. The question about a draft ends when a newer version takes its place and asks nothing. And a draft far back in its thread is no longer dropped because of a newer one about something else.
+- Some things change for a computer whose history reader works, too:
+  - The answer to a change that a person asked for takes the place of the old draft.
+  - The question about a draft ends when a newer version takes its place and asks nothing.
+  - A draft far back in its thread is no longer dropped because of a newer one about something else.
+  - Two drafts for one person in one message both show.
+  - A very long message is read a second time for its drafts.
+  - One look at a thread files at most its newest 500 drafts.

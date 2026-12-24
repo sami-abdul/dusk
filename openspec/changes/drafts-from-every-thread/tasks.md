@@ -43,3 +43,11 @@
 - [x] 6.1 Tests on the server and in the page that fail without the change
 - [x] 6.2 The check `drafts` passes on both versions of T3, once without any history reader and once with one
 - [x] 6.3 Pictures of a linked draft in Comms and in the Inbox, from made-up data
+
+## 7. Each draft with its own words
+
+- [x] 7.1 Two drafts for one person in one message both wait, and their card shows each with its own copy and confirmation and stays until none waits
+- [x] 7.2 The drafts of a very long message are read from all of its words, over the link and by the history reader, which reads such a message once more by its ID
+- [x] 7.3 A draft of which a part is missing ends there, says so, and can be put away but not copied, confirmed or changed. What an older version stored with such a gap is put right
+- [x] 7.4 The coverage, Health and the Inbox say when drafts of a very long message could not be read
+- [x] 7.5 A draft over the link is judged by the read and by what was seen of the thread before, since T3 leaves messages out and deletes none
