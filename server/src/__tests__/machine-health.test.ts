@@ -79,6 +79,21 @@ describe('how T3 stands', () => {
     expect(health([machine('Zebra', 'compatibility', { thisDevice: true })]).machines[0]).toMatchObject({ state: 'history', silent: true, lastSuccessAt: null });
   });
 
+  it('says what keeps a T3 out that was never paired, and not that it is closed', () => {
+    const here = (reason: string, mode: EnvironmentRoute['mode']) => health([machine('Zebra', 'compatibility', {
+      thisDevice: true, routes: [{ ...route(CHECKED, 'local'), mode }], connection: { reason },
+    })]).machines[0].reason;
+    expect(here(SAY.failed, 'compatibility')).toBe(SAY.failed);
+    expect(here(SAY.history, 'compatibility')).toBeNull();
+    expect(here(SAY.failed, 'rpc')).toBeNull();
+  });
+
+  it('keeps a machine that ended the connection one to connect again after a press that got no answer', () => {
+    const connection = { state: 'asleep', reason: SAY.local } as const;
+    expect(health([machine('Laptop', 'sign_in', { connection })]).machines[0]).toMatchObject({ state: 'refused', reason: SAY.local });
+    expect(health([machine('Zebra', 'sign_in', { thisDevice: true, connection })]).machines[0].state).toBe('asleep');
+  });
+
   it('calls a machine silent after a minute, so a short break stays a machine on its way back', () => {
     const short = health([machine('Studio', 'degraded', { thisDevice: true, downMs: SILENT_MS - 1 })]);
     expect([short.state, short.machines[0].silent]).toEqual(['connecting', false]);

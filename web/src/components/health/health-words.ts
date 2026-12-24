@@ -36,6 +36,8 @@ type Words = Pick<HealthEntry, 'title' | 'line'> & { fix?: HealthEntry['fix'] };
 
 const CONNECT_AGAIN = { text: 'Connect again', to: 'connectors' } as const;
 const SIGN_IN_LINE = 'Your agents cannot use this plan until then. Sign in to it in T3.';
+/** Said of what this app does not read itself, so it cannot promise another try. */
+const AGENTS_READ = 'Your agents read it on their own';
 
 function t3Words(fault: T3Fault): Words {
   switch (fault.kind) {
@@ -50,6 +52,14 @@ function t3Words(fault: T3Fault): Words {
         line: `It reads nothing from the T3 on this computer. Open the other T3 again, or start ${name} with an empty inbox to use this one.`,
       };
     case 'silent': {
+      // It was never let in, so opening it is not what puts it right.
+      if (fault.machine.state === 'history' && fault.machine.reason) {
+        return {
+          title: `Threads on ${fault.machine.name} cannot be answered`,
+          line: `They show, but ${name} cannot connect to T3 there. ${fault.machine.reason}`,
+          fix: { text: 'Connect it', to: 'connections' },
+        };
+      }
       const shown = fault.machine.state === 'history' ? 'Its threads show, but you cannot answer them. ' : '';
       return {
         title: `T3 on ${fault.machine.name} does not answer`,
@@ -107,7 +117,7 @@ function checkWords(check: HealthCheck): Words {
       };
   }
   if (check.id.startsWith('sub-auth:')) return { title: `Sign in to ${check.id.slice('sub-auth:'.length)} again`, line: SIGN_IN_LINE };
-  if (check.state === 'unknown') return { title: `${tool} was not checked yet`, line: again };
+  if (check.state === 'unknown') return { title: `${tool} was not checked yet`, line: toolId(check) ? again : `${AGENTS_READ}.` };
   if (toolId(check)) {
     const old = 'You see what it sent last.';
     if (broken && check.id.startsWith('linked:')) {
@@ -129,7 +139,8 @@ function checkWords(check: HealthCheck): Words {
   }
   // What the agents of this computer read by themselves, such as a mailbox for their notes.
   if (broken && /^re-?auth/i.test(check.repairHint ?? '')) return { title: `Sign in to ${tool} again`, line: 'Your agents cannot read it until then.' };
-  return { title: `${tool} does not work`, line: again };
+  if (!broken) return { title: `${tool} was not read in full`, line: `${AGENTS_READ}, and something may be missing.` };
+  return { title: `${tool} does not work`, line: `${AGENTS_READ}, and could not. Ask them what is wrong.` };
 }
 
 function tidyingWords({ plan, covered }: TidyingFault): Words {
@@ -210,6 +221,7 @@ function machinesHeadline({ machines }: T3Health): HealthHeadline {
   const readOnly = on.filter((machine) => machine.state === 'read_only');
   const away = on.filter((machine) => machine.state !== 'connected' && machine.state !== 'read_only');
   const gone = away.filter((machine) => machine.silent);
+  const coming = away.filter((machine) => !machine.silent);
   const cannot = readOnly.length > 0 && `${some(readOnly)} can be read, but not answered`;
   const rest = cannot ? `${cannot}.` : 'Everything else works.';
   if (gone.length > 0) {
@@ -218,7 +230,8 @@ function machinesHeadline({ machines }: T3Health): HealthHeadline {
     const cause = gone.every((machine) => machine.reason === gone[0].reason) ? gone[0].reason : null;
     return {
       kind: 'offline', title: `${some(gone)} ${gone.length === 1 ? 'is' : 'are'} offline`,
-      line: `${cause ?? `Nothing new comes in from ${it} until ${is} back.`} ${rest}`,
+      line: `${cause ?? `Nothing new comes in from ${it} until ${is} back.`} ${
+        coming.length === 0 ? rest : `${cannot ? `${cannot}. ` : ''}Connecting to ${some(coming)}.`}`,
     };
   }
   if (away.length > 0) return { kind: 'connecting', title: `Connecting to ${some(away)}`, line: rest };
@@ -283,6 +296,7 @@ export function machineWords(machine: MachineHealth, { otherProfile = false, now
   // T3 on this computer lets the server in again by itself, so only one that stays out needs the person.
   if (state === 'refused' && (silent || !thisDevice)) return words('Connect again', 'high', reason);
   if (!silent) return words('Connecting');
+  if (state === 'history' && reason) return words('Cannot be answered', 'high', reason);
   if (thisDevice) return words('Does not answer', 'high', state === 'history' ? 'Its threads show, but cannot be answered.' : null);
   return words(lastSuccessAt ? `Offline since ${clockWords(lastSuccessAt, nowMs)}` : 'Offline', 'neutral', reason);
 }

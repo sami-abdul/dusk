@@ -146,6 +146,21 @@ describe('Connectors in Settings', () => {
     expect([button.focus.mock.calls.length, row.focus.mock.calls.length]).toEqual([1, 1]);
   });
 
+  it('waits for the row of WhatsApp, which comes after the others, and opens it', async () => {
+    const row = { scrollIntoView: vi.fn(), focus: vi.fn(), querySelector: vi.fn(() => null) };
+    let there = false;
+    const frames: (() => void)[] = [];
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { querySelector: () => (there ? row : null) }));
+    vi.stubGlobal('requestAnimationFrame', (run: () => void) => frames.push(run));
+    const { slot } = await open({ openTool: 'whatsapp' });
+    expect(hasAttr(slot(), 'initiallyOpen', true)).toBe(true);
+    frames.shift()!();
+    expect(row.focus).not.toHaveBeenCalled();
+    there = true;
+    frames.shift()!();
+    expect([row.focus.mock.calls.length, frames.length]).toEqual([1, 0]);
+  });
+
   it('is what the Connectors tab of Settings shows, and opens at that tool once, not again after another tab', async () => {
     const snapshot = {
       syncedAt: '2026-12-24T10:00:00Z', hostName: 'local', tailscaleUrl: 'http://127.0.0.1:8470', workspaces: WORKSPACES,

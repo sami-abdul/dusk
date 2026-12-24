@@ -25,12 +25,17 @@ function machineHealth({ view, downMs }: MachineInput): MachineHealth {
   const down = status === 'degraded' || status === 'sign_in';
   // The routes are checked every few seconds. The time of the last event would call a quiet machine old.
   const answered = down ? routes.map((r) => r.lastSuccessAt ?? '').sort().at(-1) : '';
+  // Read through its history, and closed as far as anybody knows. One that was never paired may run, and its reason says what keeps it out.
+  const closed = status === 'compatibility' && (reason === SAY.history || routes.some((r) => r.mode === 'rpc'));
+  let shown = state;
+  // While T3 on this computer is closed, Connections says why it could not be paired anew. It is let in as before.
+  if (thisDevice && status === 'degraded' && state === 'refused') shown = 'asleep';
+  // A press that got no answer does not undo that the T3 there ended the connection.
+  if (!thisDevice && status === 'sign_in' && state === 'asleep') shown = 'refused';
   return {
-    id, name, kind, thisDevice, route,
-    // While T3 on this computer is closed, Connections says why it could not be paired anew. It is let in as before.
-    state: thisDevice && status === 'degraded' && state === 'refused' ? 'asleep' : state,
-    // That it is asleep is what its state says.
-    reason: reason === SAY.asleep ? null : reason,
+    id, name, kind, thisDevice, route, state: shown,
+    // That it is asleep or closed is what its state says.
+    reason: reason === SAY.asleep || closed ? null : reason,
     // One that answers again is on its way, however long it was away.
     silent: (down || status === 'compatibility') && state !== 'connecting' && downMs >= SILENT_MS, lastSuccessAt: answered || null,
   };
