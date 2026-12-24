@@ -10,7 +10,7 @@ import { createVaultAdapter } from './vault.js';
 import { createVoiceAdapter } from './voice.js';
 import { createWatchAdapter } from './watch.js';
 
-/** The adapters a sync reads. Dictation is used only on request, and lanes only in an answer. */
+/** The adapters a sync reads. Dictation is used only on request, and lanes only for the page and in an answer. */
 export interface SourceAdapters {
   quota: QuotaAdapter;
   watch: WatchAdapter;

@@ -2352,13 +2352,17 @@ export async function createApp(opts?: {
 
   // ---- Card Actions ----
 
-  /** An agent that knows no lanes is told none, also when a page from before an update still sends one. */
+  /**
+   * An agent that knows no lanes is told none, also when a page from before an update still sends one. The IDs of
+   * a try are made from the lane the page sent, so one from before the kit went is still found when it is repeated.
+   */
   const withKnownLane = <T extends { lane?: 'min' | 'max' | null }>(body: T): T =>
     hostAdapters.lanes.isAvailable() ? body : { ...body, lane: null };
 
   app.post('/api/cards/:id/reply', { preSerialization: sayOutcome }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = withKnownLane(cardReplyRequestSchema.parse(req.body));
+    const sentByPage = cardReplyRequestSchema.parse(req.body);
+    const body = withKnownLane(sentByPage);
 
     if (inFlightCardMutations.has(id)) {
       return reply.code(409).send({ error: 'Another reply or decision is already in flight for this card', repeat: true });
@@ -2378,7 +2382,7 @@ export async function createApp(opts?: {
       const showsSame = (current: InboxCard) => showsSameItems(current, body) &&
         (asked === null || askOf(current, body.expectedAskMessageId) === asked);
       const ids = consent ?? replyIds('reply', id, body.clientRequestId ?? crypto.randomUUID(),
-        body.message.trim(), body.lane ?? '', ...body.attachments.map((att) => att.path));
+        body.message.trim(), sentByPage.lane ?? '', ...body.attachments.map((att) => att.path));
       const attempt: Attempt = {
         kind: 'reply', cardId: id, clientRequestId: consent?.messageId ?? body.clientRequestId, messageId: ids.messageId,
         looked: body.confirmNotDelivered,
@@ -2952,7 +2956,8 @@ export async function createApp(opts?: {
 
   app.post('/api/cards/:id/decide', { preSerialization: sayOutcome }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = withKnownLane(cardDecideRequestSchema.parse(req.body));
+    const sentByPage = cardDecideRequestSchema.parse(req.body);
+    const body = withKnownLane(sentByPage);
 
     const rejectNativeDecision = (current: InboxCard) => reply.code(409).send({
       error: 'Native T3 requests cannot be answered through /decide. Use the prompt controls above or open the thread in T3.',
@@ -2966,7 +2971,7 @@ export async function createApp(opts?: {
     inFlightCardMutations.add(id);
     try {
       const ids = replyIds('decide', id, body.clientRequestId ?? crypto.randomUUID(),
-        JSON.stringify([body.decisions, body.note, body.lane, body.attachments]));
+        JSON.stringify([body.decisions, body.note, sentByPage.lane, body.attachments]));
       const attempt: Attempt = {
         kind: 'decide', cardId: id, clientRequestId: body.clientRequestId, messageId: ids.messageId, looked: body.confirmNotDelivered,
       };

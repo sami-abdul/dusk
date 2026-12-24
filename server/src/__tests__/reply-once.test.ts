@@ -1,4 +1,4 @@
-import { cpSync, writeFileSync } from 'node:fs';
+import { cpSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hashReplyText, matchDispatchedReplies } from '../collectors/t3.js';
@@ -20,7 +20,7 @@ const filed = (t3: FakeT3, over: Partial<InboxCard> = {}): never => ({
 const item = (ask: string, defaultAction: string) => ({ ask, defaultAction, hasDefault: true, reversible: true, deadlinePkt: null });
 
 describe('An answer to a card of this device is one message in T3', () => {
-  async function laptop(over: Partial<InboxCard> = {}, options: { history?: boolean; cli?: string; scopes?: string[] } = {}) {
+  async function laptop(over: Partial<InboxCard> = {}, options: { history?: boolean; cli?: string; scopes?: string[]; kit?: string } = {}) {
     const t3 = await fakeT3('laptop', 'Pick a colour');
     const inbox = await startInbox(t3, { own: true, ...options });
     const { card } = inbox.store.upsertCard(filed(t3, over));
@@ -223,6 +223,26 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect(fresh).toMatchObject({ status: 409, dispatchFailedBeforeDelivery: true });
     expect(fresh.mayHaveArrived).toBeUndefined();
     expect(t3.answers()).toHaveLength(1);
+  });
+
+  it('finds an answer again that went out with a lane before the kit went, and sends it no second time without one', async () => {
+    const kit = folder();
+    const { t3, inbox, card } = await laptop({ items: [item('Pick a colour', 'use blue')] }, { kit });
+    const same = { expectedAskMessageId: card.askMessageId, lane: 'max' };
+    const tries = [
+      ['reply', { ...same, message: 'Why blue?', clientRequestId: 'r-1', markDone: false }],
+      ['decide', { ...same, decisions: [{ index: 0, choice: 'default', expectedAsk: 'Pick a colour' }], clientRequestId: 'd-1' }],
+    ] as const;
+    for (const [route, body] of tries) {
+      t3.state.next = 'answer lost';
+      expect(await inbox.post(`/api/cards/${card.id}/${route}`, body)).toMatchObject({ status: 503, mayHaveArrived: true });
+      await inbox.online();
+    }
+    rmSync(kit, { recursive: true });
+    for (const [route, body] of tries) {
+      expect(await inbox.post(`/api/cards/${card.id}/${route}`, body)).toMatchObject({ status: 200, ok: true });
+    }
+    expect(t3.answers()).toEqual([expect.stringMatching(/^max lane\n\nWhy blue\?$/), expect.stringMatching(/^max lane\n\n.*use blue/s)]);
   });
 
   it('writes down what a confirmed draft is called in T3 before it goes out, and leaves it to the person when no answer comes', async () => {
