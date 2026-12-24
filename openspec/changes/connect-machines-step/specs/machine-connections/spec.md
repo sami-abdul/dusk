@@ -192,6 +192,33 @@ T3 lists every client that may use it. Each session Dusk has in a T3 SHALL say t
 - **WHEN** the person connects Studio with a link that `t3 pair` made there
 - **THEN** T3 on Studio lists `t3 pair`, as it does the person's browsers, and `Dusk on Laptop` in the line below
 
+### Requirement: A Connection To Another Machine Is Renewed Before It Ends
+T3 lets the session of a machine live for 30 days. In the last seven of them the server SHALL get the next one by itself, the way a press does: this device's T3 gives a code for that machine, and that machine trades it for a session. It SHALL hand the code to the address in use alone, and only when T3 gave that address. Right before that, and once more before the next session is used, the machine SHALL say that it still takes the one in use, so one that the person revoked there never leads to another. The next one SHALL have exactly the permissions of the one in use, whatever the code allows, and SHALL be left unused when T3 gives others. The one in use SHALL stay in use until the machine takes the next, which SHALL then take its place at once, on every address of the machine. The machine keeps its name, settings and cards.
+
+The server SHALL ask for nothing while the machine is asleep, and SHALL renew it once it is back, as long as its session holds. Nor SHALL it ask while this device is disconnected, turned off or closed, or where one press could not connect the machine. After a try that failed it SHALL wait a day, because T3 there lists each session it gave, or an hour when nobody answered and no code was handed over. A session that ended, was refused or was revoked SHALL come back with a press alone. A disconnect and a press on the machine SHALL cut a renewal off, which SHALL store nothing afterwards. A renewal SHALL say nothing, whether it works or fails: no row, card or alert.
+
+#### Scenario: A month later
+- **WHEN** Studio was connected 23 days ago and is awake
+- **THEN** it stays connected without a press, and nothing on the screen says so
+- **AND** T3 on Studio lists Dusk twice until the older entry is over, and the one it shows as connected is the one in use
+
+#### Scenario: Connected for reading alone
+- **WHEN** Studio was connected for reading alone, and the link in this device's T3 allows everything
+- **THEN** Studio can be read after the renewal, and not answered
+
+#### Scenario: Asleep in the last week
+- **WHEN** Studio sleeps as its last week begins and wakes up two days later
+- **THEN** it is renewed then
+- **AND** had it slept until its session was over, its row would say that its T3 ended the connection and offer `Connect again`
+
+#### Scenario: Revoked in T3
+- **WHEN** the person revokes Dusk's entry in T3 on Studio, before a renewal or while one runs
+- **THEN** Studio stays refused, also after a restart, until the person presses `Connect again`
+
+#### Scenario: The next one is no good
+- **WHEN** T3 on Studio gives no session, one with other permissions, or one it does not take
+- **THEN** Studio goes on with the one it has, its connection does not break, and Dusk tries again a day later
+
 ### Requirement: A Disconnect Ends Access And Says What Is Left
 Disconnecting a machine SHALL stop a press on it that runs, and that press SHALL store nothing afterwards. The server SHALL end this device's own sessions in T3 with T3's command, also one that a pairing cut off by the disconnect had just made, and also the earlier ones when this device is paired again. T3 lets no session end itself and none end one on another machine, so for another machine the answer to a disconnect and Connections SHALL say in one sentence where in its T3 the person revokes Dusk. They SHALL say the same for this device when T3's command did not end the session in time. The sentence SHALL name the entries as T3 lists them: every one with the name the connection was made with, also after this computer got another name, and that of every other session it was given there that is not over, such as one a newer connection took the place of. What an earlier disconnect named it need not name again. A connection of an earlier version has no name, so there it SHALL say that Dusk can stand under Inbox or under the name of its link. The removal of Dusk SHALL name the entries by this computer's name, and say that older ones can have another. The sentence SHALL stay until the next press, and SHALL NOT show when nothing is left. The server SHALL NOT end sessions of other clients.
 

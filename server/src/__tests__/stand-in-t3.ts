@@ -260,6 +260,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     program: {} as Fields,
     /** How long the thread list's first snapshot waits before it goes out. */
     shellDelayMs: 0,
+    /** Holds that snapshot until it settles, when a test sets it. */
+    shellGate: null as Promise<void> | null,
     /** Ends each new connection at once and answers everything else, as behind a proxy that passes no sockets. */
     hangsUp: false,
     /** The machines this T3 links to. */
@@ -845,7 +847,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       }
       socket = client;
       const send = () => { first(forList(stream, list(payload))); readRepositories(); };
-      if (state.shellDelayMs) setTimeout(send, state.shellDelayMs);
+      if (state.shellGate) void state.shellGate.then(send);
+      else if (state.shellDelayMs) setTimeout(send, state.shellDelayMs);
       else send();
     });
   }

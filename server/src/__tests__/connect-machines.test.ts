@@ -19,6 +19,7 @@ import { LinkAsker } from '../t3-host/pair-client.js';
 import { ROUTE_BOUNDS, RouteManager, standby } from '../t3-host/route-manager.js';
 import { offline, RpcClient } from '../t3-host/rpc-client.js';
 import { EnvironmentStore } from '../t3-host/store.js';
+import * as transport from '../t3-host/transport.js';
 import { HostError, type AuthSession, type Environment, type Route, type RouteKind } from '../t3-host/types.js';
 import { clientName } from '../this-computer.js';
 import type { InboxCard } from '../types.js';
@@ -1824,6 +1825,405 @@ describe('A machine that the person disconnects', () => {
     expect(await pairing).toEqual({ status: 409, body: { error: SIGNED_OUT_UNSAVED + (early ? '' : ' ' + revokeOn('Studio')) } });
     expect(studio.state.codesTried).toHaveLength(early ? 0 : 1);
     expect(await dusk.environment('studio')).toBeUndefined();
+  });
+});
+
+describe('The connection to another machine in its last days', () => {
+  const DAY = 24 * 3600;
+  const REPLIES = ['orchestration:read', 'orchestration:operate'];
+  /**
+   * This device and Studio on Dusk, with this many days left of the session that Studio's T3 gave. It gives the next one a
+   * month. With `scopes` an earlier version paired Studio, for these rights. Else a press did.
+   */
+  async function lastDays(days = 3, scopes?: string[], urls = [TAILSCALE]) {
+    const d = await desk();
+    const studio = await d.link('studio', urls);
+    studio.state.sessionSeconds = days * DAY;
+    if (scopes) {
+      studio.auth.expiresAt = Date.now() + days * DAY * 1000;
+      stored(d.dbPath, studio, scopes);
+    }
+    const dusk = await d.open();
+    dusk.secrets.push(studio.secrets);
+    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
+    await dusk.press('laptop', ...scopes ? [] : ['studio']);
+    await dusk.until('laptop', 'connected');
+    await dusk.until('studio', scopes?.length === 1 ? 'read_only' : 'connected');
+    await dusk.environments.pressesEnded();
+    // A press looks ten times a second whether its machine is connected. Until it saw that, the machine is left to it.
+    await new Promise((resolve) => { setTimeout(resolve, 150); });
+    studio.state.sessionSeconds = 30 * DAY;
+    const tried = studio.state.codesTried.length, sockets = studio.state.sockets;
+    return {
+      d, dusk, studio, first: studio.auth,
+      /** What the server does every few seconds on its own. */
+      pass: () => dusk.environments.checkLocal(),
+      /** Nothing came of it: Studio's connection never broke, its row says the same, and a reply still goes out. */
+      async goesOn() {
+        expect(studio.state.sockets).toBe(sockets);
+        expect(await dusk.stands('studio')).toEqual({ state: 'connected', route: 'tailscale', reason: null, fix: null });
+        expect((await dusk.reply('studio')).status).toBe(200);
+      },
+      /** The codes that Studio's T3 was handed since. */
+      codes: () => studio.state.codesTried.length - tried,
+    };
+  }
+  type LastDays = Awaited<ReturnType<typeof lastDays>>;
+  /** Does something once T3 here gave its next code, before that is used. */
+  function onCode(then: () => unknown) {
+    const code = LinkAsker.prototype.code;
+    return vi.spyOn(LinkAsker.prototype, 'code').mockImplementationOnce(async function (this: LinkAsker, ...args) {
+      const given = await code.apply(this, args);
+      await then();
+      return given;
+    });
+  }
+  /** T3 there takes the next code and makes a session, and the connection breaks before its answer is here. */
+  function loseAnswer() {
+    const { exchange } = transport;
+    vi.spyOn(transport, 'exchange').mockImplementationOnce(async (...args) => {
+      await exchange(...args);
+      throw new Error('socket hang up');
+    });
+  }
+
+  it('gets a month more without a press or a word', async () => {
+    const { dusk, studio, first, pass } = await lastDays();
+    /** What the page shows of it, without the times. */
+    const shows = async () => {
+      const { cards } = (await dusk.call('GET', '/feed')).body;
+      expect(cards).toHaveLength(2);
+      return JSON.stringify([await dusk.stands('studio'), await dusk.environment('studio'), cards], (key, value) =>
+        (['checkedAt', 'lastSuccessAt', 'latencyMs', 'successes', 'lastSyncedAt', 'switchedAt'].includes(key) ? undefined : value));
+    };
+    const before = await vi.waitFor(shows, PATIENT);
+    await pass();
+    expect(studio.auth.token).not.toBe(first.token);
+    expect(studio.auth).toMatchObject({ scopes: first.scopes, client: first.client });
+    await vi.waitFor(async () => expect(await shows()).toBe(before), PATIENT);
+    expect((await dusk.reply('studio')).status).toBe(200);
+  });
+
+  it('needs the one before no more, asks for nothing else, and holds after a restart', async () => {
+    const { d, dusk, studio, first, pass, codes } = await lastDays();
+    await pass();
+    await dusk.until('studio', 'connected');
+    const { sockets } = studio.state;
+    studio.endSessions(first);
+    await pass();
+    expect(await dusk.stands('studio')).toMatchObject({ state: 'connected' });
+    expect([studio.state.sockets, codes()]).toEqual([sockets, 1]);
+    await dusk.environments.pressesEnded();
+    expect(d.laptop.openSessions()).toEqual([]);
+    await dusk.close();
+    await (await d.open()).until('studio', 'connected');
+  });
+
+  it.each([[8, 0], [6, 1]])('with %i days left asks for %i codes', async (days, asked) => {
+    const { pass, codes } = await lastDays(days);
+    await pass();
+    expect(codes()).toBe(asked);
+  });
+
+  it.each([
+    ['reading alone', REPLIES.slice(0, 1), 'read_only'],
+    ['reading and replies, without the address of T3 Connect', REPLIES, 'connected'],
+  ] as const)('may do afterwards what it could before: %s', async (_, scopes, state) => {
+    const { dusk, studio, first, pass } = await lastDays(3, [...scopes]);
+    const before = await dusk.stands('studio');
+    await pass();
+    expect(studio.auth.token).not.toBe(first.token);
+    expect(studio.auth.scopes).toEqual(scopes);
+    await dusk.until('studio', state);
+    expect(await dusk.stands('studio')).toEqual(before);
+  });
+
+  it('is left as it is by a T3 that gives more than it was asked for', async () => {
+    const { dusk, studio, first, pass, codes } = await lastDays(3, REPLIES.slice(0, 1));
+    const { exchange } = transport;
+    vi.spyOn(transport, 'exchange').mockImplementation((to, code, signal) => exchange(to, code, signal, REPLIES));
+    await pass();
+    expect([codes(), studio.auth.scopes]).toEqual([1, REPLIES]);
+    studio.endSessions(studio.auth);
+    await dusk.call('POST', '/studio/probe');
+    expect(await dusk.stands('studio')).toMatchObject({ state: 'read_only' });
+    expect(studio.knows(first)).toBe(true);
+  });
+
+  it.each<[string, (studio: StandIn) => void]>([
+    ['may do less', ({ state }) => { state.withheld = ['orchestration:operate']; }],
+    ['is refused', (studio) => {
+      const { until, settle } = held(), { auth } = studio;
+      studio.state.tradeGate = until;
+      void vi.waitFor(() => expect(studio.auth).not.toBe(auth), { ...PATIENT, interval: 5 }).then(() => { studio.endSessions(studio.auth); settle(); });
+    }],
+    ['never arrives', loseAnswer],
+  ])('goes on as it was when the next one %s', async (_, does) => {
+    const { studio, pass, codes, goesOn } = await lastDays();
+    does(studio);
+    await pass();
+    expect(codes()).toBe(1);
+    await goesOn();
+  });
+
+  it.each(['version', 'refused', 'unreachable', 'disabled'] as const)('goes on as it was when T3 here gives no code: %s', async (reason) => {
+    const { d, pass, codes, goesOn } = await lastDays();
+    if (reason === 'disabled') d.laptop.state.linksOff = true;
+    else d.laptop.state.links[0].refuses = reason;
+    await pass();
+    expect(d.laptop.state.pairClientAsked).toHaveLength(2);
+    expect(codes()).toBe(0);
+    await goesOn();
+    await d.laptop.state.linksGate;
+    expect(d.laptop.openSessions()).toEqual([]);
+  });
+
+  it.each([
+    ['a day later when T3 said no', 'refused', 24],
+    ['an hour later when that machine did not answer', 'unreachable', 1],
+  ] as const)('is tried again %s', async (_, reason, hours) => {
+    const { d, dusk, studio, first, pass, codes } = await lastDays();
+    d.laptop.state.links[0].refuses = reason;
+    await pass();
+    delete d.laptop.state.links[0].refuses;
+    later((hours * 60 - 2) * 60_000);
+    await pass();
+    expect([d.laptop.state.pairClientAsked.length, codes()]).toEqual([2, 0]);
+    later(3 * 60_000);
+    await pass();
+    expect([d.laptop.state.pairClientAsked.length, codes()]).toEqual([3, 1]);
+    expect(studio.auth.token).not.toBe(first.token);
+    await dusk.until('studio', 'connected');
+  });
+
+  it('is tried once a day after that machine took a code, because T3 there lists the session of each', async () => {
+    const { pass, codes } = await lastDays();
+    loseAnswer();
+    await pass();
+    later(23 * 3600_000);
+    await pass();
+    expect(codes()).toBe(1);
+    later(2 * 3600_000);
+    await pass();
+    expect(codes()).toBe(2);
+  });
+
+  it('is not asked for over an address that T3 did not give', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', ['https://sleeps.example.ts.net']);
+    d.net.shut('https://sleeps.example.ts.net');
+    await d.net.lead(LAN, studio);
+    studio.state.sessionSeconds = 3 * DAY;
+    const dusk = await d.open();
+    dusk.secrets.push(studio.secrets);
+    await dusk.press('laptop');
+    await dusk.until('laptop', 'connected');
+    expect((await dusk.call('POST', '/pair', { mode: 'direct', link: LAN + '/pair#token=' + studio.code })).status).toBe(200);
+    await dusk.until('studio', 'connected');
+    await dusk.environments.checkLocal();
+    expect([d.laptop.state.pairClientAsked, studio.state.codesTried.length]).toEqual([[], 1]);
+  });
+
+  it('takes the place of the one before on every address', async () => {
+    const { d, dusk, studio, first, pass } = await lastDays(3, undefined, [TAILSCALE, LAN]);
+    const sessions = new EnvironmentStore(dusk.store.db, d.dbPath);
+    const tokens = () => sessions.list().filter((host) => host.id === 'studio')
+      .flatMap((host) => host.routes.map((route) => sessions.session(host, route.kind).token));
+    await vi.waitFor(() => expect(tokens()).toEqual([first.token, first.token]), PATIENT);
+    await pass();
+    expect(studio.auth.token).not.toBe(first.token);
+    expect(tokens()).toEqual([studio.auth.token, studio.auth.token]);
+  });
+
+  it('lets the first list of its threads arrive, which would start over', async () => {
+    const { dusk, studio, pass, codes } = await lastDays();
+    const { until, settle } = held(), { sockets } = studio.state;
+    studio.state.shellGate = until;
+    studio.drop();
+    await vi.waitFor(() => expect(studio.state.sockets).toBe(sockets + 1), PATIENT);
+    await pass();
+    expect([(await dusk.stands('studio'))?.state, codes()]).toEqual(['connecting', 0]);
+    settle();
+    await dusk.until('studio', 'connected');
+    await pass();
+    expect(codes()).toBe(1);
+  });
+
+  it('waits for a machine that sleeps, and gets it once that is awake', async () => {
+    const { d, dusk, studio, pass, codes } = await lastDays();
+    // Nothing listens there, as while the machine sleeps, and the connection breaks.
+    await d.net.lead(TAILSCALE, { port: 1 });
+    studio.drop();
+    await dusk.until('studio', 'asleep');
+    await pass();
+    expect([d.laptop.state.pairClientAsked.length, codes()]).toEqual([1, 0]);
+    await d.net.lead(TAILSCALE, studio);
+    await dusk.call('POST', '/studio/probe');
+    await dusk.until('studio', 'connected');
+    await pass();
+    expect(codes()).toBe(1);
+    await dusk.until('studio', 'connected');
+  });
+
+  it('keeps the one it has when the machine falls asleep on the way', async () => {
+    const { d, dusk, studio, first, pass, codes } = await lastDays();
+    onCode(() => d.net.shut(TAILSCALE));
+    await pass();
+    d.net.open(TAILSCALE);
+    await dusk.call('POST', '/studio/probe');
+    await dusk.until('studio', 'connected');
+    expect([codes(), studio.auth.token]).toEqual([0, first.token]);
+  });
+
+  it('hands neither a code nor the session to another machine that took over the address meanwhile', async () => {
+    const { d, studio, first, pass, codes } = await lastDays();
+    const stranger = await standInT3('stranger', cleanup);
+    onCode(() => d.net.lead(TAILSCALE, stranger));
+    await pass();
+    expect(new Set(stranger.state.paths)).toEqual(new Set(['/.well-known/t3/environment']));
+    expect([codes(), stranger.state.codesTried, studio.auth.token]).toEqual([0, [], first.token]);
+  });
+
+  it.each<[string, (all: LastDays) => Promise<void>]>([
+    ['this device was disconnected', async ({ dusk }) => { await dusk.call('DELETE', '/laptop'); }],
+    ['this device is turned off', async ({ dusk }) => { await dusk.call('PATCH', '/laptop', { enabled: false }); }],
+    ['T3 is closed on this device', async ({ d, dusk }) => { d.runs(1024); await d.laptop.close(); await dusk.until('laptop', 'asleep'); }],
+    ['T3 here links to it no more', async ({ d, dusk }) => { d.laptop.state.links = []; await dusk.call('POST', '/probe-all'); }],
+    ['the link in T3 may do little', async ({ d, dusk }) => { d.laptop.state.links[0].access = 'read-only'; await dusk.call('POST', '/probe-all'); }],
+    ['the link in T3 has ended', async ({ d, dusk }) => { d.laptop.state.links[0].status = 'expired'; await dusk.call('POST', '/probe-all'); }],
+    ['T3 here cannot reach it', async ({ d, dusk }) => { d.laptop.state.links[0].status = 'unreachable'; await dusk.call('POST', '/probe-all'); }],
+  ])('asks T3 for nothing while %s', async (_, does) => {
+    const all = await lastDays();
+    await does(all);
+    await all.pass();
+    expect([all.d.laptop.state.pairClientAsked.length, all.codes()]).toEqual([1, 0]);
+    await all.goesOn();
+  });
+
+  it('that ran out comes back with a press alone', async () => {
+    const { d, dusk, pass, codes } = await lastDays();
+    d.net.shut(TAILSCALE);
+    later(4 * DAY * 1000);
+    d.net.open(TAILSCALE);
+    await dusk.call('POST', '/studio/probe');
+    await dusk.until('studio', 'refused');
+    await pass();
+    expect([d.laptop.state.pairClientAsked.length, codes()]).toEqual([1, 0]);
+    expect(await dusk.stands('studio')).toEqual({ state: 'refused', route: null, reason: 'Its T3 ended this connection.', fix: 'press' });
+    await dusk.press('studio');
+    await dusk.until('studio', 'connected');
+  });
+
+  it.each([
+    ['before that', 0],
+    ['before T3 there was handed the code', 0],
+    ['while T3 there made the next one', 1],
+  ])('that the person ended in T3 comes back with a press alone: %s', async (when, codesTried) => {
+    const { d, dusk, studio, first, pass, codes } = await lastDays();
+    const refused = { state: 'refused', route: null, reason: 'Its T3 ended this connection.', fix: 'press' };
+    if (when === 'before that') {
+      studio.endSessions(first);
+      await dusk.until('studio', 'refused');
+    } else if (codesTried) {
+      const { until, settle } = held();
+      studio.state.tradeGate = until;
+      void vi.waitFor(() => expect(codes()).toBe(1), { ...PATIENT, interval: 5 }).then(() => { studio.endSessions(first); settle(); });
+    } else onCode(() => studio.endSessions(first));
+    await pass();
+    await vi.waitFor(async () => expect(await dusk.stands('studio')).toEqual(refused), PATIENT);
+    // Not half a day later either, and not after a restart.
+    later(13 * 3600_000);
+    await pass();
+    await dusk.close();
+    const again = await d.open();
+    await again.until('laptop', 'connected');
+    await again.environments.checkLocal();
+    await again.until('studio', 'refused');
+    expect(codes()).toBe(codesTried);
+    studio.state.tradeGate = null;
+    await again.press('studio');
+    await again.until('studio', 'connected');
+  });
+
+  it.each([
+    ['T3 here is asked', 0],
+    ['T3 there makes the next one', 1],
+    ['T3 there says once more that it takes this one', 1],
+  ])('stays disconnected when the person disconnects it while %s', async (when, handedIn) => {
+    vi.spyOn(os, 'hostname').mockReturnValue('Laptop');
+    const { d, dusk, studio, pass, codes } = await lastDays();
+    // The next one has the name this computer goes by now.
+    vi.mocked(os.hostname).mockReturnValue('Workshop');
+    const notes: string[] = [];
+    const disconnect = async () => { notes.push((await dusk.call('DELETE', '/studio')).body.note); };
+    if (!handedIn) onCode(disconnect);
+    else if (when.endsWith('the next one')) {
+      const { until, settle } = held();
+      studio.state.tradeGate = until;
+      void vi.waitFor(() => expect(codes()).toBe(1), { ...PATIENT, interval: 5 }).then(disconnect).finally(settle);
+    } else {
+      const { verifySession } = transport;
+      vi.spyOn(transport, 'verifySession').mockImplementation(async (to, session, signal) => {
+        const scopes = await verifySession(to, session, signal);
+        if (codes() && session.token !== studio.auth.token && !notes.length) await disconnect();
+        return scopes;
+      });
+    }
+    await pass();
+    const laptop = `${BRAND.name} on Laptop`;
+    expect(notes).toEqual([revokeOn('Studio', handedIn ? `${laptop} or ${BRAND.name} on Workshop` : laptop)]);
+    expect(codes()).toBe(handedIn);
+    await pass();
+    expect(await dusk.environment('studio')).toBeUndefined();
+    await dusk.close();
+    expect(await (await d.open()).environment('studio')).toBeUndefined();
+  });
+
+  it('stays turned off when the person turns the machine off meanwhile', async () => {
+    const { dusk, studio, pass } = await lastDays();
+    onCode(() => dusk.call('PATCH', '/studio', { enabled: false }));
+    const { sockets } = studio.state;
+    await pass();
+    expect(await dusk.stands('studio')).toMatchObject({ state: 'off' });
+    expect(studio.state.sockets).toBe(sockets);
+    await dusk.call('PATCH', '/studio', { enabled: true });
+    await dusk.until('studio', 'connected');
+  });
+
+  it('gives way to a press that allows replies', async () => {
+    const { d, dusk, studio, pass, codes } = await lastDays(3, REPLIES.slice(0, 1));
+    const { until, settle: go } = held();
+    onCode(() => until);
+    const passed = pass();
+    await vi.waitFor(() => expect(d.laptop.state.pairClientAsked).toHaveLength(1), PATIENT);
+    await dusk.press('studio');
+    await dusk.until('studio', 'connected');
+    go();
+    await passed;
+    expect([codes(), studio.auth.scopes]).toEqual([1, [...REPLIES, 'relay:read']]);
+    await dusk.until('studio', 'connected');
+  });
+
+  it('is left to a press that runs', async () => {
+    const { d, dusk, pass, codes } = await lastDays(3, REPLIES.slice(0, 1));
+    const { until, settle } = held();
+    onCode(() => until);
+    await dusk.press('studio');
+    await vi.waitFor(() => expect(d.laptop.state.pairClientAsked).toHaveLength(1), PATIENT);
+    await pass();
+    expect([d.laptop.state.pairClientAsked.length, codes()]).toEqual([1, 0]);
+    settle();
+    await dusk.until('studio', 'connected');
+    expect(codes()).toBe(1);
+  });
+
+  it('is listed twice by T3 there until the one before is over, and a disconnect names both', async () => {
+    vi.spyOn(os, 'hostname').mockReturnValue('Laptop');
+    const { dusk, pass } = await lastDays();
+    vi.mocked(os.hostname).mockReturnValue('Workshop');
+    await pass();
+    await dusk.until('studio', 'connected');
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(revokeOn('Studio', `${BRAND.name} on Workshop or ${BRAND.name} on Laptop`));
   });
 });
 

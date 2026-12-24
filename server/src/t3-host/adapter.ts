@@ -355,6 +355,34 @@ export class T3HostAdapter {
     return this.sessions()[0] ?? null;
   }
 
+  /**
+   * The address in use and its session, while this is another machine that is connected, T3 gave that address for it, and
+   * the session ends within `ms`.
+   */
+  endingWithin(ms: number): { to: Target; session: AuthSession } | null {
+    const route = this.active;
+    if (!this.connected || !route || this.here || !this.sessionEndsWithin(route.kind, ms)) return null;
+    // One that came with a pasted link alone gets no code.
+    if (!this.addresses().some((to) => to.origin === route.origin)) return null;
+    try {
+      return { to: this.address(route), session: this.store.session(this.host, route.kind) };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Goes over to the next session on every address, once this machine's T3 is known to take it. With it stay the names of
+   * T3's other entries, now also of the session before. The connection starts over at once: the one that T3 shows as
+   * connected is then the one whose end ends this app's access.
+   */
+  renew(session: AuthSession) {
+    const kinds = this.host.routes.filter((r) => r.mode === 'rpc').map((r) => r.kind);
+    this.store.pair(this.host, kinds, { ...session, earlier: this.entries(session.token) });
+    this.disconnect();
+    this.manager.select();
+  }
+
   /** Every address T3 gave for this machine, once each, https before plain http. */
   private addresses(): Target[] {
     const all = [...this.given.values()].flat();

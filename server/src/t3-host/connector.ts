@@ -8,13 +8,14 @@ import { discoverLocal, localCredentialProblem, type Linked, type T3HostAdapter 
 import { usableTargets, type Target } from './address.js';
 import { LinkAsker, LinkRefused, type Refusal } from './pair-client.js';
 import { standby } from './route-manager.js';
-import { describe, exchange } from './transport.js';
+import { describe, exchange, verifySession } from './transport.js';
 import { AuthError, HostError, MACHINE_SCOPES, routeOrder, type AuthSession, type Descriptor, type RouteKind } from './types.js';
 
 /*
  * One press connects a machine: this device through its own `t3` command, and a machine its T3 links
  * to through T3's link. A press runs here and not in the request, so a reload, a second window and
- * Connections all show how it stands, and what went wrong stays until something changes.
+ * Connections all show how it stands, and what went wrong stays until something changes. T3 lets a
+ * connection live for a month, so in its last days the same way gets a machine the next one.
  */
 
 /** What a machine's row says, and what puts it right. */
@@ -98,7 +99,15 @@ type Failure = Pick<MachineConnection, 'state' | 'reason' | 'fix'>;
 const unanswered = (error: unknown) =>
   !(error instanceof HostError) || (error instanceof LinkRefused && error.refusal === 'unreachable');
 
-interface Attempt {
+/** What goes the way of T3's link: a press or a renewal. */
+interface Run {
+  /** Ends it when the machine is disconnected or paired another way meanwhile. It then stores nothing. */
+  cut: AbortController;
+  /** It handed that machine its code and holds no session for it yet, so the T3 there may have let this app in. */
+  traded: boolean;
+}
+
+interface Attempt extends Run {
   label: string;
   /** When it ended, while it is one that failed. */
   endedAt: number;
@@ -112,10 +121,6 @@ interface Attempt {
   news: Set<string>;
   /** Tailscale ran on this device when its last try began. */
   onTailscale: boolean;
-  /** Ends the press when the machine is disconnected or paired another way meanwhile. It then stores nothing. */
-  cut: AbortController;
-  /** The press handed that machine its code and holds no session for it yet, so the T3 there may have let this app in. */
-  traded: boolean;
   done: Promise<void>;
 }
 
@@ -153,11 +158,24 @@ export const PRESS_BOUNDS = {
   atOnce: 10,
 };
 
+/** When a machine that is connected gets its next session. */
+const RENEWAL = {
+  /** Once the one it has ends sooner than this. T3 gives each 30 days. */
+  lastMs: 7 * 86_400_000,
+  /** The least time between two tries, because T3 there lists the session of each, also when nobody uses it. */
+  againMs: 86_400_000,
+  /** The same after one that nobody answered. It leaves nothing there. */
+  soonMs: 3_600_000,
+};
+
 const connecting: MachineConnection = { state: 'connecting', route: null, reason: null, fix: null };
 const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms).unref(); });
 
 export class Connector {
   private attempts = new Map<string, Attempt>();
+  /** The renewals that run, and when each machine may be tried again. A machine's row says nothing of them. */
+  private renewals = new Map<string, Run>();
+  private renewAgain = new Map<string, number>();
   private running = 0;
   /** Presses that wait for one that runs to end. */
   private queue: (() => void)[] = [];
@@ -178,8 +196,8 @@ export class Connector {
     return id === this.deps.config.t3EnvironmentId ? '' : id;
   }
 
-  private limit(ms: number, press?: Attempt) {
-    return AbortSignal.any([this.deps.closing, AbortSignal.timeout(ms), ...press ? [press.cut.signal] : []]);
+  private limit(ms: number, run?: Run) {
+    return AbortSignal.any([this.deps.closing, AbortSignal.timeout(ms), ...run ? [run.cut.signal] : []]);
   }
 
   /** What T3 says about a machine, with the status it gives or another one. */
@@ -246,14 +264,15 @@ export class Connector {
 
   /**
    * Forgets a press on a machine that was paired another way or disconnected. One that runs is cut off
-   * and stores nothing. True when the T3 there may have let this app in for it already.
+   * and stores nothing, and so is a renewal. True when the T3 there may have let this app in for it already.
    */
   forget(id: string): boolean {
-    const attempt = this.attempts.get(this.key(id));
-    this.attempts.delete(this.key(id));
-    if (!attempt || attempt.failure) return false;
-    attempt.cut.abort();
-    return attempt.traded;
+    const key = this.key(id);
+    const attempt = this.attempts.get(key), renewal = this.renewals.get(key);
+    this.attempts.delete(key);
+    const cut = [attempt?.failure ? undefined : attempt, renewal];
+    for (const run of cut) run?.cut.abort();
+    return cut.some((run) => run?.traded);
   }
 
   /**
@@ -264,6 +283,8 @@ export class Connector {
     const key = this.key(id);
     const running = this.attempts.get(key);
     if (running && !running.failure) return running.done;
+    // A renewal gives a machine no more than it had. A press may.
+    this.renewals.get(key)?.cut.abort();
     const attempt: Attempt = {
       label: this.deps.machine(id)?.host.name ?? this.deps.link(id)?.label ?? label,
       endedAt: 0, failure: null, unanswered: false, hereRun: '', news: new Set(), onTailscale: false,
@@ -342,18 +363,22 @@ export class Connector {
     return this.deps.machine(this.deps.config.t3EnvironmentId);
   }
 
-  /** Pairs a machine through T3's link: a code made for this press alone, used once, where T3 said the machine is. */
-  private async connectLinked(id: string, attempt: Attempt) {
+  /** What T3 here gives for a machine it links to: a code made for this one use, and where that machine is. */
+  private async code(id: string, run: Run) {
     const { config } = this.deps;
     const problem = localCredentialProblem(config);
     if (problem) throw problem;
-    const local = await discoverLocal(config, this.limit(PRESS_BOUNDS.reachMs, attempt)).catch((error: unknown) => {
+    const local = await discoverLocal(config, this.limit(PRESS_BOUNDS.reachMs, run)).catch((error: unknown) => {
       // Another profile's T3 says so itself. Anything else is a T3 that does not run here.
       throw error instanceof HostError && error.status === 409 ? error : new HostError(SAY.local, 503);
     });
-    const { credential, urls } = await this.asker.code(
-      { target: local.target, environmentId: local.info.environmentId }, id, this.limit(PRESS_BOUNDS.askMs, attempt));
-    const targets = usableTargets([...urls, ...this.deps.link(id)?.targets.map((to) => to.origin) ?? []], config.allowInsecureLan)
+    return this.asker.code({ target: local.target, environmentId: local.info.environmentId }, id, this.limit(PRESS_BOUNDS.askMs, run));
+  }
+
+  /** Pairs a machine through T3's link: a code made for this press alone, used once, where T3 said the machine is. */
+  private async connectLinked(id: string, attempt: Attempt) {
+    const { credential, urls } = await this.code(id, attempt);
+    const targets = usableTargets([...urls, ...this.deps.link(id)?.targets.map((to) => to.origin) ?? []], this.deps.config.allowInsecureLan)
       .sort((a, b) => routeOrder.indexOf(a.kind) - routeOrder.indexOf(b.kind) || Number(b.origin.startsWith('https:')) - Number(a.origin.startsWith('https:')));
     if (!targets.length) throw new HostError(SAY.address, 409);
     const reached = await this.reach(targets, id);
@@ -376,6 +401,51 @@ export class Connector {
       }
     }
     throw last;
+  }
+
+  /** Whether T3 here can give a code for this machine now, no press is about to connect it, and the last try is long enough ago. */
+  private mayRenew(id: string): boolean {
+    const link = this.deps.link(id), attempt = this.attempts.get(id);
+    // The person who disconnected this device wants its T3 left alone.
+    const here = this.deps.machine(this.deps.config.t3EnvironmentId)?.status === 'online';
+    return here && this.again(id, false) === 'press' && link?.status !== 'unreachable' && link?.status !== 'expired'
+      && (!attempt || attempt.failure !== null) && Date.now() >= (this.renewAgain.get(id) ?? 0);
+  }
+
+  /**
+   * Gets a machine that is connected its next session in the last days of the one it has, so that nobody has to press
+   * again each month. It goes the way of a press, through T3's link, and over the address in use. What the person decided
+   * stands. The next session may do what this one may, and no more. T3 there must still take this one right before it is
+   * handed the code, and once more after, because one that was ended there comes back with a press alone. This one stays in
+   * use until T3 there takes the next. A try that fails changes nothing and says nothing, and another follows later.
+   */
+  async renew(machine: T3HostAdapter): Promise<void> {
+    const { id } = machine.host;
+    const inUse = machine.endingWithin(RENEWAL.lastMs);
+    if (!inUse || !this.mayRenew(id)) return;
+    const { to, session } = inUse;
+    const run: Run = { cut: new AbortController(), traded: false };
+    const allows = (one: AuthSession) => verifySession(to, one, this.limit(PRESS_BOUNDS.reachMs, run));
+    this.renewals.set(id, run);
+    this.renewAgain.set(id, Date.now() + RENEWAL.againMs);
+    try {
+      const { credential } = await this.code(id, run);
+      await describe(to, this.limit(PRESS_BOUNDS.reachMs, run), id);
+      const now = await allows(session);
+      const rights = MACHINE_SCOPES.filter((scope) => now.includes(scope));
+      run.traded = true;
+      const next = await exchange(to, credential, this.limit(PRESS_BOUNDS.reachMs + 3_000, run), rights);
+      const given = await allows(next);
+      if (!given.every((scope) => now.includes(scope)) || !rights.every((scope) => given.includes(scope))) return;
+      await allows(session);
+      run.cut.signal.throwIfAborted();
+      machine.renew(next);
+    } catch (error) {
+      // The machine goes on with the session it has.
+      if (!run.traded && unanswered(error)) this.renewAgain.set(id, Date.now() + RENEWAL.soonMs);
+    } finally {
+      this.renewals.delete(id);
+    }
   }
 
   /**

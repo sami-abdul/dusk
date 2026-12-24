@@ -63,3 +63,9 @@
 - [x] 9.2 A disconnect and the removal name the entries to revoke as T3 lists them
 - [x] 9.3 The stand-in for T3 keeps a client's name as T3 does, and the checks that run on real T3 servers ask for it
 - [x] 9.4 T3's own list on two linked T3 servers, connected with a press and with a link, before and after
+
+## 10. A connection is renewed before it ends
+
+- [x] 10.1 In the last seven days the next session is got the way of a press, with the same permissions, and takes the place of the one in use once that machine takes it
+- [x] 10.2 One that ended, was revoked in T3 or was disconnected stays so, also when that happens during a renewal
+- [ ] 10.3 The same on real linked T3 servers: renewed, revoked before and during it, asleep and back, and T3 here closed
