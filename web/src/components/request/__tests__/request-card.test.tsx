@@ -1,6 +1,7 @@
-import { act, useState, type ComponentProps } from 'react';
+import { act, useState, type ComponentProps, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CardQuestion } from '@dusk/shared/t3-asks';
 import { PromptComposer, type PromptComposerProps } from '@/components/composer/PromptComposer';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { draftStorageKey } from '@/components/decision/logic';
@@ -8,6 +9,8 @@ import type { DecisionDraftState } from '@/components/decision/useDecisionDraft'
 import { AnswerInComms } from '@/components/inbox/AnswerInComms';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { InboxQueue } from '@/components/inbox/InboxQueue';
+import type { QuestionFormProps } from '@/components/inbox/QuestionForm';
+import { T3Question } from '@/components/inbox/T3Question';
 import { clearThreadTimelineCache } from '@/components/inbox/useThreadTimeline';
 import { InboxView } from '@/components/InboxView';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
@@ -235,6 +238,19 @@ describe('The card of an agent', () => {
     await press(page);
     expect(sent).toMatchObject([{ to: '/api/cards/card-ask/reply', body: { message: 'The one of Monday.', expectedAskMessageId: 'message-ask' } }]);
     expect(sent[0].body).not.toHaveProperty('tasks');
+  });
+
+  it('sends the answer to a question of T3 to the ask too, and its notice leads to the card', async () => {
+    const question = { requestId: 'request-1', mark: 'mark-1', questions: [{ id: 'q', question: 'Which branch?', options: [{ label: 'main' }], picksMany: false }] } as unknown as CardQuestion;
+    const page = await open(cardAtWork({ state: 'asks', ask: ownAsk({ items: [], askMessageId: null, metadata: { t3Question: question } }) }));
+    const [chat] = findAll(page.view(), (el) => typeof el.props.renderBody === 'function');
+    const body = (chat.props.renderBody as (message: object) => ReactElement<ComponentProps<typeof T3Question>>)({ id: 'ask', variant: 'ask' });
+    const form = (T3Question(body.props) as ReactElement<QuestionFormProps>).props;
+    expect(form.draftKey).toContain('card-ask');
+    answer = () => taken(cardAtWork());
+    await act(async () => form.onSend({ q: { picks: [0], own: null } }));
+    expect(sent).toEqual([{ to: '/api/cards/card-ask/answer', body: expect.objectContaining({ requestId: 'request-1', mark: 'mark-1' }) }]);
+    expect(vi.mocked(toastModule.toast.success).mock.calls).toMatchObject([['Answer sent', { data: { cardId: 'card-due' } }]]);
   });
 
   it('loads all that the agent got when somebody opens it', async () => {

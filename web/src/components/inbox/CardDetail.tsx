@@ -1147,7 +1147,7 @@ export function CardDetail({
                   <DraftEditor value={draftText} original={originalDraft} onChange={setDraftText} label="Editable outbound draft" />
                 </div>
               ) : message.variant === 'ask' && question && (open || question.told?.length) ? (
-                <T3Question card={asked} question={question} online={online} onSnapshot={onSnapshot} />
+                <T3Question card={asked} askId={request?.ask?.id} question={question} online={online} onSnapshot={onSnapshot} />
               ) : message.variant === 'ask' && signIn && (open || signIn.words) ? (
                 <T3SignIn card={asked} signIn={signIn} online={online} />
               ) : undefined

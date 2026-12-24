@@ -181,6 +181,15 @@ export function noteMachines(cards: readonly InboxCard[]): void {
   hurry();
 }
 
+/** The words that started an agent are there once the server says how that one stands, also when the answer to them got lost. */
+export function noteStarted(cards: readonly InboxCard[]): void {
+  for (const { request } of cards) {
+    if (!request || request.state === 'starting' || request.state === 'away') continue;
+    const message = outgoing().find(({ id }) => id === request.press);
+    if (message && !underWay(message)) noteArrival(message, request.messageId);
+  }
+}
+
 /** Sends as long as the page is let in, whichever of its views is open. Returns how to stop. */
 export function startSending(take: (snapshot: DashboardSnapshot) => void): () => void {
   takeOverOldOutbox();

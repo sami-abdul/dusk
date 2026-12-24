@@ -56,11 +56,11 @@ function lockManager() {
 async function openWindow() {
   vi.resetModules();
   const store = await import('@/lib/outgoing');
-  const { noteMachines, startSending } = await import('@/lib/sending');
+  const { noteMachines, noteStarted, startSending } = await import('@/lib/sending');
   const { cardToast } = await import('@/lib/cardToast');
   const shown: DashboardSnapshot[] = [];
   const stop = startSending((snapshot) => shown.push(snapshot));
-  return { ...store, noteMachines, startSending, stop, shown, toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
+  return { ...store, noteMachines, noteStarted, startSending, stop, shown, toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
 }
 type Page = Awaited<ReturnType<typeof openWindow>>;
 
@@ -285,6 +285,23 @@ describe('a message from the Inbox', () => {
     write(page, 'Close them', start);
     await pass();
     expect(page.toast.error.mock.calls.map(([said]) => said)).toEqual(['Your words were not sent', 'Your words may have arrived']);
+  });
+
+  it('has arrived once the server says how the agent stands that it started, also when no answer said so', async () => {
+    answers = [() => 'silence', away];
+    const page = await openWindow();
+    const id = write(page, 'Close them');
+    write(page, 'Yes', { cardId: 'other' });
+    const news = (state: string) => page.noteStarted([{ request: { press: id, state, messageId: 'message-1' } }, {}] as never[]);
+    await pass();
+    // While its try is under way, that one brings the answer.
+    news('working');
+    await pass(60_000);
+    // Nobody knows yet whether T3 made the thread.
+    for (const state of ['starting', 'away']) news(state);
+    expect(waiting(page)).toEqual(['Close them']);
+    news('answered');
+    expect([waiting(page), page.arrived().map(({ messageId }) => messageId)]).toEqual([[], [`t3-${requests[1].clientRequestId}`, 'message-1']]);
   });
 
   it('goes to the card of the ask that stands in another card, one at a time with that one', async () => {
