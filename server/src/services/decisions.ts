@@ -34,8 +34,10 @@ export interface DecisionRequestPayload {
   expectedAskMessageId?: string | null;
   /** The items that the person answered in the note, so the message has their answers already. Never from a page. */
   typed?: readonly number[];
-  /** The note has a line for an item that only a plan can read, such as "Move to Tuesday next week". Never from a page. */
-  toRead?: boolean;
+  /** The items that the person moves to another day with the words of their answer. They stay open. Never from a page. */
+  moved?: readonly number[];
+  /** The items that the words of the message are read for, such as "Move the others to Tuesday next week". Never from a page. */
+  toRead?: readonly number[];
 }
 
 type DecisionProgress = StoredAnsweredDecisionsState & { revisions: Record<string, string> };
@@ -261,7 +263,7 @@ export function mergeDecisionProgress(
     if (selected.items[index]) {
       items[index] = selected.items[index];
       delete moved[index];
-    } else delete items[index]; // Deferred or waiting for the operator. A day that they gave it stays.
+    } else delete items[index]; // Deferred, moved or waiting for the operator. A day that they gave it stays.
     // Only an entirely unversioned, never-answered flow can stay in legacy mode.
     if (!items[index] && unversionedSelection(payload, selection) &&
         (!current.revisions[index] || legacyPending.has(index))) {
@@ -535,7 +537,9 @@ export function validateAndComposeDecisions(
       line = d.expectedDefaultAction ? `${numPrefix}Approved: ${storedText}` : `${numPrefix}${storedText}`;
     } else if (d.choice === 'override') {
       storedText = (d.overrideText ?? '').trim();
-      line = payload.typed?.includes(d.index) ? '' : numPrefix ? `${numPrefix}Answer: ${storedText}` : storedText;
+      // A line that moves its item says so from its first word, for every Dusk that reads the thread.
+      const says = payload.moved?.includes(d.index) ? '' : 'Answer: ';
+      line = payload.typed?.includes(d.index) ? '' : numPrefix ? `${numPrefix}${says}${storedText}` : storedText;
     } else if (d.choice === 'done') {
       // With the word that the agent asked for. One of several steps never goes out as "I did it", which another server
       // that reads the thread takes for all of them.
@@ -551,8 +555,11 @@ export function validateAndComposeDecisions(
 
     if (line) summaryLines.push(line);
 
-    selected.revisions[d.index] = nowIso;
-    if (d.choice !== 'hold' && !d.awaitOperator && !(d.choice === 'offered' && d.offered === 'missing')) {
+    // Words that are read for it are from when it was pressed, and a later press would count more than they do.
+    const before = Date.parse(previous.revisions[d.index] ?? '') || 0;
+    selected.revisions[d.index] = payload.toRead?.includes(d.index) && pressedAt !== null
+      ? new Date(Math.min(answeredAtMs, Math.max(pressedAt, before + 1))).toISOString() : nowIso;
+    if (!payload.moved?.includes(d.index) && d.choice !== 'hold' && !d.awaitOperator && !(d.choice === 'offered' && d.offered === 'missing')) {
       selected.items[d.index] = {
         choice: d.choice,
         text: storedText,
