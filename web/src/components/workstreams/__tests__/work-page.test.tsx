@@ -163,6 +163,13 @@ describe('what stands above and in place of the list', () => {
     expect(told({})).not.toContain('still being read');
   });
 
+  it('says when the tools were last read, and nothing of that while none is connected', () => {
+    expect(told({})).toContain('|Last checked 3 min ago|Check now|');
+    expect(told({}, { syncedAt: null })).toContain('|Not checked yet|Check now|');
+    // The threads of T3 come by themselves
+    expect(told({}, { configured: [], syncedAt: null })).not.toMatch(/checked|Check now/);
+  });
+
   it('shows the first look, and what to do when it found nothing', () => {
     const none = answer([], []);
     const first = page({ ...none, finding: { ...none.finding, state: 'reading', by: null } });
@@ -171,8 +178,10 @@ describe('what stands above and in place of the list', () => {
     expect(first).not.toContain('role="tab"');
     const empty = told({}, { configured: [] }, none);
     expect(empty).toContain('|No workstreams yet|Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.|');
-    expect(empty).toContain('|Connect a tool|');
+    expect(empty).toContain('|Connect a tool|Look again|');
     expect(told({}, {}, none)).not.toContain('Connect a tool');
+    // Nothing is connected, so there was nothing to look at either
+    expect(told({ state: 'never', by: null, foundAt: null }, { configured: [], syncedAt: null }, none)).toContain('|No workstreams yet|Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.|Connect a tool|Look now|');
   });
 });
 
@@ -284,4 +293,9 @@ it('shows what belongs to no workstream in steps, in the order of the server, wi
   expect(text(html)).toMatch(/Tasks 120.*Pull requests 125/);
   expect(text(html)).toContain('|Waits on you|1|Review: Build tools|');
   expect(html).toContain('Search what belongs to no workstream in Northwind');
+
+  // What the page's search found goes on here, on the tab that has it
+  const sought = text(renderToStaticMarkup(<GroupPanel group={of} detail={detail} failed={false} onRetry={vi.fn()} nowMs={NOW} sought={{ words: 'change 124' }} />));
+  expect(sought).toMatch(/\|Tasks 0\|.*\|Pull requests 2\|/);
+  expect(sought).toContain('|Found|2|Change 123|');
 });
