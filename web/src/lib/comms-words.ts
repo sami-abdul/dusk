@@ -206,6 +206,7 @@ function restingLine(item: CommsItem | null, name: string, nowMs: number): strin
     case 'archive_backfill': return `Older messages, the last one came ${when}.`;
     case 'bridge_stub': return `A system notice came ${when}. It needs no answer.`;
     case 'handled_by_team': return `A teammate answered. The last message came ${when}.`;
+    case 'for_someone_else': return `The last message came ${when}. It was for somebody else.`;
     case 'resolved_by_reconciler': return `It was answered already. The last message came ${when}.`;
     default: return `The last message came ${when}.`;
   }
