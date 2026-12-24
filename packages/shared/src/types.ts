@@ -410,6 +410,38 @@ export interface AutomationRunRecord {
   effort: string | null;
 }
 
+/** A card as it was, and how it has to stand now for that to come back. */
+export interface CardStateSnapshot {
+  id: string;
+  status: CardStatus;
+  snoozedUntil: string | null;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+  expectedStatus?: CardStatus;
+  expectedSnoozedUntil?: string | null;
+  expectedResolutionNote?: string | null;
+  expectedAskMessageId?: string | null;
+}
+
+/**
+ * What keeps tidying from doing all it could: it is paused or off, no plan is picked, none of the plans has
+ * room, or every part of it is turned off.
+ */
+export type TidyingHold = 'pause' | 'off' | 'pick' | 'room' | 'parts';
+
+/** What came of a run of everything, as the notice after "Tidy now" says it. */
+export interface TidyingOutcome {
+  /** The cards it closed, as they were, for "Undo". */
+  closed: CardStateSnapshot[];
+  /** What else it did, in sentences. Empty when that was nothing. */
+  did: string;
+  /** Why a part did not get to its end, in sentences. Empty when all did. */
+  unfinished: string;
+  hold: TidyingHold | null;
+  /** Tidying ran already, so this run did nothing. */
+  already?: true;
+}
+
 export interface AutomationSettingsState {
   enabled: boolean;
   provider: string;
@@ -492,6 +524,8 @@ export interface DashboardSnapshot {
   t3?: T3Health;
   /** Set while the plan picked for tidying cannot run. */
   tidyingFault?: TidyingFault;
+  /** Set while tidying runs, whoever started it: this window, another one or the clock. */
+  tidying?: true;
   subscriptions: SubscriptionStatus[];
   trackers: TrackerItem[];
   rules: PreferenceRule[];

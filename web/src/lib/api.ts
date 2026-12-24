@@ -1,6 +1,6 @@
 import { pr11Api } from './pr11-api';
 import { NoAnswerError, reach } from './reach';
-import type { CardQuestion, DecisionSelection, HealthResponse, ReplyFailure, T3Drafts } from '@dusk/shared';
+import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, ReplyFailure, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
@@ -419,17 +419,7 @@ export function mediaUrl(path: string): string {
   return `/api/media?path=${encodeURIComponent(path)}`;
 }
 
-export interface CardStateSnapshot {
-  id: string;
-  status: CardStatus;
-  snoozedUntil: string | null;
-  resolvedAt: string | null;
-  resolutionNote: string | null;
-  expectedStatus?: CardStatus;
-  expectedSnoozedUntil?: string | null;
-  expectedResolutionNote?: string | null;
-  expectedAskMessageId?: string | null;
-}
+export type { CardStateSnapshot };
 
 export interface ExpectedCardState {
   status: CardStatus;

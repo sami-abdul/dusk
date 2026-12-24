@@ -1,5 +1,5 @@
 import type { Store } from '../db.js';
-import type { InboxCard } from '../types.js';
+import type { CardStateSnapshot, InboxCard } from '../types.js';
 import { classifyDefaultAction } from '../collectors/t3.js';
 import { keeping, withoutLongBlanks } from '../long-texts.js';
 
@@ -579,11 +579,19 @@ export function cardResolutions<T extends Candidate>(
   return result;
 }
 
-export function reconcileCards(store: Store, snapshots?: ReadonlyMap<string, PullRequestState[]>): number {
+/** Closes a card, and gives back what "Undo" needs to put it where it was. */
+export function putAway(store: Store, card: InboxCard, resolutionNote: string): CardStateSnapshot {
+  store.updateCardStatus(card.id, 'done', { resolutionNote });
+  return {
+    id: card.id, status: card.status, snoozedUntil: card.snoozedUntil ?? null, resolvedAt: card.resolvedAt ?? null,
+    resolutionNote: card.resolutionNote ?? null, expectedStatus: 'done', expectedSnoozedUntil: null, expectedResolutionNote: resolutionNote,
+  };
+}
+
+/** Closes what the fixed rules find to be over, and says which cards those were. */
+export function reconcileCards(store: Store, snapshots?: ReadonlyMap<string, PullRequestState[]>): CardStateSnapshot[] {
   const decisions = [...cardResolutions(store.listCards('open'), snapshots)].filter(([card]) => !card.reopenedAt);
-  for (const [card, reason] of decisions) {
-    store.updateCardStatus(card.id, 'done', { resolutionNote: reason });
-  }
-  if (decisions.length) store.reconcileWorkstreamsFromOpenCards();
-  return decisions.length;
+  const closed = decisions.map(([card, reason]) => putAway(store, card, reason));
+  if (closed.length) store.reconcileWorkstreamsFromOpenCards();
+  return closed;
 }
