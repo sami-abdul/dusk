@@ -8,10 +8,7 @@ export function asCollectedText(text: string): string {
   return Array.from(text.slice(0, 20_000)).slice(0, 10_000).join('') + GAP + Array.from(text.slice(-27_000)).slice(-13_500).join('');
 }
 
-/** Whether `text` is all of the message that a card shows as `shown`, with the same start and the same end. */
-export function isWholeOf(text: string, shown: string): boolean {
-  const [whole, parts] = [text.trim(), shown.trim().split(GAP)];
-  // The message can hold the words of the gap itself, so any of them can be the one that was put there.
-  return whole === shown.trim() || parts.some((_, i) => i > 0
-    && whole.startsWith(parts.slice(0, i).join(GAP)) && whole.endsWith(parts.slice(i).join(GAP)));
-}
+/** The longest text that one message brings to a page. Of a longer one it has the start and the end, where the question is. */
+const WHOLE_TEXT = 500_000;
+export const asWholeText = (text: string): string =>
+  (text.length > WHOLE_TEXT ? text.slice(0, WHOLE_TEXT / 2) + GAP + text.slice(-WHOLE_TEXT / 2) : text);

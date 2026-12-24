@@ -513,15 +513,15 @@ export function useThreadTimeline(
     await controllerRef.current?.loadEarlier();
   }, []);
 
-  /** The whole text of a message the list returned cut short. */
-  const loadFull = useCallback(
-    async (messageId: string): Promise<string> => {
+  /** A message the list returned cut short, with its whole text. */
+  const loadMessage = useCallback(
+    async (messageId: string): Promise<ThreadMessageItem> => {
       if (!threadId) throw new Error('This card has no thread');
-      const res = await api.getThreadMessage(threadId, messageId);
-      return res.message.text;
+      return (await api.getThreadMessage(threadId, messageId)).message;
     },
     [threadId]
   );
+  const loadFull = useCallback(async (messageId: string) => (await loadMessage(messageId)).text, [loadMessage]);
 
   return {
     messages: snapshot.messages,
@@ -536,6 +536,7 @@ export function useThreadTimeline(
     refresh,
     retry,
     loadEarlier,
+    loadMessage,
     loadFull,
   };
 }

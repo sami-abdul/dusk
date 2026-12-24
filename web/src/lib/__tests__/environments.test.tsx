@@ -1,7 +1,7 @@
 import { act, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { REPLY_MAX_CHARS, type PairRequest, type SetupMapMachine } from '@dusk/shared';
+import { askTextHash, REPLY_MAX_CHARS, type PairRequest, type SetupMapMachine } from '@dusk/shared';
 import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
 import { LinkedReply } from '@/components/environments/EnvironmentCard';
 import { EnvironmentsListView, MachineButton, type Controls } from '@/components/environments/EnvironmentsListView';
@@ -601,8 +601,10 @@ describe('a card from another machine', () => {
       expect(page.markup()).toContain('Reply sent to Studio.');
     });
 
-    it('look again when the server says that the question changed, and send the text for what is read then', async () => {
-      const asks = (about: string) => askCard({}, { body: about + '\n\nChoose a colour' });
+    it.each<[string, (about: string) => InboxCard]>([
+      ['', (about) => askCard({}, { body: about + '\n\nChoose a colour' })],
+      [' in the middle, which its card leaves out', (about) => askCard({ textHash: sha256Hex(about) })],
+    ])('look again when the server says that the question changed%s, and send the text for what is read then', async (_, asks) => {
       const [before, after] = [asks('It is for the shop.'), asks('It is for the other shop.')];
       const says = 'The agent changed this question. Read it again, then answer.';
       const { page, sent, now, shown } = await opened([json({ error: says, repeat: false, mayHaveArrived: false }, 409),
@@ -615,7 +617,7 @@ describe('a card from another machine', () => {
       expect(page.markup()).toContain(says);
       expect(box(page)).toMatchObject({ value: 'Blue', readOnly: false });
       await send(page, 'Send again');
-      expect(sent.map(({ message, expectedTextHash }) => [message, expectedTextHash])).toEqual([before, after].map(({ body }) => ['Blue', sha256Hex(body)]));
+      expect(sent.map(({ message, expectedTextHash }) => [message, expectedTextHash])).toEqual([before, after].map((card) => ['Blue', askTextHash(card)]));
     });
 
     it.each([

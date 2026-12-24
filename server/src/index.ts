@@ -4,7 +4,7 @@ import { REWORDED } from './t3-host/asks.js';
 import { whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
 import { replyIds, type ReplyIds } from './t3-host/reply-ids.js';
-import { HostError, UnknownOutcome } from './t3-host/types.js';
+import { HostError, textHash, UnknownOutcome } from './t3-host/types.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canCheckAgain, isHostAlert, onlyClosesByItself } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
-import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash, sha256Hex } from '@dusk/shared/decisions';
+import { askTextHash, matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from '@dusk/shared/decisions';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
 import { consentFor, KEEP_NOTHING_HEADER, type ReplyFailure } from '@dusk/shared/types';
 import {
@@ -1669,7 +1669,7 @@ export async function createApp(opts?: {
     if (closedByThread(card)) return refused(whyClosed(card.resolutionNote, source.environmentName));
     if (source.request) return refused(T3_ASKS, { requiresT3Action: true, threadLink: card.threadLink });
     // The agent can change its question in place, and a page may not have heard of it.
-    if (expectedTextHash !== undefined && sha256Hex(card.body) !== expectedTextHash) return refused(whyClosed(REWORDED, source.environmentName));
+    if (expectedTextHash !== undefined && askTextHash(card) !== expectedTextHash) return refused(whyClosed(REWORDED, source.environmentName));
     if (attachments?.length && source.environmentId !== config.t3EnvironmentId) {
       return refused(`Files stay on this computer. Send your answer to ${source.environmentName} without them.`);
     }
@@ -4046,7 +4046,7 @@ export async function createApp(opts?: {
       return reply.code(404).send({ error: 'Message not found' });
     }
     reply.header('Cache-Control', 'private, no-store');
-    return { ok: true, threadId, message };
+    return { ok: true, threadId, message: { textHash: textHash(message.text), ...message } };
   });
 
   app.post('/api/threads/:threadId/settle', async (req, reply) => {

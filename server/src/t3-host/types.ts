@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import {
   ROUTE_KINDS, type EnvironmentPatch, type EnvironmentRoute, type HostStatus, type PairRequest, type RouteHealth,
@@ -89,6 +89,8 @@ const spoken = z.string().transform(hide);
 /** Marks a text by its very words. The key is new with each start, so the mark tells nobody what is hidden in it. */
 const wordsKey = randomBytes(32);
 const wordsOf = (text: string) => createHmac('sha256', wordsKey).update(text).digest('hex');
+/** Names all the words of a message, as they are shown here. A card and a page have only a part of a very long one. */
+export const textHash = (text: string) => createHash('sha256').update(text.trim()).digest('hex');
 
 // Pick fields at the wire boundary. Server config also contains private paths and account metadata.
 export const pending = z.object({

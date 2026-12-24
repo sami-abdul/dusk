@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
-import { isWholeOf, needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
+import { needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
 import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
@@ -639,25 +639,27 @@ export function CardDetail({
   }, [draftStorageKey, originalDraftHash, originalDraft]);
 
   // ── The ask, in full. The list endpoint cuts very long messages, the ask is never cut. ──
-  const [askFull, setAskFull] = useState<{ id: string; body: string; text: string } | null>(null);
+  const [askFull, setAskFull] = useState<{ id: string; words: string; text: string } | null>(null);
   const [askFullFailedId, setAskFullFailedId] = useState<string | null>(null);
   const [askFullRetryNonce, setAskFullRetryNonce] = useState(0);
   const askItem = card.askMessageId ? timeline.messages.find((m) => m.id === card.askMessageId) : undefined;
-  const { loadFull } = timeline;
-  // The agent can change its ask in place, and an answer to a linked card is for the words of the card.
-  const { body } = card;
-  const cardWords = source ? body?.trim() : null;
-  const askFullText = askFull && askFull.id === card.askMessageId && askFull.body === body ? askFull.text : null;
+  const { loadMessage } = timeline;
+  // An answer to a linked card is for all the words its card stands for. The agent can change them in place, also in the
+  // middle, which such a card leaves out of a very long ask and names by a hash.
+  const linked = source !== null;
+  const askWords = source?.textHash ?? card.body;
+  const askCut = Boolean(askItem && (linked ? source.textHash : askItem.truncated));
+  const askFullText = askFull && askFull.id === card.askMessageId && askFull.words === askWords ? askFull.text : null;
   useEffect(() => {
-    if (!askItem?.truncated || askFullText !== null) return;
+    if (!askItem || !askCut || askFullText !== null) return;
     let live = true;
     setAskFullFailedId((prev) => (prev === askItem.id ? null : prev));
-    loadFull(askItem.id)
-      .then((text) => {
+    loadMessage(askItem.id)
+      .then(({ text, textHash }) => {
         if (!live) return;
         // For a moment the thread can have other words than the card, and an answer would not be for those.
-        const fits = !cardWords || isWholeOf(text, cardWords);
-        if (fits) setAskFull({ id: askItem.id, body, text });
+        const fits = !linked || textHash === askWords;
+        if (fits) setAskFull({ id: askItem.id, words: askWords, text });
         setAskFullFailedId(fits ? null : askItem.id);
       })
       .catch(() => {
@@ -666,7 +668,7 @@ export function CardDetail({
     return () => {
       live = false;
     };
-  }, [askItem?.id, askItem?.truncated, body, cardWords, askFullText, askFullRetryNonce, loadFull]);
+  }, [askItem?.id, askCut, linked, askWords, askFullText, askFullRetryNonce, loadMessage]);
 
   const chat = useMemo(
     () =>
@@ -674,9 +676,9 @@ export function CardDetail({
         askFullText,
         draftText: isDraftCard ? draftText : null,
         originalDraft: isDraftCard ? originalDraft : null,
-        linked: source !== null,
+        linked,
       }),
-    [card, timeline.messages, askFullText, isDraftCard, draftText, originalDraft, source]
+    [card, timeline.messages, askFullText, isDraftCard, draftText, originalDraft, linked]
   );
 
   // ── Bring the ask on screen when the card opens and when its history arrives ──
@@ -1892,7 +1894,7 @@ export function CardDetail({
             </div>
           )}
           {!phone && draftBar}
-          {askItem?.truncated && askFullText === null && askFullFailedId === askItem.id && (
+          {askCut && askFullText === null && askFullFailedId === askItem?.id && (
             <div
               role="alert"
               data-ask-full-error

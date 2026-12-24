@@ -1,4 +1,5 @@
-import { isWholeOf } from '@dusk/shared/long-text';
+import { askTextHash } from '@dusk/shared/decisions';
+import { asWholeText } from '@dusk/shared/long-text';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { CONVERSATION_BOUNDS } from '../t3-host/conversation.js';
@@ -229,10 +230,13 @@ describe('The conversation of a thread on another machine', () => {
     expect(shown).toHaveLength(24);
   });
 
-  it('cuts a very long message and gives its whole text when asked for it, near and far back', async () => {
+  it.each([
+    ['a very long message and gives its whole text', 4_000],
+    ['one that is too long to send and gives its start and its end', 50_000],
+  ])('cuts %s when asked for it, near and far back', async (_, times) => {
     const t3 = await anotherMachine();
     const { messages } = hold(t3, 'launch', 8);
-    const long = 'All of it. '.repeat(4000).trim();
+    const long = 'All of it. '.repeat(times).trim();
     const whole = new Map([[part(1, 2), long], [part(8, 4), `${long}\n\n${NEEDS('Which one?')}`]]);
     for (const [id, text] of whole) messages.find((m) => m.id === id)!.text = text;
     Object.assign(t3.state, { window: 12 });
@@ -242,16 +246,18 @@ describe('The conversation of a thread on another machine', () => {
     const cut = (await readBack(d, '@studio/launch')).messages.filter((m) => m.truncated);
     expect(cut.map((m) => m.id)).toEqual([...whole.keys()]);
     expect(cut.every((m) => m.text.length < long.length)).toBe(true);
-    // The page shows all of a question when it fits the words on the card.
-    const { body: onCard } = (await d.board())['Launch the site'];
-    expect([onCard === cut[1].text, isWholeOf(whole.get(cut[1].id)!, onCard)]).toEqual([true, true]);
+    const card = (await d.board())['Launch the site'];
+    expect(card.body === cut[1].text).toBe(true);
     // Also when nothing of the conversation was read yet, as after a restart.
     const again = await dusk(null, d.dbPath);
     await again.shows('Launch the site');
     for (const one of [d, again]) {
       for (const { id } of cut) {
         const { status, body } = await one.call('GET', `/threads/${encodeURIComponent('@studio/launch')}/messages/${encodeURIComponent(id)}`);
-        expect({ status, text: body.message?.text === whole.get(id), truncated: body.message?.truncated }).toEqual({ status: 200, text: true, truncated: false });
+        const { text, truncated, textHash } = body.message ?? {};
+        // The page shows a question in full when it has all the words that its card stands for.
+        expect({ status, text: text === asWholeText(whole.get(id)!), truncated, asked: textHash === askTextHash(card) })
+          .toEqual({ status: 200, text: true, truncated: times > 4_000, asked: id === card.askMessageId });
       }
       expect((await one.call('GET', `/threads/${encodeURIComponent('@studio/launch')}/messages/nobody`)).status).toBe(404);
     }

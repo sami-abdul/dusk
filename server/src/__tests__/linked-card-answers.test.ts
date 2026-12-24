@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { sha256Hex } from '@dusk/shared/decisions';
+import { askTextHash, sha256Hex } from '@dusk/shared/decisions';
+import { asCollectedText } from '@dusk/shared/long-text';
 import { isStateChanges, stateName, withChanges } from '@dusk/shared/state-changes';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SIGNED_OUT } from '../access/asker.js';
@@ -761,22 +762,41 @@ describe('An answer is for the ask that the person read', () => {
     expect(t3.answers()).toHaveLength(1);
   });
 
-  it.each(ways)('and never for a text that a page still shows after the agent changed it, when it is given %s', async (_how, route, body) => {
-    const { t3, inbox } = await studio({}, THREE);
+  // The card of a very long question has only its start and its end, and these stay as they were.
+  const LONG = THREE.replace('.', `. ${'It has a door. '.repeat(1_000)}It is for the shop. ${'It has a window. '.repeat(1_000)}`);
+  it.each([
+    ...ways.map((way) => [...way, THREE, 'Three things are yours.'] as const),
+    ...ways.map(([how, ...way]) => [`${how} to a very long question`, ...way, LONG, 'It is for the shop.'] as const),
+  ])('and never for a text that a page still shows after the agent changed it, when it is given %s', async (_how, route, body, before, about) => {
+    const { t3, inbox } = await studio({}, before);
     const shown = cardOf(t3, inbox);
-    const press = (card: InboxCard) => send(inbox, card, route, { ...body(card), expectedTextHash: sha256Hex(card.body) });
+    const press = (card: InboxCard) => send(inbox, card, route, { ...body(card), expectedTextHash: askTextHash(card) });
     // The questions read as before. What they are about does not.
-    const text = THREE.replace('Three things are yours.', 'This is for the other shop now.');
+    const text = before.replace(about, 'This is for the other shop now.');
     t3.state.silent = true;
     t3.edits(t3.askId, text);
     // The first press brings the new text to Dusk, and not to a page that hears nothing.
     for (let times = 1; times <= 3; times++) {
       expect(await press(shown)).toMatchObject({ status: 409, error: 'The agent changed this question. Read it again, then answer.', dispatchFailedBeforeDelivery: true });
-      expect(cardOf(t3, inbox)).toMatchObject({ id: shown.id, status: 'open', body: text });
+      expect(cardOf(t3, inbox)).toMatchObject({ id: shown.id, status: 'open', body: asCollectedText(text) });
     }
     expect(t3.answers()).toEqual([]);
     expect(await press(cardOf(t3, inbox))).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toHaveLength(1);
+  });
+
+  it('and for the words it has by then when a person opens a finished card again', async () => {
+    const { t3, inbox } = await studio({}, LONG);
+    const card = cardOf(t3, inbox);
+    const put = (status: string) => inbox.post(`/api/cards/${encodeURIComponent(card.id)}/status`, { status });
+    const says = (shown: InboxCard) => send(inbox, card, 'reply', { message: 'Go ahead.', expectedTextHash: askTextHash(shown) });
+    await put('done');
+    const text = LONG.replace('It is for the shop.', 'This is for the other shop now.');
+    t3.edits(t3.askId, text);
+    await vi.waitFor(() => expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', metadata: { environment: { textHash: sha256Hex(text) } } }), { timeout: 5000 });
+    await put('open');
+    expect(await says(card)).toMatchObject({ status: 409, error: 'The agent changed this question. Read it again, then answer.' });
+    expect(await says(cardOf(t3, inbox))).toMatchObject({ status: 200, ok: true });
   });
 
   it.each(ways)('and goes out for one that T3 no longer shows only in words that quote it: %s', async (_how, route, body) => {

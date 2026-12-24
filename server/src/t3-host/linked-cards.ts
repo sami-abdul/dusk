@@ -11,7 +11,7 @@ import type { InboxCard, RuntimeConfig } from '../types.js';
 import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
   REWORDED, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
-import type { Environment } from './types.js';
+import { textHash, type Environment } from './types.js';
 
 /** Why the open cards of a machine closed when a person took the machine out of Connections. */
 export const MACHINE_REMOVED = 'machine_removed';
@@ -196,7 +196,7 @@ export class LinkedCards {
     // A person finished it, and it still says the same. One that shows an earlier ask, or that the reader
     // filed, takes this ask without coming back, so that it can be answered once a person opens it again.
     else if (card && !askedAgain && (card.status === 'done' || card.status === 'hidden') && card.body === words.body &&
-      linkedSource(card)?.askId === ask.askId) return this.done(ask, card.id);
+      linkedSource(card)?.textHash === linkedSource(words)?.textHash && linkedSource(card)?.askId === ask.askId) return this.done(ask, card.id);
 
     const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
     const alerted = card && !askedAgain && this.store.hasPushBeenSent(pushKey(card));
@@ -359,7 +359,9 @@ export class LinkedCards {
     }
     const report = this.untiedReport(ask);
     // Words that turned out to be another run's report are not this run's, which only failed.
-    const text = content.untiedReport && !report ? FAILED_RUN : asCollectedText(content.body);
+    const all = content.untiedReport && !report ? FAILED_RUN : content.body;
+    const text = asCollectedText(all);
+    if (text !== all) environment.textHash = textHash(all);
     const messageId = ask.kind === 'request' ? null : isPlaceholder(ask) ? report : ask.askId;
     const writtenAt = content.writtenAt ?? ask.askAt;
     const block = messageId ? parseClosingBlock(text, writtenAt) : null;

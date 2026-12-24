@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { asCollectedText } from '@dusk/shared/long-text';
+import { asCollectedText, asWholeText } from '@dusk/shared/long-text';
 import type { ActiveRunInfo, ThreadMessageItem } from '../types.js';
-import { HostError, notGiven, type Projection, type ThreadPart } from './types.js';
+import { HostError, notGiven, textHash, type Projection, type ThreadPart } from './types.js';
 
 /** What T3 gives of one thread. */
 export interface ThreadReader {
@@ -33,8 +33,6 @@ export const CONVERSATION_BOUNDS = {
   /** How far back a conversation is read, in letters of JSON. With what is said after that, twice as much is kept. */
   mostRead: 4_000_000,
 };
-/** The longest text one message brings, as the history reader has it. */
-const WHOLE_TEXT = 500_000;
 
 const now = () => performance.now();
 const inOrder = (a: Place, b: Place) =>
@@ -169,7 +167,9 @@ export class Conversation {
       await this.readNewest(asked);
       await this.readBack(asked, () => Boolean(line()));
       const found = line();
-      return found ? { ...found, text: found.text.slice(0, WHOLE_TEXT), truncated: found.text.length > WHOLE_TEXT } : null;
+      if (!found) return null;
+      const text = asWholeText(found.text);
+      return { ...found, text, truncated: text !== found.text, textHash: textHash(found.text) };
     });
   }
 

@@ -11,6 +11,7 @@ import { InboxView } from '@/components/InboxView';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
 import { byAttr, call, click, findAll, json, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
+import { sha256Hex } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { Source } from '@/lib/environments-api';
 import type { DashboardSnapshot, InboxCard, ThreadMessageItem } from '@/lib/types';
@@ -242,38 +243,40 @@ describe('the card of a paired machine', () => {
   });
 
   it('shows all of a very long question, and never the words it had before the agent changed it', async () => {
-    const long = (about: string) => ({ cut: `It is for ${about}.\n...[truncated]...\nAnd so on.`, whole: `It is for ${about}. It has a door. And so on.` });
-    const [asked, changed] = [long('the shop'), long('the other shop')];
-    /** What the thread has for the question: its start and its end in the list, and by itself all of it. */
-    let whole = () => json({ ok: true, message: said('message-ask', 10, asked.whole) });
+    // The card and the list have its start and its end, and those stay as they are.
+    const cut = 'It is for the shop.\n...[truncated]...\nAnd so on.';
+    const [asked, changed] = ['a door', 'no door'].map((what) => `It is for the shop. It has ${what}. And so on.`);
+    const asks = (text: string) => linkedCard({ body: cut }, { textHash: sha256Hex(text) });
+    const all = (text: string) => () => json({ ok: true, message: { ...said('message-ask', 10, text), textHash: sha256Hex(text) } });
+    let whole = all(asked);
     read = (url) => (url.endsWith('/messages/message-ask') ? whole()
-      : json({ ok: true, messages: [{ ...said('message-ask', 10, asked.cut), truncated: true }], activeRun: null }));
+      : json({ ok: true, messages: [{ ...said('message-ask', 10, cut), truncated: true }], activeRun: null }));
     const lacks = 'The middle of this long ask was shortened and could not be loaded. Retry full message';
-    const page = await open(linkedCard({ body: asked.cut }));
+    const page = await open(asks(asked));
     const shows = (question: string, failed: boolean) => {
       const html = page.markup();
       expect(askOf(html)[0]).toContain(question);
       expect(words(html).includes(lacks)).toBe(failed);
     };
-    shows(asked.whole, false);
+    shows(asked, false);
 
     // The card has the new question, and the thread still says the old one, or nothing.
-    await page.show(linkedCard({ body: changed.cut }));
-    shows('It is for the other shop. ...[truncated]... And so on.', true);
+    await page.show(asks(changed));
+    shows('It is for the shop. ...[truncated]... And so on.', true);
     const retry = async () => {
       await click(byAttr(page.view(), 'data-retry-full-ask'));
       await settle();
     };
     whole = cannotRead;
     await retry();
-    shows('It is for the other shop. ...[truncated]... And so on.', true);
-    whole = () => json({ ok: true, message: said('message-ask', 10, changed.whole) });
+    shows('It is for the shop. ...[truncated]... And so on.', true);
+    whole = all(changed);
     await retry();
-    shows(changed.whole, false);
+    shows(changed, false);
 
     // The history reader leaves out other things in a card than in its message, so its cards take what the thread has.
-    const own = await open({ ...linkedCard({ body: asked.cut }), metadata: {} });
-    expect(askOf(own.markup())[0]).toContain(changed.whole);
+    const own = await open({ ...asks(asked), metadata: {} });
+    expect(askOf(own.markup())[0]).toContain(changed);
   });
 
   it('shows a message that becomes the question in its words of now, also when all of it was read before', async () => {

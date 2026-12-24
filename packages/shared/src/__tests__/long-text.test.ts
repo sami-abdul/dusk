@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asCollectedText, isWholeOf } from '../long-text.js';
+import { asCollectedText, asWholeText } from '../long-text.js';
 
 const GAP = '\n...[truncated]...\n';
 /** So many characters, each different from the ones around it. */
@@ -20,30 +20,12 @@ describe('A very long message', () => {
       expect(asCollectedText(long)).toBe(characters.slice(0, 10_000).join('') + GAP + characters.slice(-13_500).join(''));
     }
   });
-});
 
-describe('The whole of a message that is shown cut', () => {
-  const long = `Which one?\n${words(30_000)}\nThe first.`;
-
-  it('has the start and the end that are shown', () => {
-    expect(isWholeOf(long, asCollectedText(long))).toBe(true);
-    // The spaces around a message are not shown.
-    expect(isWholeOf(`\n${long}  `, asCollectedText(long))).toBe(true);
-    expect(isWholeOf('Which one?', ' Which one?\n')).toBe(true);
-  });
-
-  it('is not another message', () => {
-    for (const other of [long.replace('Which', 'What'), long.replace('first', 'second'), `${long} Or the last.`, 'Which one?', '']) {
-      expect(isWholeOf(other, asCollectedText(long))).toBe(false);
-    }
-    expect(isWholeOf('Which one? The first.', 'Which one?')).toBe(false);
-  });
-
-  it('is known also when the message itself has the words that stand for a cut', () => {
-    const quotes = `${words(5_000)}${GAP}${words(30_000)}${GAP}The end.`;
-    expect(isWholeOf(quotes, asCollectedText(quotes))).toBe(true);
-    expect(isWholeOf(`${quotes} More.`, asCollectedText(quotes))).toBe(false);
-    const short = `One${GAP}two`;
-    expect(isWholeOf(short, short)).toBe(true);
+  it('comes whole when a person asks for it, and with its start and its end when it is far too long for that', () => {
+    const whole = words(500_000);
+    expect(asWholeText(whole)).toBe(whole);
+    const longer = asWholeText(`${whole} Which one?`);
+    expect([longer.length, longer.startsWith(words(249_000)), longer.includes(GAP), longer.endsWith(' Which one?')])
+      .toEqual([500_000 + GAP.length, true, true, true]);
   });
 });

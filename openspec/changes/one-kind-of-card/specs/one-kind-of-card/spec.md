@@ -60,10 +60,11 @@ A card SHALL open with the conversation of its thread and with its ask marked, w
 #### Scenario: Question changed in its place
 - **WHEN** the agent changes the words of a question while its card is open
 - **THEN** the card shows the question in the words that an answer is for, and never in the words it had before
+- **AND** a change in the middle of a very long question counts like any other: a reviewed answer is reviewed again, and one to the words before is not sent
 
 #### Scenario: Very long question
 - **WHEN** a question is too long to come whole with its card
-- **THEN** the card asks for all of it and shows that when it fits the words on the card, and otherwise says that the middle could not be loaded and offers to try again
+- **THEN** the card asks for all of it and shows that when these are the words an answer is for, and otherwise says that the middle could not be loaded and offers to try again
 
 #### Scenario: Message that waits for its turn
 - **WHEN** a person writes while the agent works, and much is said before the agent begins with that message

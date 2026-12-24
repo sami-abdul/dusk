@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { ExternalLink, Send } from 'lucide-react';
-import { REPLY_MAX_CHARS } from '@dusk/shared';
+import { askTextHash, REPLY_MAX_CHARS } from '@dusk/shared';
 import { AskChangedLine } from '@/components/composer/AskChangedLine';
 import { buildExpectedReplyItems } from '@/components/composer/useCardReply';
 import { typedText, withTypedText } from '@/components/decision/logic';
@@ -9,7 +9,7 @@ import { Banner, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { api, ApiError, replyFailure } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { readCardDraft, sha256Hex, writeCardDraft } from '@/lib/draft-store';
+import { readCardDraft, writeCardDraft } from '@/lib/draft-store';
 import { askKey, type Source } from '@/lib/environments-api';
 import type { DashboardSnapshot, InboxCard, ReplyFailure } from '@/lib/types';
 
@@ -79,7 +79,7 @@ export function LinkedReply({ card, decision, threadUrl, onSnapshot }: {
   // Another ask can take over this card, and the agent can change the words of the one it shows. What was reviewed
   // or sent was for what stood here before, so both name it.
   const ask = askKey(source);
-  const read = JSON.stringify([ask, card.body]);
+  const read = JSON.stringify([ask, source.textHash ?? card.body]);
   const [reviewed, setReviewed] = useState<string | null>(null);
   const [reply, setReply] = useState<{ read: string; state: 'sending' | 'sent' | 'stays open' } | null>(null);
   // Its text is in the box, so it stands until that is edited or sent again, or another ask comes.
@@ -103,7 +103,7 @@ export function LinkedReply({ card, decision, threadUrl, onSnapshot }: {
     const request = requestFor(card, answer);
     try {
       const { keptOpen, snapshot } = await api.replyCard(card.id, answer, {
-        expectedAskMessageId: card.askMessageId ?? null, expectedTextHash: sha256Hex(card.body), expectedItems: buildExpectedReplyItems(card),
+        expectedAskMessageId: card.askMessageId ?? null, expectedTextHash: askTextHash(card), expectedItems: buildExpectedReplyItems(card),
         clientRequestId: request.id, markDone: card.kind !== 'outbound_draft',
       });
       noteTried(card, null);
