@@ -198,7 +198,7 @@ export function source(given: Partial<WorkFacts> = {}, more: Partial<WorkSource>
   let revision = 0;
   return {
     facts: () => facts(known), stamp: () => `${revision}`, away: () => away(), isRead: () => true, isThere: () => true,
-    asks: () => [], placeOf: () => null, ...more,
+    asks: () => [], threadNow: () => null, ...more,
     now(news: Partial<WorkFacts>) {
       known = { ...known, ...news };
       revision++;

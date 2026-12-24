@@ -249,7 +249,7 @@ describe('The projects a thread can start in', () => {
     const inbox = await dusk([laptop, studio]);
     const mine = { defaultProvider: 'provider', defaultModel: 'model-1' };
     const there = { environmentId: 'studio', defaultProvider: 'work', defaultModel: 'big', defaultOptions: { effort: 'high' }, worktree: true };
-    expect(inbox.projects().map(({ workspace: _workspace, ...one }) => one)).toEqual([
+    expect(inbox.projects().map(({ workspace: _workspace, groupId: _group, ...one }) => one)).toEqual([
       { id: 'project-1', title: 'website', environmentId: 'laptop', ...mine },
       { id: 'garden', title: 'Garden shop', ...there }, { id: 'project-1', title: 'website', ...there },
     ]);
@@ -295,7 +295,7 @@ describe('The projects a thread can start in', () => {
     expect(projects()).toHaveLength(2);
   });
 
-  it('leave out the archived, those of the exclusion list and those of a hidden workspace', async () => {
+  it('leave out the archived, those of the exclusion list and those of a hidden group', async () => {
     const studio = await machine('studio');
     studio.project({ ...own('old', 'Old shop'), archivedAt: date });
     studio.project(own('private', 'Private notes'));
@@ -303,7 +303,7 @@ describe('The projects a thread can start in', () => {
     expect(inbox.projects().map((one) => one.title)).toEqual(['website']);
     const sent = await inbox.start({ projectId: 'private' });
     expect(sent).toMatchObject({ status: 404, error: 'Studio no longer has that project. Pick another one.', dispatchFailedBeforeDelivery: true });
-    const { contextId } = inbox.sync.buildSnapshot().contextVisibility!.contexts.find((one) => one.workspaceIds.includes(inbox.projects()[0].workspace))!;
+    const [{ groupId: contextId }] = inbox.projects();
     expect((await inbox.ask('PATCH', '/api/settings/contexts', { contextId, hidden: true })).status).toBe(200);
     expect(inbox.projects()).toEqual([]);
   });
@@ -523,7 +523,7 @@ describe('A start through the t3 command of this computer', () => {
       expect((await inbox.app.inject({ method: 'DELETE', url: '/api/environments/laptop' })).statusCode).toBe(200);
       const fromHistory = { id: 'project-1', title: 'Garden shop', workspace: 'personal', defaultProvider: null, defaultModel: null };
       inbox.store.replaceProjects([fromHistory]);
-      expect(inbox.projects()).toEqual([fromHistory]);
+      expect(inbox.projects()).toEqual([{ ...fromHistory, groupId: 'personal' }]);
     } };
   }
 
