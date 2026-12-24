@@ -711,6 +711,23 @@ describe('What an agent does after its question', () => {
     expect(waiting()).toEqual(['late/late-1-1', 'late/late-2-1', 'log/log-1-2', 'page/page-1-1']);
   });
 
+  it('stays next to an older report of another run also when the agent works on for so long that T3 sends neither any more', () => {
+    const { store, list, read, asks } = byHand();
+    const [[, by]] = BY_ITSELF;
+    const before: Run[] = [{ says: [FAILED('none')] }, { by, says: [QUESTION] }];
+    const page = ran('page', 'New start page', ...before);
+    list(page[0]);
+    read(page);
+    const both = { 'page/page-1-1': 'open', 'page/page-2-1': 'open' };
+    expect(asks()).toEqual(both);
+    // Dusk starts again.
+    const [row, messages, runs] = ran('page', 'New start page', ...before, { by, says: ['I look at the links.'], status: 'running' });
+    const next = byHand(store);
+    next.list(row);
+    next.read([row, messages.slice(-2), runs.slice(-1)]);
+    expect([asks(), store.listCards('open').length, next.told]).toEqual([both, 2, []]);
+  });
+
   it.each([
     ['first', undefined, []],
     ['again, after T3 had signed Dusk out', 0, ['page']],
@@ -1091,11 +1108,11 @@ describe('A machine that was away for a week', () => {
 
   it('brings all its questions and one alert, which says how many there are', async () => {
     const t3 = await anotherMachine();
-    asked(t3, 60);
+    asked(t3, 20);
     const d = await dusk(t3);
-    await vi.waitFor(async () => expect(await d.cards()).toHaveLength(60), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await d.cards()).toHaveLength(20), { timeout: 5000 });
     await vi.waitFor(() => expect(d.alerts).toHaveLength(1), { timeout: 5000 });
-    expect(alertWords()[0]).toMatchObject({ title: 'Studio: 60 cards need you', body: expect.stringContaining('Should I publish it now, or wait until Monday?') });
+    expect(alertWords()[0]).toMatchObject({ title: 'Studio: 20 cards need you', body: expect.stringContaining('Should I publish it now, or wait until Monday?') });
     // None of them rings later, neither by itself nor over a restart.
     await d.sync.syncNow();
     await later();

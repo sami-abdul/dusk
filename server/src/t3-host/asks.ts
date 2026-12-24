@@ -34,7 +34,8 @@ export interface AskContent {
   priority: 'urgent' | 'high';
   /**
    * T3's ID for the run a failed-run ask is about, so a reply can check that the run has not recovered
-   * since. Only this field names the run: a placeholder's own ID is never read for one.
+   * since. Only this field names the run: a placeholder's own ID is never read for one. For a question in
+   * plain words, the run that asked it.
    */
   runId?: string | null;
   /** When that run started, as T3's thread list or run list said, so a report written before it is never taken for its own. */

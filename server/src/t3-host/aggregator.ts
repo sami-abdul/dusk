@@ -534,7 +534,8 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, isInFront: (id: string)
   if (question?.plain) {
     const { ask: summary, offer } = question.plain;
     asks.push(make('plain', question.id, question.finishedAt, {
-      cardKind: 'decision', summary, body: question.text || summary, items: [], priority: 'high', ...wrote(question), ...(offer ? { offer } : {}),
+      cardKind: 'decision', summary, body: question.text || summary, items: [], priority: 'high', runId: question.runId, ...wrote(question),
+      ...(offer ? { offer } : {}),
     }));
   }
   return asks;
@@ -1025,7 +1026,8 @@ export class EnvironmentAggregator {
         if (stands(ask)) return isInFront(id);
         return ask.resolutionNote === 'answered_in_dusk' && known?.resolutionNote === BEHIND && time(ask.resolvedAt) >= time(known.resolvedAt);
       };
-      const asked = question && (state.evidence.marks.find((m) => m.id === question.askId) ?? { runId: null, at: time(question.askAt) });
+      const asked = question && (state.evidence.marks.find((m) => m.id === question.askId)
+        ?? { runId: question.content.runId ?? null, at: time(question.askAt) });
       // One card for one stop, for as long as that card is on the list. A run that failed later is a stop of its own, so
       // the question stays next to it. What that run asked itself is on its card. An offer waits while the thread's last
       // word is that something failed.
