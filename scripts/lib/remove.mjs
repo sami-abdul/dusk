@@ -176,7 +176,8 @@ async function remove(p, given) {
     if (others.length) say('', `Other files are still in ${folder}:`, ...list(others));
   }
   // As the server calls itself there: `clientName` in server/src/this-computer.ts.
-  const name = `${APP} on ${os.hostname().replace(/\.local$/i, '')}`;
+  const computer = os.hostname().replace(/[\u0000-\u001f\u007f]+/g, '').trim().replace(/\.local$/i, '').slice(0, 64);
+  const name = computer ? `${APP} on ${computer}` : APP;
   say('', 'Some things only you can remove, if you set them up:',
     `  In T3 Code, on each computer you connected: every entry that says ${name} under Settings, Sharing & access`,
     `    An older one can say another name this computer had, or only ${APP}, Inbox or t3 pair.`,

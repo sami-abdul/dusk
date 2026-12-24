@@ -251,9 +251,8 @@ export class Connector {
   forget(id: string): boolean {
     const attempt = this.attempts.get(this.key(id));
     this.attempts.delete(this.key(id));
-    if (!attempt || attempt.failure) return false;
-    attempt.cut.abort();
-    return attempt.traded;
+    if (!attempt?.failure) attempt?.cut.abort();
+    return attempt?.traded ?? false;
   }
 
   /**
@@ -371,6 +370,7 @@ export class Connector {
         return machine;
       } catch (error) {
         // T3 answered and said no. Only a connection that broke may be tried at the next address.
+        if (error instanceof AuthError) attempt.traded = false;
         if (error instanceof HostError) throw error;
         last = error;
       }

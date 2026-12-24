@@ -59,6 +59,7 @@ const revokeOn = (where: string, name = clientName()) =>
 const revokeOld = (where: string) =>
   `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${where} and revoke ${BRAND.name}. ` +
   'It may stand there as Inbox, or under the name of the link it was connected with, such as t3 pair.';
+const OLD_TOO = ` One from an earlier version may say ${BRAND.name}, Inbox, or the name of the link it was connected with, such as t3 pair.`;
 /** What the row of a machine says that does not answer, and when only Tailscale leads there. */
 const NO_ANSWER = 'Asleep, offline, or T3 is closed there. Check it, then try again.';
 const ASLEEP = 'Asleep, offline, or T3 or Tailscale is off there. Check it, then try again.';
@@ -1609,7 +1610,7 @@ describe('A machine that the person disconnects', () => {
   });
 
   it.each([
-    ['both', revokeOn('My studio') + ` One from an earlier version may say ${BRAND.name}, Inbox, or the name of the link it was connected with, such as t3 pair.`],
+    ['both', revokeOn('My studio') + OLD_TOO],
     ['the older one once the person revoked the newer', revokeOld('My studio')],
     ['the newer one once the older is over', revokeOn('My studio')],
   ])('names what is left there of a connection that was put right with a press: %s', async (left, note) => {
@@ -1630,7 +1631,7 @@ describe('A machine that the person disconnects', () => {
     expect((await dusk.call('DELETE', '/studio')).body.note).toBe(note);
   });
 
-  it('names the entry of a link that gave less than it had, although it is not used', async () => {
+  it.each(['', ', and it alone once the person revoked the one in use'])('names the entry of a link that gave less than it had, although it is not used%s', async (revoked) => {
     vi.spyOn(os, 'hostname').mockReturnValue('Laptop');
     const d = await desk();
     const studio = await d.link('studio', [TAILSCALE]);
@@ -1638,10 +1639,75 @@ describe('A machine that the person disconnects', () => {
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
     await dusk.press('studio');
     await dusk.until('studio', 'connected');
+    const used = studio.auth;
     vi.mocked(os.hostname).mockReturnValue('Workshop');
     const link = `${TAILSCALE}/pair#token=${studio.makeCode(['orchestration:read'])}`;
     expect((await dusk.call('POST', '/pair', { mode: 'direct', link })).body.canReply).toBe(true);
-    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(revokeOn('Studio', `${BRAND.name} on Laptop or ${BRAND.name} on Workshop`));
+    if (revoked) {
+      studio.endSessions(used);
+      await dusk.call('POST', '/studio/probe');
+      await dusk.until('studio', 'refused');
+    }
+    expect((await dusk.call('DELETE', '/studio')).body.note)
+      .toBe(revokeOn('Studio', `${revoked ? '' : `${BRAND.name} on Laptop or `}${BRAND.name} on Workshop`));
+  });
+
+  it.each(['another route\'s session', 'a new address'])('names every entry also once the route that kept their names took %s', async (took) => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE, LAN]);
+    const name = `${BRAND.name} on Laptop`, scopes = ['orchestration:read', 'orchestration:operate'];
+    if (took === 'a new address') {
+      const lan = { ...studio.auth, earlier: { [name]: Date.now() + 3600_000 } };
+      stored(d.dbPath, studio, scopes, { tailscale: TAILSCALE, lan: 'https://earlier-name.local:3773' }, { lan });
+    } else {
+      stored(d.dbPath, studio, scopes, { tailscale: TAILSCALE, lan: LAN }, { tailscale: { ...studio.signIn(['orchestration:read']), name } });
+    }
+    const dusk = await d.open();
+    const kept = new EnvironmentStore(dusk.store.db, d.dbPath);
+    await vi.waitFor(async () => {
+      // Setup looks at the machines, so T3's command says where they are.
+      await dusk.map();
+      await dusk.environments.checkLocal();
+      const host = kept.list().find((h) => h.id === 'studio')!;
+      expect(host.routes.map((r) => [r.origin, kept.session(host, r.kind).token])).toEqual([[TAILSCALE, studio.auth.token], [LAN, studio.auth.token]]);
+    }, PATIENT);
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(revokeOn('My studio', name) + OLD_TOO);
+  });
+
+  it('names no entry the person revoked, also when it was to be used on an address that does not answer', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    stored(d.dbPath, studio, ['orchestration:read', 'orchestration:operate'], { tailscale: TAILSCALE, lan: LAN });
+    const dusk = await d.open();
+    await dusk.until('studio', 'connected');
+    studio.endSessions();
+    await dusk.call('POST', '/studio/probe');
+    await vi.waitFor(async () => expect((await dusk.environment('studio'))?.routes.map((r) => r.health)).toEqual(['unauthorized', 'offline']), PATIENT);
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBeNull();
+  });
+
+  it('names the entry that a press may have made although no answer came', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    stored(d.dbPath, studio, ['orchestration:read']);
+    const dusk = await d.open();
+    await dusk.until('studio', 'read_only');
+    studio.state.tradeGate = new Promise(() => undefined);
+    await dusk.press('studio');
+    await vi.waitFor(async () => expect((await dusk.stands('studio'))?.reason).toBe('It did not answer. Try again.'), PATIENT);
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(revokeOn('My studio') + OLD_TOO);
+  }, 10_000);
+
+  it('names no entry for a press whose code T3 there refused', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    stored(d.dbPath, studio, ['orchestration:read']);
+    const dusk = await d.open();
+    await dusk.until('studio', 'read_only');
+    vi.spyOn(studio, 'makeCode').mockReturnValue('ABCD2345EFGH');
+    await dusk.press('studio');
+    await vi.waitFor(async () => expect((await dusk.stands('studio'))?.reason).toContain('code'), PATIENT);
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(revokeOld('My studio'));
   });
 
   it('gets no code when a press on it was still asking for one', async () => {

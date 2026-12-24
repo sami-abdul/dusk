@@ -325,12 +325,15 @@ export class T3HostAdapter {
 
   /**
    * What this machine's T3 lists this app by, each name with the time its last entry ends. T3 keeps a session that a newer
-   * one took the place of, also after it refused the newer one. The name is empty for one from an earlier version.
+   * one took the place of, also after it refused the newer one. The name is empty for one from an earlier version. `except`
+   * is the token of a session whose own entry is left out.
    */
-  entries(): Record<string, number> {
-    const names: Record<string, number> = {};
-    for (const { refused, name = '', expiresAt, earlier } of this.stored()) {
-      const own = refused ? {} : { [name]: expiresAt };
+  entries(except?: string): Record<string, number> {
+    const names: Record<string, number> = {}, stored = this.stored();
+    // Every address reaches the same T3, so a session it refused on one is over on the others too.
+    const out = [except, ...stored.filter((session) => session.refused).map((session) => session.token)];
+    for (const { token, name = '', expiresAt, earlier } of stored) {
+      const own = out.includes(token) ? {} : { [name]: expiresAt };
       for (const [one, until] of [...Object.entries(own), ...Object.entries(earlier ?? {})]) {
         if (until > Date.now()) names[one] = Math.max(until, names[one] ?? 0);
       }
@@ -419,13 +422,15 @@ export class T3HostAdapter {
     if (this.stopped || !this.host.enabled || (prior && !this.replaceable(prior))) return true;
     const session = this.session();
     if (!session) return false;
+    // The route whose place this one takes may be the one that kept the names of the other entries.
+    const earlier = this.entries(session.token);
     const before = this.host.routes;
     const route: Route = { kind: to.kind, origin: to.origin, health: 'unknown', latencyMs: null, mode: 'rpc',
       successes: 0, checkedAt: null, lastSuccessAt: null };
     this.host.routes = [...before.filter((r) => r !== prior), route]
       .sort((a, b) => routeOrder.indexOf(a.kind) - routeOrder.indexOf(b.kind));
     try {
-      this.store.pair(this.host, to.kind, session);
+      this.store.pair(this.host, to.kind, { ...session, earlier });
     } catch {
       this.host.routes = before;
       return false;
@@ -476,7 +481,7 @@ export class T3HostAdapter {
         }
       });
       if (!behind.length) return;
-      this.store.pair(this.host, behind.map((r) => r.kind), session);
+      this.store.pair(this.host, behind.map((r) => r.kind), { ...session, earlier: this.entries(session.token) });
       for (const route of behind) {
         this.scopes.delete(route.kind);
         if (route.health === 'unauthorized') route.health = 'unknown';
