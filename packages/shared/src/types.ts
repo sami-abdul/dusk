@@ -327,6 +327,8 @@ export interface ThreadMessageItem {
   createdAt: string;
   text: string;
   truncated?: boolean;
+  /** Only for one message with its whole text: a hash of it, to tell whether a card's question has the same words. */
+  textHash?: string;
   deliveryState?: UserMessageDeliveryState;
 }
 

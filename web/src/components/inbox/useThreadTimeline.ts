@@ -37,6 +37,9 @@ function isEarlier(a: ThreadMessageItem, b: ThreadMessageItem): boolean {
   return a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.id < b.id);
 }
 
+/** More was said than the server reads back of one conversation. */
+const isTooLong = (err: unknown) => err instanceof ApiError && err.status === 413;
+
 /**
  * Reconciles the freshest page returned by `/api/threads/:id/messages` against the currently
  * rendered timeline:
@@ -92,7 +95,8 @@ export interface TimelineSnapshotState {
   activeRun: ActiveRunInfo | null;
   hasQueuedMessages: boolean;
   state: TimelineState;
-  error: 'initial' | 'earlier' | 'refresh' | null;
+  /** `tooLong`: more was said than the server reads of one conversation, so another try brings nothing. */
+  error: 'initial' | 'earlier' | 'tooLong' | 'refresh' | null;
   /** The last read failed. `error` says so once a second try, a moment later, failed too. */
   failing: boolean;
   /** A read that a person asked for after one failed is under way. */
@@ -112,7 +116,7 @@ export interface ThreadTimelineControllerOptions {
     limit: number,
     before?: string,
     beforeId?: string
-  ) => Promise<{ messages: ThreadMessageItem[]; activeRun?: ActiveRunInfo | null }>;
+  ) => Promise<{ messages: ThreadMessageItem[]; activeRun?: ActiveRunInfo | null; more?: boolean }>;
   onChange?: (next: TimelineSnapshotState) => void;
 }
 
@@ -248,12 +252,22 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       const limit = Math.min(40, Math.max(pageSize, oldest ? messages.length + ROOM_FOR_NEW : 0));
       const res = await fetchPage(threadId, limit);
       if (disposed || gen !== readGeneration) return;
+      // The newest messages came without the ones before them. What was read from further back stays.
+      if (res.more && oldest && isEarlier(oldest, res.messages[0])) throw new Error('Messages are missing in between');
       const pages = [res.messages];
       let page = res.messages;
+      let tooFar = false;
       while (page.length === limit && oldest && isEarlier(oldest, page[0])) {
         const cursor = page[0];
-        page = (await fetchPage(threadId, limit, cursor.createdAt, cursor.id)).messages;
+        try {
+          page = (await fetchPage(threadId, limit, cursor.createdAt, cursor.id)).messages;
+        } catch (err) {
+          // The server does not read back that far any more, so the page goes on without the rows from there.
+          tooFar = isTooLong(err);
+          if (!tooFar) throw err;
+        }
         if (disposed || gen !== readGeneration) return;
+        if (tooFar) break;
         if (page.length && !isEarlier(page[page.length - 1], cursor)) {
           throw new Error('Thread history cursor did not advance');
         }
@@ -266,12 +280,12 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       const trim = Math.max(0, Math.min(start, incoming.length - pageSize));
       rawActiveRun = res.activeRun ?? null;
       messages = trim ? incoming.slice(trim) : incoming;
-      earlier = (trim || page.length === limit) && earlier !== 'none' ? 'more' : 'none';
+      earlier = tooFar || ((trim || page.length === limit || res.more) && earlier !== 'none') ? 'more' : 'none';
       cache.set(threadId, { messages, activeRun: rawActiveRun, exhausted: earlier === 'none' });
       state = 'ready';
       failingSince = null;
       unanswered = refused = retrying = false;
-      if (error !== 'earlier' || earlier === 'none') error = null;
+      if ((error !== 'earlier' && error !== 'tooLong') || earlier === 'none') error = null;
       if (!loaded) {
         loaded = true;
         epoch += 1;
@@ -308,7 +322,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
     const gen = ++readGeneration;
     inFlight = true;
     earlier = 'loading';
-    if (error === 'earlier') error = null;
+    if (error === 'earlier' || error === 'tooLong') error = null;
     emit();
     try {
       const cursor = messages[0];
@@ -319,10 +333,10 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       cache.set(threadId, { messages, activeRun: rawActiveRun, exhausted: earlier === 'none' });
       if (res.messages.length) epoch += 1;
       emit();
-    } catch {
+    } catch (err) {
       if (disposed || gen !== readGeneration) return;
       earlier = 'more';
-      error = 'earlier';
+      error = isTooLong(err) ? 'tooLong' : 'earlier';
       emit();
     } finally {
       finishRead(gen);
@@ -510,15 +524,15 @@ export function useThreadTimeline(
     await controllerRef.current?.loadEarlier();
   }, []);
 
-  /** The whole text of a message the list returned cut short. */
-  const loadFull = useCallback(
-    async (messageId: string): Promise<string> => {
+  /** A message the list returned cut short, with its whole text. */
+  const loadMessage = useCallback(
+    async (messageId: string): Promise<ThreadMessageItem> => {
       if (!threadId) throw new Error('This card has no thread');
-      const res = await api.getThreadMessage(threadId, messageId);
-      return res.message.text;
+      return (await api.getThreadMessage(threadId, messageId)).message;
     },
     [threadId]
   );
+  const loadFull = useCallback(async (messageId: string) => (await loadMessage(messageId)).text, [loadMessage]);
 
   return {
     messages: snapshot.messages,
@@ -533,6 +547,7 @@ export function useThreadTimeline(
     refresh,
     retry,
     loadEarlier,
+    loadMessage,
     loadFull,
   };
 }

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { localHistoryState } from '../adapters/t3-history.js';
 import { classifyWorkspace } from '../config.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isWorkspaceHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
@@ -18,7 +19,7 @@ import {
 import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
 import { linkedSource, type LinkedSource } from './linked-source.js';
 import type { MachinePlans } from './plan-checks.js';
-import type { Projection, Provider, Run, ShellThread, StreamEvent } from './types.js';
+import { says, type Projection, type Provider, type Run, type ShellThread, type StreamEvent } from './types.js';
 import type { MachineWork } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
@@ -816,7 +817,7 @@ export class EnvironmentAggregator {
     const written = ({ id, at }: Aside) => at ?? Date.parse(messages.find((m) => m.id === id)?.createdAt ?? '');
     const last = this.asides(environmentId, threadId).filter((aside) => aside.askId === askId && aside.id !== messageId)
       .reduce<Aside | null>((latest, next) => (latest && written(latest) > written(next) ? latest : next), null);
-    const said = messages.find((m) => m.id === last?.id && wordings.includes(m.text));
+    const said = messages.find((m) => m.id === last?.id && wordings.some((words) => says(m, words)));
     const run = said && runs.find((r) => r.userMessageId === said.id && (active.has(r.status) || r.status === 'queued') && !isHeld(r));
     if (!run) return null;
     const read = messages.some((m) => m.role === 'assistant' && onRun(markOf(m), { id: run.id, startedAt: run.startedAt ?? null }));
@@ -964,7 +965,8 @@ export class EnvironmentAggregator {
     const info = adapter ? tags(adapter) : { environmentId: source.environmentId, environmentName: source.environmentName,
       environmentKind: source.environmentKind, activeRoute: null, stale: false, linkOut: 'app' as const };
     return { ...info, ...card, threadId: threadId ?? scoped(source.environmentId, source.threadId),
-      metadata: { ...card.metadata, environment: { ...source, ...info, signIn: false } } };
+      metadata: { ...card.metadata, environment: {
+        ...source, ...info, signIn: false, thisDevice: source.environmentId === this.config.t3EnvironmentId } } };
   }
 
   /** Those threads of every machine that pass. Only those are put together, because a click waits for them. */
@@ -1007,7 +1009,8 @@ export class EnvironmentAggregator {
         const open = byThread.get(threadId) ?? [];
         // While a message waits, the row tells of the turn it will start, and names the one that runs.
         const waits = row.status === 'queued';
-        const activeRun = row.activeRunId && (waits || active.has(row.status)) ? {
+        // A run that waits for the person's answer does not work.
+        const activeRun = row.activeRunId && (waits || active.has(row.status)) && !requests.length ? {
           ...source, runId: row.activeRunId, status: waits || row.status === 'running' || row.status === 'waiting'
             ? 'running' as const : 'starting' as const,
           startedAt: (waits ? state.runStarts.get(row.activeRunId) : row.latestRunStartedAt) ?? row.updatedAt, provider: row.providerInstanceId,
@@ -1063,7 +1066,9 @@ export class EnvironmentAggregator {
     const localTags = local ? tags(local) : {
       environmentId: localId, environmentName: 'This device', environmentKind: 'desktop', activeRoute: 'local', stale: false,
     };
-    const localMeta = (id: string) => ({ ...localTags, threadLink: link(localId, id) });
+    // What the history reader brings is as T3 has it, whether the link is there or not.
+    const stale = localTags.stale && localHistoryState(this.config) !== 'readable';
+    const localMeta = (id: string) => ({ ...localTags, stale, threadLink: link(localId, id) });
     const listed = new Set(base.workstreams.map((w) => w.threadId));
     // The store counted every open card, also those of machines that are off and of threads snoozed in T3.
     const away = this.store.listCards('open').filter((c) => !this.shows(c));
