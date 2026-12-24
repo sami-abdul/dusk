@@ -362,16 +362,30 @@ export class AutomationService {
     ({ state: this.state, picks: this.picks } = initialSettings(store));
     // Reworded in place: a card the person closed stays closed when the next pass writes it again.
     for (const id of [PICK_CARD_ID, PLAN_CARD_ID]) store.rewordCard(id, (text) => inTodaysWords(text));
-    this.save();
+    // The time of the last change moves only when this start changed something, such as a run that the last stop cut off.
+    const saved = store.getMeta(SETTINGS_KEY);
+    if (saved === null) store.setMeta(SETTINGS_KEY, this.stored());
+    else if (saved !== this.stored()) this.save();
     // A mark that ended while an earlier build ran goes from the disk too, or it would count again as
     // soon as that build picks the first plan once more.
     this.saveSorting();
   }
 
-  private save() {
+  /** When something of it last changed. Open pages compare it with what they have. */
+  get updatedAt(): string | null {
+    return this.state.updatedAt;
+  }
+
+  private stored(): string {
     // Read anew each time the settings are read, so neither is stored here.
     const { profile: _profile, sorting: _sorting, ...stored } = this.state;
-    this.store.setMeta(SETTINGS_KEY, JSON.stringify(stored));
+    return JSON.stringify(stored);
+  }
+
+  private save() {
+    // Later than before in any case, so a page also sees two changes at once, and one after the clock was set back.
+    this.state.updatedAt = new Date(Math.max(Date.now(), Date.parse(this.state.updatedAt ?? '') + 1 || 0)).toISOString();
+    this.store.setMeta(SETTINGS_KEY, this.stored());
   }
 
   private saveSorting() {
@@ -523,7 +537,6 @@ export class AutomationService {
       if (enabled && Object.hasOwn(enabled, task.id)) task.enabled = enabled[task.id];
     }
     this.changes += 1;
-    this.state.updatedAt = new Date().toISOString();
     if (plan) this.savePicks();
     else this.save();
     const { settings } = this;
@@ -576,7 +589,6 @@ export class AutomationService {
   private note(text: string | null) {
     if (this.state.providerNote === text) return;
     this.state.providerNote = text;
-    this.state.updatedAt = new Date().toISOString();
     this.save();
   }
 
@@ -809,6 +821,7 @@ export class AutomationService {
       task.lastSummary = task.lastError = task.lastDurationMs = null;
       try {
         this.save();
+        this.announce();
         const definition = tasks.find((entry) => entry.id === task.id)!;
         const result: TaskResult = await definition.run({
           closed: outcome.closed,
