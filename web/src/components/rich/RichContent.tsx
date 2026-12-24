@@ -224,11 +224,23 @@ function MediaGroup({ node }: ExtraProps) {
   );
 }
 
-/** An image that could not be lifted to a card (inside a heading or a table cell): a link to it. */
+/** A local file where a card cannot go (inside a heading or a table cell): its path as code, and the other machine that has it. */
+function InlineFile({ path }: { path: string }) {
+  const machine = useContext(FilesOn);
+  return (
+    <span>
+      <code>{path}</code>
+      {machine !== null && ` on ${machine}`}
+    </span>
+  );
+}
+
+/** An image where a card cannot go: a link to it. */
 function InlineImage({ src, alt }: ComponentProps<'img'> & ExtraProps) {
   const machine = useContext(FilesOn);
   const image = resolveImage({ source: String(src ?? ''), alt: alt ?? undefined });
-  if (!image.src || (machine !== null && !image.remote)) return <span>{image.alt}</span>;
+  if (machine !== null && image.source.startsWith('/')) return <InlineFile path={image.source} />;
+  if (!image.src) return <span>{image.alt}</span>;
   return (
     <a href={image.src} target="_blank" rel="noopener noreferrer" data-inline-image>
       {image.alt || image.name}
@@ -236,9 +248,8 @@ function InlineImage({ src, alt }: ComponentProps<'img'> & ExtraProps) {
   );
 }
 
-/** A local file named where a card cannot go: the path, as code. */
 function InlineLocalFile({ node }: ExtraProps) {
-  return <code>{String(node?.properties?.dataPath ?? '')}</code>;
+  return <InlineFile path={String(node?.properties?.dataPath ?? '')} />;
 }
 
 /** Links leave the app in a new tab. Anything that is not a web or mail address is plain text. */

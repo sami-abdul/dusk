@@ -169,6 +169,29 @@ describe('Slice 2 — Web timeline SSE refresh, polling across progress updates,
     cached.dispose();
   });
 
+  it('shows the newest messages when the ones before them did not come, and never puts them in the place of what it has', async () => {
+    const rows = ['a', 'b', 'c', 'd', 'e'].map((id) => makeMsg({ id }));
+    const fetchPage = vi.fn(async (_thread: string, limit: number, _before?: string, beforeId?: string): Promise<{ messages: ThreadMessageItem[]; more?: boolean }> => ({
+      messages: rows.filter((m) => !beforeId || m.id < beforeId).slice(-limit),
+    }));
+    const ctrl = createThreadTimelineController({ threadId: 'part', pageSize: 4, fetchPage });
+    fetchPage.mockResolvedValueOnce({ messages: rows.slice(-2), more: true });
+    await ctrl.refresh();
+    expect(ctrl.getState()).toMatchObject({ state: 'ready', error: null, earlier: 'more', messages: rows.slice(-2) });
+    await ctrl.loadEarlier();
+    expect(ctrl.getState()).toMatchObject({ earlier: 'none', messages: rows });
+
+    // After much news they come so again. What was said in between may be missing, so the person keeps what was there.
+    const before = [...rows];
+    rows.push(...['f', 'g', 'h'].map((id) => makeMsg({ id })));
+    fetchPage.mockResolvedValueOnce({ messages: rows.slice(-2), more: true });
+    await ctrl.refresh();
+    expect(ctrl.getState()).toMatchObject({ error: 'refresh', messages: before });
+    await ctrl.refresh();
+    expect(ctrl.getState()).toMatchObject({ error: null, messages: rows });
+    ctrl.dispose();
+  });
+
   it('refreshes on SSE timeline_updated / snapshot, removes deleted messages, keeps polling across multiple progress updates until run finishes, and cleans up on dispose', async () => {
     vi.useFakeTimers();
 

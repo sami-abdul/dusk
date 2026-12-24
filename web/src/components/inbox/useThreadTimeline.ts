@@ -104,7 +104,7 @@ export interface ThreadTimelineControllerOptions {
     limit: number,
     before?: string,
     beforeId?: string
-  ) => Promise<{ messages: ThreadMessageItem[]; activeRun?: ActiveRunInfo | null }>;
+  ) => Promise<{ messages: ThreadMessageItem[]; activeRun?: ActiveRunInfo | null; more?: boolean }>;
   onChange?: (next: TimelineSnapshotState) => void;
 }
 
@@ -223,6 +223,8 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       const limit = Math.min(40, Math.max(pageSize, messages.length));
       const res = await fetchPage(threadId, limit);
       if (disposed || gen !== readGeneration) return;
+      // The newest messages came without the ones before them. What was read from further back stays.
+      if (res.more && oldest && isEarlier(oldest, res.messages[0])) throw new Error('Messages are missing in between');
       const pages = [res.messages];
       let page = res.messages;
       while (page.length === limit && oldest && isEarlier(oldest, page[0])) {
@@ -241,7 +243,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       const trim = Math.max(0, Math.min(start, incoming.length - pageSize));
       rawActiveRun = res.activeRun ?? null;
       messages = trim ? incoming.slice(trim) : incoming;
-      earlier = (trim || page.length === limit) && earlier !== 'none' ? 'more' : 'none';
+      earlier = (trim || page.length === limit || res.more) && earlier !== 'none' ? 'more' : 'none';
       cache.set(threadId, { messages, activeRun: rawActiveRun, exhausted: earlier === 'none' });
       state = 'ready';
       unanswered = false;
