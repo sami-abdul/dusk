@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { ApiError } from '@/lib/api';
 import { commsApi, type LaterCheck } from '@/lib/comms-api';
+import { copyText, pageClipboard, type TextClipboard } from '@/lib/copy-text';
 import type { CommsItem } from '@/lib/types';
 
 /** How long a press waits for an answer that is still on its way. */
@@ -90,7 +91,7 @@ export class CopyHeld extends Error {
 export async function copyAfter(
   text: string,
   answer: Promise<LaterCheck>,
-  clipboard: Pick<Clipboard, 'writeText'> & Partial<Pick<Clipboard, 'write'>> = navigator.clipboard
+  clipboard: TextClipboard | undefined = pageClipboard()
 ): Promise<'copy' | 'copy_unchecked'> {
   let decided: 'copy' | 'copy_unchecked' = 'copy';
   const allowed = answer.then((check) => {
@@ -99,7 +100,7 @@ export async function copyAfter(
     decided = decision;
     return text;
   });
-  if (typeof ClipboardItem === 'function' && clipboard.write) {
+  if (typeof ClipboardItem === 'function' && clipboard?.write) {
     try {
       await clipboard.write([new ClipboardItem({ 'text/plain': allowed.then((value) => new Blob([value], { type: 'text/plain' })) })]);
       await allowed;
@@ -110,6 +111,6 @@ export async function copyAfter(
       if (error instanceof CopyHeld) throw error;
     }
   }
-  await clipboard.writeText(await allowed);
+  if (!(await copyText(await allowed, clipboard))) throw new Error('The browser did not copy it');
   return decided;
 }
