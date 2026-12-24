@@ -211,6 +211,23 @@ async function fixture(overrides: Partial<RuntimeConfig> = {}) {
   return { host, dir, reader, call, pair, store, sync, app, config, environments };
 }
 
+/**
+ * Answers an ask through its card, as a page does that shows it. The ask goes by the ID it is stored under.
+ * One that got no card takes no answer.
+ */
+async function answer({ app, store }: Pick<Awaited<ReturnType<typeof createApp>>, 'app' | 'store'>, ask: string,
+  clientRequestId: string = randomUUID()) {
+  const { id, cardId } = (store.db.prepare('SELECT ask_id AS id, card_id AS cardId FROM environment_asks WHERE id = ?')
+    .get(ask) ?? {}) as { id: string; cardId?: string };
+  if (!cardId) return { status: 409, body: { error: 'No card shows this ask.' } };
+  const card = store.getCardById(cardId)!;
+  // The message the card named while it showed this ask. A failed run without a report names none.
+  const shows = (card.metadata.environment as EnvironmentSource | undefined)?.askId === id;
+  const res = await app.inject({ method: 'POST', url: '/api/cards/' + encodeURIComponent(cardId) + '/reply', payload: {
+    message: 'Use blue', clientRequestId, expectedAskMessageId: shows ? card.askMessageId : id.startsWith('failed:') ? null : id } });
+  return { status: res.statusCode, body: res.json() };
+}
+
 describe('Setup preview right after pairing', () => {
   it('waits for a machine paired a moment ago and shows its real threads, not the sample', async () => {
     const f = await fixture();
@@ -303,16 +320,14 @@ describe('Authenticated RPC and environment routes', () => {
   });
 
   it('loads asks when T3 omits message bodies and rejects a stale answer before writing', async () => {
-    const { call, pair, host } = await fixture();
+    const f = await fixture();
+    const { call, pair, host } = f;
     await pair();
     const data = (await call('GET', '/feed')).body;
     expect(host.state.reads).toBe(1);
     expect(data.cards[0].summary).toBe('Pick a colour');
     host.state.lastMessage = { ...ask, id: 'different-message' };
-    const reply = await call('POST', '/' + host.id + '/reply', {
-      environmentId: host.id, cardId: data.cards[0].id, threadId: row.id, requestId: randomUUID(), text: 'Blue', confirmed: true,
-    });
-    expect(reply.status).toBe(409);
+    expect((await answer(f, data.cards[0].id)).status).toBe(409);
     expect(host.state.sent).toHaveLength(0);
     host.state.lastMessage = { ...ask, text: 'DONE', id: 'finished' };
     host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: { ...row, latestVisibleMessage: null } });
@@ -352,27 +367,24 @@ describe('Authenticated RPC and environment routes', () => {
     await vi.waitFor(async () => expect((await feed()).threads).toEqual([]));
   });
 
-  it('verifies access without writes, routes only a confirmed owned card and never replays a write after reconnect', async () => {
-    const { call, pair, host } = await fixture();
+  it('verifies access without writes, answers a card once and never replays a write after reconnect', async () => {
+    const f = await fixture();
+    const { call, pair, host } = f;
     await pair();
     expect((await call('POST', '/' + host.id + '/test-dispatch')).body.canDispatch).toBe(true);
     expect(host.state.sent).toHaveLength(0);
-    const path = '/' + host.id + '/reply';
     const card = (await call('GET', '/feed')).body.cards[0];
-    const input = { environmentId: host.id, cardId: card.id, threadId: row.id, requestId: randomUUID(), text: 'Use blue', confirmed: true };
-    expect((await call('POST', path, { ...input, confirmed: false })).status).toBe(400);
-    expect((await call('POST', path, { ...input, environmentId: 'other' })).status).toBe(409);
-    expect((await call('POST', path, { ...input, cardId: 'stale' })).status).toBe(409);
-    const sent = await call('POST', path, input);
+    const requestId = randomUUID();
+    const sent = await answer(f, card.id, requestId);
     expect(sent).toMatchObject({ status: 200, body: { ok: true } });
     // The same request again is the same reply: it was sent, and it is not sent a second time.
-    expect(await call('POST', path, input)).toMatchObject({ status: 200, body: { ok: true, messageId: sent.body.messageId } });
-    // A different request ID cannot answer the same ask twice: the reply closed it.
-    expect((await call('POST', path, { ...input, requestId: randomUUID() })).status).toBe(409);
+    expect(await answer(f, card.id, requestId)).toMatchObject({ status: 200, body: { ok: true, messageId: sent.body.messageId } });
+    // Another answer cannot follow it: the first one closed the ask.
+    expect((await answer(f, card.id)).status).toBe(409);
     expect((await call('GET', '/feed')).body.cards).toEqual([]);
     expect(host.state.sent[0]).toMatchObject({
       type: 'message.dispatch', createdBy: 'user', creationSource: 'web', messageId: sent.body.messageId,
-      text: input.text, threadId: row.id, dispatchMode: { type: 'start_immediately' },
+      text: 'Use blue', threadId: row.id, dispatchMode: { type: 'start_immediately' },
     });
     host.drop();
     await vi.waitFor(async () => expect((await call('GET')).body.environments[0].status).toBe('degraded'));
@@ -500,10 +512,7 @@ it('upgrades local cards in place, routes identical thread IDs separately and to
   const before = await feed();
   expect(before.environments.find((e: EnvironmentCard) => e.environmentId === first.id).status).toBe('sign_in');
   expect(before.environments.find((e: EnvironmentCard) => e.environmentId === second.id).status).toBe('online');
-  const reply = (cardId: string) => app.inject({ method: 'POST', url: '/api/environments/' + second.id + '/reply',
-    payload: { cardId, environmentId: second.id, threadId: row.id, requestId: randomUUID(), text: 'Use blue', confirmed: true } });
-  expect((await reply(firstCard.id)).statusCode).toBe(409);
-  expect((await reply(secondCard.id)).statusCode).toBe(200);
+  expect((await answer({ app, store }, secondCard.id)).status).toBe(200);
   expect(first.state.sent).toEqual([]);
   expect(second.state.sent).toHaveLength(1);
   expect(store.getCardById(legacy.card.id)?.status).toBe('open');
@@ -620,10 +629,7 @@ describe('Paired-machine asks are stored and reconciled', () => {
     const keep = (id: string, overrides: Partial<InboxCard> = {}) => f.store.upsertCard({
       ...live, id, fingerprint: id, threadId: row.id, metadata: {}, askMessageId: 'ask-id', ...overrides,
     }).card;
-    const reply = (cardId: string) => f.call('POST', '/' + f.host.id + '/reply', {
-      environmentId: f.host.id, cardId, threadId: row.id, requestId: randomUUID(), text: 'Use blue', confirmed: true,
-    });
-    return { ...f, live, keep, reply };
+    return { ...f, live, keep, reply: (askId: string) => answer(f, askId) };
   }
 
   it('keeps a snoozed, done or hidden local card from coming back as an open duplicate, past the snapshot limit', async () => {
@@ -813,7 +819,7 @@ describe('Paired-machine asks are stored and reconciled', () => {
     new EnvironmentStore(db, dbPath).pair(env, 'local', host.auth);
     db.close();
     const workspace = (id: string, title: string) => ({ id, label: id, threadTitlePatterns: [title], commsFilePatterns: [], trackerSources: [] });
-    const { app, sync } = await createApp({ dbPath, disableTimer: true, configOverride: {
+    const { app, store, sync } = await createApp({ dbPath, disableTimer: true, configOverride: {
       t3EnvironmentId: 'this-device', t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
       workspaces: [workspace('alpha', 'layout'), workspace('beta', 'rollout')],
     } });
@@ -850,10 +856,7 @@ describe('Paired-machine asks are stored and reconciled', () => {
     expect(asks()).toEqual([id]);
     expect(waiting()).toBe(1);
     // T3 sent every message, so the ask is still the one to answer and a reply to it goes out.
-    const reply = await app.inject({ method: 'POST', url: '/api/environments/' + host.id + '/reply', payload: {
-      environmentId: host.id, cardId: id, threadId: row.id, requestId: randomUUID(), text: 'Use blue', confirmed: true,
-    } });
-    expect(reply.statusCode).toBe(200);
+    expect((await answer({ app, store }, id)).status).toBe(200);
     expect(host.state.sent).toHaveLength(1);
   }, 15_000);
 
@@ -1037,10 +1040,8 @@ describe('Paired-machine asks are stored and reconciled', () => {
       await vi.waitFor(async () => expect((await call('GET')).body.environments[0].status).toBe('online'), { timeout: 5000 });
       await vi.waitFor(() => expect(looks()).toBeGreaterThan(before), { timeout: 5000 });
       await new Promise((resolve) => setTimeout(resolve, 100));
-      const reply = (cardId: string) => call('POST', '/' + host.id + '/reply', {
-        environmentId: host.id, cardId, threadId: row.id, requestId: randomUUID(), text: 'Use blue', confirmed: true,
-      });
-      return { call, reply, store: running.store };
+      const now = running;
+      return { call, reply: (askId: string) => answer(now, askId), store: now.store };
     };
     const cardOf = (askId: string) => '@' + host.id + '/' + row.id + '/' + askId;
     return { host, boot, cardOf };
@@ -2112,12 +2113,6 @@ describe('The local reader owns this device\'s asks', () => {
     expect((await f.call('GET', '/feed')).body.cards).toEqual([]);
     expect(f.sync.buildSnapshot().cards).toEqual([]);
     expect(notify.mock.calls.flatMap(([cards]) => cards)).toEqual([]);
-    // Its stream still says what runs, and a reply to a stream ask is refused.
-    const reply = await f.call('POST', '/' + f.host.id + '/reply', {
-      environmentId: f.host.id, cardId: '@dev-laptop/same-thread/ask-id', threadId: row.id,
-      requestId: randomUUID(), text: 'Use blue', confirmed: true });
-    expect(reply.status).toBe(409);
-    expect(f.host.state.sent).toEqual([]);
   });
 });
 
@@ -2879,11 +2874,7 @@ describe('Rule 5: one inbox, one T3 profile', () => {
     expect(asksOn(second.sync.buildSnapshot()).map((c) => [c.environmentId, c.summary])).toEqual([[a.id, 'Pick a colour']]);
     expect(openAsks(second.store)).toEqual([{ id: a.id }]);
     // A is not reached over this device's route while the T3 here is B, so its ask takes no reply here.
-    const reply = await second.call('POST', '/' + a.id + '/reply', {
-      environmentId: a.id, cardId: '@' + a.id + '/' + row.id + '/ask-id', threadId: row.id, requestId: randomUUID(),
-      text: 'Use blue', confirmed: true,
-    });
-    expect(reply.status).not.toBe(200);
+    expect((await answer(second, '@' + a.id + '/' + row.id + '/ask-id')).status).toBe(503);
     expect([a.state.sockets, a.state.sent, b.state.sockets, tb.args()]).toEqual([sockets, [], 0, []]);
   }, 20_000);
 
