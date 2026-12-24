@@ -17,7 +17,7 @@ import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
-import { closedBy, EnvironmentAskStore, markOf, MAX_MARKS, closedIn } from '../t3-host/asks.js';
+import { closedBy, emptyEvidence, EnvironmentAskStore, markOf, MAX_MARKS, closedIn } from '../t3-host/asks.js';
 import type { Message, ShellThread } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 
@@ -106,7 +106,7 @@ describe('Paired-machine asks after Codex R3', () => {
     const early = said('answer-q1', 'user', 'Blue, please.', 3);
     const ask = { kind: 'closing' as const, askId: 'q2', askAt: q2.updatedAt };
     // The early message listed after the ask, as a store that appended it would hold it.
-    const evidence = { marks: [markOf(q2), markOf(early)], windowStart: null, windowEnd: null, humanAt: -Infinity };
+    const evidence = { ...emptyEvidence(), marks: [markOf(q2), markOf(early)] };
     expect(closedBy(ask, evidence)).toBeNull();
     expect(closedBy(ask, { ...evidence, marks: [...evidence.marks, markOf(said('late', 'user', 'Medium.', 6))] }))
       .toBe('answered_in_t3');

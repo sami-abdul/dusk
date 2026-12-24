@@ -58,6 +58,8 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     title: 'Header colour', updatedAt: at(0), archivedAt: null as string | null,
     /** The question or approval that T3 waits on. */
     pending: null as object | null,
+    /** The row of the list has a shape that this Dusk does not know. */
+    unreadable: false,
   };
   const say = (role: Said['role'], text: string, { id: messageId = randomUUID() as string, by = role === 'user' ? 'user' : 'agent' } = {}) => {
     const now = at(++minute);
@@ -74,7 +76,8 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     forkedFrom: null, latestRunId: runs.at(-1)!.id, activeRunId: null, status: state.pending ? 'waiting' : 'completed', pendingRuntimeRequest: state.pending,
     latestVisibleMessage: null, createdAt: at(0), updatedAt: state.updatedAt, archivedAt: state.archivedAt, settledAt: null, snoozedUntil: null, deletedAt: null,
   });
-  const row = () => ({ ...thread(), latestUserAuthoredMessageAt: messages.findLast((m) => m.createdBy === 'user')?.createdAt ?? null });
+  const row = () => ({ ...thread(), latestUserAuthoredMessageAt: messages.findLast((m) => m.createdBy === 'user')?.createdAt ?? null,
+    ...(state.unreadable && { status: { of: 'a newer T3' } }) });
   const read = () => {
     const newest = messages.slice(-state.window);
     const sent = messages.findLast((m) => m.role === 'user');

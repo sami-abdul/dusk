@@ -3,16 +3,14 @@ import { withReplyContext } from '@dusk/shared';
 import { FILES_ONLY_MESSAGE, matchesDelivery, replyNeedle } from './reply-matching';
 import {
   decisionContextCard,
-  draftStorageKey,
   hasMultipleDecisionAsksInPlay,
-  isDraftEmpty,
   previewReply,
   reconcileDecisionDraftAfterConflict,
   remainingAfter,
   rowDefaultAction,
   rowDraftStaleReason,
 } from '@/components/decision/logic';
-import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
+import { writeStored, type DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import type { DraftLaterActivity } from '@dusk/shared';
 import { api, ApiError, type DecisionSelection, type ExpectedReplyItem } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
@@ -25,7 +23,6 @@ import {
   setStagedCardAttachments,
   subscribeStagedCards,
   updateStagedUpload,
-  writeCardDraft,
   type UploadState,
 } from '@/lib/draft-store';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -1117,10 +1114,7 @@ export function useCardReply({
                 if (mounted.current && boundAskRef.current.cardId === card.id) {
                   decision.replaceDraft(reconciled);
                 } else {
-                  writeCardDraft(
-                    draftStorageKey(card.id),
-                    isDraftEmpty(reconciled) ? null : JSON.stringify(reconciled)
-                  );
+                  writeStored(card.id, reconciled, freshCard.items);
                 }
               })
               .catch(() => undefined);

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hashReplyText, matchDispatchedReplies } from '../collectors/t3.js';
 import { replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
-import { at, cleanUp, command, fakeT3, folder, NEEDS, pair, start, startInbox, type FakeT3 } from './fixtures/one-thread.js';
+import { at, cleanUp, command, fakeT3, folder, later, NEEDS, pair, start, startInbox, type FakeT3 } from './fixtures/one-thread.js';
 
 afterEach(cleanUp);
 
@@ -164,12 +164,13 @@ describe('An answer to a card of this device is one message in T3', () => {
   });
 
   it('closes the card that the disk refused to close, when the same answer comes again, and T3 has it once', async () => {
-    const { t3, inbox, reply, status } = await laptop();
+    const { t3, inbox, card, reply, status } = await laptop();
     vi.spyOn(inbox.store, 'updateCardStatus').mockImplementationOnce(() => { throw new Error('database or disk is full'); });
-    expect(await reply('Use blue', 'r-1')).toMatchObject({ status: 500, mayHaveArrived: true });
+    expect(await reply('Use blue', 'r-1')).toMatchObject({ status: 500, repeat: true, mayHaveArrived: true,
+      error: 'The agent has it, but this card could not be saved. Send it again to close the card. The agent gets it only once.' });
     expect(status()).toBe('open');
     expect(await reply('Use blue', 'r-1')).toMatchObject({ status: 200, ok: true, keptOpen: false });
-    expect(status()).toBe('done');
+    expect(inbox.store.getCardById(card.id)).toMatchObject({ status: 'done', resolutionNote: 'Use blue' });
     expect(t3.answers()).toHaveLength(1);
   });
 
@@ -268,6 +269,19 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect(t3.answers()).toHaveLength(1);
   });
 
+  it('closes the card in the words of a default that T3 has from the first try, also when no message names its ask', async () => {
+    for (const over of [{}, { askMessageId: null }]) {
+      const { t3, inbox, card } = await laptop({ recommendedDefault: 'use blue', reversibleDefault: true, ...over });
+      const take = () => inbox.post(`/api/cards/${card.id}/take-default`, { expectedAskMessageId: card.askMessageId ?? null });
+      t3.state.next = 'answer lost';
+      expect(await take()).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+      await inbox.online();
+      expect(await take()).toMatchObject({ status: 200, ok: true });
+      expect(t3.answers()).toHaveLength(1);
+      expect(inbox.store.getCardById(card.id)).toMatchObject({ status: 'done', resolutionNote: 'default: use blue' });
+    }
+  });
+
   it('sends a default again once the person has asked something back since', async () => {
     const { t3, inbox, card, reply, status } = await laptop({ recommendedDefault: 'use blue', reversibleDefault: true });
     const take = () => inbox.post(`/api/cards/${card.id}/take-default`, { expectedAskMessageId: card.askMessageId });
@@ -349,6 +363,21 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect(other.repeat).toBeUndefined();
     expect(t3.answers()).toEqual(['Use blue']);
     expect(inbox.store.getCardById(card.id)?.status).toBe('open');
+  });
+
+  it.each([
+    ['a question back', { message: 'What does that cost?' }, 'reply'],
+    ['an answer to one of two items', { decisions: [{ index: 0, choice: 'default', expectedAsk: 'Pick a colour' }] }, 'decide'],
+  ])('leaves the ask open for the link to this device too after %s, which keeps the card once its history cannot be read', async (_what, body, route) => {
+    const { t3, inbox, card } = await laptop({ items: [item('Pick a colour', 'use blue'), item('Pick a size', 'use large')] });
+    expect(await inbox.post(`/api/cards/${card.id}/${route}`, { ...body, clientRequestId: 'r-1' })).toMatchObject({ status: 200, ok: true });
+    await later();
+    await inbox.close();
+    const next = await startInbox(t3, { own: true, reads: false, dbPath: inbox.dbPath });
+    next.store.db.prepare('UPDATE environment_asks SET card_due = 1').run();
+    t3.agent('Nothing at all.');
+    await next.shows('Pick a colour');
+    expect(next.store.getCardById(card.id)?.status).toBe('open');
   });
 
   it('answers a second window that sends to the same card at the same moment with: again in a moment', async () => {

@@ -1,3 +1,4 @@
+import { act, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { REPLY_MAX_CHARS } from '@dusk/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +7,7 @@ import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapVi
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { draftStorageKey } from '@/components/decision/logic';
 import { CardDetail } from '@/components/inbox/CardDetail';
-import { writeCardDraft } from '@/lib/draft-store';
+import { clearAllScopedDrafts, hasUnsentComposerInput, writeCardDraft } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot, InboxCard } from '@/lib/types';
 import { FluidProvider } from '@/lib/fluid-provider';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
@@ -294,9 +295,16 @@ describe('Connections', () => {
   describe('the buttons of a paired machine\'s card', () => {
     afterEach(async () => {
       await unmountAll();
+      clearAllScopedDrafts();
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
     });
+    /** What a browser keeps for a tab. */
+    const storage = () => {
+      const kept = new Map<string, string>();
+      return { get length() { return kept.size; }, key: (at: number) => [...kept.keys()][at] ?? null, getItem: (key: string) => kept.get(key) ?? null,
+        setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) };
+    };
     const buttons = (html: string) => [...html.matchAll(/data-action="(\w+)"/g)].map((match) => match[1]);
     const detail = (source: Partial<Source>, change: object = {}) =>
       render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source, change)} />);
@@ -327,6 +335,8 @@ describe('Connections', () => {
         expect(ended(note)).not.toContain('Reopen');
         expect(ended(note)).not.toContain('<textarea');
       }
+      // What a person answered stays as they wrote it.
+      expect(detail({}, { status: 'done', resolutionNote: 'Use snake_case, and keep max_items.' })).toContain('Done · Use snake_case, and keep max_items.');
     });
 
     it('change the card by its own ID as it is shown, and Undo takes that back', async () => {
@@ -359,7 +369,7 @@ describe('Connections', () => {
     /** A card on the page. The server gives the answers in turn, and `sent` holds what the page asked of it. */
     const opened = async (answers: (Response | Error)[], first = askCard()) => {
       vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-      stubWindow();
+      stubWindow({ sessionStorage: storage() });
       const sent: Record<string, unknown>[] = [];
       vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
         sent.push({ url: decodeURIComponent(url), ...JSON.parse(String(init.body)) });
@@ -369,8 +379,12 @@ describe('Connections', () => {
       });
       const told = vi.spyOn(toastModule.toast, 'success').mockReturnValue('toast-1');
       const shown = vi.fn();
-      const now = { card: first };
-      const open = () => mount(() => EnvironmentCard({ card: now.card, onBack: () => {}, onSnapshot: shown }));
+      const now = { card: first, redraw: () => {} };
+      const open = () => mount(() => {
+        const [, count] = useState(0);
+        now.redraw = () => count((n) => n + 1);
+        return EnvironmentCard({ card: now.card, onBack: () => {}, onSnapshot: shown });
+      });
       return { sent, told, shown, now, open, page: await open() };
     };
     const box = (page: Mounted) => findAll(page.view(), (el) => el.type === 'textarea')[0]?.props;
@@ -429,8 +443,11 @@ describe('Connections', () => {
         expect(button(page, 'Send again')).toBeDefined();
         expect([told, shown].map((fn) => fn.mock.calls.length)).toEqual([0, 0]);
         await click(button(page, 'Edit'));
+        expect(hasUnsentComposerInput()).toBe(true);
         await type(box(page), '');
         expect(findAll(page.view(), (el) => (el.type as { name?: string }).name === 'NotSent')).toEqual([]);
+        // An emptied box is no unsent work, whatever became of the reply.
+        expect(hasUnsentComposerInput()).toBe(false);
         await unmountAll();
         vi.restoreAllMocks();
       }
@@ -469,6 +486,23 @@ describe('Connections', () => {
       expect(sent.map(({ message }) => message)).toEqual(['Which blue?', 'The dark one.']);
       expect(sent[1].clientRequestId).not.toBe(sent[0].clientRequestId);
       expect(page.markup()).toContain('Reply sent to Studio.');
+    });
+
+    it('takes text for a newer ask as written for that ask when it came while the reply was on its way', async () => {
+      let arrives = (_: Response) => {};
+      const { page, sent, now, open } = await opened([new Promise<Response>((resolve) => { arrives = resolve; }) as never]);
+      await type(box(page), 'Blue');
+      await send(page);
+      expect(sent).toHaveLength(1);
+      now.card = askCard({ askId: 'third-ask' }, { askMessageId: 'third-ask' });
+      await act(async () => now.redraw());
+      await act(async () => arrives(json(taken(now.card))));
+      await vi.waitFor(() => expect(box(page).value).toBe(''));
+      await type(box(page), 'Large');
+      await unmountAll();
+      const again = await open();
+      expect(box(again).value).toBe('Large');
+      expect(again.markup()).not.toContain('The ask changed');
     });
 
     it('say how much too long a reply is, and take one that just fits', async () => {

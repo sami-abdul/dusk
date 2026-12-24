@@ -1376,6 +1376,8 @@ export async function createApp(opts?: {
     if (!correlated) return reply.code(401).send({ error: 'Unauthorized' });
   });
 
+  /** What a fault says that nobody foresaw. */
+  const FAULT = 'Internal server error';
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ClientRequestStorageError) {
       return reply.code(503).send({
@@ -1401,7 +1403,7 @@ export async function createApp(opts?: {
     if (status && status >= 400 && status < 500) {
       return reply.code(status).send({ error: (err as Error).message });
     }
-    return reply.code(500).send({ error: 'Internal server error' });
+    return reply.code(500).send({ error: FAULT });
   });
 
   // The open pages, which hear of each change, and per-card in-flight decision locks for clean concurrency
@@ -1526,7 +1528,7 @@ export async function createApp(opts?: {
     const named = req.routeOptions.url?.endsWith('/take-default') || Boolean((req.body as { clientRequestId?: string } | null)?.clientRequestId);
     return {
       ...failure,
-      ...(crashed && { error: 'Something went wrong here before the result was saved.' }),
+      ...(failure.error === FAULT && { error: 'Something went wrong here before the result was saved.' }),
       ...((crashed || reply.statusCode === 503) && (named || !unclear) && { repeat: true }),
       ...(unclear && { mayHaveArrived: true, dispatchFailedBeforeDelivery: false }),
     } satisfies ReplyFailure;
@@ -1586,13 +1588,8 @@ export async function createApp(opts?: {
   ) {
     const key = clientRequestKey(clientRequestId, kind, cardId);
     const before = store.getCardById(cardId);
-    if (sent && closes && before && linkedSource(before)) {
-      if ((before.askMessageId ?? null) === sent.askMessageId) finishLinked(before, note, sent.sentAt, confirmSent);
-    } else if (sent) {
-      store.finalizeDispatchedReply(sent.id, null, closes);
-      store.resolveDispatchedReply(sent.id);
-      if (closes) store.reconcileWorkstreamsFromOpenCards();
-    }
+    if (sent && closes && before && (before.askMessageId ?? null) === sent.askMessageId) finish(before, note, sent.sentAt, confirmSent);
+    if (sent) store.finalizeDispatchedReply(sent.id, null);
     const card = store.getCardById(cardId);
     const keptOpen = card?.status === 'open';
     if (!wentOut(key) && reserveRequest(key, { retryUncertain: true })) {
@@ -1647,19 +1644,18 @@ export async function createApp(opts?: {
 
   /**
    * Sends an answer to a card of a paired link, over that link alone and under our own ID, so T3 has it once
-   * however often it goes out. `leavesOpen`: its ask still waits after it. Returns the words T3 has now and
-   * when they first went out, or null once `reply` says why they did not.
+   * however often it goes out. `leavesOpen`: its ask still waits after it. `note`: it tells of a draft.
+   * Returns when it first went out, or null once `reply` says why it did not.
    */
-  async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, text, selected, leavesOpen }: {
+  async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, words, leavesOpen, note }: {
     card: InboxCard; source: LinkedSource; attempt: Attempt; ids: ReplyIds;
-    earlier: { sent: SentReply | null } | null; text: string; selected?: number[]; leavesOpen: boolean;
-  }): Promise<{ words: string; sentAt: string } | null> {
+    earlier: { sent: SentReply | null } | null; words: string; leavesOpen: boolean; note?: DraftNote | null;
+  }): Promise<string | null> {
     const fail = (error: HostError) => {
       const dispatchFailedBeforeDelivery = !(error instanceof UnknownOutcome);
       reply.code(error.status).send({ error: error.message, dispatchFailedBeforeDelivery });
       return null;
     };
-    const words = await contextualReply(card, text, selected);
     const refused = environments.keepsBack(source);
     if (refused) return fail(refused);
     const { kind, cardId, clientRequestId, looked } = attempt;
@@ -1674,7 +1670,7 @@ export async function createApp(opts?: {
         if (same) store.repeatDispatchedReply(same.id, ids.messageId, ids.messageId);
         const sentAt = same?.sentAt ?? new Date().toISOString();
         const id = same?.id ?? store.recordDispatchedReply(card.threadId!, cardId, hashReplyText(words), sentAt,
-          ids.messageId, card.askMessageId ?? null, clientRequestId, ids.messageId);
+          ids.messageId, card.askMessageId ?? null, clientRequestId, ids.messageId, note ?? undefined);
         store.leavesAskOpen(id, leavesOpen ? source.askId : null);
         return { id, sentAt };
       });
@@ -1695,11 +1691,11 @@ export async function createApp(opts?: {
       return fail(error);
     }
     recordOutcome(key, 'confirmed');
-    return { words, sentAt: record.sentAt };
+    return record.sentAt;
   }
 
-  /** Closes a card of a paired link with what its thread was sent. Returns whether it still showed that ask. */
-  function finishLinked(asked: InboxCard, note: string, resolvedAt: string, confirmSent = false): boolean {
+  /** Closes a card with what a person answered. Returns whether it still showed that ask. */
+  function finish(asked: InboxCard, note: string, resolvedAt: string, confirmSent = false): boolean {
     const fresh = store.getCardById(asked.id);
     const shows = stillShows(fresh, asked);
     if (shows) {
@@ -1715,8 +1711,9 @@ export async function createApp(opts?: {
         store.reconcileWorkstreamsFromOpenCards();
       });
     }
-    // The card says it in the person's words, so it closes before its ask does.
-    environments.answered(linkedSource(asked)!);
+    // The card says it in the person's words, so it closes before its ask on the link does.
+    const source = linkedSource(asked);
+    if (source) environments.answered(source);
     return shows;
   }
 
@@ -2402,9 +2399,9 @@ export async function createApp(opts?: {
     const nativeLockState: { lock: NativePromptLock | null } = { lock: null };
     try {
       // A draft of a paired link is confirmed once, in however many windows.
-      const drafted = body.confirmSent ? store.getCardById(id) : null;
-      const consent = drafted && linkedSource(drafted)
-        ? replyIds('confirm', id, askOf(drafted, body.expectedAskMessageId), body.message.trim()) : null;
+      const confirmed = body.confirmSent ? store.getCardById(id) : null;
+      const consent = confirmed && linkedSource(confirmed)
+        ? replyIds('confirm', id, askOf(confirmed, body.expectedAskMessageId), body.message.trim()) : null;
       const ids = consent ?? replyIds('reply', id, body.clientRequestId ?? crypto.randomUUID(),
         body.message.trim(), body.lane ?? '', ...body.attachments.map((att) => att.path));
       const attempt: Attempt = {
@@ -2547,16 +2544,19 @@ export async function createApp(opts?: {
       finalMessage = sentWords();
       if (source) {
         const keptOpen = leavesOpen(card, body);
-        const sent = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, text: finalMessage, leavesOpen: keptOpen });
-        if (!sent) return reply;
-        const shown = keptOpen ? stillShows(store.getCardById(id), card) : finishLinked(card, sent.words, sent.sentAt, body.confirmSent);
+        if (!body.confirmSent) finalMessage = await contextualReply(card, finalMessage);
+        const sentAt = await sendOverLink(req, reply, {
+          card, source, attempt, ids, earlier, words: finalMessage, leavesOpen: keptOpen, note: aboutSent,
+        });
+        if (!sentAt) return reply;
+        const shown = keptOpen ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sentAt, body.confirmSent);
         store.recordAudit({
           action: 't3_reply', targetType: 'card', targetId: id, summary: `Replied to ${card.threadTitle ?? card.threadId}`,
-          detail: card.kind === 'auth_grant' ? null : sent.words.slice(0, 240),
+          detail: card.kind === 'auth_grant' ? null : finalMessage.slice(0, 240),
         });
         const snapshot = sync.emitSnapshot();
         sync.emitTimelineUpdated({ threadIds: [card.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
-        return { ok: true, keptOpen, askSuperseded: !shown, dispatchedMessage: sent.words, messageId: ids.messageId, snapshot };
+        return { ok: true, keptOpen, askSuperseded: !shown, dispatchedMessage: finalMessage, messageId: ids.messageId, snapshot };
       }
 
       const requestKey = clientRequestKey(body.clientRequestId, 'reply', id);
@@ -2791,6 +2791,7 @@ export async function createApp(opts?: {
             aboutSent ? null : ids.messageId,
             aboutSent ?? undefined
           ));
+          store.leavesAskOpen(dispatchId, keptOpen && !isNativeRuntimeReq ? expectedAskMsgId : null);
           if (body.confirmSent && confirmReceiptKeys.length > 0) {
             const reserved = recordConfirmReceipts(confirmReceiptKeys, 'uncertain');
             if (!reserved) {
@@ -2919,7 +2920,7 @@ export async function createApp(opts?: {
             // The agent knows about the draft now, also when the card moved on in the meantime.
             if (stillSameAsk) {
               store.updateCardStatus(card.id, 'done', {
-                resolutionNote: card.kind === 'auth_grant' ? 'operator_confirmed' : finalMessage.slice(0, 140),
+                resolutionNote: card.kind === 'auth_grant' ? 'operator_confirmed' : unquotedMessage.slice(0, 140),
                 resolvedAt: sentAt,
               });
             }
@@ -2940,9 +2941,9 @@ export async function createApp(opts?: {
           });
         } catch (err) {
           return reply.code(500).send({
-            error: confirmReceiptPersisted
-              ? 'Notified thread, but failed to save local card state. Retry to finish saving without resending.'
-              : 'Notified thread, but local storage failed to save the confirmation receipt or card state. Check the thread before retrying.',
+            error: confirmReceiptPersisted || (body.clientRequestId && !body.confirmSent)
+              ? 'The agent has it, but this card could not be saved. Send it again to close the card. The agent gets it only once.'
+              : 'The agent has it, but this card could not be saved. Look in the thread before you send it again.',
             t3Notified: true,
             receiptPersisted: confirmReceiptPersisted,
             dispatchFailedBeforeDelivery: false,
@@ -3029,6 +3030,8 @@ export async function createApp(opts?: {
         return arrived ? finished() : reply.code(composed.status).send({ error: composed.error });
       }
 
+      // The card closes with these words, without the quote that the agent may need before them.
+      const note = composed.message.slice(0, 140);
       const validated = extractDecisionProgress(card);
       const progressFor = (latest: InboxCard) => {
         const current = extractDecisionProgress(latest);
@@ -3096,11 +3099,12 @@ export async function createApp(opts?: {
         composed.allResolved = progress.allResolved;
       }
       if (source && !arrived) {
-        const sent = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, text: composed.message,
-          selected: body.decisions.map(({ index }) => index), leavesOpen: !composed.allResolved });
-        if (!sent) return reply;
-        composed.message = sent.words;
-        sentAt = sent.sentAt;
+        composed.message = await contextualReply(card, composed.message, body.decisions.map(({ index }) => index));
+        const wentOutAt = await sendOverLink(req, reply, {
+          card, source, attempt, ids, earlier, words: composed.message, leavesOpen: !composed.allResolved,
+        });
+        if (!wentOutAt) return reply;
+        sentAt = wentOutAt;
         messageId = ids.messageId;
       } else {
         if (!reserveCardRequest(decideRequestKey, body.confirmNotDelivered, retry)) {
@@ -3126,6 +3130,7 @@ export async function createApp(opts?: {
             body.clientRequestId,
             ids.messageId
           );
+          store.leavesAskOpen(dispatchId, composed.allResolved ? null : expectedAskMsgId);
         } catch (err) {
           releaseUndelivered(decideRequestKey);
           return reply.code(503).send({
@@ -3176,7 +3181,7 @@ export async function createApp(opts?: {
         });
         if (progress.allResolved) {
           store.updateCardStatus(card.id, 'done', {
-            resolutionNote: composed.message.slice(0, 140),
+            resolutionNote: note,
             resolvedAt: sentAt,
           });
           resolvedNow = true;
@@ -3366,10 +3371,10 @@ export async function createApp(opts?: {
       }
 
       if (source) {
-        const sent = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, text: dispatchMsg, leavesOpen: false });
-        if (!sent) return reply;
-        dispatchMsg = sent.words;
-        sentAt = sent.sentAt;
+        dispatchMsg = await contextualReply(card, dispatchMsg);
+        const wentOutAt = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, words: dispatchMsg, leavesOpen: false });
+        if (!wentOutAt) return reply;
+        sentAt = wentOutAt;
       } else if (card.threadId) {
         const defaultExclusion = await checkThreadExclusionStatus(config, card.threadId);
         if (defaultExclusion === 'unavailable') {

@@ -760,14 +760,6 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       }
     },
     /**
-     * Whether this device's T3 runs but does not answer. It takes later what it was sent before, and the
-     * `t3` command would only wait for it.
-     */
-    async hangs(): Promise<boolean> {
-      const limit = AbortSignal.timeout(T3_ANSWER_MS);
-      return discoverLocal(config, limit).then(() => false, () => limit.aborted);
-    },
-    /**
      * Why an answer to a linked card cannot go out, as far as this inbox knows, or null. It passes by itself
      * only with a 503, such as while the machine sleeps.
      */
@@ -802,6 +794,14 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /** An answer to the ask of a linked card is through, so its thread waits on it no longer. */
     answered: (source: LinkedSource) => aggregate.answered(shownAsk(source)),
+    /**
+     * Whether this device's T3 runs but does not answer. It takes later what it was sent before, and the
+     * `t3` command would only wait for it.
+     */
+    async hangs(): Promise<boolean> {
+      const limit = AbortSignal.timeout(T3_ANSWER_MS);
+      return discoverLocal(config, limit).then(() => false, () => limit.aborted);
+    },
     /**
      * Sends a reply to this device's T3: with `ids` over the connection alone, without through the `t3`
      * command. With `settled` it also goes into a settled thread, which T3 then opens again.

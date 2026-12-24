@@ -86,6 +86,7 @@ import {
   createThreadTimelineController,
 } from '@/components/inbox/useThreadTimeline';
 import { PendingModalOverlay, ViewSkeleton } from '@/components/LoadingSkeleton';
+import { mount } from '@/components/onboarding/__tests__/harness';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { ImageGallery } from '@/components/rich/ImageCard';
@@ -2171,29 +2172,27 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       .mockRejectedValueOnce(new ApiError('Item 1 was already answered in another tab.', 409, true, true));
     const snapSpy = vi.spyOn(api, 'getSnapshot').mockResolvedValueOnce(refreshedSnap);
 
-    writeCardDraft(
-      decisionDraftStorageKey(cardBefore.id),
-      JSON.stringify({
-        askMessageId: 'ask-stale-1',
-        rows: {
-          '0': {
-            choice: 'default',
-            text: '',
-            baseAnsweredAt: null,
-            baseDefaultAction: 'Deploy at 18:00 PKT',
-            baseAsk: 'Approve staging deploy window',
-          },
-          '1': {
-            choice: 'override',
-            text: 'Keep beta region',
-            baseAnsweredAt: null,
-            baseAsk: 'Select region for worker pool',
-          },
+    const staged = JSON.stringify({
+      askMessageId: 'ask-stale-1',
+      rows: {
+        '0': {
+          choice: 'default',
+          text: '',
+          baseAnsweredAt: null,
+          baseDefaultAction: 'Deploy at 18:00 PKT',
+          baseAsk: 'Approve staging deploy window',
         },
-        reopened: [],
-        note: 'Mixed case note',
-      })
-    );
+        '1': {
+          choice: 'override',
+          text: 'Keep beta region',
+          baseAnsweredAt: null,
+          baseAsk: 'Select region for worker pool',
+        },
+      },
+      reopened: [],
+      note: 'Mixed case note',
+    });
+    writeCardDraft(decisionDraftStorageKey(cardBefore.id), staged);
 
     let reply!: CardReplyState;
     function Harness() {
@@ -2241,6 +2240,23 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       baseContext: '',
     });
     expect(savedAfter409.note).toBe('Mixed case note');
+
+    // The same when the person has left the card before the answer came. Another ask after that keeps the text
+    // with the number of its question.
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    writeCardDraft(decisionDraftStorageKey(cardBefore.id), staged);
+    decideSpy.mockRejectedValueOnce(new ApiError('Item 1 was already answered in another tab.', 409, true, true));
+    snapSpy.mockResolvedValueOnce(refreshedSnap);
+    const page = await mount(() => {
+      reply = useCardReply({ card: cardBefore, decision: useDecisionDraft(cardBefore), onSnapshot });
+      return null;
+    });
+    const sending = reply.submit();
+    await page.unmount();
+    expect(await sending).toBe(false);
+    await vi.waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(2));
+    expect(parseStoredDraft(entries.get(decisionDraftStorageKey(cardBefore.id)) ?? null, 'ask-stale-2').note)
+      .toBe('2. Keep beta region\nMixed case note');
   });
 
   it('5. preserves baseAnsweredAt across live SSE updates and reloads so stale reopened drafts warn, block blind send, and still send T1', async () => {

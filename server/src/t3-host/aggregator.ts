@@ -156,7 +156,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   if (pending) requests.set(pending.id, pending);
   const evidence = existing?.evidence ?? emptyEvidence();
   if (row.latestVisibleMessage) noteMessage(evidence, row.latestVisibleMessage);
-  noteHuman(evidence, row.latestUserAuthoredMessageAt);
+  noteHuman(evidence, row.latestUserAuthoredMessageAt, row.updatedAt);
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),

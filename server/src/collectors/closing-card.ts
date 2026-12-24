@@ -98,10 +98,7 @@ export interface ClosingAskSource {
   buriedTurns: number;
 }
 
-/**
- * The open card of an ask. The reader adds `metadata`: the lines of the first of `ask.drafts`, and
- * what only that reader knows.
- */
+/** The open card of an ask. The reader adds `metadata`: the `draftFacts`, and what only that reader knows. */
 export function closingCard(
   ask: ClosingAsk,
   source: ClosingAskSource
