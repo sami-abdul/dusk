@@ -2347,24 +2347,19 @@ export async function createApp(opts?: {
   sync.tidyingUpdatedAt = () => automation.updatedAt;
   sync.tidies = () => automation.busy;
   const planSaved = watchSorter({ config, onboarding, automation }, () => foundWorkstreams.sorterChanged());
-  /** Whether tidying waits for a plan. Whoever turned it off, or runs it by hand alone, is asked for one by the press. */
-  const lacksPlan = () => {
+  /** Asks in Needs You for the plan that tidying waits for. Whoever turned it off, or runs it by hand alone, is asked by their press. */
+  const askForPlan = () => {
     const { enabled, intervalMinutes, provider } = automation.settings;
-    return enabled && intervalMinutes > 0 && !provider;
+    if (enabled && intervalMinutes > 0 && !provider) void automation.choosePlan().then(() => sync.announce()).catch(() => {});
   };
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
-  if (t3Consented() && !opts?.disableTimer) {
-    setTimeout(() => {
-      if (lacksPlan()) void automation.choosePlan().then(() => sync.announce()).catch(() => {});
-    }, UPGRADE_PICK_DELAY_MS).unref();
-  }
+  if (t3Consented() && !opts?.disableTimer) setTimeout(askForPlan, UPGRADE_PICK_DELAY_MS).unref();
   // Setup without a T3 has no step for the plan. Once this computer's first T3 is connected and has looked at its plans,
   // Needs You asks for one. Somebody who just got T3 signs in there later, so what is offered follows each list T3 sends.
   environments.onFirstPlans((plans) => {
-    if (!setupOver() || !lacksPlan() || plans.some(unread)) return;
-    void automation.choosePlan().then(() => sync.announce()).catch(() => {});
+    if (setupOver() && !plans.some(unread)) askForPlan();
   });
   let automationInterval: NodeJS.Timeout | undefined;
   let scheduledRun: Promise<void> | undefined;
@@ -2478,11 +2473,10 @@ export async function createApp(opts?: {
         // Recorded under the profile just checked, not one read from disk a moment later.
         automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting });
         configureAutomationTimer();
-      } else if (!automation.settings.provider) {
+      } else {
         // No pick: ask in Needs You once this device's first pairing try is over, so the card can
         // read T3's quota, rather than at the next scheduled run.
-        void registering.catch(() => {}).then(() => automation.settings.provider ? undefined : automation.choosePlan())
-          .then(() => sync.announce()).catch(() => {});
+        void registering.catch(() => {}).then(askForPlan);
       }
       sync.announce();
     },

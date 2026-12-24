@@ -433,8 +433,9 @@ export function OnboardingFlow({
     } else if (main.kind === 'reload') now.reload();
     else if (main.kind !== 'wait') go(step ?? screenBeside(flowRef.current, 2, 1));
   }, [ask, go]);
-  // It runs for as long as a machine connects, also while the button already offers another one.
-  const pressEnded = plan.main.kind !== 'wait' && !machines.machines?.some(isConnecting);
+  // It runs for as long as a machine connects, also while the button already offers another one, or goes on without the
+  // machines that T3 here has yet to name.
+  const pressEnded = plan.main.kind !== 'wait' && !(beside && machines.looking) && !machines.machines?.some(isConnecting);
   const allConnected = plan.main.kind === 'continue';
   useEffect(() => {
     // Leaving the screen while machines connect is a choice of its own, and nothing moves after it.

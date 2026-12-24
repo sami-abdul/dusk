@@ -145,7 +145,7 @@ export interface ConnectorDeps {
 
 /** Shortened in tests alone. */
 export const PRESS_BOUNDS = {
-  /** How long a failure is shown when nothing else about the machine changes. */
+  /** How long a failure is shown when nothing else about the machine changes. On this device it is until T3 runs anew. */
   keepMs: 10 * 60_000,
   /** T3 waits ten seconds for a machine that sleeps, and its command may take several to start. */
   askMs: 45_000,
@@ -256,7 +256,9 @@ export class Connector {
     if (!attempt?.failure) return attempt;
     const news = this.news(id);
     const { failure, endedAt } = attempt;
-    const old = Date.now() - endedAt > PRESS_BOUNDS.keepMs || (failure === NEEDS_HERE && !this.hereClosed)
+    // This device has no news but another run of T3, so for it no time makes a failure old. A page that connects it by itself
+    // takes it for ready again only then, and does not press again and again.
+    const old = (key !== '' && Date.now() - endedAt > PRESS_BOUNDS.keepMs) || (failure === NEEDS_HERE && !this.hereClosed)
       || attempt.hereRun !== this.hereRun() || (attempt.unanswered && this.inVain(id, attempt, endedAt));
     if (old || !attempt.news.has(news)) {
       this.attempts.delete(key);

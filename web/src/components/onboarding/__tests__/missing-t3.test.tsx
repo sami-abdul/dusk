@@ -185,6 +185,19 @@ describe('step 2 without a T3 on this computer', () => {
     expect(connected()).toHaveLength(3);
   });
 
+  it('undoes no disconnect that was made in another window', async () => {
+    const flow = await setup();
+    await say('ready', here());
+    await say('ready', machine());
+    expect(shows(flow)).toEqual([null, 'Continue', null]);
+    // T3 is closed, this computer is disconnected in Connections, and T3 is opened again.
+    await say('ready', machine({ connection: { ...closed.connection } }));
+    await say('ready', closed);
+    await say('ready', here());
+    expect(shows(flow)).toEqual([null, 'Connect this device', 'Go on without connecting']);
+    expect(connected()).toHaveLength(1);
+  });
+
   it('counts for somebody who comes back to the screen, also when T3 comes while they look at another page', async () => {
     const flow = await setup();
     const again = async () => {
@@ -251,7 +264,10 @@ describe('step 2 without a T3 on this computer', () => {
 
     map = setupMap([none], false, false, 'not_installed');
     const other = await setup();
-    await call(step(other).onWithout);
+    // The screen that goes away still takes a press for a moment.
+    const { onAsk, onWithout } = step(other);
+    await call(onWithout);
+    await call(onAsk);
     await say('ready', here());
     await call(byAttr(other.view(), 'data-onb-dash', 2).onClick);
     await later(MACHINES_RECHECK_MS);
@@ -316,6 +332,29 @@ describe('step 2 without a T3 on this computer', () => {
     await say('ready', closed, theirs);
     await later(OPENING_MS);
     expect(shows(other)).toEqual([null, 'Try again', 'Go on without this device']);
+  });
+
+  it('leaves a press of the person its time, with another computer connected too', async () => {
+    map = setupMap([none, theirs], false, false, 'not_installed');
+    const flow = await setup();
+    await say('not_installed', none, theirs);
+    answer = () => setupMap([refused, theirs], false, false, 'ready');
+    await say('ready', here(), theirs);
+    expect(shows(flow)).toEqual([null, 'Try again', 'Go on without this device']);
+    answer = () => setupMap([here({ state: 'connecting', fix: null }), theirs], false, false, 'ready');
+    await call(step(flow).onContinue);
+    expect(shows(flow)).toEqual([null, 'Connecting…', 'Go on without this device']);
+    // A second press by mistake does nothing.
+    await call(step(flow).onContinue);
+    // Setup goes on by itself after that press, once T3 here has named the machines it links to.
+    await sayLooking(machine(), theirs);
+    expect([at(flow), ...shows(flow)]).toEqual([2, null, 'Continue', null]);
+    await say('ready', machine(), theirs, linkedMachine('Attic'));
+    expect([at(flow), ...shows(flow)]).toEqual([2, null, 'Connect Attic', 'Go on without Attic']);
+    expect(connected()).toHaveLength(2);
+    await call(step(flow).onContinue);
+    await say('ready', machine(), theirs, { ...linkedMachine('Attic', { state: 'connected', route: 'tailscale', fix: null }), paired: true });
+    expect(at(flow)).toBe(TIDYING_STEP);
   });
 
   it('goes to a later screen again by its mark, for somebody who went on without T3 before', async () => {

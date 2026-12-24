@@ -79,10 +79,11 @@ async function withoutT3() {
     try { execFileSync(command, ['now'], { stdio: 'ignore' }); } catch { /* It knows no such word. */ }
     return existsSync(args) ? readFileSync(args, 'utf8').trim().split('\n') : [];
   };
+  let runs = 4_000;
   const open = () => {
     mkdirSync(data, { recursive: true });
     writeFileSync(path.join(data, 'environment-id'), laptop.id);
-    writeFileSync(path.join(data, 'server-runtime.json'), JSON.stringify({ version: 1, pid: 4_001, port: laptop.port, startedAt: date }));
+    writeFileSync(path.join(data, 'server-runtime.json'), JSON.stringify({ version: 1, pid: ++runs, port: laptop.port, startedAt: date }));
   };
   const t3 = async () => (await snapshot()).t3!;
   const asked = () => store.listCards('open').filter((card) => card.source === 'health').map((card) => card.title);
@@ -126,6 +127,21 @@ describe('A T3 that comes after this app', () => {
     expect(second.statusCode).toBe(200);
     expect(second.json()).toMatchObject({ machines: [here] });
     expect(d.said().filter((word) => word === 'pairing')).toHaveLength(1);
+  });
+
+  it('is not ready again after it refused until it runs anew, so that no page presses by itself time after time', async () => {
+    const d = await withoutT3();
+    const [{ environmentId: id }] = (await d.map()).machines;
+    const state = async () => (await d.map()).machines[0].connection.state;
+    // Its command is not there yet.
+    d.open();
+    expect((await d.press(id)).statusCode).toBe(200);
+    await vi.waitFor(async () => expect(await state()).toBe('refused'), PATIENT);
+    d.install();
+    vi.useFakeTimers({ now: Date.now() + 3_600_000, toFake: ['Date'] });
+    expect(await state()).toBe('refused');
+    d.open();
+    expect(await state()).toBe('ready');
   });
 
   it('is not run by any page until somebody has opened it, and none goes on looking for its machines', async () => {

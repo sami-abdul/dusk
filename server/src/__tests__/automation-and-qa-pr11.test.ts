@@ -209,6 +209,17 @@ describe('Automation API and schedule', () => {
     expect(looks).toHaveBeenCalledTimes(times);
   });
 
+  it('asks for no plan at the end of a setup with tidying off', async () => {
+    const looks = vi.spyOn(AutomationService.prototype, 'choosePlan').mockResolvedValue({ provider: '', model: '', effort: null });
+    expect((await patch({ enabled: false })).statusCode).toBe(200);
+    const { state } = (await server.app.inject({ url: '/api/onboarding/state' })).json();
+    expect((await post('/api/onboarding/complete', { expectedVersion: state.version })).statusCode).toBe(200);
+    // It would ask once this computer's first try to connect is over.
+    await server.environments.registerLocal();
+    await new Promise(setImmediate);
+    expect(looks).not.toHaveBeenCalled();
+  });
+
   it('guards in-flight tasks and ignores delayed decisions about a newer inbound event', async () => {
     const multi = comm({
       messages: [

@@ -49,7 +49,7 @@ While T3 is not installed on the computer Dusk runs on, or was never opened ther
 - **THEN** step 2 is the list of machines with the reason in this computer's row, and offers `My T3 is on another computer` as well
 
 ### Requirement: A T3 That Arrives On Step 2 Is Connected By Itself
-While the screen for somebody without T3 is open, Dusk SHALL look for T3 every few seconds, and at once when the person looks at the window again or comes back to the screen from a later step. As soon as T3 on this computer answers, Dusk SHALL connect this computer without a press, and step 2 SHALL be the list of machines with this computer in it. Setup SHALL NOT go on by itself. No other machine SHALL be connected without a press, and this computer only while that screen, or the list it turned into, is open. A T3 that came before that screen had looked for it, such as while an earlier step was open, SHALL wait for a press, because nothing was promised yet. When T3 has not answered a minute after it first ran, or refuses, the list SHALL show this computer with the reason and `Try again`. A T3 whose files are there and whose command is not yet SHALL have that minute too. One that is closed and opened again after that, while the list is still open, SHALL be connected without a press too, also when it refused before. A replay of setup SHALL connect nothing.
+While the screen for somebody without T3 is open, Dusk SHALL look for T3 every few seconds, and at once when the person looks at the window again or comes back to the screen from a later step. As soon as T3 on this computer answers, Dusk SHALL connect this computer without a press, and step 2 SHALL be the list of machines with this computer in it. Setup SHALL NOT go on by itself. No other machine SHALL be connected without a press, and this computer only while that screen, or the list it turned into, is open. A T3 that came before that screen had looked for it, such as while an earlier step was open, SHALL wait for a press, because nothing was promised yet. When T3 has not answered a minute after it first ran, or refuses, the list SHALL show this computer with the reason and `Try again`. A T3 whose files are there and whose command is not yet SHALL have that minute too. One that is opened again after that, while the list is still open, SHALL be connected without a press too, once for each time that it runs. The row of this computer SHALL keep the reason until T3 runs anew or the person presses, however long that takes. Once this computer has been connected, a disconnect SHALL stay until the person presses. A replay of setup SHALL connect nothing.
 
 #### Scenario: Installed and opened
 - **WHEN** the person installs T3 Code and opens it while the screen is open
@@ -58,6 +58,14 @@ While the screen for somebody without T3 is open, Dusk SHALL look for T3 every f
 #### Scenario: T3 refuses
 - **WHEN** T3 was opened while the screen is open and refuses the connection
 - **THEN** this computer's row says why and offers `Try again`
+
+#### Scenario: It refused an hour ago
+- **WHEN** T3 refused the connection and step 2 stays open
+- **THEN** Dusk does not try again by itself while that T3 runs, and does so once when it is opened again
+
+#### Scenario: Disconnected in another window
+- **WHEN** this computer was connected without a press, and somebody disconnects it in Connections while step 2 is open
+- **THEN** step 2 offers to connect it and does not do so by itself, also after T3 was closed and opened again
 
 #### Scenario: Never opened
 - **WHEN** T3 Code was installed and the person does not open it
@@ -80,7 +88,7 @@ While the screen for somebody without T3 is open, Dusk SHALL look for T3 every f
 - **THEN** both show this computer as connected, and T3 lists one entry of Dusk
 
 ### Requirement: A T3 On Another Computer
-The screen for somebody without T3, and the list of machines while T3 on this computer is closed and not connected, SHALL offer `My T3 is on another computer`. It SHALL open the field for a pairing link on the same screen, with one line that says where the link comes from: T3 on that computer, Settings, Sharing & access, or `t3 pair` in its terminal. A link that is refused SHALL say why and stay in the field. Once a machine is connected this way, step 2 SHALL list it, and the main button SHALL go on with it. This computer SHALL then hold nothing back: its row says that no T3 is there, without a warning, and offers to get it. When T3 is opened here after that, while step 2 is still open, the list SHALL stay, the row of this computer SHALL say that it connects, and the main button SHALL go on, also while it connects and while T3 is asked for the machines it links to. The same SHALL hold for somebody who opens step 2 again with that machine connected.
+The screen for somebody without T3, and the list of machines while T3 on this computer is closed and not connected, SHALL offer `My T3 is on another computer`. It SHALL open the field for a pairing link on the same screen, with one line that says where the link comes from: T3 on that computer, Settings, Sharing & access, or `t3 pair` in its terminal. A link that is refused SHALL say why and stay in the field. Once a machine is connected this way, step 2 SHALL list it, and the main button SHALL go on with it. This computer SHALL then hold nothing back: its row says that no T3 is there, without a warning, and offers to get it. When T3 is opened here after that, while step 2 is still open, the list SHALL stay, the row of this computer SHALL say that it connects, and the main button SHALL go on, also while it connects and while T3 is asked for the machines it links to. The same SHALL hold for somebody who opens step 2 again with that machine connected. A press of the person on this computer SHALL be waited for as with any other machine, and setup SHALL go on by itself after it only once T3 has named the machines it links to.
 
 #### Scenario: The link works
 - **WHEN** the person pastes a link from T3 on "Studio" and presses Pair
@@ -89,6 +97,11 @@ The screen for somebody without T3, and the list of machines while T3 on this co
 #### Scenario: T3 comes to this computer as well
 - **WHEN** Studio is connected, and the person installs and opens T3 Code here while step 2 is still open
 - **THEN** the list keeps showing Studio, the main button says `Continue`, and this computer is connected without a press as soon as its T3 answers
+
+#### Scenario: This computer after a press
+- **WHEN** Studio is connected, T3 on this computer refused, and the person presses `Try again`
+- **THEN** the main button says `Connecting…` until that has ended, and a second press does nothing
+- **AND** a machine that T3 here names after that is offered before setup goes on
 
 #### Scenario: A link that is old
 - **WHEN** the link has expired

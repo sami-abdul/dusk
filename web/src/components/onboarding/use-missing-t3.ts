@@ -20,18 +20,26 @@ type Arrival =
   | 'waits'
   /** It is there and has not answered yet. */
   | 'opens'
-  /** It has answered, and this computer is connected without a press. */
+  /** It has answered, and this computer is being connected without a press. */
   | 'connects'
-  /** It refused, or did not answer in its minute, and the list says so. Once it is ready again, it is connected as well. */
-  | 'stands';
+  /** That came to nothing, so the next press is the person's. */
+  | 'offered'
+  /** It refused, or did not answer in its minute, as the list says. It is connected the next time it is ready, which takes another run of a T3 that refused. */
+  | 'stands'
+  /** It has been connected. A disconnect after that is the person's own, and only their press undoes it. */
+  | 'over';
 
 /** The same after a list that shows this computer as `here`. */
 function after(arrival: Arrival, here: SetupMapMachine | undefined): Arrival {
+  if (arrival === 'over') return arrival;
   if (!here || isAbsent(here)) return 'waits';
   const { paired, connection: { state, fix } } = here;
-  if (state !== 'asleep' && state !== 'refused') return 'connects';
+  const early = arrival === 'waits' || arrival === 'opens';
+  // After it has come once, a connection that runs is one the person has pressed for.
+  if (state === 'connecting') return early ? 'connects' : arrival;
+  if (paired) return 'over';
+  if (state === 'ready') return early || arrival === 'stands' ? 'connects' : 'offered';
   // T3 puts down its files some seconds before it answers, and its command can come later still.
-  const early = !paired && (arrival === 'waits' || arrival === 'opens');
   return early && fix === 'press' ? 'opens' : 'stands';
 }
 
@@ -65,13 +73,12 @@ export function useMissingT3({ machines, t3, open, live }: {
   const said = known ?? (none && list !== before.current ? 'waits' : null);
   const arrival = open && live && said ? after(said, here) : null;
 
-  // Each time it has come. What a press could not put right is said in its row, with a button to try again.
-  const ready = here?.paired === false && here.connection.state === 'ready';
-  const comes = ready && arrival === 'connects' && known !== 'connects' ? here.environmentId : null;
+  // What this press does not put right is said in its row, with a button to try again.
+  const comes = arrival === 'connects' && here?.connection.state === 'ready' ? here.environmentId : null;
   useEffect(() => {
     setKnown(arrival);
     if (comes !== null) connect([comes]);
-  }, [arrival, comes, connect]);
+  }, [arrival, comes, connect, known]);
 
   const opening = arrival === 'opens';
   useEffect(() => {
@@ -89,6 +96,7 @@ export function useMissingT3({ machines, t3, open, live }: {
   // A T3 on another computer is one too. Then the list shows that one, and this computer as it is.
   const elsewhere = Boolean(list?.some((machine) => machine.source !== 'this_device' && machine.paired));
   const state = elsewhere ? null : none ? (t3 === 'not_installed' ? 'get' as const : 'open' as const) : opening ? 'opening' as const : null;
-  const byItself = comes !== null || here?.connection.state === 'connecting' || here?.connection.state === 'connected';
-  return { missing: state && { state, asked }, beside: elsewhere && (opening || (arrival === 'connects' && byItself)), ask };
+  // What goes on here without a press then keeps nobody: T3 opens, connects, and is asked for the machines it links to.
+  const byItself = opening || arrival === 'connects' || (arrival === 'over' && here?.connection.state === 'connected');
+  return { missing: state && { state, asked }, beside: elsewhere && byItself, ask };
 }
