@@ -8,6 +8,7 @@ import {
   isImplicitReferenceApproval,
   isPlainQuestion,
   itemPrefix,
+  movesAway,
   offeredWords,
   ownDefault,
   proposedDefaultAction,
@@ -909,9 +910,12 @@ export function decisionContextCard<
   return ask ? { ...card, summary: ask } : card;
 }
 
-/** Whether an item stays open after this answer: it is deferred, waits for the person, or asks for what is missing. */
+/** Whether these words, typed on an item, move it to another day. That is no answer to it. */
+const isMove = (s: DecisionSelection): boolean => s.choice === 'override' && movesAway(s.overrideText ?? '');
+
+/** Whether an item stays open after this answer: it is deferred, moved to another day, waits for the person, or asks for what is missing. */
 const leavesItOpen = (s: DecisionSelection): boolean =>
-  s.choice === 'hold' || Boolean(s.awaitOperator) || (s.choice === 'offered' && s.offered === 'missing');
+  s.choice === 'hold' || Boolean(s.awaitOperator) || (s.choice === 'offered' && s.offered === 'missing') || isMove(s);
 
 /** Whether sending these selections answers every item and so closes the card. */
 export function willResolve(rows: RowModel[], selections: DecisionSelection[]): boolean {
@@ -965,7 +969,7 @@ function decisionLine(row: RowModel, selection: DecisionSelection, several: bool
     case 'approve':
       return row.hasDefault ? `${prefix}Approved: ${row.defaultAction}` : `${prefix}Approved. Please proceed.`;
     case 'override':
-      return prefix ? `${prefix}Answer: ${(selection.overrideText ?? '').trim()}` : (selection.overrideText ?? '').trim();
+      return `${prefix}${prefix && !isMove(selection) ? 'Answer: ' : ''}${(selection.overrideText ?? '').trim()}`;
     case 'done':
       return doneAnswerText(row.ask, prefix);
     case 'hold':
