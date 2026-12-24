@@ -6,7 +6,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { lookAtScreen } from '../lib/screen.mjs';
+import { hand, lookAtScreen } from '../lib/screen.mjs';
 import { linkT3, openBothT3 } from '../lib/second-t3.mjs';
 import { openT3 } from '../lib/t3-mac.mjs';
 import { sleep } from '../lib/terminal.mjs';
@@ -35,6 +35,9 @@ await step('Icons', () => {
   if (process.arch === 'arm64' && crashes === 0) return 'macOS draws them here';
   const { status, stderr } = spawnSync('launchctl', ['bootout', service], { encoding: 'utf8', timeout: 60_000 });
   return `its service ended with an error ${crashes} times, and ${status === 0 ? 'is off now' : `could not be switched off: ${stderr.trim()}`}`;
+});
+await step('A screen of 1600 x 900', () => {
+  hand(temp, 'size', 1600, 900);
 });
 await step('New Terminal windows are zsh, as on a new Mac', () => {
   execFileSync('sudo', ['dscl', '.', '-create', `/Users/${os.userInfo().username}`, 'UserShell', '/bin/zsh']);
@@ -93,15 +96,17 @@ if (T3 !== 'none') {
   await step('What T3 asks at its first start is answered', async () => {
     const answered = [];
     await open(path.basename(t3OfThisMac().app, '.app'), 30).catch((err) => answered.push(err.message));
-    for (let i = 0; i < 12; i++) {
+    // It is over when there was nothing to answer twice, since a page can take a moment.
+    for (let [i, nothing] = [0, 0]; i < 20 && nothing < 2; i++, await sleep(2500)) {
       const { text } = lookAtScreen(path.join(temp, 'first.jpg'), { temp });
-      const next = /local networks/i.test(text) ? 'Allow' : ['Skip for now', 'Skip', 'Continue', 'Get started'].find((word) => text.split('\n').some((line) => line.trim().toLowerCase() === word.toLowerCase()));
-      if (!next) break;
-      answered.push(next);
-      click(next);
-      await sleep(3000);
+      const next = /local networks/i.test(text) ? 'Allow' : ['Skip for now', 'Start'].find((word) => text.split('\n').some((line) => line.trim() === word));
+      nothing = next ? 0 : nothing + 1;
+      // macOS has the word in its question too, and in the button that says no. The last one says yes.
+      if (next) answered.push(`${next} ${click(next, { last: next === 'Allow' && !/^Allow$/m.test(text) })}`);
+      // The button at the end of its page can be further down.
+      else hand(temp, 'scroll', 30);
     }
-    return answered.join(', ') || 'it asked nothing';
+    return answered.join('\n') || 'it asked nothing';
   });
 }
 spawnSync('osascript', ['-e', 'tell application "Finder" to activate'], { timeout: 20_000 });

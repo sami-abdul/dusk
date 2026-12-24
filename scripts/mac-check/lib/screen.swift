@@ -4,6 +4,7 @@
 //                                        the picture before it is kept, since the pictures are public and a
 //                                        code to scan signs somebody in
 //   screen click <x> <y>                 clicks there, as a mouse does
+//   screen size <width> <height>         gives it another size
 import AppKit
 import Vision
 
@@ -31,6 +32,19 @@ if arguments[1] == "scroll" {
     usleep(30_000)
   }
   exit(0)
+}
+
+if arguments[1] == "size" {
+  let display = CGMainDisplayID()
+  let modes = CGDisplayCopyAllDisplayModes(display, nil) as! [CGDisplayMode]
+  guard let mode = modes.first(where: { $0.width == Int(arguments[2])! && $0.height == Int(arguments[3])! }) else {
+    FileHandle.standardError.write("It can be \(modes.map { "\($0.width) x \($0.height)" }.joined(separator: ", ")).\n".data(using: .utf8)!)
+    exit(1)
+  }
+  var change: CGDisplayConfigRef?
+  CGBeginDisplayConfiguration(&change)
+  CGConfigureDisplayWithDisplayMode(change, display, mode, nil)
+  exit(CGCompleteDisplayConfiguration(change, .forSession) == .success ? 0 : 1)
 }
 
 let file = URL(fileURLWithPath: arguments[1]) as CFURL
@@ -65,7 +79,13 @@ let screen = CGDisplayBounds(CGMainDisplayID()).size
 let words = (text.results ?? []).compactMap { line -> [String: Any]? in
   guard let read = line.topCandidates(1).first else { return nil }
   let width = line.boundingBox.width * screen.width
-  return ["text": read.string, "x": line.boundingBox.midX * screen.width, "y": (1 - line.boundingBox.midY) * screen.height, "width": width]
+  // Where each of its words begins and ends, since two buttons next to each other can be one line here.
+  var parts: [[String: Any]] = []
+  for word in read.string.split(separator: " ") {
+    let box = (try? read.boundingBox(for: word.startIndex..<word.endIndex))?.boundingBox ?? line.boundingBox
+    parts.append(["text": String(word), "from": box.minX * screen.width, "to": box.maxX * screen.width])
+  }
+  return ["text": read.string, "x": line.boundingBox.midX * screen.width, "y": (1 - line.boundingBox.midY) * screen.height, "width": width, "parts": parts]
 }
 let answer: [String: Any] = ["codes": found.count, "words": words]
 try JSONSerialization.data(withJSONObject: answer).write(to: URL(fileURLWithPath: arguments[2]))

@@ -1,5 +1,5 @@
 /** What a hand can do on this Mac. Each press returns what it did, as text, or throws with why it could not. */
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,52 +18,74 @@ const apple = (lines, ...args) => {
   if (status !== 0) throw new Error(`macOS says: ${stderr.trim() || 'nothing for a minute'}`);
 };
 
-/** The program in front, and how many windows it has. */
-export function front() {
-  const { stdout } = spawnSync('osascript', ['-e', 'tell application "System Events" to tell (first process whose frontmost is true) to get (name) & linefeed & (count of windows)'], { encoding: 'utf8', timeout: 20_000 });
-  const [name = '', windows = '0'] = (stdout ?? '').trim().split('\n');
-  return { name, windows: Number(windows) };
+/** The program in front with the number of its windows, and whether macOS asks if an app may be opened. */
+function front() {
+  const { stdout } = spawnSync('osascript', ['-e', `tell application "System Events"
+    set asked to 0
+    if exists process "CoreServicesUIAgent" then set asked to count of windows of process "CoreServicesUIAgent"
+    tell (first process whose frontmost is true) to return name & linefeed & (count of windows) & linefeed & asked
+  end tell`], { encoding: 'utf8', timeout: 20_000 });
+  const [name = '', windows, asked] = (stdout ?? '').trim().split('\n');
+  return { name, windows: Number(windows), asked: Number(asked) > 0 };
 }
 /** Opens an app, a folder, a file or an address, and waits until it is there. What is typed before that goes elsewhere. */
 export async function open(what, seconds = 60) {
   const place = what.replace(/^~/, home);
-  const { status, stderr } = spawnSync('open', /^(https?:|\/)/.test(place) ? [place] : ['-a', what], { encoding: 'utf8', timeout: 90_000 });
-  if (status !== 0) throw new Error(stderr.trim() || 'It did not open within 90 seconds.');
-  const wanted = /^https?:/.test(place) ? 'Safari' : !place.startsWith('/') ? what : fs.statSync(place).isDirectory() ? 'Finder' : null;
-  for (const from = Date.now(); wanted && Date.now() - from < seconds * 1000; await sleep(500)) {
-    const { name, windows } = front();
-    if (name.toLowerCase() !== wanted.toLowerCase() || windows === 0) continue;
-    await sleep(1000);
-    return '';
+  const isPlace = /^(https?:|\/)/.test(place);
+  if (place.startsWith('/') && !fs.existsSync(place)) throw new Error('There is no such file or folder.');
+  // It ends only when macOS got its answer about a new app, so nobody waits for it here.
+  const opening = spawn('open', isPlace ? [place] : ['-a', what], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let [wrong, failed] = ['', false];
+  opening.stderr.on('data', (data) => { wrong += data; });
+  opening.on('close', (status) => { failed = status !== 0; });
+  const wanted = place.startsWith('http') ? 'safari' : !isPlace ? what.toLowerCase() : fs.statSync(place).isDirectory() ? 'finder' : null;
+  for (const from = Date.now(); Date.now() - from < seconds * 1000; await sleep(500)) {
+    if (failed) throw new Error(wrong.trim());
+    const { name, windows, asked } = front();
+    if (asked) return 'macOS asks something first.';
+    if (wanted ? name.toLowerCase() === wanted && (windows > 0 || wanted === 'finder') : Date.now() - from > 3000) return sleep(1000).then(() => '');
   }
-  if (!wanted) return sleep(3000);
   throw new Error(`It was started, and after ${seconds} seconds its window is not in front. In front is ${front().name}.`);
 }
 
-/** Where to click: a place such as `640,400`, or words on the screen, with a number before them for the second, the third... */
-function find(what) {
+/**
+ * Where to click: a place such as `640,400`, or words on the screen, with a number before them for the second,
+ * the third... What stands alone on its line comes before what is part of one, and `Allow` before `to allow`.
+ */
+function find(what, last) {
   const place = /^(\d+)\s*,\s*(\d+)$/.exec(what.trim());
   if (place) return { x: Number(place[1]), y: Number(place[2]), text: what.trim() };
   const [, nth = '1', wanted] = /^(?:(\d+)\s+)?(.*)$/s.exec(what.trim());
   const { words } = lookAtScreen(path.join(temp, 'to-find.jpg'), { temp });
-  const plain = (text) => text.toLowerCase().replace(/[“”]/g, '"').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  const plain = (text) => text.replace(/[“”]/g, '"').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
   const target = plain(wanted);
-  const whole = words.filter((one) => plain(one.text) === target);
-  const parts = words.filter((one) => plain(one.text).includes(target));
-  const all = (whole.length >= Number(nth) ? whole : parts).toSorted((a, b) => a.y - b.y || a.x - b.x);
-  const one = all[Number(nth) - 1];
+  const there = words.flatMap(({ y, parts }) => {
+    const line = parts.map((part) => plain(part.text)).join(' ');
+    const out = [];
+    for (let at = line.toLowerCase().indexOf(target.toLowerCase()); at >= 0; at = line.toLowerCase().indexOf(target.toLowerCase(), at + 1)) {
+      const end = at + target.length;
+      let begins = 0;
+      const its = parts.filter(({ text }) => {
+        const [from, to] = [begins, begins + plain(text).length];
+        begins = to + 1;
+        return from < end && to > at;
+      });
+      const [edges, same] = [/[\p{L}\p{N}]/u, line.slice(at, end) === target];
+      const whole = !edges.test(line[at - 1] ?? '') && !edges.test(line[end] ?? '');
+      out.push({ x: (its[0].from + its.at(-1).to) / 2, y, line, rank: line.length === target.length ? 0 : same && whole ? 1 : whole ? 2 : 3 });
+    }
+    return out;
+  });
+  const all = there.toSorted((a, b) => a.rank - b.rank || a.y - b.y || a.x - b.x);
+  const one = last ? all.findLast(({ rank }) => rank === all[0].rank) : all[Number(nth) - 1];
   if (!one) {
     throw new Error(all.length > 0 ? `"${wanted}" is only ${all.length} times on the screen.` : `"${wanted}" is not on the screen. If you see it in the picture, click on its place: click 640,400`);
   }
-  // Words in the middle of a longer line are somewhere in it, about where their letters are.
-  const at = plain(one.text).indexOf(target);
-  const share = (at + target.length / 2) / plain(one.text).length;
-  const x = one.x - one.width / 2 + one.width * share;
   const more = all.length > 1 ? ` It is there ${all.length} times: ${all.map((other, i) => `${i + 1} at ${Math.round(other.x)},${Math.round(other.y)}`).join(', ')}.` : '';
-  return { x, y: one.y, text: one.text, more };
+  return { x: one.x, y: one.y, text: one.line, more };
 }
-export const click = (what, times = 1, right = false) => {
-  const { x, y, text, more = '' } = find(what);
+export const click = (what, { times = 1, right = false, last = false } = {}) => {
+  const { x, y, text, more = '' } = find(what, last);
   hand(temp, 'click', Math.round(x), Math.round(y), times, ...(right ? ['right'] : []));
   return `on "${text}" at ${Math.round(x)},${Math.round(y)}.${more}`;
 };
@@ -92,8 +114,8 @@ export const PRESSES = {
     }
   },
   click: (what) => click(what),
-  'double-click': (what) => click(what, 2),
-  'right-click': (what) => click(what, 1, true),
+  'double-click': (what) => click(what, { times: 2 }),
+  'right-click': (what) => click(what, { right: true }),
   scroll: (what) => {
     const [, way, count = '10'] = /^(up|down)\s*(\d+)?$/.exec(what.trim()) ?? [];
     if (!way) throw new Error('It is "scroll down 10" or "scroll up 10". It turns the wheel over the place of the last click.');
