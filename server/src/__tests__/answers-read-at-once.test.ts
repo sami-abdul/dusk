@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { ClosedByWords, StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { momentOn } from '../answers/question.js';
-import { endOfPersonDay, personToday } from '../person-time.js';
+import { endOfPersonDay } from '../person-time.js';
 import { SyncEngine } from '../sync.js';
 import type { InboxCard } from '../types.js';
-import { askCard, item, plan } from './fixtures/answers.js';
+import { askCard, dayIn, item, LAST, plan, TUESDAY } from './fixtures/answers.js';
 import { at, cleanUp, fakeT3, startInbox, type Inbox } from './fixtures/one-thread.js';
 
 afterEach(cleanUp);
@@ -151,8 +151,6 @@ describe('What a person writes folds what it settles, at once', () => {
 
 const FIVE = ['Which colour?', 'Rename the folder?', 'Which day?', 'Keep the logo?', 'How many seats?'];
 const LINES = ['1. blue', '2. yes', '3. Tuesday', '4. no', '5. 12'];
-const dayIn = (days: number) => personToday(new Date(Date.now() + days * 86_400_000));
-const [TUESDAY, LAST] = [dayIn(5), dayIn(7)];
 const TASKS = ['Call the bank about the new card', 'Sign the lease of the hall', 'Pay the deposit for the band'];
 const MOVED = ['1. Move to Tuesday next week.', '2. Move to Tuesday next week.', `3. Move to ${LAST}.`];
 /** What a plan reads in the first two lines. */

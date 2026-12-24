@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnswerQuestion, AnswerReading } from '../answers/question.js';
 import { hashReplyText } from '../collectors/t3.js';
 import { createApp } from '../index.js';
-import { personToday } from '../person-time.js';
 import { extractDecisionProgress } from '../services/decisions.js';
+import { dayIn, LAST, TUESDAY } from './fixtures/answers.js';
 import { createHarness } from './fixtures/inbox-harness.js';
 
 vi.mock('../collectors/health.js', () => ({
@@ -601,8 +601,6 @@ async function olderSends(words: string, { from = open()[0], waits = true } = {}
 
 describe('an item that the person moves to another day', { timeout: 60_000 }, () => {
   const TASKS = ['Call the bank about the new card', 'Sign the lease of the hall', 'Pay the deposit for the band'];
-  const dayIn = (days: number) => personToday(new Date(Date.now() + days * 86_400_000));
-  const [TUESDAY, LAST] = [dayIn(5), dayIn(7)];
   const MOVED = ['1. Move to Tuesday next week.', '2. Move to Tuesday next week.', `3. Move to ${LAST}.`];
   /** The day of each item on the only card, as its row says it. */
   const days = () => open().map((card) => Object.fromEntries(card.items.map((item) => [item.ask, item.needed?.saidBy === 'person' ? item.needed.day : null])));

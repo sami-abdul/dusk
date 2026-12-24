@@ -679,7 +679,7 @@ it('keeps an ask put off once something of it was moved, until the words turn ou
 it('keeps an ask put off when Dusk stops while a plan reads the words of its card, and has them read once more', async () => {
   const { answers, asked, file, store, now } = reader();
   const card = file('ask-1');
-  const [words, other] = [wrote('Move all of it to Tuesday next week.'), wrote('Move it to Friday.')];
+  const [words, other] = [wrote('Move all of it to 31 January.'), wrote('Move it to Friday.')];
   const begin = ({ messageId, text, at }: PersonsWords) => answers.begin(card, text, at, { closes: true, close: () => {} }).sent(messageId, at);
   begin(words);
   begin(other);
@@ -695,7 +695,7 @@ it('keeps an ask put off when Dusk stops while a plan reads the words of its car
   expect(later.readFor('thread-1', 'ask-1').map(({ messageId }) => messageId)).toEqual([words.messageId, other.messageId]);
   expect(later.look(card, [words])).toMatchObject({ keepsOpen: true, closed: null });
   const day = `${new Date().getFullYear() + 1}-01-31`;
-  reads.says({}, { moved: { 1: { words: 'Move all of it to Tuesday', day }, 2: { words: 'Move all of it to Tuesday', day } } });
+  reads.says({}, { moved: { 1: { words: 'Move all of it to 31 January', day }, 2: { words: 'Move all of it to 31 January', day } } });
   await soon(() => expect(now(card).items.map(({ needed }) => needed?.day === day && needed.saidBy === 'person')).toEqual([true, true, false]));
   expect([later.isPutOff(card), later.hasRead(card, words.messageId)]).toEqual([true, true]);
   // The agent never got either of them.

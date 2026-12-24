@@ -1,5 +1,12 @@
 import type { AnswerQuestion, AnswerReading, ReadAnswer } from '../../answers/question.js';
+import { personToday } from '../../person-time.js';
 import type { InboxCard } from '../../types.js';
+
+/** The date where the person is, so many days from now. */
+export const dayIn = (days: number) => personToday(new Date(Date.now() + days * 86_400_000));
+const isTuesday = (days: number) => new Date(`${dayIn(days)}T12:00:00Z`).getUTCDay() === 2;
+/** A Tuesday to come that is not tomorrow, and a later day: words that name a Tuesday have to mean one. */
+export const [TUESDAY, LAST] = [0, 2].map((more) => dayIn([2, 3, 4, 5, 6, 7, 8].find(isTuesday)! + more));
 
 /** A plan that answers when the test says so. */
 export function plan() {
