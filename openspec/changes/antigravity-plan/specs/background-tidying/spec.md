@@ -20,16 +20,20 @@ Antigravity asks the model again until an answer has the form asked for, and eac
 - **THEN** the sign-in that T3 holds stays as it was
 
 #### Scenario: Too old
-- **WHEN** the Antigravity that T3 uses is older than 1.5.27, which could spoil the sign-in while it renews it
-- **THEN** nothing is sent, and Dusk says to update it
+- **WHEN** the Antigravity that T3 uses is older than 1.5.28, the first version all of this was tried with
+- **THEN** it gets neither the sign-in nor a question, and Dusk says to update it
 
 #### Scenario: A company sets the rules
 - **WHEN** a company sets the rules of Antigravity for the whole computer
 - **THEN** its plans are listed with that reason, and no run starts on them
 
 #### Scenario: Another way to sign in
-- **WHEN** an Antigravity plan signs in with a key or for a company
+- **WHEN** the sign-in method of an Antigravity plan in T3 is another than "Google account", such as a key
 - **THEN** it is listed with that reason, and no run starts on it
+
+#### Scenario: A secret that T3 does not hand on
+- **WHEN** an Antigravity plan has the secret variable `GEMINI_API_KEY` in T3, which T3 takes away before it starts Antigravity
+- **THEN** the plan has a card, and a run starts without that variable
 
 ### Requirement: The First Model and the Room of an Antigravity Plan
 Until the person picks a model, an Antigravity plan SHALL start with Gemini 4 Neon on medium effort, by the same rules as the other plans. Its Gemini models and its others have limits of their own. The room on its card SHALL be that of the model on the card.

@@ -716,9 +716,9 @@ const PROGRAM: PlanProblem = { reason: 'Its Binary path in T3 is no full path.',
 const OWN_ARGUMENTS: PlanProblem = {
   reason: 'Tidying cannot use its launch arguments from T3.', advice: 'A plan without them can tidy.',
 };
-/** A key or a company's sign-in costs money for each use, where the others have a limit. */
+/** A key costs money for each use. That of a company needs a project as well, and no run on one was tried. */
 const OTHER_SIGN_IN: PlanProblem = {
-  reason: 'It does not sign in with a Google account.', advice: 'An Antigravity plan that does can tidy.',
+  reason: 'Its sign-in method in T3 is not "Google account".', advice: 'An Antigravity plan that has it can tidy.',
 };
 const secretOf = (variable: string): PlanProblem => ({
   reason: `Only T3 can read its secret variable ${variable}.`, advice: 'A plan that signs in without it can tidy.',

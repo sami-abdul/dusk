@@ -134,7 +134,7 @@ describe('A tidying run can only answer', () => {
     const text = (file: string) => fs.readFileSync(path.join(source, file), 'utf8');
     const starters = files.filter((file) => /['"](?:node:)?child_process['"]/.test(text(file)));
     expect(starters).toContain('services/automation-llm.ts');
-    expect(starters.filter((file) => /\bbinaryPath\b|['"`](?:claude|claudeAgent|codex)['"`]/.test(text(file)))).toEqual(['services/automation-llm.ts']);
+    expect(starters.filter((file) => /\bbinaryPath\b|['"`](?:claude|claudeAgent|codex|agy|antigravity)['"`]/.test(text(file)))).toEqual(['services/automation-llm.ts']);
     // The path of a program stays with the file that finds it and the one that starts it.
     expect(files.filter((file) => /\bbinaryPath\b/.test(text(file))).sort()).toEqual(['services/automation-llm.ts', 'services/provider-catalog.ts']);
   });

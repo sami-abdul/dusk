@@ -325,8 +325,8 @@ describe('An Antigravity plan', () => {
   });
 
   it.each<[string, object, RegExp]>([
-    ['signs in for a company', { config: { authMethod: 'oauth-business' } }, /^It does not sign in with a Google account\.$/],
-    ['signs in with a key', { config: { authMethod: 'gemini-api-key' } }, /^It does not sign in with a Google account\.$/],
+    ['signs in for a company', { config: { authMethod: 'oauth-business' } }, /^Its sign-in method in T3 is not "Google account"\.$/],
+    ['signs in with a key', { config: { authMethod: 'gemini-api-key' } }, /^Its sign-in method in T3 is not "Google account"\.$/],
     ['sends its requests to a place that T3 keeps secret', secret('GOOGLE_GEMINI_BASE_URL'), /secret variable GOOGLE_GEMINI_BASE_URL\.$/],
     ['goes through a secret proxy', secret('HTTPS_PROXY'), /secret variable HTTPS_PROXY\.$/],
   ])('is named with the reason when it %s', (_what, instance, reason) => {

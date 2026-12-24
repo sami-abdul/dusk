@@ -461,8 +461,9 @@ describe('the room of the model tidying would run', () => {
     expect(planOf('antigravity', models, other, picked('gemini-4-neon')).quota).toMatchObject({ exhausted: true, oneModel: true });
     // Nothing is known of a kind that T3 gave no numbers for, and a plan that is full as a whole says nothing of one model.
     expect(planOf('antigravity', models, { '3p-weekly': 100 }).quota).toMatchObject({ headroomPct: null, healthy: true });
-    for (const full of [{ 'gemini-weekly': 100, '3p-weekly': 100 }, { 'gemini-weekly': 20, weekly: 100 }]) {
-      const { quota } = planOf('antigravity', models, full);
+    const full: Record<string, number>[] = [{ 'gemini-weekly': 100, '3p-weekly': 100 }, { 'gemini-weekly': 20, weekly: 100 }];
+    for (const used of full) {
+      const { quota } = planOf('antigravity', models, used);
       expect([quota.exhausted, quota.oneModel]).toEqual([true, undefined]);
     }
   });

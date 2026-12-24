@@ -28,5 +28,6 @@ Tidying sends messages that other people wrote, so a plan may join only when a r
 - `server/src/services/automation-llm.ts`: starts it, and holds the question back until it may go.
 - `server/src/services/provider-catalog.ts`, `server/src/services/maintenance-plans.ts`, `server/src/t3-host/provider-limits.ts`: which of its plans can tidy, the first model and the room.
 - `server/src/services/automation.ts`: how many conversations go into one question.
+- `server/src/config.ts`: where T3 keeps the programs it installed itself.
 - `web/src/components/tidying/NoPlans.tsx`: the words.
 - Tests beside each of these, with a made-up Antigravity.

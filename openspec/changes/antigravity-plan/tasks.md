@@ -7,20 +7,20 @@
 
 ## 2. The run
 
-- [ ] 2.1 The home folder, the options and the variables of a run
-- [ ] 2.2 Hold the question back until its first line confirms the agent and the rules
-- [ ] 2.3 The oldest version that will do, and a stop after a few tries
-- [ ] 2.4 No question that is too long, and conversations in parts that fit
-- [ ] 2.5 Folders left behind by a crash
+- [x] 2.1 The home folder, the options and the variables of a run
+- [x] 2.2 Hold the question back until its first line confirms the agent and the rules
+- [x] 2.3 The oldest version that will do, and a stop after a few tries
+- [x] 2.4 No question that is too long, and conversations in parts that fit
+- [x] 2.5 Folders left behind by a crash
 
 ## 3. The plan in the list
 
-- [ ] 3.1 Which plans can tidy, and the reason for the others
-- [ ] 3.2 Gemini 4 Neon on medium effort, and the room of the model on the card
+- [x] 3.1 Which plans can tidy, and the reason for the others
+- [x] 3.2 Gemini 4 Neon on medium effort, and the room of the model on the card
 
 ## 4. Checks
 
-- [ ] 4.1 Tests for each rule above
+- [x] 4.1 Tests for each rule above
 - [ ] 4.2 Dusk's own code with the real Antigravity in the closed container
 - [ ] 4.3 The first real answer on a signed-in plan
 - [ ] 4.4 Pictures of the setup step and of Settings, before and after
