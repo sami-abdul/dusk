@@ -144,11 +144,19 @@ An answer given in Dusk SHALL go to the thread and the ask the card shows, over 
 - **THEN** the card says so before a person types, and names where to change it
 
 ### Requirement: Questions and Approvals Are Answered in Dusk
-A question or an approval that T3 waits on SHALL show what is asked with the choices T3 offers, and SHALL be answered in Dusk over a paired link, on this computer too. The card SHALL NOT call the thread working while it waits for the person. When Dusk cannot read what is asked or cannot answer, the card SHALL say so and open the thread in T3.
+A question or an approval that T3 waits on SHALL show what is asked in the agent's words with the choices T3 offers, and SHALL be answered in Dusk over a paired link, on this computer too. The card SHALL NOT call the thread working while it waits for the person. An answer SHALL go only to the request and the words the person saw. The card SHALL close only when the request is over, and SHALL say how it ended. When Dusk cannot read what is asked or cannot answer, the card SHALL say so and open the thread in T3.
 
 #### Scenario: Question with choices
 - **WHEN** an agent on a paired machine asks a question with choices
-- **THEN** the card shows the question and each choice, and the chosen answer reaches the agent as T3's own page would send it
+- **THEN** the card shows the question and each choice with its explanation, and the chosen answer reaches the agent as T3's own page would send it
+
+#### Scenario: Several questions at once
+- **WHEN** an agent asks several questions in one request, some with one choice, some with more than one and some with room for an own answer
+- **THEN** the card shows all of them, one press sends all answers together, and it is off until every question that needs an answer has one
+
+#### Scenario: What was answered
+- **WHEN** an answer was sent
+- **THEN** the closed card shows each question with the answer that T3 got
 
 #### Scenario: Approval
 - **WHEN** an agent waits for permission to run a command
@@ -157,6 +165,30 @@ A question or an approval that T3 waits on SHALL show what is asked with the cho
 #### Scenario: Answered in T3 first
 - **WHEN** the request was answered in T3 before the person pressed a choice
 - **THEN** nothing is sent and the card closes with that reason
+
+#### Scenario: Request is over without an answer
+- **WHEN** the run was stopped, or the request ran out or was taken back
+- **THEN** the card closes and says which of these it was
+
+#### Scenario: Question changed on the way
+- **WHEN** what T3 asks is no longer what the card showed when the person pressed
+- **THEN** nothing is sent, and the card shows what is asked now
+
+#### Scenario: Fate of an answer not known
+- **WHEN** the connection breaks while an answer is on its way
+- **THEN** the card says on every page that it is not known yet whether the answer arrived, offers only the same answer again, and T3 takes it once
+
+#### Scenario: Link that may only read, or a machine that is asleep
+- **WHEN** the link may read but not answer, or the machine cannot be reached
+- **THEN** the card shows the question, says why it cannot be answered from here, keeps what was chosen, and sends nothing by itself later
+
+#### Scenario: Words that cannot be read
+- **WHEN** T3 waits on a question and Dusk cannot read its words
+- **THEN** the card says that the agent asks something in T3 and opens the thread there
+
+#### Scenario: Alert of a question
+- **WHEN** a question alerts
+- **THEN** the alert names the thread and the question, and it goes out once its words are known
 
 ### Requirement: A Failed Run Says So
 A run that failed SHALL make one card that says that the run failed and the reason T3 gives, on every machine.

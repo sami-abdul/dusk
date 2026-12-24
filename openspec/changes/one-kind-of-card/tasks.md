@@ -22,11 +22,14 @@
 
 ## 3. Questions and approvals
 
-- [ ] 3.1 Read what T3 asks and offer its own choices
-- [ ] 3.2 Answer questions and approvals over the link, on this computer too
+- [ ] 3.1 Questions: show them in the agent's words with T3's own choices, on every machine, with and without the history reader
+- [ ] 3.2 Questions: answer them over the link, and through the `t3` command where this computer is not paired with itself
 - [ ] 3.3 Name both as they are, and stop saying that the agent works while it waits
 - [ ] 3.4 Show a request for a secret on this computer as the same kind of card, in place of what `SecretRequestBanner.tsx` can say
 - [ ] 3.5 Add the T3 command that answers a question or an approval to rule 4 of `CLAUDE.md`
+- [ ] 3.6 Questions: say how each one ended, show what was answered, and offer the same answer again when its fate is not known
+- [ ] 3.7 Approvals: show whole what the agent wants, with T3's own choices, and answer them over the link
+- [ ] 3.8 Both on two real T3 servers, one of each version, and on a phone-sized screen
 
 ## 4. Failed runs
 
