@@ -4,15 +4,23 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AutomationSettingsView,
+  type AutomationSettingsViewProps,
   resetAutomationSettingsCoordinatorForTest,
   SETTINGS_SLOW_READ_MS,
 } from '@/components/AutomationSettingsView';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
+import { TidyingPlanSection } from '@/components/settings/TidyingPlanSection';
+import { useBringIntoView } from '@/hooks/useBringIntoView';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { SETTINGS_PARTS } from '@/lib/location-links';
 import { pr11Api } from '@/lib/pr11-api';
 import { tidyNow } from '@/lib/tidy-now';
 import type { AutomationSettingsState } from '@/lib/pr11-types';
 import type { DashboardSnapshot } from '@/lib/types';
+
+// It needs a page in a browser. Here counts where it is sent.
+vi.mock('@/hooks/useBringIntoView', () => ({ useBringIntoView: vi.fn() }));
 
 const snapshot: DashboardSnapshot = {
   syncedAt: '2026-01-01T00:00:00Z', hostName: '', tailscaleUrl: '',
@@ -75,13 +83,14 @@ afterEach(async () => {
 
 // The suite runs under Node. React owns state, effects, and cleanup on a root with no host
 // children. Keep the returned elements to invoke their controls and render the real markup.
+function Capture({ state = snapshot }: { state?: DashboardSnapshot }) {
+  view = AutomationSettingsView({ snapshot: state, onSnapshot, tidyNow: button });
+  return null;
+}
+
 async function mount(response: Response | Error = Response.json({ settings: initial })) {
   if (response instanceof Error) http.mockRejectedValueOnce(response);
   else http.mockResolvedValueOnce(response);
-  function Capture() {
-    view = AutomationSettingsView({ snapshot, onSnapshot, tidyNow: button });
-    return null;
-  }
   root = createRoot({
     nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {},
   } as unknown as HTMLElement);
@@ -105,6 +114,13 @@ function control(key: string, value: unknown, node: ReactNode = view): Props | u
       if (found) return found;
     }
   }
+}
+
+/** What the part with the plans is given. */
+function planSection(node: ReactNode = view): Props {
+  const inside = (at: ReactNode): Props[] => Children.toArray(at).filter(isValidElement<Props>)
+    .flatMap(({ type, props }) => (type === TidyingPlanSection ? [props] : inside(props.children)));
+  return inside(node)[0];
 }
 
 async function press(key: string, value: unknown) {
@@ -222,25 +238,6 @@ describe('settings request order', () => {
     expect(methods()).toEqual(['GET', 'POST']);
   });
 
-  it('reads the runs again once one has ended that it did not hear of', async () => {
-    let tidying = true;
-    let settings = initial;
-    http.mockImplementation(async () => Response.json({ settings }));
-    function Capture() {
-      view = AutomationSettingsView({ snapshot, onSnapshot, tidyNow: { ...button, tidying } });
-      return null;
-    }
-    root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
-    const runs = () => /Recent runs.*?\((\d+)\)/s.exec(markup())?.[1];
-    await act(async () => root!.render(<Capture />));
-    expect(runs()).toBe('0');
-    tidying = false;
-    settings = { ...initial, recentRuns: [run] };
-    await act(async () => root!.render(<Capture />));
-    expect(runs()).toBe('1');
-    expect(methods()).toEqual(['GET', 'GET']);
-  });
-
   it('lets "Tidy now" be pressed with every part turned off, which then says so', async () => {
     await mount(Response.json({ settings: { ...initial, tasks: initial.tasks.map((task) => ({ ...task, enabled: false })) } }));
     expect(control('data-run-all-automation', true)?.disabled).toBe(false);
@@ -345,7 +342,7 @@ describe('uncertain settings saves', () => {
     http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     const release = holdResponse();
     await interval();
-    const reload = () => act(async () => (control('focus', false)!.onReload as () => void)());
+    const reload = () => act(async () => (planSection().onReload as () => void)());
     // Overtakes the check, and answers for it.
     http.mockResolvedValueOnce(Response.json({ settings: initial }));
     await reload();
@@ -680,10 +677,210 @@ describe('PR #12 Round 5 — Settings late-pause notice race, unmount/remount, a
   });
 });
 
+describe('tidying that ran or was changed elsewhere', () => {
+  const at = (minute: number) => `2026-01-01T00:0${minute}:00.000Z`;
+  const known = { ...initial, updatedAt: at(1) };
+  const answer = (settings: AutomationSettingsState) => Response.json({ settings });
+  /** The live state came in once more, and names when tidying last ran or was changed. */
+  const state = (tidyingUpdatedAt: string | null) => act(async () => root!.render(<Capture state={{ ...snapshot, tidyingUpdatedAt }} />));
+
+  it('is on the page with the next state, without a word', async () => {
+    await mount(answer(known));
+    const runs = () => /Recent runs.*?\((\d+)\)/s.exec(markup())?.[1];
+    expect(runs()).toBe('0');
+    http.mockResolvedValueOnce(answer({ ...known, enabled: false, intervalMinutes: 60, recentRuns: [run], updatedAt: at(2) }));
+    await state(at(2));
+    expectSettings(false, 60);
+    expect(runs()).toBe('1');
+    expect(markup()).not.toMatch(/role="alert"|Saved/);
+    expect(methods()).toEqual(['GET', 'GET']);
+  });
+
+  it('is not asked for while the page has the newest, or the server says nothing of it', async () => {
+    await mount(answer(known));
+    for (const said of [at(1), at(0), null]) await state(said);
+    expect(methods()).toEqual(['GET']);
+  });
+
+  it('is asked for once for each state when the server goes on giving older settings', async () => {
+    await mount(answer(known));
+    http.mockImplementation(async () => answer(known));
+    await state(at(2));
+    expect(methods()).toEqual(['GET', 'GET']);
+  });
+
+  it('leaves the page as it is when that read fails, and tries again with the next state', async () => {
+    await mount(answer(known));
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await state(at(2));
+    expectSettings(true, 30);
+    expect(markup()).not.toContain('role="alert"');
+    http.mockResolvedValueOnce(answer({ ...paused, updatedAt: at(2) }));
+    await state(at(2));
+    expectSettings(false, 30);
+  });
+
+  it('never undoes what the person is changing on this page', async () => {
+    await mount(answer(known));
+    const read = holdResponse();
+    await state(at(2));
+    const save = holdResponse();
+    await interval();
+    // That read began before the change, so its answer is old. While the change is on its way nothing else is asked.
+    await read({ settings: { ...known, updatedAt: at(2) } });
+    await state(at(3));
+    expect(methods()).toEqual(['GET', 'GET', 'PATCH']);
+    await save(saved({ ...known, intervalMinutes: 60, updatedAt: at(4) }));
+    expectSettings(true, 60);
+    expect(markup()).toContain('Saved');
+    expect(methods()).toEqual(['GET', 'GET', 'PATCH']);
+  });
+
+  it('is asked for once more after a read that was on its way when it was named, and not over and over', async () => {
+    await mount(answer(known));
+    const read = holdResponse();
+    await state(at(2));
+    await state(at(3));
+    http.mockImplementation(async () => answer(known));
+    // The server answered that read before the change.
+    await read({ settings: known });
+    expect(methods()).toEqual(['GET', 'GET', 'GET']);
+    http.mockResolvedValueOnce(answer({ ...paused, updatedAt: at(3) }));
+    await state(at(3));
+    expectSettings(false, 30);
+  });
+
+  it('is asked for after a save that was on its way when it was named and that the server refused', async () => {
+    await mount(answer(known));
+    let refuse!: (res: Response) => void;
+    http.mockReturnValueOnce(new Promise<Response>((resolve) => { refuse = resolve; }));
+    await interval();
+    await state(at(2));
+    expect(methods()).toEqual(['GET', 'PATCH']);
+    http.mockResolvedValueOnce(answer({ ...paused, updatedAt: at(2) }));
+    await act(async () => refuse(Response.json({ error: 'Invalid change' }, { status: 400 })));
+    expectSettings(false, 30);
+    expect(methods()).toEqual(['GET', 'PATCH', 'GET']);
+  });
+
+  it('is asked for again when a save made the read of it old and was then refused', async () => {
+    await mount(answer(known));
+    const read = holdResponse();
+    await state(at(2));
+    let refuse!: (res: Response) => void;
+    http.mockReturnValueOnce(new Promise<Response>((resolve) => { refuse = resolve; }));
+    await interval();
+    await read({ settings: { ...paused, updatedAt: at(2) } });
+    expectSettings(true, 30);
+    http.mockResolvedValueOnce(answer({ ...paused, updatedAt: at(2) }));
+    await act(async () => refuse(Response.json({ error: 'Invalid change' }, { status: 400 })));
+    expectSettings(false, 30);
+    expect(methods()).toEqual(['GET', 'GET', 'PATCH', 'GET']);
+  });
+
+  it('is on the page also while a run that was started here goes on, and the result of that run then counts', async () => {
+    await mount(answer(known));
+    const finish = holdResponse();
+    await press('data-run-all-automation', true);
+    http.mockResolvedValueOnce(answer({ ...known, intervalMinutes: 60, updatedAt: at(2) }));
+    await state(at(2));
+    expectSettings(true, 60);
+    expect(methods()).toEqual(['GET', 'POST', 'GET']);
+    await finish({ ...ran, settings: { ...paused, intervalMinutes: 60, recentRuns: [run], updatedAt: at(3) } });
+    expectSettings(false, 60);
+    expect(methods()).toEqual(['GET', 'POST', 'GET']);
+  });
+
+  it('keeps the Retry of a change that is not saved, and drops it once the server has the change', async () => {
+    await mount(answer(known));
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(answer(known));
+    await interval();
+    expect(markup()).toContain('Retry to save it again.');
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await state(at(2));
+    expect(markup()).toContain('Retry to save it again.');
+    http.mockResolvedValueOnce(answer({ ...known, updatedAt: at(2) }));
+    await state(at(2));
+    expect(markup()).toContain('Retry to save it again.');
+    http.mockResolvedValueOnce(answer({ ...known, intervalMinutes: 60, updatedAt: at(3) }));
+    await state(at(3));
+    expectSettings(true, 60);
+    expect(markup()).not.toContain('Retry');
+  });
+
+  it('takes back that the settings could not be read, once they were', async () => {
+    await mount(answer(known));
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await act(async () => (planSection().onReload as () => void)());
+    expect(markup()).toContain('Could not load these settings.');
+    http.mockResolvedValueOnce(answer({ ...paused, updatedAt: at(2) }));
+    await state(at(2));
+    expectSettings(false, 30);
+    expect(markup()).not.toContain('role="alert"');
+  });
+});
+
+describe('a place that Search opens while Settings is open', () => {
+  type Place = Partial<AutomationSettingsViewProps>;
+  function Capture({ to }: { to: Place }) {
+    view = AutomationSettingsView({ snapshot, onSnapshot, ...to });
+    return null;
+  }
+  const go = (to: Place) => act(async () => root!.render(<Capture to={to} />));
+  const tab = () => /aria-selected="true"[^>]*data-settings-tab="(\w+)"|data-settings-tab="(\w+)"[^>]*aria-selected="true"/.exec(markup())?.slice(1).find(Boolean);
+
+  beforeEach(async () => {
+    http.mockResolvedValueOnce(Response.json({ settings: initial }));
+    root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+    await go({ initialSection: 'general', part: 'voice', visit: 1 });
+  });
+
+  it('keeps the note and the Retry of a change that is not saved', async () => {
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(Response.json({ settings: initial }));
+    await interval();
+    await go({ initialSection: 'general', part: 'alerts', visit: 2 });
+    expect(markup()).toContain('Retry to save it again.');
+    // Nothing on the page began anew.
+    expect(methods()).toEqual(['GET', 'PATCH', 'GET']);
+  });
+
+  it('is on the page under its mark, whichever part it is', async () => {
+    await go({
+      snapshot: { ...snapshot, contextVisibility: {
+        contexts: [{ contextId: 'work', label: 'Work', description: null, workspaceIds: [], hidden: false, backgroundSyncActive: true, activeItemCount: 0, updatedAt: null }],
+        hiddenContextIds: [], hiddenWorkspaceIds: [],
+      } },
+      intro: <OnboardingSettingsEntry onReplay={() => {}} onRestart={() => {}} />,
+    });
+    for (const mark of Object.values(SETTINGS_PARTS)) expect(markup().split(` ${mark}`).length - 1, mark).toBe(1);
+  });
+
+  it('opens its tab, and goes to a part, the plans or a tool there, once, also after the person went to another tab', async () => {
+    http.mockImplementation(async () => Response.json({}));
+    const press = (index: number) => act(async () => (control('aria-label', 'Settings sections')!.onSelect as (index: number) => void)(index));
+    const sentTo = () => vi.mocked(useBringIntoView).mock.lastCall!.slice(1);
+    expect(sentTo()).toEqual(['[data-settings-voice]', 1]);
+    await go({ initialSection: 'connectors', openTool: 'jira', visit: 2 });
+    expect([tab(), control('openTool', 'jira')?.visit]).toEqual(['connectors', 2]);
+    expect(sentTo()).toEqual(['[data-onb-service="jira"], [data-no-jira]', 2]);
+    await press(3);
+    expect([tab(), sentTo()]).toEqual(['about', [null, 2]]);
+    await go({ initialSection: 'connectors', openTool: 'jira', visit: 3 });
+    expect([tab(), control('openTool', 'jira')?.visit]).toEqual(['connectors', 3]);
+    expect(sentTo()).toEqual(['[data-onb-service="jira"], [data-no-jira]', 3]);
+    await go({ initialSection: 'general', part: 'tidying-plan', visit: 4 });
+    expect([tab(), sentTo()]).toEqual(['general', ['[data-tidying-plan]', 4]]);
+    // Another tab and back is no wish to go there again.
+    await press(1);
+    await press(0);
+    expect([tab(), sentTo()]).toEqual(['general', [null, 4]]);
+  });
+});
+
 describe('the plan the Settings page saves', () => {
   it('saves a pick with the T3 profile its list was read under, and says so', async () => {
     await mount();
-    const section = () => control('focus', false)!;
+    const section = planSection;
     expect(section().saved).toBeUndefined();
     http.mockResolvedValueOnce(Response.json(saved({ ...initial, provider: 'codex-main', model: 'gpt-mini' })));
     await act(async () => (section().onSave as (change: unknown) => void)({ provider: 'codex-main', model: 'gpt-mini', effort: null, profile: 'local' }));
@@ -691,21 +888,6 @@ describe('the plan the Settings page saves', () => {
     expect([url, init?.method]).toEqual(['/api/automation/settings', 'PATCH']);
     expect(JSON.parse(String(init?.body))).toEqual({ provider: 'codex-main', model: 'gpt-mini', effort: null, profile: 'local' });
     expect(section()).toMatchObject({ saved: 'Plan saved', saving: false, settings: { provider: 'codex-main', model: 'gpt-mini' } });
-  });
-
-  it('brings the plans into view once, not again after another tab', async () => {
-    http.mockImplementation(async () => Response.json({ settings: initial }));
-    function Capture() {
-      view = AutomationSettingsView({ snapshot, onSnapshot, tidyNow: button, focusTidyingPlan: true });
-      return null;
-    }
-    root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
-    await act(async () => root!.render(<Capture />));
-    expect(control('focus', true)).toBeTruthy();
-    const open = (index: number) => act(async () => (control('aria-label', 'Settings sections')!.onSelect as (index: number) => void)(index));
-    await open(2);
-    await open(0);
-    expect(control('focus', false)).toBeTruthy();
   });
 
   it('reads the settings again, and asks for the list of providers again, when the two name different T3 profiles', async () => {
