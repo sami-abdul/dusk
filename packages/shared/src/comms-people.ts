@@ -229,8 +229,9 @@ export function commsSendWay(
   return isWhatsAppMacConversation(item.conversationKey) ? 'open_app' : 'read_only';
 }
 
-// What a log says when it does not know who wrote.
 const NO_NAME_RE = /^(?:contact|email|missive|system|teammate|unknown|whatsapp)$/i;
+/** What a log says when it does not know who wrote. Many people can stand behind it, so it is nobody's name. */
+export const namesNobody = (sender: string): boolean => NO_NAME_RE.test(sender);
 
 function groupOf(item: CommsItem, channelGroup: CommsChannelGroup, isSomeoneElse: (sender: string) => boolean): string | null {
   const key = item.conversationKey ?? '';
@@ -243,7 +244,7 @@ function groupOf(item: CommsItem, channelGroup: CommsChannelGroup, isSomeoneElse
   const wrote = new Set((item.messages ?? [])
     .filter((message) => !message.isOperator && message.external !== false && !message.automatedEvidence)
     .map((message) => message.sender));
-  const senders = [...wrote].filter((sender) => !NO_NAME_RE.test(sender) && !isSomeoneElse(sender)).map(commsDisplayName);
+  const senders = [...wrote].filter((sender) => !namesNobody(sender) && !isSomeoneElse(sender)).map(commsDisplayName);
   const unnamed = new Set(senders.map((sender) => phoneNumberIn(sender) ?? emailAddressIn(sender)).filter(Boolean));
   return unnamed.size > 1 || tellsTwoPeople(senders.map((sender) => nameWords(ownName(sender)))) ? key || item.id : null;
 }

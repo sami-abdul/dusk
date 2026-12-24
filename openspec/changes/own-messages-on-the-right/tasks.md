@@ -10,15 +10,18 @@
 - [x] 2.3 The address in the settings decides about mail, and the address of an account only adds
 - [x] 2.4 Mark every message where it comes in: the vault, WhatsApp and the connected accounts
 - [x] 2.5 Mark the stored ones again when something of this changes, and leave alone what was put away or settled
+- [x] 2.6 Take the next read of the same messages for nothing new, also when it knows better who wrote them
+- [x] 2.7 File an answer by mail under the one it went to
 
 ## 3. The page
 
 - [x] 3.1 "This is me" on a name, with Undo, and "This is not me" on one that Dusk took for the person's
 - [x] 3.2 The same in the panel for a chat that shows no names
 - [x] 3.3 Read older conversations again that the page had read by themselves
+- [x] 3.4 Nothing to press on "Teammate" and the other words that stand for nobody
 
 ## 4. Checks
 
 - [x] 4.1 Tests for each rule that fail without it
 - [x] 4.2 `docs/features.md` and `docs/settings.md`
-- [ ] 4.3 Pictures at three sizes, light and dark
+- [x] 4.3 Pictures at three sizes, light and dark

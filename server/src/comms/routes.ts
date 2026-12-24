@@ -1,4 +1,4 @@
-import { commsItemIdOf } from '@dusk/shared/comms-people';
+import { commsDisplayName, commsItemIdOf, namesNobody } from '@dusk/shared/comms-people';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { isHidden } from '../contexts/service.js';
@@ -31,7 +31,10 @@ export function registerCommsPeopleRoutes(app: FastifyInstance, comms: AboutDeps
   });
 }
 
-const myNameRequest = z.object({ name: z.string().trim().min(1).max(300), mine: z.boolean().nullable() });
+const myNameRequest = z.object({
+  name: z.string().trim().min(1).max(300).refine((name) => !namesNobody(commsDisplayName(name))),
+  mine: z.boolean().nullable(),
+});
 
 /** "This is me" and "This is not me" on a name in Comms, and with `mine: null` the way back. It counts in every conversation. */
 export function registerMyNamesRoute(app: FastifyInstance, me: WhoIsMe, sync: SyncEngine): void {

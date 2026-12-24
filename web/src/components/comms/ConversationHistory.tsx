@@ -1,3 +1,4 @@
+import { namesNobody } from '@dusk/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowDown, ArrowUp, FileText, Image, MapPin, Mic, RefreshCw, Sticker, UserRound, Video, type LucideIcon } from 'lucide-react';
@@ -197,7 +198,8 @@ function HistoryRows({
         markedId={markedId}
         showSenderNames={named}
         // The channel itself says that a message is theirs, so there is nothing to take back
-        renderSender={(name, { side, signed }) => (side === 'in' || signed ? <SenderName name={name} mine={side === 'out'} onSay={onSayWhose} /> : undefined)}
+        renderSender={(name, { side, signed }) =>
+          (side === 'in' || signed) && !namesNobody(name) ? <SenderName name={name} mine={side === 'out'} onSay={onSayWhose} /> : undefined}
         renderBody={(message) => mediaBody(message, channel)}
         renderFooter={(message) =>
           shortened.has(message.id) ? (

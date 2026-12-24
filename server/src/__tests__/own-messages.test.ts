@@ -10,7 +10,9 @@ import { ConnectorStore } from '../connectors/store.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { collectLinkedAccounts } from '../linked-accounts/feed.js';
+import type { WhatsAppMacAdapter } from '../adapters/whatsapp-mac.js';
 import type { CommsItem, CommsMessage, DashboardSnapshot, MyNameResponse, RuntimeConfig, WorkspaceDefinition } from '../types.js';
+import { WhatsAppIntake } from '../whatsapp/intake.js';
 
 /** Robin Hale is the person, Dana Reyes a client, Lee Park a colleague. */
 const workspace: WorkspaceDefinition = { id: 'studio', label: 'Studio', description: '', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [] };
@@ -53,6 +55,13 @@ describe('whose message it is', () => {
     expect(theirs([own, say('Robin Hale Moreno')])).toEqual(['Robin Hale']);
     // A file that calls the person "You" does so everywhere. The other one is a relative.
     expect(theirs([say('You', 'Hi', { isOperator: true }), say('Robin Hale Moreno')])).toEqual(['You']);
+  });
+
+  it('takes no mark from another name because of what the person said about a nickname', () => {
+    const said = (name: string) => known({ me: { ...nobody, said: { [name.toLowerCase()]: { name, mine: true } } } });
+    expect(theirs([say('Rob H.'), say('Robin Hale Moreno')], said('Rob H.'))).toEqual(['Rob H.', 'Robin Hale Moreno']);
+    // Of two that could be the person, their word on one says who the other is not.
+    expect(theirs([say('Robin Hale Moreno'), say('Robin Hale Lopez')], said('Robin Hale Moreno'))).toEqual(['Robin Hale Moreno']);
   });
 
   it('takes nobody by name where the tool is signed in as the person', () => {
@@ -170,6 +179,96 @@ describe('what is stored', () => {
     expect(store.getCommsById(item.id)).toMatchObject({ state: 'waiting' });
   });
 
+  describe('and the next read that knows better who wrote', () => {
+    const who = config({ me: { ...nobody, addresses: ['robin@agency.example'] } });
+    const asked = say('Dana Reyes', 'Can you send the plan?', mail);
+    const own = say('Studio Desk', 'Which one do you want?', mail);
+    // The version before this one did not keep the address, so what it stored says nothing about whose mail it is.
+    const knownNow = { ...own, address: 'robin@agency.example' };
+    let store: Store;
+    let item: CommsItem;
+    beforeEach(() => {
+      store = new Store(':memory:');
+      item = conversation([asked, own]);
+      store.upsertCommsItem(item);
+    });
+    const read = (messages: CommsMessage[]) => {
+      const { id, conversationKey, sourceFile } = item;
+      store.upsertCommsItem(withOwnMessages(conversation(messages, { id, conversationKey, sourceFile }), who));
+      const { state, messages: stored } = store.getCommsById(id)!;
+      return [state, stored!.map(({ isOperator }) => isOperator)];
+    };
+
+    it('takes it, although the last message from somebody else is an older one then', () => {
+      const sent = { ...own, text: 'Sent it. Can you check the numbers?' };
+      const more = say('Studio Desk', 'The numbers are on page two.', { ...mail, address: 'robin@agency.example' });
+      for (const newer of [[], [more]]) {
+        item = conversation([asked, sent]);
+        store.upsertCommsItem(item);
+        expect(store.getCommsById(item.id)!.state).toBe('needs_reply');
+        expect(read([asked, { ...sent, address: 'robin@agency.example' }, ...newer])).toEqual(['waiting', [false, true, ...newer.map(() => true)]]);
+      }
+    });
+
+    it('keeps what was put away until somebody else writes', () => {
+      store.updateCommsState(item.id, 'archived');
+      const later = { ...knownNow, id: 'later', text: 'Shall I send both?' };
+      expect(read([asked, knownNow])[0]).toBe('archived');
+      store.db.prepare('UPDATE comms_items SET messages_json = ? WHERE id = ?').run(JSON.stringify([asked, own]), item.id);
+      expect(read([asked, knownNow, later])[0]).toBe('archived');
+      store.db.prepare('UPDATE comms_items SET messages_json = ? WHERE id = ?').run(JSON.stringify([asked, own]), item.id);
+      expect(read([asked, knownNow, say('Dana Reyes', 'Can you send both?', mail)])).toEqual(['needs_reply', [false, true, false]]);
+    });
+
+    it('keeps a settled question settled', () => {
+      store.resolveCommsEvent(item, 'resolved_by_reconciler');
+      const answer = say('Studio Desk', 'Shall I send both?', { ...mail, address: 'robin@agency.example' });
+      const more = say('Dana Reyes', 'And the logo, can you send it?', mail);
+      item = conversation([asked, own, more]);
+      store.upsertCommsItem(item);
+      store.resolveCommsEvent(item, 'resolved_by_reconciler');
+      expect(read([asked, knownNow, more])[0]).toBe('waiting');
+      expect(read([asked, knownNow, more])[0]).toBe('waiting');
+      expect(read([asked, knownNow, more, answer, say('Dana Reyes', 'Yes. Can you do it today?', mail)])[0]).toBe('needs_reply');
+    });
+
+    it('leaves an older copy alone', () => {
+      expect(read([asked])).toEqual(['needs_reply', [false, false]]);
+      const both = conversation([asked, own, say('Dana Reyes', 'The red one.', mail)], { id: item.id, conversationKey: item.conversationKey, sourceFile: item.sourceFile });
+      store.upsertCommsItem(both);
+      expect(read([asked, knownNow])[1]).toEqual([false, false, false]);
+    });
+
+    it('brings nothing back when it read more of the conversation than is stored', () => {
+      // In the part that is not stored somebody else wrote who could be the person too.
+      const other = say('Robin Hale Moreno', 'Which one do you want?', mail);
+      item = conversation([asked, other]);
+      store.upsertCommsItem(item);
+      store.updateCommsState(item.id, 'archived');
+      new WhoIsMe(store, config(), () => []).refresh();
+      expect(store.getCommsById(item.id)!.messages!.map(({ isOperator }) => isOperator)).toEqual([false, true]);
+      store.upsertCommsItem(conversation([asked, other], { id: item.id, conversationKey: item.conversationKey, sourceFile: item.sourceFile }));
+      expect(store.getCommsById(item.id)!.state).toBe('archived');
+    });
+
+    it('brings nothing back where the person\'s clock differs from the one in keys', () => {
+      const inKeys = (row: CommsItem) => ({ ...row, keyAt: new Date(Date.parse(row.lastInboundAt!) - 3 * 3_600_000).toISOString() });
+      const answered = say('Robin Hale Moreno', 'Which one do you want?', mail);
+      const again = say('Dana Reyes', 'The blue one. Can you send it?', mail);
+      for (const messages of [[asked, answered], [asked, answered, again]]) {
+        item = inKeys(conversation(messages));
+        store.upsertCommsItem(item);
+        store.updateCommsState(item.id, 'archived');
+        new WhoIsMe(store, config(), () => []).refresh();
+        store.deleteMeta('comms_marked_for');
+        expect(store.getCommsById(item.id)!.messages![1].isOperator).toBe(true);
+        const next = withOwnMessages({ ...item, keyAt: undefined }, config());
+        store.upsertCommsItem({ ...inKeys(next), state: 'needs_reply', direction: 'inbound' });
+        expect(store.getCommsById(item.id)!.state).toBe('archived');
+      }
+    });
+  });
+
   it('reads a file with both names on it, and files a mail under who it went to', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'own-messages-'));
     try {
@@ -191,9 +290,36 @@ describe('what is stored', () => {
       ]);
       expect(rowOf('2026-12-01-family-missive.md').messages!.filter(({ isOperator }) => isOperator)).toEqual([]);
       expect(rowOf('2026-12-01-studio-inbox-0900.md')).toMatchObject({ contact: 'Dana Reyes', direction: 'waiting_external', state: 'waiting' });
+
+      // Their answer joins the mail it answers. In a thread with two who could be the person, both stay where they are.
+      const note2 = (clock: string, from: string, to: string, subject: string, body: string) => write(`2026-12-02-studio-inbox-${clock}.md`,
+        `---\nsource: zoho-mail\naccount: ops@studio.example\ntitle: Team Inbox\n---\n- Sender: ${from}\n- To: ${to}\n- Subject: ${subject}\n- Received: 2026-12-02T${clock.slice(0, 2)}:00:00Z\n\n${body}\n`);
+      const [dana, moreno, lopez] = ['Dana Reyes <dana@northwind.example>', 'Robin Hale Moreno <robin@agency.example>', 'Robin Hale Lopez <lopez@northwind.example>'];
+      note2('0900', dana, 'ops@studio.example', 'Logo', 'Can you send the logo?');
+      note2('1000', moreno, dana, 'Re: Logo', 'Here it is.');
+      note2('1100', moreno, lopez, 'Party', 'Can you bring a cake?');
+      note2('1200', lopez, moreno, 'Re: Party', 'Can you bring one too?');
+      const mails = collectVaultComms({ ...config(), vaultDir: dir }).items.filter(({ conversationKey }) => /:(?:logo|party):/.test(conversationKey!));
+      expect(mails.map(({ conversationKey, contact, state, messages: read }) => [conversationKey!.split(':').slice(2).join(':'), contact, state, read!.map(({ isOperator }) => isOperator)]).sort()).toEqual([
+        ['logo:dana@northwind.example', 'Dana Reyes', 'waiting', [false, true]],
+        ['party:lopez@northwind.example', 'Robin Hale Lopez', 'needs_reply', [false]],
+        ['party:robin@agency.example', 'Robin Hale Moreno', 'needs_reply', [false]],
+      ]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('reads "Thanks" with a name of theirs behind it in WhatsApp on this Mac', async () => {
+    const said = (id: string, fromMe: boolean, text: string) => ({ id, fromMe, sender: fromMe ? 'You' : 'Dana Reyes', text, sentAt: at(1) });
+    const chat = { id: '15550001111@s.whatsapp.net', name: 'Dana Reyes', alias: null, kind: 'person', lastMessageAt: at(1), archived: false };
+    const intake = new WhatsAppIntake(new Store(':memory:'), config({ operatorNames: [], me: { ...nobody, names: ['Robin Hale'] } }), {
+      isMac: () => true, installed: () => true, check: async () => ({ ok: true, value: true }), listChats: async () => ({ ok: true, value: [chat] }),
+      readConversations: async () => ({ ok: true, value: [{ chat, messages: [said('w1', true, 'Sent.'), said('w2', false, 'Thanks Robin Hale')] }] }),
+    } as unknown as WhatsAppMacAdapter);
+    await intake.connect();
+    await intake.setSelection({ allChats: true, chatIds: [] });
+    expect((await intake.collect()).items).toMatchObject([{ state: 'waiting', waitReason: 'acknowledged' }]);
   });
 
   it('does not bring back a message from a connected account that the person said is theirs', async () => {
@@ -260,8 +386,19 @@ describe('"This is me" on a name', () => {
     expect(waits((await put({ name: 'Robin Hale Moreno', mine: null })).body.snapshot)).toEqual([]);
   });
 
-  it('refuses a name that is none', async () => {
-    for (const payload of [{}, { name: ' ', mine: true }, { name: 'Rob', mine: 'yes' }, { name: 'x'.repeat(301), mine: true }]) expect((await put(payload)).status).toBe(400);
+  it('counts for the files that a sync read just before the press', async () => {
+    const { store, sync } = running;
+    const read = conversation([say('Rob H.', 'Can you call me?')], { contact: 'Launch crew' });
+    const adapters = Reflect.get(sync, 'adapters') as { vault: { collectComms: () => unknown } };
+    vi.spyOn(adapters.vault, 'collectComms').mockReturnValue({ items: [read], scannedOk: true, supersededFiles: [] });
+    sync.whatsapp = { collect: async () => { sync.whoIsMe!.say('Rob H.', true); return { items: [], ok: true }; }, keepChosen: () => [] };
+    await sync.syncNow(false);
+    expect(store.getCommsById(read.id)).toMatchObject({ state: 'waiting', messages: [{ isOperator: true, byName: true }] });
+  });
+
+  it('refuses a name that is none, and one that can be many people', async () => {
+    const wrong = [{}, { name: ' ', mine: true }, { name: 'Rob', mine: 'yes' }, { name: 'x'.repeat(301), mine: true }, { name: 'Teammate', mine: true }, { name: '"missive"', mine: true }];
+    for (const payload of wrong) expect((await put(payload)).status).toBe(400);
   });
 
   it('knows the accounts that are connected, until they are disconnected', () => {

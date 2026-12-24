@@ -69,6 +69,17 @@ describe('the person\'s own messages', () => {
     expect(drawn([lee], 'lee').names).toEqual([]);
     const call = chat({ id: 'call', contact: 'Weekly with Lee Park', channel: 'Calls', lines: [[30, 'Call summary', 'We begin in March.']] });
     expect(drawn([call], 'call')).toMatchObject({ names: [], sides: ['in'] });
+    // Neither of them is a full name, and they are two names
+    const rob = chat({ id: 'rob', contact: 'Northwind', lines: [[30, 'Rob', 'Hi']] });
+    expect(drawn([rob], 'rob').names).toEqual([['theirs', 'Rob']]);
+  });
+
+  it('offer nothing on a word that a log puts in the place of a name', () => {
+    const inbox = chat({ id: 'inbox', contact: 'Northwind', channel: 'Missive', lines: [[30, 'Dana Reyes', 'Can you send the plan?'], [20, 'Teammate', 'Who does it?']] });
+    const { markup, names } = drawn([inbox], 'inbox');
+    expect(names).toEqual([['theirs', 'Dana Reyes']]);
+    expect(markup).toContain('>Teammate<');
+    expect(drawn([chat({ id: 'note', contact: 'Northwind', channel: 'Missive', lines: [[30, 'Missive', 'They asked for the plan.']] })], 'note').names).toEqual([]);
   });
 });
 
@@ -123,7 +134,8 @@ describe('"This is me"', () => {
     // With an answer in it, or with names on the messages, there is nothing to ask there
     expect([await offered(dana), await offered(crew)]).toEqual([null, null]);
     const call = chat({ id: 'call', contact: 'Rob H.', channel: 'Calls', lines: [[30, 'them', 'Kickoff']] });
-    expect(await offered(call)).toBeNull();
+    const note = chat({ id: 'note', contact: 'Northwind', channel: 'Missive', lines: [[30, 'Missive', 'They asked for the plan.']] });
+    expect([await offered(call), await offered(note)]).toEqual([null, null]);
   });
 
   it('reads the conversations again that no snapshot carries, and shows them meanwhile', async () => {

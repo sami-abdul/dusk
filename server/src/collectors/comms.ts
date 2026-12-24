@@ -2541,7 +2541,11 @@ export function withOwnMessages(item: CommsItem, config: Who & Pick<RuntimeConfi
   const messages = markOwnMessages(before, config, item.channel, toolKnows);
   if (messages.every((message, index) => message.isOperator === before[index].isOperator && message.byName === before[index].byName)) return item;
   const inbound = messages.findLast((message) => !message.isOperator && message.external !== false) ?? messages.findLast((message) => !message.isOperator);
-  const marked: CommsItem = { ...item, messages, sourceMessageId: inbound?.id ?? null, lastInboundAt: inbound?.sentAt ?? null, keyAt: undefined };
+  const marked: CommsItem = {
+    ...item, messages,
+    // The time that another message has in keys is not stored.
+    ...(inbound?.id === item.sourceMessageId ? {} : { sourceMessageId: inbound?.id ?? null, lastInboundAt: inbound?.sentAt ?? null, keyAt: undefined }),
+  };
   const { direction, state, waitReason } = classifyStoredCommsItem(
     // The verdict on the whole conversation rests on the marks that were wrong, so what is left of it decides.
     { ...marked, messages: messages.map(({ earlierMessagesOmitted: _cut, ...message }) => message) },
@@ -2830,6 +2834,25 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
     }
     candidates.sort(newestFirst);
 
+    // The key of a mail that the person sent names whom it went to, so who wrote is found out before there are keys.
+    // Mails with one subject in one mailbox are one conversation here: there, two people could be the person.
+    const mailsBySubject = new Map<string, ParsedMessageBlock[]>();
+    for (const entry of candidates) {
+      const mail = entry.channel === 'Email' ? load(entry) : null;
+      if (!mail) continue;
+      const subject = conversationKeyForVaultFile(entry.f, 'Email', { ...mail.parsed, lastSender: '', isOperatorLast: false }, mail.fm.account);
+      const same = mailsBySubject.get(subject);
+      if (same) same.push(mail.parsed);
+      else mailsBySubject.set(subject, [mail.parsed]);
+    }
+    for (const mails of mailsBySubject.values()) {
+      const marked = markOwnMessages(mails.map(({ messages }) => messages[0]), config, 'Email');
+      mails.forEach((mail, index) => {
+        mail.messages = [marked[index]];
+        mail.isOperatorLast = marked[index].isOperator;
+      });
+    }
+
     // Group every candidate by conversation. Because candidates are already newest first, each
     // group is newest first too, so an empty or half-written newest snapshot falls back to the
     // previous valid one for the same conversation.
@@ -2937,7 +2960,8 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
           messages = [...prevMessages, ...messages];
         }
       }
-      messages = markOwnMessages(messages.slice(-MAX_READ_MESSAGES), config, channel);
+      messages = messages.slice(-MAX_READ_MESSAGES);
+      if (channel !== 'Email') messages = markOwnMessages(messages, config, channel);
       const newest = messages.at(-1);
       const isOperatorLast = parsed.isOperatorLast || (newest?.isOperator === true && newest.sender === parsed.lastSender);
       const cleanMessages = messages.map(({ _hasExplicitSentAt: _ignored, keyAt: _key, ...rest }) => rest);

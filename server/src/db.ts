@@ -88,6 +88,21 @@ function isOlderCopy(item: CommsItem, stored: CommsItem): boolean {
     Boolean(stored.messages?.some((message) => message.id === item.sourceMessageId));
 }
 
+/**
+ * How a copy compares with the stored row when they do not agree on who wrote a message. That became known better, so
+ * their keys and times say nothing, and only a message that came since counts. Null when they agree.
+ */
+function comparedByMessages(item: CommsItem, stored: CommsItem): { changed: boolean; older: boolean } | null {
+  const before = new Map((stored.messages ?? []).map((message) => [message.id, message]));
+  const now = item.messages ?? [];
+  if (!now.some(({ id, isOperator }) => before.has(id) && before.get(id)!.isOperator !== isOperator)) return null;
+  const newer = now.slice(now.findLastIndex(({ id }) => before.has(id)) + 1);
+  return {
+    changed: newer.some(({ isOperator }) => !isOperator),
+    older: newer.length === 0 && now.at(-1)!.id !== stored.messages!.at(-1)!.id,
+  };
+}
+
 function legacyCommsEventKey(item: CommsItem): string {
   const message = item.messages?.findLast((m) => !m.isOperator);
   const id = item.sourceMessageId || message?.id;
@@ -3518,11 +3533,19 @@ export class Store {
           ? prior.event_key
           : commsEventKey(existing))
       : null;
-    const changed = Boolean(existing && existingEventKey !== eventKey);
-    if (changed && existing && isOlderCopy(item, existing)) return;
+    const compared = existing ? comparedByMessages(item, existing) : null;
+    const changed = compared?.changed ?? Boolean(existing && existingEventKey !== eventKey &&
+      // A row whose messages were marked again does not know what time its newest one has in keys.
+      (existing.keyAt || existingEventKey !== commsEventKey({ ...item, keyAt: undefined })));
+    if (compared?.older ?? (changed && existing && isOlderCopy(item, existing))) return;
 
     const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
-    const storedSuppression = this.getMeta(suppression);
+    let storedSuppression = this.getMeta(suppression);
+    if (!changed && storedSuppression !== null && storedSuppression === existingEventKey && storedSuppression !== eventKey) {
+      // The same messages under another key: what was settled stays settled.
+      this.setMeta(suppression, eventKey);
+      storedSuppression = eventKey;
+    }
     const suppressed = Boolean(
       inbound &&
       (storedSuppression === eventKey ||
