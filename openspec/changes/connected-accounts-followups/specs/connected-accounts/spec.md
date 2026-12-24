@@ -42,7 +42,7 @@ The timer SHALL leave Plane alone after a read that took many requests, for ten 
 
 #### Scenario: The person wants to know
 - **WHEN** the person presses for a check of a tool that has asked for a wait
-- **THEN** it is asked at once
+- **THEN** it is asked at once, and when its limit is still used up the tool stays connected and no alert says that its key is refused
 
 #### Scenario: A limit that is reached again and again
 - **WHEN** a service answers each read for two hours with its limit

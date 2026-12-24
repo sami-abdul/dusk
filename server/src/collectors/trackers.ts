@@ -603,7 +603,7 @@ function planeAccount(
 const PLANE_REQUEST_MS = 3_000;
 /** The timer reads twice a minute, so few requests need no rest. */
 const TIMER_MS = 30_000;
-/** A longer rest would look as if nobody read the account any more. */
+/** Nobody should wait longer than that for what is new there. */
 const LONGEST_REST_MS = 10 * 60_000;
 /** A large workspace takes more requests than that, so its read goes on in the next minutes. The rest of its time is for the last of them. */
 const PLANE_PATIENCE_MS = 7 * 60_000;

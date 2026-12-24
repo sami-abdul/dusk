@@ -63,10 +63,13 @@ interface Pause extends Pick<ReadOutcome, 'read' | 'words'> {
 type Clocks = Record<string, { failing?: Clock; fault?: Clock; incomplete?: Clock; pause?: Pause }>;
 const CLOCKS_KEY = 'account_reads_v1';
 
-/** Moves `prior` on. Another account, or a gap as long as the window, starts it again from now. The service's own `pause` is no gap. */
-function tick(prior: Clock | undefined, account: string | null, nowMs: number, pause: Pause | undefined): Clock {
+/**
+ * Moves `prior` on. Another account, or a gap as long as the window, starts it again from now. The time
+ * until `restedUntil`, in which the account was left alone on purpose, is no gap.
+ */
+function tick(prior: Clock | undefined, account: string | null, nowMs: number, restedUntil: number): Clock {
   const goesOn = prior && prior.account === account && nowMs >= prior.lastSeen &&
-    nowMs - Math.max(prior.lastSeen, pause?.until ?? 0) < PERSISTENT_MS;
+    nowMs - Math.max(prior.lastSeen, restedUntil) < PERSISTENT_MS;
   return { since: goesOn ? prior.since : nowMs, lastSeen: nowMs, account };
 }
 const lasts = (clock: Clock, nowMs: number, ms = PERSISTENT_MS) => nowMs - clock.since >= ms;
@@ -162,7 +165,7 @@ export class AccountReads {
   /** Whether the service of each connected account answered at all on its last read. */
   private readonly reached = new Map<string, boolean>();
   /** Until when the timer leaves an account alone whose last read took many requests. */
-  private readonly paced = new Map<string, number>();
+  private readonly paced = new Map<string, { until: number; account: string | null }>();
   private clocks: Clocks;
   private closing = false;
 
@@ -350,19 +353,27 @@ export class AccountReads {
     return visit.filed;
   }
 
+  /** The account a read would ask now. The generation of a tracker says nothing about a key in its settings file. */
+  private accountNow(id: string): string | null {
+    const provider = this.deps.provider();
+    return isTracker(id) ? trackerAccountNow(this.deps.config, id, provider?.trackerAccess()[id]) : clockAccount(provider?.generation(id));
+  }
+
   /** Whether the timer leaves an account alone, as its last read took many requests. A new day needs its items at once. */
   private isPaced(id: string): boolean {
-    return isAhead(this.paced.get(id) ?? 0) && isTracker(id) && this.heardOn.get(id) === getTodayPkt();
+    const rest = this.paced.get(id);
+    return rest !== undefined && isAhead(rest.until) && isTracker(id) && this.heardOn.get(id) === getTodayPkt() && rest.account === this.accountNow(id);
   }
 
   /** The pause the service of this account asked for, while it lasts. Another account has not been asked to wait. */
   private pauseOf(id: string): Pause | undefined {
     const pause = this.clocks[id]?.pause;
-    if (!pause || !isAhead(pause.until)) return undefined;
-    const { config, provider } = this.deps;
-    // The generation of a tracker says nothing about a key in its settings file.
-    const account = isTracker(id) ? trackerAccountNow(config, id, provider()?.trackerAccess()[id]) : clockAccount(provider()?.generation(id));
-    return pause.account === account ? pause : undefined;
+    return pause && isAhead(pause.until) && pause.account === this.accountNow(id) ? pause : undefined;
+  }
+
+  /** Until when an account was left alone on purpose, before the read that is being stored. */
+  private restedUntil(id: string, clocks: Clocks[string]): number {
+    return Math.max(clocks.pause?.until ?? 0, this.paced.get(id)?.until ?? 0);
   }
 
   /** Takes the place of a read during a pause. What is stored stands, and is what is known today, also after a restart. */
@@ -418,16 +429,17 @@ export class AccountReads {
       return this.file(id, visit, found);
     }
 
-    // Whether the read uses the linked account's key, decided with the keys it starts with. A
-    // Disconnect during the read changes what the settings file says, not which key this read sent.
+    // Whose key the read uses, decided with the keys it starts with. A Disconnect during the read
+    // changes what the settings file says, not which key this read sent.
     let linkedKey = false;
+    let account: string | null = null;
     try {
       linkedKey = linkedTrackerKeyInUse(this.deps.config, id, access);
+      account = trackerAccountNow(this.deps.config, id, access);
     } catch {
       // Taken as a key from the settings file, which has its own alert.
     }
     const collect = id === 'linear' ? collectLinearTrackers : collectPlaneTrackers;
-    const account = trackerAccountNow(this.deps.config, id, access);
     const read = timedRead(TRACKER_LIMIT_MS[id], (stop) => collect(this.deps.config, access, stop), signal);
     visit.running = read.ended;
     let res: TrackerReadResult;
@@ -468,7 +480,7 @@ export class AccountReads {
       [this.clocks, rows] = store.transaction(() => this.store(id, found, nowIso));
     }
     const health = rows.find((row) => row.id === (isTracker(id) ? `connector:${id}` : linkedCheckId(id)));
-    this.paced.set(id, Date.now() + (found.tracker?.res.restMs ?? 0));
+    this.paced.set(id, { until: Date.now() + (found.tracker?.res.restMs ?? 0), account: found.tracker?.account ?? null });
     const outcome = outcomeOf(id, found);
     if (outcome.read && found.generation !== undefined && found.tracker?.linkedKey !== false) {
       this.deps.provider()?.reportRead(id, found.generation);
@@ -528,7 +540,8 @@ export class AccountReads {
     if (waitMs) {
       const since = Date.now();
       clocks[id].pause = { since, until: since + waitMs, account: tracker?.account ?? clockAccount(generation), ...outcome };
-    } else delete clocks[id].pause;
+    // A request that got no answer, as after a press, says nothing about the wait that was asked for.
+    } else if (this.reached.get(id) !== false) delete clocks[id].pause;
     if (Object.keys(clocks[id]).length === 0) delete clocks[id];
     const text = JSON.stringify(clocks);
     if (text !== JSON.stringify(this.clocks)) store.setMeta(CLOCKS_KEY, text);
@@ -577,7 +590,7 @@ export class AccountReads {
     if (settled.has(id)) delete clocks.incomplete;
     else if (linked.unsureConnectorIds.has(id)) {
       const nowMs = Date.parse(nowIso);
-      clocks.incomplete = tick(clocks.incomplete, clockAccount(generation), nowMs, clocks.pause);
+      clocks.incomplete = tick(clocks.incomplete, clockAccount(generation), nowMs, this.restedUntil(id, clocks));
       if (lasts(clocks.incomplete, nowMs)) settled = new Set([id]);
     }
     // A list that comes in parts cannot say what waits beyond this one, and nothing of an earlier
@@ -632,7 +645,7 @@ export class AccountReads {
         // issues that really closed. Should the answers stay incomplete past the window, the rows
         // settle anyway, so a closed issue never stays open for good.
         const nowMs = Date.parse(nowIso);
-        clocks.incomplete = tick(clocks.incomplete, account, nowMs, clocks.pause);
+        clocks.incomplete = tick(clocks.incomplete, account, nowMs, this.restedUntil(source, clocks));
         if (!lasts(clocks.incomplete, nowMs)) {
           for (const row of stored) {
             if (row.account === account && !read.has(row.id) && !res.settled?.has(row.id)) keep.add(row.id);
@@ -694,7 +707,7 @@ export class AccountReads {
     // When not one of several accounts gets an answer, this computer has no network, and no account is at fault.
     const offline = this.reached.size > 1 && ![...this.reached.values()].includes(true);
     const nowMs = Date.parse(nowIso);
-    const goOn = (prior: Clock | undefined) => tick(offline ? undefined : prior, clockAccount(generation), nowMs, clocks.pause);
+    const goOn = (prior: Clock | undefined) => tick(offline ? undefined : prior, clockAccount(generation), nowMs, this.restedUntil(id, clocks));
     clocks.failing = goOn(clocks.failing);
     // The time a limit took says nothing about a fault that follows it.
     if (isLimit(error)) delete clocks.fault;

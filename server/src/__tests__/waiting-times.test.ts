@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { BRAND } from '@dusk/shared/brand';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsBench, type AccountsBench } from './fakes/bench.js';
 import { make, SERVICE_IDS, type FakeReply, type FakeRequest, type ServiceId } from './fakes/services.js';
@@ -69,6 +70,17 @@ async function lines(): Promise<Record<string, string>> {
 const alerts = () => bench.openCards().filter((title) => /^(?:Nothing new from|Connect) /.test(title));
 const triage = () => bench.store.listCards('open').filter((card) => card.kind === 'tracker_triage').map((card) => card.metadata.trackerItemIds);
 
+/** Settings files that hold a key for Linear and for Plane. */
+function settingsFiles() {
+  const dir = fs.mkdtempSync(path.join(process.env.HOME!, 'settings-'));
+  const file = (id: string) => path.join(dir, `${id}.env`);
+  const write = (id: 'linear' | 'plane', key: string) => fs.writeFileSync(file(id), `${id.toUpperCase()}_API_KEY=${key}\n`);
+  write('linear', 'key-linear');
+  write('plane', 'key-plane');
+  const config = { linearEnvFile: file('linear'), planeEnvFile: file('plane'), planeBaseUrl: 'https://api.plane.so', planeWorkspaceSlug: 'northwind' };
+  return { config, write };
+}
+
 describe('a service whose limit is used up', () => {
   it('is not asked before that is over, also after a restart, and is asked as soon as it is', async () => {
     await start();
@@ -87,7 +99,9 @@ describe('a service whose limit is used up', () => {
     await later(18);
     expect(requests()).toEqual(refused);
     expect(bench.openCards().sort()).toEqual(cards);
-    for (const line of Object.values(await lines())) expect(line).toMatch(/^\w+ asks to be read less often for a while\. Dusk tries again by itself\.$/);
+    for (const line of Object.values(await lines())) {
+      expect(line.replace(/^\w+/, 'It')).toBe(`It asks to be read less often for a while. ${BRAND.name} tries again by itself.`);
+    }
     SERVICE_IDS.forEach(asBefore);
     await later(3);
     const again = requests();
@@ -118,6 +132,13 @@ describe('a service whose limit is used up', () => {
     await later(1);
     expect(await isAsked('github', () => bench.sync.syncNow(true))).toBe(false);
     expect(await isAsked('github', () => bench.sync.checkAgain('linked:github'))).toBe(true);
+    // The check of the key meets the same limit, which says nothing about the key.
+    const { probe } = (await bench.app.inject({ method: 'POST', url: '/api/connectors/github/probe' })).json();
+    expect([probe.status, probe.needsReconnect, alerts()]).toEqual(['error', false, []]);
+    // Nor does a request without an answer say that the wait is over.
+    bench.services.services.github.instead = () => { throw new TypeError('fetch failed'); };
+    await bench.sync.checkAgain('linked:github');
+    expect(await isAsked('github', () => later(1))).toBe(false);
     expect((await lines()).github).toContain('asks to be read less often for a while');
     asBefore('github');
     await bench.app.inject({ method: 'POST', url: '/api/connectors/github/probe' });
@@ -150,14 +171,13 @@ describe('a service whose limit is used up', () => {
   });
 
   it('says nothing about another key that the person puts into the settings file', async () => {
-    const linearEnvFile = path.join(fs.mkdtempSync(path.join(process.env.HOME!, 'settings-')), 'linear.env');
-    fs.writeFileSync(linearEnvFile, 'LINEAR_API_KEY=key-linear\n');
-    await start({ configOverride: { linearEnvFile } });
+    const files = settingsFiles();
+    await start({ configOverride: files.config });
     await bench.tick();
     limit('linear', 40);
     await later(1);
     expect(await isAsked('linear', () => later(1))).toBe(false);
-    fs.writeFileSync(linearEnvFile, 'LINEAR_API_KEY=key-of-lee\n');
+    files.write('linear', 'key-of-lee');
     expect(await isAsked('linear', () => later(1))).toBe(true);
   });
 
@@ -200,7 +220,7 @@ describe('a service whose limit is used up', () => {
     await bench.tick();
     await bench.restart();
     expect(await isAsked('linear', () => later(20))).toBe(false);
-    expect((await lines()).linear).toBe('100 open issues are assigned to you, 100 are due. Dusk could not read the whole list, so more may wait.');
+    expect((await lines()).linear).toBe(`100 open issues are assigned to you, 100 are due. ${BRAND.name} could not read the whole list, so more may wait.`);
     asBefore('linear');
     await later(21);
     expect((await lines()).linear).toBe('150 open issues are assigned to you, 150 are due');
@@ -261,6 +281,31 @@ describe('Plane, which takes sixty requests a minute', () => {
     await bench.tick();
     expect(await isAsked('plane', () => later(1))).toBe(false);
     expect(await isAsked('plane', () => later(1.5))).toBe(true);
+  });
+
+  it('is read at once with another key in the settings file', async () => {
+    const files = settingsFiles();
+    await start({ configOverride: files.config });
+    bench.services.plane.projects = projects(40);
+    await bench.tick();
+    expect(await isAsked('plane', () => later(1))).toBe(false);
+    files.write('plane', 'key-of-lee');
+    expect(await isAsked('plane', () => later(1))).toBe(true);
+  });
+
+  it('lets go of an issue that is gone, also when its list never comes whole and every read takes minutes', async () => {
+    await start();
+    const all = projects(170);
+    // Without its ID, this one can be any of those that did not come.
+    all[0].issues.push(make.planeIssue(900, { id: null }));
+    bench.services.plane.projects = all;
+    bench.services.services.plane.instead = () => { vi.setSystemTime(Date.now() + 1000); return undefined; };
+    await bench.connect('plane');
+    await bench.tick();
+    expect(bench.store.listTrackerItems()).toHaveLength(170);
+    all[1].issues = [];
+    for (let read = 0; read < 3; read++) await later(10.5);
+    expect(bench.store.listTrackerItems()).toHaveLength(169);
   });
 
   it('is read twice a minute while that takes few requests', async () => {
