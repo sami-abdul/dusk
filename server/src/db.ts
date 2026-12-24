@@ -3233,7 +3233,9 @@ export class Store {
       (existing.state === 'approved' || existing.state === 'archived') &&
       state === existing.state &&
       Number.isFinite(Date.parse(existing.updatedAt)) &&
-      (!Number.isFinite(Date.parse(item.updatedAt)) ||
+      // The moment says what closed the row, an answer or Archive, also when the account's clock is ahead
+      ((!changed && existing.linkedReply) ||
+        !Number.isFinite(Date.parse(item.updatedAt)) ||
         Date.parse(existing.updatedAt) > Date.parse(item.updatedAt))
         ? existing.updatedAt
         : item.updatedAt;
@@ -3294,11 +3296,14 @@ export class Store {
       WHERE id = ? AND linked_reply_json IS NOT NULL`).run(id);
   }
 
-  /** Closes a conversation that was answered from here, and keeps the answer: it is the last word now. */
+  /**
+   * Closes a conversation that was answered from here, and keeps the answer: it is the last word now.
+   * The row gets the moment of the answer, which tells it apart from one that was put away.
+   */
   markReplySent(id: string, text: string, at = new Date().toISOString()): void {
-    this.db.prepare(`UPDATE comms_items SET linked_reply_json = json_set(linked_reply_json, '$.answer', json(?))
-      WHERE id = ? AND linked_reply_json IS NOT NULL`).run(JSON.stringify({ text, at }), id);
     this.updateCommsState(id, 'archived');
+    this.db.prepare(`UPDATE comms_items SET updated_at = ?, linked_reply_json = json_set(linked_reply_json, '$.answer', json(?))
+      WHERE id = ? AND linked_reply_json IS NOT NULL`).run(at, JSON.stringify({ text, at }), id);
   }
 
   private closeLinkedCommsCard(id: string): void {

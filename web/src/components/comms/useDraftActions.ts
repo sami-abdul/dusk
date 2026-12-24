@@ -157,16 +157,16 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
       setCopying(true);
       try {
         // A question the operator said yes to is not asked again
-        const settled = (check: LaterCheck | null) =>
-          check?.state === 'later' && check.activity.messageId === answered.current ? null : check;
-        const kept = anyway ? null : later.kept();
+        const settled = (check: LaterCheck): LaterCheck =>
+          check.state === 'later' && check.activity.messageId === answered.current ? { state: 'clear' } : check;
+        const kept: LaterCheck | undefined = anyway ? { state: 'clear' } : later.kept();
         const known = kept === undefined ? undefined : settled(kept);
         let how: 'copy' | 'copy_unchecked';
         if (known === undefined) {
           how = await copyAfter(draft.text, later.answer().then(settled));
         } else {
           const decision = copyDecision(known);
-          if (decision === 'ask') throw new CopyHeld(known!);
+          if (decision === 'ask') throw new CopyHeld(known);
           how = decision;
           await navigator.clipboard.writeText(draft.text);
         }
