@@ -306,7 +306,7 @@ export class CdpClient {
 }
 
 /** Starts Chrome with a profile of its own. Both are gone after `close()`, and whenever this script ends. */
-async function launchChrome(chromeBin, url) {
+async function launchChrome(chromeBin, url, more) {
   const chrome = tempFolder('ci-e2e-chrome-', (userDataDir) => [
     chromeBin,
     '--headless',
@@ -325,6 +325,7 @@ async function launchChrome(chromeBin, url) {
     '--remote-allow-origins=*',
     `--user-data-dir=${userDataDir}`,
     '--window-size=1440,900',
+    ...more,
     url,
   ]);
 
@@ -361,10 +362,10 @@ async function launchChrome(chromeBin, url) {
 
 /**
  * Starts Chrome on a blank page and wires error capture before the app loads, so an exception
- * during boot is recorded too.
+ * during boot is recorded too. `more` are further options for Chrome.
  */
-export async function openBrowser() {
-  const launched = await launchChrome(findChromeBin(), 'about:blank');
+export async function openBrowser(more = []) {
+  const launched = await launchChrome(findChromeBin(), 'about:blank', more);
   const cdp = new CdpClient(launched.wsUrl);
   const consoleErrors = [];
   const pageErrors = [];
