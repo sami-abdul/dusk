@@ -8,7 +8,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { CenterState } from '@/components/center-state';
 import { Button, useFingers } from '@/components/comms/controls';
 import { useCommsLayout } from '@/components/comms/useCommsLayout';
-import { SkeletonBone } from '@/components/LoadingSkeleton';
+import { WorkRowBones } from '@/components/LoadingSkeleton';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import type { Point } from '@/hooks/useHold';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
@@ -768,13 +768,7 @@ export function WorkstreamsPage({
           {notes}
           {nothing ? looking ? (
             <div data-work-first aria-hidden className="pt-9">
-              {Array.from({ length: 6 }, (_, at) => (
-                <div key={at} className="flex h-[53px] items-center gap-3 px-3">
-                  <SkeletonBone className="size-[15px] shrink-0 rounded-full" />
-                  <span className="w-[178px] shrink-0 space-y-[7px] max-md:w-28"><SkeletonBone className="h-[9px] w-3/5" /><SkeletonBone className="h-[9px] w-2/5" /></span>
-                  <span className="min-w-0 flex-1 space-y-[7px]"><SkeletonBone className="h-[9px] w-3/5" /><SkeletonBone className="h-[9px] w-1/3" /></span>
-                </div>
-              ))}
+              {Array.from({ length: 6 }, (_, at) => <WorkRowBones key={at} />)}
             </div>
           ) : (
             <CenterState
