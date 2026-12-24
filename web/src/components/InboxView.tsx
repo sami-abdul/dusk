@@ -542,7 +542,8 @@ export function InboxView({
         // The agent's report on a failed run takes the place of the card the run had before it.
         replacementFor: (gone, place) => {
           const now = snapshot.cards.find(({ id }) => id === gone.id);
-          return (now && nextAskOf(now, snapshot.cards)) ??
+          const next = now ? nextAskOf(now, snapshot.cards) : null;
+          return (next && filteredCards.find(({ id }) => id === next.id)) ??
             linkedCard(statusScopedCards, gone.id) ?? findReplacementCard(gone, filteredCards, new Set(place.ids));
         },
       });
@@ -561,7 +562,7 @@ export function InboxView({
     if (activeCard && !movedCard && !closedCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
   }, [placeKey, statusScopedCards, activeCard, movedCard, closedCard, came]);
 
-  const went = useFollowAsks(snapshot.cards);
+  const went = useFollowAsks(snapshot.cards, Date.parse(snapshot.syncedAt) || nowMs);
   useLayoutEffect(() => {
     // The words went along to the next ask, and the caret goes with them.
     if (came === 'along') goOnTyping(cardRef.current?.querySelector<HTMLTextAreaElement>('[data-prompt-composer] textarea'), true);

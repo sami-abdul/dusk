@@ -367,6 +367,25 @@ describe('the microphone', () => {
     expect([card.now(), onTranscript.mock.calls.length]).toEqual([false, 1]);
   });
 
+  it('releases the speaking guard even when stop throws or onTranscript fails', async () => {
+    const card = await mount(() => useAwaitsWords('card'));
+    const { now, onTranscript } = await open();
+    await act(() => now().start());
+    expect(card.now()).toBe(true);
+    vi.spyOn(Recorder.prototype, 'stop').mockImplementationOnce(() => { throw new Error('stop failed'); });
+    await act(async () => now().stop());
+    expect(card.now()).toBe(false);
+
+    onTranscript.mockImplementationOnce(() => { throw new Error('field failed'); });
+    await act(() => now().start());
+    expect(card.now()).toBe(true);
+    await act(async () => {
+      try { now().stop(); } catch { /* ignore */ }
+    });
+    await pass(1);
+    expect(card.now()).toBe(false);
+  });
+
   it('can be used again after the recording was thrown away', async () => {
     const { now } = await waiting();
     await act(async () => now().cancel());

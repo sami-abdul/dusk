@@ -111,11 +111,14 @@ function takeText(from: string, next: InboxCard): boolean {
     const prev = carried[from];
     changeDraft(next, (current) => {
       // Another window can have been quicker.
-      if (current.note === note || current.note.endsWith(`\n\n${note}`)) return current;
+      if (current.note === note || current.note.endsWith(`\n\n${note}`) || prev === note) return current;
       const mark = [askChanged, current.askChanged].some((one) => one === 'reply' || one === 'again') ? 'reply' : 'text';
-      // A window that still showed the closed card open can write one more keystroke to it; update the moved tail instead of doubling it.
-      if (prev && isEditOf(prev, note) && (current.note === prev || current.note.endsWith(`\n\n${prev}`))) {
-        return withNote(current, `${current.note.slice(0, current.note.length - prev.length)}${note}`, mark);
+      // A window that still showed the closed card open can write another keystroke to it; update the moved copy instead of doubling it.
+      if (prev && isEditOf(prev, note)) {
+        const at = current.note.lastIndexOf(prev);
+        if (at !== -1) {
+          return withNote(current, `${current.note.slice(0, at)}${note}${current.note.slice(at + prev.length)}`, mark);
+        }
       }
       return withNote(current, current.note.trim() ? `${current.note}\n\n${note}` : note, mark);
     }, wordsAsked(next), { ...carriedIn(rawFrom), ...carried, [from]: note });
@@ -187,8 +190,11 @@ const subscribeUnsent = (reader: () => void): (() => void) => {
   return () => { for (const end of ends) end(); };
 };
 
+/** How long choices on a card put away in another window stay for Undo before localStorage clears them. */
+const UNDO_WINDOW_MS = 60 * 60_000;
+
 /** Lets what the person wrote follow the agent's asks while the Inbox is open. How often it went, for whoever draws it. */
-export function useFollowAsks(cards: readonly InboxCard[]): number {
+export function useFollowAsks(cards: readonly InboxCard[], nowMs = Date.now()): number {
   const [times, drawAgain] = useReducer((count: number) => count + 1, 0);
   useLayoutEffect(() => {
     const gaveWay = cards.flatMap((card) => {
@@ -203,15 +209,24 @@ export function useFollowAsks(cards: readonly InboxCard[]): number {
   useLayoutEffect(() => {
     // What nobody wrote or attached has no use on a closed card. A lane and the names of lost files would hold back a
     // new version of the page, and the browser would keep a choice for good.
+    const known = new Map(cards.map((card) => [card.id, card]));
     for (const card of cards) {
       if ((card.status !== 'done' && card.status !== 'hidden') || isPutAway(card) || awaitsWords(card.id)) continue;
       if (getStagedCardAttachments(card.id)?.files.length === 0) setStagedCardAttachments(card.id, null);
-      // A card the person put away in another window can still be undone there, which brings its choices back.
-      if (putAwayByPerson(card)) continue;
+      // A card the person put away in another window can still be undone there for a while, which brings its choices back.
+      const resolvedAt = Date.parse(card.resolvedAt ?? '');
+      if (putAwayByPerson(card) && Number.isFinite(resolvedAt) && nowMs - resolvedAt < UNDO_WINDOW_MS) continue;
       const draft = draftOf(card.id);
       if (draft !== null && !typedIn(draft).note.trim()) writeCardDraft(draftStorageKey(card.id), null);
     }
-  }, [cards]);
+    if (cards.length === 0) return;
+    // Choice-only drafts whose cards have already left the snapshot can never be undone and would otherwise stay forever.
+    for (const id of cardsWithInput()) {
+      if (known.has(id) || awaitsWords(id)) continue;
+      const draft = draftOf(id);
+      if (draft !== null && !typedIn(draft).note.trim()) writeCardDraft(draftStorageKey(id), null);
+    }
+  }, [cards, nowMs]);
   return times;
 }
 

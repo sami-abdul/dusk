@@ -721,4 +721,38 @@ describe('a card that closes with something written for it', () => {
     await tab('closed');
     expect(notSent()).toBeNull();
   });
+
+  it('keeps the active tab and search filter when a card closes for a newer ask outside them', async () => {
+    const snoozed = cards(
+      ['s1', { status: 'snoozed', threadId: 'thread-s1', snoozedUntil: '2026-01-01T10:00:00Z' }],
+      ['s2', { status: 'snoozed', threadId: 'thread-s2', snoozedUntil: '2026-01-01T11:00:00Z' }]
+    );
+    const newer = cards(['s1-new', { threadId: 'thread-s1', askCreatedAt: '2026-01-01T09:00:00Z' }])[0];
+    await mount(snoozed);
+    await tab('later');
+    expect([openCard(), queue().statusTab]).toEqual(['s1', 'later']);
+    await receive([
+      { ...snoozed[0], status: 'done', resolutionNote: 'superseded_in_t3', resolvedAt: '2026-01-01T09:00:00Z' },
+      snoozed[1],
+      newer,
+    ]);
+    expect([openCard(), queue().statusTab]).toEqual(['s2', 'later']);
+    // Same on Open when a search query excludes the newer ask.
+    await unmount();
+    const openList = cards(
+      ['a', { summary: 'Invoice alpha', threadId: 'thread-a' }],
+      ['b', { summary: 'Invoice beta', threadId: 'thread-b' }]
+    );
+    const nonMatching = cards(['a-new', { summary: 'Logo choice', threadId: 'thread-a', askCreatedAt: '2026-01-01T09:00:00Z' }])[0];
+    await mount(openList);
+    await tab('open');
+    await act(async () => queue().onQuery('invoice'));
+    expect(openCard()).toBe('a');
+    await receive([
+      { ...openList[0], status: 'done', resolutionNote: 'superseded_in_t3', resolvedAt: '2026-01-01T09:00:00Z' },
+      openList[1],
+      nonMatching,
+    ]);
+    expect(openCard()).toBe('b');
+  });
 });

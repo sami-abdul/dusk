@@ -8,6 +8,7 @@ import {
   applyReviewLatestToDraft,
   buildRowModels,
   buildSelections,
+  carriedIn,
   EMPTY_ROW,
   emptyDraft,
   isDraftEmpty,
@@ -55,14 +56,16 @@ export function changeDraft(
   question = wordsAsked(card),
   carried?: Record<string, string>
 ): void {
-  const current = readStored(card, question);
+  const key = draftStorageKey(card.id);
+  const raw = readCardDraft(key);
+  const current = inBox(raw, card.askMessageId ?? null, question, keepsBox(card));
   const next = to(current);
   if (next === current) return;
   // A blank alone counts as nothing, but it stays, or nobody could begin with one.
   const isEmpty = next.note === '' && isDraftEmpty(next);
   writeCardDraft(
-    draftStorageKey(card.id),
-    isEmpty ? null : storedDraft(question ? { ...next, question } : next, card.items, cardSource(card), carried)
+    key,
+    isEmpty ? null : storedDraft(question ? { ...next, question } : next, card.items, cardSource(card), carried ?? carriedIn(raw))
   );
 }
 

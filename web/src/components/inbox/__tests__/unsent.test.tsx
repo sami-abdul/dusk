@@ -27,13 +27,14 @@ const second = asks('second', 4);
 let root: Root;
 let notSent: NotSentCard[];
 /** The part of the Inbox that looks after what was written. */
-function Inbox({ cards }: { cards: InboxCard[] }) {
-  useFollowAsks(cards);
+function Inbox({ cards, nowMs = Date.parse(at(10)) }: { cards: InboxCard[]; nowMs?: number }) {
+  useFollowAsks(cards, nowMs);
   notSent = useNotSent(cards);
   return null;
 }
 const on = (what: () => unknown) => act(async () => void what());
 const show = (...cards: InboxCard[]) => on(() => root.render(<Inbox cards={cards} />));
+const showAt = (nowMs: number, ...cards: InboxCard[]) => on(() => root.render(<Inbox cards={cards} nowMs={nowMs} />));
 const write = (one: InboxCard, note: string, more: Partial<DecisionDraft> = {}) => on(() => changeDraft(one, (now) => ({ ...now, note, ...more })));
 const box = (id: string) => {
   const { note, askChanged } = JSON.parse(readCardDraft(draftStorageKey(id)) ?? 'null') ?? {};
@@ -115,9 +116,13 @@ describe('what was written for a card', () => {
     // And if the person typed one more letter there before it heard the card closed, the moved tail updates rather than doubling.
     await write(first, 'Blue!');
     expect([box('first'), box('second')]).toEqual([null, ['Blue is what I thought\n\nBlue!', 'text']]);
+    // Even after the person edits the next card directly, a slower window writing one more keystroke updates in place instead of doubling.
+    await write(second, 'Blue is what I thought\n\nBlue! Thanks');
+    await write(first, 'Blue!!');
+    expect([box('first'), box('second')]).toEqual([null, ['Blue is what I thought\n\nBlue!! Thanks', 'text']]);
     // Unrelated late text (such as dictation written to the now-empty old box) still joins rather than replacing it.
     await write(first, 'And bold');
-    expect([box('first'), box('second')]).toEqual([null, ['Blue is what I thought\n\nBlue!\n\nAnd bold', 'text']]);
+    expect([box('first'), box('second')]).toEqual([null, ['Blue is what I thought\n\nBlue!! Thanks\n\nAnd bold', 'text']]);
   });
 
   it('takes files, their uploads and the lane along', async () => {
@@ -227,10 +232,16 @@ describe('what was written for a card', () => {
     await show(closed(first, 'answered_in_t3'), closed(second, 'answered_in_t3'));
     // Neither has a use on a closed card. A lane would hold back a new version of the page, and the browser keep a choice for good.
     expect([notSent, getStagedCardAttachments('second'), box('first')]).toEqual([[], null, null]);
-    // When the person put a card away in another window, its choices stay so Undo there brings them back.
+    // When the person put a card away in another window recently, its choices stay so Undo there brings them back.
     await write(first, '', { rows: { 0: { choice: 'default', text: '' } } });
     await show(closed(first, 'marked_done_in_inbox'));
     expect(readCardDraft(draftStorageKey('first'))).not.toBeNull();
+    // Once the undo window has passed, or the card leaves the snapshot, choice-only drafts are cleared instead of staying forever.
+    await showAt(Date.parse(at(5)) + 61 * 60_000, closed(first, 'marked_done_in_inbox'));
+    expect(readCardDraft(draftStorageKey('first'))).toBeNull();
+    await write(first, '', { rows: { 0: { choice: 'default', text: '' } } });
+    await show(second);
+    expect(readCardDraft(draftStorageKey('first'))).toBeNull();
   });
 
   it('is named in the notice when the person puts its card away', async () => {
