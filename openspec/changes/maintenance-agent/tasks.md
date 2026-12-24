@@ -6,7 +6,7 @@
 
 - [x] 2.1 The question with short IDs, the check of the answer, and up to three rounds when the plan wants to see more
 - [x] 2.2 The cards: put off, done, open again, hide, always hide, priority
-- [ ] 2.3 The workstreams and the groups, with single tasks and threads, new ones made of some of these, and a card to another workstream
+- [x] 2.3 The workstreams and the groups, with single tasks and threads, new ones made of some of these, and a card to another workstream
 - [x] 2.4 The conversation: once for each message, one after the other, stop, a restart in the middle, several devices
 - [x] 2.5 Undo for each change and for all of an answer, and Recent activity
 - [x] 2.6 What is remembered, in every question to a plan

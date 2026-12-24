@@ -156,6 +156,7 @@ import { readingSchema, readingValidator, type Reading } from './maintenance/que
 import { Remembered } from './maintenance/remembered.js';
 import { registerMaintenanceRoutes } from './maintenance/routes.js';
 import { ToolAgents } from './maintenance/tool-agents.js';
+import { WorkstreamsHand } from './workstreams/found/hand.js';
 import { CardOrders, type KeptOrder } from './requests/orders.js';
 import { CardRequests, TASKS_CHANGED } from './requests/service.js';
 import type { KeptRequest } from './requests/store.js';
@@ -5785,6 +5786,13 @@ export async function createApp(opts?: {
   });
   const maintenanceHands: Hand[] = [
     cardsHand,
+    new WorkstreamsHand({
+      found: foundWorkstreams,
+      card: (id) => sync.buildSnapshot().cards.find((one) => one.id === id),
+      threadRefOf: (card) => (card.threadId ? (card.threadId.startsWith('@') ? card.threadId.slice(1).replace('/', ':') : `${config.t3EnvironmentId}:${card.threadId}`) : null),
+      tasksOn: (card) => cardRequests.tasksOn(card),
+      note: (action, summary, detail, targetType, targetId) => noteAsked(action, summary, detail, targetType, targetId),
+    }),
     new ItselfHand({
       remembered,
       tidy: () => {

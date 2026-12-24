@@ -202,6 +202,18 @@ export class FoundStore {
     this.flags.write(new Map([[id, hidden]]));
   }
 
+  /** Puts back one group without touching any other, or removes a user-made group when `before` is null. */
+  restoreGroup(id: string, before: { givenName: string | null; context: string | null } | null): void {
+    const row = this.groups().find((group) => group.id === id);
+    if (!row) return;
+    if (before === null && row.key === null && !row.configured) {
+      this.store.db.prepare('DELETE FROM work_groups WHERE id = ?').run(id);
+      return;
+    }
+    this.store.db.prepare('UPDATE work_groups SET given_name = ?, context = ? WHERE id = ?')
+      .run(before?.givenName ?? null, before?.context ?? null, id);
+  }
+
   /** Puts back what the person had said of the groups, and forgets the ones that they made since. `hidden` has only the groups to hide or show again. */
   putBack(groups: readonly StoredGroup[], hidden: ReadonlyMap<string, boolean>): void {
     const before = new Map(groups.map((group) => [group.id, group]));

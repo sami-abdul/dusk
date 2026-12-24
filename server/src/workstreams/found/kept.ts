@@ -26,6 +26,8 @@ export interface Given {
   context?: string;
   /** The places that they moved here, with the IDs of those that had them. Nobody else has those places any more. */
   brought?: (PlaceShare & { from?: string[] })[];
+  /** The threads that they moved here, with the IDs of those that had them. Nobody else has those threads any more. */
+  broughtThreads?: { ref: string; from?: string[] }[];
   /** What nobody else had when they took it out of the list. A look gives none of it to another one since then, also once it is back, but the tasks that only its threads named. */
   own?: Things;
   /** They made it or brought it back, so it is in the list also when a look finds nothing of it. */
