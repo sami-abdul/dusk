@@ -12,7 +12,7 @@ import {
 } from '@dusk/shared/decisions';
 import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
-import { isImplicitReferenceApproval, proposedDefaultAction, requiresExplicitAnswer } from './decision-policy.js';
+import { agreesToWait, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer } from './decision-policy.js';
 import { resolveUploadedAttachmentPath } from './media.js';
 
 export { hashDecisionItem, legacyHashDecisionItem };
@@ -99,6 +99,9 @@ export function extractDecisionProgress(
     if (stored?.itemHash && stored.itemHash !== expectedHash && stored.itemHash !== legacyHash) {
       continue;
     }
+    // The words of a default that names no step are not in the hash. Who agreed with other ones has not answered these.
+    const step = card.items[i].hasDefault && proposedDefaultAction(card.items[i].defaultAction);
+    if (stored?.choice === 'default' && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
     if (typeof revision === 'string' && revision) progress.revisions[i] = revision;
     if (!stored || typeof stored !== 'object') {
       if (Array.isArray(state?.legacyPending) && state.legacyPending.includes(srcIdx)) {
@@ -275,9 +278,13 @@ export function validateAndComposeDecisions(
     }
     const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
     const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
+    // A default that names no step, such as "wait". Agreeing with one that rests grants nothing and sends nothing to
+    // anybody, so it answers a sign-in too, and never says that it was done.
+    const own = ownDefault(item);
+    const agrees = own !== null && d.choice === 'default';
     if (
-      (d.choice === 'approve' && !hasRealDefault && requiresExplicitAnswer(item.ask)) ||
-      ((d.choice === 'approve' || d.choice === 'default') && isImplicitReferenceApproval(item.ask))
+      d.choice === 'approve' && !hasRealDefault && !(own && d.awaitOperator) &&
+      (requiresExplicitAnswer(item.ask) || isImplicitReferenceApproval(item.ask))
     ) {
       return {
         ok: false,
@@ -295,10 +302,16 @@ export function validateAndComposeDecisions(
       return { ok: false, status: 400, error: `Item ${itemNum} reaches somebody else or cannot be taken back, so confirm it once more.` };
     }
     if (d.awaitOperator) {
-      // This sends a fixed wait instruction, never a grant or an outbound default.
-      if (!requiresOperator || d.choice !== 'approve' || d.expectedDefaultAction !== '' ||
+      // This sends a fixed wait instruction, never a grant or an outbound default. A page that shows the agent's own
+      // words for what it does later says which ones it showed.
+      const shown = d.expectedDefaultAction?.trim();
+      if (!requiresOperator || d.choice !== 'approve' || (shown !== '' && (!own || shown !== own.text)) ||
           payload.expectedAskMessageId === undefined) {
         return { ok: false, status: 409, error: `Review the operator action for item ${itemNum}.` };
+      }
+    } else if (agrees && (own.rests || !requiresOperator)) {
+      if (d.expectedDefaultAction?.trim() !== own.text) {
+        return { ok: false, status: 409, error: `Item ${itemNum} proposed default changed since you viewed it.` };
       }
     } else if (d.choice === 'default' || d.choice === 'approve') {
       if (requiresOperator) {
@@ -426,10 +439,13 @@ export function validateAndComposeDecisions(
     if (d.awaitOperator) {
       line = `${numPrefix}I approve the plan. Wait for me to complete this step.`;
     } else if (d.choice === 'default') {
-      storedText = item.defaultAction.trim();
-      line = numPrefix
-        ? `${numPrefix}Default: ${storedText}`
-        : `Go with your default: ${storedText}`;
+      const own = ownDefault(item);
+      storedText = own?.text ?? item.defaultAction.trim();
+      line = own?.rests
+        ? agreesToWait(storedText, numPrefix ? itemNum : null)
+        : numPrefix
+          ? `${numPrefix}Default: ${storedText}`
+          : `Go with your default: ${storedText}`;
     } else if (d.choice === 'approve') {
       storedText = d.expectedDefaultAction?.trim() || 'Approved. Please proceed.';
       line = d.expectedDefaultAction ? `${numPrefix}Approved: ${storedText}` : `${numPrefix}${storedText}`;
