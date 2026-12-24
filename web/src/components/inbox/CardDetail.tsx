@@ -56,7 +56,7 @@ import { ApiError, api, failureText, formatLocalTime, safeHttpUrl, tomorrowLocal
 import { cardFace, cardHeadline, cardSource, URGENCY_TONE } from '@/lib/card-kinds';
 import { moveCards, prioritizeCard } from '@/lib/card-moves';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { closedReason, doneLabel } from '@/lib/closed-reason';
+import { closedReason, doneLabel, isOverInT3 } from '@/lib/closed-reason';
 import {
   clearScopedDraft,
   readScopedDraft,
@@ -287,8 +287,10 @@ export function CardDetail({
   const question = questionOf(card);
   /** What T3 itself asks is no message of the agent. While it waits the agent does not work, and it takes no message. */
   const inT3 = asksInT3(card);
-  const waits = open && inT3;
+  const waits = inT3 && (open || card.status === 'snoozed');
   const signIn = signInOf(card);
+  /** Whether what T3 asks has its form in the conversation. */
+  const hasForm = Boolean(question || signIn?.form);
   const approval = useMemo(() => (card.metadata.environment ? null : parseT3Approval(card.metadata)), [card.metadata]);
   const snapshotActiveRun = useMemo(() => {
     if (!card.threadId) return null;
@@ -840,7 +842,8 @@ export function CardDetail({
   const closed = closedReason(card.resolutionNote);
   const statusLabel = card.status === 'done' ? doneLabel(card.resolutionNote) : STATUS_LABELS[card.status];
   // The agent no longer waits for this one, so an opened card would close again at once.
-  const over = card.status === 'done' && (card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote;
+  const over = card.status === 'done' && ((card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote
+    || (inT3 && (isOverInT3(card.resolutionNote) || Boolean(question?.told?.length))));
   const headerDoneBusy = actions.isBusy('header:done');
   const doneTip = face.agent ? 'Closes the card here. Tells the agent nothing.' : 'Closes the card here.';
   const headerSnoozeBusy = actions.isBusy('header:snooze');
@@ -1170,7 +1173,7 @@ export function CardDetail({
             '[@media(max-height:500px)]:min-h-[120px] [@media(max-height:500px)]:max-h-[55dvh] [@media(max-height:500px)]:shrink-0 max-sm:[@media(max-height:680px)]:min-h-[120px] max-sm:[@media(max-height:680px)]:max-h-[38dvh] max-sm:[@media(max-height:680px)]:shrink-0'
         )}
         // The light around the slider of a draft reaches past its track, and nothing here is to be moved sideways
-        viewportClassName={cn('px-3 pt-3 pb-4', tight && 'overflow-x-hidden', edge, ((waits && question) || (open && !face.agent)) && 'pb-[max(16px,env(safe-area-inset-bottom))]')}
+        viewportClassName={cn('px-3 pt-3 pb-4', tight && 'overflow-x-hidden', edge, ((waits && hasForm) || (open && !face.agent)) && 'pb-[max(16px,env(safe-area-inset-bottom))]')}
       >
         <MessageScrollerContent
           className={cn('mx-auto w-full max-w-[820px]', tight && '[&_:is(button,[data-decision-row])]:scroll-mb-20')}
@@ -1225,7 +1228,7 @@ export function CardDetail({
               ) : message.variant === 'ask' && question && (open || question.told?.length) ? (
                 <T3Question card={card} question={question} online={online} onSnapshot={onSnapshot} />
               ) : message.variant === 'ask' && signIn && (open || signIn.words) ? (
-                <T3SignIn card={card} signIn={signIn} online={online} />
+                <T3SignIn card={card} signIn={signIn} online={online} onSnapshot={onSnapshot} />
               ) : undefined
             }
             renderFooter={(message) => {
@@ -1418,7 +1421,7 @@ export function CardDetail({
       )}
 
       {/* Row 3: decisions and the reply field, docked, no higher than leaves the head, the chat and Send in view.
-          It is gone when nothing is in it: a question of T3 has its form in the conversation, and without an agent
+          It is gone when nothing is in it: what T3 asks has its form in the conversation, and without an agent
           nobody reads an answer. */}
       <div
         data-detail-dock
@@ -1569,8 +1572,8 @@ export function CardDetail({
               <KeptLine kept={card.keptBy} roomy={phone} disabled={movingBack(null)} onUndo={() => undoMove(null, card.keptBy!)} />
             </div>
           )}
-          {waits && !question && !approval ? (
-            <AnswerInT3 why={source || signIn ? null : 'This question cannot be shown here.'} threadLink={card.threadLink} />
+          {waits && !hasForm && !approval ? (
+            <AnswerInT3 why={source || signIn ? null : 'This question cannot be shown here.'} kept={signIn?.kept} machine={source?.environmentName} threadLink={card.threadLink} />
           ) : elsewhere ? open && !inT3 && <AnswerElsewhere source={elsewhere} />
           : face.agent && (!waits || approval) && <div data-composer-dock className="shrink-0">
             <PromptComposer
