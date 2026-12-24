@@ -692,6 +692,8 @@ export interface ReplyFailure {
   mayHaveArrived?: boolean;
   /** The same message would be refused again. The person has to change it first. */
   needsEdit?: boolean;
+  /** Nobody waits for it any more: what it answers is over, or asks for something else by now. */
+  isOver?: boolean;
 }
 
 // ---- Live events (GET /api/events) ----

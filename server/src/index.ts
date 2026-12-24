@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { T3_ASKS } from './t3-host/adapter.js';
 import { ANOTHER_ON_ITS_WAY, NO_WORD } from './t3-host/answer-question.js';
+import { ASKS_ANEW } from './t3-host/answer-sign-in.js';
 import { REWORDED } from './t3-host/asks.js';
 import { scoped, whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
@@ -8,12 +9,13 @@ import { canStart, refusalOf, type NewThread } from './t3-host/new-thread.js';
 import { unread, type T3ProviderLimits } from './t3-host/provider-limits.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
 import { forAsk, isSameReply, replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
-import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
+import { HostError, NoLongerAsked, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
 import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
 import { PlanAtOnce } from './services/ask-at-once.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
+import { SIGN_IN_ANSWERS } from './t3-host/sign-ins.js';
 import type { ThreadRead } from './t3-host/thread-read.js';
 import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -28,6 +30,7 @@ import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
 import { isCut } from '@dusk/shared/long-text';
 import { isOnItsWay } from '@dusk/shared/sorting';
 import { answersFor, answersMark, readQuestions, type T3Answers, type T3Drafts, type ToldAnswer } from '@dusk/shared/t3-asks';
+import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { consentFor, KEEP_NOTHING_HEADER, type ReplyFailure } from '@dusk/shared/types';
 import {
   batchCardRestoreRequestSchema,
@@ -36,6 +39,7 @@ import {
   cardDecideRequestSchema,
   cardPriorityRequestSchema,
   cardReplyRequestSchema,
+  cardSignInRequestSchema,
   cardStatusRequestSchema,
   commsActionRequestSchema,
   environmentIdSchema,
@@ -5111,6 +5115,67 @@ export async function createApp(opts?: {
       }
       if (isSame) environments.answered({ environmentId, threadId, askId: requestId });
       noted(null);
+      sync.emitTimelineUpdated({ threadIds: [card.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
+      return { ok: true, snapshot: sync.emitSnapshot() };
+    } finally {
+      inFlightCardMutations.delete(id);
+    }
+  });
+
+  /**
+   * Hands T3 what a person typed for the sign-in on a card, or that they decline. It goes from this request over the link to
+   * the machine that asks, and nowhere else: no store, log or answer has it, and no error repeats a word of it.
+   */
+  app.post('/api/cards/:id/sign-in', {
+    preSerialization: sayOutcome, bodyLimit: 128 * 1024,
+    // A fault can quote the text that it could not read, so only its number is passed on.
+    errorHandler: ({ statusCode = 500 }, _req, reply) => {
+      const isTheirs = statusCode >= 400 && statusCode < 500;
+      const why = statusCode === 413 ? 'This is too long to send from here. Open the thread in T3 and answer there.' : 'This could not be read, so nothing was sent.';
+      void reply.code(isTheirs ? statusCode : 500).send(isTheirs ? { error: why, dispatchFailedBeforeDelivery: true } : { error: FAULT });
+    },
+  }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const refuse = (status: number, error: string, { isOut = false, isOver = false } = {}) =>
+      reply.code(status).send({ error, dispatchFailedBeforeDelivery: !isOut, ...(isOver && { isOver }) });
+    const asked = cardSignInRequestSchema.safeParse(req.body).data;
+    if (!asked) return refuse(400, 'This could not be read, so nothing was sent.');
+    if (inFlightCardMutations.has(id)) return reply.code(409).send({ error: 'Another answer to this card is on its way.', repeat: true });
+    inFlightCardMutations.add(id);
+    try {
+      const card = store.getCardById(id);
+      const signIn = card && signInOf(card);
+      if (!card?.threadId || signIn?.kind !== 'secret') return refuse(404, 'This card asks for nothing that can be given here.');
+      const source = linkedSource(card);
+      const machine = source?.environmentName ?? 'This device';
+      if (card.status === 'done') {
+        const isOver = closedByThread(card) !== null || /^(?:t3_request_|(?:saved|declined)_in_)/.test(card.resolutionNote ?? '');
+        return refuse(409, isOver ? whyClosed(card.resolutionNote, machine) : 'This card is closed. Open it again to answer.', { isOver });
+      }
+      if (signIn.id !== asked.signInId) return refuse(409, ASKS_ANEW, { isOver: true });
+      // Only the link says word for word what T3 asks for, and T3 has no command that takes the answer.
+      if (!source && !environments.mayAnswer()) return refuse(409, onlyInT3(environments.onlyReads()));
+      const kept = source && environments.keepsBack(source);
+      if (kept) return refuse(kept.status, kept.message, { isOver: kept instanceof NoLongerAsked });
+      try {
+        await environments.answerSignIn(card, asked);
+      } catch (error) {
+        if (!(error instanceof HostError)) throw error;
+        return refuse(error.status, error.message, { isOut: error instanceof UnknownOutcome, isOver: error instanceof NoLongerAsked });
+      }
+      const { type } = asked.answer;
+      if (store.getCardById(id)) {
+        store.transaction(() => {
+          store.updateCardStatus(id, 'done', { resolutionNote: SIGN_IN_ANSWERS[type] });
+          store.reconcileWorkstreamsFromOpenCards();
+        });
+      }
+      environments.answered(source ?? { environmentId: config.t3EnvironmentId, threadId: card.threadId, askId: signIn.id }, SIGN_IN_ANSWERS[type]);
+      try {
+        store.recordAudit({ action: 't3_sign_in_answered', targetType: 'card', targetId: id, summary: sentFrom.signIn(card, type === 'save'), detail: null });
+      } catch (err) {
+        console.warn('[cards/sign-in] recordAudit failed after T3 took the answer:', err);
+      }
       sync.emitTimelineUpdated({ threadIds: [card.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
       return { ok: true, snapshot: sync.emitSnapshot() };
     } finally {

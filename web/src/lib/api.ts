@@ -1,6 +1,6 @@
 import { pr11Api } from './pr11-api';
 import { NoAnswerError, reach } from './reach';
-import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, Needed, ReplyFailure, T3Drafts } from '@dusk/shared';
+import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, Needed, ReplyFailure, SignInAnswer, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PlanChoice, PreferenceRule, Priority, ThreadMessageItem } from './types';
@@ -352,7 +352,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
           if (typeof err.messageId === 'string' && err.messageId) messageId = err.messageId;
           outcome = {
             repeat: err.repeat === true, mayHaveArrived: typeof err.mayHaveArrived === 'boolean' ? err.mayHaveArrived : undefined,
-            ...(err.needsEdit === true && { needsEdit: true }),
+            isOver: err.isOver === true, ...(err.needsEdit === true && { needsEdit: true }),
           };
           if (err.code === LATER_ACTIVITY_CODE) {
             laterActivity = readDraftLaterActivity(err.laterActivity) ?? undefined;
@@ -455,6 +455,13 @@ export const api = {
     apiFetch<{ ok: true; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/answer`, {
       method: 'POST',
       body: JSON.stringify({ requestId, mark, answers }),
+    }).then(assertMutationResult),
+
+  /** What a person gives for a sign-in that T3 asks for. The server hands it to that T3 alone, and nobody here keeps it. */
+  answerSignIn: (id: string, { id: signInId, mark }: { id: string; mark: string }, answer: SignInAnswer) =>
+    apiFetch<{ ok: true; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/sign-in`, {
+      method: 'POST',
+      body: JSON.stringify({ signInId, mark, answer }),
     }).then(assertMutationResult),
 
   /**
@@ -857,3 +864,6 @@ export function safeHttpUrl(raw: string | null | undefined): string | null {
   }
   return null;
 }
+
+/** Whose page an address opens, as a person reads it. One that is not encrypted says so in front. */
+export const siteOf = ({ protocol, host }: URL): string => (protocol === 'http:' ? `http://${host}` : host);

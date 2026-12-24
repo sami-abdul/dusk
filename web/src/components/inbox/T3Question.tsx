@@ -1,16 +1,19 @@
 import { ExternalLink } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import type { CardQuestion, T3Drafts } from '@dusk/shared/t3-asks';
+import type { CardSignIn } from '@dusk/shared/t3-sign-ins';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { QuestionForm, ToldAnswers } from '@/components/inbox/QuestionForm';
 import { Button } from '@/components/ui/button';
-import { ApiError, api, replyFailure } from '@/lib/api';
-import { cardToast, cardToastRef } from '@/lib/cardToast';
+import { answerT3 } from '@/lib/answer-t3';
+import { api } from '@/lib/api';
 import { answerDraftKey } from '@/lib/draft-store';
+import { onDuskComputer } from '@/lib/dusk-computer';
 import type { Source } from '@/lib/environments-api';
 import { threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
+const CONNECTIONS = '?view=settings&tab=connections';
 const sourceOf = (card: Pick<InboxCard, 'metadata'>) => card.metadata.environment as Source | undefined;
 
 /** The question of T3 that a card shows, or null for any other card. */
@@ -33,30 +36,30 @@ export function T3Question({ card, askId = card.id, question, online, onSnapshot
   if (card.status !== 'open') return <ToldAnswers told={question.told ?? []} />;
   const source = sourceOf(card);
   const away = !online ? BRAND.name : (card as Partial<Source>).stale && source ? source.environmentName : null;
-  const send = async (answers: T3Drafts) => {
-    try {
-      const { snapshot } = await api.answerCard(askId, question, answers);
-      // The answered card closes and the next one opens, so the page says it where it stays.
-      cardToast.success(source ? `Answer sent to ${source.environmentName}` : 'Answer sent', cardToastRef(card));
-      onSnapshot(snapshot);
-    } catch (error) {
-      // The card is no longer what the person answered, or it says on every page that an answer may have arrived.
-      if ((error instanceof ApiError && error.status === 409) || replyFailure(error).mayHaveArrived) void api.getSnapshot().then(onSnapshot, () => undefined);
-      throw error;
-    }
-  };
+  const send = (answers: T3Drafts) => answerT3(card, api.answerCard(askId, question, answers),
+    source ? `Answer sent to ${source.environmentName}` : 'Answer sent', onSnapshot);
   return <QuestionForm question={question} draftKey={answerDraftKey({ ...card, id: askId }, question.requestId)}
     waits={!source?.readOnly} onSend={send}
     blocked={source?.readOnly ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
-      <a className="text-brand-ink" href="?view=settings&tab=connections">Allow answers in Connections</a></p>
+      <a className="text-brand-ink" href={CONNECTIONS}>Allow answers in Connections</a></p>
       : away ? `${away} cannot be reached right now. What you choose is kept, and you can send it once it is back.` : null} />;
 }
 
-/** Stands in place of the reply box where there is no form for what T3 asks. `why`: what keeps it from this card. */
-export function AnswerInT3({ why, threadLink }: { why: string | null; threadLink: string | null }) {
+/**
+ * Stands in place of the reply box where there is no form for what T3 asks. `why`: what keeps it from this card. `kept`:
+ * why T3 takes no answer from here at all, on `machine` or, without a name, on the computer this app runs on.
+ */
+export function AnswerInT3({ why, kept, machine = null, threadLink }: {
+  why: string | null; kept?: CardSignIn['kept']; machine?: string | null; threadLink: string | null;
+}) {
   const { link, inBrowser, place } = useOpenInT3()(threadLink);
+  const there = `answer it in ${place ?? 'T3'}.`;
+  const here = onDuskComputer() ? 'this computer' : `the computer that runs ${BRAND.name}`;
   return <div data-answer-in-t3 className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-sm text-ink">
-    <p>{why ? `${why} Answer it in ${place ?? 'T3'}.` : `Answer this one in ${place ?? 'T3'}.`}</p>
+    {kept === 'read_only' ? <p data-read-only>{machine ?? `T3 on ${here}`} can be read, but not answered from here.{' '}
+      <a className="text-brand-ink" href={CONNECTIONS}>Allow answers in Connections</a>, or {there}</p>
+      : kept ? <p><a className="text-brand-ink" href={CONNECTIONS}>Connect {machine ?? here} in Connections</a> to answer it here, or {there}</p>
+      : <p>{why ? `${why} Answer it in ${place ?? 'T3'}.` : `Answer this one in ${place ?? 'T3'}.`}</p>}
     {link && <Button asChild variant="secondary" trailingIcon={ExternalLink}>
       <a {...link}>{threadWords(inBrowser)}</a>
     </Button>}

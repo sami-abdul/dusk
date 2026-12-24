@@ -8,6 +8,8 @@ const REASONS: Record<string, string> = {
   answered_in_t3: 'answered in T3',
   superseded_in_t3: 'the agent went on',
   behind_another_ask: 'the thread waits for something else first',
+  saved_in_dusk: 'answered here, saved in T3',
+  declined_in_dusk: 'declined here',
   saved_in_t3: 'saved in T3',
   declined_in_t3: 'declined in T3',
   connected_in_t3: 'connected in T3',
@@ -45,6 +47,9 @@ const REASONS: Record<string, string> = {
 };
 /** Ends that nobody here or in T3 brought about with an answer, so "Done" would be untrue. */
 const BY_ITSELF = /^(?:t3_request_|not_connected_in_t3$|superseded_in_t3$|behind_another_ask$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|capped_by_per_thread_limit$|non_user_thread_filtered$|no_operator_action_needed$)/;
+
+/** Whether T3 is done with what it asked for on a card, by the note that closed it. It takes no other answer then. */
+export const isOverInT3 = (note: string | null) => /^(?:t3_request_|(?:answered|saved|declined|connected|not_connected)_in_)/.test(note ?? '');
 
 /** What a closed card says it is: "Done" for what a person did or answered, "Closed" for what ended without them. */
 export const doneLabel = (note: string | null): 'Done' | 'Closed' => (note && BY_ITSELF.test(note) ? 'Closed' : 'Done');
