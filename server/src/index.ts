@@ -46,7 +46,7 @@ import {
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
 import type { MacOs } from './adapters/macos.js';
 import { createWhatsAppMacAdapter, type WhatsAppMacOptions } from './adapters/whatsapp-mac.js';
-import { createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
+import { CLOSE_LIMIT_MS, createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { localHistoryState, stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
@@ -5351,25 +5351,37 @@ export async function createApp(opts?: {
 /** How long the process may live on after an orderly close before it ends itself. */
 const STOP_LIMIT_MS = 3_000;
 
-export function installShutdownHandlers(app: { close(): Promise<void> }): void {
+export function installShutdownHandlers(app: { close(): Promise<void> }, closeLimitMs = CLOSE_LIMIT_MS): void {
   let closing = false;
+  let closed = false;
+  // It waits twice, since a computer that sleeps or stalls can use up one wait without this process running.
+  const after = (ms: number, then: () => void) => {
+    setTimeout(() => setTimeout(then, ms / 2).unref(), ms / 2).unref();
+  };
+  const end = () => process.kill(process.pid, 'SIGKILL');
   const shutdown = async () => {
+    // A second signal is no sign of impatience: `start.mjs` hands on the Ctrl+C that this process got as well.
     if (closing) return;
     closing = true;
+    // What it waits for may never come. The inbox is whole either way, since each change is stored in one step.
+    after(closeLimitMs, () => {
+      if (closed) return;
+      console.error(`${BRAND.name} took too long to close, so it was ended.`);
+      end();
+    });
     try {
       await app.close();
     } catch {
       console.error(`${BRAND.name} shutdown failed`);
       process.exitCode = 1;
     } finally {
+      closed = true;
       process.off('SIGTERM', shutdown);
       process.off('SIGINT', shutdown);
       process.off('SIGHUP', shutdown);
       // Node.js ends only once every file open has returned, and macOS can hold one for as long as its
-      // own question about it stays on the screen. Everything is closed and stored by now. It waits
-      // twice, since a computer that sleeps or stalls can use up one wait without this process running.
-      const end = () => process.kill(process.pid, 'SIGKILL');
-      setTimeout(() => setTimeout(end, STOP_LIMIT_MS / 2).unref(), STOP_LIMIT_MS / 2).unref();
+      // own question about it stays on the screen. Everything is closed and stored by now.
+      after(STOP_LIMIT_MS, end);
     }
   };
   process.on('SIGTERM', shutdown);

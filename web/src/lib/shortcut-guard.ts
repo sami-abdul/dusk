@@ -1,21 +1,27 @@
 /**
- * Guards global non-modifier keyboard shortcuts against firing right after a focused editable
- * field (`input`, `textarea`, `select`, `contenteditable`) is unexpectedly removed or disabled
- * (for example, when an open card is externally closed/snoozed/hidden while the operator is
- * mid-sentence in its reply composer).
+ * Holds back the single-key shortcuts when the field a person types in goes away under their hands,
+ * for example because its card was answered on another device. The letters that follow are the rest of
+ * their sentence, and must not mark the next card done.
  *
- * Browsers do NOT reliably fire `blur`/`focusout` when a focused element is unmounted from the
- * DOM, so we track `lastFocusedEditable` via a capture-phase document `focusin` listener and
- * latch suppression when that element disconnects (or its container unmounts) until the operator
- * intentionally interacts again (`pointerdown`, intentional `focusin`, or `Escape`).
+ * The keys count again once the person has looked up: after a press of the mouse, Escape, focus on
+ * something else, or two seconds without a key. A text they had just sent with Enter is no unfinished
+ * sentence, so after an answer the very next key counts.
+ *
+ * Browsers do not reliably fire `blur` when a focused element is removed, so the guard remembers the
+ * field and looks whether it is still there.
  */
+
+/** A person who has pressed no key for this long is not in the middle of a sentence. */
+export const TYPING_PAUSE_MS = 2_000;
 
 const EDITABLE_SELECTOR =
   'input, textarea, select, [contenteditable="true"], [contenteditable=""]';
 
 let installedDoc: Document | null = null;
-let lastFocusedEditable: HTMLElement | null = null;
-let involuntaryBlurLocked = false;
+/** The field with the focus. `sent` while nothing was written in it since Enter was pressed. */
+let typedIn: { field: HTMLElement; sent: boolean } | null = null;
+/** Until when keys are held back, on the clock of `performance.now()`. */
+let heldUntil = 0;
 
 function isEditableTarget(target: EventTarget | null): HTMLElement | null {
   if (!target || typeof target !== 'object') return null;
@@ -41,33 +47,51 @@ function isEditableIncapacitated(el: HTMLElement): boolean {
   return false;
 }
 
-function handleFocusIn(event: Event): void {
-  const editable = isEditableTarget(event.target);
-  if (editable) {
-    lastFocusedEditable = editable;
-    involuntaryBlurLocked = false;
-  } else {
-    lastFocusedEditable = null;
-    involuntaryBlurLocked = false;
-  }
+function hold(): void {
+  heldUntil = performance.now() + TYPING_PAUSE_MS;
 }
 
-function handlePointerDown(): void {
-  lastFocusedEditable = null;
-  involuntaryBlurLocked = false;
+function letGo(): void {
+  typedIn = null;
+  heldUntil = 0;
+}
+
+function fieldGone(): void {
+  if (!typedIn?.sent) hold();
+  typedIn = null;
+}
+
+function handleFocusIn(event: Event): void {
+  const field = isEditableTarget(event.target);
+  // The same field gets the focus again when the person comes back from another window.
+  const sent = field !== null && field === typedIn?.field && typedIn.sent;
+  letGo();
+  if (field) typedIn = { field, sent };
+}
+
+function handleInput(event: Event): void {
+  const field = isEditableTarget(event.target);
+  if (field) typedIn = { field, sent: false };
 }
 
 function handleKeyDown(event: Event): void {
-  if ((event as KeyboardEvent).key === 'Escape') {
-    lastFocusedEditable = null;
-    involuntaryBlurLocked = false;
+  const { key, isComposing } = event as KeyboardEvent;
+  if (key === 'Escape') return letGo();
+  const field = isEditableTarget(event.target);
+  if (field) {
+    // Where Enter starts a new line instead, the `input` event that follows says so. ArrowUp brings an
+    // earlier text back.
+    if ((key === 'Enter' && !isComposing) || key === 'ArrowUp') typedIn = { field, sent: key === 'Enter' };
+  } else if (isShortcutSuppressedAfterInvoluntaryBlur()) {
+    hold();
   }
 }
 
 function uninstallFrom(doc: Document): void {
   if (installedDoc !== doc) return;
   doc.removeEventListener('focusin', handleFocusIn, true);
-  doc.removeEventListener('pointerdown', handlePointerDown, true);
+  doc.removeEventListener('input', handleInput, true);
+  doc.removeEventListener('pointerdown', letGo, true);
   doc.removeEventListener('keydown', handleKeyDown, true);
   installedDoc = null;
 }
@@ -85,7 +109,8 @@ export function installShortcutGuard(doc?: Document): () => void {
   }
   installedDoc = targetDoc;
   targetDoc.addEventListener('focusin', handleFocusIn, true);
-  targetDoc.addEventListener('pointerdown', handlePointerDown, true);
+  targetDoc.addEventListener('input', handleInput, true);
+  targetDoc.addEventListener('pointerdown', letGo, true);
   targetDoc.addEventListener('keydown', handleKeyDown, true);
   return () => uninstallFrom(targetDoc);
 }
@@ -97,10 +122,12 @@ export function ensureShortcutGuardInstalled(doc?: Document): void {
   installShortcutGuard(targetDoc);
 }
 
-/**
- * Latches involuntary-blur suppression when a container (such as `CardDetail`) unmounts while an
- * editable element inside it held focus or was the tracked active editable.
- */
+/** Says that Enter sent nothing, so a text that is still in the field is unfinished. */
+export function notifyNothingSent(): void {
+  if (typedIn && (typedIn.field as HTMLTextAreaElement).value) typedIn.sent = false;
+}
+
+/** Says that a part of the page, such as a card, is going. The keys wait if a person was typing in it. */
 export function notifyEditableContainerUnmounting(container: ParentNode | null): void {
   if (!container) return;
   const active =
@@ -109,29 +136,18 @@ export function notifyEditableContainerUnmounting(container: ParentNode | null):
       : null;
   const contains = (node: Node): boolean =>
     typeof (container as Node).contains === 'function' && (container as Node).contains(node);
-  const containedActive = Boolean(active && contains(active));
-  const containedTracked = Boolean(
-    lastFocusedEditable &&
-      (contains(lastFocusedEditable) || isEditableIncapacitated(lastFocusedEditable))
-  );
-  if (containedActive || containedTracked) {
-    involuntaryBlurLocked = true;
-    lastFocusedEditable = null;
+  if (
+    (active && contains(active)) ||
+    (typedIn && (contains(typedIn.field) || isEditableIncapacitated(typedIn.field)))
+  ) {
+    fieldGone();
   }
 }
 
-/**
- * Returns `true` when global non-modifier shortcuts must be suppressed because a focused editable
- * element disappeared or was disabled without an intentional blur/click/Escape.
- */
+/** True while single-key shortcuts must wait, because the keys may be the rest of a sentence. */
 export function isShortcutSuppressedAfterInvoluntaryBlur(): boolean {
-  if (involuntaryBlurLocked) return true;
-  if (lastFocusedEditable !== null && isEditableIncapacitated(lastFocusedEditable)) {
-    involuntaryBlurLocked = true;
-    lastFocusedEditable = null;
-    return true;
-  }
-  return false;
+  if (typedIn && isEditableIncapacitated(typedIn.field)) fieldGone();
+  return performance.now() < heldUntil;
 }
 
 /** Resets guard state and listeners (for unit tests). */
@@ -139,8 +155,7 @@ export function resetShortcutGuardForTest(): void {
   if (installedDoc) {
     uninstallFrom(installedDoc);
   }
-  lastFocusedEditable = null;
-  involuntaryBlurLocked = false;
+  letGo();
 }
 
 /**

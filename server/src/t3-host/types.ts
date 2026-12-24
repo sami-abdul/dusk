@@ -30,8 +30,8 @@ export const pairRequest = pairRequestSchema;
 export const descriptor = z.object({
   environmentId, label: displayName, serverVersion: z.string().max(100).optional(), platform: z.object({ machine: z.string().optional() }),
   orchestrationProtocolVersion: z.literal(2).optional(),
-  // Only the flags Dusk acts on. T3 answers a method it does not know with a frame that closes the
-  // socket, so a method is called only when the server advertises it.
+  // Only the flags Dusk acts on. T3 refuses a method it does not know, so one is called only when the
+  // server advertises it.
   capabilities: z.object({ peerLinks: z.boolean().optional() }).optional().catch(undefined),
 });
 /** Reading threads and sending replies, which every pairing asks for. */
