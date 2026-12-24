@@ -51,8 +51,17 @@ describe('whose message it is', () => {
     expect(theirs([say('Robin Hale Moreno'), say('Robin Hale Lopez')])).toEqual([]);
     const own = say('Robin Hale', 'Sent it.', { isOperator: true });
     expect(theirs([own, say('Robin Hale Moreno')])).toEqual(['Robin Hale']);
-    // WhatsApp on a Mac knows which messages went out from this account. The other one is a relative.
+    // A file that calls the person "You" does so everywhere. The other one is a relative.
     expect(theirs([say('You', 'Hi', { isOperator: true }), say('Robin Hale Moreno')])).toEqual(['You']);
+  });
+
+  it('takes nobody by name where the tool is signed in as the person', () => {
+    const who = known({ me: { names: ['Robin Hale'], addresses: ['robin@agency.example'], said: { rob: { name: 'Rob', mine: true } } } });
+    const messages = [say('Robin Hale'), say('Robin Hale Moreno'), say('R. H. <robin@agency.example>'), say('Rob')];
+    const sides = (patch: Partial<CommsItem>) => withOwnMessages(conversation(messages, patch), { ...who, workspaces: [workspace] }).messages!.map(({ isOperator }) => isOperator);
+    expect(sides({ linkedReply: { connectorId: 'slack', generation: 1, recipient: 'Dana Reyes', subject: 'x' } })).toEqual([false, false, true, true]);
+    expect(sides({ channel: 'WhatsApp', conversationKey: 'whatsapp-mac:49170@s.whatsapp.net' })).toEqual([false, false, true, true]);
+    expect(sides({ channel: 'WhatsApp' })).toEqual([true, false, true, true]);
   });
 
   it('keeps the name on the comments of a shared inbox apart from the one on its mails', () => {

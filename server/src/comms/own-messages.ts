@@ -31,8 +31,10 @@ const RELAYED_RE = /\svia\s/i;
  *
  * A full name from the settings also fits a longer one that begins with it, because tools add a middle or a second
  * family name. It fits nobody where someone else who could be the person takes part. One word alone fits only itself.
+ * With `toolKnows` the tool is signed in as the person and says itself what they sent. Whoever else has their name
+ * there is somebody else, so only an address of theirs counts, and what they said.
  */
-export function markOwnMessages<M extends CommsMessage>(messages: readonly M[], who: Who, channel = ''): M[] {
+export function markOwnMessages<M extends CommsMessage>(messages: readonly M[], who: Who, channel = '', toolKnows = false): M[] {
   const said = who.me?.said ?? {};
   const group = normalizeChannelGroup(channel);
   const fullNames = (names: readonly string[]) => names.map((name) => commsFullName(name)).filter((name) => name !== null);
@@ -48,7 +50,7 @@ export function markOwnMessages<M extends CommsMessage>(messages: readonly M[], 
     if (address && who.me?.addresses.includes(address.toLowerCase())) return 'account';
     // The settings promise that their address decides about mail. An older row of a shared inbox did not keep it.
     if (who.operatorEmail?.trim() && (address || external)) return null;
-    if (automatedEvidence || (address && isRelayAddress(address)) || RELAYED_RE.test(sender)) return null;
+    if (toolKnows || automatedEvidence || (address && isRelayAddress(address)) || RELAYED_RE.test(sender)) return null;
     const name = nameOf(sender);
     if (signedIn.includes(name)) return 'mine';
     return known.some((own) => name === own || name.startsWith(`${own} `)) ? 'fits' : null;

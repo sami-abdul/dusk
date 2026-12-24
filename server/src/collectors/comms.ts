@@ -2537,7 +2537,8 @@ export function classifyStoredCommsItem(
  */
 export function withOwnMessages(item: CommsItem, config: Who & Pick<RuntimeConfig, 'workspaces'>): CommsItem {
   const before: StoredMessage[] = item.messages ?? [];
-  const messages = markOwnMessages(before, config, item.channel);
+  const toolKnows = Boolean(item.linkedReply) || isWhatsAppMacConversation(item.conversationKey);
+  const messages = markOwnMessages(before, config, item.channel, toolKnows);
   if (messages.every((message, index) => message.isOperator === before[index].isOperator && message.byName === before[index].byName)) return item;
   const inbound = messages.findLast((message) => !message.isOperator && message.external !== false) ?? messages.findLast((message) => !message.isOperator);
   const marked: CommsItem = { ...item, messages, sourceMessageId: inbound?.id ?? null, lastInboundAt: inbound?.sentAt ?? null, keyAt: undefined };
