@@ -51,8 +51,9 @@ vi.mock('@/lib/alert-sound', () => ({
   soundAllowed: () => sound.lets,
   soundReady: async () => sound.lets,
 }));
-const browser = vi.hoisted(() => ({ name: '', signedUp: true }));
-vi.mock('@/lib/browser-push', () => ({ thisBrowser: async () => ({ ...browser }) }));
+/** Whether the server sends the system's notification to this browser. */
+const browser = vi.hoisted(() => ({ notified: true }));
+vi.mock('@/lib/browser-push', () => ({ thisBrowser: async () => 'https://push.example/1' }));
 
 const group = (contextId: string, label: string): ContextVisibilityEntry => ({
   contextId, label, description: null, workspaceIds: [], hidden: false, backgroundSyncActive: true, activeItemCount: 0, updatedAt: null,
@@ -98,11 +99,11 @@ beforeEach(() => {
   queues.own = queueOf();
   Object.assign(sound, { lets: true, starts: true, played: 0, presses: 0 });
   sound.allowed.clear();
-  Object.assign(browser, { name: 'https://push.example/1', signedUp: true });
+  browser.notified = true;
   page = { hidden: false, focused: true, covered: false, openCardId: null, phone: false, loaded: true };
   cards = ['a', 'b', 'c', 'd'].map((id) => card(id));
   answers = [];
-  verdict = ({ sound: can }) => ({ due: asked, sound: can === 'ready' ? 'play' : can === 'blocked' ? 'missed' : null });
+  verdict = ({ sound: can }) => ({ due: asked, sound: can === 'ready' ? 'play' : can === 'blocked' ? 'missed' : null, notified: browser.notified });
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const kept = new Map<string, string>();
@@ -244,6 +245,16 @@ describe('a new card while the page is open', () => {
     expect(seen()).toEqual([]);
   });
 
+  it('moves when the page changes between phone and computer, as on a tablet that is turned', async () => {
+    await open();
+    await comes('a');
+    await turn({ phone: true });
+    expect([seen(), seen(queues.page)]).toEqual([[], [['Pick a', 'Print shop · Northwind', 'Open']]]);
+    await act(async () => { queues.page.show.dismiss('new-cards'); });
+    await turn({ phone: false });
+    expect([seen(), seen(queues.page)]).toEqual([[], []]);
+  });
+
   it('stands with the notices of the page on a phone, which has one place for all', async () => {
     page.phone = true;
     await open();
@@ -261,20 +272,20 @@ describe('a new card while the page is open', () => {
 });
 
 describe('what a page tells the server, and whether it shows the card', () => {
-  it.each<[string, Partial<typeof page>, { choice?: 'off' | 'notices' | 'sound'; signedUp?: boolean }, { inUse: boolean; sound: string; shows: boolean }]>([
+  it.each<[string, Partial<typeof page>, { choice?: 'off' | 'notices' | 'sound'; notified?: boolean }, { inUse: boolean; sound: string; shows: boolean }]>([
     ['is worked in', {}, {}, { inUse: true, sound: 'off', shows: true }],
     ['stands half behind another window', { focused: false }, {}, { inUse: false, sound: 'off', shows: true }],
     ['is out of view, where the system tells of it', { hidden: true }, {}, { inUse: false, sound: 'off', shows: false }],
-    ['is out of view, and the system cannot tell of it', { hidden: true }, { signedUp: false }, { inUse: false, sound: 'off', shows: true }],
+    ['is out of view, and no notification goes to this browser', { hidden: true }, { notified: false }, { inUse: false, sound: 'off', shows: true }],
     ['is covered by setup', { covered: true }, { choice: 'sound' }, { inUse: false, sound: 'ready', shows: false }],
     ['is to show nothing', {}, { choice: 'off' }, { inUse: false, sound: 'off', shows: false }],
     ['is to ring as well', {}, { choice: 'sound' }, { inUse: true, sound: 'ready', shows: true }],
     ['has the card on the screen', { openCardId: 'a' }, { choice: 'sound' }, { inUse: true, sound: 'off', shows: false }],
     ['has another card on the screen', { openCardId: 'b' }, { choice: 'sound' }, { inUse: true, sound: 'ready', shows: true }],
     ['has the card on the screen of a window that nobody looks at', { openCardId: 'a', focused: false }, { choice: 'sound' }, { inUse: false, sound: 'ready', shows: false }],
-  ])('when it %s', async (_how, look, { choice = 'notices', signedUp = true }, { shows, ...said }) => {
+  ])('when it %s', async (_how, look, { choice = 'notices', notified = true }, { shows, ...said }) => {
     Object.assign(page, look);
-    browser.signedUp = signedUp;
+    browser.notified = notified;
     chooseAlerts(choice);
     await open();
     await comes('a');
@@ -331,6 +342,14 @@ describe('a sound that nothing in this browser played', () => {
     expect(seen()).toEqual([]);
   });
 
+  it('is still told when the page changes between phone and computer', async () => {
+    await open();
+    await comes('a');
+    await act(async () => { queues.own.show.dismiss('new-cards'); });
+    await turn({ phone: true });
+    expect([seen(), seen(queues.page)]).toEqual([[], [NOTE]]);
+  });
+
   it('is told as well where the page was to ring and could not', async () => {
     Object.assign(sound, { lets: true, starts: false });
     await open();
@@ -358,10 +377,10 @@ describe('a sound that nothing in this browser played', () => {
     ['Chrome on a Mac, whose notification has no sound', 'macChrome', true, 1],
     // Nobody knows whether the desktop rang.
     ['Chrome on Linux', 'linuxChrome', true, 0],
-  ])('is told by %s only where the system was silent too', async (_browser, agent, signedUp, told) => {
+  ])('is told by %s only where the system was silent too', async (_browser, agent, notified, told) => {
     Object.assign(navigator, { userAgent: AGENTS[agent] });
     Object.assign(page, { hidden: true });
-    browser.signedUp = signedUp;
+    browser.notified = notified;
     await open();
     await comes('a');
     cards = [];
