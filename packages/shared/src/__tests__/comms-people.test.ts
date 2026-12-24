@@ -131,7 +131,7 @@ describe('who is one person', () => {
       ['Building Site - 12 via Support', 'Building Site - 14 via Support'], ['Building Site (call at 2) (12)', 'Building Site (call at 2) (14)'],
       ['Building Site 1', 'Building Site 2'], ['موقع بناء ١٢', 'موقع بناء ١٤'],
       ['Project North 2024-0012', 'Project North 2024-0014'], ['Project North 2024-0012-001', 'Project North 2024-0014-001'],
-      ['Project North 2024 0012 001', 'Project North 2024 0014 001'], ['TOWER WEST E (12)', 'TOWER WEST E (14)'],
+      ['Project North 2024 0012 001', 'Project North 2024 0014 001'],
       // A phone number or a day stands beside it.
       ['Building Site 12 0170 0000001', 'Building Site 14 0170 0000001'], ['Building Site 12 +49 170 0000001', 'Building Site 14 +49 170 0000001'],
       ['+49 170 0000001 - 12 Building Site', '+49 170 0000001 - 14 Building Site'], ['Building Site (0170) 0000001 (12)', 'Building Site (0170) 0000001 (14)'],
@@ -145,10 +145,10 @@ describe('who is one person', () => {
       item({ contact: 'Building Site 14', ...chat('491700000002@s.whatsapp.net') }), item({ contact: 'building site 12', ...draft }),
     ]);
     expect(people.map(({ name, next }) => [name, next]).sort()).toEqual([['Building Site 12', 'draft'], ['Building Site 14', 'none']]);
-    // The same number in the digits of another script, and one that begins like a time.
+    // The same number in the digits of another script, one that begins like a time, and one behind a letter that can stand for "and".
     expect(commsFullName('موقع بناء ١٢')).toBe(commsFullName('موقع بناء 12'));
-    expect(['Building Site ۱۲', 'Building Site १२', 'Building Site 1:100'].map((contact) => commsFullName(contact)))
-      .toEqual(['building site 12', 'building site 12', 'building site 1 100']);
+    expect(['Building Site ۱۲', 'Building Site १२', 'Building Site 1:100', 'TOWER WEST E (12)'].map((contact) => commsFullName(contact)))
+      .toEqual(['building site 12', 'building site 12', 'building site 1 100', 'tower west 12']);
   });
 
   it('takes no number for a name', () => {

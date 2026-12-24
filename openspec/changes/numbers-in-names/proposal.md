@@ -5,7 +5,7 @@ Comms leaves the numbers out when it compares two names. So the chats of "Buildi
 ## What Changes
 
 - A number in a name counts. "Building Site 12" and "Building Site 14" are two people in Comms, also when the number stands in front, or alone in brackets or behind a dash.
-- Threads, issues and cards that name "Building Site 14" no longer show in the panel about "Building Site 12".
+- Threads, issues and cards that name "Building Site 14" no longer show in the panel about "Building Site 12". A thread that is named exactly like a chat is with it, also when a label stands between the name and the number.
 - A number is no name by itself. "Dana 2" still ties nobody together, just as "Dana" does not.
 - "Dana Reyes 2" is no longer taken for "Dana Reyes" by the name alone. The same address or phone number still makes them one person.
 - The same rule says whose a message is. When the person is called "Building Site 12", the messages of "Building Site 14" are somebody else's, also those that are stored already.
