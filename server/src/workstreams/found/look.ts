@@ -133,8 +133,13 @@ export function listOf(sight: Sight, { kept, groups: stored, rows: were, away, a
 
   const callOf = (laid: Laid) => laid.one?.given?.name && `${groups.get(laid)} ${nameKey(laid.one.given.name)}`;
   const calls = new Set(listed.filter(({ one }) => one?.shown).map(callOf));
-  // The person can have called another one like it before one comes back.
-  const given = new Map(listed.map((laid) => [laid, givenOf(laid, overlay, !laid.one?.shown && calls.has(callOf(laid)))]));
+  // The person can have called another one like it before one comes back, and several can come back at once.
+  const given = new Map(listed.map((laid) => {
+    const [call, isBack] = [callOf(laid), !laid.one?.shown];
+    const isTaken = isBack && calls.has(call);
+    calls.add(call);
+    return [laid, givenOf(laid, overlay, isTaken)];
+  }));
 
   const nameOf = (key: string) => sorted.groups.find((group) => group.key === key)!.name;
   const naming = new Map(listed.map((laid): [Laid, Naming] => {
