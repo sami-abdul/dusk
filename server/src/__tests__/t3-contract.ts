@@ -750,7 +750,8 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const before = await line.value(THREAD, readOf(open));
       assert.deepEqual(first.projection.messages.map((one: Json) => one.id), before.messages.map((one: Json) => one.id));
 
-      await t3.script(open, says('Halfway there.', 'All of it is done.'));
+      // Long enough that the list tells of the turn before it is over.
+      await t3.script(open, [{ say: 'Halfway there.' }, { wait: 1000 }, { say: 'All of it is done.' }]);
       const sent = message(open, 'Go on, please.');
       const { sequence } = await line.value(COMMAND, sent);
       assert.ok(Number.isInteger(sequence) && sequence > 0);
