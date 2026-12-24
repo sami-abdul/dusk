@@ -49,7 +49,7 @@ function make(name, file, change) {
 make('first', 'package.json', (text) => text.replace(/"repository": "[^"]*"/, `"repository": "http://127.0.0.1:${page.address().port}"`));
 make('second', 'README.md', (text) => `${text}\nThe second version.\n`);
 // It passes the trial on a copy of the inbox, and ends with an error when it is started.
-make('broken', 'server/src/index.ts', (text) => text.replace(/^export async function startServer\(.*\{$/m, "$&\n  if (process.pid) throw new Error('This version is broken on purpose.');"));
+make('broken', 'server/src/index.ts', (text) => text.replace(/^export async function startServer\([^]*?\{$/m, "$&\n  if (process.pid) throw new Error('This version is broken on purpose.');"));
 const offer = (name) => fs.copyFileSync(path.join(temp, `${name}.tar.gz`), newest);
 
 // ---- What a person does and sees ----

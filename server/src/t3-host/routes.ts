@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { EnvironmentView, ReplyFailure } from '@dusk/shared/types';
 import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
-import { localHistoryReadable } from '../adapters/t3-history.js';
+import { historyReadWithin, localHistoryReadable } from '../adapters/t3-history.js';
 import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { checkLocalHistory } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileMismatch, t3ProfileProblem, t3ProfileState } from '../config.js';
@@ -46,6 +46,9 @@ const RENEW_BEFORE_MS = 10 * 60_000;
 /** The least time between two codes the `t3` command mints on its own: each adds a client to T3's Sharing & access list. */
 const PAIR_EVERY_MS = 5 * 60_000;
 
+/** A read through the history reader that worked stands for a check of it this long. */
+const READER_TRUSTED_MS = 5 * 60_000;
+
 /** The server's own check of this device. It renews a pairing and changes no setting the operator chose. */
 type Automatic = {
   /** Startup and a completed setup check at once, and may mint a code inside the five-minute wait. */
@@ -62,6 +65,8 @@ function deviceName() {
 
 /** How long a pairing may take. The history reader's check inside it is bounded well below this. */
 export const PAIRING_MS = 15_000;
+/** How long T3 may take to say who it is. */
+const T3_ANSWER_MS = 5_000;
 
 export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependencies) {
   const { config, sync } = deps;
@@ -83,7 +88,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const profile = sessions.profile();
   if (profile) config.t3BoundEnvironmentId = config.t3EnvironmentId = profile;
   const hosts = new Map<string, T3HostAdapter>();
-  const oldUntil = oldAsksUntil(deps.store);
+  const oldUntil = { asks: oldAsksUntil(deps.store), reports: oldAsksUntil(deps.store, 'reports') };
   const asks = new EnvironmentAskStore(deps.store.db);
   const aggregate = new EnvironmentAggregator(config, asks, deps.store);
   aggregate.oldUntil = oldUntil;
@@ -519,9 +524,11 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    */
   async function checkPass(force: boolean) {
     const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !disconnected());
-    await Promise.all([refresh(), readerMatters && checkReader()]);
+    // The syncs read through the same reader. While that works, a check of its own says nothing new.
+    const readLately = !force && !aggregate.isWaitingForReader && historyReadWithin(config, READER_TRUSTED_MS);
+    await Promise.all([refresh(), readerMatters && !readLately && checkReader()]);
     if (closing.signal.aborted) return;
-    if (!readerMatters) aggregate.check();
+    if (!readerMatters || readLately) aggregate.check();
     if (!force) void refreshLinks();
     await registerLocal(force);
   }
@@ -733,8 +740,21 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const adapter = localAdapter();
       return adapter?.paired ? holds(adapter, id, messageId) : null;
     },
-    /** Sends a reply to this device's T3: with `ids` over the connection alone, without through the `t3` command. */
-    async localReply(id: string, text: string, { ids }: { ids?: ReplyIds } = {}): Promise<T3Dispatch> {
+    /**
+     * Whether this device's T3 runs but does not answer. It takes later what it was sent before, and the
+     * `t3` command would only wait for it.
+     */
+    async hangs(): Promise<boolean> {
+      const limit = AbortSignal.timeout(T3_ANSWER_MS);
+      return discoverLocal(config, limit).then(() => false, () => limit.aborted);
+    },
+    /**
+     * Sends a reply to this device's T3: with `ids` over the connection alone, without through the `t3`
+     * command. With `settled` it also goes into a settled thread, which T3 then opens again.
+     */
+    async localReply(
+      id: string, text: string, { ids, settled = false }: { ids?: ReplyIds; settled?: boolean } = {}
+    ): Promise<T3Dispatch> {
       const refused = t3ProfileProblem(config);
       if (refused) return { ok: false, stdout: '', stderr: refused, failedBeforeDelivery: true };
       if (!ids) return dispatchToT3Thread(config, id, text);
@@ -743,12 +763,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         if (!adapter) throw new HostError('This device is not connected to T3.', 503);
         const result = await adapter.dispatch({
           threadId: id, text, environmentId: adapter.host.id, requestId: ids.commandId, confirmed: true,
-        }, ids.messageId);
+        }, ids.messageId, undefined, settled);
         return { ok: true, stdout: JSON.stringify(result), stderr: '' };
       } catch (error) {
         const failedBeforeDelivery = !(error instanceof UnknownOutcome);
         if (!(error instanceof HostError)) return { ok: false, stdout: '', stderr: 'Could not send to T3.', failedBeforeDelivery };
-        return { ok: false, stdout: '', stderr: error.message, failedBeforeDelivery, repeat: error.status === 503 };
+        const repeat = error.status === 503;
+        return { ok: false, stdout: '', stderr: error.message, failedBeforeDelivery, repeat, refused: !repeat };
       }
     },
   };

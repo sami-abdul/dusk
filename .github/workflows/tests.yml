@@ -1,4 +1,5 @@
-# Type check, every test, the build and a look at the built app in Chrome, for each push to any branch.
+# Type check, every test, the build, a start of the built app and a look at it in Chrome, for each push
+# to any branch.
 #
 # The answer is the commit status `dusk/tests` on the pushed commit, with the failing tests by name in
 # the run's `answer` file.
@@ -36,7 +37,7 @@ jobs:
         include:
           - { name: server 1 of 2, id: server-1, parts: 'server:1/2' }
           - { name: server 2 of 2, id: server-2, parts: 'server:2/2' }
-          - { name: 'types, build, web, shared, ui', id: rest, parts: types build web packages/shared ui }
+          - { name: 'types, build, start, web, shared, ui', id: rest, parts: types build start web packages/shared ui }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,7 +92,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           STATUS_NAME: dusk/tests
-          NEEDS: types build packages/shared server web ui
+          NEEDS: types build start packages/shared server web ui
         run: node scripts/ci/publish.mjs results answer.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
