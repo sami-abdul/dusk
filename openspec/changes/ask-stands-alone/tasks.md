@@ -30,8 +30,16 @@
 ## 5. The reply box
 
 - [x] 5.1 A line with the number of a question shows there and lets go of its button
+- [x] 5.2 A line goes by the number that is shown, on the page and on the server
 
-## 6. Proof
+## 6. What became of a question
 
-- [ ] 6.1 Pictures of the card at three sizes, light and dark, with made-up data
-- [ ] 6.2 The app's own walk in a browser presses the new buttons
+- [x] 6.1 What the agent settled folds in its name and can still be answered
+- [x] 6.2 "Waiting", "Not sent" and "Not confirmed" stand at the question, also when T3 refuses an answer long after the press
+- [x] 6.3 An approval carries the words of the default that the card showed
+- [x] 6.4 The page with the keys and the page with what Dusk can do say how it is now
+
+## 7. Proof
+
+- [ ] 7.1 Pictures of the card at three sizes, light and dark, with made-up data
+- [ ] 7.2 The app's own walk in a browser presses the new buttons

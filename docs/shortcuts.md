@@ -52,14 +52,14 @@ A, C and R work on a group too, once a press on its name has chosen it. While yo
 
 ## Questions
 
-On a card with two or more questions the digits pick one and no longer change the screen. A key only chooses an answer. It goes out with `⌘↵` or Send.
+On a card with two or more questions the digits pick one and no longer change the screen. A key only chooses an answer, which goes out with `⌘↵` or Send. `H` opens the menu of **Not now**. With one question on the card, the day you pick there goes out at once.
 
 | Key | What it does |
 |---|---|
 | `1` `…` `9` | Pick a question, on a card with two or more |
 | `D` | Choose the first answer, such as the default |
 | `O` | Write your own answer |
-| `H` | Choose Not now |
+| `H` | Not now, and until when |
 | `⇧D` | Choose every safe default |
 | `⌘↵` | Send the answers |
 

@@ -91,9 +91,36 @@ What only an earlier message of the conversation asks for SHALL fold into one li
 - **THEN** the card shows that one, a press on its answer sends it, and "Asked before" says "2 open"
 
 ### Requirement: A Numbered Line in the Reply Box Is an Answer
-On a card with several questions a line in the reply box that begins with the number of an open question SHALL show on that question at once, and SHALL let go of a button that was chosen there. The buttons of that question SHALL take no press while the line stands. Without the line the button SHALL NOT come back by itself. A number elsewhere in a line, a number that two questions share, and any number on a card with one question SHALL be plain text.
+On a card with several questions a line in the reply box that begins with the number of an open question SHALL show on that question at once, and SHALL let go of a button that was chosen there. The buttons of that question SHALL take no press while the line stands. Without the line the button SHALL NOT come back by itself. A line SHALL go by the number that stands on the question, and SHALL NOT go by the place of a question that shows none. A number elsewhere in a line, a number that two questions share, and any number on a card with one question SHALL be plain text.
 
 #### Scenario: Typed instead of pressed
 - **WHEN** "Approve default" is chosen on question 2 and the person writes "2. the matt one"
 - **THEN** question 2 says "In your message: “the matt one”", and nothing is chosen there
 - **AND** after the person deletes the line, nothing is chosen there either
+
+#### Scenario: The agent counts on
+- **WHEN** a card shows the questions 4 and 5, and the person writes "5. blue"
+- **THEN** question 5 says "In your message: “blue”"
+- **AND** "2. blue" is plain text, although the card has a second question
+
+### Requirement: What the Agent Settled Is Told in Its Name
+A question that later words of the agent settle SHALL fold, SHALL show those words as the agent's own, and SHALL say "Settled" and not "Answered", because the person answered nothing. The person SHALL still be able to answer it.
+
+#### Scenario: The agent did it meanwhile
+- **WHEN** an agent asks "Shall I book the van?" and writes later "The van is booked, nothing to decide any more"
+- **THEN** the question folds with "The agent wrote" and those words, and with "Answer"
+- **AND** after "Answer" the person sees the question with its answers again, and "Leave it settled" folds it
+
+### Requirement: A Question Says Where Its Answer Stands
+Where an answer does not go out by itself, its question SHALL say so beside its answers until that is over: "Waiting" while it waits for a machine, "Not sent" when it was refused, and "Not confirmed" when nobody knows whether it arrived. That SHALL also hold when the refusal comes long after the press. Where nothing is left to send again, "Not sent" SHALL go away after a few seconds.
+
+#### Scenario: Refused later
+- **WHEN** an answer waited for Studio, and T3 there refuses it an hour later
+- **THEN** the question says "Not sent" on the open card, and its answers can be pressed again
+
+### Requirement: An Approval Names the Default It Saw
+An approval of a default SHALL carry the words of that default as the card showed them, also for a step of the person and for a default that says to wait. Where the agent plans something else by now, nothing SHALL go out, and the card SHALL show the new default.
+
+#### Scenario: Another plan by now
+- **WHEN** the card shows "Default: wait for the sign-in", the agent writes "Default: skip the import" at that moment, and the person presses "Approve default" on what the card still shows
+- **THEN** the agent gets no approval, and the card shows "skip the import"

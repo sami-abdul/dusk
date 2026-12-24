@@ -14,6 +14,8 @@ The picked plan can now read what an agent asks (`plan-reads-the-asks`): each th
 - What only an earlier message of the conversation asks for is one folded line, "Asked before".
 - A line in the reply box that begins with the number of a question shows on that question, and the button chosen there lets go.
 - One question in the conversation, on a phone and in a narrow column, has no head of its own.
+- What later words of the agent settle folds with those words and says "Settled", and a question says beside its answers when one of them was refused or waits.
+- An approval carries the words of the default that the card showed, so it never approves another plan.
 
 ## Capabilities
 
