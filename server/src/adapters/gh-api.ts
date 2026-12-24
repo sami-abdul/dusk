@@ -8,11 +8,11 @@ const READ_TIMEOUT_MS = 20_000;
  * `gh api <path>` with the GitHub CLI's own sign-in. The token never leaves `gh`. It answers only
  * once the program has ended, also when it is stopped, so two never run at once for one reader.
  */
-export const runGhApi: GhApi = (path, signal) =>
+export const runGhApi: GhApi = (path, signal, query) =>
   new Promise((resolve) => {
     const child = execFile(
       'gh',
-      ['api', '--include', path],
+      ['api', '--include', path, ...(query ? ['-f', `query=${query}`] : [])],
       {
         timeout: READ_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024,
         env: { ...process.env, PATH: commandPath(), GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },

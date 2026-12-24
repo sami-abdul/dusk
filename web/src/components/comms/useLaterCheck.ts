@@ -6,14 +6,11 @@ import type { CommsItem } from '@/lib/types';
 /** How long a press waits for an answer that is still on its way. */
 export const CHECK_WAIT_MS = 3_000;
 
-/** Null when this server cannot be asked, so nothing is claimed. */
-async function ask(itemId: string): Promise<LaterCheck | null> {
+async function ask(itemId: string): Promise<LaterCheck> {
   try {
     return await commsApi.laterActivity(itemId);
   } catch (error) {
-    // "Not found" says that the route does not exist, in the spelling of this server or of its framework
-    if (error instanceof ApiError && error.status === 404) return error.message.toLowerCase() === 'not found' ? null : { state: 'gone' };
-    return { state: 'unknown' };
+    return { state: error instanceof ApiError && error.status === 404 ? 'gone' : 'unknown' };
   }
 }
 
@@ -24,18 +21,18 @@ async function ask(itemId: string): Promise<LaterCheck | null> {
  */
 export function useLaterCheck(item: CommsItem, stamp: string): {
   /** The kept answer. Undefined while it is not here yet. */
-  kept: () => LaterCheck | null | undefined;
+  kept: () => LaterCheck | undefined;
   /** The answer, waited for at most three seconds. */
-  answer: () => Promise<LaterCheck | null>;
+  answer: () => Promise<LaterCheck>;
 } {
-  const kept = useRef<LaterCheck | null | undefined>(undefined);
-  const running = useRef<Promise<LaterCheck | null> | null>(null);
+  const kept = useRef<LaterCheck | undefined>(undefined);
+  const running = useRef<Promise<LaterCheck> | null>(null);
   const { id, threadId } = item;
 
   const refresh = useCallback(() => {
     if (!threadId) {
       kept.current = { state: 'clear' };
-      return Promise.resolve<LaterCheck | null>(kept.current);
+      return Promise.resolve(kept.current);
     }
     if (running.current) return running.current;
     const next = ask(id).then((answer) => {
@@ -75,8 +72,8 @@ export function useLaterCheck(item: CommsItem, stamp: string): {
 }
 
 /** What Copy does with an answer: copies, copies and says that nobody could check, or asks first. */
-export function copyDecision(check: LaterCheck | null): 'copy' | 'copy_unchecked' | 'ask' {
-  if (check === null || check.state === 'clear') return 'copy';
+export function copyDecision(check: LaterCheck): 'copy' | 'copy_unchecked' | 'ask' {
+  if (check.state === 'clear') return 'copy';
   return check.state === 'unknown' ? 'copy_unchecked' : 'ask';
 }
 
@@ -92,13 +89,13 @@ export class CopyHeld extends Error {
  */
 export async function copyAfter(
   text: string,
-  answer: Promise<LaterCheck | null>,
+  answer: Promise<LaterCheck>,
   clipboard: Pick<Clipboard, 'writeText'> & Partial<Pick<Clipboard, 'write'>> = navigator.clipboard
 ): Promise<'copy' | 'copy_unchecked'> {
   let decided: 'copy' | 'copy_unchecked' = 'copy';
   const allowed = answer.then((check) => {
     const decision = copyDecision(check);
-    if (decision === 'ask') throw new CopyHeld(check!);
+    if (decision === 'ask') throw new CopyHeld(check);
     decided = decision;
     return text;
   });

@@ -1,7 +1,7 @@
 import { stateName } from '@dusk/shared';
 import { watchDusk } from './away';
 import { stateFrom } from './known-state';
-import type { DashboardSnapshot, TimelineUpdatedEvent, WorkstreamsUpdatedEvent } from './types';
+import type { DashboardSnapshot, TimelineUpdatedEvent, WorkstreamSource, WorkstreamsUpdatedEvent } from './types';
 
 type TimelineListener = (event: TimelineUpdatedEvent) => void;
 type SnapshotListener = (snapshot: DashboardSnapshot) => void;
@@ -31,7 +31,7 @@ export function notifyWorkstreamsUpdated(raw: unknown): void {
     syncedAt: typeof syncedAt === 'string' ? syncedAt : null,
     ...(reload === true ? { reload: true } : {}),
     ...(Array.isArray(disconnected)
-      ? { disconnected: disconnected.filter((t): t is 'linear' | 'plane' => t === 'linear' || t === 'plane') }
+      ? { disconnected: disconnected.filter((t): t is WorkstreamSource => ['linear', 'plane', 'github'].includes(t as string)) }
       : {}),
   };
   for (const listener of workstreamsListeners) {

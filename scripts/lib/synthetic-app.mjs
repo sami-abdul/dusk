@@ -359,9 +359,6 @@ async function launchChrome(chromeBin, url) {
   }
 }
 
-/** What Comms asks before a draft is copied. This server has no such route yet, and the page goes on without it. */
-const isUnansweredCheck = ({ url, text }) => /\/api\/comms\/[^/]+\/later-activity$/.test(url ?? '') && /status of 404/.test(text ?? '');
-
 /**
  * Starts Chrome on a blank page and wires error capture before the app loads, so an exception
  * during boot is recorded too.
@@ -392,7 +389,7 @@ export async function openBrowser() {
     }
   });
   cdp.on('Log.entryAdded', (params) => {
-    if (params.entry?.level === 'error' && !isUnansweredCheck(params.entry)) {
+    if (params.entry?.level === 'error') {
       consoleErrors.push(`${params.entry.text}${params.entry.url ? ` (${params.entry.url})` : ''}`);
     }
   });
