@@ -22,7 +22,7 @@ A page or an alert that a sign-in left behind carries the same mark, so there is
 
 ## The sign-in
 
-- The code: 32 random bytes in the link, or 8 characters to type. One code at a time, one use, ten minutes. It lives in the server's memory and is never stored, so a restart ends it. A screen that opens shows the code there is while nobody used it and at least two minutes are left. So the setup and Settings, open at the same time, do not end each other's code.
+- The code: 32 random bytes in the link, or 8 characters to type. One code at a time, one use, ten minutes. It lives in the server's memory and is never stored, so a restart ends it, and a screen that shows it says so as soon as Dusk answers again. A screen that opens shows the code there is while nobody used it and at least two minutes are left. So the setup and Settings, open at the same time, do not end each other's code.
 - The link carries the code after `#`, which a browser does not send to any server. The page takes it out of the address bar before anything else, and spends it on a press. A camera that opens links to preview them does not spend it.
 - Signing somebody out ends a code that nobody used yet. Every signed-in phone can show one, so the lost one may have seen it.
 - A browser that is signed in and signs in again keeps its row and its cookie. Its other pages hold that cookie, and one that is refused in between would drop what was typed in it.

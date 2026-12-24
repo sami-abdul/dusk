@@ -117,7 +117,7 @@ describe('The field for a code', () => {
     const screen = await form();
     await type(field(screen), 'ABCD-EFGH');
     await press(screen);
-    expect(words(screen.markup())).toContain(`${BRAND.name} did not answer. Check the connection, then try again.`);
+    expect(words(screen.markup())).toContain(`${BRAND.name} does not answer. Try again in a moment.`);
     await press(screen);
     await type(field(screen), 'ABCD-EFGJ');
     await press(screen);
@@ -178,7 +178,7 @@ describe('The page of a scanned link', () => {
     http.mockImplementation(gone);
     const screen = await open();
     await click(button(screen, 'Sign in'));
-    expect(words(screen.markup())).toContain('did not answer');
+    expect(words(screen.markup())).toContain('does not answer');
     http.mockImplementation(ok);
     await click(button(screen, 'Sign in'));
     expect(tries()[1]).toEqual(tries()[0]);

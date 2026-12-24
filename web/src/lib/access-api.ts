@@ -1,5 +1,6 @@
 import { BRAND, type AccessState, type PhoneCodeFate, type PhoneCodeResponse, type SignInRequest } from '@dusk/shared';
 import { ApiError, apiFetch } from './api';
+import { NoAnswerError } from './reach';
 
 /** Longer than a slow network takes, so that a lost answer does not hold anybody up for good. */
 const WITHIN_MS = 20_000;
@@ -53,7 +54,8 @@ export const newTryId = (): string =>
 /** Whether the server gave an answer of its own, rather than the network or a gateway in between. */
 export const isAnswer = (err: unknown): err is ApiError => err instanceof ApiError && err.isServerJsonError;
 
-/** A failed request as a sentence: the server's own words, or that it did not answer. */
+/** A failed request as a sentence: the server's own words, or why none came. */
 export function failedWords(err: unknown): string {
-  return isAnswer(err) ? err.message : `${BRAND.name} did not answer. Check the connection, then try again.`;
+  if (isAnswer(err)) return err.message;
+  return `${err instanceof NoAnswerError ? err.message : `${BRAND.name} did not answer.`} Try again in a moment.`;
 }

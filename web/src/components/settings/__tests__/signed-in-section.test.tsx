@@ -2,7 +2,7 @@ import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccessState, SignIn } from '@dusk/shared';
 import { words } from '../../access/__tests__/browser';
-import { byAttr, byType, call, findAll, mount, settle, stubWindow, unmountAll, type Mounted } from '../../onboarding/__tests__/harness';
+import { byAttr, byType, call, comeBack, findAll, mount, settle, stubWindow, unmountAll, type Mounted } from '../../onboarding/__tests__/harness';
 import { PhoneDialog } from '../../onboarding/PhoneReminder';
 import { notifyLiveSnapshot } from '@/lib/live-events';
 import type { DashboardSnapshot } from '@/lib/types';
@@ -108,11 +108,20 @@ describe('Phones and browsers in Settings', () => {
   it('says what is wrong when the list does not come, and asks again on a press', async () => {
     http.mockImplementation(async () => { throw new TypeError('Failed to fetch'); });
     const screen = await open();
-    expect(reads(screen)).toContain('Dusk did not answer. Check the connection, then try again.');
+    expect(reads(screen)).toContain('Dusk does not answer. Try again in a moment.');
     http.mockImplementation(serves);
     const [again] = findAll(screen.view(), (el) => el.props.children === 'Try again');
     await call(again.props.onClick);
     await settle();
+    expect(screen.markup()).not.toContain('role="alert"');
+    expect(reads(screen)).toContain('iPhone, Safari');
+  });
+
+  it('asks for the list again by itself once Dusk is back', async () => {
+    http.mockImplementation(async () => { throw new TypeError('Failed to fetch'); });
+    const screen = await open();
+    http.mockImplementation(serves);
+    await comeBack();
     expect(screen.markup()).not.toContain('role="alert"');
     expect(reads(screen)).toContain('iPhone, Safari');
   });
@@ -130,7 +139,7 @@ describe('Phones and browsers in Settings', () => {
     await settle();
     expect(calls()).toEqual(['GET /api/access', 'DELETE /api/access/sign-ins/phone', 'GET /api/access']);
     expect(reads(screen)).toContain('iPhone, Safari It gets no more alerts.');
-    expect(reads(screen)).toContain('Dusk did not answer. Check the connection, then try again.');
+    expect(reads(screen)).toContain('Dusk does not answer. Try again in a moment.');
     await press(screen, 'phone', 'Sign it out');
     expect(reads(screen)).not.toContain('iPhone');
     expect(screen.markup()).not.toContain('role="alert"');

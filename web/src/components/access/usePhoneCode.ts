@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PhoneCode, PhoneCodeFate, PhoneCodeResponse } from '@dusk/shared';
 import { accessApi, failedWords } from '@/lib/access-api';
+import { useAgainWhenBack } from '@/lib/away';
 import { subscribeLiveSnapshot } from '@/lib/live-events';
 
 export type ShownCode =
@@ -75,9 +76,9 @@ export function usePhoneCode(): { shown: ShownCode; make: () => void } {
     return () => clearTimeout(timer);
   }, [until]);
 
-  useSignInChanges(() => {
+  const look = () => {
     // Somebody who comes back from setting Tailscale up finds the code without pressing anything.
-    if (shown.is === 'missing') void ask();
+    if (shown.is === 'missing' || shown.is === 'failed') void ask();
     if (shown.is !== 'ready') return;
     const own = ++asked.current;
     accessApi.fate(shown.code.id).then(({ works, usedBy }) => {
@@ -87,7 +88,10 @@ export function usePhoneCode(): { shown: ShownCode; make: () => void } {
     }, () => {
       // Asked again with the next change. Until then the code shows its own time.
     });
-  });
+  };
+  useSignInChanges(look);
+  // A code does not outlive a restart of the server.
+  useAgainWhenBack([shown.is], look);
 
   return { shown, make };
 }

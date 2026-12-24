@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND, type PhoneAddressProblem, type PhoneCodeFate, type PhoneCodeResponse } from '@dusk/shared';
-import { byType, call, mount, settle, stubWindow, unmountAll, type Mounted } from '@/components/onboarding/__tests__/harness';
+import { byType, call, comeBack, mount, settle, stubWindow, unmountAll, type Mounted } from '@/components/onboarding/__tests__/harness';
 import { notifyLiveSnapshot } from '@/lib/live-events';
 import type { DashboardSnapshot } from '@/lib/types';
 import { HomeScreenSteps, OnThisPhone } from '../HomeScreenSteps';
@@ -165,10 +165,21 @@ describe('The code for a phone', () => {
   it('says so when Dusk does not answer, and tries again', async () => {
     answers.code = 'nothing';
     const screen = await open();
-    expect(reads(screen)).toContain(`${BRAND.name} did not answer.`);
+    expect(reads(screen)).toContain(`${BRAND.name} does not answer. Try again in a moment.`);
     answers.code = ready();
     await press(screen, 'Check again');
     expect(reads(screen)).toContain('ABCD-EFGH');
+  });
+
+  it('asks again by itself once Dusk is back, also about a code that a restart ended', async () => {
+    answers.code = 'nothing';
+    const screen = await open();
+    answers.code = ready();
+    await comeBack();
+    expect(reads(screen)).toContain('ABCD-EFGH');
+    answers.fate = { works: false, usedBy: null };
+    await comeBack();
+    expect(reads(screen)).toContain('This code does not work any more.');
   });
 });
 

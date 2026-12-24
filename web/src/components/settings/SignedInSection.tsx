@@ -7,6 +7,7 @@ import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { accessApi, failedWords } from '@/lib/access-api';
 import { formatLocalTime, localDateOffset } from '@/lib/api';
+import { useAgainWhenBack } from '@/lib/away';
 
 const TOUCH = 'pointer-coarse:h-11';
 
@@ -42,6 +43,7 @@ export function SignedInSection() {
   const load = useCallback(() => void show(accessApi.state()), [show]);
   useEffect(load, [load]);
   useSignInChanges(load);
+  useAgainWhenBack(failed !== null, load);
 
   const signOut = async ({ id, current }: SignIn) => {
     setAsked({ id, sent: true });
