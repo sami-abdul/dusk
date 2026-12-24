@@ -61,6 +61,7 @@ Use an installed component before writing a control by hand.
 - The ask is always open, at full column width, with a soft urgency border. A card opens scrolled to its ask, with the message before it in view.
 - The reply field is always on screen and never takes focus by itself.
 - When the thread asks something newer while its older card is open, a strip under the header says what, and leads there. The words a person reads stay where they are on the screen.
+- Nothing folds or leaves below a hand. An item that the person's own words settled shows its tick and keeps its height while a finger, the pointer or the keyboard's focus is at the decisions, and folds after that. A card that words closed stays while something typed or chosen in it is not sent. `web/src/lib/hand.ts` and `web/src/lib/still-open.ts` know both.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
 - Notices leave the work in view. On a computer they stand in the sidebar, right above its foot and as wide as its rows, so no row of the list, action of the card or reply field is covered. On a phone they stand top-centre, and under the head of an open card. The page stays still as one arrives: `gather` is off.
