@@ -47,6 +47,11 @@ describe('the list', () => {
     expect(rowOf(page(answer(groups, [halted])), 'menu')).toContain('|Menu|Th|Ta|Waits on Theo and Tamara|Everything waits for two reviews.|Nothing for you|');
   });
 
+  it('says a question once, also where the server names it as the next step', () => {
+    const asked = { ...shop, next: { text: `Answer: ${shop.nextNeeded!.what}`, url: null } };
+    expect(rowOf(page(answer(groups, [asked])), 'shop')).toContain('|Online shop|Two reviews wait for you.|Needs you now|:|Which day should it go live?|');
+  });
+
   it('has an arrow for the tasks and a button for the pull requests, each only where there are some', () => {
     const [act, held] = [{ onOpen: nothing, onFold: nothing, onPulls: nothing, onNeed: nothing, onNear: nothing, onMenu: nothing, onNamed: nothing, registerItem: nothing }, { held: false, naming: false, drags: false }];
     const line = (counts: { tasks: number; pullRequests: number }, open: boolean | null = false, pulls = false) =>
@@ -377,6 +382,9 @@ describe('what an agent finished', () => {
     expect(tabs).toEqual([['all', null], ['needs_you', null], ['done', '1'], ['moving', null], ['waiting', null]]);
     // Nothing is bright green while nothing is done
     expect(page(some)).not.toContain('data-done=');
+    // A day to come has the place where the row says how to look at it, so that stands under what is done
+    const later = rowOf(page(answer(groups, [{ ...booked, nextNeeded: need('Pick a price', { day: '2026-12-29' }) }])), 'booked');
+    expect(later).toContain('|Booking|Done|The booking flow|Next|Open it on a phone.|Needs you Tue 29 Dec|:|Pick a price|');
   });
 
   it('begins the panel with what it is, how to look at it and what the agent wrote, over the two ways on', () => {
@@ -471,4 +479,10 @@ it('begins the panel of a group with what needs the person in any of its workstr
   // Without a question the review stands alone, and without anything the panel says what the group is about
   expect(panel({})).toMatch(/\|Needs you 1\|.*\|About\|Build tools\|#7\|/);
   expect(panel({ detail: { ...detail, waits: [] } })).toContain('|Without a workstream|These belong to Northwind and to none of its workstreams.|');
+});
+
+it('begins the panel of a group with what needs the person before it has read which task that is', () => {
+  const of = group('north', 'Northwind', { nextNeeded: need('Renew the certificate', { day: '2026-12-29', about: 'task:nw-1' }) });
+  const html = renderToStaticMarkup(<GroupPanel group={of} detail={undefined} failed={false} onRetry={nothing} nowMs={NOW} onPart={nothing} />);
+  expect([/data-work-part="(\w+)"/.exec(html)?.[1], html.includes('Reading what waits')]).toEqual(['needs', true]);
 });

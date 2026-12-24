@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { find, installBrowser, mount, press, withData, wordsOf } from '@/components/comms/__tests__/harness';
 import { NOW, answer, group, need, row } from '@/lib/__tests__/work-builders';
 import { NEW_GROUP } from '@/lib/workstreams-changes';
-import { listWork, shownWork } from '@/lib/workstreams-list';
+import { listWork, orderOf, shownWork } from '@/lib/workstreams-list';
 import { WorkList } from '../WorkList';
 
 const nothing = () => {};
@@ -55,6 +55,18 @@ it('says beside what belongs to no workstream when that needs the person, and pu
   expect([onNeed.mock.calls.length, line['data-work-chosen'], wordsOf(line.children)]).toEqual([2, '', 'Northwind\u2002Renew the certificate']);
   // There the heading is the day, so a row says which group it is of
   expect([wordsOf(view.now()).includes('Tue 29 Dec'), nameBeside()]).toEqual([true, 'north']);
+});
+
+it('has a line for a group that needs the person for a thread alone, and leads there until they dealt with it', async () => {
+  const [before, after] = [need('Pick a colour', { now: true }), null].map((nextNeeded) => shownWork(answer([group('north', 'Northwind', { nextNeeded })], [row('shop', 'north')])));
+  const order = orderOf(listWork(before, { tab: 'all', query: '', nowMs: NOW }));
+  const line = () => withData(view.now(), 'data-work-loose')!;
+  await view.again(list(null, listWork(before, { tab: 'all', query: '', nowMs: NOW, order })));
+  expect(wordsOf(line().children)).toBe('A thread\u2002without a workstream\u2002·\u2002Pick a colour');
+  await press(line(), 'onPress');
+  expect([onNeed.mock.calls, onOpenGroup.mock.calls]).toEqual([[[{ kind: 'group', id: 'north' }]], []]);
+  await view.again(list(null, listWork(after, { tab: 'all', query: '', nowMs: NOW, order })));
+  expect([wordsOf(line().children), find(view.now(), (props) => props.need === null) !== null]).toEqual(['A thread\u2002without a workstream', true]);
 });
 
 it('lets nobody change a new group before the server has given it an ID', async () => {

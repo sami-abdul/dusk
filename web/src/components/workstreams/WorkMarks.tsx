@@ -78,10 +78,10 @@ export const PLACE_ICONS: Record<WorkPlace['kind'], IconComponent> = {
 
 const firstOf = (name: string) => name.trim().split(/\s+/)[0] ?? '';
 
-/** Somebody the work waits on or belongs to. One person keeps one colour, also where only the first name is known. */
+/** Somebody the work waits on or belongs to. One person keeps one colour, also where only the first name is known. For a finger no letters are under 12px, and the circle has room for two of them. */
 export function WorkFace({ name, beside, small = false, className }: { name: string; beside?: readonly string[]; small?: boolean; className?: string }) {
   return (
-    <PersonAvatar name={firstOf(name)} letters={faceLetters(name, beside)} className={cn(small ? 'size-[18px] text-[8px]' : 'size-5 text-[8.5px]', className)} />
+    <PersonAvatar name={firstOf(name)} letters={faceLetters(name, beside)} className={cn(small ? 'size-[18px] text-[8px]' : 'size-5 text-[8.5px]', 'pointer-coarse:size-[23px]', className)} />
   );
 }
 

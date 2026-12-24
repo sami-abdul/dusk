@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { NOW, ago, need, question, row } from '@/lib/__tests__/work-builders';
-import { asksInOrder, countWords, needBeside, waitingIn, waitingOf } from '../asks';
+import { asksInOrder, countWords, needBeside, putOffIn, waitingIn, waitingOf } from '../asks';
 
 const ids = (cards: readonly { id: string }[]) => cards.map(({ id }) => id);
 
@@ -45,6 +45,13 @@ it('says beside the questions what the person is needed for next, unless one of 
   // One that was put off speaks for itself once it stands among them, and one that the page does not hold stays
   expect([beside('later', [cards[0], cards[2]]), beside('unknown'), needBeside(null, [], cards)]).toEqual([null, 'It', null]);
   expect(ids(asksInOrder([cards[2], question('low', 'Four', { priority: 'low' }), cards[0]], NOW))).toEqual(['open', 'low', 'later']);
+});
+
+it('shows a question that was put off once it was asked for, until it is answered or put off anew', () => {
+  const [monday, tuesday] = ['2026-12-28T04:00:00.000Z', '2026-12-29T04:00:00.000Z'];
+  const shown = (more: Parameters<typeof question>[2]) => putOffIn([question('later', 'Three', more)], { id: 'later', until: monday }) !== undefined;
+  expect([shown({ status: 'snoozed', snoozedUntil: monday }), shown({ status: 'open' })]).toEqual([true, true]);
+  expect([shown({ status: 'snoozed', snoozedUntil: tuesday }), shown({ status: 'done' })]).toEqual([false, false]);
 });
 
 describe('which of them is open', () => {

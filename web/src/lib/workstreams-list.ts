@@ -35,22 +35,22 @@ export interface WorkSection {
   id: string;
   name: string;
   kind: 'group' | 'pinned' | 'day';
-  /** How a day stands. */
-  standing: WhenHeading['standing'] | null;
+  /** The day, where that is what it stands for. */
+  day: WhenHeading | null;
   /** How many stand in it, the quiet ones too. */
   count: number;
   rows: PlacedHit[];
   /** Those that one line stands for until it is pressed. */
   quiet: PlacedHit[];
-  /** What belongs to the group and to none of its workstreams. In a search, how much of that has the words. */
+  /** What belongs to the group and to none of its workstreams. In a search, how much of that has the words. With neither task nor pull request, a thread there needs the person. */
   loose: WorkGroup['loose'] | null;
   /** The newest of those that a search found, and the words that it found them by. */
   looseFound: { first: WorkFound; words: string } | null;
   /** The words of a search, where the person wrote them about the group. */
   found: string | null;
-  /** What the group needs the person for in what belongs to none of its workstreams. */
-  nextNeeded: WorkstreamNeed | null;
-  /** On a day: the groups that need the person then for something like that. */
+  /** What the group needs the person for in what belongs to none of its workstreams. Null once that is dealt with and its line is still there. */
+  nextNeeded?: WorkstreamNeed | null;
+  /** On a day: the groups that need the person then for something like that, or did until they dealt with it. */
   groups: WorkGroup[];
 }
 
@@ -79,13 +79,19 @@ export interface WorkOrder {
   groups: Map<string, number>;
   /** The place of each row, how pressing it was when it got that place, on which day, and whether it was among the quiet ones. */
   rows: Map<string, { at: number; folded: boolean } & Pick<PlacedHit, 'level' | 'day'>>;
+  /** Each group with a line for what needs the person in none of its workstreams, and the day over that line. Null where the group itself stands over it. */
+  needs: Map<string, WhenHeading | null>;
 }
+
+const needLines = ({ id, day, groups, nextNeeded }: WorkSection): [string, WhenHeading | null][] =>
+  day ? groups.map((group) => [group.id, day]) : nextNeeded === undefined ? [] : [[id, null]];
 
 export function orderOf(sections: readonly WorkSection[]): WorkOrder {
   const rows = sections.flatMap(({ rows: shown, quiet }) => [...shown.map((hit) => ({ hit, folded: false })), ...quiet.map((hit) => ({ hit, folded: true }))]);
   return {
     groups: new Map(sections.map(({ id }, at) => [id, at])),
     rows: new Map(rows.map(({ hit: { row, level, day }, folded }, at) => [row.id, { at, level, day, folded }])),
+    needs: new Map(sections.flatMap(needLines)),
   };
 }
 /**
@@ -95,8 +101,10 @@ export function orderOf(sections: readonly WorkSection[]): WorkOrder {
 export function takeIn(order: WorkOrder, sections: readonly WorkSection[]): void {
   let nextGroup = Math.max(-1, ...order.groups.values()) + 1;
   let nextRow = Math.max(-1, ...[...order.rows.values()].map(({ at }) => at)) + 1;
-  for (const { id, rows, quiet } of sections) {
+  for (const section of sections) {
+    const { id, rows, quiet } = section;
     if (!order.groups.has(id)) order.groups.set(id, nextGroup++);
+    for (const [group, day] of needLines(section)) if (!order.needs.has(group)) order.needs.set(group, day);
     for (const { row, level, day } of [...rows, ...quiet]) {
       const place = order.rows.get(row.id);
       if (place && !(place.folded && level !== QUIET)) continue;
@@ -254,7 +262,9 @@ export function listWork({ groups, rows }: ShownWork, { tab, query, nowMs, insid
   type Found = (typeof found)[number];
   const folds = whole && found.some(({ now }) => now !== QUIET);
   const inOrder = (a: Found, b: Found) => a.hit.level - b.hit.level || a.at - b.at || compareCardWhen(a.when, b.when);
-  const none = { quiet: [], loose: null, looseFound: null, found: null, nextNeeded: null, groups: [] };
+  const none = { day: null, quiet: [], loose: null, looseFound: null, found: null, groups: [] };
+  /** Whether a group has something for the person in none of its workstreams that the words fit. */
+  const needs = ({ name, nextNeeded }: WorkGroup) => nextNeeded !== null && holds(words, [name, nextNeeded.what]);
 
   if (tab === 'needs_you') {
     const days = new Map<string, Pick<WorkSection, 'rows' | 'groups'> & { day: WhenHeading }>();
@@ -264,11 +274,12 @@ export function listWork({ groups, rows }: ShownWork, { tab, query, nowMs, insid
     };
     for (const { hit } of [...found].sort((a, b) => a.at - b.at || compareCardWhen(a.when, b.when))) on(hit.day).rows.push(hit);
     for (const group of groups) {
-      if (group.nextNeeded && holds(words, [group.name, group.nextNeeded.what])) on(whenOf(group.nextNeeded, nowMs).heading).groups.push(group);
+      const day = order?.needs.get(group.id) ?? (needs(group) ? whenOf(group.nextNeeded, nowMs).heading : null);
+      if (day) on(day).groups.push(group);
     }
     return [...days.values()]
       .sort((a, b) => whenBucketRank(a.day.kind) - whenBucketRank(b.day.kind) || a.day.id.localeCompare(b.day.id))
-      .map(({ day, ...its }) => ({ ...none, ...its, id: day.id, name: day.label, kind: 'day', standing: day.standing, count: its.rows.length + its.groups.length }));
+      .map(({ day, ...its }) => ({ ...none, ...its, id: day.id, name: day.label, kind: 'day', day, count: its.rows.length + its.groups.length }));
   }
 
   const sections = groups.flatMap((group): WorkSection[] => {
@@ -276,23 +287,26 @@ export function listWork({ groups, rows }: ShownWork, { tab, query, nowMs, insid
     const searched = tab === 'all' && words.length > 0;
     // What was read of it can be from before the last of it went to a workstream
     const some = group.loose.tasks + group.loose.pullRequests > 0;
-    const { loose, looseFound } = searched && some ? looseWith(words, group.name, without?.(group.id)) : { loose: whole && some ? group.loose : null, looseFound: null };
+    const { loose: its, looseFound } = searched && some ? looseWith(words, group.name, without?.(group.id)) : { loose: whole && some ? group.loose : null, looseFound: null };
+    // What needs the person there has a line also where nothing else is loose, and keeps it once it is dealt with
+    const kept = order?.needs.has(group.id) ?? false;
+    const loose = its ?? (tab === 'all' && (kept || needs(group)) ? group.loose : null);
     const context = searched && group.context && holds(words, [group.context]) ? partWith(words, group.context) : null;
     if (own.length === 0 && !loose && !context) return [];
     const isQuiet = ({ folded, now }: Found) => folded ?? (folds && now === QUIET);
     return [{
-      id: group.id, name: group.name, kind: 'group', standing: null, count: own.length, loose, looseFound, found: context, nextNeeded: loose && group.nextNeeded, groups: [],
+      ...none, id: group.id, name: group.name, kind: 'group', count: own.length, loose, looseFound, found: context, nextNeeded: loose ? group.nextNeeded ?? (kept ? null : undefined) : undefined,
       rows: own.filter((one) => !isQuiet(one)).map(({ hit }) => hit), quiet: own.filter(isQuiet).map(({ hit }) => hit),
     }];
   });
   const now = new Map(found.map((one) => [one.hit.row.id, one.now]));
-  const best = ({ rows: shown, quiet }: WorkSection) =>
-    Math.min(WORKSTREAM_STANDINGS.length, ...[...shown, ...quiet].map(({ row }) => rank(pressingAt(now.get(row.id) ?? QUIET))));
+  const best = ({ rows: shown, quiet, nextNeeded = null }: WorkSection) => (whenOf(nextNeeded, nowMs).countsToday ? 0
+    : Math.min(WORKSTREAM_STANDINGS.length, ...[...shown, ...quiet].map(({ row }) => rank(pressingAt(now.get(row.id) ?? QUIET)))));
   const groupAt = ({ id }: WorkSection) => order?.groups.get(id) ?? LAST;
   sections.sort((a, b) => groupAt(a) - groupAt(b) || best(a) - best(b));
 
   const pinned = found.filter(({ hit }) => hit.row.pinned).sort(inOrder).map(({ hit }) => hit);
-  return pinned.length === 0 ? sections : [{ ...none, id: PINNED, name: 'Pinned', kind: 'pinned', standing: null, count: pinned.length, rows: pinned }, ...sections];
+  return pinned.length === 0 ? sections : [{ ...none, id: PINNED, name: 'Pinned', kind: 'pinned', count: pinned.length, rows: pinned }, ...sections];
 }
 
 /** The rows as they stand on the page, with the folded ones where their fold is open. */

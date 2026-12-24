@@ -10,6 +10,7 @@ import { Button, useFingers } from '@/components/comms/controls';
 import { useCommsLayout } from '@/components/comms/useCommsLayout';
 import { WorkRowBones } from '@/components/LoadingSkeleton';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
+import { useHandSigns, useSteadyClock } from '@/hooks/useDayClock';
 import type { Point } from '@/hooks/useHold';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { lastMoveAt } from '@/lib/card-moves';
@@ -32,7 +33,7 @@ import {
 import { nextLineOf, onTheirClock } from '@/lib/workstreams-need';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
-import { needBeside, waitingIn, waitingOf } from './asks';
+import { needBeside, putOffIn, waitingIn, waitingOf, type PutOff } from './asks';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
 import { LeftWordsNote } from './LeftWordsNote';
@@ -49,7 +50,7 @@ import { FOUND_NAME } from './WorkRow';
 import { WORK_TAB_PREFIX, WorkTitleBar } from './WorkTitleBar';
 import type { Commit, FoundWork } from './useFoundWork';
 import { useFilterBack } from './useFilterBack';
-import { useListClock, useReturns, useSteadyOrder } from './useSteadyOrder';
+import { useSteadyOrder } from './useSteadyOrder';
 import { useWordsBack, type LeftWords } from './useWordsBack';
 import { useWorkBack } from './useWorkBack';
 import { useWorkChanges } from './useWorkChanges';
@@ -92,7 +93,7 @@ export function forgetWorkPageForTest(tab: WorkTab = 'all'): void {
 }
 
 const same = (a: Chosen | null, b: Chosen | null) => a?.kind === b?.kind && a?.id === b?.id;
-const LINES = '[data-work-row], [data-work-loose]';
+const LINES = '[data-work-row], [data-work-group-need], [data-work-loose]';
 const UNDER_MOUSE = '[data-work-row]:hover, [data-work-group-line]:hover, [data-work-group-found]:hover, [data-work-group-need]:hover, [data-work-loose]:hover, [data-work-foot]:hover';
 /** The mouse has to rest on a row before what it holds is read. Crossing the list reads nothing. */
 const REST_MS = 90;
@@ -148,8 +149,9 @@ export function WorkstreamsPage({
   const phone = layout === 'phone';
   const wide = layout === 'wide';
   const listRef = useRef<HTMLDivElement>(null);
-  const returns = useReturns(nowMs);
-  const listMs = useListClock(nowMs, returns, listRef);
+  /** The time by which every row has its place and its day. It moves nothing under a hand on the list. */
+  const [listMs, onHand] = useSteadyClock(nowMs);
+  const handSigns = useHandSigns(onHand);
   /** What the person wrote to is with its agent as soon as T3 has the words, before the server's list says so. */
   const answer = useMemo(() => {
     const told = answered(new Set(arrivals.flatMap(({ piece }) => piece ?? [])))(changes.answer);
@@ -166,7 +168,7 @@ export function WorkstreamsPage({
   const [chosen, setChosen] = useState(left.chosen);
   const [asked, setAsked] = useState(left.part);
   /** What the person pressed "Needs you" for, until the panel has opened it. A question that they had put off shows with the others from then on. */
-  const [needed, setNeeded] = useState<Pick<WorkstreamNeed, 'card' | 'about'> & { putOff: string | null } | null>(null);
+  const [needed, setNeeded] = useState<Pick<WorkstreamNeed, 'card' | 'about'> & { putOff: PutOff | null } | null>(null);
   /** The one whose tasks show under its row. */
   const [open, setOpen] = useState(left.open);
   /** Every way to another one goes through here, so that none of them hides what was typed and is not saved. */
@@ -212,8 +214,8 @@ export function WorkstreamsPage({
   const unread = searched ? details.missing(every) : 0;
   const { order, letGo: goHome } = useSteadyOrder(
     () => orderOf(listWork(shown, { tab, query: words, nowMs: listMs, inside, without })),
-    // While a search is still read, what it finds comes in by the way
-    { of: `${tab} ${groupId} ${words}`, open: (wide || side || looked !== null) && unread === 0, returns },
+    // While a search is still read, what it finds comes in by the way. At midnight every row goes under its new day.
+    { of: `${tab} ${groupId} ${todayKey(listMs)} ${words}`, open: (wide || side || looked !== null) && unread === 0, nowMs },
   );
   const sections = useMemo(() => listWork(shown, { tab, query: words, nowMs: listMs, inside, without, order }), [shown, tab, words, listMs, inside, without, order]);
   // What came in since keeps the place that it got, also once it is answered
@@ -247,8 +249,8 @@ export function WorkstreamsPage({
   const waiting = useMemo(() => {
     if (!held) return [];
     const open = group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
-    const later = putOff && !open.some(({ id }) => id === putOff) ? held.filter(({ id, status }) => id === putOff && (status === 'snoozed' || status === 'open')) : [];
-    return later.length > 0 ? [...open, ...later] : open;
+    const later = putOff && !open.some(({ id }) => id === putOff.id) && putOffIn(held, putOff);
+    return later ? [...open, later] : open;
   }, [held, group, panelRow, answer.workstreams, putOff]);
   const { left: unsent, drop: dropUnsent } = useWordsBack({ rows: answer.workstreams, round, again: work.again, spare: looked?.card });
   const parts = panelRow
@@ -739,7 +741,8 @@ export function WorkstreamsPage({
   const openNeed = (one: Chosen) => {
     const need = (one.kind === 'work' ? workOf(one.id) : groupOf(one.id))?.nextNeeded ?? null;
     choose(one, { of: one.id, part: need ? 'needs' : 'done' });
-    setNeeded(need && { ...need, putOff: held?.find(({ id, status }) => id === need.card && status === 'snoozed')?.id ?? null });
+    const later = need?.card && held?.find(({ id, status }) => id === need.card && status === 'snoozed');
+    setNeeded(need && { ...need, putOff: later ? { id: later.id, until: later.snoozedUntil } : null });
     if (!wide) showSide();
   };
   /** The line over the list also names what this tab or this search leaves out. */
@@ -904,7 +907,7 @@ export function WorkstreamsPage({
   const everyGroup = onWorkspaceFilter && (() => onWorkspaceFilter('all'));
 
   /** Nothing is listed in any tab, and the page says so with the way back at its foot. */
-  const allAway = counts.all === 0 && shown.groups.every(({ loose }) => loose.tasks + loose.pullRequests === 0);
+  const allAway = counts.all === 0 && shown.groups.every(({ loose, nextNeeded }) => loose.tasks + loose.pullRequests === 0 && !nextNeeded);
 
   const empty = () => {
     if (searched) {
@@ -1006,6 +1009,7 @@ export function WorkstreamsPage({
             role={nothing ? undefined : 'tabpanel'}
             aria-labelledby={nothing ? undefined : `${WORK_TAB_PREFIX}-tab-${WORK_TABS.indexOf(tab)}`}
             data-work-list
+            {...handSigns}
             onScroll={({ currentTarget: list }) => {
               giveBackRoom(list);
               left = { ...left, scroll: list.scrollTop };

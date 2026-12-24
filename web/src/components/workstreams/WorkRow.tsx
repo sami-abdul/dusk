@@ -121,8 +121,10 @@ export const WorkRow = memo(function WorkRow({
   const status = statusLine(row, nowMs);
   const done = doneIn(row);
   const need = rowNeed(row, nowMs);
-  /** Left out where the same words say what the person is needed for. */
-  const next = !done && row.next && whatOf({ what: row.next.text }) !== need.what ? row.next.text : null;
+  /** How to look at what is done, where the day of a later ask has the place for that. */
+  const look = done && need.tone !== 'look' ? done.look : null;
+  /** Left out where it says once more what the person is needed for, as in "Answer: Which day?". */
+  const next = done ? look : row.next && !(need.what && whatOf({ what: row.next.text }).endsWith(need.what)) ? row.next.text : null;
   const [moved, movedWord] = done ? [done.at, 'Done'] : [row.movedAt, 'Last moved'];
   const { waitsOn } = row;
   const pullCount = row.counts.pullRequests;
@@ -189,7 +191,7 @@ export const WorkRow = memo(function WorkRow({
           {found ? (
             <p className="work-next" data-work-found={found.kind} {...whenCut(found.text)}><span>{FOUND_WORDS[found.kind] ?? found.ref ?? 'In'}</span>{found.text}</p>
           ) : told ? <p className="work-next" data-work-told={told}>{TOLD_WORDS[told]}</p> : next && (
-            <p className="work-next" {...whenCut(next)}><span>Next</span>{next}</p>
+            <p className="work-next" data-work-how={look ? '' : undefined} {...whenCut(next)}><span>Next</span>{next}</p>
           )}
         </div>
         <NeedCell need={need} onPress={() => onNeed(one)} />

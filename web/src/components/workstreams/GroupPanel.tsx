@@ -133,7 +133,7 @@ function AboutGroup({ group, context, detail, failed, onRetry, nowMs, sought = n
       <h3 className="px-2 pt-4 text-[12px] leading-[17px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>Without a workstream</h3>
       <p className="px-2 pt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">
         {group.loose.tasks + group.loose.pullRequests > 0
-          ? `These belong to ${group.name} and to none of its workstreams.` : `Everything in ${group.name} belongs to a workstream.`}
+          ? `These belong to ${group.name} and to none of its workstreams.` : `Every task and pull request of ${group.name} belongs to a workstream.`}
       </p>
       {detail && !few && (
         <div className="flex flex-col gap-2 px-2 pt-3 pb-1">
@@ -217,7 +217,8 @@ export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, neede
   const next = needBeside(group.nextNeeded, cards, asks?.snapshot.cards ?? NO_CARDS);
   const needs = needsIn({ asks: cards.length, nextNeeded: next }, detail);
   const needed = useNeeded(needs);
-  const parts: PanelPart[] = needs > 0 ? ['needs', 'about'] : ['about'];
+  // Until it is read, nobody knows whether a review or a task there says what the person is needed for
+  const parts: PanelPart[] = needs > 0 || (!detail && next !== null) ? ['needs', 'about'] : ['about'];
   const shown = partShown(parts, part);
   return (
     <PanelParts of={group} title={title} parts={parts} counts={{ needs }} shown={shown} onPart={onPart} fills={shown === 'needs' && cards.length > 0}>

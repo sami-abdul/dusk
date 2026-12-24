@@ -54,10 +54,13 @@ export function needWords(need: WorkstreamNeed, nowMs: number): NeedWords {
   };
 }
 
+/** Said where nothing needs the person, so that the place is never empty. */
+export const NO_NEED: NeedWords = { tone: 'none', when: 'Nothing for you', what: null };
+
 /** What every row says of it, always at the same place. */
 export const rowNeed = ({ nextNeeded, apart, finished: [piece] }: Pick<FoundWorkstream, 'nextNeeded' | 'apart' | 'finished'>, nowMs: number): NeedWords =>
   nextNeeded ? needWords(nextNeeded, nowMs)
-    : apart === 'done' && piece ? { tone: 'look', when: 'Ready for you', what: piece.look } : { tone: 'none', when: 'Nothing for you', what: null };
+    : apart === 'done' && piece ? { tone: 'look', when: 'Ready for you', what: piece.look } : NO_NEED;
 
 export interface NextLine {
   tone: 'overdue' | 'due' | 'later' | 'none';

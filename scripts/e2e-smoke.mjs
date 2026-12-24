@@ -1193,10 +1193,11 @@ async function main() {
       check(/^Nothing needs you today\. Next: tomorrow, \d\d:\d\d, Payments: File the grant$/.test(line), `the line over the list says when they are needed next in all of it, and where: ${line}`);
       await cdp.pointerClick('[data-work-nextup]', 'the line over the list');
       await until(`${CHOSEN_WORK} === 'Payments' && document.querySelector('[data-work-part="needs"] [data-work-wait="you"]')?.innerText.includes('File the grant')`, 'a press on it opens what it names');
-      // Beside the panel the list has no room for how to look at it
+      const look = `document.querySelector('${DONE_ROW} [data-work-need="look"]')`;
+      const saysHow = `${look}?.offsetParent && ${look}.textContent === 'Ready for you: Open the page with all buttons.'`;
+      await until(saysHow, 'at the place where the other rows say when they need the person, this one says how to look at it');
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
-      const next = `document.querySelector('${DONE_ROW} .work-next')`;
-      await until(`${next}?.offsetParent && ${next}.textContent === 'NextOpen the page with all buttons.'`, 'on a phone it says how to look at it, too');
+      await until(saysHow, 'on a phone, too');
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await cdp.pointerClick(`${DONE_ROW} .work-name`, 'Accessibility');
       await until(`${CHOSEN_WORK} === 'Accessibility' && ${WORK_PART} === 'done'`, 'the panel opens on what is finished');

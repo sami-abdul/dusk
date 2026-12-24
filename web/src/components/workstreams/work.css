@@ -301,7 +301,7 @@ button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offs
 @container work-list (min-width: 600px) and (max-width: 879.9px) {
   .work-row { grid-template: "mark who need pulls end" auto ". lines need . ." 1fr / 16px minmax(0, 1fr) clamp(150px, 26cqw, 200px) 46px minmax(34px, auto); row-gap: 1px; }
   .work-who { display: flex; align-items: baseline; gap: 8px; }
-  .work-next:not([data-work-found], [data-work-told]) { display: none; }
+  .work-next:not([data-work-found], [data-work-told], [data-work-how]) { display: none; }
   .work-status { color: var(--ink-secondary); }
   [data-standing="needs_you"] > .work-row .work-status, [data-standing="done"] > .work-row .work-status { color: var(--ink); }
   .work-fold-need > .work-need { width: calc(clamp(150px, 26cqw, 200px) + 16px); }
@@ -319,7 +319,8 @@ button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offs
   .work-status { display: -webkit-box; color: var(--ink-secondary); font-size: 13.5px; line-height: 19px; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   [data-standing="needs_you"] > .work-row .work-status, [data-standing="done"] > .work-row .work-status { color: var(--ink); }
   .work-next { font-size: 13px; line-height: 19px; }
-  .work-next:not([data-work-found], [data-work-told]) { display: none; }
+  .work-next[data-work-how] { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .work-next:not([data-work-found], [data-work-told], [data-work-how]) { display: none; }
   .work-on-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   /* One line of words. What is done has two, because how to look at it is the thing to do there */
   .work-need, button.work-need { margin: 0; padding: 0; }
@@ -366,6 +367,7 @@ button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offs
 }
 /* A finger has no way to be over a line. A group has its menu in sight, a workstream on the page that opens */
 @media (pointer: coarse) {
+  .work-on { height: 23px; }
   .work-group > .work-dots, .work-place > .work-dots { display: grid; width: 44px; height: 44px; }
   .work-place > .work-dots { top: 0; right: 0; }
   /* One without a page is no link, and has to be as high as its menu all the same */
