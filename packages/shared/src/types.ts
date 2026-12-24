@@ -69,7 +69,7 @@ export interface NeedsOperatorItem {
   context?: string | null;
   defaultAction: string;
   hasDefault?: boolean;
-  /** The agent's default line when it proposes no action but says more than "wait", such as why. */
+  /** The agent's default line when it proposes no step, such as "wait". */
   defaultNote?: string | null;
   reversible: boolean;
   /** Requires a human action. A plan approval must leave this item open. */
@@ -544,6 +544,8 @@ export interface DashboardSnapshot {
   t3?: T3Health;
   /** Set while the plan picked for tidying cannot run. */
   tidyingFault?: TidyingFault;
+  /** When tidying last ran or was changed. A page with older settings of it reads them again. */
+  tidyingUpdatedAt?: string | null;
   /** Set while tidying runs, whoever started it: this window, another one or the clock. */
   tidying?: true;
   subscriptions: SubscriptionStatus[];

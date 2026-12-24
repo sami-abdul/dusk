@@ -962,12 +962,30 @@ async function main() {
       await cdp.press('?');
       await cdp.waitFor(`Boolean(document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]'))`, 'shortcuts open');
       const guide = await text('[role="dialog"][aria-label="Keyboard shortcuts"]');
-      for (const label of ['Put the caret in the reply', 'Dictate while held', 'Next card', 'Search and commands']) {
+      for (const label of ['Write a reply', 'Dictate while held', 'Next card', 'Search, and go to any place', process.platform === 'darwin' ? '⌘K' : 'Ctrl+K']) {
         check(guide.includes(label), `the guide lists "${label}"`);
       }
       check(!guide.includes('Use every safe default'), 'the guide leaves out the keys for decisions on a draft card');
       await closeWindow();
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
+
+      // Once from another screen and once from Settings itself.
+      for (const [words, mark] of [['quiet hours', 'data-settings-alerts'], ['microphone', 'data-settings-voice']]) {
+        await cdp.press('k', { meta: true });
+        await cdp.waitFor(`Boolean(document.querySelector('[aria-label="Command palette"]'))`, 'palette open');
+        await cdp.type(words);
+        await until(`document.querySelector('[data-palette-result]')?.innerText.includes('Settings')`, `search finds the part of Settings by "${words}"`);
+        await cdp.press('Enter');
+        await until(`(() => {
+          const view = document.querySelector('[data-settings-view]')?.getBoundingClientRect();
+          const part = document.activeElement;
+          const { top } = part.getBoundingClientRect();
+          return Boolean(view) && part.hasAttribute(${q(mark)}) && top >= view.top && top < view.bottom - 60;
+        })()`, 'and Settings opens at it, with the keyboard there');
+        await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'palette closed');
+        await js(`document.querySelector('[data-settings-view]').dataset.seen = (document.querySelector('[data-settings-view]').dataset.seen ?? '') + '+'`);
+      }
+      check((await js(`document.querySelector('[data-settings-view]').dataset.seen`)) === '++', 'Settings stays the same page, with what was begun on it');
     });
 
     // ── 11. Workstreams: found, opened, searched, and put in order ──
@@ -1271,13 +1289,13 @@ async function main() {
     });
 
     // ── 14. One tap accepts a safe default, from the phone ──
-    await section('take default: one tap sends the safe default', async () => {
+    await section('approve default: one tap sends the safe default', async () => {
       await openCard(CARD.artifacts);
-      // The glass button also carries its label for screen readers, so its text reads twice
-      const takeDefault = `Array.from(document.querySelectorAll('[data-decision-panel] button')).some((b) => b.innerText.includes('Take default'))`;
-      await until(takeDefault, 'a card with one safe default offers Take default');
+      // The button in the row has the same words and only chooses. The one at the head sends.
+      const approve = '[data-decision-panel] [data-approve-defaults] button';
+      await until(`Boolean(document.querySelector(${q(approve)})?.innerText.includes('Approve default'))`, 'a card with one safe default offers Approve default');
       check((await text('[data-decision-default]')).includes('Agent will: Save it to the shared folder at 17:00 PKT'), 'the default it takes is spelled out');
-      await cdp.clickText('Take default', '[data-decision-panel]');
+      await cdp.click(approve, 'Approve default');
       const path = `/api/cards/${CARD.artifacts}/decide`;
       await waitRequest(path);
       const body = requestsTo(path)[0].body;

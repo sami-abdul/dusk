@@ -12,9 +12,11 @@ export interface WhatsAppSetupRowProps {
   api?: WhatsAppApi;
   here?: boolean;
   initiallyOpen?: boolean;
+  /** Another number opens the row, as when Search leads to it while it is on the page. */
+  visit?: number;
   /** A state already known, such as in a render test. */
   initial?: WhatsAppView | null;
-  /** Told whenever the row turns connected or not, and whether that was so before anything was done here. */
+  /** Told whenever the row turns connected or not, and whether that was so when the list opened. */
   onConnectedChange?: (connected: boolean, atOpen: boolean) => void;
   /** Holds how to save picked chats while they are not saved, for setup to do when the person continues. */
   saver?: RefObject<Saver | null>;
@@ -29,7 +31,7 @@ export type Saver = () => Promise<boolean>;
  * picks, and a page that was loaded again in the middle of the steps opens it by itself.
  */
 export function WhatsAppSetupRow({
-  previewText = null, api, here = onDuskMac(), initiallyOpen, initial = null, onConnectedChange, saver,
+  previewText = null, api, here = onDuskMac(), initiallyOpen, visit, initial = null, onConnectedChange, saver,
 }: WhatsAppSetupRowProps) {
   const [open, setOpen] = useState(() => initiallyOpen ?? (previewText === null && storedStep() !== null));
   const wa = useWhatsApp({ api, open: open && previewText === null, initial });
@@ -42,11 +44,19 @@ export function WhatsAppSetupRow({
 
   const row = useRef<HTMLLIElement>(null);
   const button = useRef<HTMLButtonElement>(null);
-  const used = useRef(open);
+  const [visited, setVisited] = useState(visit);
+  if (visit !== visited) {
+    setVisited(visit);
+    if (visit !== undefined) setOpen(true);
+  }
   // Unknown until the first answer. Off the Mac there is nothing to connect, so setup does not offer it.
   const onMac = status !== null && status.state !== 'not_mac';
+  // The first answer says where the row belongs. After that it stays there, whatever the person does. A page that was
+  // loaded again in the middle of the steps goes on where it was.
+  const atOpen = useRef(previewText !== null || storedStep() === null);
   useEffect(() => {
-    onConnectedChange?.(connected && onMac, !used.current);
+    onConnectedChange?.(connected && onMac, atOpen.current);
+    if (onMac) atOpen.current = false;
   }, [connected, onMac, onConnectedChange]);
   useEffect(() => {
     if (!saver || !unsaved) return;
@@ -67,7 +77,6 @@ export function WhatsAppSetupRow({
     keepStep(null);
   };
   const press = () => {
-    used.current = true;
     if (open) return close();
     setOpen(true);
     // The row says what Dusk reads, so this press is the consent, and the panel starts with what comes next.
