@@ -156,7 +156,7 @@ describe('unsent composer work', () => {
     let reply!: CardReplyState;
     function Composer() {
       const decision = useDecisionDraft(card);
-      reply = useCardReply({ card, decision, onSnapshot: vi.fn(), queue: { enqueue } as unknown as MessageQueueState });
+      reply = useCardReply({ card, decision, onSnapshot: vi.fn(), queue: { enqueue } as unknown as MessageQueueState, lanes: true });
       return null;
     }
     vi.spyOn(cardToast, 'warning').mockReturnValue('warning');

@@ -1,4 +1,6 @@
-import type { MaintenanceModelCandidate, MaintenanceModelConfig, TidyingModel, TidyingPlans } from '@dusk/shared/types';
+import type {
+  AutomationSettingsState, MaintenanceModelCandidate, MaintenanceModelConfig, T3Plan, T3Plans, TidyingFault, TidyingModel, TidyingPlans,
+} from '@dusk/shared/types';
 import { planWindows, type T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type { SubscriptionStatus } from '../types.js';
 import { formatOptionValueLabel, type ProviderCatalogEntry } from './provider-catalog.js';
@@ -15,6 +17,8 @@ import { formatOptionValueLabel, type ProviderCatalogEntry } from './provider-ca
 
 /** Drivers the maintenance runner can call (see services/automation-llm.ts). */
 export const MAINTENANCE_DRIVERS = new Set(['claudeAgent', 'claude', 'codex']);
+/** Agents that T3 never asks for their usage, so no number is on its way. One may still send its own. */
+const USAGE_NOT_ASKED = new Set(['acpRegistry']);
 /** Below this much room a plan still serves, but ranks after plans with more. */
 export const LOW_ROOM_PCT = 25;
 
@@ -47,7 +51,7 @@ const isOff = (entry: Pick<ProviderCatalogEntry, 'enabled'>, t3: T3ProviderLimit
   !entry.enabled || t3?.enabled === false || t3?.status === 'disabled';
 
 function quotaFor(
-  entry: Pick<ProviderCatalogEntry, 'enabled' | 'status'>,
+  entry: Pick<ProviderCatalogEntry, 'driver' | 'enabled' | 'status'>,
   t3: T3ProviderLimits | undefined,
   t3Connected: boolean,
   sub: SubscriptionStatus | undefined
@@ -95,11 +99,50 @@ function quotaFor(
   else if (headroomPct === null && !exhausted) {
     if (t3?.limits?.needsUsageAccess) note = 'T3 needs usage access';
     else if (t3?.limits?.unavailable === 'probeFailed') note = 'T3 could not check usage';
-    else if (t3?.limits?.unavailable === 'unsupported') note = 'T3 has no usage for it';
+    else if (t3?.limits?.unavailable === 'unsupported' || (t3 && !t3.limits && USAGE_NOT_ASKED.has(entry.driver))) note = 'T3 has no usage for it';
     else if (!t3Connected) note = 'Connect T3 to see room';
     else note = 'No usage reading yet';
   }
   return { headroomPct, fiveHourUsedPct: fiveHour, sevenDayUsedPct: sevenDay, exhausted, healthy, source, note, resetsAt };
+}
+
+/**
+ * Every plan that is on in T3 and whose program is on this computer, in T3's order, with the room it
+ * has. Unlike the tidying plans it holds the ones tidying cannot run on, such as Cursor.
+ */
+export function buildT3Plans(inputs: Pick<PlanInputs, 'providers' | 't3' | 'connected' | 'subscriptions'>): T3Plan[] {
+  const subs = new Map(inputs.subscriptions.map((s) => [s.providerId, s]));
+  const t3 = new Map((inputs.t3 ?? []).map((p) => [p.instanceId, p]));
+  return inputs.providers.filter((entry) => !entry.unused && !isOff(entry, t3.get(entry.providerInstanceId))).map((entry) => {
+    const { providerInstanceId, displayName, shortBadge, accentColor, driver } = entry;
+    const quota = quotaFor(entry, t3.get(providerInstanceId), inputs.connected ?? inputs.t3 !== null, subs.get(providerInstanceId));
+    return { providerInstanceId, displayName, shortBadge, accentColor, driver, quota };
+  });
+}
+
+interface FaultInputs extends Pick<PlanInputs, 't3' | 'subscriptions' | 'canRun'> {
+  settings: Pick<AutomationSettingsState, 'enabled' | 'intervalMinutes' | 'provider' | 'model' | 'tasks'>;
+}
+
+/**
+ * The plan picked for tidying while T3 says that it cannot run, and whether another one can. Null
+ * while it can, while nothing runs on a schedule, and while T3 is not there to say.
+ */
+export function tidyingFault({ settings, t3, subscriptions, canRun }: FaultInputs): TidyingFault | null {
+  const { enabled, intervalMinutes, provider, model, tasks } = settings;
+  if (!t3?.length || !enabled || !intervalMinutes || !provider || !model || !tasks.some((task) => task.enabled)) return null;
+  const quotaOf = (plan: T3ProviderLimits) => quotaFor(
+    { driver: plan.driver, enabled: true, status: 'unknown' }, plan, true, subscriptions.find((s) => s.providerId === plan.instanceId)
+  );
+  const picked = t3.find((plan) => plan.instanceId === provider);
+  const quota = picked && quotaOf(picked);
+  if (quota?.healthy) return null;
+  return {
+    plan: picked && quota
+      ? { providerInstanceId: provider, displayName: picked.displayName ?? provider, driver: picked.driver, quota } : null,
+    covered: t3.some((plan) =>
+      plan !== picked && MAINTENANCE_DRIVERS.has(plan.driver) && quotaOf(plan).healthy && canRun(plan.instanceId, plan.driver)),
+  };
 }
 
 const effortOption = (model: ProviderCatalogEntry['models'][number]) =>
@@ -231,6 +274,8 @@ export interface PlannerDeps {
   getCatalog: (fresh: boolean, t3: readonly T3ProviderLimits[] | null) => Promise<PlanCatalog>;
   /** This device's T3 providers with health and quota, or null when T3 is not connected over RPC. */
   t3Limits?: () => Promise<readonly T3ProviderLimits[] | null>;
+  /** The same as T3 sent it last by itself. While T3 is connected it sends its list again with each change. */
+  t3Sent?: () => readonly T3ProviderLimits[] | null;
   /** Whether this device's T3 is connected here, so nothing asks to connect one that is only offline. */
   t3Connected?: () => boolean;
   /** Whether T3's settings file is there and cannot be read, which keeps every plan from running. */
@@ -258,12 +303,32 @@ function stillTrue(answer: readonly T3ProviderLimits[], now: number): T3Provider
 
 export class MaintenancePlanner {
   private t3Cache: { at: number; profile: string | null; value: readonly T3ProviderLimits[] } | null = null;
+  /** The list T3 had sent when it last answered a question. The answer is newer, until T3 sends another list. */
+  private sentBefore: readonly T3ProviderLimits[] | null = null;
+  /** The last answer of `fault`, and what it went by. */
+  private judged: { by: readonly unknown[]; fault: TidyingFault | null } = { by: [], fault: null };
   /** The plans of T3's settings that its answer did not name when it was last asked about them. */
   private askedAbout = '';
   /** The read for `rooms` that is under way, which another list opened meanwhile waits for too. */
   private roomsRead: ReturnType<MaintenancePlanner['t3']> | null = null;
 
   constructor(private readonly deps: PlannerDeps) {}
+
+  /**
+   * The plan picked for tidying while it cannot run, by the list T3 sent last. Every state for a page asks
+   * for it and it reads T3's files, so it is worked out again only once T3, the kit or the person changed
+   * something. `changes` counts what the person changed. While tidying is paused, because another T3
+   * profile is on disk, no plan is at fault.
+   */
+  fault(automation: { settings: FaultInputs['settings']; changes: number }, subscriptions: readonly SubscriptionStatus[]): TidyingFault | null {
+    const t3 = this.deps.t3Sent?.();
+    if (!t3?.length || this.deps.profileProblem?.()) return null;
+    const by = [t3, automation.changes, JSON.stringify(subscriptions), this.deps.profile?.()];
+    if (by.some((one, i) => one !== this.judged.by[i])) {
+      this.judged = { by, fault: tidyingFault({ settings: automation.settings, t3, subscriptions, canRun: (id, driver) => this.canRun(id, driver) }) };
+    }
+    return this.judged.fault;
+  }
 
   /**
    * This device's T3 as it answers now, or did within the last minute. While it does not, `answer` is
@@ -273,7 +338,13 @@ export class MaintenancePlanner {
   private async t3(fresh: boolean): Promise<{ answer: readonly T3ProviderLimits[] | null; last: readonly T3ProviderLimits[] | null; reused?: true }> {
     const now = (this.deps.now ?? Date.now)();
     const profile = this.deps.profile?.() ?? null;
+    const sent = this.deps.t3Sent?.() ?? null;
     const kept = this.t3Cache?.profile === profile ? this.t3Cache : null;
+    if (sent?.length && !fresh) {
+      const value = kept && sent === this.sentBefore ? kept.value : sent;
+      this.t3Cache = { at: now, profile, value };
+      return { answer: value, last: null, reused: true };
+    }
     const recent = kept !== null && now - kept.at < (this.deps.t3TtlMs ?? 60_000);
     if (kept && recent && !fresh) return { answer: kept.value, last: null, reused: true };
     let value: readonly T3ProviderLimits[] | null = null;
@@ -286,6 +357,7 @@ export class MaintenancePlanner {
     // the drivers it knows, so an empty list is none.
     if (value?.length) {
       this.t3Cache = { at: now, profile, value };
+      this.sentBefore = sent;
       return { answer: value, last: null };
     }
     return { answer: null, last: kept && (recent ? kept.value : stillTrue(kept.value, now)) };
@@ -333,18 +405,9 @@ export class MaintenancePlanner {
     }
   }
 
-  /**
-   * Every plan. `live` says whether T3 named them itself just now. When it did not, `notes` says why
-   * they may be out of date, or why there are none. `options.fresh` asks T3 again instead of reusing an
-   * answer up to a minute old, as after signing in to a plan there. `options.inUse` is the plan
-   * tidying runs on, read once T3 has answered. Never throws.
-   */
-  async candidates(
-    options: { fresh?: boolean; inUse?: () => MaintenanceModelConfig | null } = {}
-  ): Promise<{ candidates: MaintenanceModelCandidate[]; notes: string[]; live: boolean }> {
-    const refused = this.deps.profileProblem?.();
-    if (refused) return { candidates: [], notes: [refused], live: false };
-    let read = await this.read(options.fresh === true);
+  /** The same with the kit's readings. `live` says whether T3 named the plans itself just now. */
+  private async known(fresh: boolean) {
+    let read = await this.read(fresh);
     // A plan in T3's settings that its answer from before does not name was added since. T3 is asked
     // about it right away, but not again and again about one it never names, nor when it just answered.
     if (read.reused && read.unnamed && read.unnamed !== this.askedAbout) read = await this.read(true);
@@ -356,11 +419,32 @@ export class MaintenancePlanner {
     } catch {
       // The kit's readings are a fallback. Without them, plans T3 reports no usage for show no room.
     }
+    return { catalog, t3, connected, subscriptions, live: catalog.live && t3 === answer };
+  }
+
+  /** Every plan the T3 on this computer has on, with the room left, for Health. Never throws. */
+  async plans(options: { fresh?: boolean } = {}): Promise<T3Plans> {
+    if (this.deps.profileProblem?.()) return { plans: [], live: false };
+    const { catalog, t3, connected, subscriptions, live } = await this.known(options.fresh === true);
+    return { plans: buildT3Plans({ providers: catalog.providers, t3, connected, subscriptions }), live };
+  }
+
+  /**
+   * Every plan. `live` says whether T3 named them itself just now. When it did not, `notes` says why
+   * they may be out of date, or why there are none. `options.fresh` asks T3 again instead of reusing an
+   * answer up to a minute old, as after signing in to a plan there. `options.inUse` is the plan
+   * tidying runs on, read once T3 has answered. Never throws.
+   */
+  async candidates(
+    options: { fresh?: boolean; inUse?: () => MaintenanceModelConfig | null } = {}
+  ): Promise<{ candidates: MaintenanceModelCandidate[]; notes: string[]; live: boolean }> {
+    const refused = this.deps.profileProblem?.();
+    if (refused) return { candidates: [], notes: [refused], live: false };
+    const { catalog, t3, connected, subscriptions, live } = await this.known(options.fresh === true);
     const candidates = buildMaintenanceCandidates({
       providers: catalog.providers, t3, connected, subscriptions, canRun: (id, driver) => this.canRun(id, driver),
       inUse: options.inUse?.(),
     });
-    const live = catalog.live && t3 === answer;
     const listed = candidates.length > 0;
     const notes: string[] = [];
     if (!listed && this.deps.settingsUnread?.()) notes.push(T3_SETTINGS_UNREAD);
@@ -380,7 +464,7 @@ export class MaintenancePlanner {
     const now = (this.deps.now ?? Date.now)();
     return Object.fromEntries((answer ?? []).map((said) => {
       const { windows, someLess } = planWindows(said, now);
-      const quota = quotaFor({ enabled: true, status: 'unknown' }, { ...said, limits: said.limits && { ...said.limits, windows } }, true, undefined);
+      const quota = quotaFor({ driver: said.driver, enabled: true, status: 'unknown' }, { ...said, limits: said.limits && { ...said.limits, windows } }, true, undefined);
       return [said.instanceId, { ...quota, someLess }];
     }));
   }

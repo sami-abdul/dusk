@@ -10,7 +10,7 @@ import {
 import { classifyCommsAttention, messagesForAttention } from '../collectors/comms.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
-import type { CommsItem, CommsMessage, RuntimeConfig } from '../types.js';
+import type { CommsItem, CommsMessage, HealthCheck, RuntimeConfig } from '../types.js';
 
 const SETTINGS_KEY = 'whatsapp_mac_settings';
 const WINDOW_MS = 7 * 24 * 3600 * 1000;
@@ -36,6 +36,7 @@ export interface WhatsAppCollectResult {
 /** WhatsApp on the Mac: the user's consent and chat choice, and the conversations it feeds Comms. */
 export class WhatsAppIntake {
   private lastFailure: WhatsAppReadFailure | null = null;
+  private lastFailureAt: string | null = null;
   private lastReadAt: string | null = null;
 
   constructor(
@@ -160,11 +161,30 @@ export class WhatsAppIntake {
         console.warn(`[whatsapp-mac] read failed: ${result.reason}`);
       }
       this.lastFailure = result;
+      this.lastFailureAt = new Date(nowMs).toISOString();
       return { items: [], ok: false };
     }
     this.lastFailure = null;
     this.lastReadAt = new Date(nowMs).toISOString();
     return { items: result.value.map((conversation) => this.toItem(conversation)), ok: true };
+  }
+
+  /**
+   * The row for Health while the chosen chats cannot be read, with the reason in `detail`. None while they
+   * can, while WhatsApp holds its file for a moment, or when no chat was chosen.
+   */
+  health(): HealthCheck[] {
+    const failure = this.lastFailure;
+    const settings = this.settings();
+    if (!failure || failure.reason === 'busy' || settings.connectedAt === null || (!settings.allChats && settings.chatIds.length === 0)) return [];
+    // A read that failed on its own is tried again. The others wait for the person, or for a new version.
+    const waits = failure.reason !== 'unreadable';
+    return [{
+      id: 'connector:whatsapp', category: 'connector', name: 'WhatsApp', state: waits ? 'broken' : 'degraded',
+      summary: 'The chosen WhatsApp chats cannot be read',
+      detail: failure.reason, repairHint: waits ? 'Open Settings, Connectors and open WhatsApp.' : null,
+      lastCheckedAt: this.lastFailureAt!, lastSuccessAt: this.lastReadAt,
+    }];
   }
 
   /**

@@ -53,7 +53,7 @@ const REVOKE = "To end Dusk's access there too, open Settings, Sharing & access 
 describe('Connections', () => {
   const http = vi.fn<typeof fetch>();
   /** What the server says, and what it was asked to do. */
-  let state: { machines: SetupMapMachine[]; list: MachineList };
+  let state: { machines: SetupMapMachine[]; list: MachineList; tailscale?: boolean };
   let asked: string[];
 
   beforeEach(() => {
@@ -64,7 +64,7 @@ describe('Connections', () => {
     state = { machines: [here, paired, attic, asleep], list: listOf(laptop, studio) };
     http.mockImplementation(async (url, init) => {
       const name = `${init?.method ?? 'GET'} ${String(url).replace('/api/environments', '')}`;
-      if (name === 'GET /setup-map') return reply(setupMap(state.machines));
+      if (name === 'GET /setup-map') return reply(setupMap(state.machines, false, state.tailscale));
       if (name === 'GET ') return reply(state.list);
       asked.push(`${name} ${String(init?.body ?? '')}`);
       if (name === 'POST /connect') {
@@ -115,6 +115,13 @@ describe('Connections', () => {
     expect(html).toContain('aria-label="Connect, Laptop"');
     expect(html).not.toContain('class="env-route"');
     expect(html).not.toMatch(/\d+ links?\b/);
+  });
+
+  it('offers a look through Tailscale only where Tailscale is on', async () => {
+    const button = 'Look for more through Tailscale';
+    expect((await open()).markup()).toContain(button);
+    state.tailscale = false;
+    expect((await open()).markup()).not.toContain(button);
   });
 
   it('connects a machine from its row, follows it, and then shows its settings', async () => {

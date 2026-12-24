@@ -112,12 +112,12 @@ async function main() {
     await cdp.waitFor(`document.body.innerText.includes('PAY-42')`, 'tracker issues');
     await shot('workstreams-light');
 
+    connectPlans(synthetic);
     await cdp.click('[data-nav="health"]', 'Health nav');
-    await cdp.waitFor(`document.body.innerText.includes('All connectors healthy')`, 'health');
+    await cdp.waitFor(`document.body.innerText.includes('Everything works') && document.querySelector('[data-health-section="plans"]')`, 'health');
     await shot('health-light');
 
     // Settings, Connectors, then the setup tour's tidying and tools screens, replayed from Settings
-    connectPlans(synthetic);
     await browser.navigate(`${synthetic.baseUrl}/?view=settings&tab=connectors`);
     await cdp.waitFor(`Boolean(document.querySelector('[data-connectors-view]'))`, 'connectors view');
     await shot('settings-connectors-light');
