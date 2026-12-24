@@ -460,6 +460,7 @@ export class Connector {
       if (!same || next.expiresAt <= session.expiresAt) throw new HostError('T3 gave another session than it was asked for.', 502);
       await allows(session);
       // A reply that is on its way would lose its answer. The session in use is asked about last, so nothing comes in between.
+      // It holds this up for three minutes at most, because each of the few questions it asks T3 has a limit of its own.
       while (machine.sending) {
         await pause(500);
         await allows(session);
