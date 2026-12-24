@@ -386,9 +386,10 @@ export class Answering {
 
   /** Decides the group of an entry and drops what cannot be in it. `isOne` is not said when it put two together that the person changed. */
   private settle({ group: named, rows, things }: Entry): (Pick<Target, 'group' | 'home'> & { members: Asked[]; isOne: boolean }) | null {
-    // Two rows that the person changed are two things to them.
+    // Two rows that the person changed are two things to them. And no other one goes into one that they moved: it would have
+    // to leave its own group with that, once they take the move back.
     const [first] = rows.filter(({ settled }) => isChanged(settled)).sort((a, b) => weigh(b) - weigh(a));
-    const its = rows.filter((row) => row === first || !isChanged(row.settled));
+    const its = rows.filter((row) => row === first || !(isChanged(row.settled) || first?.settled.group));
     const isOne = its.length === rows.length;
     const tiesOf = (some: readonly Asked[]) => some.flatMap((one) => { const tie = this.ties.get(one); return tie ? [{ ...tie, weight: weigh(one) }] : []; });
     const mostly = (some: readonly Asked[]) => heaviest(some.map((one) => [groupOf(one), weigh(one)]));

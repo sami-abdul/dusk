@@ -108,6 +108,8 @@ const CHANGES: [what: string, change: () => WorkstreamsChanged, after: Record<st
   ['one that the plan named and that is wrong', () => found.dismiss(id('Online shop'), { why: 'wrong' }), { ...SORTED, Retail: ['Newsletter'] }],
   ['a repository out of one that the plan put together', () => found.move(PHONE, { workstreamId: id('Billing') }), SORTED],
   ['a workstream made of such a repository', () => found.move(PHONE, { newName: 'Phone app', groupId: group('Northwind') }), { ...SORTED, Northwind: ['Billing', 'Bookings', 'Office files', 'Phone app'] }],
+  ['the name that the plan gave, in another spelling', () => found.change(id('Office files'), { name: 'office files' }), { ...SORTED, Northwind: ['Billing', 'Bookings', 'office files'] }],
+  ['words about a group that name a repository', () => found.changeGroup(group('Retail'), { context: 'What is in northwind/px-mobile is theirs.', contextWas: null }), { ...SORTED, Northwind: ['Billing', 'Office files'], Retail: ['Bookings', 'Newsletter', 'Online shop'] }],
   ['a name for a group that the plan named', () => found.changeGroup(group('Retail'), { name: 'Shops' }), { Personal: SORTED.Personal, Northwind: SORTED.Northwind, Shops: SORTED.Retail }],
   ['a group that is hidden', () => found.changeGroup(group('Retail'), { hidden: true }), SORTED],
 ];
@@ -199,6 +201,71 @@ describe('what the person changes in a list that a plan sorted', () => {
     expect(its(now)).toEqual(its(before));
     await ask((all) => all.same());
     expect(picture()).toEqual(now);
+  });
+});
+
+describe('what the plan says of one that the person changed', () => {
+  it('puts no other one into one that they moved, so each is where it was when they take that back', async () => {
+    const [before, taxes, home] = [picture(), id('Taxes 2026'), group('Personal')];
+    const join = () => ask((all) => but(all, [{ name: 'Money', group: all.group('Northwind'), has: all.rows('Taxes 2026', 'Billing') }]));
+    for (const isLater of [false, true]) {
+      const { undo } = found.change(taxes, { groupId: group('Northwind') });
+      const now = picture();
+      await join();
+      expect(picture()).toEqual(now);
+      if (isLater) {
+        await restart();
+        await join();
+        expect(picture()).toEqual(now);
+        found.change(taxes, { groupId: home });
+      } else found.undo(undo!);
+      expect(picture()).toEqual(before);
+    }
+  });
+
+  it('puts a thread into one that only their word holds together, and makes no second one of it', async () => {
+    const billing = id('Billing');
+    found.change(billing, { pinned: true });
+    // Its thread is about all of the client by now, so no look finds it.
+    const { machines: [one] } = from.facts();
+    from.now({ machines: [{ ...one, threads: one.threads.map((its) => (its.id === 'billing' ? { ...its, title: 'Northwind HQ' } : its)) }] });
+    await begin('pf', 'Why is the export slow?', { id: 'slow', made: 1 });
+    expect(row('Billing')).toMatchObject({ id: billing, pinned: true, counts: { threads: 1 } });
+    const others = () => found.answer().workstreams.map((its) => its.id).sort();
+    const now = others();
+    await ask((all) => but(all, [{ name: 'Accounts', group: all.group('Northwind'), has: [all.row('Billing'), all.thread('Why is the export slow?')] }]));
+    for (const then of [restart, () => ask((all) => all.same()), restart]) {
+      expect([others(), found.answer().workstreams.find((its) => its.id === billing)]).toEqual([now, expect.objectContaining({ pinned: true, counts: expect.objectContaining({ threads: 2 }) })]);
+      await then();
+    }
+  });
+
+  it('is asked for once one is back that was out of the list the last time', async () => {
+    await begin('home', 'Garden shed', { made: 1 });
+    const shed = id('Garden shed');
+    found.dismiss(shed, { why: 'out_of_date' });
+    await ask((all) => all.same());
+    expect(found.answer().unsorted).toBe(0);
+    found.restore(shed);
+    expect(found.answer().unsorted).toBe(1);
+    const asked = plan.questions.length;
+    await pass(HOUR);
+    expect(plan.questions).toHaveLength(asked + 1);
+    plan.now.answer((all) => all.same());
+    await pass();
+    expect(found.answer().unsorted).toBe(0);
+  });
+
+  it('keeps its name for a repository that the person gives to that one alone', async () => {
+    const { machines: [one], ...rest } = busy();
+    found.stop();
+    await live({ ...rest, machines: [{ ...one, threads: [...one.threads, thread('px', 'Northwind: Reports', { made: 3 })] }] }, (all) => but(all, [{ name: 'Phone app', group: all.group('Northwind'), has: [all.row('Px mobile')] }]));
+    const holders = () => found.answer().workstreams.filter(({ places }) => places.some((place) => place.id === PHONE)).map(({ name }) => name).sort();
+    expect(holders()).toEqual(['Phone app', 'Reports']);
+    found.move(PHONE, { workstreamId: id('Phone app') });
+    expect(holders()).toEqual(['Phone app']);
+    expect(names().Northwind).toEqual(['Billing', 'Exports', 'Patient app', 'Phone app', 'Reports']);
+    await stands(picture());
   });
 });
 

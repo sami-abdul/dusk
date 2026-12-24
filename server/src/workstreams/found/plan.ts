@@ -72,7 +72,7 @@ export async function sortByPlan(
   const stood = new Set([...last?.groups.map(({ key }) => key) ?? [], ...called.keys()]);
   const said = { ...answer.data, groups: answer.data.groups.filter(({ id }) => !stood.has(question.groups.get(id) ?? '')) };
   const after = await inTurns(new Answering(facts, work, first.sorted, question, said, { groups: [...sorted.groups, ...groups], hidden, given: new Set(called.keys()) }).result());
-  return { sorted: after.sorted, plan: answer.plan, why: null, last: keeping(asFound(after, laid.sorted, theirs, called), work, unsentOf({ ...first, hidden }, work, question, last)) };
+  return { sorted: after.sorted, plan: answer.plan, why: null, last: keeping(asFound(after, laid.sorted, theirs, called), work, unsentOf({ ...first, hidden, before: laid.sorted.workstreams }, work, question, last)) };
 }
 
 /**
@@ -88,12 +88,17 @@ function asFound({ sorted, from }: Pick<Answered, 'sorted' | 'from'>, before: So
     const its = from.get(row)!;
     const bases = its.flatMap((one) => was(one) ?? []);
     const found = new Set(bases.flatMap(keysOf));
-    const theirs = its.filter((one) => was(one) || its.length === 1).flatMap(keysOf).filter((key) => !found.has(key));
+    const held = new Set(its.flatMap(keysOf));
+    const isAlone = its.length === 1 && keysOf(row).every((key) => held.has(key));
+    const theirs = its.filter((one) => was(one) || isAlone).flatMap(keysOf).filter((key) => !found.has(key));
     const left = without(row, new Set(theirs));
     if (!keysOf(left).length) return [];
-    const moved = its.find((one) => settled(one)?.group);
-    const isGiven = row.others.length > 0 && its.some((one) => settled(one)?.name && nameKey(one.name) === nameKey(row.name));
-    const now = { ...row, ...left, group: (moved && was(moved)?.group) ?? row.group, ...(isGiven ? { name: row.others[0], others: row.others.slice(1) } : {}) };
+    // What they wrote about a group brings a row there too, and that is no change of the row.
+    const moved = its.find((one) => settled(one)?.group) ?? (bases.every(({ group }) => group !== row.group) ? its.find(({ group }) => group === row.group) : undefined);
+    const named = its.find((one) => settled(one)?.name && nameKey(one.name) === nameKey(row.name));
+    // They can have given it the name that it had, in another spelling, and then that is not among the others.
+    const name = named && (was(named)?.name ?? row.others[0]);
+    const now = { ...row, ...left, group: (moved && was(moved)?.group) ?? row.group, ...(name ? { name, others: row.others.filter((one) => nameKey(one) !== nameKey(name)) } : {}) };
     for (const one of bases) if (!wentTo.has(one)) wentTo.set(one, now);
     for (const ref of now.threads) if (!found.has(ref)) put.add(ref);
     return [now];
