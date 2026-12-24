@@ -19,11 +19,6 @@ describe('the words of a text in one line', () => {
       ['> Ship **it**\n> on Friday', 'Ship it on Friday'],
       ['Which colour?\n\n- **Blue**\n- Green\n  - dark\n  - light', 'Which colour? Blue, Green: dark, light'],
       ['Pick a plan\n1. Shop\n2. Home\n\nI wait.', 'Pick a plan: 1. Shop 2. Home. I wait.'],
-      // The numbers are those that were written, also out of order. Where all are alike, they are counted.
-      ['1. Shop\n3. Not now\n\n2. Home, on Monday', '1. Shop 3. Not now 2. Home, on Monday'],
-      ['2) Shop\n5) Home\n   1. today\n   4. on Friday', '2. Shop 5. Home: 1. today 4. on Friday'],
-      ['1. Shop\n1. Home\n1. Garden', '1. Shop 2. Home 3. Garden'],
-      ['> 1. Shop\n> 3. Home', '1. Shop 3. Home'],
       ['- [x] Write the text\n- [ ] Ask Dana', 'Write the text, Ask Dana'],
       ['Pick a plan:\n• Shop\n• Home', 'Pick a plan: Shop, Home'],
       ['| Item | Price |\n|---|--:|\n| **Tea** | `4.00` |\n| Cup | 9.00 |', 'Item, Price; Tea, 4.00; Cup, 9.00'],

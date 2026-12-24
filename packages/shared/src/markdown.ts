@@ -15,9 +15,6 @@ export interface MarkNode {
   url?: string;
   alt?: string | null;
   children?: MarkNode[];
-  /** Whether the items of a list have numbers, and the first of them. */
-  ordered?: boolean | null;
-  start?: number | null;
   /** Where it stands in the text it was read from. */
   position?: { start: { offset?: number }; end: { offset?: number } };
 }
@@ -390,21 +387,6 @@ export function settleMarks<T extends MarkNode>(root: T, source: string): T {
   return root;
 }
 
-/**
- * The number of each item of a list, as it was written. Markdown counts on from the first, and an
- * answer to questions 1 and 3 would read as one to 1 and 2. Where all items have the same number,
- * the writer left the counting to Markdown.
- */
-export function numbersOf({ start, children = [] }: MarkNode, source: string): number[] {
-  const first = start ?? 1;
-  const numbers = children.map(({ position }, index) => {
-    const at = position?.start.offset;
-    const written = at === undefined ? undefined : /^\d{1,9}(?=[.)])/u.exec(source.slice(at, at + 10))?.[0];
-    return written === undefined ? first + index : Number(written);
-  });
-  return numbers.every((number) => number === numbers[0]) ? numbers.map((_, index) => first + index) : numbers;
-}
-
 /** The tree of a text that is read for one line, or null when that takes too long. A list has many of them, so each may take less than a page. */
 function treeOf(source: string): MarkNode | null {
   const limits = markdownLimits(100_000 + 150 * source.length);
@@ -432,8 +414,7 @@ export function phrasesOf(markdown: string): Phrase[] {
   const start = markdown.slice(0, MAX_LINE_CHARS);
   // Up to a space, so that no word is cut.
   const read = start === markdown ? start : start.replace(/\s\S*$/u, '');
-  const source = MARKED.test(read) ? sourceOf(read.replace(/\r\n?/gu, '\n')) : '';
-  const tree = source ? treeOf(source) : null;
+  const tree = MARKED.test(read) ? treeOf(sourceOf(read.replace(/\r\n?/gu, '\n'))) : null;
   if (!tree) {
     const words = flat(markdown).trim();
     return words ? [{ text: words }] : [];
@@ -461,7 +442,7 @@ export function phrasesOf(markdown: string): Phrase[] {
   };
   const apart = (sign: string) => { if (gap === null || gap === ' ') gap = sign; };
   const each = (nodes: readonly MarkNode[] = [], how: Marks = {}) => { for (const node of nodes) walk(node, how); };
-  const walk = (node: MarkNode, how: Marks) => {
+  const walk = (node: MarkNode & { ordered?: boolean | null; start?: number | null }, how: Marks) => {
     switch (node.type) {
       case 'text': case 'html': return say(node.value ?? '', how);
       case 'break': return say(' ', how);
@@ -480,16 +461,14 @@ export function phrasesOf(markdown: string): Phrase[] {
         apart(' ');
         each(node.children);
         return apart(': ');
-      case 'list': {
-        const numbers = node.ordered ? numbersOf(node, source) : null;
+      case 'list':
         apart(': ');
         node.children?.forEach((item, index) => {
-          if (index > 0) apart(numbers ? ' ' : ', ');
-          if (numbers) say(`${numbers[index]}. `, {});
+          if (index > 0) apart(node.ordered ? ' ' : ', ');
+          if (node.ordered) say(`${(node.start ?? 1) + index}. `, {});
           each(item.children);
         });
         return apart('. ');
-      }
       case 'table':
         apart(': ');
         node.children?.forEach((row, index) => {

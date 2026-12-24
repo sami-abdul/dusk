@@ -31,7 +31,6 @@
 
 - [x] 5.1 A line with the number of a question shows there and lets go of its button
 - [x] 5.2 A line goes by the number that is shown, on the page and on the server
-- [x] 5.3 The conversation shows the numbers of a message as they were written
 
 ## 6. What became of a question
 
