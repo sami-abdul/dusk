@@ -1,4 +1,14 @@
+import { createHash } from 'node:crypto';
+import { listContexts } from '../../contexts/service.js';
 import type { WorkGroup } from '../../types.js';
+import { projectPlace, repositoryId, type WorkFacts } from './facts.js';
+import type { FoundList, Listed } from './look.js';
+import { namedInSettings } from './named.js';
+
+/*
+ * The found list as whatever is not on its page needs it: cards, conversations and the menu ask here which group a
+ * thread, a repository or a task is in, so that each of them stands under the same group as its workstream.
+ */
 
 /** Where the list of workstreams has a thread. */
 export interface FiledThread {
@@ -8,25 +18,178 @@ export interface FiledThread {
   workstreamId: string | null;
 }
 
-/** What has no thread of its own and still belongs to some work: the repository of a review request, a task that is due, a project to start a thread in. */
+/** Something that has no thread: a repository such as `github.com/northwind/web`, a task such as `NW-131`, or a T3 project. */
 export type FiledPlace =
   | { kind: 'repository'; key: string }
   | { kind: 'task'; tracker: 'linear' | 'plane'; key: string }
   | { kind: 't3_project'; environmentId: string; projectId: string };
 
-/** The found list, for whatever has a thread and has to know its group. It never changes: a new list brings a new one. */
+/** It never changes: a new list, or a group that the person changed, brings a new one. */
 export interface Filing {
-  /** Larger with every change after which an answer can be another one. */
+  /** Larger with every change after which an answer can be another one. It counts from the start of the server. */
   readonly version: number;
-  /** The groups of the page in its order, hidden ones too. */
+  /** The groups of the page, in its order. Hidden ones too. */
   readonly groups: readonly Pick<WorkGroup, 'id' | 'name' | 'hidden'>[];
-  /** The group that all work of a group went to that left the list, by the ID of the one that left. */
+  /** For a group that left the list, the one that all of its workstreams went to. */
   readonly went: Readonly<Record<string, string>>;
   /**
-   * The group of a thread, by its machine and its ID there. Null when the list has it nowhere, so that the patterns of the settings
-   * file decide as before. Undefined as long as nobody can say, since its machine sent no threads since the start.
+   * The group of a thread, by its machine and its ID there. Null when the list has it nowhere, so that the patterns of the
+   * settings file decide. Undefined while nobody can say: its machine sent no threads since the start, or it came after the last
+   * look and its project is in no one group.
    */
   groupOf(environmentId: string, threadId: string): FiledThread | null | undefined;
-  /** The one group that all of a place is in. Null when it is in none or in several, and undefined as long as nobody can say. */
   groupOfPlace(place: FiledPlace): string | null | undefined;
+}
+
+/** Null when these are of several groups, and undefined when there are none. */
+function onlyOne(groups: Iterable<string>): string | null | undefined {
+  const all = new Set(groups);
+  return all.size > 1 ? null : [...all][0];
+}
+
+type Maybe<T> = T | null | undefined;
+
+/** What one list says of every thread, place and task that it knows. */
+class Filed {
+  readonly threads = new Map<string, FiledThread | null>();
+  readonly places = new Map<string, string | null>();
+  readonly tasks = new Map<string, string | null>();
+  /** The threads that the look knew of, and the place of each project. */
+  readonly seen = new Set<string>();
+  readonly projects = new Map<string, string>();
+  readonly rest: FiledThread | null;
+  private readonly groupsAt: ReadonlyMap<string, readonly { id: string; group: string }[]>;
+
+  /** `list` is null until the first look after a start. Then only the rows that were kept say something. */
+  constructor(rows: readonly Listed[], private readonly list: FoundList | null, before: ReadonlyMap<string, FiledThread | null>) {
+    this.rest = list?.rest ? { groupId: list.rest, workstreamId: null } : null;
+    this.groupsAt = Map.groupBy(rows.flatMap(({ one }) => one.places.map(({ id }) => ({ id, group: one.group }))), ({ id }) => id);
+    for (const { one, share } of rows) {
+      for (const ref of new Set([...one.threads, ...share.threads.map((thread) => thread.ref)])) {
+        // One that works on two workstreams stays with the one that it was filed under.
+        if (!this.threads.has(ref) || before.get(ref)?.workstreamId === one.id) this.threads.set(ref, { groupId: one.group, workstreamId: one.id });
+      }
+    }
+    for (const place of new Set([...this.groupsAt.keys(), ...list?.work.places.keys() ?? []])) {
+      const group = this.placeOf(place);
+      if (group !== undefined) this.places.set(place, group);
+    }
+    if (list) this.fileTheRest(list, rows);
+  }
+
+  private fileTheRest({ facts, work, heads }: FoundList, rows: readonly Listed[]) {
+    for (const { environmentId, projects, threads } of facts.machines) {
+      for (const project of projects) this.projects.set(`${environmentId}:${project.id}`, projectPlace(environmentId, project));
+      for (const { id } of threads) this.seen.add(`${environmentId}:${id}`);
+    }
+    const isIn = (ref: string | null) => {
+      const filed = this.threads.get(ref ?? '');
+      return filed && filed !== this.rest ? filed : undefined;
+    };
+    const inGroup = (groupId: Maybe<string>) => (groupId ? { groupId, workstreamId: null } : undefined);
+    // The threads that others work for first, since those go by them.
+    for (const { ref, leader, place } of [...work.threads.values()].sort((a, b) => Number(a.leader !== null) - Number(b.leader !== null))) {
+      const filed = isIn(ref) ?? isIn(leader) ?? inGroup(heads.get(ref) ?? heads.get(leader ?? '')) ?? inGroup(this.places.get(place ?? '')) ?? this.rest;
+      if (!this.threads.has(ref)) this.threads.set(ref, filed);
+    }
+    const holding = Map.groupBy(rows.flatMap(({ one, share }) => share.tasks.map(({ id }) => ({ id, group: one.group }))), ({ id }) => id);
+    for (const { id, tracker, issue, place } of work.tasks.values()) {
+      const held = onlyOne(holding.get(id)?.map((one) => one.group) ?? []);
+      const group = held === undefined ? this.places.get(place) ?? null : held;
+      const key = `${tracker}:${issue.issueKey.toUpperCase()}`;
+      // Two accounts of a tracker can each have an `APP-12`.
+      this.tasks.set(key, this.tasks.has(key) && this.tasks.get(key) !== group ? null : group);
+    }
+  }
+
+  /** What the settings file or the person says of the place itself, then the workstreams there, and then what only hints at a group. */
+  private placeOf(id: string): Maybe<string> {
+    const place = this.list?.work.places.get(id);
+    const here = onlyOne(this.groupsAt.get(id)?.map(({ group }) => group) ?? []);
+    if (!this.list || !place) return here;
+    const { ids, homes, rest, facts } = this.list;
+    const [scope, entity] = [place.scope, { id: id.split(':').slice(2).join(':'), name: place.name }];
+    const named = place.picked ?? (place.kind === 'repository' ? contextNaming(facts, { repository: place.name }) : scope && contextNaming(facts, { scope, entity }));
+    if (named) return named;
+    if (here !== undefined) return here;
+    const home = homes.get(id);
+    return ids.get(place.setting ?? '') ?? (home === rest ? null : home) ?? null;
+  }
+}
+
+/** The group whose entry in the settings file names this very repository or project. */
+function contextNaming({ workspaces }: Pick<WorkFacts, 'workspaces'>, one: Parameters<typeof namedInSettings>[1]): string | undefined {
+  const workspace = namedInSettings(workspaces, one);
+  return workspace && listContexts(workspaces).find(({ workspaceIds }) => workspaceIds.includes(workspace.id))?.id;
+}
+
+export interface ToFile {
+  rows: readonly Listed[];
+  list: FoundList | null;
+  groups: Filing['groups'];
+  went: Filing['went'];
+}
+
+/** Hands out the filing of the newest list, and says when an answer of it can be another one. */
+export class Filer {
+  private filed = new Filed([], null, new Map());
+  private of: Pick<ToFile, 'rows' | 'list'> = { rows: [], list: null };
+  private said = '';
+  private current!: Filing;
+
+  constructor(private readonly facts: () => Pick<WorkFacts, 'workspaces'>, private readonly placeOf: (environmentId: string, threadId: string) => string | null) {
+    this.renew({ groups: [], went: {} });
+  }
+
+  get filing(): Filing {
+    return this.current;
+  }
+
+  /** Whether an answer can be another one now. */
+  file({ rows, list, groups, went }: ToFile): boolean {
+    if (rows !== this.of.rows || list !== this.of.list) {
+      this.filed = new Filed(rows, list, this.filed.threads);
+      this.of = { rows, list };
+    }
+    const { threads, places, tasks, rest, seen } = this.filed;
+    const shown = groups.map(({ id, name, hidden }) => ({ id, name, hidden }));
+    const away = list && [[...list.away.machines], [...list.away.tools]];
+    const said = createHash('sha1').update(JSON.stringify([shown, went, rest, away, [...threads], [...places], [...tasks], [...seen]])).digest('hex');
+    if (said === this.said) return false;
+    this.said = said;
+    this.renew({ groups: shown, went });
+    return true;
+  }
+
+  private renew({ groups, went }: Pick<Filing, 'groups' | 'went'>) {
+    const { threads, places, tasks, seen, projects, rest } = this.filed;
+    const { list } = this.of;
+    const [facts, placeOf] = [this.facts, this.placeOf];
+    // "Personal" of a fresh copy can be the group of all the rest and still have left the list, and then nobody finds anything there.
+    const there = new Set(groups.map(({ id }) => id));
+    const inList = (filed: FiledThread | null) => (filed && there.has(filed.groupId) ? filed : null);
+    /** Of what the list does not know: nobody can say as long as one of those that could know it sent nothing. */
+    const notKnown = (isAway: (list: FoundList) => boolean) => (!list || isAway(list) ? undefined : null);
+    const groupAt = (place: FiledPlace): Maybe<string> => {
+      if (place.kind === 'task') return tasks.get(`${place.tracker}:${place.key.toUpperCase()}`) ?? notKnown(({ away }) => away.tools.has(place.tracker));
+      if (place.kind === 't3_project') return places.get(projects.get(`${place.environmentId}:${place.projectId}`) ?? projectPlace(place.environmentId, { id: place.projectId, repository: null }));
+      const id = repositoryId(place.key);
+      if (places.has(id)) return places.get(id);
+      return contextNaming(facts(), { repository: place.key.split('/').slice(1).join('/') }) ?? notKnown(({ away }) => away.machines.size > 0 || away.tools.has('github'));
+    };
+    this.current = {
+      version: (this.current?.version ?? 0) + 1, groups, went,
+      groupOf(environmentId, threadId) {
+        const ref = `${environmentId}:${threadId}`;
+        const known = threads.get(ref);
+        if (known !== undefined) return inList(known);
+        const groupId = places.get(placeOf(environmentId, threadId) ?? '');
+        return groupId && there.has(groupId) ? { groupId, workstreamId: null } : seen.has(ref) ? inList(rest) : undefined;
+      },
+      groupOfPlace(place) {
+        const group = groupAt(place);
+        return group && !there.has(group) ? null : group;
+      },
+    };
+  }
 }

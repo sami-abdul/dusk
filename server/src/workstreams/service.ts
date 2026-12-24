@@ -348,6 +348,8 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     latest: async () => current() ?? get(),
     /** The same without asking. */
     held: () => current() ?? unread(),
+    /** The logins that GitHub knows the person by, as far as the last reads said. */
+    logins: () => [...new Set([...previousPrs, ...previous.get('github')?.prs ?? []].flatMap(({ viewerLogin }) => viewerLogin?.trim() || []))],
     /**
      * Whether a source that failed with nothing cached is still waiting out its retry. Only a
      * person's refresh asks the trackers before then; the server's own schedule waits.

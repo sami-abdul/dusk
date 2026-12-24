@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
 import type { Store } from '../../db.js';
 import { listContexts } from '../../contexts/service.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
@@ -6,8 +5,14 @@ import type {
   DismissedWorkstream, FoundWorkstream, FoundWorkstreamDetail, RuntimeConfig, TrackerReading, WorkGroup, WorkGroupChange, WorkGroupDetail,
   WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
 } from '../../types.js';
+import { personToday } from '../../person-time.js';
 import type { SourceSnapshot } from '../service.js';
-import type { Filing } from './filing.js';
+import { Filer, type Filing } from './filing.js';
+import { Finder } from './finder.js';
+import { People } from './people.js';
+import { detailOf, looseOf, showRows } from './shown.js';
+import { hasOwnWorkspaces, type WorkSource } from './source.js';
+import type { Now } from './standing.js';
 import { FoundStore } from './store.js';
 
 export interface FoundDependencies {
@@ -22,12 +27,17 @@ export interface FoundDependencies {
     /** Reads them again unless the last read still counts. */
     read: () => Promise<unknown>;
   };
+  /** What the machines, the tools and the Inbox know of the person's work. */
+  source: WorkSource;
+  /** Waits as long as this at most for machines that are about to send their threads. */
+  settled?: (ms: number) => Promise<void>;
   /** Tells every open window that the list changed. */
   announce?: (event: WorkstreamsFoundEvent) => void;
-  /** `filing` gives another list, so that everything else can stand in another group. */
-  refiled?: () => void;
   /** A group was hidden or shown, which changes what every other screen shows. */
   visibilityChanged?: () => void;
+  /** `filing()` answers otherwise from now on. Called once for each new version of it. */
+  refiled?: () => void;
+  warn?: (err: unknown) => void;
 }
 
 /** Something the person asked about that another window, or a later look, took out of the list. */
@@ -48,20 +58,35 @@ function checkContext(stored: string | null, { context, contextWas }: Pick<WorkG
   throw new ChangedMeanwhileError('Another window changed this text while you wrote. Yours was not saved.');
 }
 
-/** News comes in bursts, such as a machine's first list. The list is looked at once for each. */
-const LOOK_AGAIN_MS = 1_000;
+const nobody = new People([]);
 
 /** Knows what the person is working on, and keeps what they changed about it. */
 export class FoundWorkstreams {
   private readonly saved: FoundStore;
+  private readonly finder: Finder;
+  private readonly filer: Filer;
   /** The list as open windows last heard of it, to tell them only of a change. */
   private told = '';
-  private filed: Filing = { version: 0, groups: [], went: {}, groupOf: () => null, groupOfPlace: () => null };
-  private looking?: NodeJS.Timeout;
-  private stopped = false;
 
   constructor(private readonly deps: FoundDependencies) {
     this.saved = new FoundStore(deps.store);
+    this.finder = new Finder({
+      source: deps.source, saved: this.saved, read: () => deps.tools.read(), settled: deps.settled, warn: deps.warn,
+      changed: () => this.announce(), news: () => this.tell(),
+      shown: () => new Map(this.workstreams().map((row) => [row.id, row])), groups: () => this.groups().map(({ id }) => id),
+    });
+    this.filer = new Filer(() => deps.config, deps.source.placeOf);
+    this.file();
+  }
+
+  /** Finds the person's work by itself from now on, and goes on with every change of it. */
+  start(): void {
+    this.finder.start();
+  }
+
+  /** The group of each thread, repository and task, for the Inbox and every other place that shows one. */
+  filing(): Filing {
+    return this.filer.filing;
   }
 
   answer(): WorkstreamsAnswer {
@@ -77,19 +102,21 @@ export class FoundWorkstreams {
   }
 
   detail(id: string): FoundWorkstreamDetail {
-    return { ...this.require(id), waits: [], tasks: [], pullRequests: [] };
+    const row = this.require(id);
+    return { ...row, ...detailOf(this.finder.rows.find(({ one }) => one.id === id)!.share, this.now()) };
   }
 
   /** What belongs to a group and to none of its workstreams. */
   groupDetail(id: string): WorkGroupDetail {
     const group = this.groups().find((one) => one.id === id);
     if (!group) throw goneGroup();
-    return { ...group, waits: [], tasks: [], pullRequests: [] };
+    return { ...group, ...detailOf(looseOf(this.finder.list, id), this.now()) };
   }
 
   /** Looks again. It returns at once, and open windows hear how far it is. */
   find(): WorkstreamsChanged {
-    return this.answer();
+    this.finder.find();
+    return this.changed();
   }
 
   change(id: string, _change: WorkstreamChange): WorkstreamsChanged {
@@ -143,53 +170,60 @@ export class FoundWorkstreams {
     return this.changed();
   }
 
-  /** The list, for whatever has a thread and has to know its group. */
-  filing(): Filing {
-    const groups = this.groups().map(({ id, name, hidden }) => ({ id, name, hidden }));
-    if (!isDeepStrictEqual(groups, this.filed.groups)) this.filed = { ...this.filed, version: this.filed.version + 1, groups };
-    return this.filed;
-  }
-
   /** Tells the open windows that something outside changed the list, such as a group hidden in Settings. */
   announce(): void {
-    const answer = this.answer();
-    this.told = JSON.stringify(answer);
-    const { version } = this.filed;
-    if (this.filing().version !== version) this.deps.refiled?.();
-    this.deps.announce?.({ state: answer.finding.state });
+    this.file(this.deps.refiled);
+    this.tell(true);
   }
 
   /** To call on any news from the machines, the Inbox or the tools. Open windows hear of it when it changed the list. */
   noticed(): void {
-    if (this.stopped) return;
-    this.looking ??= setTimeout(() => {
-      this.looking = undefined;
-      if (JSON.stringify(this.answer()) !== this.told) this.announce();
-    }, LOOK_AGAIN_MS).unref();
+    this.finder.noticed();
   }
 
   /** To call before the store closes. A read of the tools may still end after it. */
   stop(): void {
-    this.stopped = true;
-    clearTimeout(this.looking);
+    this.finder.stop();
+  }
+
+  private tell(always = false): void {
+    const answer = this.answer();
+    const said = JSON.stringify(answer);
+    if (said === this.told && !always) return;
+    this.told = said;
+    this.deps.announce?.({ state: answer.finding.state });
+  }
+
+  private file(done?: () => void): void {
+    const { rows, list, went } = this.finder;
+    if (this.filer.file({ rows, list, went, groups: this.groups() })) done?.();
+  }
+
+  private now(): Now {
+    const { list } = this.finder;
+    return { me: list?.facts.me ?? { names: [], logins: [] }, people: list?.people ?? nobody, now: Date.now(), today: personToday() };
   }
 
   private configured() {
     return listContexts(this.deps.config.workspaces);
   }
 
-  /** The groups of the settings file first, in its order, then those that were found or made. */
+  /**
+   * The groups of the settings file first, in its order, then those that were found or made. What the person named or wrote
+   * about stays, and a found one that nothing is in goes. "Work" and "Personal" of a fresh copy give way to the first found ones.
+   */
   private groups(): WorkGroup[] {
+    const { loose } = this.finder;
     const stored = this.saved.groups();
     const hidden = this.saved.hiddenGroups();
-    const given = new Map(stored.map((group) => [group.id, group]));
-    const configured = this.configured().map(({ id, label }) => ({ id, name: given.get(id)?.givenName ?? label, context: given.get(id)?.context ?? null }));
-    const own = stored.flatMap(({ id, configured: named, foundName, givenName, context }) => {
-      const name = givenName ?? foundName;
-      return named || !name ? [] : [{ id, name, context }];
-    });
-    return [...configured, ...own].map((group) => ({
-      ...group, hidden: hidden.has(group.id), loose: { tasks: 0, pullRequests: 0 },
+    const known = new Map(stored.map((group) => [group.id, group]));
+    const isTouched = (id: string) => hidden.has(id) || known.get(id)?.givenName != null || known.get(id)?.context != null;
+    const found = stored.filter(({ id, configured }) => !configured && (loose.has(id) || (known.get(id)!.givenName ?? known.get(id)!.context) !== null))
+      .map(({ id, givenName, foundName }) => ({ id, name: givenName ?? foundName ?? '' }));
+    const gives = !hasOwnWorkspaces(this.deps.config) && found.some(({ id }) => loose.has(id));
+    const configured = this.configured().filter(({ id }) => !gives || loose.has(id) || isTouched(id)).map(({ id, label }) => ({ id, name: known.get(id)?.givenName ?? label }));
+    return (gives ? [...found, ...configured] : [...configured, ...found]).map(({ id, name }) => ({
+      id, name, hidden: hidden.has(id), context: known.get(id)?.context ?? null, loose: loose.get(id) ?? { tasks: 0, pullRequests: 0 },
     }));
   }
 
@@ -199,7 +233,11 @@ export class FoundWorkstreams {
   }
 
   private workstreams(): FoundWorkstream[] {
-    return [];
+    const { rows, list } = this.finder;
+    const groups = this.groups();
+    const there = new Set(groups.map(({ id }) => id));
+    // The settings file can lose a group while the machine is off that has its work. Nothing is lost for that.
+    return showRows(rows, list, this.deps.source.asks(), this.now()).map((row) => (there.has(row.groupId) ? row : { ...row, groupId: groups[0]?.id ?? row.groupId }));
   }
 
   private dismissed(): DismissedWorkstream[] {
@@ -207,10 +245,10 @@ export class FoundWorkstreams {
   }
 
   private finding(): WorkstreamsFinding {
-    // One that went away after it sent its threads still has them in the list.
+    // One that went away after it sent its threads still says how they are.
     const missing = this.deps.machines()
       .filter(({ state, arrived }) => state !== 'read' && state !== 'off' && !arrived).map(({ label }) => label);
-    return { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, missing };
+    return { ...this.finder.finding, missing };
   }
 
   private require(id: string): FoundWorkstream {
