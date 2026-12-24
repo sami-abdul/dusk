@@ -5048,6 +5048,9 @@ export function isOver(ask: Pick<EvaluatedThreadAsk, 'kind' | 'block' | 'items'>
     item.hasDefault && (item.deadlinePkt === 'Now' || Date.parse(item.deadlineAt ?? '') <= atMs));
 }
 
+/** Whether T3's scheduler sent this prompt. T3 names the person who made the schedule as its author. */
+export const isScheduledPrompt = (messageId: string): boolean => messageId.startsWith('scheduled-task-message:');
+
 interface EvaluateT3ThreadAsksArgs extends ThreadReadingRules {
   threadId: string;
   threadTitle?: string;
@@ -5060,11 +5063,10 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const { threadId, messages, dispatches, storedCards, doneRuleFrom = Infinity } = args;
   const threadTitle = args.threadTitle ?? threadId;
 
-  // T3 can name a person as the author of a prompt that its scheduler sends.
   const operatorTurn = (i: number) =>
     messages[i].role === 'user' &&
     (messages[i].created_by === 'user' || dispatches.has(i)) &&
-    !(/^scheduled-task-message:/.test(messages[i].message_id) && Date.parse(messages[i].created_at) >= doneRuleFrom);
+    !(isScheduledPrompt(messages[i].message_id) && Date.parse(messages[i].created_at) >= doneRuleFrom);
   const operatorText = (i: number) =>
     (messages[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*[^\n\]]+\](?:\r?\n)+/i, '');
 

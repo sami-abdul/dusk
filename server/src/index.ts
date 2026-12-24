@@ -3579,7 +3579,10 @@ export async function createApp(opts?: {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
       resolutionNote,
     });
-    if (isClosed(card.status) !== isClosed(body.status)) store.movedByHand([card.id]);
+    if (isClosed(card.status) !== isClosed(body.status)) {
+      store.movedByHand([card.id]);
+      environments.cardsMoved();
+    }
     store.reconcileWorkstreamsFromOpenCards();
 
     if (createdRuleId) {
@@ -3629,6 +3632,7 @@ export async function createApp(opts?: {
     if (!res) {
       return reply.code(409).send({ error: 'One or more cards changed. Refresh before updating the batch.' });
     }
+    environments.cardsMoved();
 
     if (res.updatedIds.length === 0) {
       return reply.code(404).send({ error: 'No matching cards found' });
@@ -3674,6 +3678,7 @@ export async function createApp(opts?: {
     // Undoing a snooze neither closes nor opens a card, so its draft stays as it is.
     const closedNow = closedCards();
     store.movedByHand(body.entries.map((e) => e.id).filter((id) => closedBefore.has(id) !== closedNow.has(id)));
+    environments.cardsMoved();
 
     if (restoredCount === 0 && skippedCount === 0) {
       return reply.code(404).send({ error: 'No matching cards found to restore' });

@@ -70,12 +70,12 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     /** The row of the list has a shape that this Dusk does not know. */
     unreadable: false,
   };
-  const say = (role: Said['role'], text: string, { id: messageId = randomUUID() as string, by = role === 'user' ? 'user' : 'agent' } = {}) => {
+  const say = (role: Said['role'], text: string, { id: messageId = randomUUID() as string, by = role === 'user' ? 'user' : 'agent', to = '' } = {}) => {
     const now = at(++minute);
     if (role === 'user') {
       runs.push({ id: 'run-' + minute, status: state.busy ? 'queued' : state.works ? 'running' : 'completed', startedAt: state.busy ? null : now, userMessageId: messageId });
     } else if (!state.busy) for (const run of runs) run.status = 'completed';
-    const run = role === 'user' ? runs.at(-1)! : runs.findLast((one) => one.startedAt)!;
+    const run = role === 'user' ? runs.at(-1)! : runs.find((one) => one.userMessageId === to) ?? runs.findLast((one) => one.startedAt)!;
     messages.push({ id: messageId, role, text, createdBy: by, createdAt: now, updatedAt: now, streaming: false, runId: run.id });
     state.updatedAt = now;
     return messageId;
@@ -85,10 +85,13 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   const thread = () => ({
     createdBy: 'user', creationSource: 'web', id: 'thread-1', projectId: 'project-1', title: state.title, providerInstanceId: 'claudeAgent',
     modelSelection: { instanceId: 'claudeAgent', model: 'model-1' }, lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: 'thread-1' },
-    forkedFrom: null, latestRunId: runs.at(-1)!.id, activeRunId: null, status: state.pending ? 'waiting' : 'completed', pendingRuntimeRequest: state.pending,
+    forkedFrom: null, latestRunId: runs.at(-1)!.id, activeRunId: null, pendingRuntimeRequest: state.pending,
+    status: state.pending ? 'waiting' : runs.at(-1)!.status === 'failed' ? 'failed' : 'completed',
     latestVisibleMessage: null, createdAt: at(0), updatedAt: state.updatedAt, archivedAt: state.archivedAt, settledAt: null, snoozedUntil: null, deletedAt: null,
   });
-  const row = () => ({ ...thread(), latestUserAuthoredMessageAt: messages.findLast((m) => m.createdBy === 'user')?.createdAt ?? null,
+  const SCHEDULED = 'scheduled-task-message:';
+  const row = () => ({ ...thread(),
+    latestUserAuthoredMessageAt: messages.findLast((m) => m.createdBy === 'user' && !m.id.startsWith(SCHEDULED))?.createdAt ?? null,
     ...(state.unreadable && { status: { of: 'a newer T3' } }) });
   const read = () => {
     const shown = state.hidesNewest ? messages.slice(0, -1) : messages;
@@ -164,10 +167,14 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   return {
     id, askId, state, stop, start: () => listen(port), finish: () => finish(), origin: 'http://127.0.0.1:' + port,
     session: { token, scopes: state.scopes, expiresAt: Date.now() + 3_600_000 },
-    /** The agent writes, and the thread list says that the thread changed. */
-    agent(text: string) { const messageId = say('assistant', text); update(); return messageId; },
+    /** The agent writes, and the thread list says that the thread changed. `to`: the message whose run it does so in. */
+    agent(text: string, to?: string) { const messageId = say('assistant', text, { to }); update(); return messageId; },
     /** The agent of another thread writes to this one, as `t3 thread send` does. */
     otherAgent(text: string) { const messageId = say('user', text, { by: 'agent' }); update(); return messageId; },
+    /** T3's scheduler sends the prompt of a schedule that a person made. Its list does not count that as their message. */
+    scheduled(text: string) { const messageId = say('user', text, { id: SCHEDULED + randomUUID() }); update(); return messageId; },
+    /** The run that the thread is on, or was on last, ends with an error and without a word. */
+    fails() { runs.at(-1)!.status = 'failed'; state.updatedAt = at(++minute); update(); },
     /** The agent goes on for so many messages, and only then the list says that the thread changed. */
     goesOn(count: number) { for (let i = 1; i <= count; i++) say('assistant', `Still at it, step ${i}.`); update(); },
     /** A message that was there already says something else from now on, under the same ID. */
@@ -206,12 +213,12 @@ export function command(script: string) {
   return { cli, sent: () => (existsSync(log) ? readFileSync(log, 'utf8').trimEnd().split('\n') : []) };
 }
 
-/** Pairs with a T3, or pairs again. `history`: it is this device's own. `scopes`: what the code allows. */
-export function pair(t3: FakeT3, dbPath: string, { history = false, scopes = t3.session.scopes } = {}) {
+/** Pairs with a T3, or pairs again. `history`: it is this device's own. `scopes`: what the code allows. `addedAt`: when that was. */
+export function pair(t3: FakeT3, dbPath: string, { history = false, scopes = t3.session.scopes, addedAt = at(0) } = {}) {
   const seed = new Store(dbPath);
   const machine: Environment = {
     id: t3.id, name: t3.id[0].toUpperCase() + t3.id.slice(1), kind: 'desktop', preferredRoute: null, activeRoute: null, enabled: true,
-    localFallback: history, linkOut: 'app', addedAt: at(0), t3Version: null, switchedAt: 0,
+    localFallback: history, linkOut: 'app', addedAt, t3Version: null, switchedAt: 0,
     routes: [{ kind: 'local', origin: t3.origin, latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
   };
   new EnvironmentStore(seed.db, dbPath).pair(machine, 'local', { ...t3.session, scopes });
@@ -247,7 +254,7 @@ esac
     writeFileSync(path.join(data, 'environment-id'), t3.id);
     writeFileSync(path.join(data, 'statev2.sqlite'), '');
   }
-  const { app, store } = await createApp({ dbPath, disableTimer: true, configOverride: {
+  const { app, store, environments } = await createApp({ dbPath, disableTimer: true, configOverride: {
     t3EnvironmentId: own ? t3.id : 'this-device', t3DataDir: own ? data : path.join(none, 'userdata'), t3CliBin: cli,
     t3HistoryBin: reads ? reader : 'missing-reader', apiToken: null,
     vaultDir: none, wattsonDir: kit, linearEnvFile: none, planeEnvFile: none, excludeThreadTitlePatterns: [],
@@ -272,7 +279,7 @@ esac
   /** Turns the machine off or on in Connections. */
   const turn = (enabled: boolean) => app.inject({ method: 'PATCH', url: `/api/environments/${t3.id}`, payload: { enabled } });
   if (!asleep) await online();
-  return { app, store, post, online, status, linked, shows, turn, close, dbPath };
+  return { app, store, environments, post, online, status, linked, shows, turn, close, dbPath };
 }
 export type Inbox = Awaited<ReturnType<typeof startInbox>>;
 

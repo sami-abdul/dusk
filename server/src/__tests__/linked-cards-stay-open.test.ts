@@ -1,0 +1,316 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Store } from '../db.js';
+import { extractValidAnsweredDecisions } from '../services/decisions.js';
+import type { InboxCard } from '../types.js';
+import { at, cleanUp, fakeT3, folder, later, NEEDS, pair, startInbox, type FakeT3, type Inbox } from './fixtures/one-thread.js';
+
+afterEach(cleanUp);
+
+const COLOUR = 'Pick a colour';
+const block = (state: string, ask = 'none', byDefault = 'none') => `${state}\nNeeds operator: ${ask}\nDefault: ${byDefault}`;
+const DONE = `All set.\n\n${block('DONE')}`;
+const RUNNING = `Still at it.\n\n${block('RUNNING')}`;
+const THREE = `Three things are yours.\n\n${block('NEEDS YOU', '1. Pick a colour 2. Pick a size 3. Pick a font', '1. use blue 2. use large 3. use sans')}`;
+
+const cardOf = (inbox: Inbox, ask: string): InboxCard => inbox.store.getCardByAsk('@studio/thread-1', ask)!;
+const post = (inbox: Inbox, card: InboxCard, route: string, body: object) =>
+  inbox.post(`/api/cards/${encodeURIComponent(card.id)}/${route}`, { expectedAskMessageId: card.askMessageId, ...body });
+const answer = async (inbox: Inbox, ask: string, message: string, extra: object = {}) =>
+  expect(await post(inbox, cardOf(inbox, ask), 'reply', { message, clientRequestId: randomUUID(), ...extra })).toMatchObject({ status: 200, ok: true });
+
+/**
+ * Dusk, linked to Studio, where one thread asks for something. `rule` is when this inbox first ran with the
+ * rule of today, and `addedAt` when a person connected Studio. Both are before all that is said, unless a test
+ * says otherwise.
+ */
+async function studio({ text = NEEDS(COLOUR), rule = '2026-01-01T00:00:00.000Z', addedAt = at(0), before = (_t3: FakeT3): unknown => {} } = {}) {
+  const t3 = await fakeT3('studio', COLOUR, text);
+  before(t3);
+  const dbPath = path.join(folder(), 'inbox.sqlite');
+  pair(t3, dbPath, { addedAt });
+  const seed = new Store(dbPath);
+  seed.setMeta('done_rule_from', rule);
+  seed.close();
+  const inbox = await startInbox(t3, { dbPath });
+  return { t3, inbox };
+}
+
+/** Dusk has read so many messages of the agent after this question, whose card is open all the same. */
+const waits = (inbox: Inbox, ask: string, after: number) => vi.waitFor(() =>
+  expect(cardOf(inbox, ask)).toMatchObject({ status: 'open', buriedTurns: after }), { timeout: 5000 });
+const closes = (inbox: Inbox, ask: string, note: string) => vi.waitFor(() =>
+  expect(cardOf(inbox, ask)).toMatchObject({ status: 'done', resolutionNote: note }), { timeout: 5000 });
+
+/** Every look that Dusk takes by itself: at T3's list, at the thread, and at the cards. */
+async function looks(t3: FakeT3, inbox: Inbox) {
+  t3.update();
+  await later();
+  await inbox.online();
+  await later();
+  await inbox.environments.checkLocal();
+}
+
+describe('a DONE closes only the card it answers, on a linked machine too', { timeout: 60_000 }, () => {
+  it.each<[string, (t3: FakeT3, inbox: Inbox) => unknown, number]>([
+    ['a note of another agent', (t3) => { t3.otherAgent('The logo is ready.'); t3.agent(DONE); }, 1],
+    ['a prompt of a schedule', (t3) => { t3.scheduled('Write the report of today.'); t3.agent(DONE); }, 1],
+    ['a question back', async (t3, inbox) => { await answer(inbox, t3.askId, 'What does it look like now?', { markDone: false }); t3.agent(DONE); }, 1],
+    ['several others in turn', (t3) => { for (let i = 0; i < 3; i++) { t3.otherAgent(`Note ${i}.`); t3.agent(DONE); } }, 3],
+  ])('keeps the question when the agent is done with %s, and takes the answer', async (_what, happens, after) => {
+    const { t3, inbox } = await studio();
+    await inbox.shows(COLOUR);
+    await happens(t3, inbox);
+    await waits(inbox, t3.askId, after);
+    await looks(t3, inbox);
+    expect(cardOf(inbox, t3.askId).status).toBe('open');
+    await answer(inbox, t3.askId, 'Blue');
+    // The agent went on, so the answer says which question it is for.
+    expect(t3.answers().at(-1)).toBe(`[Re: ${COLOUR}]\n\nBlue`);
+    t3.agent(DONE);
+    await looks(t3, inbox);
+    expect(cardOf(inbox, t3.askId)).toMatchObject({ status: 'done', resolutionNote: 'Blue' });
+  });
+
+  it('keeps the third of three questions when two were answered in a row, also over a restart between the two DONEs', async () => {
+    const { t3, inbox: first } = await studio({ text: THREE });
+    await vi.waitFor(() => expect(cardOf(first, t3.askId)?.status).toBe('open'), { timeout: 5000 });
+    const choose = async (inbox: Inbox, index: number, overrideText: string) => {
+      const card = cardOf(inbox, t3.askId);
+      const prior = extractValidAnsweredDecisions(card)[index]?.answeredAt ?? null;
+      const sent = await post(inbox, card, 'decide', { clientRequestId: randomUUID(),
+        decisions: [{ index, choice: 'override', overrideText, expectedAsk: card.items[index].ask, expectedPriorAnsweredAt: prior }] });
+      expect(sent).toMatchObject({ status: 200, ok: true });
+      return sent;
+    };
+    expect((await choose(first, 0, 'Red')).allResolved).toBe(false);
+    expect((await choose(first, 1, 'Small')).allResolved).toBe(false);
+    const [colour, size] = t3.answerIds();
+    t3.agent(DONE, colour);
+    await waits(first, t3.askId, 1);
+    await first.close();
+    const again = await startInbox(t3, { dbPath: first.dbPath });
+    t3.agent(DONE, size);
+    await waits(again, t3.askId, 2);
+    await looks(t3, again);
+    const card = cardOf(again, t3.askId);
+    expect([card.status, Object.keys(extractValidAnsweredDecisions(card))]).toEqual(['open', ['0', '1']]);
+    expect((await choose(again, 2, 'Serif')).allResolved).toBe(true);
+    expect(cardOf(again, t3.askId).status).toBe('done');
+    expect(t3.answers()).toEqual([expect.stringContaining('Red'), expect.stringContaining('Small'), expect.stringContaining('Serif')]);
+  });
+
+  it('keeps the question while the agent goes on with it unanswered', async () => {
+    const { t3, inbox } = await studio();
+    await inbox.shows(COLOUR);
+    t3.agent(RUNNING);
+    await waits(inbox, t3.askId, 1);
+    t3.otherAgent('The logo is ready.');
+    t3.agent(RUNNING);
+    await waits(inbox, t3.askId, 2);
+  });
+
+  it('keeps it in a thread that goes on so far that a read holds the question no more', async () => {
+    const { t3, inbox } = await studio();
+    await inbox.shows(COLOUR);
+    t3.state.window = 3;
+    for (let i = 0; i < 4; i++) { t3.otherAgent(`Note ${i}.`); t3.agent(DONE); }
+    await looks(t3, inbox);
+    expect(cardOf(inbox, t3.askId)).toMatchObject({ status: 'open', buriedTurns: expect.any(Number) });
+    expect(cardOf(inbox, t3.askId).buriedTurns).toBeGreaterThan(0);
+  });
+
+  it.each<[string, string, (t3: FakeT3) => void]>([
+    ['asked and was done in one go', NEEDS(COLOUR), (t3) => { t3.agent(DONE); }],
+    ['went on by itself after the default was due', `Ready.\n\n${block('NEEDS YOU', COLOUR, 'use blue at 14:03 PKT')}`,
+      (t3) => { t3.otherAgent('Go on.'); t3.agent(DONE); }],
+    ['asks something else', NEEDS(COLOUR), (t3) => { t3.otherAgent('Go on.'); t3.agent(NEEDS('Pick a size')); }],
+  ])('closes the question when the agent %s', async (_what, text, happens) => {
+    const { t3, inbox } = await studio({ text });
+    await vi.waitFor(() => expect(cardOf(inbox, t3.askId)?.status).toBe('open'), { timeout: 5000 });
+    happens(t3);
+    await closes(inbox, t3.askId, 'superseded_in_t3');
+    await looks(t3, inbox);
+    expect(cardOf(inbox, t3.askId).status).toBe('done');
+  });
+
+  it('keeps a question whose default was due when the DONE answers a question back', async () => {
+    const { t3, inbox } = await studio({ text: `Ready.\n\n${block('NEEDS YOU', COLOUR, 'use blue at 14:03 PKT')}` });
+    await vi.waitFor(() => expect(cardOf(inbox, t3.askId)?.status).toBe('open'), { timeout: 5000 });
+    await answer(inbox, t3.askId, 'What does it look like now?', { markDone: false });
+    t3.agent(DONE);
+    await waits(inbox, t3.askId, 1);
+  });
+
+  it('reads what was written before the first start with this rule by the old one, so nothing comes back with the update', async () => {
+    const { t3, inbox } = await studio({ rule: at(100), before: (one) => { one.otherAgent('Go on.'); one.agent(DONE); } });
+    await looks(t3, inbox);
+    expect(await inbox.linked()).toEqual([]);
+    const size = t3.agent(NEEDS('Pick a size'));
+    await inbox.shows('Pick a size');
+    t3.otherAgent('Go on.');
+    t3.agent(DONE);
+    await closes(inbox, size, 'superseded_in_t3');
+  });
+
+  it('brings no old question from a machine that a person connects now, and keeps those it has when they connect it again', async () => {
+    const { t3, inbox } = await studio({ addedAt: at(5), before: (one) => { one.otherAgent('Go on.'); one.agent(DONE); one.goesOn(4); } });
+    await looks(t3, inbox);
+    expect(await inbox.linked()).toEqual([]);
+    const size = t3.agent(NEEDS('Pick a size'));
+    await inbox.shows('Pick a size');
+    t3.otherAgent('Go on.');
+    t3.agent(DONE);
+    await waits(inbox, size, 1);
+    await inbox.close();
+    pair(t3, inbox.dbPath, { addedAt: at(60) });
+    const again = await startInbox(t3, { dbPath: inbox.dbPath });
+    await looks(t3, again);
+    expect(cardOf(again, size).status).toBe('open');
+  });
+
+  it('shows a later run that fails beside the question, and keeps the question when that is answered', async () => {
+    const { t3, inbox } = await studio();
+    await inbox.shows(COLOUR);
+    t3.otherAgent('The logo is ready.');
+    t3.agent(DONE);
+    await waits(inbox, t3.askId, 1);
+    t3.otherAgent('Upload it.');
+    t3.fails();
+    await vi.waitFor(async () => expect((await inbox.linked()).sort()).toEqual([COLOUR, 'Run failed']), { timeout: 5000 });
+    const failed = inbox.store.listCards('open').find((card) => card.kind === 'failed_run')!;
+    expect(await post(inbox, failed, 'reply', { message: 'Try again.', clientRequestId: randomUUID() })).toMatchObject({ status: 200, ok: true });
+    t3.agent(DONE);
+    await looks(t3, inbox);
+    expect(await inbox.linked()).toEqual([COLOUR]);
+    await answer(inbox, t3.askId, 'Blue');
+    expect(await inbox.linked()).toEqual([]);
+  });
+});
+
+describe('a card of a linked machine that is opened again by hand', { timeout: 60_000 }, () => {
+  const status = async (inbox: Inbox, ask: string, to: string, extra: object = {}) =>
+    expect(await post(inbox, cardOf(inbox, ask), 'status', { status: to, ...extra })).toMatchObject({ status: 200, ok: true });
+  const reopen = (inbox: Inbox, ask: string) => status(inbox, ask, 'open');
+
+  const closings: [string, string, (t3: FakeT3, inbox: Inbox) => Promise<unknown>][] = [
+    ['put away', NEEDS(COLOUR), (t3, inbox) => status(inbox, t3.askId, 'done')],
+    ['put away, and the agent went on', NEEDS(COLOUR), async (t3, inbox) => {
+      await status(inbox, t3.askId, 'done');
+      t3.otherAgent('Go on.');
+      t3.agent(NEEDS('Pick a size'));
+      await inbox.shows('Pick a size');
+    }],
+    ['hidden with a rule', NEEDS(COLOUR), (t3, inbox) => status(inbox, t3.askId, 'hidden',
+      { rememberRule: { matchField: 'keyword', matchValue: 'a colour', reason: 'Colours are not mine' } })],
+    ['answered', NEEDS(COLOUR), (t3, inbox) => answer(inbox, t3.askId, 'Blue')],
+    ['answered, and the agent was done', NEEDS(COLOUR), async (t3, inbox) => {
+      await answer(inbox, t3.askId, 'Blue');
+      t3.agent(DONE);
+      await later();
+    }],
+    ['answered in T3', NEEDS(COLOUR), (t3, inbox) => { t3.person('Blue.'); return closes(inbox, t3.askId, 'answered_in_t3'); }],
+    ['replaced by another question', NEEDS(COLOUR), (t3, inbox) => {
+      t3.otherAgent('Go on.');
+      t3.agent(NEEDS('Pick a size'));
+      return closes(inbox, t3.askId, 'superseded_in_t3');
+    }],
+    ['closed by the DONE of the same run', NEEDS(COLOUR), (t3, inbox) => { t3.agent(DONE); return closes(inbox, t3.askId, 'superseded_in_t3'); }],
+  ];
+
+  it.each(closings)('stays open after it was %s, and takes an answer', async (_how, text, close) => {
+    const { t3, inbox: first } = await studio({ text });
+    await vi.waitFor(() => expect(cardOf(first, t3.askId)?.status).toBe('open'), { timeout: 5000 });
+    await close(t3, first);
+    expect(['done', 'hidden']).toContain(cardOf(first, t3.askId).status);
+    await reopen(first, t3.askId);
+    await looks(t3, first);
+    expect(cardOf(first, t3.askId).status).toBe('open');
+    // The agent goes on with other things, asks something else, and Dusk starts again.
+    t3.otherAgent('The logo is ready.');
+    t3.agent(DONE);
+    t3.otherAgent('Go on.');
+    t3.agent(NEEDS('Pick a font'));
+    await vi.waitFor(async () => expect(await first.linked()).toContain('Pick a font'), { timeout: 5000 });
+    await first.close();
+    const again = await startInbox(t3, { dbPath: first.dbPath });
+    await looks(t3, again);
+    expect(cardOf(again, t3.askId).status).toBe('open');
+    const before = t3.answers().length;
+    await answer(again, t3.askId, 'Red');
+    expect(t3.answers().slice(before)).toEqual([`[Re: ${COLOUR}]\n\nRed`]);
+    await looks(t3, again);
+    expect(cardOf(again, t3.askId)).toMatchObject({ status: 'done', resolutionNote: 'Red' });
+    // Only that question had an answer.
+    expect(await again.linked()).toEqual(['Pick a font']);
+  });
+
+  it('takes the answer at once, and closes with one that is given in T3', async () => {
+    const { t3, inbox } = await studio();
+    await inbox.shows(COLOUR);
+    await answer(inbox, t3.askId, 'Blue');
+    await reopen(inbox, t3.askId);
+    await answer(inbox, t3.askId, 'Red');
+    expect(t3.answers()).toEqual(['Blue', 'Red']);
+    await reopen(inbox, t3.askId);
+    await looks(t3, inbox);
+    expect(cardOf(inbox, t3.askId).status).toBe('open');
+    t3.person('Green after all.');
+    await closes(inbox, t3.askId, 'answered_in_t3');
+  });
+
+  it('shows the newer question when the agent asks the same again, as one card', async () => {
+    const { t3, inbox } = await studio();
+    await inbox.shows(COLOUR);
+    await answer(inbox, t3.askId, 'Blue');
+    await reopen(inbox, t3.askId);
+    const { id } = cardOf(inbox, t3.askId);
+    const again = t3.agent(NEEDS(COLOUR));
+    await vi.waitFor(() => expect(cardOf(inbox, again)).toMatchObject({ id, status: 'open' }), { timeout: 5000 });
+    await looks(t3, inbox);
+    expect(await inbox.linked()).toEqual([COLOUR]);
+    await answer(inbox, again, 'Red');
+    await looks(t3, inbox);
+    expect(await inbox.linked()).toEqual([]);
+  });
+
+  it('stays open when T3 does not list its thread, and an answer says why it cannot go until it does', async () => {
+    const { t3, inbox } = await studio();
+    await inbox.shows(COLOUR);
+    t3.state.archivedAt = at(9);
+    t3.update();
+    await closes(inbox, t3.askId, 'archived_or_deleted');
+    await reopen(inbox, t3.askId);
+    await looks(t3, inbox);
+    const refused = await post(inbox, cardOf(inbox, t3.askId), 'reply', { message: 'Blue', clientRequestId: randomUUID() });
+    expect(refused).toMatchObject({ status: 409, error: 'This thread was archived, settled or deleted in T3.' });
+    expect(cardOf(inbox, t3.askId).status).toBe('open');
+    t3.state.archivedAt = null;
+    await looks(t3, inbox);
+    await answer(inbox, t3.askId, 'Blue');
+    expect(t3.answers()).toHaveLength(1);
+  });
+
+  it('closes with its thread when that is archived after it was opened again', async () => {
+    const { t3, inbox } = await studio();
+    await inbox.shows(COLOUR);
+    await answer(inbox, t3.askId, 'Blue');
+    await reopen(inbox, t3.askId);
+    t3.state.archivedAt = at(9);
+    t3.update();
+    await closes(inbox, t3.askId, 'archived_or_deleted');
+  });
+
+  it('stays open when its machine was taken out of Connections, and an answer says so', async () => {
+    const { t3, inbox } = await studio();
+    await inbox.shows(COLOUR);
+    await inbox.app.inject({ method: 'DELETE', url: '/api/environments/studio' });
+    await closes(inbox, t3.askId, 'machine_removed');
+    await reopen(inbox, t3.askId);
+    await inbox.environments.checkLocal();
+    expect(cardOf(inbox, t3.askId).status).toBe('open');
+    expect(await post(inbox, cardOf(inbox, t3.askId), 'reply', { message: 'Blue', clientRequestId: randomUUID() }))
+      .toMatchObject({ status: 409, error: 'Studio is no longer in Connections.' });
+  });
+});

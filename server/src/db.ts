@@ -1013,6 +1013,25 @@ export class Store {
     ).all(threadId) as { id: string; askId: string; writtenAt: string | null }[];
   }
 
+  /**
+   * The replies on a thread since then that do not answer what this card asks now, by their ID in T3: they
+   * went to another card, or out before a person opened this one again.
+   */
+  repliesNotFor(cardId: string, threadId: string, since: string): { id: string; writtenAt: string | null }[] {
+    return this.db.prepare(
+      `SELECT message_id AS id, written_at AS writtenAt FROM dispatched_replies
+       WHERE thread_id = ? AND created_at >= ? AND message_id IS NOT NULL
+         AND (card_id != ? OR created_at < (SELECT reopened_at FROM cards WHERE id = card_id)) ORDER BY rowid`
+    ).all(threadId, since, cardId) as { id: string; writtenAt: string | null }[];
+  }
+
+  /** The replies on a thread that T3 has not shown yet, by their ID there. */
+  repliesNotShown(threadId: string): string[] {
+    return (this.db.prepare(
+      'SELECT message_id AS id FROM dispatched_replies WHERE thread_id = ? AND message_id IS NOT NULL AND written_at IS NULL'
+    ).all(threadId) as { id: string }[]).map((row) => row.id);
+  }
+
   /** Notes when T3 wrote one of them. */
   noteReplyWritten(messageId: string, writtenAt: string): void {
     this.db.prepare('UPDATE dispatched_replies SET written_at = ? WHERE message_id = ?').run(writtenAt, messageId);
