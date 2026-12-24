@@ -1,4 +1,4 @@
-import { asksTwice, PLAIN_ANSWERS } from '@dusk/shared/types';
+import { asksTwice, PLAIN_ANSWERS, type AskRead } from '@dusk/shared/types';
 import {
   hashDecisionItem,
   itemPrefix,
@@ -63,7 +63,9 @@ export function staleDecisionError(itemNumber: number, answer?: StoredAnsweredDe
   return {
     ok: false,
     status: 409,
-    error: answer?.by === 'words'
+    error: answer?.whose === 'agent'
+      ? `The agent wrote “${answer.text.slice(0, 80)}” about question ${itemNumber} meanwhile. Look at it again before you send this.`
+      : answer?.by === 'words'
       ? `You wrote “${answer.text.slice(0, 80)}” about question ${itemNumber} meanwhile. Look at it again before you send this.`
       : `Question ${itemNumber} was answered or changed meanwhile. Look at it again before you send.`,
   };
@@ -143,15 +145,26 @@ export function extractDecisionProgress(
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /**
- * The items of a card with the days that the person gave them, as `card.metadata` has them. The dates of the agent stay stored
- * as they are, so that they are back once a day is taken off again.
+ * The items of a card with the days on which the person is needed, as `card.metadata` has them: the ones that the picked plan
+ * read in the conversation, and before these the ones that the person gave. The dates that the rules found stay stored as they
+ * are, so that they are back once a day is taken off again.
  */
 export function withTheirDays(card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>): InboxCard['items'] {
-  if (!(card.metadata?.answeredDecisions as Partial<StoredAnsweredDecisionsState> | undefined)?.moved) return card.items;
-  const { moved } = extractDecisionProgress(card);
+  const isMoved = Boolean((card.metadata?.answeredDecisions as Partial<StoredAnsweredDecisionsState> | undefined)?.moved);
+  const askRead = card.metadata?.askRead as AskRead | undefined;
+  const read = askRead && (askRead.askMessageId ?? null) === (card.askMessageId ?? null) ? askRead.needed : {};
+  if (!isMoved && !Object.keys(read).length) return card.items;
+  const { moved } = isMoved ? extractDecisionProgress(card) : {};
   return card.items.map((item, index) => {
-    if (!moved?.[index]) return item;
-    const { movedAt: _, itemHash: __, ...needed } = moved[index];
+    const planned = read[index]?.itemHash === hashDecisionItem(item) ? read[index] : null;
+    if (!moved?.[index]) {
+      if (!planned) return item;
+      const { itemHash: _, deadlinePkt, deadlineAt, ...needed } = planned;
+      return { ...item, needed, deadlinePkt, deadlineAt };
+    }
+    const { movedAt: _, itemHash: __, ...given } = moved[index];
+    // The agent can have said at what time of that day it is.
+    const needed = { ...given, at: given.at ?? (planned?.day === given.day ? planned.at : null) };
     const [, month, date] = needed.day.split('-').map(Number);
     const time = needed.at ? ` ${personClock(Date.parse(needed.at))}` : '';
     return { ...item, needed, deadlineAt: needed.at ?? endOfPersonDay(needed.day), deadlinePkt: `${date} ${MONTHS[month - 1]}${time}` };

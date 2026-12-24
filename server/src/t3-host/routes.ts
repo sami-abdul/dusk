@@ -1188,6 +1188,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     openAsks: () => aggregate.openAsks(),
     /** Those of their threads that pass, as they are now, for the panel about a person in Comms. */
     liveThreads: (passes: (thread: { key: string; title: string }) => boolean) => aggregate.liveThreads(passes),
+    /** When something happened last in threads and whether their agents work now, by the name that a card has for each. */
+    activityOf: (names: Iterable<string>) => aggregate.activityOf(names),
     /** Waits up to `ms` while a machine is still connecting or sending its list, such as one paired a moment ago. */
     async settled(ms: number) {
       const until = Date.now() + ms;

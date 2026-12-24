@@ -9,6 +9,7 @@
  */
 
 import type { Priority } from '../types.js';
+import type { Needed } from './needed.js';
 
 /**
  * What an answer sets off, as far as the plan can tell. `here`: work that can be taken back. `outside`: it reaches a
@@ -133,6 +134,28 @@ export interface AskReading {
   /** The plan that read it, as the person knows it from T3. */
   by: string;
   at: string;
+}
+
+/**
+ * `metadata.askRead`: what the picked plan read of a card that shows the items of the rules. They keep their words, their place
+ * and their answers, and only get the day on which they are needed.
+ */
+export interface AskRead {
+  /** The ask it was read for. The card may show a newer one. */
+  askMessageId: string | null;
+  at: string;
+  /** The plan that read it, as the person knows it from T3. */
+  by: string;
+  /** False when nothing of it waits for the person. */
+  needsYou: boolean;
+  /** By the index of the item. */
+  needed: Record<string, NeededItem>;
+}
+/** When one of its items is needed, also as the rules write a deadline. */
+export interface NeededItem extends Needed {
+  itemHash: string;
+  deadlinePkt: string | null;
+  deadlineAt: string | null;
 }
 
 /** How long the buttons of a card wait for its reading. After that they show what the rules know. */

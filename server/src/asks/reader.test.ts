@@ -1,0 +1,368 @@
+import type { AskRead, StoredAnsweredDecisionsState } from '@dusk/shared';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { askPlan, conversation, item, when, type At, type Said } from '../__tests__/fixtures/asks.js';
+import { Store } from '../db.js';
+import { setPersonTimeZone } from '../person-time.js';
+import type { InboxCard, NeedsOperatorItem } from '../types.js';
+import type { ThreadMessage } from './question.js';
+import { AskReader, type AskReaderDeps } from './reader.js';
+
+/** When a plan reads what an agent asks, and what a card gets of it. All conversations are made up. */
+
+beforeEach(() => setPersonTimeZone('Asia/Karachi'));
+const open: { close: () => void }[] = [];
+afterEach(() => { for (const one of open.splice(0).reverse()) one.close(); });
+
+const rule = (ask: string, more: Partial<NeedsOperatorItem> = {}): NeedsOperatorItem =>
+  ({ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, deadlineAt: null, ...more });
+const TWO = [rule('Which colour for the menu, green or blue?'), rule('Can you look at the start page?')];
+const ASK = `NEEDS YOU\n1. ${TWO[0].ask}\n2. ${TWO[1].ask}`;
+
+const askCard = (over: Partial<InboxCard> = {}): never => ({
+  fingerprint: `ask-${over.askMessageId ?? 'message-0'}-${over.threadId ?? 'shop'}`, kind: 'decision', workspace: 'general', priority: 'normal', basePriority: 'normal', score: 50, status: 'open',
+  title: 'The shop', summary: TWO[0].ask, body: ASK, recommendedDefault: null, defaultDeadlinePkt: null, reversibleDefault: false, items: TWO, threadId: 'shop',
+  threadTitle: 'The shop', threadLink: null, sourceRef: 't3:shop', sender: null, channel: 'T3 Thread', buriedTurns: 0, askMessageId: 'message-0', askCreatedAt: '2026-12-24T14:00:00.000Z',
+  snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {}, ...over,
+}) as never;
+
+/** The reader over an inbox of its own, with threads that the test writes. */
+function inbox(over: Partial<AskReaderDeps> = {}) {
+  const store = new Store(':memory:');
+  const plan = askPlan();
+  const threads = new Map<string, { messages: ThreadMessage[]; isRunning: boolean; at: string }>();
+  const conversations = vi.fn(async (threadId: string) => threads.get(threadId) ?? Promise.reject(new Error('T3 does not answer')));
+  const changed = vi.fn<AskReaderDeps['changed']>();
+  const deps: AskReaderDeps = {
+    store, canRead: () => true, mayRead: () => () => true, read: plan.readAsk, conversation: conversations, activity: (ids) => new Map([...threads].filter(([id]) => ids.has(id))),
+    isBusy: () => false, isRead: () => false, changed, lookMs: 0, ...over,
+  };
+  const asks = new AskReader(deps);
+  open.push(store, asks);
+  let moves = 0;
+  const thread = (id: string, said: Said[], isRunning = false) => threads.set(id, { messages: conversation(...said), isRunning, at: `move-${++moves}` });
+  const file = (card: Partial<InboxCard> = {}) => store.upsertCard(askCard(card)).card;
+  const now = (card: InboxCard) => store.getCardById(card.id)!;
+  /** Looks, and waits until everything that comes of it is over, up to the next question. */
+  const look = async (reader = asks) => {
+    reader.noticed();
+    await new Promise((done) => setTimeout(done, 25));
+  };
+  /** The same after a plan has answered. */
+  const says = async (...given: Parameters<typeof plan.says>) => {
+    plan.says(...given);
+    await new Promise((done) => setTimeout(done, 10));
+  };
+  return { store, asks, deps, asked: plan.asked, says, conversations, changed, thread, file, now, look };
+}
+type Inbox = ReturnType<typeof inbox>;
+const settled = (guess: number, line: number[]) => ({ guess, is: 'settled' as const, line: line[0] });
+const progress = (card: InboxCard) => card.metadata.answeredDecisions as StoredAnsweredDecisionsState | undefined;
+const audits = (store: Store) => store.listRecentAudit(50).filter(({ action }) => action === 'ask_read').map(({ summary, detail }) => [summary, detail]);
+
+/** The card of an ask, and what was written after it. */
+async function shop({ thread, file, look }: Inbox, after: Said[] = [], card: Partial<InboxCard> = {}) {
+  thread('shop', [ASK, ...after]);
+  const filed = file(card);
+  await look();
+  return filed;
+}
+
+it('reads a new card once, and again only when something was written and the agent has stopped', async () => {
+  const box = inbox();
+  const card = await shop(box);
+  expect(box.asked).toHaveLength(1);
+  expect(box.asked[0].about).toMatchObject({ workspace: 'general', groupId: card.groupId ?? null });
+  await box.says((at) => [item(at('Which colour')), item(at('Can you look'))]);
+  expect(box.now(card)).toEqual(card);
+  await box.look();
+  // The thread moves, such as when T3 gives it another title, and nobody wrote anything.
+  box.thread('shop', [ASK]);
+  await box.look();
+  await box.look();
+  expect([box.asked.length, box.conversations.mock.calls.length]).toEqual([1, 2]);
+  box.thread('shop', [ASK, 'I look at the prices meanwhile.'], true);
+  await box.look();
+  expect(box.conversations).toHaveBeenCalledTimes(2);
+  box.thread('shop', [ASK, 'I look at the prices meanwhile.', 'The prices are in.']);
+  await box.look();
+  expect(box.asked).toHaveLength(2);
+  expect(box.asked[1].question.prompt).toContain('The prices are in.');
+});
+
+it('keeps what was read over a restart', async () => {
+  const box = inbox();
+  await shop(box);
+  await box.says((at) => [item(at('Which colour'))]);
+  const later = new AskReader(box.deps);
+  open.push(later);
+  await box.look(later);
+  expect(box.asked).toHaveLength(1);
+});
+
+it('closes a card once all of it is settled, and says by which words', async () => {
+  const box = inbox();
+  const card = await shop(box, [['person', 'Take the green one.'], 'The menu is green, and I looked at the start page with you.']);
+  await box.says((at) => ({ guesses: [settled(1, at('Take the green')), settled(2, at('The menu is green'))] }));
+  expect(box.now(card)).toMatchObject({ status: 'done', resolutionNote: 'agent_wrote: The menu is green, and I looked at the start page with you.' });
+  expect(box.changed).toHaveBeenLastCalledWith(expect.objectContaining({ id: card.id }), true);
+  expect(audits(box.store)).toEqual([['Closed, nothing on it waits for you any more: The shop', 'The menu is green, and I looked at the start page with you.']]);
+  // A reader of T3 still lists the ask.
+  box.file();
+  await box.look();
+  expect(box.now(card).status).toBe('done');
+  expect(box.asked).toHaveLength(1);
+  // The agent asks the same once more.
+  box.file({ askMessageId: 'message-5', askCreatedAt: new Date(Date.now() + 1000).toISOString(), fingerprint: card.fingerprint });
+  expect(box.now(card).status).toBe('open');
+});
+
+it('closes one that never asked for anything, and one that the person answered', async () => {
+  const box = inbox();
+  const report = await shop(box);
+  await box.says(() => ({ guesses: [{ guess: 1, is: 'no ask', line: 0 }, { guess: 2, is: 'no ask', line: 0 }] }));
+  expect(box.now(report)).toMatchObject({ status: 'done', resolutionNote: 'no_operator_action_needed' });
+  box.thread('menu', [ASK, ['person', 'Green, and the page is fine.']]);
+  const answered = box.file({ threadId: 'menu' });
+  await box.look();
+  await box.says((at) => ({ guesses: [settled(1, at('Green, and')), settled(2, at('Green, and'))] }));
+  expect(box.now(answered)).toMatchObject({ status: 'done', resolutionNote: 'Green, and the page is fine.' });
+});
+
+it('folds what is settled while something else waits, and gives that its day', async () => {
+  const box = inbox();
+  const card = await shop(box, ['The menu is green now, as you said on the phone. For the start page I need you by Tuesday, 15:00.']);
+  await box.says((at) => ({
+    guesses: [settled(1, at('The menu is green'))],
+    items: [item(at('Can you look'), { guesses: [2], needed: when(at('For the start page'), 'Tue', '15:00') })],
+  }));
+  const day = { day: '2026-12-29', at: '2026-12-29T10:00:00.000Z', is: 'by', saidBy: 'agent', messageId: 'message-1' };
+  const check = (one: InboxCard) => {
+    expect(one).toMatchObject({ status: 'open', remainingCount: 1, summary: TWO[1].ask, dueAt: day.at, items: [{ ask: TWO[0].ask }, { ask: TWO[1].ask, needed: day, deadlineAt: day.at }] });
+    expect(one.items[0].needed).toBeUndefined();
+    expect(progress(one)!.items).toMatchObject({ 0: { by: 'words', whose: 'agent', said: 'message-1', text: 'The menu is green now, as you said on the phone.' } });
+  };
+  check(box.now(card));
+  // The next pass of a reader of T3 knows nothing of it.
+  box.file();
+  check(box.now(card));
+  expect(box.store.filedItems(card.id)).toMatchObject([{ deadlineAt: null }, { deadlineAt: null }]);
+  // With the next reading the day can go again, and a rule never takes it for one of its own.
+  box.thread('shop', [ASK, 'The menu is green.', 'Take your time with the start page.']);
+  await box.look();
+  await box.says((at) => [item(at('Can you look'), { guesses: [2] })]);
+  expect(box.now(card).items[1]).toMatchObject({ deadlineAt: null });
+  expect(box.now(card).items[1].needed).toBeUndefined();
+});
+
+it('says that nothing waits while there are only offers, so the card stands below what does', async () => {
+  const box = inbox();
+  const card = await shop(box);
+  await box.says((at) => [item(at('Which colour'), { kind: 'offer' }), item(at('Can you look'), { kind: 'offer' })]);
+  expect(box.now(card)).toMatchObject({ status: 'open', metadata: { askRead: { needsYou: false, by: 'Haiku 5.5', askMessageId: 'message-0' } satisfies Partial<AskRead> } });
+});
+
+const BOTH = (at: At) => ({ guesses: [settled(1, at('Both are done')), settled(2, at('Both are done'))] });
+it.each<[why: string, card: Partial<InboxCard>, over?: Partial<AskReaderDeps>, act?: (box: Inbox, card: InboxCard) => void]>([
+  ['the person opened it again after those words', {}, {}, ({ store }, { id }) => {
+    store.updateCardStatus(id, 'done');
+    store.updateCardStatus(id, 'open');
+    store.movedByHand([id]);
+  }],
+  ['the person moved a part of it to another day', { metadata: { answeredDecisions: { askMessageId: 'message-0', items: {}, moved: {
+    0: { day: '2026-12-29', at: null, is: 'from', quote: 'Tuesday', messageId: 'x', saidBy: 'person', movedAt: '2026-12-24T14:05:00.000Z', itemHash: '' } } } } }],
+  ['the person pressed on it after those words', { metadata: { answeredDecisions: { askMessageId: 'message-0', items: {}, revisions: { 0: '2026-12-24T18:00:00.000Z' } } } }],
+])('leaves a card open when %s', async (_why, given, over = {}, act = () => {}) => {
+  const box = inbox(over);
+  const moved = (given.metadata?.answeredDecisions as StoredAnsweredDecisionsState | undefined)?.moved;
+  if (moved) moved[0].itemHash = (await import('@dusk/shared')).hashDecisionItem(TWO[0]);
+  box.thread('shop', [ASK, 'Both are done.']);
+  const card = box.file(given);
+  act(box, card);
+  await box.look();
+  await box.says(BOTH);
+  expect(box.now(card).status).toBe('open');
+  expect(progress(box.now(card))?.items[0]).toBeUndefined();
+});
+
+it('leaves a card open while something waits there that the rules did not find', async () => {
+  const box = inbox();
+  const card = await shop(box, ['Both are done. May I send the offer to Lena?']);
+  await box.says((at) => ({ ...BOTH(at), items: [item(at('May I send'))] }));
+  expect(box.now(card)).toEqual(card);
+});
+
+const LATER = 'NEEDS YOU\n1. Sign in to the till once.';
+/** The card of that later message. */
+const laterCard = (ask = 'Sign in to the till once.'): Partial<InboxCard> => ({ askMessageId: 'message-2', askCreatedAt: '2026-12-24T14:20:00.000Z', summary: ask, body: LATER, items: [rule(ask)] });
+
+it('closes the older of two cards once the newer one has all that still waits, without asking the plan again', async () => {
+  const box = inbox();
+  const card = await shop(box, [['person', 'Both are done.'], LATER]);
+  await box.says((at) => ({ ...BOTH(at), items: [item(at('Sign in to the till'), { kind: 'do' })] }));
+  // Nothing shows the sign-in yet.
+  expect(box.now(card).status).toBe('open');
+  const newer = box.file(laterCard());
+  await box.look();
+  expect(box.now(card)).toMatchObject({ status: 'done', resolutionNote: 'Both are done.' });
+  expect(box.asked).toHaveLength(2);
+  await box.says((at) => [item(at('Sign in to the till'), { kind: 'do' })]);
+  expect(box.now(newer).status).toBe('open');
+});
+
+it.each([
+  ['closes a card when a newer one asks the same again', 'Sign in to the till once.', { status: 'done', resolutionNote: 'asked_again_later' }],
+  ['leaves it open when the newer one shows something else', 'Which colour for the till?', { status: 'open' }],
+])('%s', async (_what, shown, expected) => {
+  const box = inbox();
+  box.thread('shop', ['NEEDS YOU\n1. Please sign in to the till.', ['person', 'Later.'], LATER]);
+  const card = box.file({ items: [rule('Please sign in to the till.')] });
+  box.file(laterCard(shown));
+  await box.look();
+  const older = box.asked.findIndex(({ question }) => question.asked === 0 && question.messages[0].id === 'message-0');
+  box.says((at) => [item(at('1. Sign in to the till'), { kind: 'do', guesses: [1] })], older);
+  await box.look();
+  expect(box.now(card)).toMatchObject(expected);
+});
+
+it('does not count words of the person that were read as an answer already', async () => {
+  const box = inbox({ isRead: (_card, messageId) => messageId === 'message-1' });
+  const card = await shop(box, [['person', 'Both are done.']]);
+  await box.says(BOTH);
+  expect(box.now(card).status).toBe('open');
+});
+
+it('never closes the card of a run that failed as something that asks for nothing', async () => {
+  const box = inbox();
+  const card = await shop(box, [], { kind: 'failed_run' });
+  await box.says(() => ({ guesses: [{ guess: 1, is: 'no ask', line: 0 }, { guess: 2, is: 'no ask', line: 0 }] }));
+  expect(box.now(card).status).toBe('open');
+});
+
+it('keeps words that can be an access out of the note and the log', async () => {
+  const box = inbox();
+  const card = await shop(box, [['person', 'It is harbour-7-lamp.']], { kind: 'auth_grant' });
+  await box.says((at) => ({ guesses: [settled(1, at('harbour')), settled(2, at('harbour'))] }));
+  expect(box.now(card)).toMatchObject({ status: 'done', resolutionNote: 'operator_confirmed' });
+  expect(audits(box.store)).toEqual([[expect.any(String), null]]);
+});
+
+it.each<[why: string, change: (box: Inbox, card: InboxCard) => void]>([
+  ['the person closes the card', ({ store }, { id }) => { store.updateCardStatus(id, 'done', { resolutionNote: 'marked_done_in_inbox' }); }],
+  ['the agent asks for something else', ({ file }, { fingerprint }) => { file({ fingerprint, askMessageId: 'message-9', askCreatedAt: '2026-12-24T15:00:00.000Z' }); }],
+  ['a rule finds other things in the message', ({ file }) => { file({ items: [TWO[1]] }); }],
+])('changes nothing when %s while the plan reads', async (_why, change) => {
+  const box = inbox();
+  const card = await shop(box, ['Both are done.']);
+  const { stillWanted } = box.asked[0].about;
+  expect(stillWanted()).toBe(true);
+  change(box, card);
+  const then = box.now(card);
+  expect(stillWanted()).toBe(false);
+  await box.says(BOTH);
+  expect(box.now(card)).toEqual(then);
+});
+
+it('asks nothing while the person answers, and nothing of what has a form of its own', async () => {
+  let isBusy = true;
+  const box = inbox({ isBusy: () => isBusy });
+  await shop(box);
+  isBusy = false;
+  box.file({ threadId: 'draft', kind: 'outbound_draft' });
+  box.file({ threadId: 'question', metadata: { t3RuntimeRequest: { requestId: 'request-1' } } });
+  box.file({ threadId: 'failed', kind: 'failed_run', items: [] });
+  box.store.updateCardStatus(box.file({ threadId: 'later' }).id, 'snoozed', { snoozedUntil: new Date(Date.now() + 60_000).toISOString() });
+  await box.look();
+  expect(box.asked).toEqual([]);
+});
+
+it('holds the alert of a new card until it is read, or until that takes too long', async () => {
+  const box = inbox({ waitMs: 200 });
+  box.thread('shop', [ASK]);
+  const card = box.file();
+  expect(box.asks.isAwaited(card)).toBe(true);
+  // Nobody has said yet that there is something new.
+  await new Promise((done) => setTimeout(done, 25));
+  expect(box.asked).toHaveLength(1);
+  await box.says((at) => [item(at('Which colour')), item(at('Can you look'))]);
+  expect(box.asks.isAwaited(card)).toBe(false);
+  expect(box.changed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: card.id }), false);
+
+  box.thread('slow', [ASK]);
+  const slow = box.file({ threadId: 'slow' });
+  expect(box.asks.isAwaited(slow)).toBe(true);
+  await vi.waitFor(() => expect(box.asks.isAwaited(slow)).toBe(false));
+});
+
+it('lets the alert go when no plan can read it, and tries again later', async () => {
+  const box = inbox();
+  box.thread('shop', [ASK]);
+  const card = box.file();
+  expect(box.asks.isAwaited(card)).toBe(true);
+  await box.look();
+  await box.says({ none: 'no-room', why: 'Enough for now.' });
+  expect(box.asks.isAwaited(card)).toBe(false);
+  expect(box.changed).toHaveBeenCalledOnce();
+  await box.look();
+  expect(box.asked).toHaveLength(1);
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3 * 60_000);
+  await box.look();
+  vi.restoreAllMocks();
+  expect(box.asked).toHaveLength(2);
+});
+
+it('does not ask twice for an answer that nobody can use', async () => {
+  const box = inbox();
+  const card = await shop(box);
+  await box.says({ none: 'unusable', why: 'It broke the rules.' });
+  await box.look();
+  expect(box.asked).toHaveLength(1);
+  expect(box.now(card)).toEqual(card);
+});
+
+it('waits with nothing while no plan may read', async () => {
+  const box = inbox({ canRead: () => false });
+  const card = await shop(box);
+  expect([box.asks.isAwaited(card), box.asked.length, box.conversations.mock.calls.length]).toEqual([false, 0, 0]);
+});
+
+it('reads nothing of a group that the person hid, also when they hide it while the plan is asked', async () => {
+  const hidden = new Set<string>();
+  const box = inbox({ mayRead: () => ({ workspace }) => !hidden.has(workspace) });
+  hidden.add('general');
+  const card = await shop(box, ['Both are done.']);
+  expect([box.asks.isAwaited(card), box.conversations.mock.calls.length]).toEqual([false, 0]);
+  hidden.clear();
+  await box.look();
+  expect(box.asked).toHaveLength(1);
+  hidden.add('general');
+  expect(box.asked[0].about.stillWanted()).toBe(false);
+  await box.says(BOTH);
+  expect(box.now(card)).toEqual(card);
+});
+
+it('forgets what was read when the person takes back that a plan may read', async () => {
+  const box = inbox();
+  const card = await shop(box, ['For the start page I need you by Tuesday.']);
+  const closed = box.file({ threadId: 'menu' });
+  box.thread('menu', [ASK, 'Both are done.']);
+  await box.says((at) => [item(at('Which colour')), item(at('Can you look'), { guesses: [2], needed: when(at('For the start page'), 'Tue') })]);
+  await box.look();
+  await box.says(BOTH);
+  expect([box.now(card).items[1].needed?.day, box.now(closed).status]).toEqual(['2026-12-29', 'done']);
+  box.asks.forget();
+  expect(box.now(card).items).toEqual(card.items);
+  expect(box.now(card).metadata).toEqual(card.metadata);
+  expect(box.now(closed).status).toBe('done');
+  expect(box.store.db.prepare('SELECT * FROM ask_readings').all()).toEqual([]);
+});
+
+it('tells another card of the same ask what was read', async () => {
+  const box = inbox();
+  await shop(box, ['Both are done.']);
+  await box.says(BOTH);
+  // A paired link files what it reads as a card of its own.
+  const { card } = box.store.upsertCard(askCard({ fingerprint: 'by-the-link' }), { card: null, askedAgain: false });
+  await box.look();
+  expect(box.now(card).status).toBe('done');
+  expect(box.asked).toHaveLength(1);
+});

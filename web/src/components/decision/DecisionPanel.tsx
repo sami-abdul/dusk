@@ -18,7 +18,7 @@ import {
 } from '@/lib/shortcut-guard';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
-import { ANSWERED, DecisionRow, type AsksUntil } from './DecisionRow';
+import { ANSWERED, DecisionRow, SETTLED, type AsksUntil } from './DecisionRow';
 import { DockSendRow } from './DockSendRow';
 import {
   answerKey,
@@ -38,6 +38,7 @@ import {
   selectionFor,
   sendSummary,
   sendsWords,
+  settledByAgent,
   settledByWords,
   type Answer,
   type RowModel,
@@ -346,7 +347,7 @@ export function DecisionPanel({
 
   const [{ reading: asked, sensitive }] = rows;
   const title = multi ? 'Questions' : asked?.kind === 'offer' ? 'Offer' : sensitive || asked?.kind === 'do' ? 'Your step' : 'Question';
-  const count = inView.length > 0 ? `${inView.length} open` : multi ? 'All answered' : ANSWERED;
+  const count = inView.length > 0 ? `${inView.length} open` : rows.some(settledByAgent) ? (multi ? 'All settled' : SETTLED) : multi ? 'All answered' : ANSWERED;
   // In the conversation a single question stands right under the message that asks it, and needs no head.
   const head = !inTalk || multi;
 
@@ -376,8 +377,8 @@ export function DecisionPanel({
     const still = foldedStill(row);
     const shown = still ?? waiting.shown(row);
     const settling = waiting.settled.has(row.index);
-    // Where neither the head nor the place of the number can say what became of the person's words, the row does.
-    const became = settling && (multi ? !row.numbered : !head) ? ANSWERED : reading && !head ? READING_WORDS : null;
+    // Where neither the head nor the place of the number can say what became of the words, the row does.
+    const became = settling && (multi ? !row.numbered : !head) ? (settledByAgent(row) ? SETTLED : ANSWERED) : reading && !head ? READING_WORDS : null;
     return (
       <DecisionRow
         key={`${row.readingId ?? ''}/${row.index}`}

@@ -61,6 +61,8 @@ export interface StoredAnsweredDecision {
    * the item. `choice` is `override` then, and `text` holds the words of theirs that settle it.
    */
   by?: 'words';
+  /** The words are the agent's: it wrote later that nothing waits there any more, as the plan read it. */
+  whose?: 'agent';
   /** The ID that message has in T3. */
   said?: string;
 }

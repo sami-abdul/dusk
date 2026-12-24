@@ -12,6 +12,8 @@ import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host
 import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
+import { ANSWER_SCHEMA, answerValidator as askValidator, type ThreadMessage } from './asks/question.js';
+import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
 import { PlanAtOnce } from './services/ask-at-once.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import type { ThreadRead } from './t3-host/thread-read.js';
@@ -654,6 +656,8 @@ function buildCommsConfirmReceiptKeys(
 
 /** The longest a setup preview waits for a machine paired a moment ago to send its first thread list. */
 const MACHINE_SETTLE_MS = 4_000;
+/** How many messages of a thread are looked at for what its agent asks. */
+const MOST_TO_READ = 24;
 /** How long after startup an install with no tidying plan waits before picking one. */
 const UPGRADE_PICK_DELAY_MS = 30_000;
 
@@ -690,6 +694,8 @@ export async function createApp(opts?: {
   linkedAccounts?: LinkedAccountsOptions;
   /** Reads what the person writes to an agent, in place of the picked plan. */
   readAnswer?: ReadAnswer;
+  /** Reads what an agent asks, in place of the picked plan. */
+  readAsk?: ReadAskWithPlan;
 }) {
   const config = opts?.config ?? loadConfig(undefined, undefined, undefined, opts?.configOverride);
   // Off this machine the Host and Origin checks prove nothing, so a token is the only gate.
@@ -756,6 +762,24 @@ export async function createApp(opts?: {
     },
   });
   sync.answers = answers;
+  const asks = new AskReader({
+    store,
+    canRead: () => Boolean(opts?.readAsk) || (planAtOnce !== null && automation.mayAskAtOnce),
+    mayRead: () => (planAtOnce ? automation.mayRead() : () => false),
+    read: (question, about) => (opts?.readAsk ? opts.readAsk(question, about)
+      : planAtOnce!.ask({ ...about, prompt: question.prompt, schema: ANSWER_SCHEMA, validator: askValidator, quick: true })),
+    conversation: (threadId, askMessageId) => conversationToRead(threadId, askMessageId),
+    // The link says at once what the history reader finds with its next pass.
+    activity: (threadIds) => new Map([...store.threadActivity(threadIds), ...environments.activityOf(threadIds)]),
+    isBusy: (card) => inFlightCardMutations.has(card.id) || answers.readingOf(card) !== undefined,
+    isRead: (card, messageId) => answers.hasRead(card, messageId),
+    changed: (card, closed) => {
+      if (closed) environments.cardsMoved();
+      sync.askRead(card.id);
+    },
+  });
+  sync.asks = asks;
+  sync.subscribe(() => asks.noticed());
   const whatsapp = new WhatsAppIntake(store, config, createWhatsAppMacAdapter(opts?.whatsapp), opts?.whatsapp?.macos);
   sync.whatsapp = whatsapp;
   // Someone already using the app, or who finished setup, has agreed to this server reaching T3. A
@@ -2483,6 +2507,7 @@ export async function createApp(opts?: {
     }
     try {
       const settings = automation.update(patch, { profile, sorting });
+      if (!settings.enabled || !automation.planInUse()) asks.forget();
       if (touchesPlan(patch)) {
         const plan = automation.planInUse();
         onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }) });
@@ -4301,6 +4326,26 @@ export async function createApp(opts?: {
       : new HostError('Could not verify thread policy right now because T3 history is unavailable. Retry shortly.', 503);
   };
 
+  /** The newest messages of a thread with the one that asks, for the plan that reads it. What waits in T3's queue has not reached the agent. */
+  const conversationToRead = async (threadId: string, askMessageId: string) => {
+    const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
+    const read = () => getThreadTimelineMessagesWithMeta(config, threadId, MOST_TO_READ);
+    const local = await fromHistory(threadId, () => ifAllowed(threadId, read));
+    const linked = local ? null : environments.conversation(threadId);
+    const page = local ?? await linked!.page(MOST_TO_READ);
+    const named = local ? await attributeTimelinePage(config, threadId, page.messages, MOST_TO_READ, receipts, () => {})
+      : markOperatorMessages(page.messages, receipts.filter((receipt) => receipt.messageId));
+    const asked = named.some(({ id }) => id === askMessageId) ? null
+      : linked ? await linked.message(askMessageId) : await getThreadSingleMessage(config, threadId, askMessageId);
+    const messages = [...(asked ? [asked] : []), ...named].filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
+    return {
+      messages: messages.map(({ id, role, createdBy, sentByOperator, text, createdAt }): ThreadMessage => ({
+        id, by: role === 'assistant' ? 'agent' : sentByOperator || createdBy === 'user' ? 'person' : 'other', text, at: createdAt,
+      })),
+      isRunning: Boolean(page.activeRun),
+    };
+  };
+
   app.get('/api/threads/:threadId/messages', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
     const query = req.query as { limit?: string; before?: string; beforeId?: string } | undefined;
@@ -5809,6 +5854,7 @@ export async function createApp(opts?: {
   // Fastify waits for open connections before onClose, including hijacked SSE streams.
   app.addHook('preClose', async () => {
     answers.close();
+    asks.close();
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
     foundWorkstreams.stop();

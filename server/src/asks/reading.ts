@@ -21,12 +21,15 @@ import { citedParts, hidesSomething, isMasked, isWhole, loose, plainWords, short
 /** Words of the thread, with the message they stand in. */
 export interface Quoted { messageId: string; quote: string }
 
+/** Later words that settle an ask, whose they are, and when they were written. */
+export interface SettlingWords extends Quoted { by: 'agent' | 'person'; at: string | null }
+
 /** An ask of the rules that waits no more. */
 export interface GoneAsk {
   /** Its place among those that the rules found. */
   rule: number;
-  /** The later words that settled it. Null when it never was an ask. */
-  settledBy: Quoted | null;
+  /** Null when it never was an ask. */
+  settledBy: SettlingWords | null;
 }
 
 /** Work that the agent has finished and that the person may look at or try. `what` and `look` are the plan's words. */
@@ -41,6 +44,10 @@ export interface FinishedPiece {
 
 export interface ReadAsk extends Pick<AskReading, 'title' | 'needsYou'> {
   items: NeedsOperatorItem[];
+  /** For each of them the message in which it stands: the one that asks, or a later one. */
+  askedIn: string[];
+  /** For each ask of the rules the places of its items in `items`: several for one that asks for two things, none for one that is gone. */
+  ofRules: number[][];
   gone: GoneAsk[];
   finished: FinishedPiece | null;
   /** The next time that the agent needs the person for something that waits for nothing now. An item has its own `needed`. */
@@ -114,11 +121,25 @@ class Reader {
       const isElsewhere = pointed.some((other) => other.place.words === item.needed?.quote && other.place.words !== place.words);
       if (isElsewhere) Object.assign(item, { needed: null, deadlinePkt: null, deadlineAt: null });
     }
+    const later = this.next(next[0]);
+    // What the plan takes for the next time that the person is needed is the day of an ask that waits in the same words.
+    const dayOf = ({ words, message }: Pick<Place, 'words' | 'message'>): Needed | null => {
+      if (!later || later.messageId !== message.id || !loose(later.quote).text.includes(loose(short(words, MOST.quote)).text)) return null;
+      const { what: _, ...needed } = later;
+      return needed;
+    };
+    for (const [{ place }, item] of made) {
+      const needed = item.needed ? null : dayOf(place);
+      if (needed) Object.assign(item, { needed, ...deadlineOf(needed) });
+    }
     this.keepOfRules(pointed.map((one) => ({ one, item: made.get(one)! })), holders);
-    const read = [
-      ...pointed.map((one) => ({ item: made.get(one)!, at: this.order(one.place) })),
-      ...left.map((rule) => ({ item: this.byRules(rule, several), at: this.order({ message: this.asked, start: this.asked.sent.find(rule.ask)[0]?.start ?? Infinity }) })),
-    ].sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1]).map(({ item }) => item);
+    const kept = new Map(left.map((rule) => [rule, this.byRules(rule, several, dayOf({ words: plainWords(rule.ask), message: this.asked }))]));
+    const sorted = [
+      ...pointed.map((one) => ({ item: made.get(one)!, at: this.order(one.place), message: one.place.message })),
+      ...left.map((rule) => ({ item: kept.get(rule)!, at: this.order({ message: this.asked, start: this.asked.sent.find(rule.ask)[0]?.start ?? Infinity }), message: this.asked })),
+    ].sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1]);
+    const read = sorted.map(({ item }) => item);
+    const ofRules = this.rules.map((rule, index) => [...holders[index].map((one) => made.get(one)!), ...(kept.has(rule) ? [kept.get(rule)!] : [])].map((item) => read.indexOf(item)));
     const numbers = read.map(({ reading }) => reading!.number);
     for (const { reading } of read) {
       if (reading!.number !== null && numbers.filter((one) => one === reading!.number).length > 1) reading!.sharesNumber = true;
@@ -131,7 +152,9 @@ class Reader {
     return {
       title: this.said(title, MOST.title) || short(read[0]?.ask ?? plainWords(this.asked.text), MOST.title),
       needsYou: read.some(({ reading }) => reading!.kind !== 'offer'),
-      items: read, gone, finished: this.finished(finished[0]), next: this.next(next[0], read),
+      items: read, askedIn: sorted.map(({ message }) => message.id), ofRules, gone, finished: this.finished(finished[0]),
+      // An item with the same words says it already.
+      next: later && !read.some((item) => item.needed?.quote === later.quote) ? later : null,
     };
   }
 
@@ -148,11 +171,10 @@ class Reader {
     };
   }
 
-  private next(given: PlanAnswer['next'][number] | undefined, items: readonly NeedsOperatorItem[]): NextNeeded | null {
+  private next(given: PlanAnswer['next'][number] | undefined): NextNeeded | null {
     const what = given && this.said(given.what, MOST.next);
     const needed = what && this.needed(given, () => true);
-    // An item with the same words says it already.
-    return needed && !items.some((item) => item.needed?.quote === needed.quote) ? { ...needed, what } : null;
+    return needed ? { ...needed, what } : null;
   }
 
   private order({ message, start }: Pick<Place, 'message' | 'start'>): [message: number, letter: number] {
@@ -357,14 +379,15 @@ class Reader {
   }
 
   /** An ask that the plan says nothing about, in the words of the rules. */
-  private byRules(rule: NeedsOperatorItem, several: boolean): NeedsOperatorItem {
+  private byRules(rule: NeedsOperatorItem, several: boolean, needed: Needed | null): NeedsOperatorItem {
     const ask = plainWords(rule.ask);
     const reading: AskItem = {
       kind: 'ask', number: null, oneOfSeveral: several, about: rule.context ?? '', quote: short(ask, MOST.quote), open: true, answers: [],
       default: defaultOfRule(rule), brings: [], missing: null, priority: 'normal',
     };
     return {
-      ask: rule.ask, ...(rule.context && { context: rule.context }), ...withDefault(reading), deadlinePkt: rule.deadlinePkt, deadlineAt: rule.deadlineAt, reading,
+      ask: rule.ask, ...(rule.context && { context: rule.context }), ...withDefault(reading), reading,
+      ...(rule.deadlineAt ? untilOfRule(rule, needed) : { deadlinePkt: rule.deadlinePkt, deadlineAt: rule.deadlineAt, ...(needed && { needed, ...deadlineOf(needed) }) }),
     };
   }
 
@@ -436,13 +459,13 @@ class Reader {
 }
 
 /** The words on this line, when the person said them after the message at `place`, or the agent where its word is enough. */
-export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'sentences' | 'messages'>, line: number, place: number, isForPerson = false): Quoted | null {
+export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'sentences' | 'messages'>, line: number, place: number, isForPerson = false): SettlingWords | null {
   const { message, span } = sentences[line - 1] ?? {};
   if (!message || !span || messages.indexOf(message) <= place || !(message.by === 'person' || (message.by === 'agent' && !isForPerson))) return null;
   const { reported, doubtful } = theirParts(message.text);
   if ([...citedParts(message.text), ...reported, ...doubtful].some((part) => touches(part, span))) return null;
   const quote = short(plainWords(message.text.slice(span.start, span.end)), MOST.quote);
-  return quote ? { messageId: message.id, quote } : null;
+  return quote ? { messageId: message.id, quote, by: message.by, at: message.at } : null;
 }
 
 const answer = (label: string, says: string, effect: AnswerEffect, more: Pick<OfferedAnswer, 'sent'> = {}): OfferedAnswer =>

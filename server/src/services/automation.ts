@@ -476,7 +476,7 @@ export class AutomationService {
   }
 
   /** Which rows a plan may read now, see `TaskContext`. */
-  private mayRead(): (row: Row) => boolean {
+  mayRead(): (row: Row) => boolean {
     const hidden = this.comms?.hiddenGroups() ?? new Set<string>();
     return (row) => this.config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, hidden);
   }

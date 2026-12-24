@@ -21,6 +21,7 @@ import {
   proposalLine,
   rowDue,
   saysMore,
+  settledByAgent,
   type Press,
   type Answer,
   type RowDraft,
@@ -36,7 +37,7 @@ import { RowButton } from './RowButton';
 /** How "Not now" asks for its day: in a menu, or in a field for any other day. */
 export type AsksUntil = 'menu' | 'day';
 
-/** The person's own words that settled an item, without the marks they wrote them with, or null when a button did. */
+/** The words that settled an item, without the marks they were written with, or null when a button did. */
 const wordsOf = ({ by, text }: StoredAnswer): string | null => (by === 'words' && plainWords(text).trim()) || null;
 
 export interface DecisionRowProps {
@@ -103,8 +104,11 @@ const DUE = 'Due ';
 /** Tells the "Done" of a question from the one that closes the whole card. */
 const DONE_TELLS = 'Tells the agent this is done.';
 const isDone = ({ choice, label }: Press) => choice === 'done' || (choice === 'offered' && label === 'Done');
-/** What stands beside the buttons of an item that the person's words settled, where nothing else can say it. */
+/** What stands beside the buttons of an item that words settled, where nothing else can say it: the person's, or the agent's. */
 export const ANSWERED = 'Answered';
+export const SETTLED = 'Settled';
+/** States that are good, and that the panel says aloud itself. */
+const isOver = (stands: string) => stands === ANSWERED || stands === SETTLED;
 
 const STALE: Partial<Record<NonNullable<RowStaleReason>, string>> = {
   default_changed: "The agent's default changed. Review it before sending.",
@@ -140,6 +144,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   const { reading } = row;
   const number = multi && row.numbered ? row.number : null;
   const said = row.answered && wordsOf(row.answered);
+  const byAgent = settledByAgent(row);
 
   if (!pending && row.answered) {
     const { onItsWay } = row.answered;
@@ -151,7 +156,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           onClick={onReopen}
           disabled={disabled || Boolean(onItsWay)}
           aria-label={openAgain ? `${number ? `Question ${number}` : 'The question'} is open again. Answer it`
-            : `${number ? `Question ${number}` : 'Question'} answered. ${words}. ${onItsWay ? 'On its way' : 'Change the answer'}`}
+            : `${number ? `Question ${number}` : 'Question'} ${byAgent ? 'settled' : 'answered'}. ${words.replace(/\.$/, '')}. ${onItsWay ? 'On its way' : byAgent ? 'Answer it' : 'Change the answer'}`}
           className={cn(
             'flex w-full gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none',
             // The tick, the number and "Change" stay on the first line when the person's words stand below it
@@ -181,7 +186,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
             </span>
             {said && (
               <span data-answer-words className="line-clamp-2 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
-                “{said}”
+                {byAgent && 'The agent wrote '}“{said}”
               </span>
             )}
           </span>
@@ -195,7 +200,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               !roomy && !onItsWay && !openAgain && 'opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100'
             )}
           >
-            {onItsWay ? 'On its way' : openAgain ? 'Open again' : 'Change'}
+            {onItsWay ? 'On its way' : openAgain ? 'Open again' : byAgent ? 'Answer' : 'Change'}
           </span>
         </button>
       </div>
@@ -250,10 +255,10 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   };
   const standing = stands && (
     <span
-      // The panel says these two aloud
-      role={stands === ANSWERED || stands === READING_WORDS ? undefined : 'status'}
+      // The panel says these aloud
+      role={isOver(stands) || stands === READING_WORDS ? undefined : 'status'}
       data-answer-stands
-      className={cn('px-1.5 font-medium', note, stands === 'Sent' || stands === ANSWERED ? 'text-[var(--ok-ink)]' : stands !== 'Waiting' && stands !== READING_WORDS && 'text-[var(--u-urgent-ink)]')}
+      className={cn('px-1.5 font-medium', note, stands === 'Sent' || isOver(stands) ? 'text-[var(--ok-ink)]' : stands !== 'Waiting' && stands !== READING_WORDS && 'text-[var(--u-urgent-ink)]')}
     >
       {stands}
     </span>
@@ -430,7 +435,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                 )}
                 {row.answered && staleReason === null && !waiting && (
                   <RowButton roomy={roomy} variant="ghost" leadingIcon={RotateCcw} disabled={disabled} onClick={onKeepAnswer}>
-                    Keep my answer
+                    {byAgent ? 'Leave it settled' : 'Keep my answer'}
                   </RowButton>
                 )}
               </span>
@@ -494,7 +499,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           )}
           {said && staleReason === null && !waiting && (
             <p data-settled-by-words className={cn('mt-2 line-clamp-2', note, 'text-[var(--ink-secondary)]')}>
-              You settled this with “{said}”. What you send here takes its place.
+              {byAgent ? <>The agent wrote “{said}” later, so nothing waits here. You can still answer it.</> : <>You settled this with “{said}”. What you send here takes its place.</>}
             </p>
           )}
           {staleReason !== null && (

@@ -35,6 +35,8 @@ export interface StoredAnswer {
   answeredAt: string;
   /** No button was pressed: something the person wrote to the agent settled it, and `text` holds those words. */
   by?: 'words';
+  /** Those words are the agent's: it wrote later that nothing waits there any more. */
+  whose?: 'agent';
   /** Sent, but not known to have arrived. Until then it cannot be changed here. */
   onItsWay?: boolean;
 }
@@ -237,6 +239,7 @@ export function readAnswered(card: Pick<InboxCard, 'askMessageId' | 'items' | 'm
       text: typeof entry.text === 'string' ? entry.text : '',
       answeredAt: typeof entry.answeredAt === 'string' ? entry.answeredAt : '',
       ...(entry.by === 'words' && { by: 'words' as const }),
+      ...(entry.whose === 'agent' && { whose: 'agent' as const }),
       ...(entry.onItsWay && { onItsWay: entry.onItsWay }),
     };
   }
@@ -277,8 +280,11 @@ export function rowRevision(
   return row.revision !== undefined ? row.revision : (row.answered?.answeredAt ?? null);
 }
 
-/** Whether the person's own words settled it. What they choose or type for it here counts more, so the two are no conflict. */
+/** Whether words settled it that somebody wrote. What the person chooses or types for it here counts more, so the two are no conflict. */
 export const settledByWords = (row: Pick<RowModel, 'answered'>): boolean => row.answered?.by === 'words';
+
+/** Whether the agent settled it, with something it wrote later. The person has not answered it then. */
+export const settledByAgent = (row: Pick<RowModel, 'answered'>): boolean => settledByWords(row) && row.answered?.whose === 'agent';
 
 /** What an answer says about the default of its row. */
 type RowDefault = Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'own' | 'sensitive'>>;
@@ -473,7 +479,8 @@ export function choiceLabel(
 }
 
 /** What the person told the agent, on the line of an answered item. */
-export function answerWords({ choice, text }: Pick<StoredAnswer, 'choice' | 'text'>, reading?: AskItem): string {
+export function answerWords({ choice, text, whose }: Pick<StoredAnswer, 'choice' | 'text' | 'whose'>, reading?: AskItem): string {
+  if (whose === 'agent') return `The agent wrote: ${plainWords(text)}`;
   if (choice === 'offered' && text && text === reading?.default?.says) return 'You approved the default';
   if (choice === 'override' || choice === 'offered') return text ? `You said: ${plainWords(text)}` : 'You answered';
   return { default: 'You approved the default', approve: 'You approved', done: 'You did it', hold: 'You said not now' }[choice];

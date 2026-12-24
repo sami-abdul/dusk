@@ -116,6 +116,18 @@ describe('what a person sees of it', () => {
     expect(row({}, buildRowModels(card({ 0: settled() }))[0])).not.toContain('data-answer-words');
   });
 
+  it('says that it was the agent who wrote them, and does not call that an answer', () => {
+    const [mine] = buildRowModels(card({ 0: { ...settled('words'), text: 'The **new** provider is in place.', whose: 'agent' } }));
+    const page = row({}, mine);
+    expect(page).toMatch(/data-answer-words[^>]*>The agent wrote “The new provider is in place.”</);
+    expect(page).toContain('Question 1 settled. The agent wrote: The new provider is in place. Answer it');
+    expect(page).toMatch(/>Answer</);
+    const open = row({ pending: true }, mine);
+    expect(open).toContain('The agent wrote “The new provider is in place.” later, so nothing waits here. You can still answer it.');
+    expect(open).toContain('Leave it settled');
+    expect(open).not.toMatch(/You settled this|Keep my answer/);
+  });
+
   it('puts a tick in place of its number while somebody is at the panel, and changes nothing else', () => {
     const waits = row({ pending: true, waiting: true, settled: true });
     const open = row({ pending: true }, buildRowModels(card({}))[0]);
@@ -243,6 +255,9 @@ describe('the head of the panel', () => {
     expect(reading).toMatch(/data-answer-reading[^>]*>.*?Reading your answer/);
     expect(reading).not.toContain('data-decision-count');
     expect(panel(false, card())).toMatch(/data-decision-count[^>]*>.*?2 open/);
+    const byAgent = { ...settled('words'), whose: 'agent' };
+    expect(panel(false, card({ 0: settled('words'), 1: settled(), 2: settled() }))).toMatch(/data-decision-count[^>]*>.*?All answered/);
+    expect(panel(false, card({ 0: byAgent, 1: settled(), 2: settled() }))).toMatch(/data-decision-count[^>]*>.*?All settled/);
   });
 
   it('is as wide in the list as the count it stands for', () => {

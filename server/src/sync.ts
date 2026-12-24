@@ -4,6 +4,7 @@ import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
 import type { AnswerReader } from './answers/reader.js';
+import type { AskReader } from './asks/reader.js';
 import { classifyStoredCommsItem, withOwnMessages } from './collectors/comms.js';
 import {
   buildVaultConnectorHealthAndAlerts,
@@ -178,6 +179,8 @@ export class SyncEngine {
   environmentHealth?: () => T3Health;
   /** Reads what the person writes to their agents, and folds what their words settle. */
   answers?: AnswerReader;
+  /** Has the picked plan read what agents ask, and closes what waits for nobody any more. */
+  asks?: Pick<AskReader, 'isAwaited'>;
   /** Knows who the person is, for the messages in Comms. */
   whoIsMe?: WhoIsMe;
   /** The plan picked for tidying while it cannot run. */
@@ -385,11 +388,23 @@ export class SyncEngine {
     };
   }
 
+  /** Whether a plan is about to say that nothing on this card waits for the person. Until then nobody is alerted about it. */
+  private isBeingRead(card: InboxCard): boolean {
+    return this.answers?.readingOf(card) !== undefined || this.asks?.isAwaited(card) === true;
+  }
+
+  /** A plan has read what the agent asks on this card, or none can. An alert that waited for that goes out now. */
+  askRead(cardId: string): void {
+    if (this.closing) return;
+    this.pushOpenCards((card) => card.id === cardId);
+    this.announce();
+  }
+
   /** Sends the alerts of cards that were just filed, such as a paired machine's, unless their group is hidden. */
   notifyCards(cards: readonly InboxCard[]): void {
     const mayAlert = this.contexts.pushFilter();
     // The list can be newer than the card. Then the stored one stands in its new group already.
-    const allowed = cards.filter((card) => mayAlert(this.store.getCardById(card.id) ?? card) && !this.answers?.readingOf(card));
+    const allowed = cards.filter((card) => mayAlert(this.store.getCardById(card.id) ?? card) && !this.isBeingRead(card));
     this.alert(allowed.map((card) => this.push.notifyForCard(card)));
   }
 
@@ -424,7 +439,7 @@ export class SyncEngine {
   private pushOpenCards(only: (card: InboxCard) => boolean = () => true, decidedOnKeptReads = false): void {
     const filter = this.contexts.pushFilter();
     // A card may be about to close with what the person wrote. It alerts once it is known that something is open.
-    const shown = this.store.listCards('open').filter((card) => (this.environmentShows?.(card) ?? true) && !this.answers?.readingOf(card));
+    const shown = this.store.listCards('open').filter((card) => (this.environmentShows?.(card) ?? true) && !this.isBeingRead(card));
     let stored = [...shown, ...(this.environmentAlerts?.() ?? [])].filter(filter).filter(only);
     // A card read from answers kept against the fingerprint may be stale: its thread renamed to an
     // excluded title, or its ask answered, in a way the fingerprint does not see. Such a card alerts
