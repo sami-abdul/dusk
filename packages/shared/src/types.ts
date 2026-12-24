@@ -161,6 +161,17 @@ export interface CardRequest {
   ask?: InboxCard;
 }
 
+/**
+ * What the app itself did with a card because the person's words on it asked for that, as a press on its buttons does.
+ * Both are null when the card had changed since, or when the time they named was over before they arrived.
+ */
+export interface CardMoved {
+  /** Brings the card back as it was. */
+  back: CardStateSnapshot | null;
+  /** The priority that the card has since. */
+  priority: Priority | null;
+}
+
 /** A machine whose T3 starts the thread, and the project there, or null when the person has to pick one. */
 export interface RequestPlace {
   environmentId: string;
@@ -587,6 +598,8 @@ export interface DashboardSnapshot {
    * starts with it. Elsewhere T3 picks, as for any new thread. Left out while no card takes words for an agent.
    */
   cardPlans?: Record<string, PlanChoice>;
+  /** The picked plan reads first what the person types on such a card. The app then puts it off, closes or hides it itself. */
+  readsCardWords?: true;
   subscriptions: SubscriptionStatus[];
   trackers: TrackerItem[];
   rules: PreferenceRule[];

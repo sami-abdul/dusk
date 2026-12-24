@@ -452,6 +452,7 @@ export const dashboardSnapshotSchema = z.object({
   tidyingFault: tidyingFaultSchema.optional(),
   tidying: z.literal(true).optional(),
   cardPlans: z.record(planChoiceSchema).optional(),
+  readsCardWords: z.literal(true).optional(),
   subscriptions: z.array(subscriptionStatusSchema),
   trackers: z.array(trackerItemSchema),
   rules: z.array(preferenceRuleSchema),

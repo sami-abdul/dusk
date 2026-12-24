@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { momentOf, personClock, personOffsetMs } from '../person-time.js';
+import { safeWords } from '../answers/question.js';
+import { cutText } from '../long-texts.js';
 import { MARKS_AS_NUMBERS, objectSchema, stringSchema, withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { InboxCard, Priority, TrackerItem } from '../types.js';
-import { cutText } from '../long-texts.js';
 import { TRACKER_NAMES } from './words.js';
 
 /*
@@ -60,8 +61,8 @@ const dayWords = (wall: number) => `${WEEKDAY.format(wall)} ${new Date(wall).toI
 
 /** Null for words that are too long to be about the card alone. */
 export function cardQuestion(card: Pick<InboxCard, 'title' | 'channel' | 'priority'>, tasks: readonly TrackerItem[], words: string, nowMs = Date.now()): CardQuestion | null {
-  const said = withoutLinksAndKeys(words).trim();
-  if (!said || said.length > ORDER_CHARS) return null;
+  const said = words.length > ORDER_CHARS ? '' : safeWords(words);
+  if (!said) return null;
   const wall = nowMs + personOffsetMs(nowMs);
   const short = (title: string) => cutText(withoutLinksAndKeys(title), TITLE_CHARS);
   return {

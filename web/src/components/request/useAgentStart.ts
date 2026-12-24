@@ -55,6 +55,8 @@ export interface AgentStartChoice {
   elsewhere: string | null;
   /** Null until everything is known that a start needs. */
   start: AgentStart | null;
+  /** The picked plan reads the words first, so an agent starts only when they need one. */
+  isRead: boolean;
   problem: SendProblem | null;
   /** The plans there, and the one that the agent gets. Null when T3 picks one and nobody knows which. */
   plans: ProviderCatalogEntry[];
@@ -112,8 +114,11 @@ export function useAgentStart(card: InboxCard, snapshot: DashboardSnapshot, { ty
     : files && !isHere ? { title: 'Files stay on this computer', description: `Remove them, or let the agent start on this computer and not on ${place!.name}.` }
     : null;
 
+  const isRead = snapshot.readsCardWords === true;
   return {
-    places, place, project, problem, plans, byT3, readPlans,
+    places, place, project, plans, byT3, readPlans, isRead,
+    // Whether the words need an agent is known once they are read. Files always do.
+    problem: isRead && !files ? null : problem,
     elsewhere: place && !isHere ? place.name : null,
     start: place && project ? { environmentId: place.id, projectId: project.id, ...(choice && { plan: choice }) } : null,
     plan: own ?? (byT3 ? t3Plan(project, plans) : selectionOf(usual!, plans)),

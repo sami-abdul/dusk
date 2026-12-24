@@ -210,6 +210,8 @@ export interface CardDetailProps {
   keysEnabled: boolean;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
   onOpenHealth: () => void;
+  /** Opens the choice of a plan for tidying. */
+  onOpenTidyingPlan?: () => void;
   onBusyChange?: (busy: boolean) => void;
   /** On a phone: back to the queue. */
   onBack?: () => void;
@@ -240,6 +242,7 @@ export function CardDetail({
   keysEnabled,
   onSnapshot,
   onOpenHealth,
+  onOpenTidyingPlan,
   onBusyChange,
   onBack,
   providerCatalog = [],
@@ -307,6 +310,7 @@ export function CardDetail({
   const onItsWay = mine.some((one) => !isHeld(one, mine));
   // ── Tracker triage rows ride under the ask ──
   const linkedTrackers = useMemo(() => trackersOf(card, snapshot.trackers), [card, snapshot.trackers]);
+  const these = linkedTrackers.length > 1 ? 'these tasks' : linkedTrackers.length ? 'this task' : 'this';
   const files = (getStagedCardAttachments(card.id)?.files.length ?? 0) > 0;
   const agentStart = useAgentStart(card, snapshot, { typed: decision.draft.note.trim() !== '' || files, files });
   const outbox = useOutbox(asked, decision, {
@@ -1493,6 +1497,7 @@ export function CardDetail({
               providerCatalog={providerCatalog}
               onRefreshCatalog={onRefreshCatalog}
               onOpenHealth={onOpenHealth}
+              onPickPlan={onOpenTidyingPlan}
               placeholder={
                 !open
                   ? over ? 'This card is closed' : undefined
@@ -1503,7 +1508,7 @@ export function CardDetail({
                       : starting
                         ? 'Write more to the agent'
                         : agentStart
-                          ? `Tell an agent what to do with ${linkedTrackers.length > 1 ? 'these tasks' : linkedTrackers.length ? 'this task' : 'this'}`
+                          ? agentStart.isRead ? `Say what to do with ${these}, such as “defer until Monday”` : `Tell an agent what to do with ${these}`
                           : undefined
               }
             />

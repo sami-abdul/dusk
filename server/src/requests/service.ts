@@ -40,6 +40,8 @@ export interface RequestDeps {
   plansFor: (environmentIds: readonly string[]) => Record<string, PlanChoice>;
   /** Whether the history of this computer's T3 is read here, which lists its threads by their own IDs. */
   readsHistory: () => boolean;
+  /** Whether the picked plan reads what a person types on a card before an agent gets it. */
+  readsWords: () => boolean;
   /** Reads a tool again, by the name of its health check. */
   checkAgain: (checkId: string) => Promise<void>;
 }
@@ -67,17 +69,17 @@ export class CardRequests {
 
   /**
    * Keeps what a press asks for, before anything goes out. Every further try of it sends the same, so T3 has one thread,
-   * whatever becomes of the tasks meanwhile. `all` holds the files too that go with the words. Null when nothing starts in
-   * that project.
+   * whatever becomes of the tasks meanwhile. `all` holds the files too that go with the words. `appDoes`: a part of them is
+   * about the card itself, and the app does that. Null when nothing starts in that project.
    */
-  begin(card: InboxCard, press: string, { words, all }: { words: string; all: string },
+  begin(card: InboxCard, press: string, { words, all, appDoes }: { words: string; all: string; appDoes?: boolean },
     { environmentId, projectId, plan }: { environmentId: string; projectId: string; plan?: NewThread['plan'] }, seen?: readonly string[]): KeptRequest | null {
     const place = this.deps.machines.startsIn(environmentId, projectId);
     if (!place) return null;
     const tasks = this.tasksOn(card, seen);
     const { threadId, messageId } = startIds(environmentId, projectId, press, words);
     const request: KeptRequest = {
-      cardId: card.id, press, words, text: requestWords(all, card, tasks), environmentId, machine: place.machine, projectId, project: place.project.title,
+      cardId: card.id, press, words, text: requestWords(all, card, tasks, undefined, appDoes), environmentId, machine: place.machine, projectId, project: place.project.title,
       plan: plan ?? null, worktree: card.kind !== 'tracker_triage' && this.givesWorktree(environmentId, place.project), threadId, messageId,
       told: tasks.map(({ id }) => id), askedAt: new Date().toISOString(), startedAt: null,
     };
@@ -92,11 +94,11 @@ export class CardRequests {
   }
 
   /** What the agent gets of later words, with the tasks when some have come to the card since, and all that it knows then. */
-  more(request: KeptRequest, card: InboxCard, words: string, seen?: readonly string[]): { text: string; told: readonly string[] } {
+  more(request: KeptRequest, card: InboxCard, { words, appDoes }: { words: string; appDoes?: boolean }, seen?: readonly string[]): { text: string; told: readonly string[] } {
     const tasks = this.tasksOn(card, seen);
     const known = new Set(request.told);
-    return tasks.some(({ id }) => !known.has(id))
-      ? { text: moreWords(words, card, tasks), told: [...new Set([...request.told, ...tasks.map(({ id }) => id)])] } : { text: words, told: request.told };
+    const news = tasks.some(({ id }) => !known.has(id)) ? tasks : [];
+    return { text: news.length || appDoes ? moreWords(words, card, news, appDoes) : words, told: [...new Set([...request.told, ...news.map(({ id }) => id)])] };
   }
 
   /**
@@ -135,7 +137,7 @@ export class CardRequests {
   show<T extends DashboardSnapshot>(base: T): T {
     const kept = this.kept.all();
     if (!base.cards.some((card) => kept.has(card.id) || (card.status === 'open' && takesRequest(card)))) return base;
-    const state = { ...base, cardPlans: this.deps.plansFor(this.deps.machines.starters()) };
+    const state = { ...base, cardPlans: this.deps.plansFor(this.deps.machines.starters()), ...(this.deps.readsWords() && { readsCardWords: true as const }) };
     const folded = new Set<string>();
     const place = this.places(state);
     const joined = state.cards.map((card) => {

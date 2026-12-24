@@ -132,6 +132,8 @@ export interface PromptComposerProps {
   onOpenHealth?: () => void;
   /** Where the words start an agent, on a card that no thread waits behind. */
   start?: AgentStartChoice | null;
+  /** Opens the choice of a plan for tidying, which also reads such words. */
+  onPickPlan?: () => void;
 }
 
 /**
@@ -151,6 +153,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     onRefreshCatalog,
     onOpenHealth,
     start = null,
+    onPickPlan,
   },
   ref
 ) {
@@ -491,7 +494,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         onOpenHealth={onOpenHealth}
       />
       {reply.askChangedLine && reply.open && <AskChangedLine mark={reply.askChangedLine} />}
-      {start && <AgentStartLine at={start} files={reply.files.length > 0} />}
+      {start && <AgentStartLine at={start} files={reply.files.length > 0} onPickPlan={onPickPlan} />}
       <AnimatePresence initial={false}>
         {(voice.recording || voice.transcribing) && (
           <VoiceBar
