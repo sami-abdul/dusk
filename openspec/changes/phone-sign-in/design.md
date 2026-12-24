@@ -64,6 +64,8 @@ The row goes. `LivePages` ends every open page that the rule would not let in no
 
 Dusk asks the rule again right before a request acts: once the whole request is here, before it makes a code, and before anything goes to an agent or a tracker. The question travels with the answer to the request (`access/asker.ts`), and the few places that send something ask it there. So a new route cannot forget it. What Dusk does by itself has nobody to ask about and goes on. A request has five minutes to arrive.
 
+The pages that sign Dusk in to a tool ask for no sign-in to Dusk, because a phone may open them in another browser than its Home Screen. Their link is a secret that a signed-in page was given. So signing somebody out ends all of these that are under way, as it does with a code nobody used yet. Whoever is on a company's page then presses again.
+
 On a copy without an access token the owner's Tailscale devices need no code. A signed-out phone would walk back in through that door. So signing out also keeps the Tailscale device out that used the sign-in, until it signs in with a new code. Dusk notes the device with each request. When Tailscale was silent all that time, the phone still brings the cookie of the sign-in that was ended, and that gives it away once Tailscale names it. A phone whose cookies were cleared by then gets in as any other device of the owner's. So the question in Settings says to remove a lost phone in Tailscale too. Devices that never signed in with a code are not in the list, and Settings says the same about them.
 
 ## Alerts from before the update

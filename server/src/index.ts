@@ -2067,8 +2067,6 @@ export async function createApp(opts?: {
 
   registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));
 
-  registerAccessRoutes(app, { signIns, address: ownAddress, apiToken: config.apiToken, withoutSignIn, refuse, push, store, onboarding, pages, sync });
-
   const trackerWorkstreams = registerTrackerWorkstreamsRoutes(app, {
     config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),
     workspaceForAccount: (repo, route) => linkedItemWorkspace(config, route, { title: repo, where: null }),
@@ -5069,6 +5067,9 @@ export async function createApp(opts?: {
   connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
   registerConnectorRoutes(app, connectorRuntime);
   registerSignInRoutes(app, connectorRuntime.signIn);
+  registerAccessRoutes(app, {
+    signIns, address: ownAddress, apiToken: config.apiToken, withoutSignIn, refuse, push, store, onboarding, pages, tools: connectorRuntime, sync,
+  });
   sync.toolReads = toolReads;
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {

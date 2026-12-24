@@ -2,6 +2,7 @@ import { isPhone, signInName, type AccessState, type PhoneCodeFate, type PhoneCo
 import { signInRequestSchema } from '@dusk/shared/schemas';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { tailscaleBin } from '../adapters/tailscale.js';
+import type { ConnectorRouteDeps } from '../connectors/index.js';
 import type { Store } from '../db.js';
 import type { LivePages } from '../live-pages.js';
 import type { OnboardingStore } from '../onboarding/index.js';
@@ -27,12 +28,13 @@ export interface AccessRouteDeps {
   store: Pick<Store, 'recordAudit'>;
   onboarding: Pick<OnboardingStore, 'phoneSignedIn'>;
   pages: Pick<LivePages, 'letGo'>;
+  tools: Pick<ConnectorRouteDeps, 'endSignIns'>;
   sync: Pick<SyncEngine, 'announce'>;
 }
 
 /** How a phone or another browser signs in, and the list of those that did. */
 export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps): void {
-  const { signIns, address, apiToken, withoutSignIn, refuse, push, store, onboarding, pages, sync } = deps;
+  const { signIns, address, apiToken, withoutSignIn, refuse, push, store, onboarding, pages, tools, sync } = deps;
   const code = new PhoneCode();
   const wrong = new WrongTries(true);
 
@@ -113,6 +115,8 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
     const ended = signIns.end(id);
     if (ended) {
       code.drop();
+      // The link of a sign-in to a tool works without one of Dusk's own, and that browser may hold it.
+      tools.endSignIns();
       // Alerts ask the same rule before each one, so there is nothing to clear for them.
       pages.letGo();
       store.recordAudit({ action: 'signed_out', targetType: 'sign_in', targetId: id, summary: `${signInName(ended)} signed out`, detail: null });
