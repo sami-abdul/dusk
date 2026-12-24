@@ -806,6 +806,42 @@ describe('when it looks', () => {
     expect([facts.mock.calls.length, vi.getTimerCount()]).toEqual([4, 0]);
   });
 
+  it('says at once that a question was answered or came, and reads none of them once it has stopped', async () => {
+    const asks = [{ card: 'card-1', ref: 'Studio:billing', text: 'Which tax rate?' }, { card: 'card-2', ref: 'Attic:t1', text: 'Elsewhere' }];
+    const read = vi.fn(() => [...asks]);
+    const announce = vi.fn();
+    const found = start(source(busy(), { asks: read }), { announce });
+    found.start();
+    await pass(5_000);
+    expect(called(found, 'Billing')).toMatchObject({ standing: 'needs_you', asks: 1 });
+    announce.mockClear();
+    asks.shift();
+    found.noticed();
+    expect([announce.mock.calls.length, called(found, 'Billing').asks]).toEqual([1, 0]);
+    // Nobody hears of news that changes no question, or one that stands in no workstream, before the next look
+    found.noticed();
+    asks.length = 0;
+    found.noticed();
+    expect(announce).toHaveBeenCalledTimes(1);
+    found.stop();
+    read.mockClear();
+    found.noticed();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('announces right away when the sole initial question is answered before any earlier noticed()', async () => {
+    const asks = [{ card: 'card-1', ref: 'Studio:billing', text: 'Which tax rate?' }];
+    const announce = vi.fn();
+    const found = start(source(busy(), { asks: () => [...asks] }), { announce });
+    found.start();
+    await pass(5_000);
+    announce.mockClear();
+    asks.length = 0;
+    found.noticed();
+    expect([announce.mock.calls.length, called(found, 'Billing').asks]).toEqual([1, 0]);
+    found.stop();
+  });
+
   it('looks when somebody opens the list, since nobody said what the machines sent while no window was open', async () => {
     const from = source(busy());
     const facts = vi.fn(from.facts);
