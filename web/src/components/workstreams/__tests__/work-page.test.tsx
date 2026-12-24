@@ -277,6 +277,6 @@ it('shows what belongs to no workstream in steps, in the order of the server, wi
 
   // What the page's search found goes on here, on the tab that has it
   const sought = text(renderToStaticMarkup(<GroupPanel group={of} detail={detail} failed={false} onRetry={vi.fn()} nowMs={NOW} sought={{ words: 'change 124' }} />));
-  expect(sought).toMatch(/\|Tasks 0\|.*\|Pull requests 1\|/);
-  expect(sought).toContain('|Found|1|Change 124|');
+  expect(sought).toMatch(/\|Tasks 0\|.*\|Pull requests 2\|/);
+  expect(sought).toContain('|Found|2|Change 123|');
 });

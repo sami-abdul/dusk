@@ -335,6 +335,7 @@ export function App() {
   const [commsJumpRequest, setCommsJumpRequest] = useState<{ commsId: string; nonce: number } | null>(
     null
   );
+  const [workJump, setWorkJump] = useState<{ id: string } | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
   // On a phone an open card or conversation lies over the top bar and the tab bar
@@ -843,6 +844,12 @@ export function App() {
     [snapshot, workspaceFilter]
   );
 
+  const handleJumpToWork = useCallback((id: string) => {
+    setWorkJump({ id });
+    setView('workstreams');
+  }, []);
+  const handleWorkJumped = useCallback(() => setWorkJump(null), []);
+
   const navRef = useRef<HTMLDivElement>(null);
   const navHover = useFluidHover(navRef, { axis: 'y' });
 
@@ -1227,6 +1234,8 @@ export function App() {
                     onOpenPlan={openTidyingPlan}
                     onWorkspaceFilter={setWorkspaceFilter}
                     onCover={setBarsCovered}
+                    jump={workJump}
+                    onJumped={handleWorkJumped}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1343,6 +1352,7 @@ export function App() {
                     onNavigate={setView}
                     onSelectCard={handleJumpToCard}
                     onSelectWorkstream={handleJumpToThread}
+                    onSelectWork={handleJumpToWork}
                     onSelectComms={handleJumpToComms}
                     onSyncNow={() => void handleSync()}
                     onOpenActivity={() => setActivityOpen(true)}

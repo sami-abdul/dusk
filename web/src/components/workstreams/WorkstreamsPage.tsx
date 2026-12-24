@@ -8,6 +8,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { CenterState } from '@/components/center-state';
 import { Button, useFingers } from '@/components/comms/controls';
 import { useCommsLayout } from '@/components/comms/useCommsLayout';
+import { toast } from '@/components/liquid-glass/glass-toast';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import type { Point } from '@/hooks/useHold';
@@ -101,11 +102,14 @@ export interface WorkstreamsPageProps {
   onWorkspaceFilter?: (filter: string) => void;
   /** On a phone an open workstream covers the app's own bars. */
   onCover?: (covered: boolean) => void;
+  /** One that was picked in another place, such as the search of the whole app. */
+  jump?: { id: string } | null;
+  onJumped?: () => void;
 }
 
 /** Everything the person works on, by group, the one that needs them first. */
 export function WorkstreamsPage({
-  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover,
+  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover, jump, onJumped,
 }: WorkstreamsPageProps) {
   const { round } = work;
   const changes = useWorkChanges(work, commit);
@@ -361,6 +365,28 @@ export function WorkstreamsPage({
       setOpen(null);
     }
   };
+
+  useEffect(() => {
+    if (!jump) return;
+    onJumped?.();
+    const to = workOf(jump.id);
+    if (!to) return void toast('This workstream is no longer in the list');
+    // Whatever would leave it out
+    if (groupId !== null && to.groupId !== groupId) onWorkspaceFilter?.('all');
+    setQuery('');
+    setTab('all');
+    const one: Chosen = { kind: 'work', id: to.id };
+    setChosen(one);
+    if (phone) return showSide();
+    // Its group unfolds with it, in case it is a quiet one
+    setOpen(to.id);
+    requestAnimationFrame(() => {
+      focusLine(listRef.current, one);
+      lineOf(listRef.current, one)?.scrollIntoView({ block: 'nearest' });
+    });
+    // Once for each time that somebody picked one
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jump]);
 
   // ---- By keyboard ----
   /** The one with the focus, or else the one that is chosen. */
