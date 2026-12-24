@@ -12,6 +12,7 @@ import { t3HealthSchema } from './contracts/environments.schema.js';
 import { workstreamsFoundEventSchema } from './contracts/found-workstreams.schema.js';
 import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './contracts/onboarding.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
+import { MAX_DRAFT_WORDS } from './drafts.js';
 import type { StateChanges } from './state-changes.js';
 import {
   HOST_CAPABILITY_NAMES, REPLY_MAX_CHARS,
@@ -526,7 +527,7 @@ export const cardReplyRequestSchema = z.object({
   expectedTextHash,
   expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
   expectedBodyHash: z.string().min(1).max(128).optional(),
-  expectedDraftBody: z.string().max(50_000).optional(),
+  expectedDraftBody: z.string().max(MAX_DRAFT_WORDS).optional(),
   expectedDraftId: z.string().max(256).nullable().optional(),
   expectedDraftContact: z.string().max(256).nullable().optional(),
   expectedDraftChannel: z.string().max(128).nullable().optional(),

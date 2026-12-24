@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { DraftLaterActivity } from '@dusk/shared';
+import { MAX_DRAFT_WORDS } from '@dusk/shared/drafts';
 import { asCut, beforeCut, isCut } from '@dusk/shared/long-text';
 import { normalizeCommsChannel } from '../db.js';
 import { readableText, withoutLongBlanks, withoutLongRuns } from '../long-texts.js';
@@ -33,8 +34,6 @@ export type NameDrafts = (messageId: string | null | undefined, drafts: readonly
 export const DRAFT_START = '**Draft for';
 /** So much of a message is read for its drafts, from the first of them on. No agent writes more in one go. */
 export const MAX_DRAFT_TEXT = 1_000_000;
-/** So many characters of one draft are kept. No app sends a longer message. */
-const MAX_DRAFT_WORDS = 100_000;
 
 /**
  * The drafts in all the words of a message. Somebody copies them, so none is shortened without a sign of it: one

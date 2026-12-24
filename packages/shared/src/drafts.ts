@@ -1,5 +1,8 @@
 /** What the server and the page both have to know of the drafts that agents write for people. */
 
+/** So many characters of one draft are kept, and come along when its card confirms it. No app sends a longer message. */
+export const MAX_DRAFT_WORDS = 100_000;
+
 const PERSON = String.raw`[^,\n*]+`;
 /** It starts at its first letter, so a space has one place only. */
 const CHANNEL = String.raw`[^*\s][^*\n]*`;

@@ -374,6 +374,21 @@ describe('The drafts of a very long message', () => {
     });
   }
 
+  it('can be confirmed on its card however long the one that it has is', async () => {
+    const longest = 'Hi Dana, again.\n'.repeat(6_250).trim();
+    const { d, studio, works } = await start('reader', ['assistant', asking(draft('Dana Reyes', longest), 'Send it')]);
+    await works();
+    const [{ id, metadata }] = cards(d);
+    expect(metadata.draftBody).toBe(longest);
+    // The page sends the words along, so that nobody confirms others than they read.
+    const press = (words: unknown) => d.call('POST', `/cards/${encodeURIComponent(id)}/reply`,
+      { message: 'Confirmed sent.', confirmSent: true, expectedDraftId: metadata.draftId, expectedDraftBody: words });
+    expect(await press(longest.replace('again', 'once'))).toMatchObject({ status: 409 });
+    expect(await press(metadata.draftBody)).toMatchObject({ status: 200 });
+    expect(studio.state.answers).toHaveLength(1);
+    expect([await words(d), cards(d)]).toEqual([[], []]);
+  });
+
   it('are all that is kept of its middle when it asks nothing, and each can be confirmed or changed', async () => {
     const quiet = LONG.slice(0, LONG.indexOf('NEEDS YOU'));
     const { text, drafts } = markOf(said('plan-1', 'assistant', quiet, 1));
