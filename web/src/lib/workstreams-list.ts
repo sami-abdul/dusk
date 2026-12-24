@@ -117,11 +117,12 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   return { row, found: place ? { kind: 'place', ref: null, text: place.name } : null };
 }
 
-/** What a search finds among the work of a group that belongs to no workstream. Words of the group's name find nothing by themselves. */
+/** What a search finds among the work of a group that belongs to no workstream. Beside other words, those of the group's name need not stand in it. */
 function looseWith(words: readonly string[], groupName: string, inside: WorkInside | undefined): Pick<WorkSection, 'loose' | 'looseFound'> {
-  const rest = words.filter((word) => !holds([word], [groupName])).join(' ');
-  const tasks = rest ? tasksWith(rest, inside?.tasks ?? []) : [];
-  const pulls = rest ? pullsWith(rest, inside?.pullRequests ?? []) : [];
+  const own = words.filter((word) => !holds([word], [groupName]));
+  const rest = (own.length > 0 ? own : words).join(' ');
+  const tasks = tasksWith(rest, inside?.tasks ?? []);
+  const pulls = pullsWith(rest, inside?.pullRequests ?? []);
   if (tasks.length + pulls.length === 0) return { loose: null, looseFound: null };
   return {
     loose: { tasks: tasks.length, pullRequests: pulls.length },
@@ -152,8 +153,9 @@ export function listWork({ groups, rows }: ShownWork, { tab, query, inside, with
   const sections = groups.flatMap((group): WorkSection[] => {
     const own = hits.filter(({ row }) => row.groupId === group.id && !row.pinned).sort(byStanding);
     const searched = tab === 'all' && words.length > 0;
-    const { loose, looseFound } = searched ? looseWith(words, group.name, without?.(group.id))
-      : { loose: whole && group.loose.tasks + group.loose.pullRequests > 0 ? group.loose : null, looseFound: null };
+    // What was read of it can be from before the last of it went to a workstream
+    const some = group.loose.tasks + group.loose.pullRequests > 0;
+    const { loose, looseFound } = searched && some ? looseWith(words, group.name, without?.(group.id)) : { loose: whole && some ? group.loose : null, looseFound: null };
     const found = searched && group.context && holds(words, [group.context]) ? partWith(words, group.context) : null;
     if (own.length === 0 && !loose && !found) return [];
     const quiet = folds ? own.filter(({ row }) => row.standing === 'quiet') : [];

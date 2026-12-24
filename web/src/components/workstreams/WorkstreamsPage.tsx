@@ -305,10 +305,11 @@ export function WorkstreamsPage({
     });
   }, [steady]);
   /** What the search found in the group that was pressed there. */
-  const [sought, setSought] = useState<{ words: string } | null>(null);
+  const [sought, setSought] = useState<{ id: string; words: string } | null>(null);
+  useEffect(() => setSought(null), [query]);
   const openGroup = (id: string, words?: string) => {
     setChosen({ kind: 'group', id });
-    setSought(words ? { words } : null);
+    setSought(words ? { id, words } : null);
     if (!wide) showSide();
   };
   const resting = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -364,20 +365,27 @@ export function WorkstreamsPage({
     }
   };
 
+  /** One that was picked in another place still has to come into view. */
+  const [arriving, setArriving] = useState(false);
   useWorkJump(work, { jump, onJumped }, ({ id, groupId: its }) => {
     // Whatever would leave it out
     if (groupId !== null && its !== groupId) onWorkspaceFilter?.('all');
     setQuery('');
     setTab('all');
-    const one: Chosen = { kind: 'work', id };
-    setChosen(one);
+    setChosen({ kind: 'work', id });
     if (phone) return showSide();
     // Its group unfolds with it, in case it is a quiet one
     setOpen(id);
-    requestAnimationFrame(() => {
-      focusLine(listRef.current, one);
-      lineOf(listRef.current, one)?.scrollIntoView({ block: 'nearest' });
-    });
+    setArriving(true);
+  });
+  useEffect(() => {
+    // The list without the words of a search is drawn a moment later, and a group unfolds after that
+    if (!arriving || words !== query) return;
+    const line = current && lineOf(listRef.current, current);
+    if (!line) return;
+    setArriving(false);
+    focusLine(listRef.current, current);
+    line.scrollIntoView({ block: 'nearest' });
   });
 
   // ---- By keyboard ----
@@ -636,7 +644,7 @@ export function WorkstreamsPage({
       failed={details.failed(current)}
       onRetry={retry}
       nowMs={nowMs}
-      sought={sought}
+      sought={sought?.id === group.id ? sought : null}
     />
   ) : panelRow && (
     <WorkPanel

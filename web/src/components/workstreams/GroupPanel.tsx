@@ -55,10 +55,13 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
   const [query, setQuery] = useState(sought?.words ?? '');
+  /** Until the person picks one, the tab that has something. */
+  const [picked, setPicked] = useState<'tasks' | 'pulls' | null>(null);
   const [reach, setReach] = useState(STEP);
   useEffect(() => {
     if (!sought) return;
     setQuery(sought.words);
+    setPicked(null);
     setReach(STEP);
   }, [sought]);
   const words = useDeferredValue(query);
@@ -67,8 +70,6 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
   /** Once the list got short its field is gone, and what was typed there narrows nothing any more. */
   const searched = few ? '' : words.trim();
   const both = !few && tasks.length > 0 && pulls.length > 0;
-  /** Until the person picks one, the tab that has something. */
-  const [picked, setPicked] = useState<'tasks' | 'pulls' | null>(null);
   const [foundTasks, foundPulls] = [tasksWith(words, tasks), pullsWith(words, pulls)];
   const side = (both && picked) || (foundTasks.length > 0 || foundPulls.length === 0 && tasks.length > 0 ? 'tasks' : 'pulls');
   const tabSize = useTabSize();
