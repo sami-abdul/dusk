@@ -24,8 +24,12 @@ A part of tidying that needs a plan SHALL NOT run while no plan can serve it, an
 Recent activity SHALL begin each entry with what the person did, in the words of the buttons they pressed, followed by the title of what it was about. A title SHALL have two lines before it is cut. An entry SHALL give its time once as how long ago and once as day and hour, SHALL give a time it speaks of on the clock of the person's browser, and SHALL NOT show a name that only the code uses. It SHALL name a plan and a model as the plan list names them. What an earlier version stored of cards that were closed, hidden, snoozed or opened again, one or several at once, SHALL be shown in the same words. An entry about a card or a conversation that Dusk still holds SHALL open it.
 
 #### Scenario: Closed, opened again and hidden
-- **WHEN** a person marks a card as done, takes it back, and hides another one
+- **WHEN** a person marks a card as done, reopens it, and hides another one
 - **THEN** the entries begin with "Hidden", "Reopened" and "Done", and none says `marked_done_in_inbox` or `hidden_by_operator`
+
+#### Scenario: Taken back
+- **WHEN** a person marks a card as done and presses "Undo"
+- **THEN** the entry says "Back in Open" and the title of the card, and opens that card
 
 #### Scenario: A long title
 - **WHEN** the title of a card is longer than one line

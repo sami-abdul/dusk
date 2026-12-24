@@ -3773,7 +3773,7 @@ export async function createApp(opts?: {
 
     if (restoredCount > 0) {
       store.recordAudit({
-        action: 'batch_card_undo',
+        action: body.entries.length === 1 ? 'card_undo' : 'batch_card_undo',
         targetType: 'card',
         targetId: body.entries[0].id,
         summary: body.entries.length === 1

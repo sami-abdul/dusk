@@ -64,7 +64,21 @@ it('says how many cards a press on several moved, and what taking it back left o
   expect(told()).toEqual(['Done: 2 cards', null]);
   await press(cards[0], { status: 'open' });
   await post('/api/cards/batch-restore', { entries: previousStates.map((state: object) => ({ ...state, expectedStatus: 'done' })) });
-  expect(told()).toEqual(['Restored 1 card', 'Left out 1 card that changed meanwhile.']);
+  expect(told()).toEqual(['Put 1 card back where it was', '1 had changed since and stayed as it was']);
+});
+
+it('says where a card went when a press on it was taken back, and leads to that card', async () => {
+  const card = ask('thread-1');
+  const takeBack = async (status: InboxCard['status']) => {
+    const { previousStates } = await post('/api/cards/batch-status', { ids: [card.id], status });
+    await post('/api/cards/batch-restore', { entries: previousStates });
+    return told();
+  };
+  expect(await takeBack('done')).toEqual([`Back in Open: ${TITLE}`, null]);
+  await press(card, { status: 'hidden' });
+  expect(await takeBack('open')).toEqual([`Back in Closed: ${TITLE}`, null]);
+  // An entry whose name begins with `batch` is about several cards, and the page opens none for it.
+  expect(bench.store.listRecentAudit(1)[0]).toMatchObject({ action: 'card_undo', targetId: card.id });
 });
 
 it('says which priority a card has now, and whether that is remembered', async () => {
