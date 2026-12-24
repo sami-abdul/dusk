@@ -267,7 +267,7 @@ describe('tidying plan at run time', () => {
       for (const { waitsFor: none, id } of automation.settings.tasks) if (id !== 'summarize_comms') expect(none).toBeUndefined();
     };
     // No T3 has written anything into this folder yet.
-    await doesNothing('This starts once T3 is on this computer and you pick one of its plans.');
+    await doesNothing('This starts once T3 runs on this computer and you pick one of its plans.');
     fs.writeFileSync(file('environment-id'), 'fixture');
     await doesNothing('Pick a plan to get summaries.');
     // With nothing else to do either, that is what a run says.

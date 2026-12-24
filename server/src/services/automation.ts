@@ -182,7 +182,7 @@ const WAITS: Record<Exclude<TidyingHold, 'parts'>, string> = {
   room: 'None of your plans can write summaries right now.',
 };
 /** The same where there is no T3 on this computer, whatever else is set. */
-const WAITS_FOR_T3 = 'This starts once T3 is on this computer and you pick one of its plans.';
+const WAITS_FOR_T3 = 'This starts once T3 runs on this computer and you pick one of its plans.';
 /** What earlier versions stored as the result of a run that had only waited. */
 const ONLY_WAITED: readonly unknown[] = [WAITS.pick, 'Tidying is off, so no summary was written.'];
 

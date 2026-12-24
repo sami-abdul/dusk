@@ -298,7 +298,8 @@ describe('the tidying plan in Settings', () => {
     expect(byType(screen.view(), NoPlans).offer).toEqual({ kind: 'no_t3', leftOut: [] });
     const html = screen.markup();
     expect(html).toContain('No plan to pick yet');
-    expect(html).toContain('there is no T3 here yet. A plan on another computer cannot do it.');
+    expect(html).toContain('on a plan that T3 on this computer has. A plan on another computer cannot do it.');
+    expect(html).toContain('Last checked just now. T3 is not set up here yet.');
     expect(html).not.toMatch(/could not be read|did not answer/);
     expect(notes(screen)).toEqual([]);
     expect(hasAttr(screen.view(), 'data-save-plan')).toBe(false);
