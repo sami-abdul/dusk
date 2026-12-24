@@ -98,6 +98,13 @@ const CLOCK_TOKEN = new RegExp(
   'g'
 );
 const HAS_CLOCK = /\d(?::\d|\s*[ap]\.?m\b)/i;
+/** A sentence without any of these says nothing about when. */
+const SAYS_WHEN = new RegExp(`${HAS_CLOCK.source}|${DAY_TOKEN.source}|\\b(?:now|immediately|asap)\\b`, 'i');
+/** A sentence with more times than this is a table or a log. Its first ones are read. */
+const MAX_TIMES = 40;
+/** The words that say what a time is for stand at most this far before it. */
+const NEAR_CHARS = 400;
+const wordsBefore = (text: string, index: number) => text.slice(Math.max(0, index - NEAR_CHARS), index);
 /** "5:00 p.m. ET" is one time. A dot that ends a sentence there stays. */
 const DOTTED = new RegExp(
   String.raw`(?<=\d\s?)([AaPp])\.([Mm])\b(?:\.(?=\S|\s+(?:[a-z\d(\u2013\u2014-]|[*_\x60]*(?:${ZONE}|${DAY_TOKEN.source})\b)))?`,
@@ -272,7 +279,7 @@ function plainLine(raw: string): string {
     .replace(DOTTED, '$1$2')
     .replace(DATED_ZONE, (dated, start, clock, other) => (other > clock ? dated : `${start} -`))
     .replace(NO_HALF, (start, hour, minute, joint, endHour, endMinute, half, at, line) => {
-      if (hour < 1 || hour > 12 || (!minute && joint.length > 1 && !HOUR_NEXT.test(line.slice(0, at)))) return start;
+      if (hour < 1 || hour > 12 || (!minute && joint.length > 1 && !HOUR_NEXT.test(wordsBefore(line, at)))) return start;
       // "08:00 to 9 pm" starts in the morning, while both times of "08:00-09:00 pm" are written the same way.
       if (hour.startsWith('0') && !(endHour.length === 2 && endMinute)) return start;
       // "1-3 pm" starts in the afternoon, and "11-1 pm" before noon.
@@ -285,7 +292,7 @@ function plainLine(raw: string): string {
   for (let index = 0; index < clocks.length; index++) {
     const start = clocks[index];
     const end = clocks[index + 1];
-    const before = text.slice(0, start.index);
+    const before = wordsBefore(text, start.index);
     let after = start.index + start[0].length;
     let time = start[0].replace(/[*`(\[]|_(?!\w)|(?<!\w)_/g, '').replace(/\s+/g, ' ');
     const joined = end && isSpan(before, start, text.slice(after, end.index), end, text.slice(end.index + end[0].length));
@@ -363,6 +370,7 @@ function readDeadline(plain: string, line: Line): DeadlineReading | null {
   // (e.g. "The 12:00 PKT deadline was cancelled, please reply by 16:00 PKT today"), strip ONLY the
   // cancelled clause so the replacement deadline is still captured.
   for (const rawSentence of text.split(SENTENCES)) {
+    if (!SAYS_WHEN.test(rawSentence)) continue;
     for (const { text: part, voice } of line === 'ask' ? readSentence(rawSentence) : [{ text: rawSentence, voice: 'asks' as Voice }]) {
     if (voice === 'wonders') continue;
     request = voice === 'asks' && isRequest(part);
@@ -377,10 +385,10 @@ function readDeadline(plain: string, line: Line): DeadlineReading | null {
       // Short weekdays and month names are case sensitive to avoid "sat" and "3 may be 4".
       if (/^[a-z]{3,5}$/i.test(word) && word.toLowerCase() !== 'today') return /^[A-Z]/.test(word);
       return !/^\d+\s+[a-z]/.test(word);
-    });
-    for (const clock of sentence.matchAll(CLOCK_TOKEN)) {
+    }).slice(0, MAX_TIMES);
+    for (const clock of [...sentence.matchAll(CLOCK_TOKEN)].slice(0, MAX_TIMES)) {
       // "From 09:00 to 11:00" says when something happens, "from 09:00" alone since when.
-      const prefix = clock[4] ? sentence.slice(0, clock.index).replace(FROM, '') : sentence.slice(0, clock.index);
+      const prefix = clock[4] ? wordsBefore(sentence, clock.index).replace(FROM, '') : wordsBefore(sentence, clock.index);
       if (isEvent(prefix) || RECURRING_CLOCK.test(prefix) || RECURRING_AFTER.test(sentence.slice(clock.index + clock[0].length))) continue;
       const clockStrongFinish = STRONG_FINISH_CUE.test(prefix) || BEFORE_EVENT_CUE.test(prefix);
       const clockBackgroundUntil = BACKGROUND_UNTIL_CUE.test(prefix);
@@ -395,12 +403,12 @@ function readDeadline(plain: string, line: Line): DeadlineReading | null {
       );
       const precedingDate = days.findLast((day) => day.index < clock.index);
       const rawDate = trailingDate ?? precedingDate;
-      const dateStarted = Boolean(!trailingDate && rawDate && isEvent(sentence.slice(0, rawDate.index)));
-      const recurring = Boolean(rawDate && RECURRING_DAY.test(sentence.slice(0, rawDate.index)));
+      const dateStarted = Boolean(!trailingDate && rawDate && isEvent(wordsBefore(sentence, rawDate.index)));
+      const recurring = Boolean(rawDate && RECURRING_DAY.test(wordsBefore(sentence, rawDate.index)));
       if ((dateStarted || recurring) && !clockFinish) continue;
       const date = dateStarted || recurring ? undefined : rawDate;
       const day = date?.[0];
-      const datePrefix = date ? sentence.slice(0, date.index) : '';
+      const datePrefix = date ? wordsBefore(sentence, date.index) : '';
       const byDayStrong = Boolean(date && (STRONG_FINISH_CUE.test(datePrefix) || BEFORE_EVENT_CUE.test(datePrefix)));
       const byDayBgUntil = Boolean(date && BACKGROUND_UNTIL_CUE.test(datePrefix));
       const byDayUntil = Boolean(date && !byDayStrong && !byDayBgUntil && UNTIL_FINISH_CUE.test(datePrefix));
@@ -425,7 +433,7 @@ function readDeadline(plain: string, line: Line): DeadlineReading | null {
       consider({ day, clock, label }, rank, voice);
     }
     for (const date of days) {
-      const prefix = sentence.slice(0, date.index);
+      const prefix = wordsBefore(sentence, date.index);
       const day = date[0];
       if (isEvent(prefix) || RECURRING_DAY.test(prefix)) continue;
       const finish = FINISH_CUE.test(prefix);
@@ -539,12 +547,13 @@ function stepOf(sentence: string): string | null {
   return NO_ACT.test(step) ? null : step;
 }
 
-/** True when the default takes that step: "yes", "I go on", or the same verb, as in "deploy it at 10:00". */
-function takesStep(step: string, rawDefault: string): boolean {
-  if (AGREES.test(rawDefault)) return true;
-  if (GOES_ON.test(rawDefault) && !STARTS_WITH_DECISION.test(step)) return true;
+/** Whether the default takes a step: "yes", "I go on", or the same verb, as in "deploy it at 10:00". */
+function stepsOf(rawDefault: string): (step: string) => boolean {
+  if (AGREES.test(rawDefault)) return () => true;
+  const goesOn = GOES_ON.test(rawDefault);
   const verb = rawDefault.replace(/^(?:(?:yes|ok(?:ay)?|sure|then|and|i|we|will)\b(?:['\u2019]ll)?[\s,:]*)+/i, '').match(/^[a-z]{3,}/i)?.[0];
-  return Boolean(verb && !NO_ACT.test(verb) && !STARTS_WITH_DECISION.test(verb) && new RegExp(`\\b${verb.slice(0, 6)}`, 'i').test(step));
+  const sameVerb = verb && !NO_ACT.test(verb) && !STARTS_WITH_DECISION.test(verb) ? new RegExp(`\\b${verb.slice(0, 6)}`, 'i') : null;
+  return (step) => (goesOn && !STARTS_WITH_DECISION.test(step)) || Boolean(sameVerb?.test(step));
 }
 
 /**
@@ -553,6 +562,7 @@ function takesStep(step: string, rawDefault: string): boolean {
  * is the sale's, so a default about something else keeps its own time.
  */
 function sharedDay(ask: string, rawDefault: string): string | null {
+  const takesStep = stepsOf(rawDefault);
   for (const sentence of withoutQuotes(ask).split(SENTENCES)) {
     const step = stepOf(sentence);
     const days = [...(step ?? '').matchAll(DAY_TOKEN)];
@@ -563,7 +573,7 @@ function sharedDay(ask: string, rawDefault: string): string | null {
     if (!near && !(/^[A-Z\d]/.test(day) && /(?<!\b(?:is|are|was|were|be)\s+)\bon\s+$/i.test(before))) continue;
     if (STATE_ON_DAY.test(before) || START_CUE.test(before) || PAST_EVENT_CUE.test(before)) continue;
     const forTheAnswer = !near && isRequest(sentence.replace(MARKERS, '')) && !/\b(?:for|of|about|during|at)\s/i.test(before);
-    if (forTheAnswer || takesStep(step, rawDefault)) return day;
+    if (forTheAnswer || takesStep(step)) return day;
   }
   return null;
 }
@@ -571,9 +581,10 @@ function sharedDay(ask: string, rawDefault: string): string | null {
 /** The time in the question that the default agrees to: "Deploy at 22:00?" with "yes". */
 function agreedTime(ask: string, rawDefault: string): DeadlineToken | null {
   if (/\b(?:now|immediately)\b/i.test(rawDefault)) return null;
+  const takesStep = stepsOf(rawDefault);
   for (const sentence of withoutQuotes(ask).split(SENTENCES)) {
     const step = QUESTION.test(sentence) ? stepOf(sentence) : null;
-    if (step && takesStep(step, rawDefault)) return readDeadline(step.replace(/\buntil\b[^,;]*/gi, ' '), 'default')?.token ?? null;
+    if (step && takesStep(step)) return readDeadline(step.replace(/\buntil\b[^,;]*/gi, ' '), 'default')?.token ?? null;
   }
   return null;
 }

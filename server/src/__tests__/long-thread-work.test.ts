@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { classifyStoredCommsItem, openMessages } from '../collectors/comms.js';
 import {
   collectFromT3,
   evaluateT3ThreadAsks,
   evaluateT3ThreadAsksAsync,
   type ThreadEvalMessage,
 } from '../collectors/t3.js';
+import { cardResolutions } from '../services/card-dedup.js';
+import type { CommsItem, InboxCard } from '../types.js';
 import { createHarness, minsAgo } from './fixtures/inbox-harness.js';
 import { textRead, textReadInTurns } from './fixtures/text-read.js';
 
@@ -105,6 +108,49 @@ describe('A long thread does not hold up the page', () => {
     // 24 times today, and each new pattern adds one. It is 259 when the words that tell the asks apart
     // are worked out again for each message.
     expect(timesOver).toBeLessThan(40);
+  });
+
+  it('keeps 100 different sign-ins open, reading the thread fewer than 60 times over', () => {
+    const messages = Array.from({ length: 100 }, (_, i) => message(`m-${i}`, 'assistant', i,
+      `${LONG_TEXT.slice(0, 2_000)}\nNEEDS YOU\nNeeds operator: Sign in to shop ${i}: https://shop-${i}.example/device\nDefault: Wait.`));
+    const { open, timesOver } = evaluate(messages);
+    expect(open).toHaveLength(100);
+    // 27 times today. It was 1,070 when each new sign-in was compared with the whole text of each open one.
+    expect(timesOver).toBeLessThan(60);
+  });
+
+  it('compares 100 open questions of a thread with each other, reading each fewer than 100 times over', () => {
+    const cards = Array.from({ length: 100 }, (_, i) => {
+      const ask = `Choose the paper for poster number ${i}, the one for the shelf on the left side of the shop?`;
+      return {
+        id: `card-${i}`, threadId: 'th-long', workspace: 'studio', kind: 'decision', status: 'open', priority: 'normal',
+        askMessageId: `m-${i}`, askCreatedAt: message(`m-${i}`, 'assistant', i, '').created_at, title: ask, summary: ask, body: ask, metadata: {},
+        items: [{ ask, rawDefault: null, defaultAction: null, hasDefault: false, reversible: true }],
+      } as unknown as InboxCard;
+    });
+    const { result, characters } = textRead(() => cardResolutions(cards));
+    expect(result.size).toBe(0);
+    // 27 times today. It was 2,573 when both cards of each pair were read again.
+    expect(characters / cards.reduce((sum, { summary }) => sum + summary.length, 0)).toBeLessThan(100);
+  });
+
+  it('finds the 20 questions that 20 long mails about something else leave open, reading each fewer than 100 times over', () => {
+    const lines = (line: (n: number) => string) => Array.from({ length: 30 }, (_, n) => line(n)).join(' ');
+    const chat = {
+      id: 'chat', workspace: 'studio', channel: 'Email', contact: 'Dana Reyes', subject: 'Posters', direction: 'inbound', state: 'needs_reply',
+      preview: '', fullText: '', conversationKey: 'chat', updatedAt: message('m', 'user', 40, '').created_at,
+      messages: Array.from({ length: 40 }, (_, i) => {
+        const text = i < 20
+          ? `${lines((n) => `Shelf ${n} of shop ${i} holds the paper and the frames.`)} Can you send poster ${i}?`
+          : lines((n) => `Lift ${n} in building ${i} stopped and the mechanic came.`);
+        return { id: `m-${i}`, sender: i < 20 ? 'Dana Reyes' : 'Operator', isOperator: i >= 20, sentAt: message('m', 'user', i, '').created_at, text };
+      }),
+    } as unknown as CommsItem;
+    const { result, characters } = textRead(() => ({ row: classifyStoredCommsItem(chat, ['Operator'], []), open: openMessages(chat, ['Operator']) }));
+    expect(result.row.state).toBe('needs_reply');
+    expect(result.open).toHaveLength(20);
+    // 55 times today. It was 1,626 when each question was read again for each sentence that came after it.
+    expect(characters / chat.messages!.reduce((sum, { text }) => sum + text.length, 0)).toBeLessThan(100);
   });
 
   it('lets other work in at least 20 times while it reads a thread of 500 long put-offs', async () => {

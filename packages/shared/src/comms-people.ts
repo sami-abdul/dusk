@@ -58,8 +58,10 @@ export interface CommsRow {
 }
 
 const PERSON_ID_PREFIX = 'person_';
-const EMAIL_RE = /[^\s<>"'(),:;]+@[^\s<>"'(),:;]+\.[^\s<>"'(),:;]{2,}/;
+const ADDRESS_BREAK_RE = /[\s<>"'(),:;]+/;
 const LAST_LINE_CHARS = 160;
+/** What is longer is cut before it is read as a name. */
+const NAME_CHARS = 300;
 
 // Addresses that carry many people's names, such as a tracker's notifications.
 const RELAY_ADDRESS_RE =
@@ -104,8 +106,13 @@ export function clipLine(text: string, max: number): string {
 /** A draft without the marks of the code block an agent put it in. */
 export const withoutCodeMarks = (draft: string): string => draft.replace(/^[ \t]*(?:```|~~~).*$/gm, '');
 
+/** The first address in a text. A word with two @ is none: "dana@northwind.example@mail.example" is not Dana's. */
 export function emailAddressIn(text: string): string | null {
-  return EMAIL_RE.exec(text)?.[0].toLowerCase().replace(/\.+$/, '') ?? null;
+  for (const word of text.split(ADDRESS_BREAK_RE)) {
+    const [name, site, ...more] = word.split('@');
+    if (name && site && more.length === 0 && /.\..{2}/.test(site)) return word.toLowerCase().replace(/(?<!\.)\.+$/, '');
+  }
+  return null;
 }
 
 /** The address in a name, or null when it holds none or several people's. */
@@ -123,7 +130,8 @@ function phoneNumberIn(name: string): string | null {
 }
 
 /** `Dana Reyes <dana@northwind.example>` without the address, and without the labels Dusk adds. */
-export function commsDisplayName(contact: string): string {
+export function commsDisplayName(from: string): string {
+  const contact = from.length > NAME_CHARS ? clipLine(from, NAME_CHARS) : from;
   const name = flat(contact.replace(/<[^<>]*>/g, ' ').replace(/\s+\((?:Missive|group)\)$/i, '').replace(/["*`]/g, ''));
   return name || emailAddressIn(contact) || flat(contact);
 }
@@ -154,7 +162,7 @@ const ownName = (name: string) =>
 /** The name in one spelling, or null when it is not one person's full name: two words or more. */
 export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
   // WhatsApp's mark for a name people gave themselves. Anyone can call themselves Dana Reyes.
-  if (name.trimStart().startsWith('~')) return null;
+  if (name.length > NAME_CHARS || name.trimStart().startsWith('~')) return null;
   const own = ownName(name);
   const turned = channelGroup === 'Email' || channelGroup === 'Missive' ? LAST_FIRST_RE.exec(own) : null;
   const plain = turned ? `${turned[2]} ${turned[1]}` : own;

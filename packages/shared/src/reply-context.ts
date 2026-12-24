@@ -10,7 +10,7 @@ function extractSafeUrlRef(url: string, extraDepth = 0): string {
   const pathOnly = url
     .replace(/[?#].*$/, '')
     .replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '')
-    .replace(/^\/+|\/+$/g, '');
+    .replace(/^\/+|(?<!\/)\/+$/g, '');
   if (!pathOnly) return '';
   const segs = pathOnly
     .split('/')
@@ -35,7 +35,7 @@ function extractSafeUrlRef(url: string, extraDepth = 0): string {
 
 export function expandReplyContextLinks(raw: string, extraDepth = 0): string {
   return raw
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, url: string) => {
+    .replace(/\[([^[\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, url: string) => {
       const cleanLabel = label.trim();
       const ref = extractSafeUrlRef(url, extraDepth).replace(/[\[\]]/g, '').trim();
       if (!ref || cleanLabel.toLowerCase().includes(ref.toLowerCase())) return cleanLabel;

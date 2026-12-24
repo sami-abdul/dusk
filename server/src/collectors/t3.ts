@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
+import { keeping, readableText, shortTitle, startAndEnd, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
@@ -1865,8 +1866,9 @@ function isUnrelatedCompletionForChoiceAsk(askText: string, replyText: string): 
   return true;
 }
 
+/** The same for a text and for what the collector shows of it. */
 export function hashReplyText(text: string): string {
-  return crypto.createHash('sha1').update(text.trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
+  return crypto.createHash('sha1').update(asCollectedText(text).trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
 }
 
 const FENCED_CODE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
@@ -2475,8 +2477,7 @@ export function extractDraftBlocks(text: string): DraftBlock[] {
 // sign-in / SSO / OAuth / grant / credential match while subtracting PR reviews,
 // login UI/page/copy/design tasks, negations, future conditionals, and credential shares.
 function asksForAuthentication(text: string): boolean {
-  const cleaned = text
-    .replace(/[*`_]/g, '')
+  const cleaned = withoutLongBlanks(text.replace(/[*`_]/g, ''))
     .replace(/\[\s*(?:pr|pull request)\s+#\d+[^\]]*\]/gi, '')
     .replace(/\b(?:pr|pull request)\s+#\d+\s*:\s*[^\n.!?]+/gi, '');
   const clauses = cleaned.split(
@@ -2752,12 +2753,11 @@ const sameContact = (a: string, b: string) =>
 const sameChannel = (a: string, b: string) =>
   normalizeCommsChannel(a).toLowerCase() === normalizeCommsChannel(b).toLowerCase();
 
-/** A message's text as the collector reads it: a very long one keeps its start and its end. */
-export function asCollectedText(text: string): string {
-  const chars = Array.from(text);
-  if (chars.length <= 24000) return text;
-  return `${chars.slice(0, 10000).join('')}\n...[truncated]...\n${chars.slice(-13500).join('')}`;
-}
+/**
+ * A message's text as the collector reads it: a very long one keeps its start and its end, as T3's history
+ * is asked for it, and a run without an end is shortened.
+ */
+export const asCollectedText = readableText;
 
 /**
  * Whether a message row is still part of the thread: not deleted, cancelled or rolled back, itself or
@@ -2836,8 +2836,8 @@ interface CheckedDraft {
   fullText: string | null;
 }
 
-/** Whether a message holds this draft word for word, as T3 has it or as the collector shortens it. */
-const holdsDraft = (text: string, draft: CheckedDraft) => [asCollectedText(text), text].some((t) =>
+/** Whether a message holds this draft word for word, as the collector shortens it or as an earlier version did. */
+const holdsDraft = (text: string, draft: CheckedDraft) => [asCollectedText(text), startAndEnd(text)].some((t) =>
   extractDraftBlocks(t).some((d) => sameContact(d.contact, draft.contact) && sameChannel(d.channel, draft.channel)
     && [d.body, d.raw].includes(String(draft.fullText ?? '').trim())));
 
@@ -3358,6 +3358,12 @@ const MESSAGE_COLUMNS = [
   'message_id', 'thread_id', 'role', 'created_by', 'created_at', 'run_id', 'is_streaming', 'msg_started_at', 'msg_queue_position',
   'msg_input_intent', 'msg_status', 'msg_deleted_at', 'msg_cancelled_at', 'msg_canceled_at', 'msg_updated_at', 'text',
 ] as const satisfies readonly (keyof RawCollectedMsgRow)[];
+
+/** Rows with their text as the rules read it. */
+function withCollectedTexts<T extends { text: string | null }>(rows: T[]): T[] {
+  for (const row of rows) if (typeof row?.text === 'string') row.text = asCollectedText(row.text);
+  return rows;
+}
 
 /** A thread whose steps T3 keeps, and whether an agent's messages are among them. */
 interface StepsOfThread {
@@ -4571,24 +4577,24 @@ function extractGrantPermissionSets(askText: string, bodyText: string): Set<stri
   return perms;
 }
 
-function extractEnvTagSet(text: string): Set<string> {
+const extractEnvTagSet = keeping((text): ReadonlySet<string> => {
   const low = text.toLowerCase();
   const envs = new Set<string>();
   if (/\b(?:prod|production|live)\b/.test(low)) envs.add('prod');
   if (/\b(?:staging|stage|preview|sandbox|qa|dev|development|local)\b/.test(low)) envs.add('nonprod');
   return envs;
-}
+});
 
-function extractScopeTagSet(text: string): Set<string> {
+const extractScopeTagSet = keeping((text): ReadonlySet<string> => {
   const low = text.toLowerCase();
   const scopes = new Set<string>();
   for (const m of low.matchAll(/\b(?:us-east(?:-\d)?|us-west(?:-\d)?|east|west|north|south|central|eu-[a-z0-9-]+|ap-[a-z0-9-]+|ios|android|mobile|desktop|primary|secondary|canary)\b/g)) {
     scopes.add(m[0]);
   }
   return scopes;
-}
+});
 
-function extractQuotedChoices(text: string): Set<string> {
+const extractQuotedChoices = keeping((text): ReadonlySet<string> => {
   const choices = new Set<string>();
   for (const m of text.matchAll(/["“]([^"”\n]{3,40})["”]/g)) {
     const norm = m[1].trim().toLowerCase().replace(/\s+/g, ' ');
@@ -4603,7 +4609,7 @@ function extractQuotedChoices(text: string): Set<string> {
     }
   }
   return choices;
-}
+});
 
 const SUBJECT_STOPWORDS = new Set([
   'the', 'this', 'that', 'these', 'those', 'your', 'our', 'my', 'their', 'today', 'tomorrow',
@@ -4612,7 +4618,7 @@ const SUBJECT_STOPWORDS = new Set([
   'production', 'staging', 'preview', 'deployment', 'account', 'profile', 'workspace', 'team',
 ]);
 
-function extractExplicitNamedSubjects(text: string): Set<string> {
+const extractExplicitNamedSubjects = keeping((text): ReadonlySet<string> => {
   const subjects = new Set<string>();
   for (const m of text.matchAll(
     /\b(?:for|on|in)\s+(?:the\s+)?([A-Z][A-Za-z0-9_-]{2,24})(?=\s+(?:on|in|for|account|profile|workspace|team|release|deploy|grant)\b|\s*[,.:;!?]|$)/g
@@ -4623,7 +4629,7 @@ function extractExplicitNamedSubjects(text: string): Set<string> {
     }
   }
   return subjects;
-}
+});
 
 function extractIssueKeysFromText(text: string): Set<string> {
   const keys = new Set<string>();
@@ -4653,13 +4659,13 @@ function scopesAndEnvsCompatible(olderText: string, newerText: string): boolean 
   return true;
 }
 
-function extractArtifactKeysFromText(text: string): Set<string> {
+const extractArtifactKeysFromText = keeping((text): ReadonlySet<string> => {
   const keys = new Set<string>();
   for (const m of text.matchAll(/\b([a-z]{2,15}_\d{4,12})\b/gi)) {
     keys.add(m[1].toLowerCase());
   }
   return keys;
-}
+});
 
 const GRANT_ACCOUNT_STOPWORDS = new Set([
   'the', 'this', 'that', 'my', 'your', 'our', 'new', 'updated', 'next', 'current',
@@ -4726,12 +4732,44 @@ function extractGrantTimeTag(text: string): string | null {
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
 
+/** Keeps what was read in an ask and its message, because each new ask is compared with each open one of its thread. */
+function perAsk<T>(read: (ask: EvaluatedThreadAsk) => T): (ask: EvaluatedThreadAsk) => T {
+  const kept = new WeakMap<EvaluatedThreadAsk, { askText: string; bodyText: string; found: T }>();
+  return (ask) => {
+    const known = kept.get(ask);
+    if (known && known.askText === ask.askText && known.bodyText === ask.bodyText) return known.found;
+    const found = read(ask);
+    kept.set(ask, { askText: ask.askText, bodyText: ask.bodyText, found });
+    return found;
+  };
+}
+
+const issuesOf = perAsk((ask) => extractIssueKeysFromText(`${ask.askText}\n${ask.bodyText.slice(0, 600)}`));
+const grantAccountOf = perAsk((ask) => extractGrantAccount(ask.askText, ask.bodyText));
+const grantDateOf = perAsk((ask) => extractGrantDateTag(ask.askText, ask.bodyText));
+const grantTimeOf = perAsk((ask) => extractGrantTimeTag(`${ask.askText}\n${ask.bodyText}`));
+const grantPermissionsOf = perAsk((ask) => extractGrantPermissionSets(ask.askText, ask.bodyText));
+const draftsOf = perAsk((ask) => extractDraftBlocks(ask.bodyText));
+
+const asksForAnotherGrant = perAsk((ask) =>
+  /\b(?:separate\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|another\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|second\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|additional\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|also\s+(?:file|submit|request|need|approve|create)\b|again\s+(?:tomorrow|later|tonight|this\s+afternoon|this\s+evening))\b/i.test(
+    `${ask.askText}\n${ask.bodyText}`
+  ));
+
+const replacesAGrant = perAsk((ask) =>
+  /\b(?:using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message|same\s+justification|grant\s+above|updated\s+start\s+time|instead\b|replaces?|supersedes?|rescheduled|moved\s+to|still\s+needs?\s+(?:the\s+|that\s+)?grant)\b/i.test(
+    `${ask.askText}\n${ask.bodyText}`
+  ));
+
+const pointsToAnEarlierGrant = perAsk((ask) =>
+  /\b(?:using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message|same\s+justification|grant\s+above)\b/i.test(ask.bodyText));
+
 function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedThreadAsk): boolean {
-  const oldAccount = older.isAuthAsk ? extractGrantAccount(older.askText, older.bodyText) : null;
-  const newAccount = newer.isAuthAsk ? extractGrantAccount(newer.askText, newer.bodyText) : null;
+  const oldAccount = older.isAuthAsk ? grantAccountOf(older) : null;
+  const newAccount = newer.isAuthAsk ? grantAccountOf(newer) : null;
   if (oldAccount && newAccount && oldAccount !== newAccount) return false;
-  const oldIssues = extractIssueKeysFromText(`${older.askText}\n${older.bodyText.slice(0, 600)}`);
-  const newIssues = extractIssueKeysFromText(`${newer.askText}\n${newer.bodyText.slice(0, 600)}`);
+  const oldIssues = issuesOf(older);
+  const newIssues = issuesOf(newer);
   if (oldIssues.size > 0 && newIssues.size > 0 && ![...oldIssues].some((k) => newIssues.has(k))) {
     return false;
   }
@@ -4759,22 +4797,13 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
   // 1. Same AWS/IAM permission-set grant restatement on the same thread (e.g. repeated
   // DeploymentMaintenance / ProductionMaintenance grant updates or back-reference restatements)
   if (older.isAuthAsk && newer.isAuthAsk) {
-    if (
-      /\b(?:separate\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|another\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|second\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|additional\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|also\s+(?:file|submit|request|need|approve|create)\b|again\s+(?:tomorrow|later|tonight|this\s+afternoon|this\s+evening))\b/i.test(
-        `${newer.askText}\n${newer.bodyText}`
-      )
-    ) {
-      return false;
-    }
+    if (asksForAnotherGrant(newer)) return false;
 
-    const explicitReplacementCue =
-      /\b(?:using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message|same\s+justification|grant\s+above|updated\s+start\s+time|instead\b|replaces?|supersedes?|rescheduled|moved\s+to|still\s+needs?\s+(?:the\s+|that\s+)?grant)\b/i.test(
-        `${newer.askText}\n${newer.bodyText}`
-      );
-    const oldDate = extractGrantDateTag(older.askText, older.bodyText);
-    const newDate = extractGrantDateTag(newer.askText, newer.bodyText);
-    const oldTime = extractGrantTimeTag(`${older.askText}\n${older.bodyText}`);
-    const newTime = extractGrantTimeTag(`${newer.askText}\n${newer.bodyText}`);
+    const explicitReplacementCue = replacesAGrant(newer);
+    const oldDate = grantDateOf(older);
+    const newDate = grantDateOf(newer);
+    const oldTime = grantTimeOf(older);
+    const newTime = grantTimeOf(newer);
     const olderMs = Date.parse(older.createdAt);
     const newerMs = Date.parse(newer.createdAt);
     const relativeDaySplit =
@@ -4793,8 +4822,8 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
           Number.isFinite(newerMs) &&
           Math.abs(newerMs - olderMs) > 18 * 60 * 60 * 1000));
 
-    const oldPerms = extractGrantPermissionSets(older.askText, older.bodyText);
-    const newPerms = extractGrantPermissionSets(newer.askText, newer.bodyText);
+    const oldPerms = grantPermissionsOf(older);
+    const newPerms = grantPermissionsOf(newer);
     if (!separateDayWithoutReplacementCue && oldPerms.size > 0 && newPerms.size > 0) {
       const samePerms =
         oldPerms.size === newPerms.size && [...oldPerms].every((p) => newPerms.has(p));
@@ -4806,9 +4835,7 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
       !separateDayWithoutReplacementCue &&
       /\bgrant\b/i.test(older.askText) &&
       /\bgrant\b/i.test(newer.askText) &&
-      /\b(?:using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message|same\s+justification|grant\s+above)\b/i.test(
-        newer.bodyText
-      )
+      pointsToAnEarlierGrant(newer)
     ) {
       return true;
     }
@@ -4827,7 +4854,7 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
     ) {
       const signInUrlScope = (text: string): string[] => {
         const urls = [...text.matchAll(/https?:\/\/[^\s)]+/gi)].map((m) =>
-          m[0].replace(/[.,!?;:)'"`*\]>]+$/g, '')
+          m[0].replace(/(?<![.,!?;:)'"`*\]>])[.,!?;:)'"`*\]>]+$/, '')
         );
         return urls
           .map((raw) => {
@@ -4903,8 +4930,8 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
 
   // 3. Same-recipient outbound_draft revision on the same thread (e.g. operator requested a shorter update)
   if (older.kind === 'outbound_draft' && newer.kind === 'outbound_draft') {
-    const oldDrafts = extractDraftBlocks(older.bodyText);
-    const newDrafts = extractDraftBlocks(newer.bodyText);
+    const oldDrafts = draftsOf(older);
+    const newDrafts = draftsOf(newer);
     if (oldDrafts.length === 1 && newDrafts.length === 1) {
       const sameTarget =
         oldDrafts[0].contact.trim().toLowerCase() === newDrafts[0].contact.trim().toLowerCase() &&
@@ -5303,7 +5330,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
           }
           if (scopedHeaderMatchesSingle) {
             const evalBody = scopedHeaderMatch ? strippedReplyBody : msgText;
-            const cleanCmd = stripReplyEnvelope(evalBody).replace(/[.!]+$/, '').trim();
+            const cleanCmd = stripReplyEnvelope(evalBody).replace(/(?<![.!])[.!]+$/, '').trim();
             const exactQuotedCmd =
               cleanCmd.length >= 2 &&
               cleanCmd.length <= 40 &&
@@ -5344,7 +5371,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
               const target = targetAsks[0];
               const exactQuotedCmd =
                 Boolean(strippedReplyBody) &&
-                new RegExp(`["“]${escapeRegExp(strippedReplyBody.replace(/[.!]+$/, '').trim())}["”]`, 'i').test(
+                new RegExp(`["“]${escapeRegExp(strippedReplyBody.replace(/(?<![.!])[.!]+$/, '').trim())}["”]`, 'i').test(
                   target.askText
                 );
               const answered = target.isAuthAsk
@@ -6271,7 +6298,7 @@ export async function checkLiveT3ThreadAskState(
       role: m.role,
       created_by: m.created_by,
       created_at: m.created_at,
-      text: m.text,
+      text: asCollectedText(m.text ?? ''),
     });
   }
 
@@ -6282,7 +6309,7 @@ export async function checkLiveT3ThreadAskState(
   );
   const evalRes = await evaluateT3ThreadAsksAsync({
     threadId,
-    threadTitle: threadRow.title ?? threadId,
+    threadTitle: shortTitle(threadRow.title ?? threadId),
     messages: activeMessages,
     dispatches,
   });
@@ -7040,7 +7067,7 @@ async function readT3History(
     for (let offset = 0; ; offset += pageSize) {
       const page = await runT3SqlDetailed<RawThreadRow>(config, `${threadQuery(numbers)} OFFSET ${offset}`, pageSize, { columns: THREAD_COLUMNS });
       if (page.error) return { error: page.error, stderr: page.stderr };
-      for (const row of page.rows) threads.set(row.thread_id, row);
+      for (const row of page.rows) threads.set(row.thread_id, { ...row, title: shortTitle(row.title ?? '') });
       if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) return null;
     }
   };
@@ -7296,7 +7323,9 @@ async function readT3History(
         GROUP BY thread_id`,
         batch.length, { columns: ['thread_id', 'has_assistant'] }
       );
-      return { batch, batchRes: await messages, stepsRes: await steps };
+      const batchRes = await messages;
+      withCollectedTexts(batchRes.rows);
+      return { batch, batchRes, stepsRes: await steps };
     }
   );
 
@@ -7441,7 +7470,7 @@ async function readT3History(
       }
       return { rows: [...left.rows, ...right.rows], error: null };
     }
-    return { rows: res.rows, error: null };
+    return { rows: withCollectedTexts(res.rows), error: null };
   };
 
   const deepBatchResults = await runWithConcurrency(

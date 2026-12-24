@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { classifyWorkspace } from '../config.js';
+import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
 import { momentOf, personClock } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
 
@@ -18,13 +19,16 @@ interface ParsedFrontmatter {
   account: string;
 }
 
+/** What is longer is not read as a name. */
+const MAX_NAME = 300;
+
 export function isOperatorSender(
   sender: string,
   operatorNames: string[],
   operatorEmail?: string
 ): boolean {
   const trimmed = sender.trim();
-  if (!trimmed) return false;
+  if (!trimmed || trimmed.length > MAX_NAME) return false;
 
   // If the sender contains an email address and operatorEmail is configured, verify the email
   // address directly so an external contact who shares a first name (e.g. alex@client.example)
@@ -140,7 +144,7 @@ const AUTOMATED_BODY_RE = new RegExp(`${HARD_AUTOMATED_BODY_RE.source}|${UNSUBSC
 /** True when the sender is a machine mailbox or a notification service, never a person. */
 export function isAutomatedSender(sender: string): boolean {
   const raw = sender.trim();
-  if (!raw) return false;
+  if (!raw || raw.length > MAX_NAME) return false;
   if (AUTOMATED_SENDER_TOKEN_RE.test(raw)) return true;
 
   const email = raw.match(EMAIL_ADDRESS_RE)?.[0].toLowerCase() ?? '';
@@ -707,7 +711,13 @@ function singularTopicWord(word: string): string {
   return word.slice(0, -1);
 }
 
-function contentTopics(text: string, schedule: boolean): Map<string, string | undefined> {
+// Each open question of a chat is compared with each sentence that came after it.
+type Topics = ReadonlyMap<string, string | undefined>;
+const plainTopics = keeping((text) => topicsOf(text, false));
+const scheduleTopics = keeping((text) => topicsOf(text, true));
+const contentTopics = (text: string, schedule: boolean): Topics => (schedule ? scheduleTopics : plainTopics)(text);
+
+function topicsOf(text: string, schedule: boolean): Topics {
   const topics = new Map<string, string | undefined>();
   let modifier: string | undefined;
   // Delivery details can be omitted without losing the subject. Keep "copy"
@@ -752,19 +762,21 @@ const MEETING_RE = /\b(?:meeting|call|sync|appointment)\b/i;
 const FUTURE_TIME_RE = /\b(?:tomorrow|later today|next week)\b/i;
 const EXCLUDED_TOPIC_RE = /\b(?:except(?:\s+for)?|but\s+not(?!\s+more\s+than)|apart\s+from|other\s+than|not\s+the)\s+(.+)/i;
 
-function asksForDecision(ask: string): boolean {
+const asksForDecision = keeping((ask) => {
   const approval = ask.search(APPROVAL_ASK_RE);
   const detail = ask.search(DETAIL_QUESTION_RE);
   // "Approve when you can" requests approval. "When will you approve" asks for a time.
   if (detail >= 0) return approval >= 0 && approval < detail;
   return approval >= 0 || /\b(?:can|could|may|should|shall)\s+(?:we|i)\b(?!\s+(?:get|receive|see)\b)/i.test(ask);
-}
+});
 
-function asksToConfirmSchedule(ask: string): boolean {
-  return !APPROVAL_ASK_RE.test(ask) && !DETAIL_QUESTION_RE.test(ask) &&
+const asksToConfirmSchedule = keeping((ask) =>
+  !APPROVAL_ASK_RE.test(ask) && !DETAIL_QUESTION_RE.test(ask) &&
     (SCHEDULE_RE.test(ask) || FUTURE_TIME_RE.test(ask) ||
-      /\b(?:launch|meet|meeting|call|schedule|reschedule|date|time|still on)\b/i.test(ask));
-}
+      /\b(?:launch|meet|meeting|call|schedule|reschedule|date|time|still on)\b/i.test(ask)));
+
+const asksForTime = keeping((ask) =>
+  /\bwhen(?:['’]?s|\s+(?:is|are|will|would|does|do|did|can|could|should|was|were))\b|\b(?:what\s+time|which\s+day|what\s+date)\b/i.test(ask));
 
 // In "budget call confirmed, invoice approved" only the invoice was approved.
 // Keep the whole reply for negations and conditions.
@@ -870,8 +882,7 @@ function answersAsk(ask: string, newest: string, role: 'direct' | 'operator' | '
   const futureDelivery = FUTURE_ACTION_RE.test(newest);
   const decision = asksForDecision(ask);
   const scheduleChoice = asksToConfirmSchedule(ask);
-  const asksWhen = !decision &&
-    /\bwhen(?:['’]?s|\s+(?:is|are|will|would|does|do|did|can|could|should|was|were))\b|\b(?:what\s+time|which\s+day|what\s+date)\b/i.test(ask);
+  const asksWhen = !decision && asksForTime(ask);
   const explicitApproval = APPROVAL_REPLY_RE.test(newest);
   if (explicitApproval && approvalIsConditional(newest)) return false;
   if (!explicitApproval && (decision || (role === 'direct' && !ACTION_RESULT_RE.test(newest)))) {
@@ -955,6 +966,15 @@ interface PendingAsk {
   clientReplyHandoff?: boolean;
 }
 
+/**
+ * Every later message is compared with each open question. A message with more questions than this, or
+ * with more sentences, counts as one question, so nobody fills the list by pasting a thousand of them.
+ */
+const MAX_ASKS = 30;
+const MAX_SENTENCES = 300;
+/** A conversation with more open questions than this keeps the last ones. */
+const MAX_OPEN_ASKS = 200;
+
 function analyzeMessageAsks(
   message: CommsMessage,
   messageIndex: number,
@@ -972,8 +992,9 @@ function analyzeMessageAsks(
   let hadAsk = false;
   let withdrewAtEnd = false;
   let sawWithdrawal = false;
+  let tooMany = rawParts.length > MAX_SENTENCES;
 
-  for (const part of rawParts) {
+  for (const part of tooMany ? [] : rawParts) {
     const w = withdrawalScope(part);
     if (w && !isAsk(part)) {
       sawWithdrawal = true;
@@ -998,6 +1019,8 @@ function analyzeMessageAsks(
       hadAsk = true;
       withdrewAtEnd = false;
       localAsks.push(...part.split(JOINED_QUESTION_RE));
+      tooMany = localAsks.length > MAX_ASKS;
+      if (tooMany) break;
       continue;
     }
     if (!isClosingAcknowledgment(part, operatorNames)) {
@@ -1005,12 +1028,12 @@ function analyzeMessageAsks(
     }
   }
 
-  if (!localAsks.length) {
+  if (!localAsks.length && !tooMany) {
     return { asks: [], selfWithdrawn: hadAsk && withdrewAtEnd };
   }
 
   // Keep the surrounding context for a single question when there is no same-message withdrawal.
-  const kept = localAsks.length === 1 && !sawWithdrawal ? [text] : localAsks;
+  const kept = tooMany || (localAsks.length === 1 && !sawWithdrawal) ? [text] : localAsks;
   const fromExternalMessage = message.external === true;
   const isInternalTeammate = teamAsk && message.external === false;
   return {
@@ -1055,20 +1078,25 @@ function withdrawalScope(text: string) {
   return { singular: withoutWithdrawal === text, topic: contentTopics(topic, false).size ? topic : null };
 }
 
+const nameRe = keeping((name) => {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}])@?${escaped}(?=$|[^\\p{L}\\p{N}])`, 'iu');
+});
+
 /**
- * Returns the set of pending ask `senderIdentity` keys explicitly addressed in `replyText`.
+ * Finds the pending ask `senderIdentity` keys that a part of a reply addresses explicitly.
  * Full display names always match; single-word name parts only match when unique among the
  * distinct pending senders (so "Client" never conflates "Client East" with "Client West").
  */
-function matchedAskSenders(replyText: string, candidates: readonly PendingAsk[]): Set<string> {
+function askSendersNamedIn(candidates: readonly PendingAsk[]): (replyText: string) => Set<string> {
   const byId = new Map<string, string>();
   for (const ask of candidates) {
     const id = senderIdentity(ask.sender);
     if (!id || byId.has(id)) continue;
-    const clean = ask.sender.replace(/<[^>]*>/g, '').trim().toLowerCase();
+    const clean = cutText(ask.sender, MAX_NAME).replace(/<[^>]*>/g, '').trim().toLowerCase();
     if (clean.length >= 3) byId.set(id, clean);
   }
-  if (byId.size <= 1) return new Set();
+  if (byId.size <= 1) return () => new Set();
 
   const partFreq = new Map<string, number>();
   const partsById = new Map<string, string[]>();
@@ -1080,22 +1108,10 @@ function matchedAskSenders(replyText: string, candidates: readonly PendingAsk[])
     }
   }
 
-  const matched = new Set<string>();
-  const matchesToken = (token: string): boolean => {
-    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`(?:^|[^\\p{L}\\p{N}])@?${escaped}(?=$|[^\\p{L}\\p{N}])`, 'iu').test(replyText);
-  };
-  for (const [id, clean] of byId.entries()) {
-    if (matchesToken(clean)) {
-      matched.add(id);
-      continue;
-    }
-    const uniqueParts = (partsById.get(id) ?? []).filter((p) => partFreq.get(p) === 1);
-    if (uniqueParts.some(matchesToken)) {
-      matched.add(id);
-    }
-  }
-  return matched;
+  const namesById = [...byId].map(([id, clean]) =>
+    ({ id, names: [clean, ...(partsById.get(id) ?? []).filter((p) => partFreq.get(p) === 1)].map(nameRe) }));
+  return (replyText) =>
+    new Set(namesById.filter(({ names }) => names.some((re) => re.test(replyText))).map(({ id }) => id));
 }
 
 /** Resolve each named answer against its own pending ask.
@@ -1194,6 +1210,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       }
       if (externalSender || asks.length) {
         pending.push(...asks);
+        if (pending.length > MAX_OPEN_ASKS) pending = pending.slice(-MAX_OPEN_ASKS);
         if (
           externalSender &&
           !isInternalComment &&
@@ -1245,7 +1262,8 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     // Fix the target of a short answer before matching individual sentences.
     // A repeated "Approved." must not drift to a second decision.
     const decision = singleDecision(candidates);
-    const answers = candidates.length > 1 ? answerText.split(SENTENCE_BREAK_RE) : [answerText];
+    const sentences = candidates.length > 1 ? answerText.split(SENTENCE_BREAK_RE) : [];
+    const answers = sentences.length > 0 && sentences.length <= MAX_SENTENCES ? sentences : [answerText];
     // A handoff or follow-up question applies to the whole team message.
     if (teammate && answers.some((part) => !affirmativeScope(part) && teamDefers(part, operatorNames))) continue;
     const fallback = answers.length === 1
@@ -1258,9 +1276,10 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       !isInternalComment &&
       answerText.trim().length > 0 &&
       !isClosingAcknowledgment(answerText, operatorNames);
+    const sendersNamedIn = askSendersNamedIn(candidates);
     for (const answer of answers) {
       const affirmative = (answers.length === 1 ? scope : affirmativeScope(answer)) === 'one';
-      const namedSenders = matchedAskSenders(answer, candidates);
+      const namedSenders = sendersNamedIn(answer);
       const baseCandidates =
         isOperator && !isInternalComment && candidates.some((candidate) => candidate.fromExternalMessage)
           ? candidates.filter((candidate) => !candidate.clientReplyHandoff)
@@ -1433,7 +1452,7 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
   // Every substantive inbound message since the operator last spoke must be an acknowledgment, so an
   // unanswered question followed by "thanks" or a media stub still counts as waiting.
   const run = substantiveRun.length > 0 ? substantiveRun : inboundRun;
-  const nameFillers = [...(input.operatorNames ?? []), effectiveLastSender.replace(/<[^>]*>/g, ' ')];
+  const nameFillers = [...(input.operatorNames ?? []), cutText(effectiveLastSender, MAX_NAME).replace(/<[^>]*>/g, ' ')];
   const runTexts =
     channel === 'Email'
       ? run.map((m, idx) =>
@@ -1476,14 +1495,15 @@ export function normalizeEmailSubject(subject: string): string {
   return out.replace(/\s+/g, ' ').trim().slice(0, 140);
 }
 
-function senderIdentity(sender: string): string {
-  const email = sender.match(EMAIL_ADDRESS_RE)?.[0];
+const senderIdentity = keeping((sender) => {
+  const name = cutText(sender, MAX_NAME);
+  const email = name.match(EMAIL_ADDRESS_RE)?.[0];
   if (email) return email.toLowerCase();
-  return sender
+  return name
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
-}
+});
 
 /** Sort key parts read from the filename: the leading date as a number, 0 when absent. */
 export function extractVaultFileDate(filename: string): number {
@@ -1620,7 +1640,7 @@ function parseFrontmatter(content: string, filename: string): ParsedFrontmatter 
     /-(?:[01]\d|2[0-3])(?:00|[0-5]\d[0-5]\d)$/,
     ''
   );
-  const rawTitle = (titleMatch?.[1] ?? h1Match?.[1] ?? '').trim();
+  const rawTitle = cutText((titleMatch?.[1] ?? h1Match?.[1] ?? '').trim(), MAX_NAME);
 
   const cleanedTitle = rawTitle
     .replace(/\s+on WhatsApp,\s+\d{1,2}\s+\w+\s+\d{4}.*$/i, '')
@@ -1706,6 +1726,8 @@ function parseMailTime(text: string): WrittenAt {
 }
 
 const MAX_COMMS_MSG_CHARS = 4000;
+/** Of a chat with more messages than this, only the last ones are read. */
+const MAX_READ_MESSAGES = 2_000;
 
 function makeStableCommsMsgId(prefix: string, sender: string, sentAt: string | null, text: string): string {
   return `${prefix}_${crypto
@@ -1751,39 +1773,64 @@ export function decodeHtmlEntities(input: string): string {
 }
 
 export function looksLikeHtml(text: string): boolean {
-  return /<\/?(?:html|head|body|div|p|br|span|a|ul|ol|li|table|tr|td|th|h[1-6]|blockquote|style|script|strong|em|b|i|img|hr|section|article|font|meta|pre)\b[^>]*>/i.test(
+  return /<\/?(?:html|head|body|div|p|br|span|a|ul|ol|li|table|tr|td|th|h[1-6]|blockquote|style|script|strong|em|b|i|img|hr|section|article|font|meta|pre)\b[^<>]*>/i.test(
     text
   );
 }
 
-export function stripHtmlToText(html: string, dropBlockquotes = true): string {
-  let text = html;
-  // Drop style and script blocks
-  text = text.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
-  text = text.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
-
-  // Strip quoted reply chains (iteratively remove innermost <blockquote> up to 6 levels safely)
-  if (dropBlockquotes) {
-    for (let pass = 0; pass < 6; pass++) {
-      const next = text.replace(
-        /<blockquote\b[^>]*>(?:(?!<blockquote\b)[\s\S])*?<\/blockquote>/gi,
-        ''
-      );
-      if (next === text) break;
-      text = next;
-    }
+/** Drops each such block. An opening tag that nothing closes ends the search: no later one has an end either. */
+function withoutBlocks(html: string, name: 'style' | 'script'): string {
+  const opening = new RegExp(`<${name}\\b[^<>]*>`, 'gi');
+  const closing = new RegExp(`</${name}>`, 'gi');
+  let kept = '';
+  let from = 0;
+  for (let start = opening.exec(html); start; start = opening.exec(html)) {
+    closing.lastIndex = opening.lastIndex;
+    if (!closing.exec(html)) break;
+    kept += html.slice(from, start.index);
+    from = opening.lastIndex = closing.lastIndex;
   }
+  return kept + html.slice(from);
+}
+
+/** Drops the mail that a mail answers, however deep the quotes are in each other. */
+function withoutQuotes(html: string): string {
+  const open: number[] = [];
+  const quotes: { from: number; to: number }[] = [];
+  for (const { 0: tag, index } of html.matchAll(/<blockquote\b[^<>]*>|<\/blockquote>/gi)) {
+    if (!tag.startsWith('</')) {
+      open.push(index);
+      continue;
+    }
+    const from = open.pop();
+    if (from === undefined) continue;
+    while (quotes.length > 0 && quotes[quotes.length - 1].from > from) quotes.pop();
+    quotes.push({ from, to: index + tag.length });
+  }
+  let kept = '';
+  let done = 0;
+  for (const { from, to } of quotes) {
+    kept += html.slice(done, from);
+    done = to;
+  }
+  return kept + html.slice(done);
+}
+
+export function stripHtmlToText(html: string, dropBlockquotes = true): string {
+  let text = withoutBlocks(withoutBlocks(html, 'style'), 'script');
+  if (dropBlockquotes) text = withoutQuotes(text);
 
   // Convert structural tags to clean newlines / list prefixes
   text = text
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(?:p|div|h[1-6]|tr|section|article|header|footer|ul|ol)>/gi, '\n')
-    .replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<li\b[^<>]*>/gi, '\n- ')
     .replace(/<\/li>/gi, '');
 
-  // Strip remaining HTML tags and decode entities
-  text = text.replace(/<[^>]+>/g, '');
-  text = decodeHtmlEntities(text);
+  // Strip remaining HTML tags and decode entities. Behind the last ">" nothing is a tag, so no "<" there
+  // is tried to the end of the text.
+  const tagsEnd = text.lastIndexOf('>') + 1;
+  text = decodeHtmlEntities(text.slice(0, tagsEnd).replace(/<[^>]+>/g, '') + text.slice(tagsEnd));
 
   // Clean whitespace and collapse excessive blank lines
   const cleaned = text
@@ -1813,23 +1860,41 @@ function stripQuotedPlainText(raw: string): string {
   return raw.trim();
 }
 
+/** The JSON blocks of a note. One that nothing closes ends the search: no later one has an end either. */
+function jsonBlocksOf(body: string): { json: string; from: number; to: number }[] {
+  const opening = /(?:~~~|```)json\s*\n/g;
+  const closing = /\n(?:~~~|```)/g;
+  const blocks: { json: string; from: number; to: number }[] = [];
+  for (let start = opening.exec(body); start; start = opening.exec(body)) {
+    closing.lastIndex = opening.lastIndex;
+    const end = closing.exec(body);
+    if (!end) break;
+    blocks.push({ json: body.slice(opening.lastIndex, end.index), from: start.index, to: closing.lastIndex });
+    opening.lastIndex = closing.lastIndex;
+  }
+  return blocks;
+}
+
+/** What somebody wrote, whether the source has it as HTML or as plain text. */
+const writtenText = (raw: string): string => readableText(looksLikeHtml(raw) ? stripHtmlToText(raw) : raw);
+
 function parseMissiveBody(
   body: string,
   operatorNames: string[],
   operatorEmail?: string
 ): ParsedMessageBlock | null {
-  const jsonFence = body.match(/(?:~~~|```)json\s*\n([\s\S]*?)\n(?:~~~|```)/);
-  const proseIntro = body
+  const [jsonBlock] = jsonBlocksOf(body);
+  const proseIntro = readableText(body
     .replace(/(?:~~~|```)[\s\S]*?(?:~~~|```)/g, '')
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !l.startsWith('#'))
     .join('\n')
-    .trim();
+    .trim());
 
-  if (jsonFence) {
+  if (jsonBlock) {
     try {
-      const payload = JSON.parse(jsonFence[1]) as {
+      const payload = JSON.parse(jsonBlock.json) as {
         internal_comments?: {
           id?: string;
           body?: string;
@@ -1873,10 +1938,7 @@ function parseMissiveBody(
         ...(Array.isArray(payload.comments) ? payload.comments : []),
       ];
       for (const c of commentList) {
-        const rawComment = String(c.body ?? '');
-        const text = (looksLikeHtml(rawComment) ? stripHtmlToText(rawComment) : rawComment)
-          .replace(/\s+/g, ' ')
-          .trim();
+        const text = writtenText(String(c.body ?? '')).replace(/\s+/g, ' ').trim();
         if (!text) continue;
         entries.push({
           sourceId: typeof c.id === 'string' ? c.id : undefined,
@@ -1893,10 +1955,8 @@ function parseMissiveBody(
         ...(Array.isArray(payload.messages) ? payload.messages : []),
       ];
       for (const m of messageList) {
-        const rawPreview = String(m.preview ?? '');
-        const rawBody = String(m.body ?? '');
-        const previewLines = (looksLikeHtml(rawPreview) ? stripHtmlToText(rawPreview) : rawPreview).trim();
-        const bodyRawLines = (looksLikeHtml(rawBody) ? stripHtmlToText(rawBody) : rawBody).trim();
+        const previewLines = writtenText(String(m.preview ?? '')).trim();
+        const bodyRawLines = writtenText(String(m.body ?? '')).trim();
         const bodyCurrentLines = stripQuotedPlainText(bodyRawLines);
         const previewClean = previewLines.replace(/\s+/g, ' ').trim();
         const bodyClean = bodyCurrentLines.replace(/\s+/g, ' ').trim();
@@ -2016,16 +2076,16 @@ function parseEmailBody(
         !l.startsWith('#') &&
         !/^-\s*(?:Received|Sender|From|To|Cc|Subject|Message ID|Folder|Account|Source)\s*:/i.test(l)
     );
-  const proseSummary = proseLines.join('\n').trim();
+  const proseSummary = readableText(proseLines.join('\n').trim());
 
   // Extract cleaned text and structured metadata from the newest JSON fenced block (e.g. Zoho htmlContent).
   // When a multi-message note has multiple JSON blocks, pair metadata from the block itself (or its immediately
   // preceding heading/metadata lines) rather than borrowing an unrelated top-of-file Sender.
   let decodedBody = '';
-  const jsonBlocks = [...body.matchAll(/(?:~~~|```)json\s*\n([\s\S]*?)\n(?:~~~|```)/g)];
+  const jsonBlocks = jsonBlocksOf(body);
   for (let i = jsonBlocks.length - 1; i >= 0; i--) {
     try {
-      const rawParsed = JSON.parse(jsonBlocks[i][1]) as unknown;
+      const rawParsed = JSON.parse(jsonBlocks[i].json) as unknown;
       const pickObj = (val: unknown): Record<string, unknown> | null => {
         if (!val || typeof val !== 'object') return null;
         if (Array.isArray(val)) {
@@ -2051,10 +2111,9 @@ function parseEmailBody(
               ? parsed.body
               : '';
       if (html.trim()) {
-        decodedBody = stripHtmlToText(html);
-        const blockStart = jsonBlocks[i].index ?? 0;
-        const previous = jsonBlocks[i - 1];
-        const previousEnd = previous ? previous.index + previous[0].length : 0;
+        decodedBody = readableText(stripHtmlToText(html));
+        const blockStart = jsonBlocks[i].from;
+        const previousEnd = jsonBlocks[i - 1]?.to ?? 0;
         const localHeaderWindow = body.slice(Math.max(previousEnd, blockStart - 900), blockStart);
         const localSender = headerValue(localHeaderWindow, senderHeader);
         const localSubject = headerValue(localHeaderWindow, subjectHeader);
@@ -2087,10 +2146,7 @@ function parseEmailBody(
     const rawBlockMatch = body.match(
       /##\s+Original(?:\s+text\/html)?\s+body\s*\n+(?:~~~|```)[^\n]*\n([\s\S]*?)\n(?:~~~|```)/i
     );
-    if (rawBlockMatch) {
-      const raw = rawBlockMatch[1];
-      decodedBody = looksLikeHtml(raw) ? stripHtmlToText(raw) : raw.trim();
-    }
+    if (rawBlockMatch) decodedBody = writtenText(rawBlockMatch[1]).trim();
   }
 
   // Strip common plain-text email quoted reply footers ("On Tue, ... wrote:")
@@ -2186,7 +2242,7 @@ export function extractLastMessages(
   operatorNames: string[],
   operatorEmail?: string
 ): ParsedMessageBlock | null {
-  const body = content.replace(/^---\r?\n[\s\S]*?\r?\n---\s*/, '').trim();
+  const body = withoutLongBlanks(content).replace(/^---\r?\n[\s\S]*?\r?\n---\s*/, '').trim();
   if (!body) return null;
 
   if (channel === 'Missive') {
@@ -2341,7 +2397,8 @@ function selectVaultConversations(items: CommsItem[], resolved: Set<string>): Co
   return items.filter((item) => item.state === 'needs_reply' || keep.has(item));
 }
 
-function senderDisplayName(sender: string): string {
+function senderDisplayName(address: string): string {
+  const sender = cutText(address, MAX_NAME);
   const display = sender
     .replace(/<[^>]*>/g, ' ')
     .replace(EMAIL_ADDRESS_GLOBAL_RE, ' ')
@@ -2530,8 +2587,10 @@ const ASKS_TO_DO_RE = new RegExp(`\\b(?:please|(?:can|could|would|will) you|(?:i
 /** "We need two more days" asks for nothing. "I need your signature" does. */
 const CLEAR_REQUEST_RE = /[?？؟]|\b(?:please|let me know|(?:can|could|would|will) you|need\b.*\byou(?:rs?)?)\b/i;
 
+const whatItSays = keeping((text) => statementsIn(ownWords(text)));
+
 /** Whether a message on another channel says something about what was asked. "Which contract do you mean?" only asks back. */
-export const speaksAbout = (ask: string, text: string): boolean => sharesTopicWithAsk(ask, statementsIn(ownWords(text)), WORDS_OF_ASKING);
+export const speaksAbout = (ask: string, text: string): boolean => sharesTopicWithAsk(ask, whatItSays(text), WORDS_OF_ASKING);
 
 /**
  * What the operator asked and nobody on the other side answered: the same rules, seen from the other
@@ -2797,6 +2856,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
           messages = [...prevMessages, ...messages];
         }
       }
+      messages = messages.slice(-MAX_READ_MESSAGES);
       const cleanMessages = messages.map(({ _hasExplicitSentAt: _ignored, keyAt: _key, ...rest }) => rest);
       const updatedIso = lastActivityIso(cleanMessages, entry.mtimeMs);
       for (const candidate of group) loadedCache.delete(candidate.f);

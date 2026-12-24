@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { parseClosingBlock } from '../collectors/t3.js';
+import { asCollectedText, parseClosingBlock } from '../collectors/t3.js';
 import type { Store } from '../db.js';
 import type { NeedsOperatorItem } from '../types.js';
 import type { Message } from './types.js';
@@ -627,11 +627,12 @@ export function markOf(message: Message): MessageMark {
   const human = message.role === 'user' && message.createdBy !== 'agent' && message.createdBy !== 'system';
   const finished = message.role === 'assistant' && !message.streaming;
   const writtenAt = message.createdAt ?? message.updatedAt;
-  const closing = finished ? parseClosingBlock(message.text, writtenAt) : null;
+  const text = finished ? asCollectedText(message.text) : '';
+  const closing = finished ? parseClosingBlock(text, writtenAt) : null;
   // A person's message counts from when it was written; an ask from when it was finished.
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, at: time(human ? writtenAt : message.updatedAt),
-    human, agent: message.role === 'assistant', streaming: Boolean(message.streaming), closing, text: closing ? message.text : null,
+    human, agent: message.role === 'assistant', streaming: Boolean(message.streaming), closing, text: closing ? text : null,
     runId: message.runId ?? null,
   };
 }
@@ -1030,7 +1031,8 @@ export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { co
   const closed = closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, asides), true, runs);
   if (closed) return closed.note;
   const own = evidence.marks.find((m) => m.id === ask.askId);
-  if (own) return ask.content?.body === undefined || own.text === ask.content.body ? null : REWORDED;
+  // An ask filed by an earlier version holds its text as T3 had it.
+  if (own) return ask.content?.body === undefined || own.text === asCollectedText(ask.content.body) ? null : REWORDED;
   if (ask.kind === 'failed') return null;
   if (bare) return MAYBE_ASKED_SINCE;
   const sent = inOrder(messages).messages.findLast((m) => m.role === 'user');

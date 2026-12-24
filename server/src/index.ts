@@ -54,6 +54,7 @@ import { stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
 import { t3InstallState, t3StartLine } from './adapters/t3-install.js';
 import {
   DISPATCH_MATCH_MS,
+  asCollectedText,
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
   forgetKeptThreads,
@@ -1968,7 +1969,8 @@ export async function createApp(opts?: {
     if (filteredExpected.length === 0) return false;
     try {
       const TIMELINE_LIMIT = 20;
-      const timeline = await getThreadTimelineMessages(config, threadId, TIMELINE_LIMIT);
+      const timeline = (await getThreadTimelineMessages(config, threadId, TIMELINE_LIMIT))
+        ?.map((m) => ({ ...m, text: asCollectedText(m.text) }));
       if (!timeline || timeline.length === 0) return false;
       const expectedNorms = new Set(
         filteredExpected.map((m) => m.trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)

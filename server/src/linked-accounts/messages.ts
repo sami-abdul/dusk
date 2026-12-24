@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { slackProbeVerdict } from '../connectors/health-monitor.js';
+import { readableText } from '../long-texts.js';
 import type { CommsItem } from '../types.js';
 import type { LinkedHttpResponse, LinkedItem, LinkedReader } from './types.js';
 
@@ -586,12 +587,16 @@ function messageItem(id: Provider, generation: number, m: Inbound): LinkedItem |
   const externalId = createHash('sha256').update(JSON.stringify([
     id, m.thread, m.id, m.senderId ?? m.sender, m.recipient, m.from, m.subject, m.text,
   ])).digest('hex');
+  const text = readableText(m.text);
   const comms: CommsItem = {
     id: `linked:${id}:${externalId}`, conversationKey: m.thread, sourceMessageId: m.id, linkedReply: reply,
     workspace: '', channel: id === 'slack' ? 'Slack' : id === 'missive' ? 'Missive' : 'Outlook',
     direction: 'inbound', state: 'needs_reply', contact: m.sender, subject: m.subject,
-    preview: m.text.slice(0, 260), fullText: m.text,
-    messages: [{ id: m.id, isOperator: false, sender: m.sender, sentAt: m.at, text: m.text, external: id !== 'slack' }],
+    preview: text.slice(0, 260), fullText: text,
+    messages: [{
+      id: m.id, isOperator: false, sender: m.sender, sentAt: m.at, text, external: id !== 'slack',
+      ...(text === m.text ? {} : { truncated: true }),
+    }],
     sourceFile: null, threadId: null, threadLink: null,
     createdAt: m.at, updatedAt: m.at, lastInboundAt: m.at, lastActivityAt: m.at,
   };

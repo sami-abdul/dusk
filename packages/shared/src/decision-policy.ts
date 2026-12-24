@@ -63,7 +63,7 @@ export function readDefaultNote(raw: string | null | undefined): DefaultNote | n
   if (after === undefined || NAMES_A_TIME.test(after)) return own;
   if (after.split(' ').length > 2 && !ONLY_WAITS.test(after)) return own;
   if (!cut) return null;
-  const reason = text.slice(cut.index! + cut[0].length).replace(cut[0].includes('(') ? /[\s.)]+$/ : /[\s.]+$/, '');
+  const reason = text.slice(cut.index! + cut[0].length).replace(cut[0].includes('(') ? /(?<![\s.)])[\s.)]+$/ : /(?<![\s.])[\s.]+$/, '');
   if (!reason) return null;
   const explained = /\b(?:because|since|as)\s+$/i.test(cut[0]);
   return !explained && (GOES_ON.test(reason) || AGENT_ACTS.test(reason)) ? own : { waits: true, text: reason };
@@ -208,8 +208,8 @@ function isExplicitValueSeeking(clause: string): boolean {
 export function requiresExplicitAnswer(ask: string): boolean {
   const normalized = ask.trim().replace(/^[\s>*#_`-]+/, '').replace(/\s+/g, ' ');
   if (!normalized) return false;
-  const hasExplicitYesNo = /[,? ]+yes or no[?.!]*$/i.test(normalized);
-  const withoutYesNo = normalized.replace(/[,? ]+yes or no[?.!]*$/i, '').trim();
+  const withoutYesNo = normalized.replace(/(?<![,? ])[,? ]+yes or no[?.!]*$/i, '').trim();
+  const hasExplicitYesNo = withoutYesNo !== normalized;
 
   const sentences = withoutYesNo.split(/(?<=[.!?;])\s+/).filter(Boolean);
   const mainClauses = sentences.map((s) => {
