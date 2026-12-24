@@ -1972,6 +1972,11 @@ rl.on('line', (line) => {
         });
         const closedAgain = (await post('/api/cards/batch-restore', { entries: reopened.previousStates })).json();
         expect([closedAgain.restoredCount, closedAgain.skippedCount]).toEqual([1, 1]);
+        const lastDone = () => store.listRecentAudit(1).map(({ summary, detail }) => [summary, detail])[0];
+        expect(lastDone()).toEqual(['Put 1 card back where it was', '1 had changed since and stayed as it was']);
+        const [first] = (await post('/api/cards/batch-status', { ids: [c1.id], status: 'open' })).json().previousStates;
+        await post('/api/cards/batch-restore', { entries: [first] });
+        expect(lastDone()).toEqual([`Put "${c1.title}" back in Closed`, null]);
         expect(store.getCardById(c1.id)).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
         expect(store.getCardById(c2.id)).toMatchObject({ status: 'open', askMessageId: 'message-newer-ask' });
       } finally {

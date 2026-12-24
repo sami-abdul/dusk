@@ -1,4 +1,4 @@
-import type { MouseEvent, Ref } from 'react';
+import type { FocusEvent, MouseEvent, Ref } from 'react';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import {
   GlassToast,
@@ -21,8 +21,17 @@ export interface CardGlassToasterProps extends Omit<GlassToasterProps, 'children
   frontRef?: Ref<HTMLDivElement>;
 }
 
-/** Notices do not end while one of them has the focus, so a press on a button there gives it up. */
-const giveUpFocus = (event: MouseEvent<HTMLElement>) => event.currentTarget.blur();
+/** What had the focus before a person went into the notices with the keyboard. */
+let cameFrom: HTMLElement | null = null;
+const comeIn = ({ relatedTarget: from }: FocusEvent) => {
+  if (!from?.closest('[data-slot="toast-region"]')) cameFrom = from as HTMLElement | null;
+};
+/** Notices do not end while one of them has the focus, so it goes back once a person has pressed something there. */
+const goBack = ({ currentTarget: button }: MouseEvent<HTMLElement>) => {
+  if (!button.matches(':focus')) return;
+  button.blur();
+  cameFrom?.focus({ preventScroll: true });
+};
 
 /**
  * Composes around the stock `<GlassToaster />` without modifying `liquid-glass/glass-toast.tsx`.
@@ -40,7 +49,7 @@ export function CardGlassToaster({ onJumpToCard, frontRef, ...props }: CardGlass
         const withKey = takesBackNext(item.id);
         return (
           // A press with the mouse leaves the focus where it was, for example in the text that a person writes.
-          <GlassToast onMouseDown={(event) => event.preventDefault()}>
+          <GlassToast onMouseDown={(event) => event.preventDefault()} onFocus={comeIn}>
             {/* The buttons stand beside the words, and under them where that leaves too little room. */}
             <div ref={index === 0 && !leaving ? frontRef : undefined} className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
               <div className="flex min-w-0 grow basis-40 flex-col gap-0.5 py-0.5 wrap-anywhere">
@@ -53,7 +62,7 @@ export function CardGlassToaster({ onJumpToCard, frontRef, ...props }: CardGlass
                       data-toast-open-card={card.cardId}
                       title="Open this card"
                       onClick={(event) => {
-                        giveUpFocus(event);
+                        goBack(event);
                         onJumpToCard(card.cardId);
                         toast.dismiss(item.id);
                       }}
@@ -70,7 +79,7 @@ export function CardGlassToaster({ onJumpToCard, frontRef, ...props }: CardGlass
               {item.cancel && (
                 <GlassToastClose action={item.cancel.onCancel}>{item.cancel.label}</GlassToastClose>
               )}
-              <GlassToastAction aria-keyshortcuts={withKey ? 'Z' : undefined} onClick={giveUpFocus}>
+              <GlassToastAction aria-keyshortcuts={withKey ? 'Z' : undefined} onClick={goBack}>
                 {item.action?.label}
                 {withKey && (
                   <KeyCap aria-hidden className="ml-2 -mr-1 bg-current/10 text-current pointer-coarse:hidden">

@@ -24,7 +24,8 @@ export type CardToastOptions = Omit<ToastOptions<ReactNode>, 'data'> & {
 export function cardToastRef(
   card: Pick<InboxCard, 'id' | 'title' | 'summary'> & Partial<InboxCard>
 ): CardToastLinkData {
-  const headline = card.kind ? cardHeadline({ ...card, kind: card.kind }) : card.summary;
+  const { kind, source, metadata } = card;
+  const headline = kind && source && metadata ? cardHeadline({ ...card, kind, source, metadata }) : card.summary;
   return { cardId: card.id, cardTitle: headline?.trim() || card.title?.trim() || undefined };
 }
 

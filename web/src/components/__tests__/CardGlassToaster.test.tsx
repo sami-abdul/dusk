@@ -28,7 +28,7 @@ describe('the notices of the app', () => {
     const name = byAttr(words.children, 'data-toast-open-card', 'a');
     expect(findAll(name.children, (el) => el.props.text === 'Pick a colour')).toHaveLength(1);
     expect(findAll(words.children, (el) => el.props.children === 'Remembered.')).toHaveLength(1);
-    await call(name.onClick, { currentTarget: { blur: vi.fn() } });
+    await call(name.onClick, { currentTarget: { matches: () => false } });
     expect(jump).toHaveBeenCalledExactlyOnceWith('a');
     // Without a card the words are the notice's own.
     expect(byType(notice({ description: 'Everything is up to date.' }), GlassToastDescription).children).toBeUndefined();
@@ -36,14 +36,21 @@ describe('the notices of the app', () => {
 
   it('do not keep the focus once something in them is pressed, because they would stay for as long', async () => {
     const about = notice({ data: { cardId: 'a' }, action: { label: 'Undo', onAction: () => undefined } });
-    const pressed = { currentTarget: { blur: vi.fn() } };
-    await call(byAttr(byType(about, GlassToastDescription).children, 'data-toast-open-card').onClick, pressed);
-    await call(byType(about, GlassToastAction).onClick, pressed);
-    expect(pressed.currentTarget.blur).toHaveBeenCalledTimes(2);
+    const notices = byType(about, GlassToast);
+    const went: string[] = [];
+    const pressed = (focused: boolean) => ({ currentTarget: { matches: () => focused, blur: () => went.push('out') } });
+    const from = (inNotices: boolean) => ({ relatedTarget: { closest: () => (inNotices ? {} : null), focus: () => went.push('back') } });
+    // With the keyboard, from a row of the list to a notice and on to its button.
+    await call(notices.onFocus, from(false));
+    await call(notices.onFocus, from(true));
+    await call(byType(about, GlassToastAction).onClick, pressed(true));
+    await call(byAttr(byType(about, GlassToastDescription).children, 'data-toast-open-card').onClick, pressed(true));
+    expect(went).toEqual(['out', 'back', 'out', 'back']);
     // The mouse does not even bring it there.
     const down = { preventDefault: vi.fn() };
-    await call(byType(about, GlassToast).onMouseDown, down);
-    expect(down.preventDefault).toHaveBeenCalledOnce();
+    await call(notices.onMouseDown, down);
+    await call(byType(about, GlassToastAction).onClick, pressed(false));
+    expect([down.preventDefault.mock.calls.length, went.length]).toEqual([1, 4]);
   });
 
   it('show the key Z on the one it takes back', () => {

@@ -69,7 +69,7 @@ import {
   sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
-import { decisionDigitsClaimed, isOverlayTarget } from '@/lib/key-scope';
+import { decisionDigitsClaimed, isOverlayTarget, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
   isShortcutSuppressedAfterInvoluntaryBlur,
@@ -786,11 +786,19 @@ export function App() {
     [snapshot, workspaceFilter]
   );
 
+  const openFromNotice = useCallback((cardId: string) => {
+    // A press in a notice leaves the focus where it was, for example in the reply of the card that goes
+    // now. The keys would then wait for the rest of a sentence that nobody is writing.
+    const field = document.activeElement;
+    if (isTypingTarget(field)) (field as HTMLElement).blur();
+    handleJumpToCard(cardId);
+  }, [handleJumpToCard]);
+
   // Undo opens the card it brings back, but never at the cost of a selection, a file that waits to be
   // sent or another screen. The notice names the card, and a press on the name opens it from anywhere.
   useEffect(() => openCardsWith((cardId) => {
-    if (view === 'inbox' && !inboxBusy) handleJumpToCard(cardId);
-  }), [view, inboxBusy, handleJumpToCard]);
+    if (view === 'inbox' && !inboxBusy) openFromNotice(cardId);
+  }), [view, inboxBusy, openFromNotice]);
 
   const handleJumpToThread = useCallback(
     (ws: Workstream) => {
@@ -968,7 +976,7 @@ export function App() {
             className={phone ? undefined : 'top-auto! start-[10px]! w-[216px]!'}
             maxVisible={noticesAtOnce}
             frontRef={notice}
-            onJumpToCard={handleJumpToCard}
+            onJumpToCard={openFromNotice}
           />
         )}
 

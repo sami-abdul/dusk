@@ -94,7 +94,7 @@ const stands = (snapshot: DashboardSnapshot, id: string, status: CardStatus, sno
   return card?.status === status && (card.snoozedUntil ?? null) === snoozedUntil;
 };
 
-type Standing = Pick<InboxCard, 'status' | 'snoozedUntil' | 'resolutionNote'>;
+type Standing = Pick<InboxCard, 'status' | 'snoozedUntil'> & Partial<Pick<InboxCard, 'resolutionNote'>>;
 
 /**
  * What puts a card back as it was, as long as it stands as in `now`. In Open it has to have the same ask as
@@ -109,7 +109,7 @@ const wayBack = (card: InboxCard, now: Standing): CardStateSnapshot => ({
   resolutionNote: card.resolutionNote ?? null,
   expectedStatus: now.status,
   expectedSnoozedUntil: now.snoozedUntil ?? null,
-  expectedResolutionNote: now.resolutionNote ?? null,
+  expectedResolutionNote: now.resolutionNote,
   ...(now.status === 'open' && { expectedAskMessageId: card.askMessageId ?? null }),
 });
 
@@ -141,8 +141,9 @@ function say(id: string, title: string, { card, line, type, action }: Notice = {
 
 /** Somebody, or an agent, changed a card before the press reached the server. */
 const isConflict = (err: unknown) => err instanceof ApiError && err.status === 409;
-/** The server said no, so trying again changes nothing. It may when a sign-in or some time was missing. */
-const isRefused = (err: unknown) => err instanceof ApiError && err.status < 500 && ![401, 408, 429].includes(err.status);
+/** The server itself said no, so trying again changes nothing. It may when a sign-in or some time was missing. */
+const isRefused = (err: unknown) =>
+  err instanceof ApiError && err.isServerJsonError && err.status < 500 && ![401, 408, 429].includes(err.status);
 
 /** After a conflict the page shows how things stand now. If it cannot find out, that is the trouble to speak of. */
 async function lookAgain(err: unknown, show: Show): Promise<{ snapshot?: DashboardSnapshot; trouble: unknown }> {
@@ -172,13 +173,14 @@ function sayFailed(id: string, title: string, err: unknown, again: () => Promise
 const noteFor = (cards: InboxCard[], to: CardStatus, note?: string) =>
   cards.length === 1 ? (note ?? NOTES[to]) : `batch_${to}_in_inbox`;
 
-/** How a card stands after a move. The page has only the newest closed cards, so one of many can be missing. */
+/** How a card stands after a move. The page has only the newest closed cards, so it can be missing. */
 const standing = (snapshot: DashboardSnapshot, id: string, to: CardStatus, note?: string): Standing =>
-  cardIn(snapshot, id) ?? { status: to, snoozedUntil: null, resolutionNote: note ?? null };
+  cardIn(snapshot, id) ?? { status: to, snoozedUntil: null, resolutionNote: note };
 
-/** The rule that hides cards like this one. The newest stands first. */
-const ruleFor = (snapshot: DashboardSnapshot, { workspace }: InboxCard, { matchField, matchValue }: NonNullable<Move['rememberRule']>) =>
-  snapshot.rules.find((rule) => rule.ruleType === 'suppress' && rule.workspace === workspace && rule.matchField === matchField && rule.matchValue === matchValue);
+/** The rule that a first try made, and not one that was there when the person saw the card. */
+const ruleMade = (snapshot: DashboardSnapshot, { workspace, updatedAt }: InboxCard, { matchField, matchValue }: NonNullable<Move['rememberRule']>) =>
+  snapshot.rules.find((rule) => rule.ruleType === 'suppress' && rule.active && rule.createdAt > updatedAt &&
+    rule.workspace === workspace && rule.matchField === matchField && rule.matchValue === matchValue);
 
 /**
  * Whether these cards already stand where the move puts them: a first try can go through although its answer
@@ -189,7 +191,7 @@ function wentThrough(snapshot: DashboardSnapshot, cards: InboxCard[], to: CardSt
   const seen = cards.flatMap(({ id }) => cardIn(snapshot, id) ?? []);
   return seen.length > 0 && (seen.length === cards.length || to === 'done' || to === 'hidden') &&
     seen.every((card) => stands(snapshot, card.id, to, snoozedUntil) && (to !== 'done' || card.resolutionNote === noteFor(cards, to, note))) &&
-    (!rememberRule || ruleFor(snapshot, cards[0], rememberRule) !== undefined);
+    (!rememberRule || ruleMade(snapshot, cards[0], rememberRule) !== undefined);
 }
 
 async function send(cards: InboxCard[], to: CardStatus, { snoozedUntil, note, rememberRule }: Move) {
@@ -201,7 +203,9 @@ async function send(cards: InboxCard[], to: CardStatus, { snoozedUntil, note, re
       rememberRule,
       ...buildCardStatusGuard(card),
     });
-    return { snapshot, left: [wayBack(card, standing(snapshot, card.id, to, noteFor(cards, to, note)))], ruleId: createdRuleId };
+    // The server may write a note of its own on a card that its new rule hides.
+    const written = rememberRule ? undefined : noteFor(cards, to, note);
+    return { snapshot, left: [wayBack(card, standing(snapshot, card.id, to, written))], ruleId: createdRuleId };
   }
   const { snapshot, previousStates } = await api.batchSetCardStatus(cards.map(({ id }) => id), to, {
     snoozedUntil,
@@ -240,7 +244,7 @@ async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Mo
       const { snapshot, trouble } = await lookAgain(err, show);
       if (snapshot && wentThrough(snapshot, some, to, move)) {
         step.left.push(...some.map((one) => wayBack(one, standing(snapshot, one.id, to, noteFor(some, to)))));
-        step.ruleId = move.rememberRule && ruleFor(snapshot, some[0], move.rememberRule)?.id;
+        step.ruleId = move.rememberRule && ruleMade(snapshot, some[0], move.rememberRule)?.id;
       } else failed = trouble;
     }
   }
@@ -263,6 +267,7 @@ async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Mo
 }
 
 export async function prioritizeCard(card: InboxCard, priority: Priority, show: Show, id = newId()): Promise<void> {
+  let whose = card.threadId ? 'thread' : card.sender ? 'sender' : null;
   try {
     show((await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card))).snapshot);
   } catch (err) {
@@ -271,8 +276,9 @@ export async function prioritizeCard(card: InboxCard, priority: Priority, show: 
       sayFailed(id, 'Priority not changed', trouble, () => prioritizeCard(card, priority, show, id), card);
       return;
     }
+    // It may have got this priority in another way, and then nothing is remembered.
+    whose = null;
   }
-  const whose = card.threadId ? 'thread' : card.sender ? 'sender' : null;
   say(id, `Priority is now ${priority}`, { card, line: whose ? `Remembered for this ${whose}.` : undefined });
 }
 

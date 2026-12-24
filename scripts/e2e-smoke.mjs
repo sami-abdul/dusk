@@ -848,7 +848,7 @@ async function main() {
 
       await cdp.click('[aria-label="Recent activity"]', 'Recent activity');
       await waitText('Synthetic E2E audit entry', 'activity entry');
-      for (const entry of ['Requested revision on draft for Contact C', 'Restored 5 cards from batch action']) {
+      for (const entry of ['Requested revision on draft for Contact C', 'Put 5 cards back where they were']) {
         check(await bodyHas(entry), `the activity list records "${entry}"`);
       }
       await closeWindow();
