@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BRAND, getActionableHealthSummary,
+  alertKind, alertWords, BRAND, CARDS_STAY, getActionableHealthSummary,
   type ConnectorSetupResponse, type ConnectorSetupService, type HealthCheck, type MachineHealth, type SubscriptionStatus, type T3Health,
   type T3Plan, type TidyingFault, type WhatsAppStatusResponse,
 } from '@dusk/shared';
@@ -89,11 +89,28 @@ describe('what needs a look', () => {
     expect(entries.map((entry) => [entry.tone, entry.title, entry.fix?.to ?? null])).toEqual([
       ['urgent', 'Linear does not accept the key', 'connectors'],
       ['urgent', 'Connect GitHub again', 'connectors'],
-      ['urgent', 'Plane could not be read for a while', 'connectors'],
+      ['urgent', 'Nothing new from Plane for a while', 'connectors'],
       ['high', 'Jira could not be read', null],
     ]);
     expect(entries.map((entry) => entry.picture)).toMatchObject([{ tool: 'linear' }, { tool: 'github' }, { tool: 'plane' }, { tool: 'jira' }]);
     expect(JSON.stringify(entries)).not.toMatch(/HTTP|40\d|50\d|ECONN|127\.0|\.key/);
+  });
+
+  it('says of an alert what its card in the Inbox says, and asks for no new sign-in where none was refused', () => {
+    const health = [
+      check({ id: 'sub-auth:gemini', category: 'host', name: 'Subscription Auth: gemini', state: 'broken' }),
+      check({ id: 'linked:github', name: 'GitHub account', state: 'broken', summary: 'GitHub no longer accepts this sign-in.' }),
+      check({ id: 'linked:gitlab', name: 'GitLab account', state: 'broken', summary: `GitLab did not answer. ${CARDS_STAY}` }),
+      check({ id: 'vault-connector:notes', name: 'Notes', state: 'broken', summary: 'Notes: unauthorized' }),
+      check({ id: 'vault-connector:mail', name: 'Mail', state: 'broken', summary: 'Mail: failed' }),
+    ];
+    const cards = health.map((row) => alertWords(row, alertKind(row) === 'auth_grant'));
+    expect(entriesOf({ health }).map(({ title, line }) => [title, line])).toEqual(cards.map(({ title, line }) => [title, line]));
+    expect(cards.map(({ title }) => title)).toEqual([
+      'Sign in to Gemini again', 'Connect GitHub again', 'Nothing new from GitLab for a while', 'Sign in to Notes again', 'Mail does not work',
+    ]);
+    // A plan without a row of its own is called the same.
+    expect(entriesOf({ subscriptions: [subscription({ state: 'signed_out', name: 'gemini' })] })).toMatchObject([{ title: 'Sign in to Gemini again' }]);
   });
 
   it('says what is missing of a tool that was read only in part', () => {

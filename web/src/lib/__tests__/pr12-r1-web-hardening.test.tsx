@@ -5233,7 +5233,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       })
     );
 
-    // Verify expectedItems is captured & sent on plain /reply for decision cards (reply-revision.mjs)
+    // Verify expectedItems is captured & sent on plain /reply for decision cards
     replySpy.mockClear();
     const decisionCard = makeCard({
       id: 'card-plain-reply-items',
@@ -6863,7 +6863,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(findReplacementCard(amberOld, [birchCard, amberNew], prevIds)?.id).toBe(amberNew.id);
     // When Amber completes and only Birch remains, Birch must NOT match as Amber's replacement
     expect(findReplacementCard(amberNew, [birchCard], new Set([birchCard.id, amberNew.id]))).toBeNull();
-    // profile-swap.mjs: URL-only query params (?profile=, ?role=, ?access=), separate domains, account numbers, 2-letter codes, and simultaneous dual renewal
+    // URL-only query params (?profile=, ?role=, ?access=), separate domains, account numbers, 2-letter codes, and simultaneous dual renewal
     const mkAuth = (id: string, summary: string, at: string) =>
       makeCard({ id, threadId: 'swap-room', kind: 'auth_grant', askMessageId: id, askCreatedAt: at, summary, body: summary });
     for (const [label, oldS, peerS, newAmberS, newBirchS] of [

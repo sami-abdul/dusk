@@ -5,9 +5,9 @@ check uses Dusk for some minutes as a person does, restarts everything in every 
 away and brings it back, and says for each point whether it holds.
 
 ```sh
-pnpm check:t3                       # the commit you are on, on GitHub's machines, in under ten minutes
-pnpm check:t3 main                  # a branch or another commit
-pnpm check:t3 --with my-branch      # with the check as it is on that branch
+node scripts/t3-check/run.mjs                       # the commit you are on, on GitHub's machines, in under ten minutes
+node scripts/t3-check/run.mjs main                  # a branch or another commit
+node scripts/t3-check/run.mjs --with my-branch      # with the check as it is on that branch
 ```
 
 You need the [GitHub CLI](https://cli.github.com), signed in as someone who may write to the repository,
@@ -44,7 +44,7 @@ true. A point that fails stops no other. `lib/jobs.mjs` says which parts share a
 
 ```sh
 export T3_RIG_PROGRAM=~/.t3/runtime/versions     # or: node scripts/t3-rig/rig.mjs fetch
-pnpm build && pnpm test:real-t3
+pnpm build && node scripts/t3-check/check.mjs
 ```
 
 It needs what [the rig](../t3-rig/README.md) needs, and Chrome or Chromium for `drafts` and `stay`. Without a T3

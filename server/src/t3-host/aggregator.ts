@@ -1,8 +1,10 @@
 import { classifyWorkspace } from '../config.js';
-import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert, isWorkspaceHidden } from '../contexts/service.js';
+import { filterCardsForView, filterItemsByVisibleWorkspaces, isWorkspaceHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
+import { isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
+import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, inOrder, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
@@ -94,6 +96,8 @@ type Host = {
   adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[];
   /** When T3 last sent anything. What it holds is known up to then. */
   heardAt: number;
+  /** T3 sent its whole list at least once since this server started, however empty. */
+  listed: boolean;
 };
 /** A machine's thread, for a page that only links to it. */
 export type LiveThread = Pick<Workstream, 'threadId' | 'title' | 'workspace' | 'status' | 'threadLink' | 'lastActivityAt'> & {
@@ -111,6 +115,8 @@ export interface MachineThreadList {
   state: ScanMachineState;
   /** This device's own T3, whose threads the history reader also reads. */
   thisDevice?: boolean;
+  /** Its whole list arrived at least once, so what is here is known even while it is away. */
+  arrived?: boolean;
   threads: { id: string; title: string }[];
 }
 const LIST_STATE: Record<HostStatus, ScanMachineState> = {
@@ -367,18 +373,20 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
 const REFUSED_MS = 6 * 60_000;
 
 function signInCard(config: RuntimeConfig, adapter: T3HostAdapter): InboxCard {
-  const summary = 'Connect ' + adapter.host.name + ' again';
+  const title = `Connect ${adapter.host.name} again`;
+  const line = `T3 there no longer lets ${BRAND.name} in, so nothing new comes in from it.`;
+  const alert: AlertInfo = { fix: { text: 'Connect it again', to: 'connections' }, since: null };
   const id = '@signin/' + adapter.host.id;
   // Stored with the machine, so each pairing that ends alerts once, also over a restart.
   const since = adapter.host.refusedAt ?? adapter.host.addedAt;
   return {
     ...tags(adapter), id, fingerprint: id, threadId: null, threadTitle: null, threadLink: null,
     source: 't3', sourceRef: id, sender: adapter.host.name, channel: 'T3 Thread', kind: 'auth_grant',
-    title: summary, summary, body: summary, workspace: classifyWorkspace(config, ''), priority: 'urgent',
+    title, summary: line, body: line, workspace: classifyWorkspace(config, ''), priority: 'urgent',
     basePriority: 'urgent', score: 116, status: 'open', recommendedDefault: null, defaultDeadlinePkt: null,
     reversibleDefault: false, items: [], askCreatedAt: since, updatedAt: since,
     buriedTurns: 0, appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null,
-    metadata: { environment: { ...tags(adapter), request: false, signIn: true } },
+    metadata: { environment: { ...tags(adapter), request: false, signIn: true }, alert },
   };
 }
 
@@ -421,7 +429,7 @@ export class EnvironmentAggregator {
   attach(adapter: T3HostAdapter) {
     const prior = this.hosts.get(adapter.host.id);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
-      heardAt: prior?.heardAt ?? -Infinity });
+      heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false });
     if (adapter.host.enabled) this.drafts.comeBack(adapter.host.id);
   }
 
@@ -436,6 +444,7 @@ export class EnvironmentAggregator {
     const host = this.hosts.get(id);
     if (!host) return;
     host.heardAt = Date.now();
+    host.listed ||= event.type === 'snapshot';
     if (event.type === 'thread.removed') this.rememberRemoved(id, host.threads.get(event.threadId));
     const listed = event.type === 'snapshot' ? new Set([...event.threads.map((t) => t.id), ...(event.unread ?? [])]) : null;
     if (listed) for (const [threadId, state] of host.threads) if (!listed.has(threadId)) this.rememberRemoved(id, state);
@@ -849,9 +858,10 @@ export class EnvironmentAggregator {
    * Connections is listed with none, so setup can say it is off.
    */
   threadLists(): MachineThreadList[] {
-    return [...this.hosts.values()].map(({ adapter, threads }) => ({
+    return [...this.hosts.values()].map(({ adapter, threads, listed }) => ({
       environmentId: adapter.host.id,
       ...(adapter.host.id === this.config.t3EnvironmentId ? { thisDevice: true } : {}),
+      ...(listed ? { arrived: true } : {}),
       label: adapter.host.name,
       state: listState(adapter),
       threads: adapter.host.enabled ? [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })) : [],
