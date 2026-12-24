@@ -449,8 +449,8 @@ function runStatus(state: Thread, mark: MessageMark): string | undefined {
   return isLatest ? state.row.status : state.runStates.get(id) ?? (atWork(state) ? 'running' : undefined);
 }
 
-/** The asks a thread waits on now, from what T3 has sent. `isPutAway` says of an ask whether the person put its card away. */
-function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string) => boolean): AskInput[] {
+/** The asks a thread waits on now, from what T3 has sent. `isInFront` says of an ask whether others wait behind its card. */
+function liveAsks(adapter: T3HostAdapter, state: Thread, isInFront: (id: string) => boolean): AskInput[] {
   const { row } = state;
   const environmentId = adapter.host.id;
   const make = (kind: AskInput['kind'], askId: string, askAt: string, content: Omit<AskContent, 'threadTitle' | 'title'>) => ({
@@ -466,8 +466,8 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string)
     return make('request', request.id, request.createdAt, { cardKind: 'decision', items: [], priority: 'high', question,
       summary: question ? headline(question.questions) : UNREAD_QUESTION, body: question ? questionsText(question.questions) : UNREAD_QUESTION });
   });
-  // Closing lines and a failed run wait while what T3 asks itself has a card. `settle` says what a question in plain words waits for.
-  const isAsking = asks.some(({ id }) => !isPutAway(id));
+  // Closing lines and a failed run wait behind what T3 asks itself. `settle` says what a question in plain words waits for.
+  const isAsking = asks.some(({ id }) => isInFront(id));
   const closing = isAsking ? null : openClosingAsk(state.evidence);
   const last = latestClosing(state.evidence);
   const run = latestRun(state);
@@ -760,7 +760,7 @@ export class EnvironmentAggregator {
     this.leftToKit = leftToKit;
     // Somebody put the card away that another ask of its thread waits behind, so that one has its turn.
     for (const host of this.hosts.values()) {
-      const free = [...host.threads].filter(([, { waitsBehind }]) => waitsBehind && this.cards.isPutAway(waitsBehind)).map(([id]) => id);
+      const free = [...host.threads].filter(([, { waitsBehind }]) => waitsBehind && !this.cards.isInFront(waitsBehind)).map(([id]) => id);
       this.settle(host, free, null);
     }
     if (this.file() || changed) this.onChanged?.();
@@ -908,8 +908,8 @@ export class EnvironmentAggregator {
       // A question the agent went on after before a person connected this machine is an old one, read by the old rule.
       const atFirst = { ...state.evidence, doneRuleFrom: Math.max(doneRuleFrom, time(host.adapter.host.addedAt)) };
       const passed = (ask: AskInput) => ask.kind === 'closing' && !this.asks.get(ask.id) && openClosingAsk(atFirst)?.id !== ask.askId;
-      const isPutAway = (id: string) => this.cards.isPutAway(id);
-      const found = liveAsks(host.adapter, state, isPutAway).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
+      const isInFront = (id: string) => this.cards.isInFront(id);
+      const found = liveAsks(host.adapter, state, isInFront).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
@@ -1018,11 +1018,11 @@ export class EnvironmentAggregator {
       };
       for (const ask of others) if (found.includes(ask)) record(ask);
       const known = stored.find((ask) => ask.id === question?.id);
-      // Whether an ask has a card on the list, or gets it now. One that was answered here still counts for a question
+      // Whether the question waits behind the card of an ask. One that was answered here still counts for a question
       // that waited then, because the answer is for both. T3 says so as soon as it shows that answer.
-      const hasCard = ({ id }: AskInput) => {
+      const holdsBack = ({ id }: AskInput) => {
         const ask = this.asks.get(id)!;
-        if (stands(ask)) return !isPutAway(id);
+        if (stands(ask)) return isInFront(id);
         return ask.resolutionNote === 'answered_in_dusk' && known?.resolutionNote === BEHIND && time(ask.resolvedAt) >= time(known.resolvedAt);
       };
       const asked = question && (state.evidence.marks.find((m) => m.id === question.askId) ?? { runId: null, at: time(question.askAt) });
@@ -1031,10 +1031,10 @@ export class EnvironmentAggregator {
       // word is that something failed.
       const onlyFailed = (ask: AskInput) => ask.kind === 'failed' || (tellsOfFailure(ask) && !ask.content.items.length);
       const isLaterFailure = (ask: AskInput) => onlyFailed(ask) && !onRun(asked!, ask.kind === 'failed' ? latest : resolveRun(failedRunOf(ask), runs));
-      const inFront = question ? others.filter((ask) => !isLaterFailure(ask) && !stored.some((s) => s.id === ask.id && s.reopenedAt) && hasCard(ask)) : [];
+      const inFront = question ? others.filter((ask) => !isLaterFailure(ask) && holdsBack(ask)) : [];
       const isUp = !inFront.length && !(question?.content.offer && others.some(onlyFailed));
       // What T3 asks itself is in front of closing lines too.
-      held.waitsBehind = (inFront[0] ?? found.find((ask) => ask.kind === 'request' && !isPutAway(ask.id)))?.id ?? null;
+      held.waitsBehind = (inFront[0] ?? found.find((ask) => ask.kind === 'request' && isInFront(ask.id)))?.id ?? null;
       // A run whose last messages are not here yet may have dealt with a question that has no card.
       const isSure = !held.behind.size;
       const live = found.filter((ask) => (ask.kind === 'plain' ? isUp && isSure && ask.id === question?.id : others.includes(ask)));

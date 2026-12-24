@@ -305,15 +305,16 @@ export class LinkedCards {
   }
 
   /**
-   * Whether the card of an ask is off the list because a person, or a rule of theirs, put it there. The ask itself still
-   * stands. An answer to a question of T3 does not put it away: T3 says that it is over, or waits on it once more.
+   * Whether the other asks of a thread wait behind the card of this one, which itself still stands. They do until a
+   * person, or a rule of theirs, puts the card away. When the person opens it again, they stay next to it. An answer to
+   * a question of T3 does not put it away: T3 says that it is over, or waits on it once more.
    */
-  isPutAway(id: string): boolean {
+  isInFront(id: string): boolean {
     const ask = this.asks.get(id);
-    if (!ask?.cardId) return false;
+    if (!ask?.cardId) return true;
     const card = this.store.getCardById(ask.cardId);
-    return !card || card.status === 'hidden'
-      || (card.status === 'done' && !this.comesBack(card) && !(ask.kind === 'request' && wasAnswered(card)));
+    if (!card || card.status === 'hidden' || ask.reopenedAt || card.reopenedAt) return false;
+    return card.status !== 'done' || this.comesBack(card) || (ask.kind === 'request' && wasAnswered(card));
   }
 
   /** Whether the history reader brings the asks of this one's machine: it is this computer's, and nothing says the reader fails. */

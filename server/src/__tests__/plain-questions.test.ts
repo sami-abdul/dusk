@@ -389,6 +389,42 @@ describe('A question an agent asks in plain words', () => {
     expect(told).toHaveLength(2);
   });
 
+  it('stays next to an approval whose card the person opens again, like closing lines, and so does what the agent asks after that', () => {
+    const { store, machines, told, list, row, read, asks } = byHand();
+    const approval = { ...FORM, id: 'approval', kind: 'command' };
+    const threads = (...says: string[]) => [ASKED, { says: [NEEDS('Choose the logo')] }].map((asked, n) =>
+      ran(`page-${n}`, `Page ${n}`, asked, { by: BY_ITSELF[0][1], says, status: 'running' }));
+    const now = threads();
+    const rows = now.map(([one]) => ({ ...one, pendingRuntimeRequest: approval, updatedAt: approval.createdAt }));
+    /** Moves the cards of both approvals by hand. */
+    const moveBoth = (from: InboxCard['status'], to: 'done' | 'open') => {
+      for (const { id } of store.listCards(from).filter((card) => linkedSource(card)!.request)) {
+        store.updateCardStatus(id, to);
+        store.movedByHand([id]);
+      }
+      machines.check();
+    };
+    list(...rows);
+    for (const thread of now) read(thread, [approval]);
+    expect(asks()).toEqual({ 'page-0/approval': 'open', 'page-0/page-0-1-1': 'behind_another_ask', 'page-1/approval': 'open' });
+    moveBoth('open', 'done');
+    const both = { 'page-0/approval': 'open', 'page-0/page-0-1-1': 'open', 'page-1/approval': 'open', 'page-1/page-1-1-1': 'open' };
+    expect([asks(), store.listCards('open').length, told.length]).toEqual([both, 2, 3]);
+    moveBoth('done', 'open');
+    expect([asks(), store.listCards('open').length]).toEqual([both, 4]);
+    for (const one of rows) row({ ...one, updatedAt: at(5) });
+    expect([asks(), store.listCards('open').length, told.length]).toEqual([both, 4, 3]);
+    // So it is after a start.
+    const next = byHand(store);
+    next.list(...rows);
+    for (const thread of now) next.read(thread, [approval]);
+    expect([asks(), store.listCards('open').length, next.told]).toEqual([both, 4, []]);
+    for (const thread of threads(NEEDS('Choose the colour'))) next.read(thread, [approval]);
+    expect(asks()).toEqual({ 'page-0/approval': 'open', 'page-0/page-0-1-1': 'superseded_in_t3', 'page-0/page-0-2-1': 'open',
+      'page-1/approval': 'open', 'page-1/page-1-1-1': 'superseded_in_t3', 'page-1/page-1-2-1': 'open' });
+    expect([store.listCards('open').length, next.told]).toEqual([4, [['one', ['page-0']], ['one', ['page-1']]]]);
+  });
+
   it('leaves it to the closing lines where a message has them, whatever else it asks', async () => {
     const t3 = await anotherMachine();
     t3.hold(...stopped('done', 'Done', `Should the page have a footer? I added one.\n\n${DONE}`));
