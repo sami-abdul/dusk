@@ -33,6 +33,7 @@ import {
   T3_WATCHED_ROWS_MAX,
   type T3WatchedRows,
   withT3KeptReads,
+  type CardMark,
   type T3CollectionResult,
   type ThreadAskEvalResult,
   type ThreadTimelineResult,
@@ -196,6 +197,8 @@ export class SyncEngine {
   private lastT3DbSignature: string | null = null;
   /** When T3's thread list was last asked for. */
   private t3ListedAt = -Infinity;
+  /** When the last read of T3 began. */
+  private t3ReadFrom = '';
   private lastThreadVersions = new Map<string, string>();
   private listeners = new Set<() => void>();
   private timelineListeners = new Set<(event: TimelineUpdatedEvent) => void>();
@@ -461,6 +464,7 @@ export class SyncEngine {
         resolutionNote: string | null;
       }
     >;
+    cardMarksByThread: Map<string, CardMark[]>;
   } {
     const locallyClosedAskKeys = new Set<string>();
     const locallyClosedCardsByFingerprint = new Map<
@@ -474,7 +478,8 @@ export class SyncEngine {
       }
     >();
     const nowMs = Date.now();
-    for (const { fingerprint, snoozedUntil, ...ask } of this.store.listClosedT3Asks()) {
+    const closed = this.store.listClosedT3Asks();
+    for (const { fingerprint, snoozedUntil, ...ask } of closed) {
       if (ask.status === 'snoozed') {
         const snoozeMs = snoozedUntil ? Date.parse(snoozedUntil) : NaN;
         if (!Number.isFinite(snoozeMs) || snoozeMs <= nowMs) continue;
@@ -482,7 +487,7 @@ export class SyncEngine {
       locallyClosedAskKeys.add(fingerprint);
       locallyClosedCardsByFingerprint.set(fingerprint, ask);
     }
-    return { locallyClosedAskKeys, locallyClosedCardsByFingerprint };
+    return { locallyClosedAskKeys, locallyClosedCardsByFingerprint, cardMarksByThread: this.store.cardMarks(closed) };
   }
 
   private collectStoredOpenCardsForCap(): Map<
@@ -645,6 +650,7 @@ export class SyncEngine {
         !c.threadId ||
         !c.askMessageId ||
         c.metadata.t3RuntimeRequest ||
+        c.reopenedAt ||
         // The paired link may have filed it after this pass read the thread, and closes it itself.
         linkedSource(c) ||
         this.settledDuringSync.has(c.threadId) ||
@@ -748,14 +754,6 @@ export class SyncEngine {
     const ruleList = rules.length > 0 ? [...rules] : [];
     for (const [tid, parkedList] of parkedByThread.entries()) {
       if (this.settledDuringSync.has(tid) || !activeThreadIds.has(tid)) continue;
-      const doneAt = t3Res.latestDoneAtByThread.get(tid);
-      const doneMs = doneAt ? Date.parse(doneAt) : NaN;
-      const humanReplyAt = t3Res.latestHumanReplyByThread.get(tid);
-      const humanReplyMs = humanReplyAt ? Date.parse(humanReplyAt) : NaN;
-      const authConfirmAt = t3Res.latestAuthConfirmByThread.get(tid);
-      const authConfirmMs = authConfirmAt ? Date.parse(authConfirmAt) : NaN;
-      const progressAt = t3Res.latestProgressAfterReplyByThread.get(tid);
-      const progressMs = progressAt ? Date.parse(progressAt) : NaN;
 
       const eligible: {
         card: InboxCard;
@@ -766,18 +764,6 @@ export class SyncEngine {
       }[] = [];
 
       for (const c of parkedList) {
-        const askMs = Date.parse(c.askCreatedAt);
-        const resolvedByDone =
-          Number.isFinite(doneMs) && (!Number.isFinite(askMs) || doneMs > askMs);
-        const resolvedByReply =
-          c.kind === 'auth_grant'
-            ? (Number.isFinite(authConfirmMs) && (!Number.isFinite(askMs) || authConfirmMs > askMs)) ||
-              (Number.isFinite(progressMs) && (!Number.isFinite(askMs) || progressMs > askMs))
-            : Number.isFinite(humanReplyMs) && (!Number.isFinite(askMs) || humanReplyMs > askMs);
-        if (resolvedByDone || resolvedByReply) {
-          this.store.updateCardStatus(c.id, 'done', { resolutionNote: 'answered_in_t3' });
-          continue;
-        }
         const evaluated = evaluateCardWithRules(
           { ...c, priority: c.basePriority, status: 'open' },
           ruleList
@@ -845,7 +831,7 @@ export class SyncEngine {
         if (cmp !== 0) return cmp;
         return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
       });
-      const overflow = ranked.slice(PER_THREAD_OPEN_ASK_CAP);
+      const overflow = ranked.filter((card) => !card.reopenedAt).slice(PER_THREAD_OPEN_ASK_CAP - ranked.length);
       for (const card of overflow) {
         this.store.updateCardStatus(card.id, 'done', {
           resolutionNote: 'capped_by_per_thread_limit',
@@ -863,7 +849,9 @@ export class SyncEngine {
     if (t3Res.t3Error) return;
     const omittedByThread = t3Res.omittedAskFingerprintsByThread;
     let actualAsksOmitted = t3Res.coverage.asksOmitted;
+    const onNoCard = new Set<string>();
     if (omittedByThread || cappedByThread.size > 0) {
+      const parked = new Set(this.store.listParkedCards().map((card) => card.fingerprint));
       const storedActiveFingerprints = new Set<string>();
       for (const c of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
         storedActiveFingerprints.add(c.fingerprint);
@@ -882,6 +870,7 @@ export class SyncEngine {
         for (const fp of threadOmitted) {
           if (!storedActiveFingerprints.has(fp)) {
             totalStillOmitted++;
+            if (!parked.has(fp)) onNoCard.add(tid);
           }
         }
       }
@@ -897,6 +886,16 @@ export class SyncEngine {
         actualAsksOmitted > 0,
     };
     this.store.setMeta('t3_coverage', JSON.stringify(reconciledCoverage));
+    const readUntil = this.t3ReadUntil();
+    for (const id of t3Res.readWhole ?? []) readUntil.set(id, Date.parse(this.t3ReadFrom));
+    // What the limit left out is on no card, so the next pass has to find it again.
+    for (const id of readUntil.keys()) if (onNoCard.has(id) || !t3Res.threadVersions.has(id)) readUntil.delete(id);
+    this.store.setMeta('t3_read_until', JSON.stringify(Object.fromEntries(readUntil)));
+  }
+
+  /** When the last pass that read a long thread whole began, for each of them. A restart keeps it. */
+  private t3ReadUntil(): Map<string, number> {
+    return new Map(Object.entries(JSON.parse(this.store.getMeta('t3_read_until') || '{}') as Record<string, number>));
   }
 
   private async reconcileT3AnsweredAndDrafts(
@@ -909,14 +908,7 @@ export class SyncEngine {
       this.store.replaceProjects(t3Res.projects);
     }
     // Positive-evidence pruning: close ONLY open cards whose thread_id T3 explicitly reports as settled or non-user
-    const openThreadIds = this.store.listOpenT3ThreadIds();
-    if (openThreadIds.length > 0) {
-      const inactive = await this.findInactive(t3Res, openThreadIds);
-      for (const threadId of inactive.settled) this.settledDuringSync.add(threadId);
-      this.store.pruneCardsForThreadIds(inactive.settled, 'settled_in_t3');
-      this.store.pruneCardsForThreadIds(inactive.nonUser);
-      this.store.pruneCardsForThreadIds(inactive.agents, 'non_user_thread_filtered', true);
-    }
+    await this.closeInactive(t3Res, this.store.listOpenT3ThreadIds());
     this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
 
     // Re-check ONLY newly reserved dispatched_replies recorded while collectFromT3 was in flight,
@@ -952,14 +944,16 @@ export class SyncEngine {
     }
     for (const id of t3Res.recoveredReplyIds ?? []) this.store.resolveDispatchedReply(id);
 
-    // Evaluate stored open/snoozed T3 cards through the exact same pure evaluator used by
-    // collectFromT3 so cold import and warm sync produce 100% identical per-ask resolutions.
+    // Evaluate stored open/snoozed T3 cards, and those the limit per thread set aside, through the exact
+    // same pure evaluator used by collectFromT3 so cold import and warm sync produce 100% identical
+    // per-ask resolutions.
+    const parked = this.store.listParkedCards();
     const resolvedCardIds = new Map<string, string>();
     const managedThreadIds = new Set<string>();
     const threadEvalInputs = t3Res.threadEvalInputsByThread;
     if (threadEvalInputs && threadEvalInputs.size > 0) {
       const openOrSnoozedByThread = new Map<string, InboxCard[]>();
-      for (const c of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
+      for (const c of [...this.store.listCards('open'), ...this.store.listCards('snoozed'), ...parked]) {
         if (!c.threadId || c.metadata.t3RuntimeRequest) continue;
         const list = openOrSnoozedByThread.get(c.threadId) ?? [];
         list.push(c);
@@ -1007,6 +1001,9 @@ export class SyncEngine {
             messages: evalInput.messages,
             dispatches: mergedDispatches,
             storedCards: cards,
+            doneRuleFrom: evalInput.doneRuleFrom,
+            cardMarks: evalInput.cardMarks,
+            metadataUnavailable: evalInput.metadataUnavailable,
           });
           if (hasNewDispatches) {
             refreshedEvalByThread.set(tid, evalResult);
@@ -1025,6 +1022,11 @@ export class SyncEngine {
       t3Res.latestProgressAfterReplyByThread,
       { resolvedCardIds, managedThreadIds }
     );
+    for (const card of parked) {
+      const resolvedAt = resolvedCardIds.get(card.id);
+      if (!resolvedAt || this.store.isDraftHeld(card.metadata.draftId)) continue;
+      this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3', resolvedAt });
+    }
     return refreshedEvalByThread;
   }
 
@@ -1268,7 +1270,13 @@ export class SyncEngine {
   /** What T3's threads wait for and say. The first questions of both go to the history reader in one start. */
   private async readT3(dispatchedReplies: ReturnType<Store['getRecentDispatchedReplies']>) {
     this.t3ListedAt = performance.now();
+    this.t3ReadFrom = new Date().toISOString();
     const requests = collectT3RuntimeRequests(this.config);
+    // What was typed since a question that still waits, and what led to a DONE since, can lie before the newest messages.
+    const readUntil = this.t3ReadUntil();
+    for (const [threadId, askedAt] of this.store.oldestOpenT3Asks()) {
+      if (askedAt < (readUntil.get(threadId) ?? -Infinity)) readUntil.set(threadId, askedAt);
+    }
     const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
     const t3Res = await collectFromT3(
       this.config,
@@ -1283,16 +1291,27 @@ export class SyncEngine {
         rules: this.store.listRules(),
         manualPriorityByFingerprint: this.collectManualPriorityOverrides(),
         storedOpenCardsByFingerprint: this.collectStoredOpenCardsForCap(),
+        doneRuleFrom: this.store.doneRuleFrom(),
+        readUntil,
       }
     );
     return { runtime: await requests, t3Res, autoReconcileEnabled };
   }
 
-  /** Which of these threads T3 says are closed, or not a person's own. A list read a moment ago proves its threads open. */
-  private findInactive(t3Res: T3CollectionResult, threadIds: readonly string[]) {
+  /**
+   * Closes the cards of those threads that T3 says are closed, or not a person's own. In an agent's thread what T3
+   * itself waits for stays. A list read a moment ago proves its threads open.
+   */
+  private async closeInactive(t3Res: T3CollectionResult, threadIds: readonly string[]): Promise<void> {
     const isNew = performance.now() - this.t3ListedAt < T3_LIST_PROVES_MS;
     const listed = new Set(isNew ? t3Res.workstreams.map((workstream) => workstream.threadId) : []);
-    return findInactiveThreadIds(this.config, threadIds.filter((id) => !listed.has(id)));
+    const { settled, nonUser, agents, settledAt = new Map() } =
+      await findInactiveThreadIds(this.config, threadIds.filter((id) => !listed.has(id)));
+    for (const threadId of settled) this.settledDuringSync.add(threadId);
+    this.store.pruneCardsForThreadIds(settled, 'settled_in_t3', settledAt);
+    if (t3Res.t3Error) return;
+    this.store.pruneCardsForThreadIds(nonUser, 'non_user_thread_filtered', new Map());
+    this.store.pruneCardsForThreadIds(agents, 'non_user_thread_filtered', new Map(), true);
   }
 
   private async runFastT3Pass(
@@ -1754,15 +1773,7 @@ export class SyncEngine {
       reportRecovery('wattson:stale', 'Host: fleet-health timer', 'host');
     }
     // Absence from a bounded message scan is never proof of settlement.
-    const inactive = await this.findInactive(t3Res, [
-      ...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId),
-    ]);
-    for (const threadId of inactive.settled) this.settledDuringSync.add(threadId);
-    this.store.pruneCardsForThreadIds(inactive.settled, 'settled_in_t3');
-    if (!t3Res.t3Error) {
-      this.store.pruneCardsForThreadIds(inactive.nonUser);
-      this.store.pruneCardsForThreadIds(inactive.agents, 'non_user_thread_filtered', true);
-    }
+    await this.closeInactive(t3Res, [...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId)]);
     // Without the history reader there is nothing to repair: T3 is read through its own interface.
     const historyReader = t3HistoryAvailable(this.config);
     if (runtime.error && historyReader) {

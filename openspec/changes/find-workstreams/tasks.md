@@ -3,6 +3,7 @@
 - [x] 1.1 Types, schemas and the calls for the web app: groups, workstreams, places, how far the finding is, and each change
 - [x] 1.2 Routes under `/api/workstreams` that check what they are sent and answer with the honest list, empty until something was found
 - [x] 1.3 The live stream says when the list changed
+- [x] 1.4 The shape of the person's own context and of dismissed workstreams, and the context of a group is kept
 
 ## 2. Found by rules
 
@@ -20,8 +21,10 @@
 
 ## 4. The person's changes
 
-- [ ] 4.1 Rename, move, merge, pin, hide, new groups, and taking a merge back
+- [ ] 4.1 Rename, move, merge, pin, new groups, and taking a change back
 - [ ] 4.2 They win over the rules and the plan at every later look, and IDs stay
+- [ ] 4.3 The person's own context of a workstream decides what goes there, before titles, repositories and projects
+- [ ] 4.4 Dismiss as out of date, duplicate or wrong, for good, and bring one back
 
 ## 5. The same groups everywhere
 

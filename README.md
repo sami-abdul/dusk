@@ -86,7 +86,7 @@ Dusk has no server of its own and counts nothing about you. Something leaves you
 | You install or update Dusk | It fetches its code from GitHub and packages from npm. |
 | T3 Code links other computers | Their threads come to Dusk and your replies go to them, directly or through T3 Connect. |
 | You connect a tool such as GitHub, Slack or Missive | Dusk asks that tool once or twice a minute what waits on you, and marks nothing as read. A message to a person leaves only after you confirm it. |
-| You pick a plan for tidying | Open questions, failed checks and conversations that wait on you go to that plan, with sender, channel, subject and day. When it cannot run, they go to another of your plans. To sort your work, the plan you picked also gets the titles of threads, tasks and pull requests and the names of projects and repositories. |
+| You pick a plan for tidying | Open questions, failed checks and conversations that wait on you go to that plan, with sender, channel, subject and day. When it cannot run, they go to another of your plans. To sort your work, the plan you picked also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, how much is open in each, and any context you add. |
 | You turn on alerts | The title and the first words go to your phone or browser, encrypted, through the service its maker runs for alerts. |
 | You set dictation up | It fetches packages from PyPI and a speech model from Hugging Face. What you say stays here. |
 
