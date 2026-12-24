@@ -17,6 +17,8 @@
 - [x] 2.6 A draft without a source message is found in T3 by its text
 - [x] 2.7 A draft ends where the agent closes its message, and stored drafts lose those lines without coming back
 - [x] 2.8 A newer draft with the same ask shows on an open card, also when the older one was answered before a sync read it
+- [x] 2.9 A DONE also closes the versions before the draft it finishes, and the drafts answered in other words on their cards
+- [x] 2.10 A card closed by hand stays closed when its newer draft was already dealt with in Comms
 
 ## 3. For the screens
 

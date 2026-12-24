@@ -959,6 +959,12 @@ export class Store {
     return typeof draftId === 'string' && (this.heldDrafts.get(draftId) ?? 0) > Date.now();
   }
 
+  /** Whether this draft was confirmed or archived in Comms. One that has no row there still waits. */
+  isDraftClosed(draftId: unknown): boolean {
+    return typeof draftId === 'string' &&
+      this.db.prepare("SELECT 1 FROM comms_items WHERE id = ? AND state != 'pending_review'").get(draftId) !== undefined;
+  }
+
   /** Records a message this server wrote into a T3 thread outside a card reply. */
   recordOwnT3Message(threadId: string, messageId: string | null): void {
     if (!messageId) return;
@@ -1015,7 +1021,9 @@ export class Store {
 
   /**
    * The replies of the last days. While a draft still waits in a thread, also every note about its other
-   * drafts: what the DONE after such a note closes does not change with time.
+   * drafts: what the DONE after such a note closes does not change with time. A reply answered the draft
+   * of its card when the card closed with it, as of when it went out. One that asks something back, or
+   * answers another item of the card, did not.
    */
   getRecentDispatchedReplies(
     days: number | null = 14, threadId?: string
@@ -1023,7 +1031,9 @@ export class Store {
     const cutoff = days === null ? '' : new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, reply_id, created_at, draft_id
+        `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, reply_id, created_at, draft_id,
+           (SELECT json_extract(c.metadata_json, '$.draftId') FROM cards c WHERE c.id = dispatched_replies.card_id
+             AND c.status = 'done' AND c.resolved_at = dispatched_replies.created_at) AS answered_draft_id
          FROM dispatched_replies WHERE (created_at >= ? OR (draft_id IS NOT NULL AND thread_id IN (
            SELECT thread_id FROM comms_items WHERE state = 'pending_review' AND thread_id IS NOT NULL)))
            ${threadId ? 'AND thread_id = ?' : ''}
@@ -1041,6 +1051,7 @@ export class Store {
       reply_id: string | null;
       created_at: string;
       draft_id: string | null;
+      answered_draft_id: string | null;
     }[];
     const map = new Map<string, (DispatchedReplyRecord & { id: string })[]>();
     for (const r of rows) {
@@ -1058,6 +1069,7 @@ export class Store {
         replyId: r.reply_id,
         createdAtMs: ts,
         draftId: r.draft_id,
+        answeredDraftId: r.answered_draft_id,
       });
       map.set(r.thread_id, list);
     }
@@ -1357,8 +1369,8 @@ export class Store {
         Boolean(input.threadId) &&
         Number.isFinite(inputAskMs) &&
         // PR closure is stamped at sync time. A later ask can predate that local stamp.
-        // So can a later draft: it is an ask of its own, whatever was said about the one before.
-        (existing.resolutionNote === 'pr_closed' || input.metadata.draftId
+        // So can a later draft: while it waits it is an ask of its own, whatever was said about the one before.
+        (existing.resolutionNote === 'pr_closed' || (input.metadata.draftId && !this.isDraftClosed(input.metadata.draftId))
           ? Boolean(input.askMessageId) && input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs
           : Number.isFinite(resolvedMs) && inputAskMs > resolvedMs &&
             (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
@@ -2483,6 +2495,7 @@ export class Store {
   }
 
   retireSupersededThreadDrafts(
+    /** The newest version of each draft in T3, a finished one included, so that the ones before it close. */
     activeDrafts: {
       id: string;
       threadId: string | null;
@@ -2493,7 +2506,7 @@ export class Store {
       sourceMessageId?: string | null;
     }[],
     latestDoneAtByThread: Map<string, string>,
-    /** Drafts whose last note the agent answered with DONE. */
+    /** Drafts the operator answered and the agent then closed with DONE. */
     finishedDraftIds: ReadonlySet<string> = new Set()
   ): void {
     const activeIds = new Set(activeDrafts.map((d) => d.id));
