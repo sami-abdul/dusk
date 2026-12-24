@@ -1,17 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ChevronDown, Eye } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
-import { MenuItem } from '@/components/ui/menu-item';
-import { leftReply } from '@/lib/comms-begun-replies';
-import { readReplyLock } from '@/lib/comms-reply-lock';
+import { DropdownContent, DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
+import { dropLeftText, leftFromDrafts, leftReply } from '@/lib/comms-begun-replies';
+import { readReplyLock, subscribeReplyLocks } from '@/lib/comms-reply-lock';
 import { composerChoices, waitingDrafts, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply } from '@/lib/comms-people';
-import { readDraftText, readReply } from '@/lib/comms-typed';
+import { readDraftText, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
 import { onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
-import { ComposerFrame } from './ComposerFrame';
+import { ComposerFrame, ComposerWords } from './ComposerFrame';
+import { Button, Menu, MenuItem, useFingers } from './controls';
 import { DraftComposer } from './DraftComposer';
-import { LeftReplyNotice } from './LeftReplyNotice';
+import { copyWords, LeftTextNotice } from './LeftTextNotice';
 import { ReplyComposer } from './ReplyComposer';
 import { ThenNext } from './ThenNext';
 import type { OpenView } from './useOpenConversation';
@@ -45,6 +44,14 @@ export function heldChoice(
   if (current.kind === 'draft' || held.picked || held.focused || isStarted(current)) return current;
   return firstChoice(choices);
 }
+
+/** The drafts that were open in each conversation, the last one at the end, for as long as this page stays. */
+const openedDrafts = new Map<string, Map<string, CommsItem>>();
+const NO_DRAFTS: ReadonlySet<string> = new Set();
+
+/** Whether the words in a field may be with the person already: a send without an answer, or a reply opened in WhatsApp. */
+const mayBeOut = ({ kind, item }: ComposerChoice) =>
+  readReplyLock(item.id) !== null || (kind === 'whatsapp' && replyOpenedWith(item) !== null);
 
 export interface ComposerProps {
   person: CommsPerson;
@@ -92,16 +99,62 @@ export function Composer({
   useEffect(() => {
     if (key !== chosen) setHeld({ chosen: key, picked: false });
   }, [key, chosen]);
-  const [, setDropped] = useState(0);
-  const left = leftReply(thread, choices);
 
+  // Words whose field went away: a reply that nobody waits for now, or a draft that closed elsewhere.
+  // Of someone who is gone this is the last look, and nothing waits there any more
+  const waiting = useMemo(() => (status === 'gone' ? NO_DRAFTS : waitingDrafts(person)), [person, status]);
+  // A draft without a conversation closes with its place, and another conversation opens. Its words are kept for all of them
+  const alone = `${person.workspace}:${person.id}`;
+  const place = thread.entries.length === 0 ? alone : `${person.workspace}:${thread.key}`;
+  const openDraft = choice?.kind === 'draft' ? choice.item : null;
+  useEffect(() => {
+    if (!openDraft) return;
+    const here = openedDrafts.get(place) ?? new Map<string, CommsItem>();
+    here.delete(openDraft.id);
+    openedDrafts.set(place, here.set(openDraft.id, openDraft));
+  }, [place, openDraft]);
+  // A draft that was all there was stands below as it last looked
+  const shownId = status === 'gone' ? thread.drafts[0]?.conversation.itemId ?? null : null;
+  const openedIn = (where: string) => [...(openedDrafts.get(where)?.values() ?? [])].reverse();
+  // A draft that waits in another conversation can have taken the place of an old one, and offers its words there
+  const waitsElsewhere = new Set(person.conversations
+    .filter(({ itemId }) => waiting.has(itemId) && !choices.some(({ item }) => item.id === itemId))
+    .map(({ channel }) => channel));
+  const opened = [...(place === alone ? [] : openedIn(place)), ...openedIn(alone).filter(({ channel }) => !waitsElsewhere.has(channel))];
+  const left = leftReply(thread, choices) ?? leftFromDrafts(opened, choices, waiting, shownId);
+  const field = choice && choice.kind !== 'draft' ? choice : choices.find(({ kind }) => kind !== 'draft') ?? null;
+  const fieldMayBeOut = useSyncExternalStore(subscribeReplyLocks, () => field !== null && mayBeOut(field), () => false);
+  /** Changes with every text that is put into the field from outside, so the field reads it. */
+  const [filled, setFilled] = useState(0);
+  const [, setDropped] = useState(0);
+  const drop = () => {
+    if (left) dropLeftText(left);
+    setDropped((n) => n + 1);
+  };
+  const takeLeft = () => {
+    if (!left || !field) return;
+    // It was opened in WhatsApp since this was drawn: draw it again, without the button
+    if (mayBeOut(field)) return setDropped((n) => n + 1);
+    const own = readReply(field.item);
+    writeReply(field.item, own.trim() ? `${left.text.trimEnd()}\n\n${own}` : left.text);
+    dropLeftText(left);
+    setHeld({ chosen: choiceKey(field), picked: true });
+    setFilled((n) => n + 1);
+  };
+  useEffect(() => {
+    if (filled === 0) return;
+    const area = rootRef.current?.querySelector<HTMLTextAreaElement>('[data-composer-field]');
+    area?.focus({ preventScroll: true });
+    area?.setSelectionRange(area.value.length, area.value.length);
+  }, [filled]);
+
+  const fingers = useFingers();
   const name = shortName(person);
   const accountOf = useCallback(
     (itemId: string) => person.conversations.find((conversation) => conversation.itemId === itemId)?.account ?? null,
     [person]
   );
 
-  const waiting = useMemo(() => waitingDrafts(person), [person]);
   const drafts = choices.filter(({ kind }) => kind === 'draft');
   const replies = choices.filter(({ kind }) => kind === 'reply');
   const labelOf = (entry: ComposerChoice): string => {
@@ -111,21 +164,21 @@ export function Composer({
   };
   const shortLabel = choice?.kind === 'draft' && drafts.length > 1 ? `Draft ${drafts.indexOf(choice) + 1} of ${drafts.length}` : 'Other ways';
   const menu: ReactNode = choices.length > 1 && choice ? (
-    <DropdownMenu size="compact">
+    <Menu>
       <DropdownTrigger
         render={
-          <Button type="button" size="compact" variant="ghost" trailingIcon={ChevronDown} data-composer-choices={choices.length} className="-my-1 -mr-1.5 shrink-0">
+          <Button type="button" variant="ghost" trailingIcon={ChevronDown} data-composer-choices={choices.length} className={fingers ? '-my-2.5 -mr-2 shrink-0' : '-my-1 -mr-1.5 shrink-0'}>
             {shortLabel}
           </Button>
         }
       />
-      <DropdownContent align="end" className="w-72 max-w-[calc(100vw-24px)]" collisionPadding={12} checkedIndex={choices.indexOf(choice)}>
+      <DropdownContent align="end" className="w-[400px] max-w-[calc(100vw-24px)]" collisionPadding={12} checkedIndex={choices.indexOf(choice)}>
         <DropdownLabel>Ways to answer</DropdownLabel>
         {choices.map((entry, i) => (
           <MenuItem key={choiceKey(entry)} index={i} label={labelOf(entry)} checked={entry === choice} onSelect={() => setHeld({ chosen: choiceKey(entry), picked: true })} />
         ))}
       </DropdownContent>
-    </DropdownMenu>
+    </Menu>
   ) : null;
 
   const then = <ThenNext next={next} on={thenNext} onChange={onThenNext} />;
@@ -150,7 +203,7 @@ export function Composer({
   } else if (choice?.kind === 'reply') {
     composer = (
       <ReplyComposer
-        key={`${choice.item.workspace}:${choice.item.id}`}
+        key={`${choice.item.workspace}:${choice.item.id}:${filled}`}
         item={choice.item}
         answering={replies.length > 1 ? excerptOf(lastWords(choice.item), 120) || null : null}
         menu={menu}
@@ -164,11 +217,12 @@ export function Composer({
     );
   } else if (choice?.kind === 'whatsapp') {
     composer = (
-      <WhatsAppComposer key={`${choice.item.workspace}:${choice.item.id}`} item={choice.item} to={person.name} menu={menu} onUnsaved={onUnsaved} />
+      <WhatsAppComposer key={`${choice.item.workspace}:${choice.item.id}:${filled}`} item={choice.item} to={person.name} menu={menu} onUnsaved={onUnsaved} />
     );
   } else {
     // The words of a draft that closed while it was open, with what the operator changed in it
     const closedDraft = status === 'gone' ? thread.drafts[0]?.item : null;
+    const closedWords = closedDraft ? readDraftText(closedDraft).text : '';
     composer = (
       <ComposerFrame
         data-comms-next
@@ -177,18 +231,22 @@ export function Composer({
         to={`${person.name} · ${thread.channel}`}
         hint={readOnlyLine({ person, thread, status, name, answered: answeredAt !== null })}
         className="border-[var(--hairline)] bg-[var(--surface-subtle)] shadow-none"
+        left={closedWords && <Button type="button" variant="secondary" data-copy-closed onClick={() => void copyWords(closedWords)}>Copy the text</Button>}
       >
-        {closedDraft && (
-          <p data-closed-draft className="mt-2 max-h-52 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink-secondary)]">
-            {readDraftText(closedDraft).text}
-          </p>
-        )}
+        {closedWords && <ComposerWords data-closed-draft>{closedWords}</ComposerWords>}
       </ComposerFrame>
     );
   }
   return (
     <div ref={rootRef}>
-      {left && <LeftReplyNotice left={left} status={choices.length > 0 ? 'answerable' : status} onDropped={() => setDropped((n) => n + 1)} />}
+      {left && (
+        <LeftTextNotice
+          left={left}
+          status={choices.length > 0 ? 'answerable' : status}
+          onUse={field && !fieldMayBeOut && !left.lockedAt && left.kind !== 'note' ? takeLeft : null}
+          onDrop={drop}
+        />
+      )}
       {composer}
     </div>
   );
@@ -207,14 +265,14 @@ export function readOnlyLine({ person, thread, status, name, answered = false }:
       ? 'This draft is closed. The agent went on in its thread, or it was put away. Nothing was sent from here.'
       : 'This conversation is not stored here any more.';
   }
-  if (status === 'archived' || answered) {
-    const back = person.kind === 'group' ? 'It comes back with the next message.' : `It comes back when ${name} writes again.`;
-    return answered ? `Your answer is out. ${back}` : back;
+  if (status === 'archived') {
+    return person.kind === 'group' ? 'It comes back with the next message.' : `It comes back when ${name} writes again.`;
   }
   if (thread.channelGroup === 'Calls') return `These are the records of your calls with ${name}.`;
   const saved = thread.entries.at(-1)?.item?.linkedReply?.draftSaved;
   if (saved) return 'Your answer is a draft in Outlook. Open Outlook and send it there.';
   const where = onChannel(thread.channel);
+  if (answered) return `Your answer is out. To add something, write to ${name} ${where}.`;
   if (thread.next === 'you') return `Answer ${name} ${where}. This clears once your answer shows up there.`;
   return `You can read this here. Write to ${name} ${where}.`;
 }

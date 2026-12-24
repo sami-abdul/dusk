@@ -14,7 +14,7 @@ import { summarize } from './filters';
 
 const tones: Record<ReviewPill['kind'], Tone> = {
   review_by_you: 'brand', blocked_on_reviewer: 'high', review_required: 'high', checks_failing: 'urgent',
-  changes_requested: 'urgent', ready_to_merge: 'ok', approved: 'ok', draft: 'low', open: 'neutral',
+  conflicts: 'urgent', changes_requested: 'urgent', ready_to_merge: 'ok', approved: 'ok', draft: 'low', open: 'neutral',
 };
 
 function External({ url, title, children, className }: {
@@ -100,12 +100,12 @@ function Issues({ row }: { row: TrackerWorkstream }) {
       )}
       {row.unmatchedPrs.length > 0 && (
         <section className="border-hairline py-3.5 not-first:border-t">
-          <h3 className="mb-2 text-caption font-semibold text-ink-secondary">Open PRs</h3>
+          {row.issues.length > 0 && <h3 className="mb-2 text-caption font-semibold text-ink-secondary">Open PRs</h3>}
           <ul className="space-y-2">
             {row.unmatchedPrs.map(pr => (
               <li key={pr.url} className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <External url={pr.url} className="min-w-0 underline-offset-2 hover:text-brand-ink hover:underline [overflow-wrap:anywhere]">
-                  <span className="mr-2 font-mono text-caption text-ink-secondary">{pr.repository}#{pr.number}</span>
+                  <span className="mr-2 font-mono text-caption text-ink-secondary">{pr.repository !== row.title && pr.repository}#{pr.number}</span>
                   {pr.title}
                 </External>
                 <Reviews pull={pr} />

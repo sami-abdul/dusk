@@ -25,13 +25,12 @@ export function useArchive({ view, onSnapshot, onArchived }: {
   const { messages, drafts } = itemsToArchive(view.thread);
   if (messages.length + drafts.length === 0) return null;
   const name = shortName(view.person);
-  // Older ones that were never on this page: nobody saw them here, so they stay
-  const unread = view.thread.entries.some(({ conversation, item }) => !item && !conversation.archived);
 
   const putAway = async (items: readonly CommsItem[]) => {
     if (busy) return;
     setBusy(true);
     let done = 0;
+    let after: DashboardSnapshot | undefined;
     try {
       for (const item of items) {
         const res = await api.confirmComms(item.id, 'archive', undefined, {
@@ -42,10 +41,13 @@ export function useArchive({ view, onSnapshot, onArchived }: {
         clearUncertainCommsRevision(item.workspace, item.id);
         if (isPendingDraft(item)) forgetTyped(item, waitingDrafts(view.person));
         done += 1;
-        onSnapshot(res.snapshot);
+        after = res.snapshot;
+        onSnapshot(after);
       }
+      // Another channel, a call, or older messages that nobody saw on this page
+      const stays = after?.people?.find(({ id }) => id === view.person.id)?.conversations.some(({ archived }) => !archived);
       if (items.every(isPendingDraft)) toast('Draft put away', { description: `Nothing was sent to ${name}.` });
-      else toast('Archived', { description: unread ? `Older messages with ${name} stay under All.` : `${name} comes back with the next message.` });
+      else toast('Archived', { description: stays ? `Everything else with ${name} stays under All.` : `${name} comes back with the next message.` });
       onArchived();
     } catch (error) {
       toast.error(done > 0 ? 'Only a part was archived' : 'Not archived', { description: errorWords(error) });

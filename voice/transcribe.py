@@ -1,10 +1,12 @@
 """Local faster-whisper transcription script invoked by Command Inbox.
 
-Supports two modes:
-  1. Single-shot: `python transcribe.py <wav_path>` -> prints one JSON object to stdout.
+Supports three modes:
+  1. Single-shot: `python transcribe.py <audio_path>` -> prints one JSON object to stdout.
   2. Persistent worker: `python transcribe.py --worker` -> loads model once, emits
      `{"ready": true, "model": "..."}` on stdout, then reads JSON lines
-     `{"id": "...", "wav_path": "..."}` from stdin and writes one JSON response line per job.
+     `{"id": "...", "audio_path": "..."}` from stdin and writes one JSON response line per job.
+  3. Set-up: `python transcribe.py --prepare` -> downloads the model and tries it, so the first dictation has not to
+     wait for it. The app offers no dictation until this has ended.
 """
 
 from __future__ import annotations
@@ -12,25 +14,80 @@ from __future__ import annotations
 import json
 import os
 import sys
-import wave
-import numpy as np
-from faster_whisper import WhisperModel
+from collections.abc import Iterator
+from pathlib import Path
+
+# The set-up keeps this file until the speech model has arrived and worked, and the app looks for it
+# (server/src/services/voice.ts). It is there before the packages load, so it also stays when one does not load.
+PREPARING = Path(sys.prefix) / "preparing"
+if sys.argv[1:2] == ["--prepare"]:
+    PREPARING.touch()
+
+import av  # noqa: E402
+import numpy as np  # noqa: E402
+from faster_whisper import WhisperModel  # noqa: E402
 
 MODEL_NAME = os.environ.get("COMMAND_INBOX_WHISPER_MODEL", "base.en")
 COMPUTE_TYPE = os.environ.get("COMMAND_INBOX_WHISPER_COMPUTE", "int8")
 CPU_THREADS = int(os.environ.get("COMMAND_INBOX_WHISPER_THREADS", "4"))
+RATE = 16_000
+MAX_SAMPLES = 120 * RATE
 
 
-def load_pcm16_wav(wav_path: str) -> np.ndarray:
-    with wave.open(wav_path, "rb") as wf:
-        if wf.getsampwidth() != 2:
-            raise ValueError(f"Expected 16-bit PCM WAV, got {wf.getsampwidth() * 8}-bit")
-        channels = wf.getnchannels()
-        frames = wf.readframes(wf.getnframes())
-    pcm = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-    if channels > 1:
-        pcm = pcm.reshape(-1, channels).mean(axis=1)
-    return pcm
+def frames_of(recording: av.container.InputContainer) -> Iterator[av.AudioFrame | None]:
+    """The sound of a recording. A damaged piece costs only that piece, as with `ffmpeg`."""
+    packets = recording.demux(audio=0)
+    heard = False
+    damage = None
+    while True:
+        try:
+            packet = next(packets, None)
+        except av.error.FFmpegError as error:
+            # The file cannot be read past this place. What came before it counts.
+            damage = error
+            break
+        if packet is None:
+            break
+        try:
+            for frame in packet.decode():
+                heard = True
+                yield frame
+        except av.error.FFmpegError as error:
+            damage = error
+    if damage and not heard:
+        raise damage
+    # This asks the resampler for what it still holds.
+    yield None
+
+
+def new_resampler() -> av.AudioResampler:
+    return av.AudioResampler(format="s16", layout="mono", rate=RATE)
+
+
+def load_audio(audio_path: str) -> np.ndarray:
+    """The first two minutes of a recording as any browser makes it, in one channel at 16 kHz.
+
+    PyAV brings FFmpeg's own libraries, so the host needs no `ffmpeg` program.
+    """
+    resampler = new_resampler()
+    pieces = [np.empty(0, np.int16)]
+    length = 0
+    # A file can name others to read. Only files are allowed, never an address.
+    only_files = {"protocol_whitelist": "file"}
+    with av.open(audio_path, container_options=only_files) as recording:
+        for frame in frames_of(recording):
+            try:
+                resampled = resampler.resample(frame)
+            except ValueError:
+                # From here on the sound has another rate or other channels, and a resampler takes one kind only.
+                resampler = new_resampler()
+                resampled = resampler.resample(frame)
+            for piece in resampled:
+                pieces.append(piece.to_ndarray()[0])
+                length += piece.samples
+            if length >= MAX_SAMPLES:
+                break
+    return np.concatenate(pieces)[:MAX_SAMPLES].astype(np.float32) / 32768.0
 
 
 def create_model() -> WhisperModel:
@@ -42,11 +99,10 @@ def create_model() -> WhisperModel:
     )
 
 
-def transcribe_wav(model: WhisperModel, audio_path: str) -> dict[str, object]:
+def transcribe(model: WhisperModel, audio_path: str) -> dict[str, object]:
     if not audio_path or not os.path.exists(audio_path):
         return {"error": f"audio file not found: {audio_path}"}
-    audio = load_pcm16_wav(audio_path)
-    segments, info = model.transcribe(audio, vad_filter=True, beam_size=1)
+    segments, info = model.transcribe(load_audio(audio_path), vad_filter=True, beam_size=1)
     text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
     return {
         "text": text,
@@ -83,10 +139,10 @@ def run_worker() -> int:
                 proto_out.flush()
                 return 0
             req_id = req.get("id") if isinstance(req, dict) else None
-            wav_path = req.get("wav_path") if isinstance(req, dict) else None
-            if not isinstance(wav_path, str):
-                raise ValueError("missing wav_path")
-            result = transcribe_wav(model, wav_path)
+            audio_path = req.get("audio_path") if isinstance(req, dict) else None
+            if not isinstance(audio_path, str):
+                raise ValueError("missing audio_path")
+            result = transcribe(model, audio_path)
             if req_id is not None:
                 result["id"] = req_id
         except Exception as exc:  # noqa: BLE001
@@ -100,9 +156,22 @@ def run_worker() -> int:
     return 0
 
 
+def prepare() -> int:
+    model = create_model()
+    silence = np.zeros(RATE, np.float32)
+    # The filter keeps silence from the model, so a second time without it. What does not load is found here.
+    for vad_filter in (True, False):
+        list(model.transcribe(silence, vad_filter=vad_filter, beam_size=1)[0])
+    PREPARING.unlink(missing_ok=True)
+    print("Dictation is ready.")
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) >= 2 and sys.argv[1] == "--worker":
         return run_worker()
+    if len(sys.argv) >= 2 and sys.argv[1] == "--prepare":
+        return prepare()
 
     if len(sys.argv) < 2:
         print(json.dumps({"error": "missing audio file path"}))
@@ -114,7 +183,7 @@ def main() -> int:
         return 2
 
     model = create_model()
-    result = transcribe_wav(model, audio_path)
+    result = transcribe(model, audio_path)
     print(json.dumps(result))
     return 0 if "error" not in result else 2
 

@@ -869,10 +869,10 @@ async function main() {
       await waitText('PAY-43');
       check(!(await bodyHas('PAY-42')), 'blocked on review isolates other reviewers');
       await choose('Focus', 'active');
-      await choose('Tracker', 'plane');
+      await choose('Tool', 'plane');
       await waitText('Accessibility');
       check(!(await bodyHas('Payments')), 'tracker filter hides Linear');
-      await choose('Tracker', 'all');
+      await choose('Tool', 'all');
       check(await focusOn('[aria-label="Search workstreams"]'), 'search input takes focus');
       await cdp.type('PAY-44');
       await until(`document.querySelector('[aria-label="Search workstreams"]').value === 'PAY-44'`, 'search field updated');

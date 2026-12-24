@@ -3,6 +3,7 @@ import { Check } from 'lucide-react';
 import type { CommsPerson } from '@/lib/comms-people';
 import { shortName } from '@/lib/comms-words';
 import { cn } from '@/lib/utils';
+import { useFingers } from './controls';
 
 const KEY = 'ci.comms.thenNext';
 
@@ -29,6 +30,7 @@ export function useThenNext(): [boolean, (on: boolean) => void] {
 
 /** "Then open Mira": turns a send into send and next. Hidden when nobody comes next. */
 export function ThenNext({ next, on, onChange }: { next: CommsPerson | null; on: boolean; onChange: (on: boolean) => void }) {
+  const fingers = useFingers();
   if (!next) return null;
   return (
     <button
@@ -37,7 +39,10 @@ export function ThenNext({ next, on, onChange }: { next: CommsPerson | null; on:
       aria-checked={on}
       data-then-next={next.id}
       onClick={() => onChange(!on)}
-      className="-mx-1 inline-flex h-[22px] max-w-[200px] items-center gap-1.5 rounded-md px-1 text-[12px] leading-[17px] text-[var(--ink-secondary)] outline-none hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] pointer-coarse:h-8"
+      className={cn(
+        '-mx-1 inline-flex max-w-[200px] items-center gap-1.5 rounded-md px-1 text-[12px] leading-[17px] text-[var(--ink-secondary)] outline-none hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]',
+        fingers ? '-my-1 h-11' : 'h-[22px]'
+      )}
     >
       <span
         aria-hidden
