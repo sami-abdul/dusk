@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BRAND } from '@dusk/shared/brand';
 import type { RestartStatusResponse } from '@dusk/shared/restart';
 import type { FastifyInstance } from 'fastify';
-import { folderOf, quote } from './build-info.js';
+import { commandOf, folderOf, typed } from './build-info.js';
 import { isExecutableFile } from './config.js';
 
 /**
@@ -25,6 +26,8 @@ const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
 /** The name `scripts/keep-running.sh` gives the service when no `--name` is passed. */
 const DEFAULT_SERVICE = 'command-inbox';
+/** What that script writes into each service file of its own. */
+const SCRIPT_MARK = 'Written by scripts/keep-running.sh';
 
 /** The running process. Tests replace parts of it. */
 export interface RestartProcess {
@@ -110,21 +113,42 @@ function isHalfBuilt(startFile: string): boolean {
   }
 }
 
+interface Service {
+  name: string;
+  /** What its manager restarts it with. That works only while the service is there. */
+  restart: string;
+  /** Where `scripts/keep-running.sh` writes one of this name, for this kind of service. */
+  file: string | null;
+}
+
 /** The service that keeps this process running, or `null` when it ends with its terminal. */
-function serviceOf(p: RestartProcess): { name: string; restart: string } | null {
+function serviceOf(p: RestartProcess): Service | null {
   if (p.env.SYSTEMD_EXEC_PID === String(p.pid)) {
     const name = /([^/\n]+)\.service$/m.exec(p.cgroup)?.[1];
+    if (name && !p.cgroup.includes('/user@')) return { name, restart: `sudo systemctl restart ${typed(name)}`, file: null };
     if (name) {
-      const manager = p.cgroup.includes('/user@') ? 'systemctl --user' : 'sudo systemctl';
-      return { name, restart: `${manager} restart ${quote(name)}` };
+      const settings = p.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+      return { name, restart: `systemctl --user restart ${typed(name)}`, file: path.join(settings, 'systemd', 'user', `${name}.service`) };
     }
   }
   // launchd names the job. A program started from an app gets `0` or `application.<bundle ID>...`.
   const label = p.env.XPC_SERVICE_NAME;
   if (p.platform === 'darwin' && p.ppid === 1 && label && label !== '0' && !label.startsWith('application.')) {
-    return { name: label, restart: `launchctl kickstart -k gui/$(id -u)/${quote(label)}` };
+    return {
+      name: label, restart: `launchctl kickstart -k gui/$(id -u)/${typed(label)}`,
+      file: path.join(os.homedir(), 'Library', 'LaunchAgents', `${label}.plist`),
+    };
   }
   return null;
+}
+
+/** Whether `scripts/keep-running.sh` wrote this service. It refuses one that somebody set up by hand. */
+function isFromScript({ file }: Service): boolean {
+  try {
+    return file !== null && fs.readFileSync(file, 'utf8').includes(SCRIPT_MARK);
+  } catch {
+    return false;
+  }
 }
 
 export function createRestarter(options: RestarterOptions): Restarter {
@@ -159,15 +183,13 @@ export function createRestarter(options: RestarterOptions): Restarter {
     return null;
   }
 
-  function command(node: string | null): string {
-    const built = isBuilt();
-    if (service && built && node) return service.restart;
-    if (isVersion && !built) return `cd ${quote(root)} && sh scripts/install.sh`;
-    // Its own service file still fits, and `keep-running.sh` refuses one that was written by hand.
-    if (service && ours && node) return `cd ${quote(root)} && pnpm build && ${service.restart}`;
-    const name = !service || service.name === DEFAULT_SERVICE ? '' : ` --name ${quote(service.name)}`;
-    const start = service ? `scripts/keep-running.sh install${name}` : 'sh scripts/start.sh';
-    return `cd ${quote(root)} && ${built || !ours ? '' : 'pnpm build && '}${start}`;
+  /** Starts it whether it runs, was stopped, was taken out of the login or was never put in. */
+  function command(): string {
+    if (isVersion && !isBuilt()) return commandOf(root, 'install.sh');
+    const name = !service || service.name === DEFAULT_SERVICE ? '' : ` --name ${service.name}`;
+    const start = !service ? commandOf(root, 'start.sh')
+      : isFromScript(service) ? `${commandOf(root, 'keep-running.sh')} start${name}` : service.restart;
+    return isBuilt() || !ours ? start : `cd ${typed(root)} && pnpm build && ${start}`;
   }
 
   async function run(): Promise<void> {
@@ -200,7 +222,7 @@ export function createRestarter(options: RestarterOptions): Restarter {
     status() {
       const node = program();
       const why = problem(node);
-      return { bootId, canRestart: why === null, problem: why, runs: service ? 'service' : 'terminal', command: command(node) };
+      return { bootId, canRestart: why === null, problem: why, runs: service ? 'service' : 'terminal', command: command() };
     },
     // Cleared when it returns, so a restart that could not go ahead can be asked for again.
     restart: () => (running ??= run().finally(() => { running = null; })),

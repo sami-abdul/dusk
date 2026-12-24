@@ -4,8 +4,8 @@ export interface AboutResponse {
   version: {
     /** The words the update command uses for it, such as `2026-12-23 (ee8609a)`. */
     name: string;
-    /** Whether the person changed files that came with it. */
-    changed: boolean;
+    /** The files that are not as they came with it, such as `README.md and 2 more`. Empty when all are. */
+    changes: string;
   } | null;
   /** What to type in a terminal, in any folder, to update this copy. */
   updateCommand: string;

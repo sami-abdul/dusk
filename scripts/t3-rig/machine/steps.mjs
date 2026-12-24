@@ -6,7 +6,9 @@
 //   { say: "text" }                                  a message from the agent
 //   { command: "npm test", output: "ok" }            a command it ran
 //   { approve: { command, then: [], otherwise: [] } }  asks to run a command and waits
-//   { ask: { question, options: [], then: [] } }     asks the person a question and waits
+//   { ask: { question, options: [], then: [] } }     asks the person a question and waits. With
+//                                                    `form: { properties, required }`, the fields as JSON
+//                                                    Schema, it asks several things at once
 //   { tool: "delegate_task", input: {}, script: [] } calls one of T3's own tools; `script` is what
 //                                                    the thread that tool starts will do
 //   { wait: 1500 }                                   works for that many milliseconds
@@ -129,8 +131,8 @@ export async function play(steps, agent) {
       const next = (allowed ? then : otherwise) ?? [{ say: ended(allowed ? 'Done, the command ran.' : 'I left it alone.') }];
       if (!(await play(next, agent))) return false;
     } else if (step.ask) {
-      const { question, options = [], then } = step.ask;
-      const said = await agent.ask(question, options);
+      const { question, options = [], form, then } = step.ask;
+      const said = await agent.ask(question, options, form);
       log(`question ${said === null ? 'not answered' : `answered ${said}`}`);
       const next = then ?? [{ say: ended(said === null ? 'I went on without an answer.' : `Thanks, I will use ${said}.`) }];
       if (!(await play(next, agent))) return false;
