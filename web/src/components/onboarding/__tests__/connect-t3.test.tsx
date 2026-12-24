@@ -22,7 +22,7 @@ import { byAttr, byType, call, click, findAll, hasAttr, key, mount, press, reply
 const ready: Partial<MachineConnection> = { state: 'ready', route: null, fix: 'press' };
 const working: Partial<MachineConnection> = { state: 'connecting', route: null, fix: null, reason: null };
 const joined: Partial<MachineConnection> = { state: 'connected', route: 'tailscale', fix: null, reason: null };
-const asleep: Partial<MachineConnection> = { state: 'asleep', route: null, fix: 'press', reason: 'Asleep or offline. Wake it, then try again.' };
+const asleep: Partial<MachineConnection> = { state: 'asleep', route: null, fix: 'press', reason: 'Asleep, offline, or T3 is closed there. Check it, then try again.' };
 const readOnly: Partial<MachineConnection> = { state: 'read_only', route: 'tailscale', fix: 'press', reason: 'It can be read, but not answered.' };
 /** This device while its T3 is closed. */
 const closed: Partial<MachineConnection> = {
@@ -141,7 +141,7 @@ describe('how a machine stands, in words', () => {
     expect(say(working)).toEqual(['Connecting…', null]);
     expect(say(joined, true)).toEqual(['Connected over Tailscale', null]);
     expect(say({ ...joined, route: 't3_connect' }, true)).toEqual(['Connected over T3 Connect', null]);
-    expect(say(asleep)).toEqual(['Asleep or offline. Wake it, then try again.', 'Try again']);
+    expect(say(asleep)).toEqual(['Asleep, offline, or T3 is closed there. Check it, then try again.', 'Try again']);
     expect(say(readOnly, true)).toEqual(['It can be read, but not answered.', 'Allow replies']);
     expect(say(closed, true)).toEqual(['Its threads show, but cannot be answered yet. Open T3, then try again.', 'Try again']);
     expect(say({ state: 'refused', route: null, reason: 'Its T3 ended the connection.', fix: 'press' }, true))
@@ -474,7 +474,7 @@ describe('step 2 in setup', () => {
     set('env-attic', asleep);
     await later(MACHINES_MOVING_MS * 2);
     expect(step(flow)).toBe(2);
-    expect(flow.markup()).toContain('Asleep or offline. Wake it, then try again.');
+    expect(flow.markup()).toContain('Asleep, offline, or T3 is closed there. Check it, then try again.');
     expect(flow.markup()).toContain('2 of 3 connected');
     expect(main(flow).plan).toEqual({ main: { kind: 'connect', ids: ['env-attic'], label: 'Try again' }, without: 'Go on without Attic' });
     // It woke up by itself later. Nothing moves without a press.
@@ -777,7 +777,7 @@ describe('the list of machines', () => {
     const html = screen.markup();
     expect(html).toContain('1 of 3 connected');
     expect(html).toContain('This device');
-    expect(html).toContain('Asleep or offline. Wake it, then try again.');
+    expect(html).toContain('Asleep, offline, or T3 is closed there. Check it, then try again.');
     expect(findAll(screen.view(), (el) => el.props['data-onb-machine-button'] !== undefined)).toHaveLength(2);
     const connect = byAttr(screen.view(), 'data-onb-machine-button', 'env-studio');
     expect(connect['aria-label']).toBe('Connect, Studio');

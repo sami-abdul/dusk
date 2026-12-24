@@ -106,7 +106,7 @@ export function getUrgencyLevel(
   const dueMs = getNearestDueMs(card, nowMs);
   if (
     card.priority === 'high' ||
-    card.kind === 'connector_alert' ||
+    (card.kind === 'connector_alert' && card.priority !== 'low') ||
     card.kind === 'failed_run' ||
     (dueMs !== null && dueMs - nowMs <= 6 * 3600 * 1000)
   ) {

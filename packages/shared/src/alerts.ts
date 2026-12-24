@@ -63,11 +63,11 @@ export type FixPlace = 'connections' | 'connectors' | 'tidying-plan';
 /** The one button of an alert. */
 export interface AlertFix {
   text: string;
-  /** `t3-plans` is T3's own page for the plans of a machine. */
-  to: FixPlace | 't3-plans';
+  /** `t3-plans` is T3's own page for the plans of a machine, and `connect` connects one from the card itself. */
+  to: FixPlace | 't3-plans' | 'connect';
   /** The tool whose row opens in Connectors, such as `github`. */
   tool?: string;
-  /** The machine whose plans T3 shows, by its ID. */
+  /** The machine whose plans T3 shows, or that is connected, by its ID. */
   machine?: string;
 }
 
@@ -181,14 +181,14 @@ export function isHostAlert(card: Pick<InboxCard, 'source' | 'metadata'>): boole
   return card.source === 'health' || pairsAgain(card);
 }
 
-/** Cards about the plan for tidying. Whoever wants no tidying may be done with them. */
-const TIDYING = new Set<unknown>(['pick-tidying-plan', 'maintenance-plan']);
+/** Cards that offer something and tell of no fault: a plan for tidying, or a machine to connect. Whoever wants none of it may be done with them. */
+const OFFERS = new Set<unknown>(['pick-tidying-plan', 'maintenance-plan', 'connect-machine']);
 /** Alerts that say only that nothing new came, or that some plan is signed out. Nobody can tell a fault there from something the person no longer uses. */
 const UNSURE = new Set<unknown>(['connector:whatsapp-bridge', 'wattson:stale', 'wattson:logins']);
 
 /** Whether the card closes once its cause is gone. */
 export function closesByItself(card: Pick<InboxCard, 'source' | 'metadata'>): boolean {
-  return isHostAlert(card) && !TIDYING.has(card.metadata.checkId);
+  return isHostAlert(card) && !OFFERS.has(card.metadata.checkId);
 }
 
 /**

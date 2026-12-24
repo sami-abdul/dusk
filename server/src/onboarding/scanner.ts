@@ -1,4 +1,3 @@
-import os from 'node:os';
 import type { ScanMachine } from '@dusk/shared/types';
 import { checkLocalHistory, runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isMetaThreadTitle, t3ProfileOnDisk } from '../config.js';
@@ -8,6 +7,7 @@ import { listTidyingPlans, MaintenancePlanner } from '../services/maintenance-pl
 import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
+import { computerName } from '../this-computer.js';
 import type { MaintenanceModelConfig, ScanPreviewRequest, ScanPreviewResult, TidyingPlans } from './types.js';
 
 type SqlRunner = <T>(query: string, maxRows?: number) => Promise<{ rows: T[]; error: string | null }>;
@@ -286,7 +286,7 @@ export class OnboardingScanner {
     const others = this.machinesIn(paired.filter((m) => !m.thisDevice));
     const machines: ScanMachine[] = [
       {
-        id: device?.environmentId ?? this.deps.config.t3EnvironmentId, name: device?.label.trim() || os.hostname() || 'This device',
+        id: device?.environmentId ?? this.deps.config.t3EnvironmentId, name: device?.label.trim() || computerName() || 'This device',
         thisDevice: true, threads: Math.max(kept.length, active - skipped), state: 'read',
       },
       ...others.machines,

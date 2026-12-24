@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import os from 'node:os';
 import { planMachine, t3Faults } from '@dusk/shared/sorting';
 import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
@@ -61,6 +60,7 @@ import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
 import { linkedSource } from './t3-host/linked-source.js';
 import type { PlanReport } from './t3-host/plan-checks.js';
+import { computerName } from './this-computer.js';
 import type { WhatsAppIntake } from './whatsapp/intake.js';
 import type {
   ActiveRunInfo,
@@ -1983,7 +1983,7 @@ export class SyncEngine {
       const builtVault = buildVaultConnectorHealthAndAlerts(
         this.config,
         reconciled.displaySources,
-        os.hostname(),
+        computerName(),
         nowIso
       );
       reconciledVaultHealth = builtVault.health;
@@ -2305,7 +2305,7 @@ export class SyncEngine {
       syncedAt: this.lastSyncedAt,
       snapshotSeq: ++this.snapshotSeq,
       serverBootId: this.serverBootId,
-      hostName: os.hostname(),
+      hostName: computerName(),
       tailscaleUrl: this.config.tailscaleUrl,
       workspaces,
       contextVisibility,

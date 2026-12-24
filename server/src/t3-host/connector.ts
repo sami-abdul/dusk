@@ -19,8 +19,8 @@ import { AuthError, HostError, MACHINE_SCOPES, routeOrder, type AuthSession, typ
 
 /** What a machine's row says, and what puts it right. */
 export const SAY = {
-  asleep: 'Asleep or offline. Wake it, then try again.',
-  asleepOnTailscale: 'Asleep, offline, or Tailscale is off there. Check it, then try again.',
+  asleep: 'Asleep, offline, or T3 is closed there. Check it, then try again.',
+  asleepOnTailscale: 'Asleep, offline, or T3 or Tailscale is off there. Check it, then try again.',
   tailscaleOff: 'Tailscale is off on this device. Turn it on to connect again.',
   tailscaleMissing: 'Tailscale is not on this device. Install it from tailscale.com to connect again.',
   readOnly: 'It can be read, but not answered.',

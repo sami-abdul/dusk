@@ -67,7 +67,7 @@ export async function describe(to: Target, signal: AbortSignal, expected?: strin
 }
 
 /** T3 gives one answer to a code that is wrong, spent or too old. */
-const CODE_REFUSED = 'That pairing code is wrong, already used or too old. Make a new one in T3, then try again.';
+export const CODE_REFUSED = 'That pairing code is wrong, already used or too old. Make a new one in T3, then try again.';
 
 /** Trades a pairing code for a session. T3 grants what was asked for, as far as the code allows. */
 export async function exchange(to: Target, code: string, signal: AbortSignal, requested: readonly string[] = BASE_SCOPES) {

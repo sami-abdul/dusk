@@ -41,7 +41,7 @@ const laptop: Machine = {
 const here = machine();
 const paired = machine({ environmentId: 'env-studio', label: 'Studio', source: 'paired', connection: overTailscale });
 const attic = linkedMachine('Attic');
-const asleep = linkedMachine('Barn', { state: 'asleep', reason: 'Asleep or offline. Wake it, then try again.' });
+const asleep = linkedMachine('Barn', { state: 'asleep', reason: 'Asleep, offline, or T3 is closed there. Check it, then try again.' });
 
 const listOf = (...environments: Machine[]): MachineList => ({
   environments, links: [], profile: { state: 'bound', boundEnvironmentId: laptop.id, message: null },
@@ -99,7 +99,7 @@ describe('Connections', () => {
     const html = (await open()).markup();
     for (const text of ['Your T3 machines', '2 of 4 connected', 'Laptop', 'This device', 'Studio', 'Connected over Tailscale',
       'Attic', 'Connects over Tailscale. After that, T3 Connect works too, if it is on there.', 'Barn',
-      'Asleep or offline. Wake it, then try again.', 'A green line is the route in use.']) {
+      'Asleep, offline, or T3 is closed there. Check it, then try again.', 'A green line is the route in use.']) {
       expect(html).toContain(text);
     }
     expect(html).toContain('aria-label="Connect, Attic"');
