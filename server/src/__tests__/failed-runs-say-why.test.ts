@@ -118,13 +118,16 @@ describe('The card of a run that failed', () => {
     const before = t3.state.sequence;
     t3.live('build', 'run.updated', { ...run('failed', 2), startedAt: at(3), completedAt: at(4) });
     await opens(d, 'The run stopped');
-    // T3's list does so a moment later, and a row from before that comes last.
+    // The thread says once more how its first run ended.
+    t3.live('build', 'run.updated', run('failed'));
+    await later();
+    expect(await says(d)).toEqual(['open', 'The run stopped']);
+    // T3's list says why a moment later, and a row from before that comes last.
     const ended = { ...second, latestRunCompletedAt: at(4), updatedAt: at(4) };
     t3.hold(failed(CERTIFICATE, ended), messages);
     t3.send(t3.updated(t3.rows.get('build')!));
     await opens(d, `The run stopped: ${CERTIFICATE}`);
     t3.send(t3.updated(failed(DISK), before));
-    t3.live('build', 'run.updated', run('failed'));
     await later();
     expect(await says(d)).toEqual(['open', `The run stopped: ${CERTIFICATE}`]);
     // Tried again, the same run fails without a reason.
@@ -385,6 +388,10 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
     await d.call('POST', `/cards/${id}/status`, { status: 'snoozed', snoozedUntil: new Date(Date.now() + 86_400_000).toISOString() });
     history.hold(failed(DISK, { updatedAt: at(7) }), [...messages, goOn(6), reports(4, 7)]);
     expect(await now()).toEqual([id, 'snoozed', 'build-end-3', at(4), 2]);
+    // Done was for all that had failed by then.
+    await d.call('POST', `/cards/${id}/status`, { status: 'done' });
+    history.hold(failed(DISK, { updatedAt: at(9) }), [...messages, goOn(6), reports(4, 7), goOn(8), reports(5, 9)]);
+    expect(await now()).toEqual([id, 'done', 'build-end-3', at(4), 2]);
   });
 
   it.each([

@@ -28,7 +28,7 @@ import {
 import type { MachineWork, WorkProject } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
-type Why = Pick<Failure, 'runId' | 'reason' | 'limitEndsAt'>;
+type Why = Pick<Failure, 'reason' | 'limitEndsAt'>;
 type Thread = {
   row: ShellThread;
   /** Pending runtime requests. */
@@ -204,12 +204,9 @@ function mayChangeCards(event: StreamEvent, before: string | null, state: Thread
   return certain(restsOn(state) !== before);
 }
 
-/** Why the latest run failed, as a row of T3's list says it. An older T3 says nothing, and once T3 tries the run again the reason is gone. */
-function whyIn({ status, latestRunId, lastError, usageLimitResetAt }: ShellThread, known: Why | null = null): Why | null {
-  if (status !== 'failed') return null;
-  if (lastError === undefined) return known;
-  return lastError ? { runId: latestRunId ?? null, reason: lastError, limitEndsAt: usageLimitResetAt ?? null } : null;
-}
+/** Why the latest run failed, as a row of T3's list says it. An older T3 says nothing there. */
+const whyIn = ({ status, lastError, usageLimitResetAt }: ShellThread): Why | null =>
+  (status === 'failed' && lastError ? { reason: lastError, limitEndsAt: usageLimitResetAt ?? null } : null);
 
 /** What still stands of what went wrong in a thread's runs. Only the last of it says why the latest one failed. */
 const standing = (wrong: readonly Failure[]) => wrong.filter(({ stands }) => stands).slice(-20);
@@ -222,7 +219,7 @@ const standing = (wrong: readonly Failure[]) => wrong.filter(({ stands }) => sta
 function noteWhy(state: Thread, { id, status, rootNodeId }: Run) {
   if (state.row.latestRunId !== id) return;
   const own = state.wrong.findLast(({ runId, nodeId }) => runId === id && (!nodeId || nodeId === rootNodeId));
-  state.why = status === 'failed' ? own ?? state.why : null;
+  state.why = (status === 'failed' && own) || null;
 }
 
 /**
@@ -230,11 +227,10 @@ function noteWhy(state: Thread, { id, status, rootNodeId }: Run) {
  * limit that is over by then too, which no longer says when the agent can go on.
  */
 function failureOf({ row, why }: Thread): RunFailure | undefined {
-  const its = why?.runId === (row.latestRunId ?? null) ? why : null;
-  if (!its && row.lastError === undefined) return undefined;
+  if (!why && row.lastError === undefined) return undefined;
   const recovery = row.limitRecovery?.runId === row.latestRunId && row.limitRecovery?.autoResume ? row.limitRecovery : null;
-  const ends = recovery?.resetAt ?? its?.limitEndsAt;
-  return { reason: its?.reason || null,
+  const ends = recovery?.resetAt ?? why?.limitEndsAt;
+  return { reason: why?.reason || null,
     ...(ends && time(ends) > time(row.latestRunCompletedAt) ? { limitEndsAt: ends, ...(recovery ? { goesOn: true } : {}) } : {}) };
 }
 
@@ -263,7 +259,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
     queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
-    runStates: existing?.runStates ?? new Map(), wrong: existing?.wrong ?? [], why: late ? existing.why : whyIn(row, existing?.why), said,
+    runStates: existing?.runStates ?? new Map(), wrong: existing?.wrong ?? [], why: late ? existing.why : whyIn(row), said,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
