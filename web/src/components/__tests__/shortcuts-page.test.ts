@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import page from '../../../../docs/shortcuts.md?raw';
 import type { InboxCard } from '@/lib/types';
-import { SHORTCUT_GROUPS, shortcutsFor } from '../ShortcutsModal';
+import { SHORTCUT_GROUPS, inTwoStacks, shortcutsFor } from '../ShortcutsModal';
 
 it('docs/shortcuts.md lists the same keys as the app', () => {
   const listed = page.split(/^## /m).slice(1).map((section) => ({
@@ -14,9 +14,12 @@ it('docs/shortcuts.md lists the same keys as the app', () => {
   expect(listed).toEqual(SHORTCUT_GROUPS.map(({ title, items }) => ({ title, items: items.map(({ keys, label }) => ({ keys, label })) })));
 });
 
+const listOn = (card: object) =>
+  shortcutsFor({ status: 'open', kind: 'decision', source: 't3', items: [{}], metadata: {}, ...card } as unknown as InboxCard);
+
 it('the list leaves out the keys that do nothing on the open card', () => {
   const keysOn = (card: object) =>
-    shortcutsFor({ status: 'open', kind: 'decision', source: 't3', items: [{}], metadata: {}, ...card } as unknown as InboxCard)
+    listOn(card)
       .filter(({ title }) => ['Queue', 'Decisions', 'Reply'].includes(title))
       .map(({ title, items }) => `${title}: ${items.map(({ keys }) => keys.join(' ')).join(', ')}`);
   const reply = 'Reply: R /, ↵, ⇧↵, ↑, Esc, Hold Space';
@@ -30,4 +33,12 @@ it('the list leaves out the keys that do nothing on the open card', () => {
   expect(keysOn({ source: 'health', metadata: { checkId: 'sub-auth:Gemini' } })).toEqual(['Queue: J ↓, K ↑, Z']);
   expect(keysOn({ source: 'health', metadata: { checkId: 'pick-tidying-plan' } })).toEqual(['Queue: J ↓, K ↑, E, Z']);
   expect(keysOn({ status: 'done' })).toEqual(['Queue: J ↓, K ↑, Z']);
+});
+
+it('the list fills both sides, whatever it leaves out', () => {
+  const sides = (groups: typeof SHORTCUT_GROUPS) => inTwoStacks(groups).map((side) => side.map(({ title }) => title).join(', '));
+  expect(sides(SHORTCUT_GROUPS)).toEqual(['Anywhere, Queue, Comms', 'Decisions, Reply, Image viewer']);
+  expect(sides(listOn({ metadata: { environment: {} } }))).toEqual(['Anywhere, Queue', 'Comms, Reply, Image viewer']);
+  expect(sides(listOn({ source: 'health', metadata: { checkId: 'pick-tidying-plan' } }))).toEqual(['Anywhere, Queue', 'Comms, Image viewer']);
+  expect(sides(listOn({ status: 'done' }))).toEqual(['Anywhere, Queue', 'Comms, Image viewer']);
 });

@@ -14,8 +14,6 @@ type Offer = 'done' | 'rank' | 'decide' | 'reply' | 'compose';
 
 interface ShortcutGroup {
   title: string;
-  /** The column the group stands in when the guide is two columns wide. */
-  column: 0 | 1;
   items: { keys: string[]; label: string; needs?: Offer }[];
 }
 
@@ -23,7 +21,6 @@ interface ShortcutGroup {
 export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Anywhere',
-    column: 0,
     items: [
       { keys: ['⌘K'], label: 'Search and commands' },
       { keys: ['1', '2', '3', '4', '5'], label: 'Needs you, Workstreams, Comms, Health, Settings' },
@@ -33,7 +30,6 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   },
   {
     title: 'Queue',
-    column: 0,
     items: [
       { keys: ['J', '↓'], label: 'Next card' },
       { keys: ['K', '↑'], label: 'Previous card' },
@@ -45,7 +41,6 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   },
   {
     title: 'Comms',
-    column: 0,
     items: [
       { keys: ['J', '↓'], label: 'Next person' },
       { keys: ['K', '↑'], label: 'Previous person' },
@@ -53,7 +48,6 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   },
   {
     title: 'Decisions',
-    column: 1,
     items: [
       { keys: ['1', '…', '9'], label: 'Pick a decision, on a card with two or more', needs: 'decide' },
       { keys: ['D'], label: 'Stage approval', needs: 'decide' },
@@ -65,7 +59,6 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   },
   {
     title: 'Reply',
-    column: 1,
     items: [
       { keys: ['R', '/'], label: 'Put the caret in the reply', needs: 'reply' },
       { keys: ['↵'], label: 'Send', needs: 'compose' },
@@ -77,7 +70,6 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   },
   {
     title: 'Image viewer',
-    column: 0,
     items: [
       { keys: ['←', '→'], label: 'Previous and next image' },
       { keys: ['+', '−'], label: 'Zoom in and out' },
@@ -102,6 +94,17 @@ export function shortcutsFor(card: InboxCard | null | undefined): ShortcutGroup[
   const offers = offersOf(card);
   return SHORTCUT_GROUPS.map((group) => ({ ...group, items: group.items.filter(({ needs }) => !needs || offers.includes(needs)) }))
     .filter((group) => group.items.length > 0);
+}
+
+/** The groups for two stacks side by side, in reading order: on the left what has its middle in the first half of the keys. */
+export function inTwoStacks(groups: ShortcutGroup[]): [left: ShortcutGroup[], right: ShortcutGroup[]] {
+  const half = groups.reduce((keys, { items }) => keys + items.length, 0) / 2;
+  let above = 0;
+  const left = groups.filter(({ items }) => {
+    above += items.length;
+    return above - items.length / 2 < half;
+  });
+  return [left, groups.slice(left.length)];
 }
 
 export function ShortcutsModal({ open, card, onClose }: {
@@ -168,36 +171,33 @@ export function ShortcutsModal({ open, card, onClose }: {
               </button>
             </div>
 
-            {/* Two stacks side by side; one list in reading order where there is no room. The
-                body scrolls down when it is taller than the window, never sideways. */}
+            {/* Two stacks side by side, and one below the other where there is no room. The body
+                scrolls down when it is taller than the window, never sideways. */}
             <div className="grid max-h-[72vh] grid-cols-1 gap-5 overflow-y-auto p-5 sm:grid-cols-2">
-              {([0, 1] as const).map((column) => (
-                <div key={column} className="contents sm:flex sm:flex-col sm:gap-5">
-                  {shortcutsFor(card).map((group, index) =>
-                    group.column === column ? (
-                      // `order` keeps the reading order when the two stacks collapse into one list
-                      <div key={group.title} data-shortcut-group style={{ order: index }}>
-                        <SectionLabel as="h3" className="mb-1.5 px-1">
-                          {group.title}
-                        </SectionLabel>
-                        <div className="divide-y divide-[var(--hairline)] overflow-hidden rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)]/60">
-                          {group.items.map((item) => (
-                            <div
-                              key={item.label}
-                              className="flex items-center justify-between gap-3 px-3 py-2 text-[12.5px] leading-[18px]"
-                            >
-                              <span className="text-[var(--ink-secondary)]">{item.label}</span>
-                              <span className="flex shrink-0 items-center gap-1">
-                                {item.keys.map((k) => (
-                                  <Kbd key={k}>{k}</Kbd>
-                                ))}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
+              {inTwoStacks(shortcutsFor(card)).map((stack, side) => (
+                <div key={side} className="flex flex-col gap-5">
+                  {stack.map((group) => (
+                    <div key={group.title}>
+                      <SectionLabel as="h3" className="mb-1.5 px-1">
+                        {group.title}
+                      </SectionLabel>
+                      <div className="divide-y divide-[var(--hairline)] overflow-hidden rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)]/60">
+                        {group.items.map((item) => (
+                          <div
+                            key={item.label}
+                            className="flex items-center justify-between gap-3 px-3 py-2 text-[12.5px] leading-[18px]"
+                          >
+                            <span className="text-[var(--ink-secondary)]">{item.label}</span>
+                            <span className="flex shrink-0 items-center gap-1">
+                              {item.keys.map((k) => (
+                                <Kbd key={k}>{k}</Kbd>
+                              ))}
+                            </span>
+                          </div>
+                        ))}
                       </div>
-                    ) : null
-                  )}
+                    </div>
+                  ))}
                 </div>
               ))}
             </div>
