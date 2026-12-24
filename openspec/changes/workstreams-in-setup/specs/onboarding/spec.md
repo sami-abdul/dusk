@@ -33,7 +33,7 @@ A setup in progress SHALL open on the screen it was left on, also when a build w
 ### Requirement: Setup Shows What The Person Works On
 The step after the tools SHALL show the workstreams that Dusk found, each under its group, with how many threads, pull requests and tasks it has. A number that is zero and a group with nothing in it SHALL be left out. As long as a number of threads shows, one sentence SHALL say which threads count, which stay out, and why. No row SHALL stand for a machine or a single thread. What the person took out of the list SHALL stand folded at the end: dismissed workstreams, each with its reason, and hidden groups. They SHALL be able to bring each back there.
 
-When the step opens and Dusk has not looked for workstreams yet, or new threads or projects wait for a look, Dusk SHALL look. The step SHALL say how far it is: that Dusk is reading, or that the plan is sorting, by the plan's name. While the plan sorts, the list that Dusk sorted without it SHALL be on screen, with the note that names can still change. The step SHALL follow the list by itself. A machine whose threads have not arrived and a tool that could not be read SHALL be named, since their work may be old or missing from the list. The main button SHALL lead on at any time.
+When Dusk has not looked for workstreams yet, or the step opens while new threads or projects wait for a look or after a look that did not work, Dusk SHALL look. A plan that gave no answer SHALL NOT be asked again only because the step opens. The step SHALL say how far it is: that Dusk is reading, or that the plan is sorting, by the plan's name. While the plan sorts, the list that Dusk sorted without it SHALL be on screen, with the note that names can still change. The step SHALL follow the list by itself. A machine whose threads have not arrived and a tool that could not be read SHALL be named, since their work may be old or missing from the list. The main button SHALL lead on at any time.
 
 #### Scenario: The plan has sorted the work
 - **WHEN** the person agreed to "Studio Max", connected their tools and goes on, and the plan has answered
@@ -72,7 +72,7 @@ When the step opens and Dusk has not looked for workstreams yet, or new threads 
 - **THEN** the step says that the list could not be read, offers to try again, tries again by itself once Dusk answers, and Continue leads on
 
 ### Requirement: The Person Puts The List Right In Setup
-On the step itself the person SHALL be able to rename a workstream or a group, move a workstream to another group or to a new one, merge it into another one, and write a context for a workstream or a group. They SHALL be able to dismiss a workstream as out of date, as a duplicate of another one, or as wrong, and to hide a group. Each change SHALL be saved at once and count on every screen. After a move, a merge, a dismissal or hiding a group the step SHALL say what happened and offer to undo it. A change that is refused SHALL say why, and the list SHALL then show what is saved. A newer list SHALL NOT replace a name or a context while it is typed, nor the list under an open menu: it shows once that is done. What is typed SHALL be saved before setup goes to another step, also by the back gesture, and when that does not work, setup SHALL stay and say why.
+On the step itself the person SHALL be able to rename a workstream or a group, move a workstream to another group or to a new one, merge it into another one, and write a context for a workstream or a group. They SHALL be able to dismiss a workstream as out of date, as a duplicate of another one, or as wrong, and to hide a group. Each change SHALL be saved at once and count on every screen. After a move, a merge, a dismissal or hiding a group the step SHALL say what happened and offer to undo it. A change that is refused SHALL say why, and the list SHALL then show what is saved. A newer list SHALL NOT replace a name or a context while it is typed, nor the list under an open menu: it shows once that is done. What is typed SHALL be saved before setup goes to another step, also by the back gesture, and a change or an Undo that is on its way SHALL be waited for. When one of them does not work, setup SHALL stay and say why. A context that could not be saved SHALL be sent again as the person goes on. When that fails too, setup SHALL stay once, the next press SHALL lead on, and the text SHALL stand in its field when the person comes back.
 
 Every change SHALL work by keyboard alone and by touch. A tap beside an open menu SHALL close it and do nothing else. The keyboard SHALL stay with the workstream that was changed. When that one left the list it SHALL stand on the next one, so that a person can go through a long list without looking for their place. A replay of setup SHALL show the list and SHALL NOT change it.
 
@@ -116,6 +116,18 @@ Every change SHALL work by keyboard alone and by touch. A tap beside an open men
 - **WHEN** the person types a name that is taken already and presses Continue without leaving the field first
 - **THEN** setup stays on the step and says why the name was not saved, however fast that answer comes
 
+#### Scenario: Continue with a context that was not saved
+- **WHEN** the context of "Online shop" could not be saved, and the person presses Continue
+- **THEN** Dusk sends it again and goes on once it is saved, or else stays, says why and goes on at the next press
+
+#### Scenario: Undo and Continue at once
+- **WHEN** the person presses Undo and Continue right after it, and the change cannot be taken back any more
+- **THEN** setup stays on the step and says so
+
+#### Scenario: Undo while a name is typed
+- **WHEN** the person moved "Online shop", types a new name for "Billing" and presses Undo
+- **THEN** "Online shop" is back in its group, and the new name of "Billing" is saved
+
 #### Scenario: A tap beside the menu
 - **WHEN** the menu of "Online shop" is open on a phone, and the person taps its dots again, or Continue
 - **THEN** the menu closes, nothing under the finger is pressed, and setup stays on the step
@@ -125,7 +137,7 @@ Every change SHALL work by keyboard alone and by touch. A tap beside an open men
 - **THEN** the list is there without names to press or menus, and the step says that nothing changes here
 
 ### Requirement: Setup Says Why No Plan Sorted The Work
-Without a plan the step SHALL say "Without a plan, Dusk can only sort by T3 project. You can add one later in Settings." and SHALL have a button that goes back to the plan's step. It SHALL say so as soon as a list sorted without a plan is there, also when Dusk does not name the reason yet. When a plan is picked and it is gone from T3 or cannot run here, or the person has not agreed that it sorts their work, the step SHALL say that and have the same button. When tidying is off, or the plan is out of room or did not answer, the step SHALL say so, with what helps. When a plan sorted the list before and cannot sort it now, that list SHALL stay, and the step SHALL say why it is the one from before, not that the look did not work. While Dusk looks again, the step SHALL go on saying what the last look came to. It SHALL NOT repeat a reason from before the person came to the step.
+Without a plan the step SHALL say "Without a plan, Dusk can only sort by T3 project. You can add one later in Settings." and SHALL have a button that goes back to the plan's step. It SHALL say so as soon as a list sorted without a plan is there, also when Dusk does not name the reason yet. When a plan is picked and it is gone from T3 or cannot run here, or the person has not agreed that it sorts their work, the step SHALL say that and have the same button. When tidying is off, or the plan is out of room or did not answer, the step SHALL say so, with what helps. When a plan sorted the list before and cannot sort it now, that list SHALL stay, and the step SHALL say why it is the one from before, not that the look did not work. The step SHALL go on saying so while Dusk looks again, and after looks that nobody asked for, until a plan has sorted the list. It SHALL NOT repeat a reason from before the person came to the step.
 
 #### Scenario: No plan
 - **WHEN** the person went on without a plan and comes to the step

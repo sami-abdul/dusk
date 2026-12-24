@@ -523,7 +523,11 @@ export function OnboardingFlow({
         event.preventDefault();
         event.stopPropagation?.();
       };
-      if (event.repeat) return refuse();
+      if (event.repeat) {
+        // In a text of several lines it makes empty lines
+        if (!(event.target as Partial<Element> | null)?.closest?.('textarea')) refuse();
+        return;
+      }
       if (flowRef.current.step !== TIDYING_STEP || done.current || finishing.current) return;
       const key = tidyingAnswer(flowRef.current)?.key ?? null;
       if (key === null) return;

@@ -7,6 +7,7 @@ import type { FoundWorkstream, WorkGroup, WorkstreamsAnswer } from '@/lib/types'
 import {
   describeWork, dismissWork, hideGroup, isNewGroup, mergeWork, moveWork, moveWorkToNewGroup, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
+import { forgetTypedContext, typedContext } from '@/lib/work-context-typed';
 import { counted, looseLine } from '@/lib/workstreams-words';
 import type { Saver } from '../whatsapp/WhatsAppSetupRow';
 import { ContextField } from '../workstreams/ContextField';
@@ -24,7 +25,17 @@ import { arrangeWork, awayText, countsText, missingText, noteText, reasonText, t
 type Key = `${OpenMenu['kind']}:${string}`;
 type One = FoundWorkstream | WorkGroup;
 const isWork = (one: One): one is FoundWorkstream => 'groupId' in one;
-const keyOf = (one: One): Key => (isWork(one) ? `work:${one.id}` : `group:${one.id}`);
+const kindOf = (one: One) => (isWork(one) ? 'work' : 'group');
+const keyOf = (one: One): Key => `${kindOf(one)}:${one.id}`;
+
+/** A context that the server does not have. The person goes on without it once they were `told`. */
+interface Unsaved {
+  one: One;
+  text: string | null;
+  was: string | null;
+  error: unknown;
+  told: boolean;
+}
 
 const NO_WORK: WorkstreamsAnswer = {
   groups: [], workstreams: [], dismissed: [], unsorted: 0,
@@ -38,7 +49,7 @@ const LEAVE_AFTER_MS = 4_000;
 const CONTEXT_FIELD = '[data-work-context-field]';
 /** The field that has the keyboard: a name or a context, or only one of the two. */
 const fieldInUse = (which = `[data-work-rename], ${CONTEXT_FIELD}`) => document.activeElement?.closest?.<HTMLElement>(which) ?? null;
-const onButton = (event: Event) => Boolean((event.target as Partial<Element> | null)?.closest?.('button'));
+const pressed = (event: Event, which = 'button') => Boolean((event.target as Partial<Element> | null)?.closest?.(which));
 
 /**
  * What the person works on, as Dusk found it: groups with their workstreams, and what each has. They put
@@ -101,7 +112,9 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   };
   const changes = useWorkChanges({ ...work, answer: work.answer ?? NO_WORK }, commit, say);
   const answer = work.answer && changes.answer;
+  const asked = useRef(false);
   const look = async () => {
+    asked.current = true;
     setStarting(true);
     setNote(null);
     try {
@@ -113,16 +126,17 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   };
   const lookRef = useRef(look);
   lookRef.current = look;
-  // Once for each time the step opens: when nothing was looked for yet, the last look did not work, or
-  // threads and projects came since. A replay leaves a list as it is. What was kept from the last visit
-  // may be old, so the first answer of this one decides.
+  // Once in a visit: as soon as nothing was looked for yet, or as the step opens when the last look did not work, or
+  // threads and projects came since. Where only the plan did not answer, Dusk asks it again in its own time. A replay leaves
+  // a list as it is. What was kept from the last visit may be old, so the first answer of this one decides.
   const began = useRef(work.round);
   const opened = useRef(false);
   useEffect(() => {
-    if (opened.current || !work.answer || work.round === began.current) return;
+    if (!work.answer || work.round === began.current) return;
+    const { finding: { state, reason }, unsorted } = work.answer;
+    const isDue = live && !opened.current && (state === 'failed' ? reason === null : state === 'done' && unsorted > 0);
     opened.current = true;
-    const { finding: { state }, unsorted } = work.answer;
-    if (state === 'never' || (live && (state === 'failed' || (state === 'done' && unsorted > 0)))) void lookRef.current();
+    if (!asked.current && (state === 'never' || isDue)) void lookRef.current();
   }, [work.answer, work.round, live]);
 
   const { shown, away } = arrangeWork(answer ?? NO_WORK);
@@ -141,9 +155,13 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   const sorting = state === 'asking' ? finding?.plan ?? 'Your plan' : null;
   const sorted = view === 'list' && state === 'done' && finding?.by === 'plan' ? finding.plan : null;
   const { title, copy } = wordsFor(view, live, sorting);
-  // The next look drops the note and keeps the reason, so both are read as the last look of this visit left them.
+  // The next look drops the note and keeps the reason, so both are read as the last look of this visit left them. One that
+  // nobody asked for says no more why the plan could not sort. The list is still the one from then.
   const ended = useRef<WorkstreamsAnswer['finding'] | null>(null);
-  if (finding && state === 'done' && work.round !== began.current) ended.current = finding;
+  if (finding && state === 'done' && work.round !== began.current) {
+    const goesOn = finding.by === 'plan' && finding.reason === null && finding.foundAt === ended.current?.foundAt;
+    if (!goesOn) ended.current = finding;
+  }
   const why = finding ? whyNoPlan(finding, ended.current, live && !planName) : null;
   const reason = finding ? reasonText(why, ended.current ?? finding, planName) : null;
   const notes = answer ? [
@@ -179,8 +197,13 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   };
 
   // ---- What the person changes ----
-  /** The change on its way, for whoever leaves the step meanwhile. */
-  const going = useRef<Promise<unknown> | null>(null);
+  /** The changes on their way, for whoever leaves the step meanwhile. */
+  const going = useRef(new Set<Promise<unknown>>());
+  const follow = (change: Promise<unknown>) => {
+    going.current.add(change);
+    void change.then(() => going.current.delete(change));
+    return change;
+  };
   /**
    * Makes a change of `about`. The row where it ends lights up, and the keyboard goes on from the first of `goes`.
    * Once the change is taken back, it goes to the button of `about` that is called `back`.
@@ -188,7 +211,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   const make = (about: Key, change: WorkChange, { ends = about, goes = [], back = 'menu' }: { ends?: Key | null; goes?: string[]; back?: string } = {}): Promise<unknown> => {
     setNote(null);
     setLit(null);
-    const made = changes.make({
+    return follow(changes.make({
       ...change,
       also: () => {
         setLit(ends);
@@ -200,27 +223,14 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
         setLit(about);
         goesTo.current = [`${back} ${about}`, `menu ${about}`, 'look'];
       },
-    });
-    going.current = made;
-    void made.then(() => { if (going.current === made) going.current = null; });
-    return made;
+    }));
   };
-  useEffect(() => {
-    if (!saver) return;
-    saver.current = async () => {
-      // Going out of a field saves what is typed in it. A key, a gesture or a finger does not always do that by itself.
-      fieldInUse()?.blur();
-      if (!going.current) return true;
-      return !(await Promise.race([going.current, new Promise((late) => setTimeout(late, LEAVE_AFTER_MS))]));
-    };
-    return () => { saver.current = null; };
-  }, [saver]);
   // A press on a button leaves the field as the press ends, not as it begins. So a refusal cannot come and go before the
-  // button asks for it, and the rows do not move away under the finger or the mouse.
+  // button asks for it, and the rows do not move away under the finger or the mouse. Undo leaves the field by itself.
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const hold = (event: MouseEvent) => { if (event.button === 0 && onButton(event) && fieldInUse()) event.preventDefault(); };
-    const leave = (event: MouseEvent) => { if (onButton(event)) fieldInUse()?.blur(); };
+    const hold = (event: MouseEvent) => { if (event.button === 0 && pressed(event) && fieldInUse()) event.preventDefault(); };
+    const leave = (event: MouseEvent) => { if (pressed(event) && !pressed(event, '[data-work-undo]')) fieldInUse()?.blur(); };
     window.addEventListener('mousedown', hold, true);
     window.addEventListener('click', leave, true);
     return () => {
@@ -232,7 +242,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   const openMenu = (one: One, page: 'all' | 'dismiss', button: HTMLElement) => {
     const { left, top, width, height } = button.getBoundingClientRect();
     goesTo.current = [`${page === 'dismiss' ? 'dismiss' : 'menu'} ${keyOf(one)}`, 'look'];
-    setMenu({ kind: isWork(one) ? 'work' : 'group', id: one.id, page, at: { left, top, width, height }, end: true, from: 'row' });
+    setMenu({ kind: kindOf(one), id: one.id, page, at: { left, top, width, height }, end: true, from: 'row' });
   };
   const closeMenu = () => {
     setMenu(null);
@@ -277,16 +287,50 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
     const change = typed === null ? null : renameWork(one, typed);
     if (change) void make(key, change, { goes, back: 'name' });
   };
-  const describe = async (one: One, text: string | null, was: string | null) => {
+  const unsaved = useRef<Unsaved | null>(null);
+  const describe = async (one: One, text: string | null, was: string | null, told = false) => {
     const error = await make(keyOf(one), {
-      ...describeWork(isWork(one) ? 'work' : 'group', one.id, text, was),
+      ...describeWork(kindOf(one), one.id, text, was),
       said: { title: `The context of “${one.name}” is ${text === null ? 'gone' : 'saved'}` },
     });
+    unsaved.current = error ? { one, text, was, error, told } : null;
     // The field closes now, or says what is wrong. Both move the rows, so that waits for an open menu too. Somebody who
     // went back into the field keeps it as it is.
     if (!fieldInUse(CONTEXT_FIELD)) await new Promise<void>((free) => { commit.current?.(free); });
     return error;
   };
+  // One that was typed and not saved stands open again, as when somebody went on without it and comes back
+  useLayoutEffect(() => {
+    if (!live || writing) return;
+    const one = shown.flatMap(({ group, rows }): One[] => [group, ...rows]).find((one) => typedContext(kindOf(one), one.id));
+    const typed = one && typedContext(kindOf(one), one.id);
+    if (!typed) return;
+    unsaved.current = { one, text: typed.text.trim() || null, was: typed.was, error: null, told: false };
+    setWriting({ key: keyOf(one), asked: false });
+  }, [live, writing, answer]);
+  const sendAgain = async ({ one, text, was, told }: Unsaved) => {
+    if (await describe(one, text, was, told)) return;
+    forgetTypedContext(kindOf(one), one.id);
+    setWriting(null);
+  };
+  useEffect(() => {
+    if (!saver) return;
+    saver.current = async () => {
+      const before = going.current.size;
+      // Going out of a field saves what is typed in it. A key, a gesture or a finger does not always do that by itself.
+      fieldInUse()?.blur();
+      // One that was refused before may be taken now
+      if (unsaved.current && going.current.size === before) void sendAgain(unsaved.current);
+      const errors = await Promise.race([Promise.all(going.current), new Promise<null>((late) => setTimeout(late, LEAVE_AFTER_MS, null))]);
+      if (!errors) return true;
+      const left = unsaved.current;
+      if (!left || left.told) return errors.every((error) => !error || error === left?.error);
+      left.told = true;
+      setNote({ title: `The context of “${left.one.name}” is not saved`, description: left.error ? errorWords(left.error) : undefined, refused: true });
+      return false;
+    };
+    return () => { saver.current = null; };
+  });
   /** Brings back what stands folded at the end. The next line there takes the keyboard. */
   const bringBack = (key: Key, change: WorkChange) => {
     const lines = [...away.dismissed, ...away.groups].map(({ one }) => ('why' in one ? `work:${one.id}` : keyOf(one)));
@@ -341,7 +385,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
       // A button in it that has the focus can go away with it, and then nothing says that it was left
       <div className="onb-work-context" onFocus={({ target }) => setTyping(target.matches(CONTEXT_FIELD))} onBlur={() => setTyping(false)}>
         <ContextField
-          kind={isWork(one) ? 'work' : 'group'}
+          kind={kindOf(one)}
           id={one.id}
           name={one.name}
           value={one.context}
@@ -349,6 +393,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
           onAsked={() => setWriting({ key, asked: false })}
           onSave={(text, was) => describe(one, text, was)}
           onDone={() => {
+            unsaved.current = null;
             setWriting((now) => (now?.key === key ? null : now));
             setTyping(false);
             // A menu that was opened from here knows its own way back
@@ -403,7 +448,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
         </button>
       }
     >
-      <div ref={float} className="onb-float" data-fit data-onb-work={view} aria-busy={view === 'loading' || looking}>
+      <div ref={float} className="onb-float" data-fit data-onb-work={view} aria-busy={view === 'loading' || view === 'finding'}>
         <div className="onb-float-head">
           <span className="onb-float-title">{view === 'list' ? total : 'Your workstreams'}</span>
           {(looking || sorted) && answer && (
@@ -497,8 +542,10 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
                 data-size="xs"
                 data-work-undo
                 onClick={() => {
+                  // Before a name that is still typed, since that is a newer change and only the newest can be taken back
+                  if (note.undo) void follow(note.undo());
                   setNote(null);
-                  note.undo?.();
+                  fieldInUse()?.blur();
                 }}
               >
                 {note.refused ? 'Try again' : 'Undo'}

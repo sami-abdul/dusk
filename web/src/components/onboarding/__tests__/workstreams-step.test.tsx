@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { group, row } from '@/lib/__tests__/work-builders';
 import { notifyWorkstreamsFound } from '@/lib/live-events';
 import type { WorkstreamsAnswer } from '@/lib/types';
+import { forgetTypedContext, keepTypedContext, typedContext } from '@/lib/work-context-typed';
 import { ContextField, type ContextFieldProps } from '../../workstreams/ContextField';
 import { NameField, type NameFieldProps } from '../../workstreams/NameField';
 import { forgetWorkForTest } from '../../workstreams/useFoundWork';
@@ -174,10 +175,22 @@ describe('what the workstreams step shows', () => {
     expect(view(screen)).toBe('list');
     expect(words(screen)[1]).toBe('Studio Max is still sorting, so names and groups can change in a moment. You can go on.');
     expect(screen.markup()).toContain('Studio Max is sorting');
+    // A screen reader may keep quiet about what changes in a busy part, and somebody can work in this one.
+    expect(byAttr(screen.view(), 'data-onb-work')['aria-busy']).toBe(false);
     server.list = foundWork();
     await news();
     expect(screen.markup()).toContain('Sorted by Studio Max');
     expect(changes()).toEqual(['POST find']);
+  });
+
+  it('looks by itself when the machine that the first look waited for is taken out again', async () => {
+    const none = { groups: [], workstreams: [] };
+    const screen = await openStep(foundWork({ ...none, finding: { state: 'reading', by: null, plan: null, foundAt: null } }));
+    expect([view(screen), changes()]).toEqual(['finding', []]);
+    server.list = foundWork({ ...none, finding: { state: 'never', by: null, plan: null, foundAt: null } });
+    server.look = (list) => ({ ...list, finding: { ...list.finding, state: 'done' } });
+    await news();
+    expect([view(screen), changes()]).toEqual(['empty', ['POST find']]);
   });
 
   it('looks once more on opening when work came since or the last look failed, and not when nothing did', async () => {
@@ -194,6 +207,8 @@ describe('what the workstreams step shows', () => {
     expect(await opened(foundWork({ unsorted: 2 }))).toEqual(['POST find']);
     expect(await opened(foundWork({ finding: { state: 'failed' } }))).toEqual(['POST find']);
     expect(await opened(foundWork({ unsorted: 2, finding: { state: 'asking' } }))).toEqual([]);
+    // The look worked, and only the plan did not answer. Another question would take of its room each time.
+    expect(await opened(foundWork({ unsorted: 2, finding: { state: 'failed', reason: 'no_answer', note: 'Studio Max did not answer.' } }))).toEqual([]);
     // A replay leaves the list as it is.
     expect(await opened(foundWork({ unsorted: 2 }), false)).toEqual([]);
     expect(await opened(foundWork({ finding: { state: 'failed' } }), false)).toEqual([]);
@@ -314,6 +329,14 @@ describe('what the workstreams step shows', () => {
     await come();
     expect(why(screen)).toBe('The plan you picked is no longer in T3. Pick another one. This is the list from before.');
     expect(hasAttr(screen.view(), 'data-onb-pick-plan')).toBe(true);
+    // Dusk looks by itself as news comes in. Then the server says no more what kept the plan from sorting.
+    const { finding } = server.list;
+    server.list = foundWork({ finding: { ...finding, state: 'done', reason: null, note: null } });
+    await news();
+    expect([head(screen), why(screen)]).toEqual(['4 workstreams Sorted by Studio Max', 'The plan you picked is no longer in T3. Pick another one. This is the list from before.']);
+    server.list = foundWork({ finding: { foundAt: '2026-12-24T10:05:00.000Z' } });
+    await news();
+    expect(why(screen)).toBe('');
     answers('no_room', FULL, { workstreams: [] });
     await click(at(screen, 'look'));
     await come();
@@ -768,6 +791,79 @@ describe('leaving the workstreams step', () => {
     leaving('data-work-context-field', () => void contextField(screen).onSave('Invoices of the shop', null));
     expect((await leave())()).toBe(true);
     expect(changes()).toEqual(['PATCH w2 {"context":"Invoices of the shop","contextWas":null}']);
+  });
+
+  it('sends a context once more that was refused, stays when that does not work either, and then lets the person go', async () => {
+    const PATCH = 'PATCH w2 {"context":"Invoices of the shop","contextWas":null}';
+    const screen = await openStep();
+    await pick(screen, 'menu work:w2', { do: 'context' });
+    keepTypedContext('work', 'w2', { text: 'Invoices of the shop ', was: null });
+    server.refusals.push(NO_ANSWER);
+    // The person leaves the field for something else, and it says there that this did not work.
+    await act(async () => void contextField(screen).onSave('Invoices of the shop', null));
+    await settle();
+    expect([changes(), refused(screen)]).toEqual([[PATCH], '']);
+    server.refusals.push({ status: 409, error: 'Another window changed this.' });
+    expect((await leave())()).toBe(false);
+    expect([changes(), refused(screen)]).toEqual([[PATCH, PATCH], 'The context of “Billing” is not saved. Another window changed this.']);
+    // Whoever has read that can go. It is sent once more, and the text is still there.
+    server.refusals.push(NO_ANSWER);
+    expect((await leave())()).toBe(true);
+    expect([changes(), typedContext('work', 'w2')?.text]).toEqual([[PATCH, PATCH, PATCH], 'Invoices of the shop ']);
+    await screen.unmount();
+
+    // It stands open for whoever comes back, and is sent as they go on.
+    const again = await openStep();
+    expect(contextField(again)).toMatchObject({ kind: 'work', id: 'w2', asked: false });
+    expect((await leave())()).toBe(true);
+    expect([changes().length, server.list.workstreams[1].context, typedContext('work', 'w2'), isOpen(again, ContextField)]).toEqual([4, 'Invoices of the shop', null, false]);
+    await again.unmount();
+    // A replay changes nothing.
+    keepTypedContext('group', 'g1', { text: 'The shop', was: null });
+    const replay = await openStep(undefined, { live: false });
+    expect([isOpen(replay, ContextField), (await leave())()]).toEqual([false, true]);
+    forgetTypedContext('group', 'g1');
+  });
+
+  it('waits for every change on its way, and for one that is taken back', async () => {
+    const screen = await openStep();
+    await pick(screen, 'menu work:w1', { do: 'move', groupId: 'g2' });
+    server.refusals.push({ status: 404, error: 'This can no longer be taken back.' });
+    let free = await act(async () => {
+      (byAttr(screen.view(), 'data-work-undo').onClick as () => void)();
+      return saver.current!();
+    });
+    expect([free, refused(screen)]).toEqual([false, 'This could not be taken back. This can no longer be taken back.']);
+    expect((await leave())()).toBe(true);
+    // The first of two is refused, and the second one is not.
+    server.refusals.push(NO_ANSWER);
+    const { onAct } = menu(screen);
+    const open = (id: string) => ({ kind: 'work' as const, id, page: 'all' as const, at: { left: 0, top: 0, width: 0, height: 0 }, end: true, from: 'row' as const });
+    free = await act(async () => {
+      onAct(open('w3'), { do: 'dismiss', how: { why: 'wrong' } });
+      onAct(open('w2'), { do: 'move', groupId: 'g2' });
+      return saver.current!();
+    });
+    expect([free, changes().slice(-2)]).toEqual([false, ['POST w3/dismiss {"why":"wrong"}', 'PATCH w2 {"groupId":"g2"}']]);
+  });
+
+  it('takes a change back before it saves a name that is still typed', async () => {
+    const screen = await openStep();
+    await pick(screen, 'menu work:w1', { do: 'move', groupId: 'g2' });
+    await click(at(screen, 'name work:w2'));
+    leaving('data-work-rename', () => {
+      focused = null;
+      void nameField(screen).onDone('Invoices', false);
+    });
+    // The window hears of the press first and leaves the field to the button.
+    const on = ['button', '[data-work-undo]'];
+    await act(async () => {
+      for (const heard of [...(win.listeners.get('click') ?? [])]) heard({ target: { closest: (selector: string) => (on.includes(selector) ? {} : null) } });
+    });
+    expect(isOpen(screen, NameField)).toBe(true);
+    await undo(screen);
+    expect(changes()).toEqual(['PATCH w1 {"groupId":"g2"}', 'POST undo {"undo":"back"}', 'PATCH w2 {"name":"Invoices"}']);
+    expect(said(screen)).toBe('Renamed “Billing” to “Invoices”.');
   });
 
   it('holds nobody up for longer than a moment when no answer comes', async () => {

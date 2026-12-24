@@ -60,7 +60,8 @@ describe('the Workstreams step in words', () => {
     const [before, FULL] = [{ ...sorted, state: 'failed' as const }, 'Studio Max is out of room until 18:00, so it did not sort your work.'];
     expect(why({ ...before, reason: 'no_room', note: FULL }, false)).toBe(`${FULL} This is the list from before.`);
     expect(why({ ...before, reason: 'no_plan', note: 'No plan is picked to sort your work.' }, true)).toBe('No plan is picked to sort your work. This is the list from before.');
-    expect(why({ ...before, reason: 'not_agreed' }, true)).toBe('Studio Max sorts your work as soon as you agree to it. This is the list from before.');
+    // The one that waits for a yes can be another one than the one that sorted it
+    expect(why({ ...before, plan: 'Dana Pro', reason: 'not_agreed' }, false)).toBe('Studio Max sorts your work as soon as you agree to it. This is the list from before.');
   });
 
   it('tells nobody to press a button that a replay does not have', () => {

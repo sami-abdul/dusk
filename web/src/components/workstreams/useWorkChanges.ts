@@ -16,8 +16,8 @@ export interface WorkNote {
   title: string;
   description?: string;
   refused: boolean;
-  /** Takes the change back, or tries that again. Missing when it cannot be. */
-  undo?: () => void;
+  /** Takes the change back, or tries that again. Resolves with the error when that was refused. Missing when it cannot be. */
+  undo?: () => Promise<unknown>;
 }
 
 function showNote(note: WorkNote | null): void {
@@ -79,7 +79,7 @@ export function useWorkChanges(
   }, []);
   const answer = useMemo(() => pending.reduce((list, { edit }) => edit(list), known), [known, pending]);
 
-  const takeBack = useCallback(async (own: Done | Promise<Done | null>): Promise<void> => {
+  const takeBack = useCallback(async (own: Done | Promise<Done | null>): Promise<unknown> => {
     last.current = null;
     let done: Done | null = null;
     // In line at once, so that a change that follows waits for it
@@ -91,12 +91,14 @@ export function useWorkChanges(
     line.current = turn.catch(() => {});
     try {
       if (await turn) tell(null);
+      return null;
     } catch (error) {
       // It may still work once the server answers again, unless another change came in between
       const later = !isGone(error) && last.current === null ? done : null;
       last.current ??= later;
-      tell({ title: 'This could not be taken back', description: errorWords(error), refused: true, undo: later ? () => void takeBack(later) : undefined });
+      tell({ title: 'This could not be taken back', description: errorWords(error), refused: true, undo: later ? () => takeBack(later) : undefined });
       again();
+      return error;
     }
   }, [again, post, tell]);
 
@@ -123,7 +125,7 @@ export function useWorkChanges(
       // Its way back is in line already, and says how that went
       if (going.taken) return null;
       last.current = done;
-      if (said) tell({ ...said, refused: false, undo: done ? () => void takeBack(done) : undefined }, instead !== undefined);
+      if (said) tell({ ...said, refused: false, undo: done ? () => takeBack(done) : undefined }, instead !== undefined);
       // Without a note of its own the one before it leaves too, because that press would take back this one
       else if (!lasting.current) tell(null);
       return null;

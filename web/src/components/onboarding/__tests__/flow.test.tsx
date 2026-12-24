@@ -524,6 +524,8 @@ describe('the setup flow', () => {
     await enter();
     expect(step(flow)).toBe(TOOLS_STEP);
     expect(await enter('none', true)).toEqual({ prevented: true });
+    // In a text of several lines it makes empty lines, and in a name it does nothing.
+    expect([await enter('textarea', true), await enter('input', true)]).toEqual([{ prevented: false }, { prevented: true }]);
     expect(step(flow)).toBe(TOOLS_STEP);
   });
 
