@@ -720,9 +720,9 @@ class Sorter {
   private *placeThreads(): Slices<void> {
     const placed = this.byThread();
     const heads = new Set([...this.heads.values()].flat());
-    /** The groups of the settings file that the person put before a title, or filed the thread in. Those outweigh the place. */
+    /** The groups of the settings file that a title names, or that the person filed the thread in. Those outweigh the place. */
     const said = new Map(this.unsure.flatMap(({ thread, group, by }) =>
-      (group && (by === 'area' || by === 'filed') && this.groups.all.get(group)!.configured !== null ? [[thread.ref, group] as const] : [])));
+      (group && ['area', 'filed', 'title'].includes(by) && this.groups.all.get(group)!.configured !== null ? [[thread.ref, group] as const] : [])));
     const late = new Map<string, Piece>();
     const at = new Map<string, Piece[]>();
     for (const piece of this.pieces) for (const { id } of piece.places) at.set(id, [...(at.get(id) ?? []), piece]);

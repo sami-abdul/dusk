@@ -77,7 +77,7 @@ class Filed {
     if (list) this.fileTheRest(list, rows);
   }
 
-  private fileTheRest({ facts, work, heads }: FoundList, rows: readonly Listed[]) {
+  private fileTheRest({ facts, work, heads, dismissed }: FoundList, rows: readonly Listed[]) {
     for (const { environmentId, projects, threads } of facts.machines) {
       for (const project of projects) this.projects.set(`${environmentId}:${project.id}`, projectPlace(environmentId, project));
       for (const { id } of threads) this.seen.add(`${environmentId}:${id}`);
@@ -89,7 +89,7 @@ class Filed {
     const inGroup = (groupId: Maybe<string>) => (groupId ? { groupId, workstreamId: null } : undefined);
     // The threads that others work for first, since those go by them.
     for (const { ref, leader, place } of [...work.threads.values()].sort((a, b) => Number(a.leader !== null) - Number(b.leader !== null))) {
-      const filed = isIn(ref) ?? isIn(leader) ?? inGroup(heads.get(ref) ?? heads.get(leader ?? '')) ?? inGroup(this.places.get(place ?? '')) ?? this.rest;
+      const filed = isIn(ref) ?? isIn(leader) ?? inGroup(dismissed.get(ref) ?? dismissed.get(leader ?? '')) ?? inGroup(heads.get(ref) ?? heads.get(leader ?? '')) ?? inGroup(this.places.get(place ?? '')) ?? this.rest;
       if (!this.threads.has(ref)) this.threads.set(ref, filed);
     }
     const holding = Map.groupBy(rows.flatMap(({ one, share }) => share?.tasks.map(({ id }) => ({ id, group: one.group })) ?? []), ({ id }) => id);

@@ -79,8 +79,10 @@ export interface FoundList extends Pick<Sight, 'facts' | 'work'> {
   loose: ReadonlyMap<string, Share>;
   /** The group of each repository and project. */
   homes: ReadonlyMap<string, string>;
-  /** The group of each open thread of the person's that is in no workstream of the list, and of those in one that they dismissed. */
+  /** The group of each open thread of the person's that is in no workstream. */
   heads: ReadonlyMap<string, string>;
+  /** The group of each of their threads in a workstream that they dismissed. It stays that one, whatever a title says. */
+  dismissed: ReadonlyMap<string, string>;
   /** What sent nothing since the start, when Dusk looked. All of it is in the list as it was last known. */
   away: Away;
   /** On a fresh copy, the group of all that nothing places. The settings file says it otherwise. */
@@ -261,7 +263,7 @@ export function listOf(sight: Sight, { kept, groups: stored, rows: were, away, a
     const group = of.given?.group && there.has(of.given.group) ? of.given.group : ids.of.get(row.group)!;
     for (const ref of row.threads) if (isOwn(ref) && !inRows.has(ref)) heads.set(ref, group);
   }
-  for (const laid of hidden) for (const ref of things.get(laid)!.threads) if (isOwn(ref)) heads.set(ref, groups.get(laid)!);
+  const dismissed = new Map(hidden.flatMap((laid) => things.get(laid)!.threads.filter(isOwn).map((ref) => [ref, groups.get(laid)!] as const)));
 
   const moved = new Map<string, Set<string>>();
   for (const { one } of were) {
@@ -273,7 +275,7 @@ export function listOf(sight: Sight, { kept, groups: stored, rows: were, away, a
   const others = sorted.groups.filter(({ configured }) => !configured);
   const hasOthers = sorted.workstreams.some(({ group }) => others.some(({ key }) => key === group));
   return {
-    facts, work, homes, moved, away, heads, ids: ids.of, loose: shares.loose, rows: rows.map((row) => row.listed),
+    facts, work, homes, moved, away, heads, dismissed, ids: ids.of, loose: shares.loose, rows: rows.map((row) => row.listed),
     people: new People(namesIn({ tasks: [...work.tasks.values()], pulls: [...work.pulls.values()] })),
     // What the person said something of is kept for good.
     kept: [...inList.values(), ...kept.filter(({ id, given, seenAt }) => !inList.has(id) && (given || into.has(id) || seenAt >= oldest)).map((one) => ({ ...one, shown: null }))],

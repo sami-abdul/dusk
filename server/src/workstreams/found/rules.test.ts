@@ -345,12 +345,12 @@ describe('groups', () => {
   it('keep a thread whose title names them out of the work of another group', () => {
     const { groups } = sortByRules(facts({
       ownWorkspaces: true,
-      workspaces: [workspace('abc', 'ABC', { isolated: true }), workspace('globex', 'Globex', { githubOrgs: ['globex'], fallback: true })],
+      workspaces: [workspace('abc', 'ABC', { isolated: true }), workspace('forms', 'Forms', { threadTitlePatterns: ['consent'] }), workspace('globex', 'Globex', { githubOrgs: ['globex'], fallback: true })],
       machines: [machine('Studio', [project('b', 'billing-service', 'globex/billing-service')], [
-        thread('b', 'Globex: Invoices', { made: 30 }), thread('b', 'ABC: fix the consent text', { made: 1 }),
+        thread('b', 'Globex: Invoices', { made: 30 }), thread('b', 'ABC: fix the consent text', { made: 1 }), thread('b', 'Print the consent once', { made: 1 }),
       ])],
     }));
-    expect(groups.map(({ name, threads }) => [name, threads.length])).toEqual([['ABC', 1], ['Globex', 0]]);
+    expect(groups.map(({ name, threads }) => [name, threads.length])).toEqual([['ABC', 1], ['Forms', 1], ['Globex', 0]]);
   });
 
   it('keep the tasks that the person filed in a group of T3', () => {
