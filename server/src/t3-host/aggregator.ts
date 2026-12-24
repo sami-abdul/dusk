@@ -72,7 +72,7 @@ function statusOf({ row, queue }: Thread, waits: boolean): Workstream['status'] 
 function waitingOn(thread: Workstream, cards: readonly InboxCard[]): Workstream {
   const open = cards.filter((c) => c.threadId === thread.threadId && c.status === 'open').map((c) => c.summary);
   return { ...thread, blockedOnMeCount: open.length, blockedOnMeSummary: open,
-    status: open.length ? thread.status : thread.hasActiveRun ? 'running' : 'idle' };
+    status: open.length ? thread.status : thread.hasActiveRun ? 'running' : thread.waitingOnOthersCount > 0 ? 'waiting_others' : 'idle' };
 }
 type Host = { adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[] };
 /** A machine's thread, for a page that only links to it. */
@@ -328,9 +328,8 @@ function askOf(card: InboxCard): string | null {
   return card.askMessageId ?? (typeof request?.requestId === 'string' ? request.requestId : null);
 }
 
-/** Whether a thread is snoozed in T3: as T3's list says, or as last stored with its ask while that list is not here. */
-const snoozed = (state: Thread | undefined, stored: () => string | null) =>
-  time(state ? state.row.snoozedUntil : stored()) > Date.now();
+/** Whether a snooze that T3 ends then still lasts. */
+const lasts = (snoozedUntil: string | null | undefined) => time(snoozedUntil) > Date.now();
 /** How many removed threads keep their workspace on record, so news of their removal can be filtered. */
 const REMOVED_LIMIT = 1000;
 
@@ -403,10 +402,27 @@ export class EnvironmentAggregator {
    * cards that reader filed.
    */
   shows(card: InboxCard): boolean {
-    const source = linkedSource(card) ?? this.overTheLink(card);
+    const linked = linkedSource(card);
+    const source = linked ?? this.overTheLink(card);
     if (!source) return true;
     const host = this.hosts.get(source.environmentId);
-    return Boolean(host?.adapter.host.enabled) && !snoozed(host!.threads.get(source.threadId), () => this.asks.snoozedUntil(shownAsk(source)));
+    // What came over the link is never newer than the link's last word.
+    return Boolean(host?.adapter.host.enabled) && !this.snoozed(host!, source, linked ? -Infinity : time(card.askCreatedAt));
+  }
+
+  /**
+   * Whether the thread of an ask is snoozed in T3, by the last word of the link. While T3's list is not
+   * here, every open ask of the thread stores that word, so any of them says it for one that the link never
+   * stored: an earlier ask of several, or a report on a run that the link stored by the run alone.
+   *
+   * While the link is away, the snooze holds back no ask from after that word. The person may have ended
+   * the snooze since, which nothing here can tell, and an ask too many is better than one that nobody sees.
+   */
+  private snoozed(host: Host, source: Parameters<typeof shownAsk>[0], asked: number): boolean {
+    const state = host.threads.get(source.threadId);
+    if (state) return lasts(state.row.snoozedUntil) && asked <= host.adapter.heardUntil;
+    const stored = this.asks.open(source.environmentId, source.threadId).find((ask) => time(ask.askAt) >= asked);
+    return lasts(stored ? stored.snoozedUntil : this.asks.snoozedUntil(shownAsk(source)));
   }
 
   /** What the link to this computer's T3 calls the ask of a card that the history reader filed. Null without that link. */
@@ -616,7 +632,7 @@ export class EnvironmentAggregator {
     if (!host?.adapter.host.enabled || !ask || ask.status !== 'open' || ask.kind === 'request') return null;
     if (ask.environmentId !== environmentId || ask.nativeThreadId !== threadId) return null;
     const state = host.threads.get(threadId);
-    if (!state || snoozed(state, () => ask.snoozedUntil) || !this.cards.cardOf(ask)) return null;
+    if (!state || lasts(state.row.snoozedUntil) || !this.cards.cardOf(ask)) return null;
     return ask;
   }
 

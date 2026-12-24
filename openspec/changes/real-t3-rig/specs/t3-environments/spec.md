@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A Snooze in T3 Counts Whoever Filed the Card
-A card of a thread that is snoozed in T3, or of a T3 that is turned off in Connections, SHALL be neither in the inbox nor in a count, SHALL NOT make its thread count as waiting on the person, and SHALL raise no alert. This SHALL hold for the cards the history reader of this computer files as it does for those that come over a paired link, after a restart and while T3 does not answer too.
+A card of a thread that is snoozed in T3, or of a T3 that is turned off in Connections, SHALL be neither in the inbox nor in a count, SHALL NOT make its thread count as waiting on the person, and SHALL raise no alert. This SHALL hold for the cards the history reader of this computer files as it does for those that come over a paired link, after a restart and while T3 does not answer too. While the link to a T3 is away, a snooze it last heard of SHALL NOT hold back an ask from after that, because the person may have ended the snooze since.
 
 #### Scenario: Thread of this computer snoozed in T3
 - **WHEN** a thread of this computer waits on the person, is snoozed in T3, and the history reader files its card
@@ -14,6 +14,10 @@ A card of a thread that is snoozed in T3, or of a T3 that is turned off in Conne
 #### Scenario: T3 stopped while the thread is snoozed
 - **WHEN** the server starts while T3 on this computer is stopped
 - **THEN** the card of the snoozed thread stays out of the inbox
+
+#### Scenario: Ask from after the link was lost
+- **WHEN** T3 on this computer no longer takes the link's session, a person ends the snooze there, and the history reader finds a new ask of that thread
+- **THEN** the new ask is in the inbox and alerts, also after a restart, while what the thread asked before stays out
 
 #### Scenario: This computer's T3 turned off
 - **WHEN** a person turns this computer's T3 off in Connections while the history reader still reads it

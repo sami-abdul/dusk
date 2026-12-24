@@ -575,6 +575,48 @@ describe('This computer, while its history reader stops and comes back', () => {
     await vi.waitFor(() => expect(alerts(d)).toEqual([later.id]));
   });
 
+  it('leaves out every card of a thread snoozed in T3 after a start without T3, also one whose ask the link never stored', async () => {
+    const [row, messages] = waiting('later', 'Later');
+    // The link keeps the newest ask of a thread, the reader keeps both.
+    const { t3, history } = await studio([{ ...row, snoozedUntil: tomorrow() }, [...messages, said('later-more', 'assistant', NEEDS('Approve the footer'), 3)]]);
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    let d = await dusk(null, dbPath, history.config);
+    await d.shows('Later');
+    for (const away of [false, true]) {
+      await check(d);
+      expect([away, stored(d).map((card) => [card.askMessageId, card.status]).sort()]).toEqual([away, [['later-ask', 'open'], ['later-more', 'open']]]);
+      expect([away, await d.board(), alerts(d)]).toEqual([away, {}, []]);
+      await d.close();
+      t3.state.away = true;
+      if (!away) d = await dusk(null, dbPath, history.config);
+    }
+  });
+
+  it('shows an ask from after the link lost its session, since the person may have ended the snooze by then', async () => {
+    const [row, messages] = waiting('later', 'Later');
+    const { t3, history } = await studio([{ ...row, snoozedUntil: tomorrow() }, messages]);
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    let d = await dusk(null, dbPath, history.config);
+    await d.shows('Later');
+    t3.state.signedOut = true;
+    t3.drop();
+    await vi.waitFor(async () => expect((await d.feed()).environments).toMatchObject([{ status: 'sign_in' }]), { timeout: 5000 });
+    await check(d);
+    expect([stored(d).length, await d.board(), alerts(d)]).toEqual([1, {}, []]);
+    // The person writes in T3, which ends the snooze, and the agent asks something else.
+    history.hold({ ...row, updatedAt: at(125) }, [...messages, said('later-answer', 'user', 'Take the photo.', 124), said('later-more', 'assistant', NEEDS('Approve the footer'), 125)]);
+    await check(d);
+    const card = (await d.board()).Later;
+    expect(card).toMatchObject({ status: 'open', askMessageId: 'later-more', summary: 'Approve the footer' });
+    await vi.waitFor(() => expect(alerts(d)).toEqual([card.id]));
+    await d.close();
+    d = await dusk(null, dbPath, history.config);
+    await check(d);
+    expect((await d.board()).Later).toMatchObject({ id: card.id, status: 'open' });
+  });
+
   it('leaves out the cards the reader filed while its T3 is turned off in Connections, and alerts for none of them', async () => {
     const { t3, history, hold } = await studio(waiting('open', 'Open'));
     const dbPath = database();
