@@ -609,6 +609,17 @@ function tags(adapter: T3HostAdapter): Omit<EnvironmentSource, 'threadId' | 'req
     ...(adapter.canReply ? {} : { readOnly: true }) };
 }
 
+/** How a thread stands that this app started on a machine. */
+export interface StartedThread {
+  machine: ReturnType<typeof tags>;
+  title: string | null;
+  /** Whether T3 has it. Null while nobody can say: the machine is away, or has not sent its list yet. */
+  there: boolean | null;
+  /** The last run of its agent, and what T3 calls it. */
+  run: 'none' | 'works' | 'failed' | 'over';
+  runId: string | null;
+}
+
 /** The run that wrote a message: the one it names, or else the last one that had started by then. */
 function runOfMark(state: Thread, mark: MessageMark): RunRef {
   if (mark.runId) return resolveRun({ id: mark.runId, startedAt: null }, runList(state));
@@ -1072,7 +1083,7 @@ export class EnvironmentAggregator {
   lastPlans(id: string): readonly T3ProviderLimits[] { return this.hosts.get(id)?.plans ?? []; }
 
   /** The projects of every machine where threads start over the connection, by their title, with the plan T3 would pick now. */
-  private projects(): T3Project[] {
+  projects(): T3Project[] {
     const [now, groupOf] = [Date.now(), this.groups()];
     return [...this.hosts].filter(([, { adapter }]) => adapter.startsThreads).flatMap(([id, { adapter, projects, plans, settings, threads }]) => {
       const machine = settings && setupOf(settings, plans, [...threads.values()].map(({ row }) => row));
@@ -1090,6 +1101,20 @@ export class EnvironmentAggregator {
   threads(id: string): ReadonlyMap<string, Thread> { return this.hosts.get(id)?.threads ?? new Map(); }
 
   lookup(id: string, threadId: string) { return this.threads(id).get(threadId); }
+
+  /** How a thread stands that this app started. Null when its machine is no longer in Connections. */
+  startedThread(id: string, threadId: string): StartedThread | null {
+    const host = this.hosts.get(id);
+    if (!host) return null;
+    const state = host.threads.get(threadId);
+    const status = state && statusOf(state, false);
+    return {
+      machine: tags(host.adapter), title: state?.row.title ?? null,
+      there: state ? true : host.listed && host.adapter.status === 'online' ? false : null,
+      run: status === 'running' ? 'works' : !state?.row.latestRunId ? 'none' : status === 'failed' ? 'failed' : 'over',
+      runId: state?.row.latestRunId || null,
+    };
+  }
 
   /**
    * Records the asks each changed thread waits on, and closes stored ones that T3 shows were dealt
@@ -1917,6 +1942,12 @@ export class EnvironmentAggregator {
     });
   }
 
+  /** A stored card as a page gets it. Only a linked one and one of a sign-in are different. */
+  asShown(card: InboxCard): InboxCard {
+    return linkedSource(card) ? this.tagged(card)
+      : card.threadId ? this.withWords(card, { environmentId: this.config.t3EnvironmentId, threadId: card.threadId }) : card;
+  }
+
   /** A linked card as the page shows it: with the name and the connection its machine has now. */
   private tagged(card: InboxCard, threadId?: string): InboxCard {
     const source = linkedSource(card)!;
@@ -2060,12 +2091,9 @@ export class EnvironmentAggregator {
    * the store has not read yet, and come straight back.
    */
   merge(base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>): DashboardSnapshot {
-    const localId = this.config.t3EnvironmentId;
     // The closed cards of machines that were removed still name them.
-    if (!this.hosts.size) {
-      return { ...base, cards: base.cards.map((c) => (linkedSource(c) ? this.tagged(c)
-        : c.threadId ? this.withWords(c, { environmentId: localId, threadId: c.threadId }) : c)) };
-    }
+    if (!this.hosts.size) return { ...base, cards: base.cards.map((c) => this.asShown(c)) };
+    const localId = this.config.t3EnvironmentId;
     const here = this.hosts.get(localId);
     const local = here?.adapter;
     const active = local?.host.enabled ?? true;

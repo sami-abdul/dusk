@@ -104,7 +104,7 @@ export interface WhenChip {
 export type ScheduleCard = Partial<
   Pick<
     InboxCard,
-    'id' | 'kind' | 'priority' | 'threadId' | 'dueAt' | 'defaultDeadlinePkt' | 'askMessageId' | 'items' | 'metadata' | 'askReading'
+    'id' | 'kind' | 'priority' | 'threadId' | 'dueAt' | 'defaultDeadlinePkt' | 'askMessageId' | 'items' | 'metadata' | 'askReading' | 'request'
   >
 >;
 
@@ -591,9 +591,16 @@ export function isNonBlockingUndatedCard(card: ScheduleCard, nowMs = Date.now())
 /**
  * Resolves when an open card is needed, returning its heading (`Overdue`, `Today`, `Tomorrow`,
  * `Tue 29 Dec`, `January`, or `No date`), earliest open item schedule (if any), and whether
- * it counts in the Overdue + Today badge.
+ * it counts in the Overdue + Today badge. What the agent of a card asks stands in that card, so
+ * whichever of the two is needed first decides.
  */
 export function whenCardNeeded(card: ScheduleCard, nowMs = Date.now(), timeZone?: string): CardWhen {
+  const own = whenItselfNeeded(card, nowMs, timeZone);
+  const asked = card.request?.ask ? whenItselfNeeded(card.request.ask, nowMs, timeZone) : own;
+  return compareCardWhen(asked, own) < 0 ? asked : own;
+}
+
+function whenItselfNeeded(card: ScheduleCard, nowMs: number, timeZone?: string): CardWhen {
   const all = Array.isArray(card.items) ? card.items : [];
   const open = remainingItemsOf(card);
   const days = open.map((item) => whenItemNeeded(item, nowMs, timeZone));
