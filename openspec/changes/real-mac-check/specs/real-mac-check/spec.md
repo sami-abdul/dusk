@@ -1,15 +1,15 @@
 ## ADDED Requirements
 
 ### Requirement: Setup Is Checked On A Real Mac
-The repository SHALL carry a check that runs on a clean Mac and does what a person does there: unpack the archive, run the README's blocks as they are written, open Dusk in Chrome and in Safari's engine, and go through setup. It SHALL read the blocks from the README itself, so a README that no longer works fails the check.
+The repository SHALL carry a check that runs on a clean Mac and does what a person does there: run the README's blocks as they are written, open Dusk in Chrome and in Safari's engine, and go through setup. It SHALL read the blocks from the README itself, so a README that no longer works fails the check.
 
 #### Scenario: The README works
 - **WHEN** the check runs on a clean Mac
-- **THEN** each block of the README's setup section runs in zsh in the order written, Dusk answers on its address, and setup opens in both browsers
+- **THEN** the README's commands for installing, starting over, moving and removing run in zsh in the order written, Dusk answers on its address, and setup opens in both browsers
 
 #### Scenario: The README is wrong
-- **WHEN** a block of the README's setup section fails, or a section the check follows is gone
-- **THEN** the check names that block or section as failed
+- **WHEN** one of those commands fails, or a section the check follows is gone
+- **THEN** the check names that command or section as failed
 
 ### Requirement: One Failure Hides No Other
 The check SHALL report every point on its own and go on after a failure. Points that need a failed one SHALL be reported as not reached, never as passed.

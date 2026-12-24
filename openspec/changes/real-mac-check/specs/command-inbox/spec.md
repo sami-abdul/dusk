@@ -33,10 +33,10 @@ On a Mac, Health SHALL show as used what Activity Monitor calls Memory Used, whi
 - **THEN** Health shows the host as degraded, although less than 92 percent is in use
 
 ### Requirement: Dictation Needs One Tool And One Command
-The README SHALL set dictation up with `uv` and one command, which downloads the packages and the speech model and says when dictation is ready. Settings SHALL give the same command while dictation is not set up. Dictation SHALL need no `ffmpeg` program, SHALL work on Intel Macs, and SHALL start without a restart of Dusk.
+`docs/features.md`, which the README links to, SHALL set dictation up with `uv` and one command, which downloads the packages and the speech model and says when dictation is ready. Settings SHALL give the same command while dictation is not set up. Dictation SHALL need no `ffmpeg` program, SHALL work on Intel Macs, and SHALL start without a restart of Dusk.
 
 #### Scenario: An Intel Mac, for which Homebrew has no ready programs
-- **WHEN** the person installs `uv` as its maker says and runs the README's command
+- **WHEN** the person installs `uv` as its maker says and runs that command
 - **THEN** the page shows a microphone, and a spoken sentence arrives as text
 
 #### Scenario: The speech model is still on its way

@@ -87,7 +87,7 @@ async function install() {
 /** What is in the home folder, without what pnpm and npm keep for every project and without the system's own folders. */
 const atHome = (but) => ['', '.config', '.config/systemd/user', '.local/share', 'Library/LaunchAgents', 'Library/Logs']
   .flatMap((name) => (fs.existsSync(path.join(home, name)) ? fs.readdirSync(path.join(home, name)).map((one) => path.join(name, one)) : []))
-  .filter((name) => name !== but && !/^(\.cache|\.npm|\.config\/(pnpm|systemd)|\.local(\/share(\/pnpm)?)?)$/.test(name)).join('\n');
+  .filter((name) => name !== but && !/^(\.cache|\.npm|\.config(\/(pnpm|systemd))?|\.local(\/share(\/pnpm)?)?)$/.test(name)).join('\n');
 
 function expect(seen, wanted, what) {
   if (wanted instanceof RegExp ? !wanted.test(seen) : seen !== wanted) throw new Error(`${what} should be ${wanted}, and is: ${seen}`);
@@ -160,6 +160,16 @@ try {
     await type('sh scripts/update.sh --back --yes');
     expect(await build(), first, 'The build');
     expect(await rules(), 'before', 'What is in the inbox');
+  });
+  await step('opens at the address for other devices, and keeps the rest of the settings', async () => {
+    const file = path.join(home, '.config/command-inbox/workspaces.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ port: 8470 }));
+    const knowsIt = async () => !(await type(`curl -s -H 'Host: laptop.example.ts.net' ${url}/api/health`)).includes('Host not allowed');
+    expect(await knowsIt(), false, 'Whether it knows the address before');
+    expect(await type('sh scripts/address.sh https://laptop.example.ts.net/'), /opens at https:\/\/laptop\.example\.ts\.net now/, 'The end');
+    expect(await knowsIt(), true, 'Whether it knows the address after');
+    expect(JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8'))), '{"port":8470,"tailscaleUrl":"https://laptop.example.ts.net"}', 'The settings');
   });
   await step('begins with an empty inbox, and takes the old one back', async () => {
     const said = await type('sh scripts/start-over.sh --yes');
