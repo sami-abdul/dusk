@@ -1,4 +1,4 @@
-import { parseT3RuntimeRequest } from '@/components/inbox/SecretRequestBanner';
+import { asksInT3 } from '@/components/inbox/T3Question';
 import { tomorrowMorningIso } from '@/lib/api';
 import type { Source } from '@/lib/environments-api';
 import type { InboxCard, Priority, TrackerItem } from '@/lib/types';
@@ -39,4 +39,4 @@ export function answeredElsewhere({ metadata }: InboxCard, typed: boolean): Sour
  */
 export const listsDecisions = (card: InboxCard, trackers: TrackerItem[]): boolean =>
   card.status === 'open' && card.items.length > 0 && card.kind !== 'outbound_draft' && card.kind !== 'linked_item' &&
-  !parseT3RuntimeRequest(card.metadata) && trackersOf(card, trackers).length === 0;
+  !asksInT3(card) && trackersOf(card, trackers).length === 0;

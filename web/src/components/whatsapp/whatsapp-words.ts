@@ -32,8 +32,8 @@ export interface StateWords {
   title: string;
   /** One idea in each. */
   lines: string[];
-  /** What the last line says to run in a terminal. */
-  command?: string;
+  /** The last line says to run the command that updates Dusk. */
+  update?: true;
   /** The one thing to press. Null when the step is on the Mac's own screen, or is to wait. */
   next: NextStep | null;
 }
@@ -103,9 +103,9 @@ export function stateWords(status: Pick<WhatsAppStatusResponse, 'state' | 'selec
         lines: [
           `WhatsApp keeps its chats in a new way, so ${dusk} read nothing.`,
           ...kept,
-          `To update ${dusk}, open a terminal in its folder${here ? '' : ' on the Mac that runs it'} and run this:`,
+          `To update ${dusk}, open a terminal${here ? '' : ' on the Mac that runs it'} and run this:`,
         ],
-        command: 'sh scripts/update.sh',
+        update: true,
         next: CHECK,
       };
     case 'unreadable':
