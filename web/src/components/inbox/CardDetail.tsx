@@ -17,6 +17,7 @@ import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
 import { LinkedReply } from '@/components/environments/EnvironmentCard';
 import { HideCardForm, type HideCardFormProps } from '@/components/inbox/HideCardForm';
+import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { placeKeeper } from '@/components/inbox/place-keeper';
 import {
@@ -203,6 +204,8 @@ export interface CardDetailProps {
   connectorNudges?: ConnectorNudges | null;
   onOpenComms?: (id: string) => void;
   onOpenConnectors?: (toolId: string) => void;
+  /** Opens another card, in its tab. */
+  onOpenCard?: (id: string) => void;
 }
 
 /**
@@ -229,8 +232,10 @@ export function CardDetail({
   connectorNudges = null,
   onOpenComms,
   onOpenConnectors,
+  onOpenCard,
 }: CardDetailProps) {
   const open = card.status === 'open';
+  const newer = useMemo(() => newerInThread(snapshot.cards, card), [snapshot.cards, card]);
   /** The paired machine that brings the card. Null for a card that this computer reads by itself. */
   const source = (card.metadata.environment as Source | undefined) ?? null;
   const { environmentName, stale = false } = card as Partial<Source>;
@@ -1261,6 +1266,7 @@ export function CardDetail({
         )}
       </div>
 
+      {newer && onOpenCard && <NewerInThread key={newer.id} card={newer} onOpen={() => onOpenCard(newer.id)} />}
       {timeline.error && (
         <div
           role="alert"

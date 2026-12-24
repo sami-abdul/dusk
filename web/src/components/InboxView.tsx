@@ -46,6 +46,8 @@ interface InboxViewProps {
   onJumpHandled?: () => void;
   paletteOpen: boolean;
   onSelectCard: (id: string | null) => void;
+  /** Opens a card in its tab, whatever is listed now. */
+  onJumpToCard?: (id: string) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onOpenHealth: () => void;
   /** Opens Settings on the tidying plan picker. */
@@ -289,6 +291,7 @@ export function InboxView({
   onJumpHandled,
   paletteOpen,
   onSelectCard,
+  onJumpToCard,
   onSnapshot,
   onOpenHealth,
   onOpenTidyingPlan,
@@ -773,6 +776,7 @@ export function InboxView({
             connectorNudges={connectorNudges}
             onOpenComms={onOpenComms}
             onOpenConnectors={onOpenConnectors}
+            onOpenCard={onJumpToCard}
           />
         ) : (
           <div

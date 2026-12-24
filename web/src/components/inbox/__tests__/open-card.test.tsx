@@ -61,7 +61,7 @@ function Page({ list, workspace: first, chosen }: { list: InboxCard[]; workspace
   };
   view = InboxView({
     snapshot, workspaceFilter: workspace, selectedCardId, jumpRequest, paletteOpen: false,
-    onJumpHandled: () => setJumpRequest(null), onSelectCard: setSelectedCardId,
+    onJumpHandled: () => setJumpRequest(null), onSelectCard: setSelectedCardId, onJumpToCard: page.jump,
     onSnapshot: setSnapshot, onOpenHealth: () => undefined,
   });
   return null;
@@ -453,6 +453,16 @@ describe('a link that opens a card', () => {
     expect([openCard(), queue().query, queue().statusTab]).toEqual(['x', '', 'later']);
     await act(async () => page.jump('a'));
     expect([openCard(), queue().statusTab]).toEqual(['a', 'open']);
+  });
+
+  it('leads from a closed card to the newer question of its thread, past a filter', async () => {
+    const list = cards(['first', { threadId: 'labels', status: 'done' }], ['second', { threadId: 'labels' }], ['other']);
+    await mount(list);
+    await tab('closed');
+    await act(async () => queue().onQuery('first'));
+    expect(openCard()).toBe('first');
+    await act(async () => find<ComponentProps<typeof CardDetail>>(CardDetail, view)!.onOpenCard!('second'));
+    expect([openCard(), queue().statusTab, queue().query]).toEqual(['second', 'open', '']);
   });
 
   it('leads from a card that is gone to the Open tab', async () => {
