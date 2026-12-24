@@ -91,6 +91,22 @@ const checks = new Map<string, boolean>();
 /** The check of each reader and database that is running, which a second caller shares. */
 const running = new Map<string, Promise<boolean>>();
 
+/** When each server last read T3's own tables, and through which reader and database. */
+const lastRead = new WeakMap<object, { key: string; at: number }>();
+
+/** Notes how a read of T3's own tables went. One that works says as much as the check below does. */
+export function noteHistoryRead(config: ReaderConfig, worked: boolean): void {
+  const key = worked ? checkKey(config) : null;
+  if (key) lastRead.set(config, { key, at: performance.now() });
+  else lastRead.delete(config);
+}
+
+/** Whether a check found that this reader works, and it read this database less than `ms` ago with no failure since. */
+export function historyReadWithin(config: ReaderConfig, ms: number): boolean {
+  const last = lastRead.get(config);
+  return last !== undefined && performance.now() - last.at < ms && last.key === checkKey(config) && checks.get(last.key) === true;
+}
+
 /** Whether the reader is installed and the database it reads is in the configured data folder. */
 export function localHistoryPresent(config: ReaderConfig): boolean {
   return checkKey(config) !== null;
@@ -111,6 +127,7 @@ export function recordLocalHistoryCheck(
   const current = running.get(key);
   if (current) return current;
   const check = read().catch(() => false).then((worked) => {
+    noteHistoryRead(config, worked);
     checks.delete(key);
     checks.set(key, worked);
     // Readers replaced long ago keep no answer.
