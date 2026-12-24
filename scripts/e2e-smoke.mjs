@@ -1028,7 +1028,7 @@ async function main() {
       await goTo('health');
       await waitText('Everything works', 'health');
       check(!(await bodyHas('Quiet hours')), 'Health leaves alerts to Settings');
-      check(!(await bodyHas('Priority & Noise Rules')), 'Health no longer renders Priority & Noise Rules');
+      check(!(await bodyHas('Rules for cards')), 'Health leaves the rules to Settings');
       equal(await navBadge('health'), 0, 'a healthy host raises no badge');
 
       // A refused key: the strip, the badge and the page say the same, and one button leads to the fix.
@@ -1045,11 +1045,15 @@ async function main() {
       await cdp.click('[data-health-fix="connectors"]', 'Connect again');
       await until(`Boolean(document.querySelector('[data-connectors-view]'))`, 'the button opens the tools');
       synthetic.store.replaceHealthChecks(healthy);
+      const rule = synthetic.store.addRule({
+        ruleType: 'boost', matchField: 'thread_id', matchValue: 'e2e-digest', matchName: 'Nightly digest', priorityOverride: 'high', reason: '', active: true,
+      });
       await browser.navigate(synthetic.baseUrl);
 
       await goTo('settings');
       await waitText('Quiet hours', 'alerts in Settings');
-      check(await bodyHas('Priority & Noise Rules'), 'Settings renders Priority & Noise Rules');
+      check(await bodyHas('Cards from the thread “Nightly digest” get high priority.'), 'Settings says what each rule does, and names its thread');
+      synthetic.store.deleteRule(rule.id);
 
       await cdp.pointerClick('[data-settings-tab="about"]', 'About tab');
       await cdp.waitFor(`(document.querySelector('[data-about-version]')?.innerText ?? '').startsWith('Version ')`, 'the version that runs');
@@ -1125,12 +1129,24 @@ async function main() {
       equal(thumbs, [], 'every action of a card is at least 44px high');
       await noOverflow('phone sheet');
       await cdp.click('[data-phone-sheet] [data-action="hide"]', 'Hide this card');
-      await cdp.waitFor(`document.querySelectorAll('[data-phone-sheet]').length === 1 && Boolean(document.querySelector('[data-phone-sheet] input[aria-label="Reason"]'))`, 'the sheet that hides the card');
-      await sleep(400);
-      const small = await js(`Array.from(document.querySelectorAll('[data-phone-sheet] button, [data-phone-sheet] input')).filter((n) => n.getBoundingClientRect().height < 43.5).length`);
-      equal(small, 0, 'its fields and buttons are at least 44px high');
-      await cdp.click('[data-phone-sheet] [aria-label="Close"]', 'close the sheet');
+      await cdp.waitFor(`document.querySelector('[data-toast-offer]')?.innerText === 'Always hide this thread'`, 'the card is hidden, and its notice offers the rule');
       await cdp.waitFor(`!document.querySelector('[data-phone-sheet]')`, 'sheet closed');
+      await sleep(400);
+      // The round X and the name of the card look smaller, and reach further for a finger, but not over a button
+      const tall = await js(`Array.from(document.querySelectorAll('[data-glass-toast][data-front] button:not([data-toast-open-card])')).filter((n) => n.innerText.trim()).map((n) => {
+        const { x, y, width, height } = n.getBoundingClientRect();
+        return [n.innerText.trim(), height >= 43.5, n.contains(document.elementFromPoint(x + width / 2, y + 2))];
+      })`);
+      equal(tall, [['Undo', true, true], ['Always hide this thread', true, true]], 'the buttons of the notice are at least 44px high, up to their top edge');
+      await noOverflow('phone notice with an offer');
+      await cdp.click('[data-toast-offer]', 'Always hide this thread');
+      await waitText('Hidden from now on', 'the rule is saved');
+      const [made, ...more] = synthetic.store.listRules();
+      equal([made?.ruleType, made?.matchValue, more.length], ['suppress', synthetic.store.getCardById(CARD.artifacts).threadId, 0], 'it hides the cards of that thread');
+      await cdp.clickText('Undo');
+      await waitText('The rule is gone.', 'Undo takes the card and the rule back');
+      equal(synthetic.store.listRules(), [], 'and no rule stays');
+      await until(`document.querySelector('[data-covers-phone] [data-card-detail]')?.getAttribute('data-card-id') === ${q(CARD.artifacts)}`, 'the card is open again');
 
       // Turning a small tablet changes the layout in the middle of a sentence
       const typing = `document.activeElement === document.querySelector('[data-prompt-composer] textarea')`;
@@ -1486,6 +1502,60 @@ async function main() {
         await typeWhileItComes(field, 'Until', ' then');
         check((await js(`document.querySelector(${q(field)}).value`)).includes('Until then'), `all that was typed is there: ${field}`);
       }
+    });
+
+    // ── 19. A sign-in that an agent asks for in T3 is shown whole, however long its words are ──
+    await section('a sign-in that T3 asks for: all of it in the card, by mouse and on a phone', async () => {
+      const host = 'signin.a-long-name-for-one-company.region-north-2.example.com';
+      const page = `https://${host}/device?state=${'9f8e7d6c'.repeat(40)}`;
+      const words = {
+        reason: `The build needs the **private packages**.\nOpen ${page} and enter the code.\n\nThe [help page](https://help.example.org/sign-in) says more.`,
+        url: page, code: 'KLMN-4821', isWhole: true,
+        fields: [
+          { name: 'user', label: 'Email', placeholder: 'you@example.com', isHidden: false, isOptional: false },
+          { name: 'password', label: 'Password', placeholder: null, isHidden: true, isOptional: false },
+          { name: 'team', label: 'Team', placeholder: null, isHidden: false, isOptional: true },
+        ],
+      };
+      const line = 'Sign-in: Private packages';
+      const { card } = synthetic.store.upsertCard({
+        ...synthetic.store.listCards('open')[0], id: undefined, fingerprint: 'e2e_sign_in', kind: 'auth_grant', workspace: 'ws-alpha', priority: 'urgent',
+        title: `Nightly build: ${line}`, summary: line, body: line, items: [], recommendedDefault: null, threadId: 'thread-e2e-build', threadTitle: 'Nightly build',
+        sourceRef: null, askMessageId: null, threadLink: 't3-thread://v2/env-e2e/thread-e2e-build', askCreatedAt: new Date().toISOString(),
+        metadata: { t3SignIn: { id: 'item-sign-in', kind: 'secret', label: 'Private packages', words },
+          t3RuntimeRequest: { type: 'secret_request', turnItemId: 'item-sign-in', label: 'Private packages', status: 'waiting' } },
+      });
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await browser.navigate(synthetic.baseUrl);
+      await goTo('inbox');
+      await openCard(card.id);
+      const ASK = '[data-chat-variant="ask"] [data-sign-in="secret"]';
+      const whole = async () => (await text(ASK)).replace(/\s+/g, ' ');
+      const read = await whole();
+      for (const part of [line, 'The build needs the private packages. Open', 'help page (help.example.org) says more.', 'Code KLMN-4821', `Open ${host}`,
+        'Email · you@example.com', 'Password', 'Team · optional']) check(read.includes(part), `the card says "${part}"`);
+      check(!read.includes('9f8e7d6c'), 'and leaves out what follows the host in the address of a page');
+      equal(await count(`${ASK} strong, ${ASK} br`), 2, 'the formatting and the line break of the agent are there');
+      equal(await count('[data-prompt-composer], [data-decision-panel], [data-detail-dock] textarea'), 0, 'nothing here takes an answer');
+      check((await text('[data-answer-in-t3]')).includes('Answer this one in'), 'and the card says where it is given');
+      equal(await js(`document.querySelector(${q(`${ASK} [data-sign-in-link]`)}).href`), page, 'the button opens the page of the sign-in');
+      await noOverflow('a sign-in on a wide window');
+
+      // The host of a page must be readable to its end, since the end says whose page it is.
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await browser.navigate(synthetic.baseUrl);
+      if (!(await count(ASK))) await openCard(card.id);
+      await until(`Boolean(document.querySelector(${q(`${ASK} [data-sign-in-link]`)}))`, 'the sign-in on a phone');
+      const button = await js(`(() => {
+        const link = document.querySelector(${q(`${ASK} [data-sign-in-link]`)});
+        link.scrollIntoView({ block: 'center' });
+        const [box, name] = [link, link.querySelector('span span span')].map((one) => one.getBoundingClientRect());
+        return { height: box.height, inside: name.left >= box.left && name.right <= box.right && name.top >= box.top && name.bottom <= box.bottom,
+          words: link.innerText.trim(), free: link.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)) };
+      })()`);
+      check(button.free && button.inside && button.height >= 44 && button.words === `Open ${host}`, `a finger reaches the button, which shows the whole host (${q(button)})`);
+      await noOverflow('a sign-in on a phone');
+      synthetic.store.updateCardStatus(card.id, 'done', { resolutionNote: 'saved_in_t3' });
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');

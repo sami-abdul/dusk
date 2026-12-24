@@ -134,7 +134,7 @@ export async function adoptOwnBuild(p) {
   removeFolder(folder);
   fs.mkdirSync(path.join(folder, 'voice'), { recursive: true });
   const copy = (name) => run('cp', ['-RPp', path.join(p.root, name), path.join(folder, path.dirname(name))]);
-  for (const name of ['package.json', 'NOTICES.md', 'node_modules', 'packages', 'scripts', 'server', 'web']) {
+  for (const name of ['package.json', 'LICENSE', 'NOTICES.md', 'node_modules', 'packages', 'scripts', 'server', 'web']) {
     if (fs.existsSync(path.join(p.root, name))) await copy(name);
   }
   const voice = path.join(p.root, 'voice');
