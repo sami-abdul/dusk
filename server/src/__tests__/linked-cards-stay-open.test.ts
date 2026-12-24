@@ -202,9 +202,9 @@ describe('a DONE closes only the card it answers, on a linked machine too', { ti
 });
 
 /** What the page sends when a person presses Done, Hide or Reopen on a card. */
-const status = async (inbox: Inbox, ask: string, to: string, extra: object = {}) => {
+const status = async (inbox: Inbox, ask: string, to: string) => {
   const { status: expectedStatus, updatedAt: expectedUpdatedAt } = cardOf(inbox, ask);
-  expect(await post(inbox, cardOf(inbox, ask), 'status', { status: to, expectedStatus, expectedUpdatedAt, ...extra })).toMatchObject({ status: 200, ok: true });
+  expect(await post(inbox, cardOf(inbox, ask), 'status', { status: to, expectedStatus, expectedUpdatedAt })).toMatchObject({ status: 200, ok: true });
 };
 const reopen = (inbox: Inbox, ask: string) => status(inbox, ask, 'open');
 
@@ -220,8 +220,7 @@ describe.each([
       t3.agent(NEEDS('Pick a size'));
       await inbox.shows('Pick a size');
     }],
-    ['hidden with a rule', (t3, inbox) => status(inbox, t3.askId, 'hidden',
-      { rememberRule: { matchField: 'keyword', matchValue: 'a colour', reason: 'Colours are not mine' } })],
+    ['hidden by a rule', (_t3, inbox) => inbox.post('/api/rules', { ruleType: 'suppress', matchField: 'keyword', matchValue: 'a colour' })],
     ['answered', (t3, inbox) => answer(inbox, t3.askId, 'Blue')],
     ['answered, and the agent was done', async (t3, inbox) => {
       await answer(inbox, t3.askId, 'Blue');

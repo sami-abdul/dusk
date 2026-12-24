@@ -4358,12 +4358,12 @@ export interface T3CollectionResult {
   /** Human reply timestamp on threads where the agent already moved past the reply into a later closing block (e.g. RUNNING). */
   latestProgressAfterReplyByThread: Map<string, string>;
   latestDoneAtByThread: Map<string, string>;
-  finishedDraftIds?: ReadonlySet<string>;
+  finishedDraftIds?: Set<string>;
   threadEvalInputsByThread?: Map<string, ThreadEvalInput>;
   recoveredReplyIds?: string[];
   omittedAskFingerprintsByThread?: Map<string, string[]>;
   /** The threads longer than one read whose every open ask this read saw, in this pass or one before it. */
-  readWhole?: ReadonlySet<string>;
+  readWhole?: Set<string>;
   metadataUnavailable?: boolean;
   t3Error: string | null;
   /** The reader ran out of time. Nothing is here then, except from a pass that insists. */
@@ -6637,7 +6637,7 @@ export async function checkLiveT3ThreadAskState(
       (ti?.turn_id ? runById.get(ti.turn_id) : undefined) ??
       runsByUserMsgId.get(m.message_id)?.find((r) => !INACTIVE_TURN_STATUSES.has(r.status.trim().toLowerCase())) ??
       runsByUserMsgId.get(m.message_id)?.[0];
-    const msgStatus = (m.msg_status ?? '').trim().toLowerCase();
+    const msgStatus = String(m.msg_status ?? '').trim().toLowerCase();
     const tiStatus = (ti?.status ?? '').trim().toLowerCase();
     const runStatus = (run?.status ?? '').trim().toLowerCase();
     if (
@@ -7216,7 +7216,7 @@ async function filterInactiveAndQueuedT3Messages(
         }
       }
 
-      const msgStatus = (m.msg_status ?? '').trim().toLowerCase();
+      const msgStatus = String(m.msg_status ?? '').trim().toLowerCase();
       const tiStatus = (ti?.status ?? '').trim().toLowerCase();
       const runStatus = (run?.status ?? '').trim().toLowerCase();
 
@@ -7382,6 +7382,18 @@ const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS tables_version';
 function forThePerson(messages: RawCollectedMsgRow[], ...firstWords: (string | undefined)[]): RawCollectedMsgRow[] {
   const since = Math.min(...firstWords.map((at) => Date.parse(at ?? '')).filter(Number.isFinite));
   return messages.filter((m) => !(Date.parse((m.role === 'assistant' && m.msg_updated_at) || m.created_at) < since));
+}
+
+/** What the log said that it could not be read. The same is read again every few seconds. */
+const toldUnread = new Set<string>();
+/** So many things are named at most. A rule can fail on every message, and a linked machine names those itself. */
+export const MOST_TOLD = 1000;
+/** Says once in the log that a rule failed on something of T3's: which one it is and how it failed, and no word of it. */
+export function tellUnread(what: string, error: unknown): void {
+  if (toldUnread.has(what) || toldUnread.size >= MOST_TOLD) return;
+  toldUnread.add(what);
+  console.warn(`[t3] ${what} could not be read:`, (error as Error).name);
+  if (toldUnread.size === MOST_TOLD) console.warn('[t3] Whatever else could not be read is not named here before the next start.');
 }
 
 async function readT3History(
@@ -7781,7 +7793,13 @@ async function readT3History(
     const bounding = Date.parse(existing[0].created_at) <= (readUntil?.get(th.thread_id) ?? -Infinity)
       ? existing
       : existing.filter((m) => !(Date.parse(m.created_at) >= doneRuleFrom));
-    if (hasUnscopedDoneBoundary(bounding, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id))) {
+    let endsWithDone = false;
+    try {
+      endsWithDone = hasUnscopedDoneBoundary(bounding, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id));
+    } catch {
+      // Something in it cannot be read. The pass over all threads below says so.
+    }
+    if (endsWithDone) {
       deepThreadScanCache.delete(getDeepScanCacheKey(config, th.thread_id));
       readWhole.add(th.thread_id);
       return false;
@@ -7946,11 +7964,7 @@ async function readT3History(
     rawScannedCountByThread.set(id, scanned);
   }
 
-  for (let threadIdx = 0; threadIdx < activeThreads.length; threadIdx++) {
-    if (threadIdx > 0) {
-      await yieldToEventLoop();
-    }
-    const th = activeThreads[threadIdx];
+  const readThread = async (th: RawThreadRow, threadMsgs: RawCollectedMsgRow[]): Promise<void> => {
     let payload: Record<string, unknown> = {};
     try {
       payload = JSON.parse(th.payload_json) as Record<string, unknown>;
@@ -7959,9 +7973,6 @@ async function readT3History(
     }
     const workspace = classifyWorkspace(config, th.title, 'thread');
     const threadLink = `t3-thread://v2/${config.t3EnvironmentId}/${th.thread_id}`;
-    const messages = msgsByThread.get(th.thread_id) ?? [];
-    const threadMsgs = typeof th.own_since === 'string'
-      ? forThePerson(messages, th.own_since, answeredThreads.get(th.thread_id)) : messages;
 
     const modelSelection = (payload.modelSelection ?? {}) as Record<string, unknown>;
     const activeProvider = String(
@@ -7971,9 +7982,8 @@ async function readT3History(
     const activeOptions = readT3Options(modelSelection.options);
 
     // Open PRs from thread payload (T3 stores state and CI/review details under pr.snapshot)
-    const rawPrs = Array.isArray(payload.pullRequests)
-      ? (payload.pullRequests as Record<string, unknown>[])
-      : [];
+    const rawPrs = (Array.isArray(payload.pullRequests) ? payload.pullRequests : [])
+      .filter((pr): pr is Record<string, unknown> => Boolean(pr) && typeof pr === 'object');
     const openPrs: OpenPullRequest[] = normalizeOpenPullRequests(rawPrs, config);
     const tracked = trackedPullRequests(rawPrs);
     pullRequestsByThread.set(th.thread_id, tracked);
@@ -8050,7 +8060,6 @@ async function readT3History(
 
     // Only flag a truncated message window when older messages were cut off WITHOUT a closing DONE
     // boundary inside the scanned window, so finished long threads do not cause false warnings.
-    for (const id of evalResult.finishedDraftIds) finishedDraftIds.add(id);
     if (hasOlderUnscanned && !latestDoneAtByThread.has(th.thread_id) && !evalResult.hadDoneToNote) {
       coverage.messageWindowsTruncated++;
     }
@@ -8334,6 +8343,8 @@ async function readT3History(
             ? 'waiting_others'
             : 'idle';
 
+    // Only now that the whole thread was read: these drafts close, with their cards.
+    for (const id of evalResult.finishedDraftIds) finishedDraftIds.add(id);
     workstreams.push({
       id: `ws_${th.thread_id}`,
       workspace,
@@ -8356,15 +8367,45 @@ async function readT3History(
       blockedOnMeSummary,
       waitingOnOthersSummary,
       runningSummary,
-      lastActivityAt: th.updated_at,
+      lastActivityAt: th.updated_at ?? new Date(0).toISOString(),
     });
+  };
+
+  /** What counts in a thread: all of one that the person opened, and in another what came once they had a word there. */
+  const messagesOf = ({ thread_id: id, own_since: since }: RawThreadRow) => {
+    const messages = msgsByThread.get(id) ?? [];
+    return typeof since === 'string' ? forThePerson(messages, since, answeredThreads.get(id)) : messages;
+  };
+  for (const [index, th] of activeThreads.entries()) {
+    if (index > 0) await yieldToEventLoop();
+    const id = th.thread_id;
+    const before = { cards: cards.length, drafts: draftComms.length, replies: recoveredReplyIds.length, coverage: { ...coverage } };
+    try {
+      await readThread(th, messagesOf(th));
+    } catch (error) {
+      // Something in this thread cannot be read, which must not keep the others away. Nothing is said about its asks,
+      // so their cards stay as they are, and its row shows what T3's list says.
+      tellUnread(`thread ${id}`, error);
+      cards.length = before.cards;
+      draftComms.length = before.drafts;
+      recoveredReplyIds.length = before.replies;
+      Object.assign(coverage, before.coverage, { threadsUnread: (coverage.threadsUnread ?? 0) + 1 });
+      for (const found of [
+        threadEvalInputsByThread, latestHumanReplyByThread, latestHumanMessageByThread, latestAuthConfirmByThread, latestDoneAtByThread,
+        latestProgressAfterReplyByThread, omittedAskFingerprintsByThread,
+      ]) found.delete(id);
+      scannedIds.delete(id);
+      readWhole.delete(id);
+      await readThread(th, []).catch(() => {});
+    }
   }
 
   coverage.incomplete =
     filterMeta.metadataUnavailable ||
     coverage.threadsOmitted > 0 ||
     coverage.messageWindowsTruncated > 0 ||
-    coverage.asksOmitted > 0;
+    coverage.asksOmitted > 0 ||
+    Boolean(coverage.threadsUnread);
   return {
     cards,
     workstreams,

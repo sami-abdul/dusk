@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { readPlainAsk, type PlainAsk } from '../collectors/plain-ask.js';
-import { isOver, isScheduledPrompt, parseClosingBlock } from '../collectors/t3.js';
+import { isOver, isScheduledPrompt, parseClosingBlock, tellUnread } from '../collectors/t3.js';
 import type { Store } from '../db.js';
 import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
@@ -635,7 +635,9 @@ export interface MessageMark {
   closing: ReturnType<typeof parseClosingBlock>;
   /** What a message without a closing block asks at its end. */
   plain: PlainAsk | null;
-  /** The text of a message that asks for something, which a card shows. */
+  /** A rule failed on it, so nobody knows whether it asks something. It closes no ask, and none before it opens again. */
+  unread?: boolean;
+  /** The text of a message that asks for something, which a card shows, or of one that cannot be read. */
   text: string | null;
   /** A card may come from it, or close by it. Most of what an agent writes only tells how it gets on. */
   forCards: boolean;
@@ -709,6 +711,19 @@ export function emptyEvidence(threadId?: string): ThreadEvidence {
   return { threadId, marks: [], undone: { after: Infinity, until: -Infinity }, humanAt: -Infinity, listedAt: -Infinity, formAt: -Infinity };
 }
 
+/** What a finished message asks. One on which a rule fails asks nothing, so it keeps no other thread of its machine away. */
+function asksOf({ id, text }: Message, writtenAt: string): Pick<MessageMark, 'closing' | 'plain' | 'unread'> {
+  try {
+    const readable = readableText(text);
+    const closing = parseClosingBlock(readable, writtenAt);
+    // The closing lines decide alone where a message has them.
+    return { closing, plain: closing ? null : readPlainAsk(readable) };
+  } catch (error) {
+    tellUnread(`message ${id}`, error);
+    return { closing: null, plain: null, unread: true };
+  }
+}
+
 /**
  * What the ask rules need of a message. `threadId` is the thread it stands in. `held` is what is already known of
  * it: each connection reads every thread again, and a message that says the same is not read for its ask twice.
@@ -723,18 +738,16 @@ export function markOf(message: Message, threadId?: string, held?: MessageMark):
   const writtenAt = message.createdAt ?? message.updatedAt;
   const { length } = message.text.trim();
   const same = held && held.updatedAt === message.updatedAt && held.streaming === streaming && held.length === length;
-  const text = finished && !same ? readableText(message.text) : '';
-  const closing = same ? held.closing : finished ? parseClosingBlock(text, writtenAt) : null;
-  // The closing lines decide alone where a message has them.
-  const plain = same ? held.plain : finished && !closing ? readPlainAsk(text) : null;
+  const { closing, plain, unread }: Pick<MessageMark, 'closing' | 'plain' | 'unread'> =
+    same ? held : finished ? asksOf(message, writtenAt) : { closing: null, plain: null };
   // A person's message counts from when it was written; an ask from when it was finished.
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, finishedAt: message.updatedAt,
     at: time(human ? writtenAt : message.updatedAt),
-    human, agent: message.role === 'assistant', sent, streaming, length, closing, plain,
+    human, agent: message.role === 'assistant', sent, streaming, length, closing, plain, unread,
     // An agent that goes on after its thread moved names itself as the sender.
     byAgent: sent && Boolean(message.linkedSender || (message.senderThreadId && message.senderThreadId !== threadId)),
-    text: closing || plain ? message.text : null,
+    text: closing || plain || unread ? message.text : null,
     forCards: message.role !== 'assistant' || (finished && FOR_CARDS.test(message.text)), runId: message.runId ?? null,
   };
 }
@@ -774,6 +787,7 @@ function chronological(marks: readonly MessageMark[]): MessageMark[] {
  * block, as if it answered it. All this holds for the latest block that asks for something too, which a
  * later one can leave open. What `settles` looks at stays with it: the first DONE after it, the first
  * message that the agent did not write, and the last one of a person, which the next DONE may answer.
+ * And it holds for the latest message that cannot be read, which may have replaced an ask before it.
  */
 function keepLatest(evidence: ThreadEvidence, limit = MAX_MARKS): void {
   const { marks } = evidence;
@@ -781,7 +795,7 @@ function keepLatest(evidence: ThreadEvidence, limit = MAX_MARKS): void {
   const cut = marks.length - limit;
   const pinned = new Set<MessageMark | undefined>();
   const latest = (which: (m: MessageMark) => unknown) => marks.findLastIndex((m) => !m.streaming && which(m));
-  for (const closing of new Set([latest((m) => m.closing), latest((m) => asksForSomething(m.closing))])) {
+  for (const closing of new Set([latest((m) => m.closing), latest((m) => asksForSomething(m.closing)), latest((m) => m.unread)])) {
     if (closing < 0) continue;
     for (let i = closing - 1; i >= 0 && marks[i].at === marks[closing].at; i--) if (marks[i].human) pinned.add(marks[i]);
     if (closing >= cut) continue;
@@ -1224,12 +1238,12 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
     const isDealtWith = (end && !end.human && isLater(end)) || (newest && isLater(newest) && (!newest.plain?.offer || ask.content?.offer)) ||
       marks.some((mark, at) => !mark.streaming && mark.closing && isLater(mark) && takesOver(mark.closing) && settles(evidence, ask, at));
     // Or the agent changed the message into something else, or the person went back to before it.
-    const isGone = own ? !own.streaming && !own.plain : undone;
+    const isGone = own ? !own.streaming && !own.plain && !own.unread : undone;
     return isDealtWith || isGone ? { note: 'superseded_in_t3' } : null;
   }
   if (own) {
-    // The ask message itself was edited into something else.
-    if (!own.streaming && !asksForSomething(own.closing)) return { note: 'superseded_in_t3' };
+    // The ask message itself was edited into something else. One that cannot be read now does not show that.
+    if (!own.streaming && !own.unread && !asksForSomething(own.closing)) return { note: 'superseded_in_t3' };
     for (let at = index + 1; at < marks.length; at++) {
       const later = marks[at];
       if (answers(later, at)) return answered(later, askAt, null);
@@ -1282,7 +1296,8 @@ export const REWORDED = 'reworded_in_t3';
  * run list of the same read, says when the ask's run started.
  *
  * An ask older than the messages of the read takes no `bare` answer, one that does not say itself what it is
- * for: a yes would go to whatever the agent waits for by now. For other answers it still stands when the last
+ * for: a yes would go to whatever the agent waits for by now. Nor does one with a message after it that cannot be
+ * read, since that may ask something else. For other answers it still stands when the last
  * message the agent was sent came before it. When another agent sent that one, only T3's list says whether a
  * person wrote since, and only once it is as new as that message: `known` is what this inbox holds of the
  * thread. `asides` are our own messages there that answered nothing.
@@ -1297,7 +1312,10 @@ export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { co
   const closed = closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, asides), true, runs);
   if (closed) return closed.note;
   const own = evidence.marks.find((m) => m.id === ask.askId);
-  if (own) return ask.content?.body === undefined || own.text === ask.content.body ? null : REWORDED;
+  if (own) {
+    if (ask.content?.body !== undefined && own.text !== ask.content.body) return REWORDED;
+    return bare && evidence.marks.slice(evidence.marks.indexOf(own) + 1).some((m) => m.unread) ? MAYBE_ASKED_SINCE : null;
+  }
   if (ask.kind === 'failed') return null;
   if (bare) return MAYBE_ASKED_SINCE;
   // One that waits for its run stands last in the list, however old it is.

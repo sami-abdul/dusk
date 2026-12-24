@@ -16,7 +16,9 @@ function installPage() {
     }
     contains = (other: unknown) => other === this || this.inside.includes(other as FakeElement);
     querySelectorAll = () => this.inside;
-    closest = () => null;
+    /** The menu that it lies in, for the one selector that asks for it. */
+    menu: unknown = null;
+    closest = (selector: string) => (selector === '[role="menu"]' ? this.menu : null);
     hasAttribute = () => false;
     getAttribute = () => null;
   }
@@ -52,6 +54,20 @@ describe('the focus of a dialog', () => {
     expect(page.focused()).toBe('close');
     await show(false);
     expect(page.focused()).toBe('opener');
+  });
+
+  it('stays in the dialog with Tab, and in a menu that hangs from it', async () => {
+    await show(true);
+    const tab = () => {
+      const event = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Tab', shiftKey: false });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    page.field.focus();
+    expect([tab(), page.focused()]).toEqual([true, 'close']);
+    page.field.menu = {};
+    page.field.focus();
+    expect([tab(), page.focused()]).toEqual([false, 'field']);
   });
 
   it('stays where something else took it', async () => {
