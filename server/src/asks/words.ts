@@ -19,10 +19,33 @@ export const hidesSomething = (text: string): boolean => UNSEEN.test(text);
 export const isMasked = (text: string): boolean => text.includes('[masked:');
 export const withoutUnseen = (text: string): string => text.replace(ALL_UNSEEN, '').replace(CONTROL, ' ');
 
-/** What stays of an address when the end of the sentence is taken off it. A mark for something hidden belongs to it. */
-const LINK = /\bhttps?:\/\/\S*(?:[^\s.,;:!?)\]}'"*_>`]|(?<=\[masked:[a-z-]{1,40})\])/gi;
+/**
+ * What stays of an address when the end of the sentence is taken off it. "[one](two)" are two addresses. A mark for something
+ * hidden belongs to it, and so does the end of a pair of brackets inside it.
+ */
+const LINK = (() => {
+  const letter = String.raw`(?!\]\()[^\s<>|"\x60\u201c\u201d\u00ab\u00bb]`;
+  const last = String.raw`(?![.,;:!?)\]}'*_])${letter}|(?<=\[masked:[a-z-]{1,40})\]|(?<=https?://(?:(?![()])${letter}){1,500}\([^\s()]{0,200})\)`;
+  return new RegExp(String.raw`\bhttps?://(?:${letter})*(?:${last})`, 'gi');
+})();
 const KEY = /\b[\w-]{32,}\b/g;
 const CUT_MARK = '\n[...]\n';
+
+/** A key or an address in a message. */
+interface Mark extends Span { link: string | null }
+
+function marksOf(text: string): Mark[] {
+  const found = [[LINK, true], [KEY, false]] as const;
+  const marks = found.flatMap(([kind, isLink]) => [...text.matchAll(kind)].map(({ index, 0: words }): Mark => ({ start: index, end: index + words.length, link: isLink ? words : null })))
+    .sort((a, b) => a.start - b.start || Number(a.link === null) - Number(b.link === null));
+  let done = 0;
+  // A long run of letters inside an address goes with the address.
+  return marks.filter(({ start, end }) => {
+    if (start < done) return false;
+    done = end;
+    return true;
+  });
+}
 
 /**
  * A message as it goes to the plan, with the way back from each of its letters to the message: keys stay here, a link goes
@@ -34,34 +57,26 @@ export class SentText {
   private readonly to: number[] = [];
 
   constructor(readonly original: string, links: string[], limit: number) {
+    const marks = marksOf(original);
+    // A cut never goes through a key or an address, because no part of one would be known as such.
+    const cutAt = (place: number, side: 'start' | 'end') => marks.find((mark) => mark.start < place && place < mark.end)?.[side] ?? place;
     const keep = original.length <= limit ? [[0, original.length]]
-      : [[0, Math.ceil(limit * 0.6)], [original.length - Math.floor(limit * 0.4), original.length]];
+      : [[0, cutAt(Math.ceil(limit * 0.6), 'start')], [cutAt(original.length - Math.floor(limit * 0.4), 'end'), original.length]];
     keep.forEach(([start, end], index) => {
       if (index > 0) this.mark(CUT_MARK, keep[index - 1][1], start);
-      this.part(start, end, links);
+      this.part(start, end, marks.filter((mark) => mark.start >= start && mark.end <= end), links);
     });
   }
 
-  private part(start: number, end: number, links: string[]) {
-    const text = this.original.slice(start, end);
-    const marks = [
-      ...[...text.matchAll(LINK)].map((found) => ({ at: found.index, length: found[0].length, link: found[0] })),
-      ...[...text.matchAll(KEY)].map((found) => ({ at: found.index, length: found[0].length, link: null })),
-    ].sort((a, b) => a.at - b.at || Number(a.link === null) - Number(b.link === null));
-    let done = 0;
-    for (const { at, length, link } of marks) {
-      // A long run of letters inside an address goes with the address.
-      if (at < done) continue;
-      this.letters(start + done, start + at);
-      let words = '[redacted]';
-      if (link !== null) {
-        if (!links.includes(link)) links.push(link);
-        words = `[link ${links.indexOf(link) + 1}]`;
-      }
-      this.mark(words, start + at, start + at + length);
-      done = at + length;
+  private part(start: number, end: number, marks: Mark[], links: string[]) {
+    let done = start;
+    for (const { link, ...at } of marks) {
+      this.letters(done, at.start);
+      if (link !== null && !links.includes(link)) links.push(link);
+      this.mark(link === null ? '[redacted]' : `[link ${links.indexOf(link) + 1}]`, at.start, at.end);
+      done = at.end;
     }
-    this.letters(start + done, end);
+    this.letters(done, end);
   }
 
   private letters(start: number, end: number) {

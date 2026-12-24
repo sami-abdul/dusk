@@ -65,7 +65,7 @@ const BY_NAME = new Map([...ZONES].map(([name, zone]) => [name.toLowerCase(), zo
 const names = [...ZONES.keys()].sort((a, b) => b.length - a.length);
 const oneOf = (list: string[]) => `(?:${list.join('|')})`;
 /** Nothing that the city does follows: "18:00 Berlin" and "18:00 Berlin or later", but not "18:00 Berlin needs it". */
-const ENDS = String.raw`(?=[*_\x60)\]]*(?:\s*(?:$|[\n.,;:!?)(\u2013\u2014-])|\s+(?:today|tonight|tomorrow|on|and|or|if|so|at|to|sharp|latest)\b))`;
+const ENDS = String.raw`(?=[*_\x60)\]]*(?:\s*(?:$|[\n.,;:!?)(\u2013\u2014-])|\s+(?:today|tonight|tomorrow|on|and|or|if|so|at|to|sharp|latest|for|please|then|unless|with|when|because|before|until|till|but|as|by|via|this|next|every|each)\b))`;
 
 /** The name of a city as it stands behind a time, for a search that tells small letters from capitals. */
 export const CITY = [

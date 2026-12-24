@@ -53,12 +53,12 @@ const APPS: Record<string, RegExp> = {
   Messenger: /messenger/i, Linear: /\blinear\b/i, GitHub: /github/i,
 };
 /** What the plan writes for an answer that needs no words of the message. */
-const PLAIN: Record<string, { label: string; says: string; all?: true }> = {
-  yes: { label: 'Yes', says: PLAIN_ANSWERS.yes },
-  no: { label: 'No', says: PLAIN_ANSWERS.no },
-  'yes to all': { label: 'Yes to all', says: PLAIN_ANSWERS.yesToAll, all: true },
-  'no to all': { label: 'No to all', says: PLAIN_ANSWERS.noToAll, all: true },
-};
+const PLAIN = new Map<string, { label: string; says: string; all?: true }>([
+  ['yes', { label: 'Yes', says: PLAIN_ANSWERS.yes }],
+  ['no', { label: 'No', says: PLAIN_ANSWERS.no }],
+  ['yes to all', { label: 'Yes to all', says: PLAIN_ANSWERS.yesToAll, all: true }],
+  ['no to all', { label: 'No to all', says: PLAIN_ANSWERS.noToAll, all: true }],
+]);
 
 /** `rules` are the items that the rules found in the same message, in the order in which the question gave them as guesses. */
 export function readAnswer(answer: PlanAnswer, question: AskQuestion, rules: readonly NeedsOperatorItem[] = []): Reading {
@@ -95,8 +95,9 @@ class Reader {
       return said ? this.gone(index, said) : [];
     });
     const left = this.rules.filter((_, index) => !holders[index].length && !gone.some(({ rule }) => rule === index));
-    const several = pointed.length + left.length > 1 || this.rules.length > 1;
-    const made = new Map(pointed.map((one) => [one, this.item(one.item, one.place, several)]));
+    const isAlone = pointed.length + left.length === 1;
+    const several = !isAlone || this.rules.length > 1;
+    const made = new Map(pointed.map((one) => [one, this.item(one.item, one.place, several, isAlone)]));
     this.rules.forEach((rule, index) => this.keepOfRule(rule, holders[index].map((one) => ({ place: one.place, item: made.get(one)! }))));
     const read = [
       ...pointed.map((one) => ({ item: made.get(one)!, at: this.order(one.place) })),
@@ -135,11 +136,11 @@ class Reader {
     return [this.question.messages.indexOf(message), start];
   }
 
-  private item(item: WaitingItem, place: Place, several: boolean): NeedsOperatorItem {
+  private item(item: WaitingItem, place: Place, several: boolean, isAlone: boolean): NeedsOperatorItem {
     // The agent's own words stand in for a sentence of the plan that does not hold.
     const ask = this.said(item.ask, MOST.ask) || short(place.words, MOST.ask);
     const about = this.said(item.about, MOST.about);
-    const found = item.brings.slice(0, MOST.brings).map((one) => ({ one, brought: this.brought(one, item.kind === 'do') }));
+    const found = item.brings.slice(0, MOST.brings).map((one) => ({ one, brought: this.brought(one, item.kind === 'do', place) }));
     const brings = found.flatMap(({ brought }) => (brought === 'hidden' ? [] : brought ?? []));
     // Texts for two people are no message that went out with one press.
     if (brings.filter(({ what }) => what === 'message').length > 1) {
@@ -152,7 +153,7 @@ class Reader {
     const message = brings.find(({ what }) => what === 'message');
     const [without] = item.default;
     const does = without && this.own(without.lines).map(({ words }) => words).join(' ... ');
-    const answers = item.kind === 'do' ? [this.whenDone(item.answers, place.message, message)] : this.answers(item.answers, place.message, several);
+    const answers = item.kind === 'do' ? [this.whenDone(item.answers, place.message, message)] : this.answers(item.answers, place.message, isAlone);
     const reading: AskItem = {
       kind: item.kind, number: place.number, oneOfSeveral: several, about, quote: short(place.words, MOST.quote), open: item.words || !answers.length,
       answers, default: does ? byItself(does, without.effect) : null, brings, missing, priority: item.kind === 'offer' ? 'low' : PRIORITY[item.urgency],
@@ -160,23 +161,23 @@ class Reader {
     return { ask, ...(about && { context: about }), ...withDefault(reading), ...this.due(item.due, place), reading };
   }
 
-  private answers(given: PlanAnswer['items'][number]['answers'], message: SentMessage, several: boolean): OfferedAnswer[] {
-    const offered = given.map(({ says, effect }) => ({ plain: PLAIN[says.trim().toLowerCase().replace(/[.!]$/, '')], words: this.offered(says, message), effect }));
-    // Some of the choices would look like all of them.
-    if (!offered.every(({ plain, words }) => plain || words)) return [];
-    return eachOnce(offered.flatMap(({ plain, words, effect }) => {
-      if (!plain) return [answer(short(words!, MOST.label), words!, effect)];
+  private answers(given: PlanAnswer['items'][number]['answers'], message: SentMessage, isAlone: boolean): OfferedAnswer[] {
+    const offered = given.map(({ says, effect }) => ({ plain: PLAIN.get(says.trim().toLowerCase().replace(/[.!]$/, '')), words: this.offered(says, message), effect }));
+    const answers = eachOnce(offered.flatMap(({ plain, words, effect }) => {
+      if (!plain) return words ? [answer(short(words, MOST.label), words, effect)] : [];
       // One word for several items would answer only the one it stands on.
-      return plain.all && several ? [] : [answer(plain.label, plain.says, effect)];
+      return plain.all && !isAlone ? [] : [answer(plain.label, plain.says, effect)];
     }));
+    // Some of the choices would look like all of them.
+    return answers.length <= MOST.answers && offered.every(({ plain, words }) => plain || words) ? answers : [];
   }
 
   /** For something that the person does themselves: "Done", which says the word that the agent wants to hear then, where it names one. */
   private whenDone(given: PlanAnswer['items'][number]['answers'], message: SentMessage, text: Brought | undefined): OfferedAnswer {
     // Of several words nobody can say which one tells that it is done.
-    const [named] = given.length === 1 ? given : [];
-    const word = named && this.offered(named.says, message);
-    const effect = word ? named.effect : 'none';
+    const word = given.length === 1 ? this.offered(given[0].says, message) : null;
+    // The agent goes on with what it said, also when it hears another word than the one it named.
+    const effect = EFFECTS_BY_WEIGHT.findLast((one) => given.some((answer) => answer.effect === one)) ?? 'unsure';
     const sent = text && sentWords(text.to, text.text);
     return sent ? answer('Done', word ? `${ended(word)} ${sent}` : sent, effect, { sent: true }) : answer('Done', word || PLAIN_ANSWERS.done, effect);
   }
@@ -254,9 +255,12 @@ class Reader {
 
   /** What the rules know for sure of an ask is not lost with the reading. */
   private keepOfRule(rule: NeedsOperatorItem, holders: { place: Place; item: NeedsOperatorItem }[]) {
-    for (const { item: { reading } } of rule.hasDefault ? holders : []) {
+    const hasNoDefault = holders.every(({ item: { reading } }) => !reading!.default);
+    for (const { item } of rule.hasDefault ? holders : []) {
+      const reading = item.reading!;
       // The agent acts by itself when nobody answers, so it is no offer that can wait.
-      if (reading!.kind === 'offer') Object.assign(reading!, { kind: 'ask', priority: 'normal' });
+      if (reading.kind === 'offer') Object.assign(reading, { kind: 'ask', priority: 'normal' });
+      if (hasNoDefault) Object.assign(item, withDefault(Object.assign(reading, { default: defaultOfRule(rule) })));
     }
     if (!rule.deadlineAt || holders.some(({ item }) => item.deadlineAt)) return;
     const near = holders.filter(({ place }) => rule.deadlinePkt && loose(place.words).text.includes(loose(rule.deadlinePkt).text));
@@ -266,11 +270,9 @@ class Reader {
   /** An ask that the plan says nothing about, in the words of the rules. */
   private byRules(rule: NeedsOperatorItem, several: boolean): NeedsOperatorItem {
     const ask = plainWords(rule.ask);
-    const does = rule.hasDefault ? rule.defaultAction : rule.defaultNote ?? '';
-    const effect = !rule.hasDefault ? 'none' : rule.reversible && !isDecisionItemSensitive(rule) ? 'here' : 'unsure';
     const reading: AskItem = {
       kind: 'ask', number: null, oneOfSeveral: several, about: rule.context ?? '', quote: short(ask, MOST.quote), open: true, answers: [],
-      default: does ? byItself(does, effect) : null, brings: [], missing: null, priority: 'normal',
+      default: defaultOfRule(rule), brings: [], missing: null, priority: 'normal',
     };
     return {
       ask: rule.ask, ...(rule.context && { context: rule.context }), ...withDefault(reading), deadlinePkt: rule.deadlinePkt, deadlineAt: rule.deadlineAt, reading,
@@ -288,7 +290,7 @@ class Reader {
   }
 
   /** `hidden`: the thread holds it, but a piece of it was left out before Dusk got it, or it is too long for a card. */
-  private brought({ what, lines, link, ...given }: PlanAnswer['items'][number]['brings'][number], isToDo: boolean): Brought | 'hidden' | null {
+  private brought({ what, lines, link, ...given }: PlanAnswer['items'][number]['brings'][number], isToDo: boolean, asking: Place): Brought | 'hidden' | null {
     const { sentences, links, messages } = this.question;
     const to = this.name(given.to);
     const via = Object.keys(APPS).find((app) => APPS[app].test(given.via) && APPS[app].test(this.thread)) ?? null;
@@ -301,10 +303,13 @@ class Reader {
     const [from, until] = [Math.min(...lines), Math.max(...lines)];
     const [first, last] = [sentences[from - 1], sentences[until - 1]];
     if (!first || first.message !== last?.message) return null;
-    const text = passage(first.message.text, sentences.slice(from - 1, until).map(({ span }) => span));
+    const isWords = what === 'text' || what === 'message';
+    // The person sends it in their own name, so it comes from the agent or from them, and from no other agent or program.
+    if (isWords && first.message.by === 'other') return null;
+    const spans = sentences.slice(from - 1, until).map(({ span }) => span);
+    const text = passage(first.message.text, spans, isWords && first.message === asking.message && spans.some((span) => touches(span, asking)));
     if (!text) return null;
     // A text for somebody that the person has to send is a message, whatever the plan calls it. One that the agent sends is none.
-    const isWords = what === 'text' || what === 'message';
     if (text.length > LONGEST_BROUGHT || (isWords && isMasked(text))) return 'hidden';
     return { what: !isWords ? what : to && isToDo ? 'message' : 'text', to, via, text, messageId: first.message.id, writtenAt: first.message.at };
   }
@@ -347,7 +352,10 @@ const answer = (label: string, says: string, effect: AnswerEffect, more: Pick<Of
   ({ label, says, effect, confirm: asksTwice(effect), ...more });
 
 const eachOnce = (answers: OfferedAnswer[]): OfferedAnswer[] =>
-  answers.filter((one, index) => answers.findIndex(({ says }) => says.toLowerCase() === one.says.toLowerCase()) === index).slice(0, MOST.answers);
+  answers.filter((one, index) => answers.findIndex(({ says }) => says.toLowerCase() === one.says.toLowerCase()) === index);
+
+/** The last one weighs most. */
+const EFFECTS_BY_WEIGHT: readonly AnswerEffect[] = ['none', 'here', 'unsure', 'outside', 'final'];
 
 /** What the agent does by itself, in its own words. With the effect `none` it only waits. */
 function byItself(does: string, effect: AnswerEffect): OfferedDefault {
@@ -357,6 +365,12 @@ function byItself(does: string, effect: AnswerEffect): OfferedDefault {
     does: words, waits, effect, confirm: asksTwice(effect),
     says: waits ? `Your default is fine: ${ended(words)} Leave it so and ask again only when something changes.` : `Go with your default: ${words}`,
   };
+}
+
+/** What the rules read of it, as an item that was read has it. */
+function defaultOfRule(rule: NeedsOperatorItem): OfferedDefault | null {
+  const does = plainWords(rule.hasDefault ? rule.defaultAction : rule.defaultNote ?? '');
+  return does ? byItself(does, !rule.hasDefault ? 'none' : rule.reversible && !isDecisionItemSensitive(rule) ? 'here' : 'unsure') : null;
 }
 
 /** The default as every item of a card has it. One that only waits is none there. */
@@ -386,22 +400,50 @@ const NOBODY = /^(?:(?:the|your|an?|ai)\s+)*(?:agent|assistant|person|user|opera
 
 /** "Harbor Foods answered:", "The mail says:". The words below are not the agent's. */
 const SAID_BY_OTHERS = /^(?!i )[^:]{1,60}\b(?:answered|answers|said|says|replied|sent (?:me|us|you|back))\b[^:,]{0,30}: $/;
-const isReported = (words: string): boolean => REPORTED.test(words) || SAID_BY_OTHERS.test(words);
-/** 'Send Nora: "Hi Nora, ..."' */
-const HANDED_OVER = /^([^\n"\u201c\u201e\u00ab]{0,200}:)\s*["\u201c\u201e\u00ab]([^"\u201c-\u201f\u00ab\u00bb]{12,})["\u201c\u201d\u00bb][.)]?$/;
+function isReported(leadsUp: string): boolean {
+  const words = `${plainWords(leadsUp).toLowerCase()} `;
+  return REPORTED.test(words) || SAID_BY_OTHERS.test(words);
+}
 
-/** The text in these sentences of a message, without the words that hand it over. Null for what somebody else wrote. */
-function passage(text: string, sentences: readonly Span[]): string | null {
+/**
+ * The text in these sentences of a message, without the words that hand it over. Null for what somebody else wrote. `isAsk`:
+ * one of them asks the person to send it, so the text is what stands in quotation marks there, or it is not there.
+ */
+function passage(text: string, sentences: readonly Span[], isAsk: boolean): string | null {
   const cited = citedParts(text);
   const isCited = (one: Span) => cited.some((part) => touches(part, one));
   // A quotation or a block of code among other sentences is the text, and the others speak of it.
   const inside = sentences.filter(isCited);
   const [first, last] = inside.length && inside.length < sentences.length ? [inside[0], inside.at(-1)!] : [sentences[0], sentences.at(-1)!];
-  if (isReported(`${plainWords(text.slice(0, first.start).trimEnd().split('\n').at(-1)!).toLowerCase()} `)) return null;
+  if (isReported(lineAbove(text, first, isCited))) return null;
   const whole = wholeText(text.slice(first.start, last.end));
-  const [, lead, words] = HANDED_OVER.exec(whole) ?? [];
-  if (!lead) return whole;
-  return isReported(`${plainWords(lead).toLowerCase()} `) ? null : words.trim();
+  const inQuotes = [...whole.matchAll(IN_QUOTES)].map(({ index, 0: all, 1: words }) => ({ before: whole.slice(0, index), words: words.trim(), after: whole.slice(index + all.length) }));
+  const isSentence = (words: string) => /[.!?\u2026]$/.test(words) && words.split(/\s+/).length > 3;
+  const long = inQuotes.filter(({ words }) => words.split(/\s+/).length > 2);
+  const [only] = long.length === 1 ? long : inQuotes.length === 1 ? inQuotes : [];
+  const isHandedOver = only && only.before.trim() && !whole.includes('\n') &&
+    ((/:\s*$/.test(only.before) && /^[.)]?$/.test(only.after)) || (inQuotes.length === 1 && isSentence(only.words)));
+  if (!isAsk && !isHandedOver) return whole;
+  // 'Nora wrote "..."' says so without a colon.
+  return only && !isReported(`${only.before.replace(/:?\s*$/, '')}:`) ? only.words : null;
+}
+
+/** What stands in quotation marks: 'Send Nora: "Hi Nora, ..."' */
+const IN_QUOTES = /["\u201c\u201e\u00ab]([^"\u201c-\u201f\u00ab\u00bb]+)["\u201c\u201d\u00bb]/g;
+
+/** The words that lead up to a place. Of a quotation or a block of code they stand above all of it. */
+function lineAbove(text: string, place: Span, isCited: (one: Span) => boolean): string {
+  let end = text.lastIndexOf('\n', place.start - 1);
+  // The words on the same line, such as 'She wrote: "...'.
+  const beside = text.slice(end + 1, place.start);
+  if (beside.trim() && !isCited(place)) return beside;
+  for (; end >= 0; end = text.lastIndexOf('\n', end - 1)) {
+    const start = end === 0 ? 0 : text.lastIndexOf('\n', end - 1) + 1;
+    const line = { start, end };
+    if (text.slice(start, end).trim() && !(isCited(place) && isCited(line))) return text.slice(start, end);
+    if (start === 0) break;
+  }
+  return '';
 }
 
 const askFor = ({ what, to }: { what: keyof typeof BROUGHT_NAMES; to: string | null }): string => {

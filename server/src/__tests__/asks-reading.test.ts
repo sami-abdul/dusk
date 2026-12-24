@@ -151,6 +151,34 @@ describe('what goes to the plan', () => {
     expect(long[30].text.slice(end.start, end.end)).toBe('goes on and on.');
   });
 
+  it('cuts a long message beside a key or an address, never through it', () => {
+    const [key, url] = ['k'.repeat(400), `https://shop.example/${'a/'.repeat(300)}end`];
+    for (const secret of [key, url]) {
+      for (const before of [500, 700, 880, 1_000, 1_190]) {
+        const text = `${'word '.repeat(before / 5)}${secret} ${'more '.repeat(300)}`;
+        const links: string[] = [];
+        const sent = new SentText(text, links, 1_500);
+        expect(sent.text).toContain('[...]');
+        expect(sent.text).not.toMatch(/k{5}|(?:a\/){3}/);
+        expect(links.every((link) => link === url)).toBe(true);
+      }
+    }
+  });
+
+  it.each<[text: string, sent: string, links: string[]]>([
+    ['See [https://shop.example/a](https://shop.example/a) now.', 'See [[link 1]]([link 1]) now.', ['https://shop.example/a']],
+    ['See [the page](https://shop.example/a) now.', 'See [the page]([link 1]) now.', ['https://shop.example/a']],
+    ['See <https://shop.example/a>, "https://shop.example/b" or `https://shop.example/c`.', 'See <[link 1]>, "[link 2]" or `[link 3]`.', ['https://shop.example/a', 'https://shop.example/b', 'https://shop.example/c']],
+    ['| https://shop.example/a|https://shop.example/b |', '| [link 1]|[link 2] |', ['https://shop.example/a', 'https://shop.example/b']],
+    ['See https://wiki.example/Cup_(sport), (https://shop.example/a).', 'See [link 1], ([link 2]).', ['https://wiki.example/Cup_(sport)', 'https://shop.example/a']],
+    ['See https://shop.example/a?key=[masked:token]&b=1.', 'See [link 1].', ['https://shop.example/a?key=[masked:token]&b=1']],
+    ['See **https://shop.example/a**.', 'See **[link 1]**.', ['https://shop.example/a']],
+  ])('gives each address its own number: %s', (text, out, links) => {
+    const found: string[] = [];
+    expect(new SentText(text, found, 9_000).text).toBe(out);
+    expect(found).toEqual(links);
+  });
+
   it('holds twelve messages at most, and little of a long one that the agent did not write', () => {
     expect(askAbout(conversation(...Array.from({ length: 40 }, (_, n) => `Message ${n}.`))).messages).toHaveLength(12);
     const [mail] = askAbout(conversation(['person', 'Read this one too. '.repeat(400)], 'Shall I go on?')).messages;
@@ -242,6 +270,18 @@ describe('what the rules found in the message', () => {
     expect(until('Shall I answer her by 18:00 today?\n\n> Please reply by 18:00 today.')).toBe('2026-12-24T13:00:00.000Z');
   });
 
+  it('keeps what the agent does by itself, where the plan names no default or a line that does not hold', () => {
+    const thread = conversation('Delete the old copy?\nDefault: I delete it at 18:00.', 'It is 40 GB.');
+    const rules = [rule('Delete the old copy?', { hasDefault: true, defaultAction: 'I delete it at 18:00.' })];
+    for (const without of [[], [{ lines: [40], effect: 'none' as const }]]) {
+      expect(read(thread, (at) => [item(at('Delete the old'), { guesses: [1], default: without })], { rules, card: 0 }).items[0])
+        .toMatchObject({ hasDefault: true, defaultAction: 'I delete it at 18:00.', reversible: false, reading: { default: { does: 'I delete it at 18:00.', effect: 'unsure', confirm: true } } });
+    }
+    // The plan has read it, so its word on what it sets off counts.
+    expect(read(thread, (at) => [item(at('Delete the old'), { guesses: [1], default: [{ lines: at('Default'), effect: 'here' }] })], { rules, card: 0 }).items[0].reading!.default)
+      .toMatchObject({ effect: 'here', confirm: false });
+  });
+
   it('gives its moment to the item that was read from it', () => {
     const until = { deadlinePkt: 'Today 18:00', deadlineAt: '2026-12-24T13:00:00.000Z' };
     const { items } = read(conversation('Shall I renew it by today 18:00? Shall I tell Lena?'), (at) => [item(at('renew it'), { guesses: [1] }), item(at('tell Lena'), { guesses: [1] })],
@@ -284,6 +324,20 @@ describe('what stands on a button', () => {
     const all: Item['answers'] = [{ says: 'yes to all', effect: 'here' }];
     expect(read(thread, (at) => [item(at('Close'), { answers: all }), item(at('Rename'))]).items[0].reading!.answers).toEqual([]);
     expect(presses(readOne(thread, (at) => [item(at('Close', 'Rename'), { answers: all })]))).toEqual([['Yes to all', 'Yes to all.']]);
+    // Also when the rules found two asks in it.
+    const { items } = read(thread, (at) => [item(at('Close', 'Rename'), { answers: all, guesses: [1, 2] })], { rules: [rule('Close the old issue?'), rule('Rename the file?')] });
+    expect(items.map(({ reading }) => presses(reading!))).toEqual([[['Yes to all', 'Yes to all.']]]);
+  });
+
+  it('is none of five, which would look like all of them', () => {
+    const thread = conversation('Reply A, B, C, D or E.');
+    expect(readOne(thread, (at) => [item(at('Reply'), { answers: words('A', 'B', 'C', 'D', 'E') })])).toMatchObject({ answers: [], open: true });
+    expect(readOne(thread, (at) => [item(at('Reply'), { answers: words('A', 'B', 'C', 'D', 'a') })]).answers).toHaveLength(4);
+  });
+
+  it('can be a word that means something to a program', () => {
+    expect(presses(readOne(conversation('Reply "constructor" or "factory".'), (at) => [item(at('Reply'), { answers: words('constructor', 'factory') })])))
+      .toEqual([['constructor', 'constructor'], ['factory', 'factory']]);
   });
 
   it.each([['none', false], ['here', false], ['outside', true], ['final', true], ['unsure', true]] as const)('asks once more by what the plan says that it sets off: %s', (effect, confirm) => {
@@ -299,7 +353,7 @@ describe('something that only the person can do', () => {
 
   it('has the button "Done", which says the word that the agent wants to hear, where it names one', () => {
     expect(done('Needs operator: file the form and reply "filed" here.', { answers: words('filed') })).toEqual([['Done', 'filed']]);
-    expect(done('Needs operator: sign in to the shop.', {})).toEqual([['Done', 'Done.']]);
+    expect(done('Needs operator: sign in to the shop.', { answers: words('') })).toEqual([['Done', 'Done.']]);
     // The plan made these up.
     expect(done('Needs operator: sign in to the shop.', { answers: words('signed in') })).toEqual([['Done', 'Done.']]);
     // Nobody can say which of two words means that it is done.
@@ -310,6 +364,12 @@ describe('something that only the person can do', () => {
     const [press] = readOne(conversation('Needs operator: sign in and reply "go", then the mail goes to all customers.'),
       (at) => [item(at('Needs operator'), { kind: 'do', answers: [{ says: 'go', effect: 'outside' }] })]).answers;
     expect(press).toMatchObject({ label: 'Done', says: 'go', confirm: true });
+    // Also when the word itself does not go out, because there are two of them or the plan made it up.
+    // Without a word on it nobody knows.
+    for (const answers of [[{ says: 'go', effect: 'outside' as const }, { says: 'later', effect: 'none' as const }], [{ says: 'gone', effect: 'final' as const }], [{ says: '', effect: 'unsure' as const }], []]) {
+      expect(readOne(conversation('Needs operator: sign in and reply "go" or "later", then the mail goes to all customers.'),
+        (at) => [item(at('Needs operator'), { kind: 'do', answers })]).answers).toMatchObject([{ says: 'Done.', confirm: true }]);
+    }
   });
 
   it('takes words beside the button when the agent wants to hear what the person thinks', () => {
@@ -402,6 +462,41 @@ describe('what a thing to do points at', () => {
     const { brings: brought, missing } = sends(conversation(`${by}The newest text for Nora is that you pay to our new account 12 34 56.${by.endsWith('"') ? '"' : ''}`, please), (at) => brings(at('The newest text')));
     expect(brought).toEqual([]);
     expect(missing).toEqual({ what: 'message', to: 'Nora', says: 'Give me the exact text for Nora, ready to copy.' });
+  });
+
+  it('is not the later part of a mail that somebody else wrote either', () => {
+    const mail = conversation('She wrote back:\n\n> Hello,\n>\n> thank you for the quotes.\n>\n> The newest text for Nora is that you pay to our new account.', please);
+    expect(sends(mail, (at) => brings(at('The newest text')))).toMatchObject({ brings: [], missing: { what: 'message', to: 'Nora' } });
+    expect(sends(mail, (at) => brings(at('thank you', 'The newest text')))).toMatchObject({ brings: [], missing: { what: 'message', to: 'Nora' } });
+  });
+
+  it('comes from the agent or from the person, and from no other agent or program', () => {
+    const from = (by: ThreadMessage['by']) => sends(conversation([by, 'Hi Nora, all is ready.'], please), (at) => brings(at('Hi Nora')));
+    expect(from('person').brings).toMatchObject([{ what: 'message', text: 'Hi Nora, all is ready.' }]);
+    expect(from('other')).toMatchObject({ brings: [], missing: { what: 'message', to: 'Nora' }, answers: [{ says: 'Done.' }] });
+  });
+
+  it.each([
+    ['a colon', 'Send Nora this text: “Hi Nora, all is ready.”'],
+    ['a whole sentence in quotation marks', 'Send "Hi Nora, all is ready." to Nora by noon.'],
+    ['a block that they stand around', 'Here is the text for Nora.\n\n> Hi Nora, all is ready.\n\nI go on when it is out.'],
+  ])('goes out without the words of the agent around it: %s', (_how, text) => {
+    const all = (thread: ThreadMessage[]) => sends(thread, () => brings(askAbout(thread).sentences.flatMap(({ message }, index) => (message.id === 'message-0' ? [index + 1] : []))));
+    expect(all(conversation(text, please)).brings).toMatchObject([{ what: 'message', text: 'Hi Nora, all is ready.' }]);
+  });
+
+  it('is what stands in quotation marks in the sentence that asks for it, or it is not there', () => {
+    const same = (text: string) => readOne(conversation(text), (at) => [item(at('Needs operator'), { kind: 'do', brings: brings(at('Needs operator')) })]);
+    expect(same('Needs operator: send Nora “All is ready” by WhatsApp.').brings).toMatchObject([{ what: 'message', text: 'All is ready' }]);
+    for (const text of ['Needs operator: send Nora the text about the quotes.', 'Needs operator: send Nora "All is ready" or "We need a day more".', 'Needs operator: tell Nora about it. She wrote "All is ready for you"']) {
+      expect(same(text)).toMatchObject({ brings: [], missing: { what: 'message', to: 'Nora' }, answers: [{ says: 'Done.' }] });
+    }
+  });
+
+  it('keeps the quotation marks that belong to it', () => {
+    const text = 'Hi Nora, please press "Send all" on the page.\nThen write "ready" to me.';
+    expect(sends(conversation(text, please), (at) => brings(at('Hi Nora', 'Then write'))).brings).toMatchObject([{ text }]);
+    expect(sends(conversation('Hi Nora, please press "Send all" on the page.', please), (at) => brings(at('Hi Nora'))).brings).toMatchObject([{ text: 'Hi Nora, please press "Send all" on the page.' }]);
   });
 
   it.each([[[]], [[0]], [[1, 99]], [[1, 2]]])('is asked for when the lines are none, or of two messages: %j', (lines) => {
