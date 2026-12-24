@@ -321,6 +321,7 @@ describe('Updating under a login service', () => {
     fs.writeFileSync(path.join(folder, 'server/dist/index.js'), old);
     fs.mkdirSync(path.join(folder, 'data'));
     fs.writeFileSync(path.join(folder, 'my notes.txt'), 'mine');
+    fs.writeFileSync(path.join(folder, 'LICENSE'), 'The words it came with.\n');
     fs.mkdirSync(path.join(product.home, '.config/systemd/user'), { recursive: true });
     const service = path.join(product.home, '.config/systemd/user/inbox-by-hand.service');
     fs.writeFileSync(service, `[Service]\nExecStart=node "%h/my copy/server/dist/index.js"\n`.replace('%h', product.home));
@@ -337,6 +338,8 @@ describe('Updating under a login service', () => {
     expect(product.running(folder)?.url).toBe(`http://127.0.0.1:${product.port}`);
     expect(read(folder, 'README.md')).toBe('Version 2.\n');
     expect(read(folder, 'my notes.txt')).toBe('mine');
+    const kept = versions(folder).find((name) => name.endsWith('-built-here'))!;
+    expect(read(folder, '.versions', kept, 'LICENSE')).toBe('The words it came with.\n');
 
     const back = await product.run(folder, 'update', '--back', '--yes');
     expect(back.code).toBe(0);
