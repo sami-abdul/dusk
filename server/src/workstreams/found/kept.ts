@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { FoundWorkstream } from '../../types.js';
+import type { DismissedWorkstream, FoundWorkstream } from '../../types.js';
 import type { Work } from './facts.js';
 import { nameKey } from './names.js';
 import type { SortedWorkstream } from './rules.js';
@@ -11,25 +11,64 @@ import type { PlaceShare } from './shares.js';
  * nothing on the screen jumps because a look came to other words.
  */
 
-/** One workstream as it is stored. */
-export interface KeptWorkstream {
+/** The person's own threads, and where they work. What agents do for them is placed anew each time. */
+export interface Things {
+  threads: string[];
+  places: PlaceShare[];
+}
+
+/** What the person said of a workstream. It wins at every look. */
+export interface Given {
+  name?: string;
+  /** The ID of a group. */
+  group?: string;
+  pinned?: true;
+  context?: string;
+  /** The places that they moved here. Nobody else has those any more. */
+  brought?: PlaceShare[];
+  /** What has been its own since they took it out of the list, also once it is back. A look gives none of it to another one. */
+  own?: Things;
+  /** They made it or brought it back, so it is in the list also when a look finds nothing of it. */
+  stays?: true;
+  /** Nothing that the person did in it was later than `until`. */
+  dismissed?: Pick<DismissedWorkstream, 'why' | 'of' | 'at'> & { until: number };
+  /** When they wrote there again after they dismissed it as out of date. */
+  backSince?: string;
+}
+
+/** One workstream as it is stored: what the last look found, and what the person said. */
+export interface KeptWorkstream extends Things {
   id: string;
   name: string;
   namedBy: SortedWorkstream['namedBy'];
-  /** The ID of its group. */
+  /** The ID of the group that it was found in. */
   group: string;
-  /** The person's own threads. What agents do for them is placed anew each time. */
-  threads: string[];
-  places: PlaceShare[];
   /** The day when a look last found it. */
   seenAt: string;
   /** As it was last on the screen. Null for one that is not in the list any more, and has its ID again when it comes back. */
   shown: FoundWorkstream | null;
+  given?: Given;
 }
 
 export const newId = () => `work_${randomUUID().slice(0, 12)}`;
 /** What tells a place, or a part of it, from others. */
 export const placeKey = ({ id, part }: Pick<PlaceShare, 'id' | 'part'>): string => (part ? `${id}#${part.by}${part.text === null ? '' : `:${nameKey(part.text)}`}` : id);
+export const keysOf = ({ threads, places }: Things): string[] => [...threads, ...places.map(placeKey)];
+export const isTracker = ({ id }: Pick<PlaceShare, 'id'>) => !/^(?:repository|t3_project):/.test(id);
+
+const union = <T>(...all: (readonly T[] | undefined)[]) => [...new Set(all.flatMap((one) => one ?? []))];
+/** Each place once. All of it wins over a part. */
+export function joinPlaces(places: readonly PlaceShare[]): PlaceShare[] {
+  const kept = new Map<string, PlaceShare>();
+  for (const { id, part, ...more } of places) {
+    const known = kept.get(placeKey({ id, part }));
+    const [tasks, starts] = [union(known?.tasks, more.tasks), union(known?.starts, more.starts)];
+    kept.set(placeKey({ id, part }), {
+      id, part, ...(tasks.length ? { tasks } : {}), ...(known?.main || more.main ? { main: true } : {}), ...(starts.length ? { starts } : {}), ...(known?.given || more.given ? { given: true } : {}),
+    });
+  }
+  return [...kept.values()].filter(({ id, part }) => !part || !kept.has(id));
+}
 
 /** How much each thing says that two rows are one piece of work. A repository that several share says little. */
 const OWN_THREAD = 4;
@@ -40,35 +79,54 @@ const SHARED = 1;
 const SAME_NAME = 2;
 /** So much of a row has to be in a kept one at least. */
 const ENOUGH = 2;
+/** One that the person changed does not lose its row to one that they did not, and none loses a row that is mostly its own by their word. */
+const CHANGED = 1.5;
+const OWN = 1_000;
 
 type Row = Pick<SortedWorkstream, 'name' | 'threads' | 'places'>;
 
 /** The threads and places that say what a row is, and how much each of them does. */
-function signsOf(work: Work, { threads, places }: Pick<Row, 'threads' | 'places'>): Map<string, number> {
+export function signsOf(work: Work, { threads, places }: Things): Map<string, number> {
   const signs = new Map<string, number>();
   for (const ref of threads) {
     const thread = work.threads.get(ref);
     if (thread?.own) signs.set(ref, thread.settled ? CLOSED_THREAD : OWN_THREAD);
   }
-  for (const place of places) {
-    const isTracker = !['repository', 't3_project'].includes(work.places.get(place.id)?.kind ?? '');
-    signs.set(placeKey(place), place.part ? PART : isTracker || place.main ? WHOLE : SHARED);
-  }
+  for (const place of places) signs.set(placeKey(place), place.part ? PART : isTracker(place) || place.main ? WHOLE : SHARED);
   return signs;
+}
+export const sumOf = (signs: ReadonlyMap<string, number>, isCounted: (key: string) => boolean = () => true) => [...signs].reduce((sum, [key, weight]) => sum + (isCounted(key) ? weight : 0), 0);
+
+interface Matching<R> {
+  /** The ID of the group that a row was found in. */
+  groupOf: (row: R) => string | undefined;
+  /** Whether a row can be that one at all. */
+  may?: (row: R, one: KeptWorkstream) => boolean;
 }
 
 /** Finds for each row the kept one that it is, one to one, the best pairs first. */
-export function match<R extends Row>(work: Work, rows: readonly R[], kept: readonly KeptWorkstream[], groupOf: (row: R) => string | undefined): Map<R, KeptWorkstream> {
-  const having = Map.groupBy(kept.flatMap((one) => [...one.threads, ...one.places.map(placeKey)].map((ref) => ({ ref, one }))), ({ ref }) => ref);
-  const named = Map.groupBy(kept, ({ name }) => nameKey(name));
+export function match<R extends Row>(work: Work, rows: readonly R[], kept: readonly KeptWorkstream[], { groupOf, may = () => true }: Matching<R>): Map<R, KeptWorkstream> {
+  const having = Map.groupBy(kept.flatMap((one) => {
+    const own = new Set(one.given?.own ? keysOf(one.given.own) : []);
+    return [...new Set([...keysOf(one), ...own])].map((key) => ({ key, one, isOwn: own.has(key) }));
+  }), ({ key }) => key);
+  const named = Map.groupBy(kept.flatMap((one) => union([nameKey(one.name)], one.given?.name ? [nameKey(one.given.name)] : []).map((key) => ({ key, one }))), ({ key }) => key);
   const pairs = rows.flatMap((row) => {
-    const scores = new Map<KeptWorkstream, number>();
-    for (const [ref, weight] of signsOf(work, row)) for (const { one } of having.get(ref) ?? []) scores.set(one, (scores.get(one) ?? 0) + weight);
+    const signs = signsOf(work, row);
+    const scores = new Map<KeptWorkstream, { sum: number; own: number }>();
+    const add = (one: KeptWorkstream, sum: number, own = 0) => {
+      const held = scores.get(one) ?? { sum: 0, own: 0 };
+      scores.set(one, { sum: held.sum + sum, own: held.own + own });
+    };
+    // What a dismissed one shared with others says little: work of today there is not that one again.
+    for (const [key, weight] of signs) for (const { one, isOwn } of having.get(key) ?? []) add(one, isOwn || !one.given?.dismissed ? weight : SHARED, isOwn ? weight : 0);
     const group = groupOf(row);
     // A name alone finds one again whose thread is gone, but only in its own group.
-    for (const one of named.get(nameKey(row.name)) ?? []) if (scores.has(one) || one.group === group) scores.set(one, (scores.get(one) ?? 0) + SAME_NAME);
-    return [...scores].map(([one, score]) => ({ row, one, score }));
-  }).filter(({ score }) => score >= ENOUGH);
+    for (const { one } of named.get(nameKey(row.name)) ?? []) if (scores.has(one) || one.group === group) add(one, SAME_NAME);
+    const all = sumOf(signs);
+    return [...scores].filter(([one, { sum }]) => sum >= ENOUGH && may(row, one))
+      .map(([one, { sum, own }]) => ({ row, one, score: sum * (one.given ? CHANGED : 1) + (own > 0 && own * 2 >= all ? OWN : 0) }));
+  });
   const found = new Map<R, KeptWorkstream>();
   const taken = new Set<KeptWorkstream>();
   // One that is in the list goes before one that left it.
