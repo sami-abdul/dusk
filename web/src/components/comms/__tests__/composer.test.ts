@@ -234,6 +234,21 @@ describe('words whose field is gone', () => {
     expect([noticeIn(view), readDraftText(answer).text]).toEqual([null, 'Wednesday is better']);
   });
 
+  it('keeps the changes to a draft that stood alone on its channel, in the conversation that opens instead', async () => {
+    const asked = message('asked-in-slack', 30);
+    const mail = (id: string, minutesAgo: number) => draft({ id, contact: 'Mira Holt', channel: 'Email', threadId: 'thread-mail', minutesAgo });
+    const alone = mail('alone', 10);
+    await open([asked, alone], 'open', 'Email');
+    writeDraftText(alone, 'Saturday is better');
+    // Not while it waits, nor while the one after it offers them
+    expect(noticeIn(await open([asked, alone], 'open', 'Slack'))).toBeNull();
+    expect(noticeIn(await open([asked, mail('alone-again', 1)], 'open', 'Slack'))).toBeNull();
+    const view = await open([asked], 'open', 'Slack');
+    expect(wordsOf(noticeIn(view))).toContain('Saturday is better');
+    await press(withData(noticeIn(view), 'data-use-left'));
+    expect([noticeIn(view), readReply(asked)]).toEqual([null, 'Saturday is better']);
+  });
+
   it('leaves them to a draft that only moved to another channel', async () => {
     const asked = message('asked-here', 30);
     const moved = draft({ id: 'moved', contact: 'Mira Holt', channel: 'Slack' });

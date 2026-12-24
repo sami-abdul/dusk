@@ -387,13 +387,18 @@ describe('linked mail and chat', () => {
   });
 
   it('keeps whoever I answered on the list when the clock of the account is ahead', async () => {
-    const { sync, submit, connect, review, read } = await fixture();
+    const { store, sync, submit, connect, review, read } = await fixture();
     const ts = (Date.now() / 1000 + 90).toFixed(6);
     read.mockImplementation(url => url.includes('channel=D1')
       ? { status: 200, body: { ok: true, messages: [{ user: 'U2', text, ts }] } } : fakeRead(url));
     await connect('slack');
     await sync.syncNow(false);
     const sent = await review('slack');
+    // The moment of an Archive stays too: an answer that comes after it must not look older
+    store.updateCommsState(sent.commsId, 'archived');
+    await sync.syncNow(false);
+    expect(Date.parse(store.getCommsById(sent.commsId)!.updatedAt)).toBeLessThanOrEqual(Date.now());
+    store.updateCommsState(sent.commsId, 'needs_reply');
     expect((await submit('slack', 'send', sent)).json()).toMatchObject({ sent: true });
     await sync.syncNow(false);
     const { conversation } = findCommsPerson(sync.buildSnapshot().people!, sent.commsId)!;

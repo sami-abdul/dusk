@@ -18,6 +18,12 @@ const mira = chat({ id: 'mira', contact: 'Mira Holt', lines: [[2 * HOUR, 'me', '
 const tom = draft({ id: 'tom', contact: 'Tom Becker' });
 const eli = draft({ id: 'eli', contact: 'Eli Novak' });
 
+/** A chat in a linked account that was closed: by an answer from here, or by Archive. */
+const closed = (id: string, contact: string, minutesAgo: number, answered: boolean) => chat({
+  id, contact, channel: 'Slack', conversationKey: `D-${contact}`, lines: [[HOUR, 'them', 'Does Thursday work?']], state: 'archived', updatedAt: ago(minutesAgo),
+  linkedReply: { connectorId: 'slack', generation: 1, recipient: contact, subject: 'x', ...(answered ? { answer: { text: 'Yes', at: ago(minutesAgo) } } : {}) },
+});
+
 afterEach(() => void vi.unstubAllGlobals());
 
 function drawn(items: CommsItem[], { phone = false, more = {}, ...props }: Partial<ComponentProps<typeof CommsView>> & {
@@ -64,6 +70,12 @@ describe('the Comms screen', () => {
     expect(markup).toContain('data-comms-id="mira"');
   });
 
+  it('offers the next person once the open one was answered from here, also under All', () => {
+    const kim = chat({ id: 'kim', contact: 'Kim Lund', lines: [[3 * HOUR, 'them', 'Any news?']] });
+    const offered = (first: CommsItem) => drawn([first, kim], { initialTab: 'all' }).markup.match(/data-open-next[^>]*>[\s\S]*?(Next: \w+)/)?.[1];
+    expect([offered(closed('answered', 'Dana Reyes', 5, true)), offered(dana)]).toEqual(['Next: Kim', undefined]);
+  });
+
   it('says when the messages were last checked, and when the server is away', () => {
     expect(drawn([dana], { more: { syncedAt: ago(5) } }).markup).toMatch(/Last checked [^<]*5/);
     const away = drawn([dana], { offline: true, more: { syncedAt: ago(5) } }).markup;
@@ -108,19 +120,22 @@ it('lists in the panel what a summary lists, so it agrees with its own status li
 
 it('finds whoever was answered in the search over everything, and nobody who was put away', () => {
   installBrowser();
-  const closed = (id: string, contact: string, minutesAgo: number, answered: boolean) => chat({
-    id, contact, channel: 'Slack', conversationKey: `D-${contact}`, lines: [[HOUR, 'them', 'Does Thursday work?']], state: 'archived', updatedAt: ago(minutesAgo),
-    linkedReply: { connectorId: 'slack', generation: 1, recipient: contact, subject: 'x', ...(answered ? { answer: { text: 'Yes', at: ago(minutesAgo) } } : {}) },
-  });
   // Archive names the last message of a chat, and an answer from before goes with it
   const snapshot = snapshotOf([closed('answered', 'Dana Reyes', 40, true), closed('answered-before', 'Mira Holt', 40, true), closed('put-away', 'Mira Holt', 5, false)], { trackers: [], recentAudit: [] });
+  // Of a person with many conversations the snapshot names only the newest ones
+  const cut = {
+    ...snapshot,
+    people: snapshot.people!.map((person) => ({ ...person, conversations: person.conversations.filter(({ itemId }) => itemId !== 'answered-before') })),
+  };
   const nothing = () => {};
-  const markup = renderToStaticMarkup(
-    <FluidProvider>
-      <CommandPalette open snapshot={snapshot} onClose={nothing} onNavigate={nothing} onSelectCard={nothing} onSelectComms={nothing} onSyncNow={nothing} />
-    </FluidProvider>
-  );
-  expect(['answered', 'answered-before', 'put-away'].filter((id) => markup.includes(`data-palette-result="${id}"`))).toEqual(['answered']);
+  for (const shown of [snapshot, cut]) {
+    const markup = renderToStaticMarkup(
+      <FluidProvider>
+        <CommandPalette open snapshot={shown} onClose={nothing} onNavigate={nothing} onSelectCard={nothing} onSelectComms={nothing} onSyncNow={nothing} />
+      </FluidProvider>
+    );
+    expect(['answered', 'answered-before', 'put-away'].filter((id) => markup.includes(`data-palette-result="${id}"`))).toEqual(['answered']);
+  }
 });
 
 describe('what an empty place says', () => {

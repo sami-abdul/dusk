@@ -91,7 +91,7 @@ export function ConversationColumn({
     <Button type="button" variant="ghost" trailingIcon={ArrowRight} data-waits-elsewhere className={aside} onClick={() => onOpenThread(elsewhere)}>
       {`${name} waits ${onChannel(elsewhere.channel)}`}
     </Button>
-  ) : next && (place < 0 || status !== 'open') ? (
+  ) : next && (place < 0 || status !== 'open' || (answeredAt !== null && thread.drafts.length === 0)) ? (
     <Button type="button" variant="ghost" trailingIcon={ArrowRight} data-open-next className={aside} onClick={() => onOpenPerson(next)}>
       {`Next: ${shortName(next)}`}
     </Button>

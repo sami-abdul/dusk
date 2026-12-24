@@ -103,7 +103,9 @@ export function Composer({
   // Words whose field went away: a reply that nobody waits for now, or a draft that closed elsewhere.
   // Of someone who is gone this is the last look, and nothing waits there any more
   const waiting = useMemo(() => (status === 'gone' ? NO_DRAFTS : waitingDrafts(person)), [person, status]);
-  const place = `${person.workspace}:${thread.key}`;
+  // A draft without a conversation closes with its place, and another conversation opens. Its words are kept for all of them
+  const alone = `${person.workspace}:${person.id}`;
+  const place = thread.entries.length === 0 ? alone : `${person.workspace}:${thread.key}`;
   const openDraft = choice?.kind === 'draft' ? choice.item : null;
   useEffect(() => {
     if (!openDraft) return;
@@ -113,7 +115,12 @@ export function Composer({
   }, [place, openDraft]);
   // A draft that was all there was stands below as it last looked
   const shownId = status === 'gone' ? thread.drafts[0]?.conversation.itemId ?? null : null;
-  const opened = [...(openedDrafts.get(place)?.values() ?? [])].reverse();
+  const openedIn = (where: string) => [...(openedDrafts.get(where)?.values() ?? [])].reverse();
+  // A draft that waits in another conversation can have taken the place of an old one, and offers its words there
+  const waitsElsewhere = new Set(person.conversations
+    .filter(({ itemId }) => waiting.has(itemId) && !choices.some(({ item }) => item.id === itemId))
+    .map(({ channel }) => channel));
+  const opened = [...(place === alone ? [] : openedIn(place)), ...openedIn(alone).filter(({ channel }) => !waitsElsewhere.has(channel))];
   const left = leftReply(thread, choices) ?? leftFromDrafts(opened, choices, waiting, shownId);
   const field = choice && choice.kind !== 'draft' ? choice : choices.find(({ kind }) => kind !== 'draft') ?? null;
   const fieldMayBeOut = useSyncExternalStore(subscribeReplyLocks, () => field !== null && mayBeOut(field), () => false);
