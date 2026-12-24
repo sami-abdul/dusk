@@ -23,7 +23,7 @@ export const start = Date.parse('2026-12-01T09:00:00.000Z');
 export const at = (minute: number) => new Date(start + minute * 60_000).toISOString();
 export const NEEDS = (ask: string) => `Ready for you.\n\nNEEDS YOU\nNeeds operator: ${ask}\nDefault: wait`;
 
-type Said = { id: string; role: 'user' | 'assistant'; text: string; createdBy: string; createdAt: string; updatedAt: string; streaming: boolean };
+type Said = { id: string; role: 'user' | 'assistant'; text: string; createdBy: string; createdAt: string; updatedAt: string; streaming: boolean; runId: string };
 type Command = { type: string; commandId: string; messageId: string; threadId: string; text: string };
 
 /**
@@ -35,7 +35,7 @@ type Command = { type: string; commandId: string; messageId: string; threadId: s
 export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   const token = randomUUID();
   const messages: Said[] = [];
-  const runs: { id: string; status: string; startedAt: string; userMessageId: string | null }[] = [];
+  const runs: { id: string; status: string; startedAt: string | null; userMessageId: string | null }[] = [];
   const taken = new Map<string, number>();
   let finish = () => {};
   let minute = 0;
@@ -60,6 +60,8 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     silent: false,
     /** The agent works on what it is sent until it writes something. */
     works: false,
+    /** The agent is in the middle of a run, whatever it writes. What it is sent waits until that is over. */
+    busy: false,
     title: 'Header colour', updatedAt: at(0), archivedAt: null as string | null,
     /** What the session may do, as the code it was paired with allows. */
     scopes: ['orchestration:read', 'orchestration:operate'],
@@ -70,9 +72,11 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   };
   const say = (role: Said['role'], text: string, { id: messageId = randomUUID() as string, by = role === 'user' ? 'user' : 'agent' } = {}) => {
     const now = at(++minute);
-    messages.push({ id: messageId, role, text, createdBy: by, createdAt: now, updatedAt: now, streaming: false });
-    if (role === 'user') runs.push({ id: 'run-' + minute, status: state.works ? 'running' : 'completed', startedAt: now, userMessageId: messageId });
-    else for (const run of runs) run.status = 'completed';
+    if (role === 'user') {
+      runs.push({ id: 'run-' + minute, status: state.busy ? 'queued' : state.works ? 'running' : 'completed', startedAt: state.busy ? null : now, userMessageId: messageId });
+    } else if (!state.busy) for (const run of runs) run.status = 'completed';
+    const run = role === 'user' ? runs.at(-1)! : runs.findLast((one) => one.startedAt)!;
+    messages.push({ id: messageId, role, text, createdBy: by, createdAt: now, updatedAt: now, streaming: false, runId: run.id });
     state.updatedAt = now;
     return messageId;
   };
@@ -253,8 +257,8 @@ esac
   cleanup.push(close);
   const post = async (url: string, payload: object) => {
     const res = await app.inject({ method: 'POST', url, payload });
-    const { error, repeat, mayHaveArrived, ok, keptOpen, allResolved, askSuperseded, dispatchFailedBeforeDelivery, dispatchedMessage } = res.json();
-    return { status: res.statusCode, error, repeat, mayHaveArrived, ok, keptOpen, allResolved, askSuperseded, dispatchFailedBeforeDelivery, dispatchedMessage };
+    const { error, repeat, mayHaveArrived, ok, keptOpen, allResolved, askSuperseded, dispatchFailedBeforeDelivery, dispatchedMessage, messageId } = res.json();
+    return { status: res.statusCode, error, repeat, mayHaveArrived, ok, keptOpen, allResolved, askSuperseded, dispatchFailedBeforeDelivery, dispatchedMessage, messageId };
   };
   const online = () => vi.waitFor(async () => {
     await app.inject({ method: 'POST', url: '/api/environments/probe-all' });
