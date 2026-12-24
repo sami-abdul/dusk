@@ -1,5 +1,5 @@
 import type { CommsOpenPoint } from '@dusk/shared';
-import type { ComponentProps } from 'react';
+import { act, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from '@/components/CommandPalette';
@@ -7,10 +7,12 @@ import { CommsView } from '@/components/CommsView';
 import { AboutPanel } from '@/components/comms/AboutPanel';
 import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
 import { computeRailBadges } from '@/lib/badges';
+import { lockReply, readReplyLock } from '@/lib/comms-reply-lock';
+import { readReply, writeReply } from '@/lib/comms-typed';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { CommsItem } from '@/lib/types';
 import { ago, chat, DAY, directoryOf, draft, draftCard, HOUR, NOW, snapshotOf } from '@/lib/__tests__/comms-builders';
-import { installBrowser } from './harness';
+import { installBrowser, mount } from './harness';
 
 const dana = chat({ id: 'dana', contact: 'Dana Reyes', lines: [[30, 'them', 'Does Thursday work?']] });
 const danaMail = chat({ id: 'dana-mail', contact: 'Dana Reyes', channel: 'Outlook', lines: [[HOUR, 'them', 'The invoice is attached.']] });
@@ -87,6 +89,19 @@ describe('the Comms screen', () => {
     expect(quiet.markup).toContain('See everyone (1)');
     // Before it is known whether an account is connected it claims nothing
     expect(drawn([]).markup).toContain('data-comms-empty="asking"');
+  });
+
+  it('settles a reply that was marked as not sure after the state that shows it, though no message came since', async () => {
+    installBrowser();
+    const answered = chat({ id: 'dana', contact: 'Dana Reyes', lines: [[30, 'them', 'Does Thursday work?'], [1, 'me', 'It does.']] });
+    writeReply(answered, 'It does.');
+    const state = snapshotOf([answered]);
+    const show = (snapshot: typeof state) => () => CommsView({ snapshot, workspaceFilter: 'all', onSnapshot: () => {}, nowMs: NOW });
+    const screen = await mount(show(state));
+    await act(async () => void lockReply('dana', ago(1)));
+    await screen.again(show({ ...state, syncedAt: ago(0) }));
+    expect([readReply(answered), readReplyLock('dana')]).toEqual(['', null]);
+    await screen.unmount();
   });
 
   it('draws three hundred people at once in little markup', () => {
