@@ -37,7 +37,7 @@ Dusk prints its address and runs until you press `Ctrl+C` or close the terminal.
 `sh ~/dusk/scripts/install.sh` does this for you. After a build by hand, stop the `pnpm start` you ran and type:
 
 ```bash
-sh ~/dusk/scripts/keep-running.sh install
+sh ~/dusk/scripts/keep-running.sh start
 ```
 
 On a Mac this writes a launchd agent, on Linux a systemd unit of your user. Neither needs `sudo`. It starts Dusk when you log in and again when it stops. On Linux run `loginctl enable-linger` once if Dusk should go on after you log out.
@@ -46,10 +46,14 @@ A Mac lists it in System Settings, General, **Login Items**, by the name of the 
 
 It keeps the `node` and the `PATH` of the terminal you typed it in, so type it again after you change Node.js. It never replaces a file it did not write. `--name <name>` gives it another name than `command-inbox`.
 
+`stop` takes the file away again, so Dusk stays off until you type `start`, also when you log in. `status` says how it is now.
+
 ```bash
+sh ~/dusk/scripts/keep-running.sh stop
 sh ~/dusk/scripts/keep-running.sh status
-sh ~/dusk/scripts/keep-running.sh uninstall
 ```
+
+Dusk's messages also say `install` and `uninstall`. They do the same as `start` and `stop`.
 
 ## More about updates
 

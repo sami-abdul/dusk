@@ -7,7 +7,7 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useMachines } from '@/hooks/use-machines';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
 import { useAgainWhenBack } from '@/lib/away';
-import { isRead } from '@/lib/machines';
+import { isConnecting, isRead } from '@/lib/machines';
 import { spring } from '@/lib/springs';
 import { agreedPlan } from '../tidying/plans';
 import type { Saver } from '../whatsapp/WhatsAppSetupRow';
@@ -387,7 +387,8 @@ export function OnboardingFlow({
     } else if (main.kind === 'reload') now.reload();
     else if (main.kind !== 'wait') go(to);
   }, [go]);
-  const pressEnded = plan.main.kind !== 'wait';
+  // It runs for as long as a machine connects, also while the button already offers another one.
+  const pressEnded = plan.main.kind !== 'wait' && !machines.machines?.some(isConnecting);
   const allConnected = plan.main.kind === 'continue';
   useEffect(() => {
     // Leaving the screen while machines connect is a choice of its own, and nothing moves after it.
