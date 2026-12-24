@@ -306,7 +306,8 @@ describe('Disconnect', () => {
     dusk.pass(56 * MINUTE);
     const renewal = held();
     const { jira } = dusk.companies;
-    jira.odd = { wait: (part) => (part === 'token' ? renewal.until : undefined) };
+    // The company answers in the order it was asked, so it renews the session and then hears of the Disconnect.
+    jira.odd = { wait: (part) => (part === 'token' || part === 'revoke' ? renewal.until : undefined) };
     const check = browser.ask('POST', '/api/connectors/jira/probe');
     await vi.waitFor(() => expect(jira.count('POST /token')).toBe(2));
     const answer = browser.disconnect('jira');
@@ -318,6 +319,26 @@ describe('Disconnect', () => {
     await check;
     expect(jira.sessions).toHaveLength(2);
     expect(jira.liveSessions).toHaveLength(status ? 1 : 0);
+    expect((await browser.connector('jira')).status).toBe('disconnected');
+    expect(signInCards()).toEqual([]);
+  });
+
+  it('while a renewal is on its way, and the company hears of the Disconnect first: it brings none', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    await browser.signIn('jira');
+    dusk.pass(56 * MINUTE);
+    const renewal = held();
+    const { jira } = dusk.companies;
+    jira.odd = { wait: (part) => (part === 'token' ? renewal.until : undefined) };
+    const check = browser.ask('POST', '/api/connectors/jira/probe');
+    await vi.waitFor(() => expect(jira.count('POST /token')).toBe(2));
+    const answer = browser.disconnect('jira');
+    await vi.waitFor(() => expect(jira.liveSessions).toEqual([]));
+    renewal.release();
+    expect((await answer).body).toMatchObject({ remoteRevoked: true, note: null });
+    await check;
+    expect(jira.sessions).toHaveLength(1);
     expect((await browser.connector('jira')).status).toBe('disconnected');
     expect(signInCards()).toEqual([]);
   });

@@ -81,6 +81,7 @@ Dusk needs none of these. It uses the ones it finds in their places and says not
 | `watch` | The state of the `t3-watch` monitor | `~/Projects/t3-watch/bin/t3-watch.js` | `t3WatchEntry` |
 | `vault` | Conversations, sign-in state and media from a local vault | the folder you name | `vaultDir` |
 | `voice` | [Dictation](features.md#dictation) | `voice/.venv` in Dusk's folder, which `uv` makes | none |
+| `lanes` | A choice between "min lane" and "max lane" in the reply field, for agents that know the two words | `~/.config/wattson-t3` | `wattsonDir` |
 
 On a computer with the `t3-history` command from the `wattson-t3` kit, Dusk reads the threads of this computer with it. `t3HistoryBin` names the command when it is not in the kit's folder. Everywhere else the threads come through T3's own interface.
 

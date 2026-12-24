@@ -137,9 +137,10 @@ export default async function run(report, { repo, out, home, temp }) {
     }
   }, { needs: [engines, fresh] });
 
-  const told = 'Tell it the address for other devices';
+  const told = 'Tell it an address of your own';
   await report.point(told, async () => {
-    const said = await typeBlock('Access from another machine', 1);
+    const [[tell]] = readme(path.join(repo, 'docs', 'access.md')).commandsOf('An address of your own');
+    const said = await type(tell);
     check(await answers(), `It does not answer.\n${said}`);
     return said;
   }, { needs: again });

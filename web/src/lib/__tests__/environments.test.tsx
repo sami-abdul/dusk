@@ -15,7 +15,8 @@ import {
 } from '@/components/onboarding/__tests__/harness';
 import { Tabs } from '@/components/ui/tabs';
 import { MACHINES_MOVING_MS } from '@/hooks/use-machines';
-import { clearAllScopedDrafts, hasUnsentComposerInput, writeCardDraft } from '@/lib/draft-store';
+import { api } from '@/lib/api';
+import { clearAllScopedDrafts, hasUnsentComposerInput, sha256Hex, writeCardDraft } from '@/lib/draft-store';
 import type { MachineList, Machine, Source } from '@/lib/environments-api';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { unreachable } from '@/lib/reach';
@@ -52,7 +53,7 @@ const REVOKE = "To end Dusk's access there too, open Settings, Sharing & access 
 describe('Connections', () => {
   const http = vi.fn<typeof fetch>();
   /** What the server says, and what it was asked to do. */
-  let state: { machines: SetupMapMachine[]; list: MachineList };
+  let state: { machines: SetupMapMachine[]; list: MachineList; tailscale?: boolean };
   let asked: string[];
 
   beforeEach(() => {
@@ -63,7 +64,7 @@ describe('Connections', () => {
     state = { machines: [here, paired, attic, asleep], list: listOf(laptop, studio) };
     http.mockImplementation(async (url, init) => {
       const name = `${init?.method ?? 'GET'} ${String(url).replace('/api/environments', '')}`;
-      if (name === 'GET /setup-map') return reply(setupMap(state.machines));
+      if (name === 'GET /setup-map') return reply(setupMap(state.machines, false, state.tailscale));
       if (name === 'GET ') return reply(state.list);
       asked.push(`${name} ${String(init?.body ?? '')}`);
       if (name === 'POST /connect') {
@@ -114,6 +115,13 @@ describe('Connections', () => {
     expect(html).toContain('aria-label="Connect, Laptop"');
     expect(html).not.toContain('class="env-route"');
     expect(html).not.toMatch(/\d+ links?\b/);
+  });
+
+  it('offers a look through Tailscale only where Tailscale is on', async () => {
+    const button = 'Look for more through Tailscale';
+    expect((await open()).markup()).toContain(button);
+    state.tailscale = false;
+    expect((await open()).markup()).not.toContain(button);
   });
 
   it('connects a machine from its row, follows it, and then shows its settings', async () => {
@@ -450,7 +458,8 @@ describe('a card from another machine', () => {
       await type(box(page), ' Blue, please. ');
       await send(page);
       expect(sent).toEqual([expect.objectContaining({ url: '/api/cards/@workstation-alpha/shared/first-ask/reply',
-        message: 'Blue, please.', expectedAskMessageId: 'second-ask', markDone: true, clientRequestId: expect.any(String) })]);
+        message: 'Blue, please.', expectedAskMessageId: 'second-ask', expectedTextHash: sha256Hex('Choose a colour'), markDone: true,
+        clientRequestId: expect.any(String) })]);
       expect(shown).toHaveBeenCalledWith(answered.snapshot);
       // The card closes and the next one opens, so the notice is what the person sees.
       expect(told.mock.calls.map(([title]) => title)).toEqual(['Reply sent to Studio']);
@@ -660,6 +669,23 @@ describe('a card from another machine', () => {
       expect(sent.map(({ expectedItems }) => expectedItems)).toEqual(['use red', 'use green']
         .map((defaultAction) => [expect.objectContaining({ ask: 'Choose a colour', defaultAction })]));
       expect(page.markup()).toContain('Reply sent to Studio.');
+    });
+
+    it('look again when the server says that the question changed, and send the text for what is read then', async () => {
+      const asks = (about: string) => askCard({}, { body: about + '\n\nChoose a colour' });
+      const [before, after] = [asks('It is for the shop.'), asks('It is for the other shop.')];
+      const says = 'The agent changed this question. Read it again, then answer.';
+      const { page, sent, now, shown } = await opened([json({ error: says, repeat: false, mayHaveArrived: false }, 409),
+        json(taken({ ...after, status: 'done' }))], before);
+      vi.spyOn(api, 'getSnapshot').mockResolvedValue(taken(after).snapshot as never);
+      shown.mockImplementation(({ cards: [card] }: DashboardSnapshot) => { now.card = card; now.redraw(); });
+      await type(box(page), 'Blue');
+      await send(page);
+      expect(page.markup()).toContain('It is for the other shop.');
+      expect(page.markup()).toContain(says);
+      expect(box(page)).toMatchObject({ value: 'Blue', readOnly: false });
+      await send(page, 'Send again');
+      expect(sent.map(({ message, expectedTextHash }) => [message, expectedTextHash])).toEqual([before, after].map(({ body }) => ['Blue', sha256Hex(body)]));
     });
 
     it.each([
