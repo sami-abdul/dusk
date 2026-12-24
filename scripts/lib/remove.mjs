@@ -18,11 +18,14 @@ const KEPT = /^(command-inbox\.sqlite.*|vapid\.json|running\.json.*|connectors|u
 const namesIn = (folder) => (fs.existsSync(folder) ? fs.readdirSync(folder) : []);
 const settingsFiles = () => settingsFolders().flatMap((folder) => SETTINGS.map((name) => path.join(folder, name))).filter((file) => fs.existsSync(file));
 
-/** The files that came with this copy, those of them that were changed, and why the code has to stay, if it has to. */
+/**
+ * The files that came with this copy, those of them that were changed, and why the code has to stay, if it
+ * has to. `git` says that the repository in the folder came with it too, and is not one a person made there.
+ */
 async function codeOf(p) {
   if (isCheckout(p.root)) {
     const stays = await onlyHere(p.root);
-    return { came: stays ? [] : await followedFiles(p.root), changed: [], stays };
+    return { came: stays ? [] : await followedFiles(p.root), changed: [], stays, git: true };
   }
   const version = currentVersion(p);
   const was = await changedInArchive(p.root, version && folderOf(p, version));
@@ -75,7 +78,7 @@ function deleteFrom(p, code) {
   for (const at of [p.versions, `${p.data}.restoring`, `${p.data}.restoring.part`, ...MADE.map((name) => path.join(p.root, name))]) drop(at, true);
   if (code.stays) return;
   removeFiles(p.root, code.came);
-  drop(path.join(p.root, '.git'), true);
+  if (code.git) drop(path.join(p.root, '.git'), true);
   if (!removeEmpty(p.root) && !namesIn(p.root).length) drop(p.root, true);
 }
 

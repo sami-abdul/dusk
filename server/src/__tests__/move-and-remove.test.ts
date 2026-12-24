@@ -292,6 +292,23 @@ describe('Removing', () => {
     expect(fs.readdirSync(product.home).filter((name) => !name.startsWith('.'))).toEqual(['Library']);
   });
 
+  it('leaves the git repository alone that a person made in an unpacked copy, which is updated like any other', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    const mine = (...args: string[]) => git(folder, '-c', 'user.name=Dana Reyes', '-c', 'user.email=dana@example.test', ...args);
+    mine('init', '--quiet');
+    mine('add', '--all');
+    mine('commit', '--quiet', '-m', 'As it came');
+    const commit = mine('rev-parse', 'HEAD');
+    await product.works(folder, 'install', '--yes');
+    product.release(2);
+    await product.works(folder, 'update', '--yes');
+    expect(read(folder, 'README.md')).toBe('Version 2.\n');
+    expect(await product.works(folder, 'remove', '--yes', '--keep-nothing')).toContain(`These files did not come with Small and are still in ${folder}:\n  .git\n`);
+    expect(fs.readdirSync(folder)).toEqual(['.git']);
+    expect(mine('rev-parse', 'HEAD')).toBe(commit);
+  });
+
   it('keeps an inbox that is only in backups, and settings that another copy uses', async (t) => {
     const product = await begin(t, 'Linux');
     const folder = product.get('archive');

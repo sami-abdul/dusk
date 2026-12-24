@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /*
- * Runs parts of the checks and writes what happened to a folder, one small file per part.
+ * Runs parts of the checks on the folder it is called in, which can be an unpacked archive, and writes
+ * what happened to another folder, one small file per part.
  *
  *   [MACHINE=<name>] node scripts/ci/run-part.mjs <folder> <part> [<part> ...]
  *
@@ -23,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { faults, share, shortText, uiFaults, withSecondTry } from './answer.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(here, '../..');
+const root = process.cwd();
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'checks-'));
 const { MACHINE } = process.env;
 

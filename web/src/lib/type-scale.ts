@@ -65,7 +65,7 @@ const typeScale = Object.fromEntries(
 // tailwind-merge reads them as font-size / line-height (a bare `text-caption`
 // would be taken for a color and dropped next to `text-muted-foreground`).
 // Literal strings on purpose: Tailwind only generates classes it can read in
-// source. Written by scripts/generate-type-scale.mjs, do not edit by hand.
+// source. Written by a script of Fluid Functionalism, do not edit by hand.
 // <generated:type-classes>
 const typeClasses = {
   default: {

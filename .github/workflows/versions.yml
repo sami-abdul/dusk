@@ -62,7 +62,8 @@ jobs:
         working-directory: ${{ matrix.folder && format('{0}/{1}', runner.temp, matrix.folder) || '.' }}
         env:
           MACHINE: ${{ matrix.id }}
-        run: node scripts/ci/run-part.mjs "$RUNNER_TEMP/results" install types build start packages/shared web server
+        # An archive does not hold this script.
+        run: node "$GITHUB_WORKSPACE/scripts/ci/run-part.mjs" "$RUNNER_TEMP/results" install types build start packages/shared web server
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

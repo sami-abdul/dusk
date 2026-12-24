@@ -1,13 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import webpush from 'web-push';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-/* What scripts/t3-check and the rig can get wrong without a T3: what they call lost, an alert, a job. */
+/* What scripts/t3-check can get wrong without a T3: what it calls lost, an alert, a job. */
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts');
 const load = (file: string) => import(new URL(`../../../scripts/${file}`, import.meta.url).href);
@@ -15,9 +12,6 @@ const { Scene } = await load('t3-check/lib/scene.mjs');
 const { Watch } = await load('t3-check/lib/watch.mjs');
 const { JOBS, lines, setupOf, setups, verdict } = await load('t3-check/lib/jobs.mjs');
 const { question } = await load('lib/github.mjs');
-const { openAlert, subscription } = await load('t3-rig/lib/alerts.mjs');
-const { fetchT3 } = await load('t3-rig/lib/fetch.mjs');
-const { Rig } = await load('t3-rig/lib/rig.mjs');
 
 /** A rig with one thread, "Paint the door" on Studio, that Dusk shows as `shown` says. */
 async function oneThread(shows = 'card') {
@@ -167,15 +161,6 @@ describe('the alerts of a thread', () => {
     alerts.push(alert({}), alert({}));
     expect(scene.alertFaults()).toHaveLength(1);
   });
-
-  it('can be read as Dusk sends them', () => {
-    const wanted = subscription();
-    const said = { title: 'Paint the door', body: 'Say yes or no. ✓' };
-    const { body } = webpush.generateRequestDetails(wanted.body, JSON.stringify(said), {
-      vapidDetails: { subject: 'mailto:dana@example.test', ...webpush.generateVAPIDKeys() },
-    });
-    expect(openAlert(body, wanted)).toEqual(said);
-  });
 });
 
 describe('a run at GitHub', () => {
@@ -263,70 +248,5 @@ describe('the check on a computer', () => {
     const env = { ...process.env, T3_RIG_PROGRAM: '/no/such/t3' };
     expect(spawnSync(process.execPath, [path.join(scripts, 't3-check/check.mjs')], { encoding: 'utf8', env }))
       .toMatchObject({ status: 2, stderr: 'T3_RIG_PROGRAM names no T3 program: /no/such/t3\n' });
-  });
-});
-
-describe('Connect, as the rig presses it', () => {
-  const [button, before] = ['/api/environments/connect', '/api/environments/pair-linked'];
-  /** What a Dusk with these routes is asked. It shows the linked machine at the third look, and refuses a press before that. */
-  async function presses(...routes: string[]) {
-    let looks = 0;
-    const pressed: string[] = [];
-    await Rig.prototype.connectLinked.call({
-      dusk: async (route: string) => {
-        if (route.endsWith('/setup-map')) return { machines: ++looks < 3 ? [] : [{ environmentId: 'studio' }] };
-        pressed.push(route);
-        if (looks < 3 || !routes.includes(route)) throw Object.assign(new Error('Not found'), { status: 404 });
-      },
-    }, 'studio');
-    return pressed;
-  }
-
-  it('waits until Dusk shows the machine, and takes the older way only where there is no button', async () => {
-    expect(await presses(button, before)).toEqual([button]);
-    expect(await presses(before)).toEqual([button, before]);
-  });
-});
-
-describe('the download of T3', () => {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 't3-fetch-'));
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    fs.rmSync(folder, { recursive: true, force: true });
-  });
-
-  it('finds the newest nightly also behind a page that is full of builds for phones', async () => {
-    // It is there already, so nothing is downloaded.
-    fs.mkdirSync(path.join(folder, '0.1.18-nightly.20261221.6587'));
-    fs.writeFileSync(path.join(folder, '0.1.18-nightly.20261221.6587', 't3'), '');
-    const list = (tags: string[]) => new Response(tags.map((tag) => `<link href="https://github.com/pingdotgg/t3code/releases/tag/${tag}"/>`).join(''));
-    const asked: string[] = [];
-    vi.stubGlobal('fetch', async (url: string) => {
-      asked.push(url.slice(url.indexOf('.atom')));
-      return url.endsWith('?after=mobile-ios-build%2F2') ? list(['v0.1.18-nightly.20261221.6587', 'v0.1.18-nightly.20261221.6574']) : list(['mobile-ios-build%2F1', 'mobile-ios-build%2F2']);
-    });
-    expect(await fetchT3('nightly', folder)).toBe('0.1.18-nightly.20261221.6587');
-    expect(asked).toEqual(['.atom', '.atom?after=mobile-ios-build%2F2']);
-  });
-});
-
-describe('the small history reader of the rig', () => {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 't3-history-'));
-  const db = path.join(folder, 'state.sqlite');
-  const made = new DatabaseSync(db);
-  made.exec("CREATE TABLE threads (title TEXT); INSERT INTO threads VALUES ('One'), ('Two'), ('Three')");
-  made.close();
-  const read = (query: string, ...more: string[]) => {
-    const { status, stdout, stderr } = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(scripts, 't3-rig/machine/t3-history.mjs'),
-      'sql', '--json', '--db', db, ...more, query], { encoding: 'utf8' });
-    return { status, stdout: stdout.trim(), stderr: stderr.trim() };
-  };
-
-  it("answers as the kit's does: rows, no rows, an error", () => {
-    expect(read('SELECT title FROM threads', '--max-rows', '2')).toEqual({ status: 0, stdout: '[{"title":"One"},{"title":"Two"}]', stderr: '' });
-    expect(read("SELECT title FROM threads WHERE title = 'Four'")).toEqual({ status: 1, stdout: '[]', stderr: '' });
-    expect(read('SELECT colour FROM threads')).toMatchObject({ status: 2, stdout: '', stderr: 't3-history: no such column: colour' });
-    expect(read('DELETE FROM threads')).toMatchObject({ status: 2, stderr: expect.stringContaining('readonly') });
-    fs.rmSync(folder, { recursive: true });
   });
 });

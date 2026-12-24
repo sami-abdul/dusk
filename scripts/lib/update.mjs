@@ -155,9 +155,10 @@ async function tidyUp(p, { from, to, copy, gone, dropped, looked }) {
       keepNewer([...(dropped?.changed ?? []), ...(dropped?.inTheWay ?? [])]);
       await moveOn(p.root, (await versionOf(next)).commit, dropped);
     } else {
-      const files = sourceFiles(next).filter((name) => differs(path.join(next, name), path.join(p.root, name)));
-      keepNewer([...files, ...gone]);
+      const files = sourceFiles(next);
+      keepNewer([...files.filter((name) => differs(path.join(next, name), path.join(p.root, name))), ...gone]);
       fs.writeFileSync(p.replacing, '');
+      // Also those that are the same, because the time of a file says with which version it came.
       copyFiles(next, p.root, files);
       for (const name of gone) fs.rmSync(path.join(p.root, name), { force: true });
       // Until they are on the disk a power cut can leave them empty, and the commands here are among them.

@@ -5,8 +5,8 @@
 # status of its own, such as `dusk/mac (tests)`. GitHub mails the owner whenever a run fails, so a run
 # ends as successful unless the repository variable FAILED_TESTS_FAIL_THE_RUN is `true`, as in tests.yml.
 #
-# It starts by hand, with `pnpm check:mac` on any branch, and when a change to what sets Dusk up on a
-# Mac reaches main.
+# It starts by hand, with `node scripts/mac-check/run.mjs` on any branch, and when a change to what sets
+# Dusk up on a Mac reaches main.
 name: Mac check
 
 on:
