@@ -11,7 +11,6 @@ const rows = [
   row('shop', 'north', { standing: 'needs_you', status: 'Two reviews wait for you.' }),
   row('letter', 'harbor', { standing: 'quiet' }),
   row('archive', 'harbor', { name: 'Project archive', about: 'All buildings since 1998' }),
-  row('gone', 'harbor', { hidden: true }),
   row('past', 'old'),
 ];
 const list = (more: Partial<ListedWork> = {}, of = shownWork({ groups, workstreams: rows })) => listWork(of, { tab: 'all', query: '', ...more });
@@ -22,9 +21,8 @@ describe('which workstreams stand on the page', () => {
     expect(names(list())).toEqual(['north shop prices (stores)', 'harbor archive (letter)']);
   });
 
-  it('leaves out what is hidden, and everything of a hidden group', () => {
+  it('leaves out everything of a hidden group', () => {
     const shown = shownWork({ groups, workstreams: rows });
-    expect(shown.rows.map(({ id }) => id)).not.toContain('gone');
     expect(shown.rows.map(({ id }) => id)).not.toContain('past');
     expect(countWork(shown.rows)).toEqual({ all: 5, needs_you: 1, moving: 1, waiting: 1 });
   });

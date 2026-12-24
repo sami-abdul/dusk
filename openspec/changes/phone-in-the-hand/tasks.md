@@ -17,5 +17,5 @@
 ## 3. Checks
 
 - [x] 3.1 Tests for Return, for the marked row, for notices above the keyboard and for fingers on a picture
-- [ ] 3.2 Looked at on a phone, a tablet and a computer, light and dark
+- [x] 3.2 Looked at on a phone, a tablet and a computer, light and dark
 - [x] 3.3 Back pressed in a browser from a card, a sheet, a menu, a view, a window and setup
