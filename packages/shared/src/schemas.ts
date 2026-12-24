@@ -10,6 +10,7 @@ import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { t3HealthSchema } from './contracts/environments.schema.js';
 import { workstreamsFoundEventSchema } from './contracts/found-workstreams.schema.js';
+import { maintenanceEventSchema } from './contracts/maintenance.schema.js';
 import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './contracts/onboarding.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
 import type { StateChanges } from './state-changes.js';
@@ -27,6 +28,7 @@ export * from './contracts/access.schema.js';
 export * from './contracts/comms.schema.js';
 export * from './contracts/environments.schema.js';
 export * from './contracts/found-workstreams.schema.js';
+export * from './contracts/maintenance.schema.js';
 export * from './contracts/onboarding.schema.js';
 export * from './contracts/contexts.schema.js';
 export * from './contracts/workstreams.schema.js';
@@ -471,6 +473,7 @@ export const liveEventSchemas = {
   timeline_updated: timelineUpdatedEventSchema,
   workstreams_updated: workstreamsUpdatedEventSchema,
   workstreams_found: workstreamsFoundEventSchema,
+  maintenance: maintenanceEventSchema,
   catalog: z.object({ providers: z.array(z.unknown()) }),
   heartbeat: z.object({ ts: z.string() }),
 } satisfies { [Name in LiveEventName]: z.ZodType<LiveEventMap[Name]> };
