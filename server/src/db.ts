@@ -963,6 +963,16 @@ export class Store {
     return typeof draftId === 'string' && (this.heldDrafts.get(draftId) ?? 0) > Date.now();
   }
 
+  /**
+   * The reply on this card that went out at `sentAt` answered the draft the card showed then. That is kept
+   * with the reply, because the card can show another draft by now, or later.
+   */
+  answerDraft(draftId: string, cardId: string, sentAt: string): void {
+    this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = ? WHERE card_id = ? AND created_at = ?')
+      .run(draftId, cardId, sentAt);
+    this.releaseDraft(draftId);
+  }
+
   /** Whether this draft was confirmed or archived in Comms. One that has no row there still waits. */
   isDraftClosed(draftId: unknown): boolean {
     return typeof draftId === 'string' &&
@@ -1596,7 +1606,6 @@ export class Store {
   /**
    * `resolvedAt` is when a card was dealt with, if that was before now: for an answered one, when its
    * answer went out. The agent may ask the same again before the answer is written down, and that is new.
-   * That reply keeps which draft it answered, because the card may show another one later.
    */
   updateCardStatus(
     id: string,
@@ -1619,8 +1628,7 @@ export class Store {
       );
     const card = this.getCardById(id);
     if (status === 'done' && opts?.resolvedAt && card?.kind === 'outbound_draft' && typeof card.metadata.draftId === 'string') {
-      this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = ? WHERE card_id = ? AND created_at = ?')
-        .run(card.metadata.draftId, id, opts.resolvedAt);
+      this.answerDraft(card.metadata.draftId, id, opts.resolvedAt);
     }
     return card;
   }

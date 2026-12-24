@@ -1144,6 +1144,41 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     expect([state(first.id), state(second)]).toEqual(['archived', 'approved']);
   });
 
+  it('finishes it too when a newer version closed its card while the answer went out', async () => {
+    say('m-1', 'assistant', DANA);
+    const [first] = await start();
+    const { localReply } = server.environments;
+    vi.spyOn(server.environments, 'localReply').mockImplementationOnce(async (...answer) => {
+      await sayNow('m-2', draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, Friday is on.', 'Send the new version'));
+      await sync();
+      return localReply(...answer);
+    });
+    const answer = await onCard(first.id, { message: 'Make it shorter.' });
+    expect(answer.json()).toMatchObject({ ok: true, askSuperseded: true });
+    const second = drafts().find((d) => d.id !== first.id)!.id;
+    expect((await confirm(second)).statusCode).toBe(200);
+    await sayNow('m-done', DONE);
+    await sync();
+    expect([state(first.id), state(second)]).toEqual(['archived', 'approved']);
+  });
+
+  it('finishes it at the DONE, also when only a second try learned that the answer arrived', async () => {
+    say('m-wa', 'assistant', DANA);
+    say('m-em', 'assistant', MAIL);
+    await start();
+    const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
+    const t3 = connect();
+    const words = { message: 'Leave this one, I will call.', clientRequestId: 'press-1' };
+    t3.next = 'answer lost';
+    expect((await onCard(wa, words)).statusCode).toBe(503);
+    vi.spyOn(server.environments, 'holds').mockResolvedValue(true);
+    expect((await onCard(wa, words)).statusCode).toBe(200);
+    expect(inT3()).toHaveLength(1);
+    await sayNow('m-done', DONE);
+    await sync();
+    expect([state(wa), state(em), cardOf(em).status]).toEqual(['archived', 'pending_review', 'open']);
+  });
+
   it.each([[''], [', also while a sync that knew the answer reads the DONE']])('keeps a draft whose card was opened again by hand%s', async (during) => {
     say('m-wa', 'assistant', DANA);
     say('m-em', 'assistant', MAIL);
