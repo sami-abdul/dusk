@@ -5,15 +5,24 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import {
   clearNewWorkstreamDraft, clearPendingWorkstreamLaunch, NewWorkstreamModal, resetNewWorkstreamLaunchTrackerForTest,
 } from '@/components/NewWorkstreamModal';
+import type { VoiceRecorderOptions } from '@/hooks/useVoiceRecorder';
 import { ApiError } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 import type { DashboardSnapshot } from '@/lib/types';
 
-const voice = vi.hoisted(() => ({ say: (_words: string) => {}, now: {} }));
+const voice = vi.hoisted(() => ({ say: (_words: string) => {}, now: {}, place: '', spokenIn: undefined as string | undefined }));
 vi.mock('@/hooks/useVoiceRecorder', () => ({
-  useVoiceRecorder: (onTranscript: (words: string) => void) => {
-    voice.say = onTranscript;
-    return { recording: false, transcribing: false, error: null, start: async () => {}, stop: () => {}, ...voice.now };
+  useVoiceRecorder: (onTranscript: (words: string) => void, { place, targetKey, onBackgroundTranscript }: VoiceRecorderOptions) => {
+    voice.place = place;
+    voice.say = (words) => {
+      const { spokenIn = targetKey } = voice;
+      if (spokenIn === targetKey) onTranscript(words);
+      else onBackgroundTranscript!(words, spokenIn);
+    };
+    return {
+      recording: false, transcribing: false, error: null, clearError: () => {},
+      start: async () => { voice.spokenIn = targetKey; }, stop: () => {}, ...voice.now,
+    };
   },
 }));
 
@@ -88,7 +97,7 @@ beforeEach(async () => {
   for (const workspace of ['all', 'work', 'home']) clearNewWorkstreamDraft(workspace);
   clearPendingWorkstreamLaunch();
   resetNewWorkstreamLaunchTrackerForTest();
-
+  voice.spokenIn = undefined;
   await appear();
 });
 afterEach(async () => {
@@ -272,6 +281,23 @@ describe('the new thread window', () => {
     voice.now = {};
     await type('nw-message', 'Build the winter sale page.');
     expect(launch()?.disabled).toBe(false);
+  });
+
+  it('keeps a recording for one workspace out of the way of a thread in another', async () => {
+    const { place } = voice;
+    await press(button('Close'));
+    await act(async () => setFilter('home'));
+    await reopen();
+    expect(voice.place).not.toBe(place);
+  });
+
+  it('says outside a closed window why there are no words', async () => {
+    const said = vi.spyOn(toast, 'error').mockReturnValue('no');
+    await press(button('Close'));
+    voice.now = { error: 'No speech detected.' };
+    await act(async () => send({ ...snapshot }));
+    voice.now = {};
+    expect(said).toHaveBeenCalledWith('Voice note not captured', { description: 'No speech detected.' });
   });
 
   it('lets go of a recording that is still being written down', async () => {

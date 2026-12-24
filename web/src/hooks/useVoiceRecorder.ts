@@ -221,12 +221,13 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
         stopStream(take.stream);
         const chunks = take.chunks;
         take.chunks = [];
-        if (unmountedRef.current || take.discard) return;
+        // One that was stopped goes on also when the field is gone by now. Leaving in the middle of one throws it away.
+        if (take.discard) return;
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-        if (blob.size < 256) return;
         let outcome: Outcome;
         try {
-          const words = await writeDown(blob, take.place);
+          // So few bytes hold no word.
+          const words = blob.size < 256 ? '' : await writeDown(blob, take.place);
           // The person threw it away.
           if (words === null) return;
           outcome = { targetKey: take.targetKey, ...(words ? { words } : { error: 'No speech detected.' }) };

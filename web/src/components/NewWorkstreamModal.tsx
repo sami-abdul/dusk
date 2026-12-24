@@ -918,11 +918,11 @@ export function NewWorkstreamModal({
     showState(readHydratedModalState(scopeToRestore));
   };
 
-  // The workspace and the opening a recording started in. Its words belong there, wherever the
-  // person has gone by the time they are transcribed.
-  const voiceStartRef = useRef<{ scope: string; session: number } | null>(null);
-  const takeWords = (transcript: string, spokenIn = draftScopeRef.current) => {
-    const { scope, session } = voiceStartRef.current ?? { scope: spokenIn, session: openSessionRef.current };
+  // The words of a recording belong to the workspace it was spoken in, wherever the person has gone by
+  // the time they are transcribed. The ref holds the opening it started in.
+  const spokenInRef = useRef(new Map<string, number>());
+  const takeWords = (transcript: string, scope = draftScope) => {
+    const session = spokenInRef.current.get(scope) ?? openSessionRef.current;
     // Only a launch in the same workspace shuts the words out: its text can no longer change.
     if ((submitting || uncertainLaunch) && openingScope(draftScopeRef.current) === scope) {
       toast.warning('Your words came after the launch', { description: `They are not in the brief: ${transcript}` });
@@ -950,11 +950,18 @@ export function NewWorkstreamModal({
     toast.success('Voice transcribed locally', { description: transcript.slice(0, 90) });
   };
   const voice = useVoiceRecorder(takeWords, {
-    place: 'new-thread',
+    place: `new-thread:${draftScope}`,
     targetKey: draftScope,
     onBackgroundTranscript: takeWords,
     onBackgroundError: (message) => toast.error('Voice note not captured', { description: message }),
   });
+  const { error: voiceError, clearError: clearVoiceError } = voice;
+  // A closed window shows no reason, so one that comes meanwhile is told outside it.
+  useEffect(() => {
+    if (!voiceError || openRef.current) return;
+    toast.error('Voice note not captured', { description: voiceError });
+    clearVoiceError();
+  }, [voiceError, clearVoiceError]);
 
   const wasOpenRef = useRef(open);
   const voiceStopRef = useRef(voice.stop);
@@ -1488,7 +1495,7 @@ export function NewWorkstreamModal({
                             type="button"
                             onClick={() => {
                               if (voice.recording) return voice.stop();
-                              voiceStartRef.current = { scope: draftScopeRef.current, session: openSessionRef.current };
+                              spokenInRef.current.set(draftScope, openSessionRef.current);
                               void voice.start();
                             }}
                             disabled={voice.transcribing || submitting || Boolean(uncertainLaunch)}

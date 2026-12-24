@@ -242,6 +242,8 @@ export function watchDusk(connect: (goneAt: number, askedAt: number) => void): D
   return {
     alive() {
       runs();
+      // It came over a new connection, so that one works, however long the page was frozen before.
+      if (!connected) frozen = false;
       const back = !connected || failingSince !== null;
       aliveAt = Date.now();
       connected = true;

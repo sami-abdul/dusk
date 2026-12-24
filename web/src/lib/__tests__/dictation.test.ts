@@ -265,6 +265,32 @@ describe('the microphone', () => {
     expect(onTranscript).not.toHaveBeenCalled();
   });
 
+  it('is written down when the person leaves the card before the recorder has stopped', async () => {
+    const { now, unmount, onBackgroundTranscript } = await open();
+    await act(() => now().start());
+    let end = () => {};
+    vi.spyOn(Recorder.prototype, 'stop').mockImplementationOnce(function (this: Recorder) {
+      this.state = 'inactive';
+      end = () => {
+        this.ondataavailable({ data: voice });
+        this.onstop();
+      };
+    });
+    await act(async () => now().stop());
+    await unmount();
+    end();
+    await pass(1);
+    expect(onBackgroundTranscript).toHaveBeenCalledWith('Yes, correct them.', 'ask-1');
+  });
+
+  it('says that nothing was heard when the recorder gave no sound', async () => {
+    const { now } = await open();
+    await act(() => now().start());
+    vi.spyOn(Recorder.prototype, 'stop').mockImplementationOnce(function (this: Recorder) { this.onstop(); });
+    await act(async () => now().stop());
+    expect([now().error, recordings]).toEqual(['No speech detected.', 0]);
+  });
+
   it('says to a card that was left that nothing was heard', async () => {
     const { unmount, onBackgroundError } = await waiting();
     await unmount();

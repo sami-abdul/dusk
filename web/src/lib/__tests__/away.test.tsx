@@ -244,6 +244,18 @@ describe('whether Dusk answers', () => {
     expect(connect).not.toHaveBeenCalled();
   });
 
+  it('keeps the connection that a hidden page has found again by itself', async () => {
+    const live = open(THERE);
+    page.hidden = true;
+    vi.setSystemTime(Date.now() + OLD_MS + ASK_EVERY_MS);
+    live.broken();
+    live.alive();
+    page.hidden = false;
+    page.dispatchEvent(new Event('visibilitychange'));
+    await pass(0);
+    expect(connect).not.toHaveBeenCalled();
+  });
+
   it('says at once that nothing answers when what the page shows is old', async () => {
     open(THERE);
     page.hidden = true;
