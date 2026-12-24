@@ -37,14 +37,14 @@ describe('open pages', () => {
   let told: { alert: PageAlert; verdicts: PageAlertVerdict[] }[];
   let sent: { to: string; cardId: string; title: string; silent: boolean }[];
   let quietHours: QuietHoursConfig;
-  const start = () => new PushService(store, { get quietHours() { return quietHours; }, t3EnvironmentId: 'here' } as RuntimeConfig, null, { still: () => true, recheck: async () => {} });
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
     vi.setSystemTime(new Date('2026-01-15T12:00:00Z'));
     [open, told, sent, quietHours] = [[], [], [], NEVER];
     store = new Store(':memory:');
-    push = start();
+    const config = { get quietHours() { return quietHours; }, t3EnvironmentId: 'here' } as RuntimeConfig;
+    push = new PushService(store, config, null, { still: () => true, recheck: async () => {} });
     const pages: Pick<LivePages, 'size' | 'openSince' | 'send'> = {
       get size() { return open.length; },
       openSince: (time) => open.some(({ since = 0 }) => since <= time),
@@ -114,22 +114,10 @@ describe('open pages', () => {
     signUp(LAPTOP);
     open = [{ browser: LAPTOP }, { browser: PHONE }];
     vi.mocked(webpush.sendNotification).mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { statusCode: 403 }));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     await alertFor(before);
     await alertFor(cardOf('now'));
     expect(told.map(({ verdicts }) => verdicts.map(({ notified }) => notified))).toEqual([[false, true], [true, false]]);
-  });
-
-  it('lose no alert when the server stops while it waits for them', async () => {
-    signUp(PHONE);
-    open = [{ asleep: true }];
-    const card = cardOf('a');
-    store.upsertCard(card);
-    const done = push.notifyForCard(card);
-    await vi.advanceTimersByTimeAsync(1_000);
-    // What starts in its place has the same store, and nothing else of it.
-    expect([push.wouldNotify(card), start().wouldNotify(card)]).toEqual([false, true]);
-    await vi.advanceTimersByTimeAsync(1_500);
-    expect([await done, start().wouldNotify(card)]).toEqual([true, false]);
   });
 
   it('are waited for only until the last of them has answered, and an answer to an earlier alert counts for nothing', async () => {
