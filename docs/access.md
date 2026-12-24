@@ -36,6 +36,8 @@ Then start Dusk again:
 sh ~/dusk/scripts/keep-running.sh install
 ```
 
+If you installed Dusk with `--no-service`, press `Ctrl+C` in its terminal and run `sh ~/dusk/scripts/start.sh` instead.
+
 A computer with a Tailscale tag, such as a server, belongs to nobody. It lets you in by itself only when your Tailscale network carries your login as its name and nobody else is on it. Otherwise name your own login in the same way.
 
 ### What does not work
@@ -65,10 +67,12 @@ Open the file in an editor and add these two entries, with a long random token o
 Then tell Dusk the address you type in the browser. It starts again with all three:
 
 ```bash
-sh ~/dusk/scripts/address.sh https://dusk.example.test
+sh ~/dusk/scripts/address.sh http://192.168.1.5:8470
 ```
 
-When a browser says "Host not allowed", the address in the browser is not the one Dusk was told.
+Dusk itself answers only to `http://`. Name an address with `https://` when a proxy of yours stands in front of it.
+
+When a browser says "Host not allowed" or "Origin not allowed", the address in the browser is not the one Dusk was told.
 
 If you start Dusk in a terminal, you can set `COMMAND_INBOX_API_TOKEN`, `COMMAND_INBOX_HOST` and `COMMAND_INBOX_PORT` there instead. The login service does not see them.
 

@@ -34,6 +34,7 @@ import {
 import { loadConfig } from '../config.js';
 import { normalizeCommsChannel, Store } from '../db.js';
 import { createApp } from '../index.js';
+import { setPersonTimeZone } from '../person-time.js';
 import { validateAndComposeDecisions } from '../services/decisions.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { isTier1PushWorthy, isValidPushEndpoint } from '../services/push.js';
@@ -99,6 +100,37 @@ Default: wait
     expect(drafts[0].channel).toBe('WhatsApp');
     expect(drafts[0].body).toContain('fix is live on staging');
     expect(drafts[0].body).not.toContain('NEEDS YOU');
+  });
+
+  describe('where a draft ends', () => {
+    const WORDS = 'Hi Dana, the venue is booked for Friday.';
+    const HEAD = '**Draft for Dana Reyes, WhatsApp**\n\n';
+    const ASKS = 'Needs operator: none\nDefault: none';
+    const bodies = (text: string) => extractDraftBlocks(text).map((d) => d.body);
+
+    it.each(['NEEDS YOU', 'DONE', 'RUNNING', 'FAILED'])('is before the lines of %s, however they are written', (word) => {
+      for (const closing of [
+        word, `${word}\n${ASKS}`, `**${word}**\n**Needs operator:** none\n**Default:** none`, ` ${word} \r\n${ASKS}`,
+        `${word}\n\nI look again at 15:00.\n${ASKS}`, `${word}\nI look again at 15:00.`, `DONE\n${ASKS}\n\n${word}\n${ASKS}`, ASKS,
+      ]) expect(bodies(`Here it is.\n\n${HEAD}${WORDS}\n\n${closing}`), closing).toEqual([WORDS]);
+    });
+
+    it('holds for each draft before and after them, and nothing else is no draft', () => {
+      const mail = '**Draft for Dana Reyes, Email**\n\nHello Dana.';
+      expect(bodies(`${HEAD}${WORDS}\n\n${mail}\n\nRUNNING\n${ASKS}`)).toEqual([WORDS, 'Hello Dana.']);
+      expect(bodies(`${HEAD}${WORDS}\n\nRUNNING\n${ASKS}\n\n${mail}`)).toEqual([WORDS, 'Hello Dana.']);
+      expect(bodies(`${HEAD}RUNNING\n${ASKS}`)).toEqual([]);
+    });
+
+    it.each([
+      ['a line that starts with the word', 'FAILED payments are back.\nRUNNING costs stay the same.'],
+      ['a list with the word as its heading', 'The tests of today:\n\nPASSED\n- sign in\n\nFAILED\n- export\n\nMore tomorrow.'],
+      ['the word in a code block', 'The log says:\n\n```\nFAILED\n```'],
+    ])('is not at %s', (_name, words) => {
+      for (const closing of [`RUNNING\n${ASKS}`, 'RUNNING\nI look again at 15:00.', `DONE\n${ASKS}`, `Used: notes.md\n\nFAILED\n${ASKS}`]) {
+        expect(bodies(`${HEAD}${words}\n\n${closing}`), closing).toEqual([words]);
+      }
+    });
   });
 
   it('classifies auth grants and outbound drafts with proper priority', () => {
@@ -1569,13 +1601,14 @@ Summary intro paragraph for the weekly call.
     });
     expect(branchWithoutWorktree.statusCode).toBe(400);
 
-    // Fail closed with 403 when T3 SQL cannot verify project exclusion
+    // Start nothing when T3's history cannot say whether the project is excluded
     const failClosedProj = await app.inject({
       method: 'POST',
       url: '/api/threads/start',
       payload: { projectId: 'proj_123', message: 'hello' },
     });
-    expect(failClosedProj.statusCode).toBe(403);
+    expect(failClosedProj.statusCode).toBe(503);
+    expect(failClosedProj.json()).toMatchObject({ dispatchFailedBeforeDelivery: true });
 
     await app.close();
   });
@@ -1944,6 +1977,7 @@ printf "RIFF0000WAVE" > "$out"
 
   it('extracts multi-decision body blocks and inline lists without fabricating defaults, and parses PKT deadlines', () => {
     const anchor = '2026-12-18T11:00:00.000Z'; // 16:00 PKT on Friday 18 Dec 2026
+    setPersonTimeZone('Asia/Karachi');
     const bodyDoc = `
 Here are the three items waiting on your decision:
 

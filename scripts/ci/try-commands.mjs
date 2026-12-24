@@ -49,7 +49,7 @@ function make(name, file, change) {
 make('first', 'package.json', (text) => text.replace(/"repository": "[^"]*"/, `"repository": "http://127.0.0.1:${page.address().port}"`));
 make('second', 'README.md', (text) => `${text}\nThe second version.\n`);
 // It passes the trial on a copy of the inbox, and ends with an error when it is started.
-make('broken', 'server/src/index.ts', (text) => text.replace(/^export async function startServer\(.*\{$/m, "$&\n  if (process.pid) throw new Error('This version is broken on purpose.');"));
+make('broken', 'server/src/index.ts', (text) => text.replace(/^export async function startServer\([^]*?\{$/m, "$&\n  if (process.pid) throw new Error('This version is broken on purpose.');"));
 const offer = (name) => fs.copyFileSync(path.join(temp, `${name}.tar.gz`), newest);
 
 // ---- What a person does and sees ----
@@ -87,7 +87,7 @@ async function install() {
 /** What is in the home folder, without what pnpm and npm keep for every project and without the system's own folders. */
 const atHome = (but) => ['', '.config', '.config/systemd/user', '.local/share', 'Library/LaunchAgents', 'Library/Logs']
   .flatMap((name) => (fs.existsSync(path.join(home, name)) ? fs.readdirSync(path.join(home, name)).map((one) => path.join(name, one)) : []))
-  .filter((name) => name !== but && !/^(\.cache|\.npm|\.config\/(pnpm|systemd)|\.local(\/share(\/pnpm)?)?)$/.test(name)).join('\n');
+  .filter((name) => name !== but && !/^(\.cache|\.npm|\.config(\/(pnpm|systemd))?|\.local(\/share(\/pnpm)?)?)$/.test(name)).join('\n');
 
 function expect(seen, wanted, what) {
   if (wanted instanceof RegExp ? !wanted.test(seen) : seen !== wanted) throw new Error(`${what} should be ${wanted}, and is: ${seen}`);

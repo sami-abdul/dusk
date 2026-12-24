@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-Press `?` in the app for the same list. On Linux, `Ctrl` takes the place of `⌘`.
+Press `?` in the app for the same list. On any computer but a Mac, `Ctrl` takes the place of `⌘`.
 
 ## Anywhere
 

@@ -377,7 +377,17 @@ describe('The address for other devices', () => {
       expect(await product.works(folder, 'address', typed)).toContain('Small opens at https://laptop.example.ts.net now.');
       expect(settings()).toEqual({ ...before, tailscaleUrl: 'https://laptop.example.ts.net' });
     }
+    // The server's own port, which has no certificate, as people type it from another computer in the house.
+    expect(await product.works(folder, 'address', `192.168.1.5:${product.port}`)).toContain(`Small opens at http://192.168.1.5:${product.port} now.`);
     expect(product.running(folder)!.pid).not.toBe(pid);
+    expect(await product.answers()).toBe(true);
+
+    // This terminal names settings that the login service knows nothing of.
+    const mine = path.join(product.home, 'mine.json');
+    fs.writeFileSync(mine, JSON.stringify(before));
+    product.terminal.COMMAND_INBOX_CONFIG = mine;
+    expect(await product.run(folder, 'address', 'https://studio.example.ts.net'))
+      .toMatchObject({ code: 1, out: expect.stringContaining(`The address is saved in ${mine}, but Small does not use it.`) });
     expect(await product.answers()).toBe(true);
   });
 

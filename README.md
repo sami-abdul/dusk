@@ -133,7 +133,7 @@ Every command says in a line or two what is wrong and what to do. The most frequ
 | macOS keeps Dusk out of Desktop, Documents or Downloads | Run the command Dusk prints. It moves the folder. |
 | The page does not open | `sh ~/dusk/scripts/keep-running.sh install` starts Dusk again. If that does not help, the end of the log says why. |
 | Dusk does not find T3 Code | Open T3 Code once, then choose **Try again**. Dusk can also be told [where T3 is](docs/t3.md#where-dusk-looks-for-t3). |
-| Dusk says that its data folder belongs to another T3 profile | `sh ~/dusk/scripts/start-over.sh` starts Dusk with a fresh data folder for the T3 you use now. |
+| T3 on this computer is not the one Dusk was set up with | Open the T3 you used before. For the new one, see [Use another T3](docs/t3.md#use-another-t3). |
 | A command was interrupted | Run it again. It finishes what it began. |
 | It worked before the last update | `sh ~/dusk/scripts/update.sh --back` |
 

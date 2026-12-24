@@ -7,6 +7,7 @@ import { SectionLabel } from '@/components/SectionLabel';
 import { Button } from '@/components/ui/button';
 import { CodeBlock } from '@/components/ui/code-block';
 import { apiFetch } from '@/lib/api';
+import { useAgainWhenBack } from '@/lib/away';
 import { NOTICES, type Notice } from '@/lib/notices';
 
 const READ_TIMEOUT_MS = 10_000;
@@ -61,7 +62,9 @@ export function useAbout(serverStart?: string) {
     );
     return () => { isOver = true; };
   }, [serverStart, tries]);
-  return { about, failed, tryAgain: () => setTries((count) => count + 1) };
+  const tryAgain = () => setTries((count) => count + 1);
+  useAgainWhenBack(failed, tryAgain);
+  return { about, failed, tryAgain };
 }
 
 /** "About" in Settings: which version runs, how to update it, and the work of others in it. */

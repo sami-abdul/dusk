@@ -26,7 +26,7 @@ describe('the README the Mac check types', () => {
     expect(install[2]).toContain('refs/heads/main');
     expect(install.at(-1)).toBe('sh scripts/install.sh');
     expect(text.commandsOf('Access from another machine')[1]).toEqual(['sh ~/dusk/scripts/address.sh https://laptop.example.ts.net']);
-    expect(text.commandsOf('Start over, move or remove Dusk')).toEqual([
+    expect(text.commandsOf(`Start over, move or remove ${BRAND.name}`)).toEqual([
       ['sh ~/dusk/scripts/start-over.sh'], ['sh ~/dusk/scripts/move.sh ~/dusk-moved'], ['sh ~/dusk/scripts/remove.sh'],
     ]);
   });

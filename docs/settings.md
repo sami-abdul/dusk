@@ -16,6 +16,8 @@ Dusk looks for each file in `~/.config/command-inbox/` first and in `~/.config/d
 sh ~/dusk/scripts/keep-running.sh install
 ```
 
+If you installed Dusk with `--no-service`, press `Ctrl+C` in its terminal and run `sh ~/dusk/scripts/start.sh` instead.
+
 | Entry | What it sets | When it is not there |
 |---|---|---|
 | `port`, `host` | Where Dusk listens. `COMMAND_INBOX_PORT` and `COMMAND_INBOX_HOST` do the same in a terminal. | `8470` and `127.0.0.1` |
@@ -45,7 +47,7 @@ In **Workstreams** you can give a project another context from the menu on its r
 
 ## Workstreams
 
-The screen reads Plane and Linear with the keys in the two key files, and GitHub through the sign-in of the `gh` command. Accounts that you connect in **Settings** under **Connectors** do not feed it yet.
+Connect Linear and Plane in **Settings** under **Connectors**, and the screen shows their issues. A key in one of the two key files does the same, and is used first. GitHub comes in through the sign-in of the `gh` command.
 
 | Setting | Goes in | Holds |
 |---|---|---|

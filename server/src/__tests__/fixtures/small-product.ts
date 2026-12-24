@@ -39,7 +39,9 @@ const FILES: Record<string, string> = {
       const store = new Store(new URL('command-inbox.sqlite', data).pathname.replaceAll('%20', ' '));
       const { id } = JSON.parse(fs.readFileSync(new URL('./build.json', import.meta.url), 'utf8'));
       const note = new URL('running.json', data);
+      const names = ['127.0.0.1', config.tailscaleUrl && new URL(config.tailscaleUrl).hostname];
       const server = http.createServer((request, response) => {
+        if (request.url.startsWith('/api/') && !names.includes(request.headers.host.split(':')[0])) return response.writeHead(403).end();
         if (request.url === '/api/health') return response.end(JSON.stringify({ ok: true, build: id }));
         if (request.url === '/') return response.end(fs.readFileSync(new URL('../../web/dist/index.html', import.meta.url)));
         response.end('ok');
@@ -176,7 +178,8 @@ export class SmallProduct {
   get env(): NodeJS.ProcessEnv {
     return {
       PATH: `${path.join(this.dir, 'bin')}:/usr/bin:/bin`, HOME: this.home, STAND_IN_STATE: this.state,
-      ...(this.system !== 'none' && { KEEP_RUNNING_OS: this.system }), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
+      // Without a login service it is a Linux, also when the test runs on a Mac: every Mac has launchd.
+      KEEP_RUNNING_OS: this.system === 'none' ? 'Linux' : this.system, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
       ...this.terminal,
     };
   }

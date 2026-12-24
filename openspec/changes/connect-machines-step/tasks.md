@@ -1,0 +1,36 @@
+## 1. Tests first
+
+- [x] 1.1 Make the stand-in T3 of `t3-host.test.ts` answer as the real one: codes cut to the asking session, sessions made and ended by the command, link lists, real refusals
+- [x] 1.2 Failing tests for replies after one press, for T3 Connect addresses, and for step 2 staying while a machine is not connected
+
+## 2. Server
+
+- [x] 2.1 One address rule: T3 Connect host names in full, plain http on Tailscale behind the socket check, hosted pairing links
+- [x] 2.2 `t3-links.ts`: the asking session and T3's link list through the `t3` command
+- [x] 2.3 `connector.ts`: one press for this device and linked machines, kept states and reasons, repair of read-only and ended sessions
+- [x] 2.4 Addresses T3 gives become routes with the machine's session, including the one from `link-state`
+- [x] 2.5 Failover within ten seconds, and the way back
+- [x] 2.6 Remove Dusk's T3 Connect sign-in
+
+## 3. Page
+
+- [x] 3.1 Step 2: states, reasons, the main button, the way on without a machine, Enter and step markers
+- [x] 3.2 Connections: the same states and press, and the dialog without the sign-in tab
+- [x] 3.3 A card of a machine that can only be read says so in place of the reply box
+- [x] 3.4 README, specs and checks that name the old button
+
+## 4. Check on real T3
+
+- [x] 4.1 Both machines, each route cut in turn and back, a machine asleep, stopped and removed, wrong and expired codes, two linked machines at once, an older T3, and a read-only pairing from the build before
+- [x] 4.2 Step 2 and Connections in a browser at three sizes, light and dark, by keyboard, with slow and failing answers
+- [x] 4.3 Pass typecheck, tests, build and `openspec validate --all --strict`
+
+## 5. What the review before the merge found
+
+- [x] 5.1 Setup waits for a machine that can be read and not answered, says where the right to answer comes from, and lets the person go on by choice
+- [x] 5.2 A machine that wakes up later brings its threads to the import step
+- [x] 5.3 This device does not count as connected while only its history can be read
+- [x] 5.4 A disconnect ends this device's session in T3, stops a press that runs, and says where the rest is ended
+- [x] 5.5 The marker of any later step asks what the main button asks, and every linked machine is listed
+- [x] 5.6 Only a T3 that cannot be asked ends the looking for linked machines, and the words after a disconnect name the entry of an earlier version too
+- [ ] 5.7 The same on real T3, in Dusk's interface and on the screen

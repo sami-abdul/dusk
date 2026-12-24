@@ -3,16 +3,6 @@ import { machineClusterId, resolveClusterOverrides, SCAN_MACHINE_STATES, type Sc
 import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
 import { clockValue } from '../clock-value';
 import {
-  chooseRoute,
-  emptyMapSelection,
-  liveCount,
-  localEnvironment,
-  mapEnvironments,
-  routeFor,
-  SAMPLE_ENVIRONMENTS,
-  toggleEnvironment,
-} from '../environments';
-import {
   canOpen,
   clampStep,
   enterOnPlan,
@@ -222,36 +212,6 @@ describe('the machines of a scan', () => {
     expect(machineHints(['Studio', 'Attic'].map((name) => machine(name, 'off')))).toEqual([
       'Turn on Studio and Attic in Settings, Connections, to bring in their threads.',
     ]);
-  });
-});
-
-describe('environments map', () => {
-  const local = localEnvironment({ localT3Detected: true, hostLabel: 'build-host' });
-
-  it('always starts with this device and adds samples only to a replay', () => {
-    expect(mapEnvironments(local, undefined, 'first-run').map((e) => e.id)).toEqual(['local']);
-    expect(mapEnvironments(local, undefined, 'preview').map((e) => e.id)).toEqual(['local', ...SAMPLE_ENVIRONMENTS.map((e) => e.id)]);
-    const supplied = Array.from({ length: 6 }, (_, i) => ({ ...SAMPLE_ENVIRONMENTS[0], id: `m${i}` }));
-    expect(mapEnvironments(local, supplied, 'first-run')).toHaveLength(7);
-    expect(localEnvironment({ localT3Detected: false, hostLabel: 'x' })).toMatchObject({ online: false, detail: 'No T3 server found' });
-    // Found is not live: T3 may be stopped, and only a pairing says this device answers.
-    expect(local).toMatchObject({ online: false, detail: 'build-host' });
-    expect(localEnvironment({ localT3Detected: true, hostLabel: 'build-host' }, { name: 'build-host', status: 'online' }).online).toBe(true);
-    expect(localEnvironment({ localT3Detected: true, hostLabel: 'build-host' }, { name: 'build-host', status: 'degraded' }).online).toBe(false);
-  });
-
-  it('picks routes a machine offers and never leaves this device out', () => {
-    const build = SAMPLE_ENVIRONMENTS[0];
-    expect(routeFor(emptyMapSelection, build)).toBe('tailscale');
-    const lan = chooseRoute(emptyMapSelection, build, 'lan');
-    expect(routeFor(lan, build)).toBe('lan');
-    expect(chooseRoute(lan, build, 'local')).toBe(lan);
-    expect(toggleEnvironment(emptyMapSelection, 'local')).toBe(emptyMapSelection);
-    const out = toggleEnvironment(emptyMapSelection, build.id);
-    expect(out.excluded).toEqual([build.id]);
-    expect(toggleEnvironment(out, build.id).excluded).toEqual([]);
-    expect(liveCount([local, build], emptyMapSelection)).toBe(1);
-    expect(liveCount([local, build], out)).toBe(0);
   });
 });
 

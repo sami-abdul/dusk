@@ -19,6 +19,16 @@ export const EFFORT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
  */
 export type LlmResult<T> = { ok: true; data: T } | { ok: false; error: string; refused?: true; sent?: true; unusable?: true };
 
+/** What the list of runs says of one that ended early. */
+export const INTERRUPTED = 'Tidying was stopped before it was done.';
+export const NO_ANSWER = 'The plan gave no answer in time, or its program stopped with an error.';
+export const UNREADABLE = 'The answer of the plan could not be read.';
+/** Nothing went out: T3 does not name a program for the plan, or it is not where T3 says. */
+export const NOT_STARTED = 'Tidying could not start this plan. Check it in T3, or pick another plan.';
+/** Nothing went out either, and no other plan would do better. */
+const NO_ROOM = 'Tidying could not start on this computer. Its disk may be full, or too many programs may be running.';
+const CROWDED: ReadonlySet<unknown> = new Set(['EAGAIN', 'EMFILE', 'ENFILE', 'ENOMEM']);
+
 /** Why a call may not go out now, or null when it may. Called right before the process starts. */
 export type SendCheck = () => string | null;
 
@@ -82,7 +92,7 @@ const CODEX_SYSTEM_SETTINGS: [file: string, words: RegExp][] = [
 ];
 
 const managedTools = (name: string) =>
-  `A company sets the tools of this ${name}, and tidying cannot switch them off. Pick another subscription.`;
+  `A company sets the tools of this ${name}, and tidying cannot switch them off. Pick another plan.`;
 
 /** What to tell the person about a program that would not start with these options, or null. Its own words stay out of it. */
 function whyItRefused(stderr: string, name: string): string | null {
@@ -128,24 +138,28 @@ export function codexRouting(settings: string): string[] | null {
   return args;
 }
 
+/** Codex settings that are there and cannot be read: nobody knows where a request would go. */
+class UnknownSettings extends Error {}
+
 async function codexSettings(file: string): Promise<string> {
   try {
     return await readFile(file, 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return '';
-    throw err;
+    throw new UnknownSettings();
   }
 }
 
 function execute(binary: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, prompt: string, signal?: AbortSignal) {
-  return new Promise<{ ok: boolean; started: boolean; stdout: string; stderr: string }>((resolve) => {
+  return new Promise<{ ok: boolean; started: boolean; code?: unknown; stdout: string; stderr: string }>((resolve) => {
     const child = execFile(binary, args, {
       cwd, env, signal, shell: false, timeout: 45_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8',
-    }, (error, stdout, stderr) => resolve({ ok: !error, started: child.pid !== undefined, stdout, stderr }));
+    }, (error, stdout, stderr) => resolve({ ok: !error, started: child.pid !== undefined, code: error?.code, stdout, stderr }));
     // A program that stops early closes its input. How it ended is what counts, and the line above has it.
     child.stdin?.on('error', () => {});
     child.stdin?.end(prompt);
-  });
+  // Some errors of a start are thrown, such as that of a path that leads through a file.
+  }).catch((error: NodeJS.ErrnoException) => ({ ok: false, started: false, code: error.code, stdout: '', stderr: '' }));
 }
 
 // The caller supplies both the CLI's JSON schema and a validator bound to this batch of IDs.
@@ -169,7 +183,7 @@ export async function runStructuredLlm<T>(
   if (refused) return { ok: false, error: refused, refused: true };
   const profile = resolveProviderHomePath(config, provider);
   if (!profile?.binaryPath || !['claudeAgent', 'claude', 'codex'].includes(profile.driver)) {
-    return { ok: false, error: 'The selected automation provider is unavailable or unsupported.' };
+    return { ok: false, error: NOT_STARTED };
   }
 
   const codex = profile.driver === 'codex';
@@ -190,7 +204,7 @@ export async function runStructuredLlm<T>(
       }
       const routing = codexRouting(await codexSettings(path.join(profile.homePath, 'config.toml')));
       if (!routing) {
-        return { ok: false, error: 'This Codex uses a model provider or address that tidying cannot use. Pick another subscription.' };
+        return { ok: false, error: 'This Codex uses a model provider or address that tidying cannot use. Pick another plan.' };
       }
       const file = path.join(directory, 'schema.json');
       await writeFile(file, schemaJson, { mode: 0o600 });
@@ -205,18 +219,18 @@ export async function runStructuredLlm<T>(
     }
     // The last check, after every await of the preparation: the T3 folder is read again, since it may
     // have been replaced while the schema was written, then the caller's own check runs.
-    const late = (signal?.aborted ? 'Automation was interrupted.' : null) ?? t3ProfileProblem(config) ?? allow?.() ?? null;
+    const late = (signal?.aborted ? INTERRUPTED : null) ?? t3ProfileProblem(config) ?? allow?.() ?? null;
     if (late) return { ok: false, error: late, refused: true };
     const run = await execute(profile.binaryPath, args, cwd, env, prompt, signal);
     if (!run.ok) {
       const why = signal?.aborted ? null : whyItRefused(run.stderr, codex ? 'Codex' : 'Claude Code');
-      const error = signal?.aborted ? 'Automation was interrupted.' : why ?? 'The automation provider failed or timed out.';
+      const error = signal?.aborted ? INTERRUPTED : why ?? (run.started ? NO_ANSWER : CROWDED.has(run.code) ? NO_ROOM : NOT_STARTED);
       return { ok: false, error, ...(run.started && !why ? { sent: true } : {}) };
     }
     let answered = false;
     try {
       const envelope = JSON.parse(run.stdout);
-      if (envelope?.is_error) throw new Error();
+      if (envelope?.is_error) return { ok: false, error: NO_ANSWER, sent: true };
       answered = true;
       const value = envelope?.structured_output ?? envelope?.result ?? envelope;
       const parsed = validator.safeParse(typeof value === 'string' ? JSON.parse(value) : value);
@@ -224,10 +238,10 @@ export async function runStructuredLlm<T>(
     } catch {
       // Invalid or non-JSON results fail closed.
     }
-    return { ok: false, error: 'The model returned an invalid structured response.', sent: true, ...(answered ? { unusable: true } : {}) };
-  } catch {
-    if (signal?.aborted) return { ok: false, error: 'Automation was interrupted.' };
-    return { ok: false, error: 'The automation provider failed or timed out.' };
+    return { ok: false, error: UNREADABLE, sent: true, ...(answered ? { unusable: true } : {}) };
+  } catch (error) {
+    // Only what comes before the start can throw to here.
+    return { ok: false, error: signal?.aborted ? INTERRUPTED : error instanceof UnknownSettings ? NOT_STARTED : NO_ROOM };
   } finally {
     if (directory) await rm(directory, { recursive: true, force: true });
   }

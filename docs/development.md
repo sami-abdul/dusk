@@ -22,17 +22,17 @@ pnpm icons
 
 They build `packages/shared` first. After a change there, run `pnpm build:shared` before a script of one package alone.
 
-`pnpm test:ui` needs a build and Chrome. It starts the built server with made-up data in a temporary folder, goes through the app in a hidden Chrome, and touches no real thread or message. `node scripts/capture-screens.mjs [--out <folder>] [--prefix <name>]` takes pictures of the main screens with the same data, in `data/screens` unless you name a folder.
+`pnpm test:ui` needs a build and Chrome. It starts the built server with made-up data in a temporary folder, goes through the app in a hidden Chrome, and touches no real thread or message. `node scripts/capture-screens.mjs [--out <folder>] [--prefix <name>]` takes pictures of the main screens with the same data, in `data/screens` unless you name a folder. `node scripts/readme-picture.mjs` takes the one in the README.
 
 `node scripts/t3-rig/rig.mjs up` starts two real T3 servers that are linked to each other, with made-up threads, and Dusk next to one of them. It needs Docker 28 or newer and your own copy of T3's program for Linux. [Its page](../scripts/t3-rig/README.md) says more.
 
 ## Tests on GitHub
 
-Each push runs `pnpm typecheck`, `pnpm build`, every test and `pnpm test:ui` on GitHub's machines. The answer comes in about three minutes as the commit status `dusk/tests`. The page of the run lists the failing tests by name, and its files hold a picture of the screen where `pnpm test:ui` failed. A test file that fails runs once more, alone, before it counts, and so does `pnpm test:ui`. A pull request from a fork starts nothing.
+Each push runs `pnpm typecheck`, `pnpm build`, `pnpm start`, every test and `pnpm test:ui` on GitHub's machines. The answer comes in about three minutes as the commit status `dusk/tests`. The page of the run lists the failing tests by name, and its files hold a picture of the screen where `pnpm test:ui` failed. A test file that fails runs once more, alone, before it counts, and so does `pnpm test:ui`. A pull request from a fork starts nothing.
 
 A run with a failing test still ends as successful, because GitHub mails the owner about every failed run, and work in progress fails often. `gh variable set FAILED_TESTS_FAIL_THE_RUN --body true` changes that.
 
-A push that touches the commands for install and update also tries them for real, next to a login service. The answer is the status `dusk/commands`.
+A push that changes the commands for install and update also tries them all on a clean machine, next to a real login service. The answer is the status `dusk/commands`, in about five minutes. When the last push did not change them, `gh workflow run commands.yml --ref <branch>` asks for it.
 
 Once a day the newest commit of `main` is installed, built, tested and started with Node 24.0.0 and the newest Node, with pnpm 10, 11 and 12, and from an archive in a folder with a space in its name. The answer is the status `dusk/versions`. `gh workflow run versions.yml` does it now, in under ten minutes.
 

@@ -40,7 +40,7 @@ const CARDS = [
       { ask: 'Which words for the notice on the shop?', answer: 'Show "Back at 22:30"', safe: true },
       { ask: 'Keep the old database?', answer: 'Keep it for 7 days, then ask again', safe: true },
     ] },
-  { thread: 'Customer mail', priority: 'high', kind: 'outbound_draft', asked: 42 * MINUTE, due: 4 * HOUR,
+  { thread: 'Customer mail', priority: 'high', kind: 'outbound_draft', asked: 42 * MINUTE, due: 30 * HOUR,
     items: [{ ask: 'Send the reply to Dana Reyes about the invoice' }],
     metadata: { draftBody: 'Hello Dana, the corrected invoice is attached.', draftContact: 'Dana Reyes', draftChannel: 'Email' } },
   { thread: 'App release', priority: 'normal', kind: 'decision', asked: HOUR, items: [{ ask: 'Publish version 2.4 of the app?', answer: 'Publish it on Monday' }] },
@@ -85,7 +85,7 @@ try {
   CARDS.map(card).forEach((one) => store.upsertCard(one));
   store.replaceWorkstreams(CARDS.map(({ thread, workspace = 'ws-alpha', asked }) => ({
     ...link(id(thread)), id: `ws_${id(thread)}`, workspace, title: thread, status: 'needs_you',
-    activeProvider: 'claude', activeModel: 'claude-opus-5-5', activeOptions: { effort: 'high' }, lane: null,
+    activeProvider: 'claude', activeModel: 'claude-opus-5-5', activeOptions: { effort: 'high' }, lane: 'unknown',
     blockedOnMeCount: 1, waitingOnOthersCount: 0, runningWorkersCount: 0, itemCount: 3, compactionRisk: false,
     openPrs: [], blockedOnMeSummary: [], waitingOnOthersSummary: [], runningSummary: [], lastActivityAt: ago(asked),
   })));
@@ -99,7 +99,7 @@ try {
   // Half past ten or so wherever it is taken. These zones count the other way round.
   const east = ((10 - new Date(now).getUTCHours() + 36) % 24) - 12;
   await cdp.send('Emulation.setTimezoneOverride', { timezoneId: `Etc/GMT${east > 0 ? '-' : '+'}${Math.abs(east)}` });
-  await cdp.setViewport({ width: Number(process.env.WIDTH ?? 1200), height: Number(process.env.HEIGHT ?? 800), scale: 2 });
+  await cdp.setViewport({ width: 1200, height: 800, scale: 2 });
   await browser.navigate(baseUrl);
   await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${CARDS.length}`, 'the cards');
   await cdp.evalJs(`[...document.querySelectorAll('[data-queue-row]')].find((row) => row.textContent.includes('Shop database')).click()`);

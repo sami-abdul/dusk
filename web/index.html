@@ -7,26 +7,39 @@
     <script>
       // This must run before Vite's entry script and module preloads.
       (function () {
-        function showFailure() {
+        var message;
+        function say(id) {
+          message = id;
+          show();
+        }
+        function show() {
           var root = document.getElementById('root');
           if (!root) {
-            document.addEventListener('DOMContentLoaded', showFailure, { once: true });
+            document.addEventListener('DOMContentLoaded', show, { once: true });
             return;
           }
-          if (root.hasChildNodes()) return;
-          root.appendChild(document.getElementById('boot-failure').content.cloneNode(true));
-          root.querySelector('button').onclick = function () { window.location.reload(); };
+          root.replaceChildren(document.getElementById(message).content.cloneNode(true));
+          var button = root.querySelector('button');
+          if (button) button.onclick = function () { window.location.reload(); };
+        }
+        function stop() {
+          window.clearTimeout(slow);
+          window.clearTimeout(stuck);
         }
         function onError(event) {
           var el = event.target;
-          if (el.tagName === 'SCRIPT' || (el.tagName === 'LINK' && el.rel === 'modulepreload')) showFailure();
+          // The target is the window when a script came and then failed.
+          if (el !== window && el.tagName !== 'SCRIPT' && !(el.tagName === 'LINK' && el.rel === 'modulepreload')) return;
+          stop();
+          say('boot-failure');
         }
-        var timer = window.setTimeout(showFailure, 8000);
+        var slow = window.setTimeout(say, 8000, 'boot-slow');
+        var stuck = window.setTimeout(say, 30000, 'boot-stuck');
         window.addEventListener('error', onError, true);
         window.addEventListener('ci:mounted', function () {
-          window.clearTimeout(timer);
+          stop();
           window.removeEventListener('error', onError, true);
-          document.removeEventListener('DOMContentLoaded', showFailure);
+          document.removeEventListener('DOMContentLoaded', show);
         }, { once: true });
       })();
     </script>
@@ -52,6 +65,17 @@
     </script>
   </head>
   <body>
+    <template id="boot-slow">
+      <main style="max-width:30rem;margin:15vh auto;padding:1.5rem;font:1rem/1.5 system-ui">
+        <p role="status">%BRAND_NAME% is still loading. It opens by itself.</p>
+      </main>
+    </template>
+    <template id="boot-stuck">
+      <main style="max-width:30rem;margin:15vh auto;padding:1.5rem;font:1rem/1.5 system-ui">
+        <p role="status">%BRAND_NAME% is still loading, longer than usual. You can wait, or reload the page.</p>
+        <button type="button" data-chunk-reload style="margin-top:1rem;padding:.5rem 1rem;border:1px solid currentColor;border-radius:.5rem;cursor:pointer">Reload</button>
+      </main>
+    </template>
     <template id="boot-failure">
       <main style="max-width:30rem;margin:15vh auto;padding:1.5rem;font:1rem/1.5 system-ui">
         <p role="status">%BRAND_NAME% could not load. Check your connection and reload to try again.</p>

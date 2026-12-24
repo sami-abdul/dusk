@@ -58,10 +58,11 @@ export function address() {
   };
 }
 
-/** Keeps settings for every start, also those of a login service, which knows nothing of this terminal. */
+/** Keeps settings for every start, also those of a login service, which knows nothing of this terminal. Gives the file. */
 export function saveSettings(change) {
   const file = mainFile();
   const settings = { ...read(file), ...change };
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   writeWhole(fs.existsSync(file) ? fs.realpathSync(file) : file, `${JSON.stringify(settings, null, 2)}\n`, 0o600);
+  return file;
 }
