@@ -348,7 +348,7 @@ describe('an alert that closes by itself', () => {
     await receive(now({ studio: 'machine_connected', attic: 'no_longer_linked' }));
     expect(closed()).toEqual([
       ['Studio is connected', 'Its threads come into this inbox now.'],
-      ['Card closed, its cause is gone', 'Attic can be connected'],
+      ['Card closed, its cause is gone', '“Attic can be connected”'],
     ]);
   });
 
