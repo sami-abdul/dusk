@@ -48,7 +48,7 @@ export interface PendingStart {
   project: string;
   machine: string | null;
   running: boolean;
-  /** One with this ID went out before, and may have worked. */
+  /** One with this ID went out over a connection before, and may have worked. */
   further?: boolean;
   /** Why the outcome is not known. Missing when the page was loaded again since. */
   why?: string;
@@ -164,8 +164,9 @@ export function takeBack(start: PendingStart, mayRun: boolean): ThreadForm {
   forgetPendingStart();
   const other = otherDraft(start);
   const form = other ? { ...start.form, ...joined(other, start.form) }
-    // The `t3` command knows no IDs, so there the same one only gets a refusal.
-    : { ...start.form, ...(mayRun && start.environmentId ? { startId: start.id } : {}) };
+    // The `t3` command knows no IDs, so there the same one only gets a refusal. One that went over a connection before is
+    // still known to the server, which has the person look in T3 before that command runs for it.
+    : { ...start.form, ...(mayRun && (start.environmentId || (start.further && !start.twice)) ? { startId: start.id } : {}) };
   writeDraft(start.scope, form);
   return form;
 }
@@ -193,11 +194,10 @@ export function readFailure(err: unknown, further = false): { refused: boolean; 
   const why = failureText(err);
   if (!(err instanceof ApiError)) return { refused: false, twice: false, why };
   const { status, dispatchFailedBeforeDelivery, outcome, isServerJsonError } = err;
-  if (further && (!dispatchFailedBeforeDelivery || status === 503)) return { refused: false, twice: false, why };
-  if (dispatchFailedBeforeDelivery) return { refused: true, twice: false, why };
+  if (dispatchFailedBeforeDelivery) return { refused: !further || status !== 503, twice: false, why };
   if (outcome?.mayHaveArrived) return { refused: false, twice: false, why };
   const said = (status >= 400 && status < 500) || (status === 200 && isServerJsonError);
-  return { refused: said && status !== 409, twice: status === 409, why };
+  return { refused: said && !further && status !== 409, twice: status === 409, why };
 }
 
 type Reader = (outcome: Outcome) => boolean;
@@ -242,7 +242,7 @@ export async function send(start: PendingStart, onSnapshot: (state: DashboardSna
     return;
   }
 
-  const { refused, twice, why } = readFailure(error, Boolean(start.environmentId && (again || start.further)));
+  const { refused, twice, why } = readFailure(error, Boolean(start.further || (start.environmentId && again)));
   if (refused) {
     if (!tell({ kind: 'refused', why, form: takeBack(start, false) })) {
       toast.error('The thread did not start', { description: `${why} Your text is kept.` });

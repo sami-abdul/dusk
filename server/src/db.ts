@@ -928,6 +928,11 @@ export class Store {
       .get(key) !== undefined;
   }
 
+  /** Whether anything is on record of the request with this key: it is on its way, went out, or may have. */
+  hasClientRequest(key: string): boolean {
+    return this.db.prepare('SELECT 1 FROM client_request_reservations WHERE request_key = ?').get(key) !== undefined;
+  }
+
   releaseClientRequest(key: string): void {
     this.db.prepare(
       "DELETE FROM client_request_reservations WHERE request_key = ? AND status = 'in_flight' AND owner_pid = ?"

@@ -181,6 +181,7 @@ async function dusk(machines: StandIn[], { dbPath = '', scopes, reads = false, .
     }
   }
   const none = path.join(root, 'none');
+  const { t3DataDir = root } = overrides as { t3DataDir?: string };
   const started = await createApp({ dbPath: dbPath || path.join(root, 'inbox.sqlite'), disableTimer: true, uploadsDir: path.join(root, 'uploads'), configOverride: {
     t3EnvironmentId: 'laptop', t3DataDir: root, t3CliBin: 'missing-cli', t3HistoryBin: path.join(root, 'reader'), apiToken: null,
     vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, excludeThreadTitlePatterns: [], ...overrides,
@@ -199,7 +200,7 @@ async function dusk(machines: StandIn[], { dbPath = '', scopes, reads = false, .
   }, PATIENT);
   const pair = async (t3: StandIn) => {
     const here = t3.id === 'laptop';
-    if (here) writeFileSync(path.join(root, 'server-runtime.json'), JSON.stringify({ port: t3.port }));
+    if (here) writeFileSync(path.join(t3DataDir, 'server-runtime.json'), JSON.stringify({ port: t3.port }));
     const code = scopes ? t3.makeCode(scopes) : t3.code;
     expect(await ask('POST', '/api/environments/pair', { mode: 'direct', url: here ? t3.origin : address(t3.id), code })).toMatchObject({ status: 200 });
   };
@@ -400,8 +401,11 @@ describe('A start on another machine', () => {
 });
 
 describe('A start through the t3 command of this computer', () => {
-  /** Dusk without a connection to T3 here: it reads the history, and its `t3` command does what `command` says. */
-  async function alone(command: string) {
+  /**
+   * Dusk without a connection to T3 here, unless `machines` has it: it reads the history, and its `t3` command does
+   * what `command` says.
+   */
+  async function alone(command: string, machines: StandIn[] = []) {
     const root = mkdtempSync(path.join(os.tmpdir(), 'new-thread-cli-'));
     cleanup.push(() => rmSync(root, { recursive: true, force: true }));
     const script = (name: string, text: string) => {
@@ -412,11 +416,12 @@ describe('A start through the t3 command of this computer', () => {
     const [ran, t3DataDir] = [path.join(root, 'ran'), path.join(root, 'userdata')];
     mkdirSync(t3DataDir);
     writeFileSync(path.join(t3DataDir, 'environment-id'), 'laptop');
-    const inbox = await dusk([], {
+    const inbox = await dusk(machines, {
       reads: true, t3DataDir, t3HistoryBin: script('reader', `printf '[{"project_id":"project-1","title":"Garden shop"}]'`),
-      t3CliBin: script('t3', `cat > /dev/null; echo "$1 $2" >> ${ran}\n${command}`),
+      // Nothing but a start reads what it is given.
+      t3CliBin: script('t3', `[ "$1 $2" = 'thread start' ] || exit 1\ncat > /dev/null; echo started >> ${ran}\n${command}`),
     });
-    return { ...inbox, starts: () => (existsSync(ran) ? readFileSync(ran, 'utf8').split('\n').filter((line) => line === 'thread start').length : 0),
+    return { ...inbox, starts: () => (existsSync(ran) ? readFileSync(ran, 'utf8').trim().split('\n').length : 0),
       send: (body: object, press: string) => inbox.start({ environmentId: undefined, ...body }, press) };
   }
 
@@ -440,6 +445,70 @@ describe('A start through the t3 command of this computer', () => {
     expect(await inbox.send({}, press)).toEqual({ status: 502, error: 'Something new went wrong.' });
     expect((await inbox.send({}, press)).status).toBe(409);
     expect(inbox.starts()).toBe(1);
+  });
+
+  /** Dusk with the T3 of this computer connected, until its pairing `goes`. Then the same projects come from the history. */
+  async function beside() {
+    const laptop = await machine('laptop');
+    const inbox = await alone(`echo '{"threadId":"thread-of-the-command"}'`, [laptop]);
+    return { ...inbox, laptop, goes: async () => {
+      expect((await inbox.app.inject({ method: 'DELETE', url: '/api/environments/laptop' })).statusCode).toBe(200);
+      const fromHistory = { id: 'project-1', title: 'Garden shop', workspace: 'personal', defaultProvider: null, defaultModel: null };
+      inbox.store.replaceProjects([fromHistory]);
+      expect(inbox.projects()).toEqual([fromHistory]);
+    } };
+  }
+
+  it('waits for the person\'s word when the same press went over the connection before and its answer got lost', async () => {
+    const inbox = await beside();
+    const press = randomUUID();
+    inbox.laptop.state.loses = 'answer';
+    expect(await inbox.start({ environmentId: 'laptop' }, press)).toMatchObject({ status: 503, mayHaveArrived: true });
+    expect(inbox.laptop.state.started).toHaveLength(1);
+    await inbox.goes();
+    for (let i = 0; i < 2; i++) {
+      expect(await inbox.send({}, press)).toEqual({ status: 409, error: 'An earlier try may have started it already.', mayHaveArrived: true });
+    }
+    expect(inbox.starts()).toBe(0);
+    // They have looked in T3, and the thread is not there.
+    expect(await inbox.send({ confirmNotDelivered: true }, press)).toMatchObject({ status: 200, threadId: 'thread-of-the-command' });
+    expect(inbox.starts()).toBe(1);
+  });
+
+  it('does not run for a press that T3 has confirmed over the connection, and says which thread it made', async () => {
+    const inbox = await beside();
+    const press = randomUUID();
+    const { threadId } = await inbox.start({ environmentId: 'laptop' }, press);
+    await inbox.goes();
+    for (const more of [{}, { confirmNotDelivered: true }]) {
+      expect(await inbox.send(more, press)).toMatchObject({ status: 200, threadId, threadLink: `t3-thread://v2/laptop/${threadId}` });
+    }
+    expect(inbox.starts()).toBe(0);
+  });
+
+  it('does not run while the same press is on its way over the connection, and waits for that answer', async () => {
+    const inbox = await beside();
+    const press = randomUUID();
+    const launch = RpcClient.prototype.launch;
+    const slow = vi.spyOn(RpcClient.prototype, 'launch').mockImplementation(async function (this: RpcClient, command) {
+      await new Promise((go) => setTimeout(go, 200));
+      return launch.call(this, command);
+    });
+    const over = inbox.start({ environmentId: 'laptop' }, press);
+    await vi.waitFor(() => expect(slow).toHaveBeenCalled(), PATIENT);
+    const [first, second] = await Promise.all([over, inbox.send({ confirmNotDelivered: true }, press)]);
+    expect([first.threadId, second.threadId]).toEqual(Array(2).fill(inbox.laptop.state.started[0].threadId));
+    expect(inbox.starts()).toBe(0);
+  });
+
+  it('runs at once for another press, and for one that T3 refused over the connection', async () => {
+    const inbox = await beside();
+    const press = randomUUID();
+    expect(await inbox.start({ environmentId: 'laptop', worktree: 'sprnig-sale' }, press)).toMatchObject({ status: 502, dispatchFailedBeforeDelivery: true });
+    await inbox.goes();
+    expect((await inbox.send({}, press)).status).toBe(200);
+    expect((await inbox.send({}, randomUUID())).status).toBe(200);
+    expect(inbox.starts()).toBe(2);
   });
 });
 

@@ -514,6 +514,27 @@ describe('a new thread on a machine', () => {
     expect(sent(2).clientRequestId).not.toBe(sent(0).clientRequestId);
   });
 
+  it('asks the person to look in T3 before an unchanged one goes through the t3 command, once this computer left Connections', async () => {
+    starts.mockRejectedValueOnce(failed(503, 'T3 did not answer.', { mayHaveArrived: true }));
+    await writeFor('p-site');
+    await submit();
+    // T3's history on this computer lists the same project.
+    await act(async () => receive(connected([], [{ ...onLaptop, environmentId: undefined }])));
+    starts.mockRejectedValue(failed(409, 'An earlier try may have started it already.', { mayHaveArrived: true }));
+    for (const time of [1, 2]) {
+      await press(mark('data-discard-uncertain-launch'));
+      expect(field('nw-message')?.value).toBe('Build the winter sale page.');
+      await submit();
+      expect(sent(time)).toEqual({ ...sent(0), environmentId: undefined });
+      expect(words()).toContain('An earlier try may have started it already. Look in T3 first. If the thread is not there, try again.');
+    }
+    starts.mockResolvedValue(started);
+    await press(mark('data-retry-launch'));
+    expect(sent(3)).toEqual({ ...sent(0), environmentId: undefined, confirmNotDelivered: true });
+    expect(field('nw-message')).toBeUndefined();
+    expect(pendingStart()).toBeNull();
+  });
+
   it('says why T3 refused a start, keeps the text, and tries anew with another ID', async () => {
     starts.mockRejectedValueOnce(failed(409, 'T3 has no branch “release”.', { before: true }));
     await writeFor('p-site');

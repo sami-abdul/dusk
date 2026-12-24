@@ -1524,6 +1524,15 @@ export async function createApp(opts?: {
     }
   }
 
+  /** Whether this very request was sent before, however that ended. One that surely reached nobody leaves no note. */
+  function isNoted(key: string | null): boolean {
+    try {
+      return key !== null && store.hasClientRequest(key);
+    } catch {
+      throw new ClientRequestStorageError();
+    }
+  }
+
   function releaseUndelivered(key: string | null): void {
     try {
       if (key) store.releaseClientRequest(key);
@@ -3862,23 +3871,43 @@ export async function createApp(opts?: {
   /** The starts that are on their way over a connection. A page that asks for one again, such as after a reload, waits for the same answer. */
   const startsUnderWay = new Map<string, Promise<StartAnswer>>();
 
+  /** What one press of "Start thread" is called over a connection, and where its outcome is noted. */
+  function overConnection(environmentId: string, press: string, { projectId, message }: Pick<NewThread, 'projectId' | 'message'>) {
+    const ids = startIds(environmentId, projectId, press, message);
+    return { ids, key: clientRequestKey(ids.commandId, 'machine-start') };
+  }
+
+  const startedOn = (environmentId: string, threadId: string): StartAnswer => ({ code: 200, answer: {
+    ok: true, threadId, threadLink: `t3-thread://v2/${environmentId}/${threadId}`, linkOut: environments.linkOut(environmentId),
+    snapshot: sync.emitSnapshot(),
+  } });
+
+  /**
+   * What is known of a press that went over the connection to this computer's T3 before. The `t3` command knows no IDs
+   * and would make a second thread of it, so it runs only when this is null. `looked` says that the person has looked in
+   * T3, and the thread is not there.
+   */
+  async function earlierStart(press: string, asked: Pick<NewThread, 'projectId' | 'message'>, looked: boolean): Promise<StartAnswer | null> {
+    const { ids, key } = overConnection(config.t3EnvironmentId, press, asked);
+    const running = startsUnderWay.get(ids.commandId);
+    if (running) return running;
+    if (wentOut(key)) return startedOn(config.t3EnvironmentId, ids.threadId);
+    if (looked || !isNoted(key)) return null;
+    return { code: 409, answer: { error: 'An earlier try may have started it already.', mayHaveArrived: true } satisfies ReplyFailure };
+  }
+
   /**
    * Starts a thread on a paired machine, over its connection alone. The IDs are made from the press, so a further
    * try is the same start to T3, which never makes a second thread of it.
    */
   function startOnMachine(environmentId: string, press: string, asked: NewThread): Promise<StartAnswer> {
-    const ids = startIds(environmentId, asked.projectId, press, asked.message);
-    const key = clientRequestKey(ids.commandId, 'machine-start');
-    const done = (threadId: string): StartAnswer => ({ code: 200, answer: {
-      ok: true, threadId, threadLink: `t3-thread://v2/${environmentId}/${threadId}`, linkOut: environments.linkOut(environmentId),
-      snapshot: sync.emitSnapshot(),
-    } });
+    const { ids, key } = overConnection(environmentId, press, asked);
     const failed = (error: string, code: number, unclear: boolean): StartAnswer => ({ code, answer: {
       error, ...(code === 503 && { repeat: true }), ...(unclear ? { mayHaveArrived: true } : { dispatchFailedBeforeDelivery: true }),
     } satisfies ReplyFailure & { dispatchFailedBeforeDelivery?: boolean } });
 
     async function start(): Promise<StartAnswer> {
-      if (wentOut(key)) return done(ids.threadId);
+      if (wentOut(key)) return startedOn(environmentId, ids.threadId);
       const first = reserveRequest(key);
       if (!first && !reserveRequest(key, { retryUncertain: true })) return failed('This start is still on its way.', 503, true);
       const { provider, model, options } = asked.plan ?? {};
@@ -3894,7 +3923,7 @@ export async function createApp(opts?: {
         } catch (err) {
           console.warn('[threads/start] recordAudit failed after start:', err);
         }
-        return done(threadId);
+        return startedOn(environmentId, threadId);
       } catch (error) {
         if (!(error instanceof HostError)) {
           recordFailedAttempt(key, first);
@@ -3984,6 +4013,9 @@ export async function createApp(opts?: {
       });
       return reply.code(code).send(answer);
     }
+
+    const earlier = body.clientRequestId ? await earlierStart(body.clientRequestId, body, body.confirmNotDelivered) : null;
+    if (earlier) return reply.code(earlier.code).send(earlier.answer);
 
     const project = await lookupActiveT3Project(config, body.projectId);
     if (!project) {

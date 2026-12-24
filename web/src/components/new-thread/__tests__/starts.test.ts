@@ -86,13 +86,15 @@ describe('what a failure says', () => {
     expect(readFailure(error).why).toMatch(/^[A-Z].*\.$/);
   });
 
-  it.each<[string, unknown, boolean]>([
-    ['the browser was signed out', refusal(401, 'Sign in again.'), false],
-    ['the disk is full', refusal(503, 'Local storage could not save the request reservation.', true), false],
-    ['something in between said no', refusal(403, 'Forbidden.'), false],
-    ['T3 made no thread', refusal(502, 'T3 has no branch “release”.', true), true],
-  ])('of a try after one that may have worked, when %s', (_name, error, refused) => {
-    expect(readFailure(error, true)).toMatchObject({ refused, twice: false });
+  it.each<[string, unknown, boolean, boolean]>([
+    ['the browser was signed out', refusal(401, 'Sign in again.'), false, false],
+    ['the disk is full', refusal(503, 'Local storage could not save the request reservation.', true), false, false],
+    ['something in between said no', refusal(403, 'Forbidden.'), false, false],
+    ['T3 made no thread', refusal(502, 'T3 has no branch “release”.', true), true, false],
+    ['only the person can say whether that one worked', Object.assign(refusal(409, 'An earlier try may have started it already.'), { outcome: mayHaveArrived.outcome }), false, false],
+    ['the t3 command ran for it', refusal(409, 'This start went out already.'), false, true],
+  ])('of a try after one that may have worked, when %s', (_name, error, refused, twice) => {
+    expect(readFailure(error, true)).toMatchObject({ refused, twice });
   });
 });
 
@@ -108,6 +110,9 @@ describe('the text of a start', () => {
     expect(takeBack(start(), true)).toEqual(form({ startId: 'ws-1' }));
     expect(takeBack(start(), false)).toEqual(form());
     expect(takeBack(start({ environmentId: undefined }), true)).toEqual(form());
+    // It went over the connection before, so the server knows of that one and asks the person before the `t3` command runs.
+    expect(takeBack(start({ environmentId: undefined, further: true }), true)).toEqual(form({ startId: 'ws-1' }));
+    expect(takeBack(start({ environmentId: undefined, further: true, twice: true }), true)).toEqual(form());
     writeDraft('work', form({ message: 'Fix the footer.' }));
     expect(takeBack(start(), true)).toEqual(form({ message: 'Fix the footer.\n\nBuild the winter sale page.' }));
     expect(readDraft('work')?.message).toBe('Fix the footer.\n\nBuild the winter sale page.');
@@ -188,6 +193,8 @@ describe('a start whose window is closed', () => {
     await send(start(), () => {}, true);
     expect(pendingStart()).toMatchObject({ id: 'ws-1', running: false });
     await send(start({ further: true }), () => {});
+    expect(pendingStart()).toMatchObject({ id: 'ws-1', running: false });
+    await send(start({ environmentId: undefined, machine: null, further: true }), () => {});
     expect(pendingStart()).toMatchObject({ id: 'ws-1', running: false });
     // Through the `t3` command the person has looked in T3 before the further try.
     await send(start({ environmentId: undefined, machine: null }), () => {}, true);
