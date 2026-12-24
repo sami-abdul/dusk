@@ -340,6 +340,8 @@ export class AnswerReader {
         }
         one.messageId = messageId;
         one.sentAt = at;
+        // No reader of T3 reads what went out from a card. So a move is written down before the plan has read it, for when Dusk stops.
+        if (moves) this.noteMove(card, words, null, 'going');
         if (!keepsOpen) one.byRule!.done = rule.closes;
         if (one.isLate) this.useRule(one);
         this.settleIfRead(one);
@@ -392,7 +394,7 @@ export class AnswerReader {
   /** Whether a plan has read a message for this ask, or reads it now. */
   hasRead({ threadId, askMessageId }: Pick<InboxCard, 'threadId' | 'askMessageId'>, messageId: string): boolean {
     if (!threadId || !askMessageId) return false;
-    return this.readings.get(threadId, messageId, askMessageId) !== null ||
+    return this.finished(threadId, messageId, askMessageId) !== null ||
       [...this.going].some((one) => one.threadId === threadId && one.messageId === messageId && one.asks.has(askMessageId));
   }
 
@@ -441,7 +443,7 @@ export class AnswerReader {
       }
       const way = isFromBefore ? this.join(ask, one) : mayAsk ? this.follow(ask, one) : 'rules';
       // Lines with the numbers of the items are read by now.
-      const plain = way === 'wait' ? this.readings.get(ask.threadId!, messageId, ask.askMessageId!) : null;
+      const plain = way === 'wait' ? this.finished(ask.threadId!, messageId, ask.askMessageId!) : null;
       if (plain) read.push(plain);
       if (way === 'rules' && ask.said) this.openByRule(ask, one);
       if (way === 'rules') read.push(...this.noteMove(ask, one));
@@ -474,7 +476,7 @@ export class AnswerReader {
     if (closed && !known.some((reading) => reading.askMessageId === closed.askMessageId)) {
       this.readings.put({ ...closed, threadId, messageId, wordsHash: '', items: {}, asksBack: false, state: 'gone' });
     }
-    const read = known.filter((reading) => reading.state === 'read');
+    const read = known.filter(({ state }) => state === 'read' || state === 'going');
     if (read.length) this.readings.mark(threadId, messageId, 'gone');
     // The word rules can have closed the card of the ask that it was sent for.
     const sentFor = this.deps.store.replyByMessage(threadId, messageId)?.askMessageId;
@@ -506,7 +508,7 @@ export class AnswerReader {
     if (!threadId || !askMessageId) return false;
     return [...this.going].some((one) => one.threadId === threadId && one.asks.has(askMessageId) && !one.isUndone && movesAway(ownWords(one.text))) ||
       (this.readings.hasAny(threadId) &&
-        this.readings.ofAsk(threadId, askMessageId).some(({ state, items }) => state === 'read' && Object.values(items).some(isPutOffBy)));
+        this.readings.ofAsk(threadId, askMessageId).some(({ state, items }) => (state === 'read' || state === 'going') && Object.values(items).some(isPutOffBy)));
   }
 
   /** The person takes back the day that their words gave an item. It stands where the agent had put it, and stays open. */
@@ -551,6 +553,12 @@ export class AnswerReader {
 
   // ---- What is known ----
 
+  /** What was read of a message for an ask, or null while a plan still reads it and when Dusk stopped before it had. */
+  private finished(threadId: string, messageId: string, askMessageId: string): Reading | null {
+    const reading = this.readings.get(threadId, messageId, askMessageId);
+    return reading?.state === 'going' ? null : reading;
+  }
+
   /** What was read of a message for any ask, now that a reader of T3 has it with this text, and the agent gets it. */
   private readOf(ask: OpenAsk, { messageId, text, at }: PersonsWords): Reading[] {
     const threadId = ask.threadId!;
@@ -593,7 +601,7 @@ export class AnswerReader {
   private known(ask: OpenAsk, words: PersonsWords, read: readonly Reading[], isFromBefore: boolean): Reading | null {
     const [threadId, askMessageId, { messageId }] = [ask.threadId!, ask.askMessageId!, words];
     const same = read.find((reading) => reading.askMessageId === askMessageId);
-    if (same) return same;
+    if (same) return same.state === 'going' ? null : same;
     const said = this.saidOf(threadId, messageId, read);
     const marks = marksOf(ask);
     if (isFromBefore ? !Object.keys(said).length || this.goingOf(threadId, words).length : !marks.every((mark) => said[mark])) return null;
@@ -619,7 +627,7 @@ export class AnswerReader {
   private saidOf(threadId: string, messageId: string, read: readonly Reading[]): Reading['items'] {
     const pressed = this.pressed(threadId, messageId);
     // Words that the person took back settle nothing in an ask that repeats those items either. A button beside them stands.
-    return Object.assign({}, pressed, ...read.map(({ state, items }) => (state === 'read' ? items
+    return Object.assign({}, pressed, ...read.map(({ state, items }) => (state === 'read' || state === 'going' ? items
       : Object.fromEntries(Object.keys(items).map((mark) => [mark, NOTHING])))),
       Object.fromEntries(Object.entries(pressed).filter(([, { settled }]) => settled === 'yes'))) as Reading['items'];
   }
@@ -940,14 +948,14 @@ export class AnswerReader {
    * asks for the same anew. Returns that as the reading of the message. `marks` are the items that it was read for, in an ask from
    * after it that repeats some of them.
    */
-  private noteMove(ask: OpenAsk, { messageId, text, at, after }: PersonsWords, marks: readonly string[] | null = null): Reading[] {
+  private noteMove(ask: OpenAsk, { messageId, text, at, after }: PersonsWords, marks: readonly string[] | null = null, state: 'read' | 'going' = 'read'): Reading[] {
     const status = this.cardOf(ask)?.status;
     // Without a list a failed run asks for nothing that could go to another day.
     const isForLater = after !== undefined && !(after.kind === 'failed_run' && !after.items.length);
     if (isForLater || !this.isAnswerable(ask) || !(status === 'open' || status === 'snoozed') || Date.parse(at) < this.from || (!marks && this.isFromBefore(ask, at)) ||
-      !movesAway(ownWords(text)) || this.readings.get(ask.threadId!, messageId, ask.askMessageId!)) return [];
+      !movesAway(ownWords(text)) || this.finished(ask.threadId!, messageId, ask.askMessageId!)) return [];
     const reading: Reading = {
-      threadId: ask.threadId!, messageId, askMessageId: ask.askMessageId!, wordsHash: hashOf(text), writtenAt: at, state: 'read', asksBack: false,
+      threadId: ask.threadId!, messageId, askMessageId: ask.askMessageId!, wordsHash: hashOf(text), writtenAt: at, state, asksBack: false,
       items: Object.fromEntries(marksOf(ask).map((mark) => [mark, !marks || marks.includes(mark) ? KEPT : NOTHING])),
     };
     this.readings.put(reading);
