@@ -134,8 +134,6 @@ The line SHALL name an ask only when it is, word for word, what its card is call
 ### Requirement: An Item Moved to Another Day
 When the person's words put an item off to a day that they name or that follows from their words, the item SHALL stay open under that day, with a time only when they named one. Its card SHALL stand in the list where that day puts it, and SHALL NOT look pressing because of what the item was before. An item that earlier words had settled SHALL open again under the day. The item SHALL say "Moved to" and the day, show the words and offer Undo, which gives it its old day back. It SHALL keep its buttons and count as open, and a press on all defaults SHALL leave it out.
 
-Such words are no answer when the person types them on the item itself either: the item SHALL stay open, and the agent SHALL get them behind the number of the item. Words typed beside a button SHALL be read for each item that the buttons leave open, and words that move something also for an item that goes on `Not now` in the same message.
-
 Of several days for one item the one that was written last SHALL count. An answer to the item SHALL take the day away, `Not now` SHALL leave it as it is, and "later" without a day SHALL change nothing. Neither the agent's closing words nor the word rules SHALL close a moved item, also when the agent is done before the plan has read the words. A newer ask of the agent for the same SHALL take its place.
 
 A day SHALL count only when the calendar has it, when it is no earlier than the words and no more than a year after them, and when the words that name it stand in the message. Without a plan an exact date in a line with the item's number SHALL count, and any other wording SHALL leave the item open as it was. Words that never reach the agent SHALL move nothing.
@@ -143,14 +141,6 @@ A day SHALL count only when the calendar has it, when it is no earlier than the 
 #### Scenario: Next week
 - **WHEN** the person writes "1. Move to Tuesday next week." on a card with three items, and answers the other two
 - **THEN** these two close, and the first stays open and says "Moved to" with that Tuesday and the words
-
-#### Scenario: The others, beside a button
-- **WHEN** the person presses `Done` on the first of three items, types "Move the others to Tuesday next week." and sends both
-- **THEN** the first closes, the other two stay open under that Tuesday, and the agent gets "1. Done." with the words below it
-
-#### Scenario: In the field of the item
-- **WHEN** the person types "Move to Tuesday next week" as their answer to the second item
-- **THEN** the page says before they send it that the item stays open, the agent gets "2. Move to Tuesday next week", and the item goes under that Tuesday
 
 #### Scenario: Back to the old day
 - **WHEN** the person presses Undo beside it
