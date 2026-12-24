@@ -552,15 +552,14 @@ export class AutomationService {
     if (this.state.providerNote === WAITING_NOTE) this.note(null);
     // With no plan in sight, T3 is not answering or not set up here: that proves nothing against a
     // saved plan, and is no reason for a card. Setup says plainly when no subscription can tidy. The
-    // same goes for a list T3 did not send itself, when the saved plan is one that only T3 names, and
-    // when it names the plan without the saved model. A saved plan listed with a reason cannot run, nor
-    // can one that nobody lists while its program or its settings are in the way.
+    // same goes for a list T3 did not send itself, when it lacks the saved plan and its program could
+    // start, and when it names the plan without the saved model. A saved plan listed with a reason cannot run.
     const savedProvider = candidates.find((c) => c.providerInstanceId === saved.provider);
     const row = leftOut.find((p) => p.providerInstanceId === saved.provider);
-    const unlisted = !live && !savedProvider && !row && this.planner.mayHave(saved.provider);
+    const unlisted = !live && !savedProvider && !row;
     const problem = unlisted ? this.planner.problem(saved.provider) : null;
     if (!row && (candidates.length === 0 || (unlisted && !problem))) return saved;
-    const left = row ?? (problem && { displayName: 'The saved plan', ...problem });
+    const left = row ?? (problem && this.planner.mayHave(saved.provider) ? { displayName: 'The saved plan', ...problem } : null);
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
     if (!best) {
       this.raisePlanCard(ranked, saved.provider, left);
@@ -577,7 +576,7 @@ export class AutomationService {
       : savedProvider ? 'no longer offers the saved model' : left ? 'cannot tidy' : 'is no longer in T3';
     this.note(joined(
       `${(savedProvider ?? left)?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`,
-      problem?.reason ?? null,
+      row ? null : left?.reason ?? null,
     ));
     const pick = candidateChoice(best);
     return { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort };

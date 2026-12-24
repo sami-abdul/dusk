@@ -467,6 +467,19 @@ describe('the plan for tidying', () => {
     expect(hasAttr((await mountTidying()).screen.view(), 'data-onb-list-note')).toBe(false);
   });
 
+  it('does not say that the plan agreed to before stays where a row says why it cannot tidy', async () => {
+    const plan = { providerInstanceId: 'chat', model: 'small', effort: null };
+    const prefs = { ...defaultOnboardingPreferences(), maintenanceModel: plan, maintenanceConsent: { plan, profile: 'env-A' } };
+    const notes = ['T3 did not answer, so this list may be out of date. Press Check again in a moment.'];
+    // With no card there is nothing to press but to go on. With one, the person picks it.
+    for (const [candidates, now] of [[[], 'later'], [scanResult().maintenance.candidates, 'off']] as const) {
+      const { screen } = await mountTidying({ prefs, pick: plan, scan: plans({ candidates: [...candidates], leftOut: [chat], notes }) });
+      expect(foot(screen)).toBe(now);
+      expect(screen.markup()).toContain('T3 keeps this sign-in to itself.');
+      expect(screen.markup()).not.toContain('stays');
+    }
+  });
+
   it('says that tidying stays on the plan it uses now, where it has one, rather than that it will ask', async () => {
     const { screen } = await mountTidying({ scan: plans({ candidates: [], inUse: codexPick, notes: ['T3 did not send its list of plans.'] }) });
     expect(foot(screen)).toBe('later');

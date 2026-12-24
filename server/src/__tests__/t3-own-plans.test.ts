@@ -291,7 +291,7 @@ describe('a plan in T3 that tidying cannot use', () => {
     const hidden = claude.models.map((m) => m.slug);
     fs.writeFileSync(file('t3', 'model-manifest.json'), JSON.stringify({ providers: { claudeAgent: { models: hidden } } }));
     expect(row({ driver: 'claudeAgent' }, { providerModelPreferences: { studio: { hiddenModels: hidden } } }))
-      .toEqual(['Studio Max', 'T3 shows no model for it.', 'Show one of its models there.']);
+      .toEqual(['Studio Max', 'T3 shows no model for it.', 'Sign in to it there, or show one of its models.']);
   });
 
   it('says so when its Codex sends requests elsewhere or its settings cannot be read', () => {
@@ -702,7 +702,7 @@ describe('a run while T3 is not there to name its plans', () => {
     });
     const automation = new AutomationService(store, runtime, () => ({}) as never, planner);
     if (plan) automation.update(plan, { profile: 'A' });
-    return { automation, store, answers: (next: T3ProviderLimits[] | null) => { t3 = next; } };
+    return { automation, store, planner, answers: (next: T3ProviderLimits[] | null) => { t3 = next; } };
   }
 
   it('stays on the Codex plan T3 has by itself, though T3\'s files name only another plan', async () => {
@@ -794,10 +794,29 @@ describe('a run while T3 is not there to name its plans', () => {
     expect(await automation.choosePlan()).toMatchObject({ provider: 'studio' });
     expect(automation.settings.providerNote).toBe('The saved plan cannot tidy, so tidying used Studio Max this time. ' +
       'It goes back once the saved plan can serve. Its Codex uses a model provider or address that tidying cannot use.');
-    // With no other plan in sight it stays as it was: a silent T3 is no reason for a card.
+    // With no other plan in sight nothing changes: a silent T3 is no reason for a card.
     settings({ telemetryTier: 'off' });
     expect(await automation.choosePlan()).toEqual(codexPick);
     expect(store.getCardById(PLAN_CARD_ID)).toBeNull();
+  });
+
+  it('stays on the picked plan while T3 is silent, when only its last word or a guess at the models is against it', async () => {
+    const { automation, answers, planner } = tidying(codexPick);
+    const rows = async () => (await planner.candidates({ inUse: () => automation.planInUse() })).leftOut.map((plan) => plan.providerInstanceId);
+    answers(t3Says({ ...claude, instanceId: 'studio' }, { ...codex, ...notFound }));
+    expect(await automation.choosePlan()).toMatchObject({ provider: 'studio' });
+    expect(await rows()).toEqual(['codex']);
+    answers(null);
+    expect(await automation.choosePlan()).toEqual(codexPick);
+    expect(await rows()).toEqual([]);
+
+    const pick = { provider: 'studio', model: 'claude-opus-5-6', effort: null };
+    automation.update(pick, { profile: 'A' });
+    const hidden = catalog().getCachedCatalog(noSubscriptions)[0].models.map((m) => m.id);
+    const written = JSON.parse(fs.readFileSync(file('t3', 'settings.json'), 'utf8'));
+    settings({ ...written, providerModelPreferences: { studio: { hiddenModels: hidden } } });
+    expect(await automation.choosePlan()).toEqual(pick);
+    expect(automation.settings.providerNote).toBeNull();
   });
 
   it('offers the plan T3 named last, without telling how much was left on it then', async () => {

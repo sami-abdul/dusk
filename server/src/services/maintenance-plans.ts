@@ -32,7 +32,7 @@ const FIRST_MODEL: Partial<Record<string, typeof OPUS>> = {
 
 /** Why a plan is left out that `problem` has nothing against. */
 const NOT_SET_UP: PlanProblem = { reason: 'T3 cannot find its program on this computer.', advice: 'Install it in T3, under Settings, Providers.' };
-const NO_MODEL: PlanProblem = { reason: 'T3 shows no model for it.', advice: 'Show one of its models there.' };
+const NO_MODEL: PlanProblem = { reason: 'T3 shows no model for it.', advice: 'Sign in to it there, or show one of its models.' };
 
 export interface PlanInputs {
   providers: readonly ProviderCatalogEntry[];
@@ -373,7 +373,8 @@ export class MaintenancePlanner {
   /**
    * The plan picked for tidying while it cannot run, by the list T3 sent last. Every state for a page asks
    * for it and it reads T3's files, so it is worked out again only once T3, the kit or the person changed
-   * something, or once a limit that was used up has reset. `changes` counts what the person changed.
+   * something, once a limit that was used up has reset, or after a minute, since the files may have changed.
+   * `changes` counts what the person changed.
    * While tidying is paused, because another T3 profile is on disk, no plan is at fault.
    */
   fault(automation: { settings: FaultInputs['settings']; changes: number }, subscriptions: readonly SubscriptionStatus[]): TidyingFault | null {
@@ -384,7 +385,7 @@ export class MaintenancePlanner {
     if (now >= this.judged.until || by.some((one, i) => one !== this.judged.by[i])) {
       const resets = t3.flatMap((plan) => plan.limits?.windows ?? []).filter((w) => w.usedPercent >= 100).map((w) => Date.parse(w.resetsAt ?? ''));
       this.judged = {
-        by, until: Math.min(...resets.filter((at) => at > now)),
+        by, until: Math.min(now + 60_000, ...resets.filter((at) => at > now)),
         fault: tidyingFault({ settings: automation.settings, t3, subscriptions, now, problem: (id) => this.problem(id) }),
       };
     }
@@ -503,10 +504,12 @@ export class MaintenancePlanner {
     const refused = this.deps.profileProblem?.();
     if (refused) return { candidates: [], leftOut: [], notes: [refused], live: false };
     const { catalog, t3, connected, subscriptions, live } = await this.known(options.fresh === true);
-    const { candidates, leftOut } = buildMaintenanceCandidates({
-      providers: catalog.providers, t3, connected, subscriptions, problem: (id) => this.problem(id),
-      inUse: options.inUse?.(), now: (this.deps.now ?? Date.now)(),
+    const inUse = options.inUse?.() ?? null;
+    const { candidates, leftOut: rows } = buildMaintenanceCandidates({
+      providers: catalog.providers, t3, connected, subscriptions, problem: (id) => this.problem(id), inUse, now: (this.deps.now ?? Date.now)(),
     });
+    // While T3 is silent, what it said before is no reason to leave the plan in use. What keeps its program from starting here is.
+    const leftOut = live ? rows : rows.filter(({ providerInstanceId: id }) => id !== inUse?.providerInstanceId || this.problem(id));
     const notes: string[] = [];
     if (!candidates.length && this.deps.settingsUnread?.()) notes.push(T3_SETTINGS_UNREAD);
     else if (!live) notes.push((connected === false ? T3_NOT_CONNECTED : T3_NO_ANSWER)[candidates.length || leftOut.length ? 'some' : 'none']);

@@ -36,6 +36,11 @@ export function planOffer(plans: TidyingPlans | null, stale = false): PlanOffer 
   return plans.notes.length ? { kind: 'unread', why: plans.notes.join(' '), leftOut } : { kind: 'none', leftOut };
 }
 
+/** The row that says why this plan cannot tidy, when it has one. */
+export function leftOutRow(offer: PlanOffer, id: string | undefined): LeftOutPlan | undefined {
+  return (offer.kind === 'plans' ? offer.plans : offer).leftOut?.find((plan) => plan.providerInstanceId === id);
+}
+
 /**
  * The pick as this plan offers it now: the same model, with a thinking level that model takes. A pick
  * without a level leaves it to the plan's own program, which any model allows. Null when the pick
