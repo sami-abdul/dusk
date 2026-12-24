@@ -1,6 +1,10 @@
 import { BRAND } from '@dusk/shared';
+import { CommandToRun } from '@/components/restart/StartByHand';
 import { ToneBadge } from '@/components/ToneBadge';
 import type { DashboardSnapshot } from '@/lib/types';
+
+/** The README's command under "Dictation". */
+export const PREPARE_DICTATION = 'uv run --project voice voice/transcribe.py --prepare';
 
 /** Whether answers can be spoken, and how to set that up when they cannot. */
 export function VoiceSection({ available }: Pick<DashboardSnapshot['voiceStatus'], 'available'>) {
@@ -22,17 +26,25 @@ export function VoiceSection({ available }: Pick<DashboardSnapshot['voiceStatus'
             </>
           ) : (
             <>
-              To set this up, install <Code>ffmpeg</Code> and <Code>uv</Code> on the computer {BRAND.name} runs on, then
-              run <Code>uv sync</Code> in its <Code>voice</Code> folder.
+              To set this up, install{' '}
+              <a
+                href="https://docs.astral.sh/uv/getting-started/installation/" target="_blank" rel="noopener noreferrer"
+                className="font-mono text-[12px] text-[var(--ink)] underline underline-offset-2"
+              >
+                uv
+              </a>{' '}
+              on the computer {BRAND.name} runs on. Then run this there, in {BRAND.name}'s folder. It says when you can
+              speak, and needs no restart.
             </>
           )}
         </p>
+        {!available && (
+          <div className="mt-2 flex flex-col items-start gap-1 text-[var(--ink)]">
+            <CommandToRun command={PREPARE_DICTATION} />
+          </div>
+        )}
       </div>
       <ToneBadge tone={available ? 'ok' : 'neutral'}>{available ? 'Ready' : 'Not set up'}</ToneBadge>
     </section>
   );
-}
-
-function Code({ children }: { children: string }) {
-  return <code className="font-mono text-[12px] text-[var(--ink)]">{children}</code>;
 }

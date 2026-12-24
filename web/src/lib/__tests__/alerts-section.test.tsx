@@ -1,10 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { act, Children, isValidElement, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BRAND, mergeAlertSettings, type AlertRefusal, type AlertSettings } from '@dusk/shared';
 import { AlertsSection, TimeField } from '@/components/settings/AlertsSection';
-import { VoiceSection } from '@/components/settings/VoiceSection';
+import { PREPARE_DICTATION, VoiceSection } from '@/components/settings/VoiceSection';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { alertsTurnedOff, madeWithKey } from '@/lib/browser-push';
 import { FluidProvider } from '@/lib/fluid-provider';
@@ -537,6 +538,8 @@ describe('spoken answers', () => {
     expect(renderToStaticMarkup(<VoiceSection available />)).toContain('Ready');
     const off = renderToStaticMarkup(<VoiceSection available={false} />);
     expect(off).toContain('Not set up');
-    expect(off).toContain('uv sync');
+    expect(off).toContain(PREPARE_DICTATION);
+    // The check on a real Mac runs the README's command, so the page has to name the same one.
+    expect(readFileSync(new URL('../../../../README.md', import.meta.url), 'utf8')).toContain(`\n${PREPARE_DICTATION}\n`);
   });
 });
