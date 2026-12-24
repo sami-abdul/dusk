@@ -2,6 +2,7 @@ import { findCommsPerson } from '@dusk/shared';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildThreads,
+  findAgain,
   isArchived,
   threadItemId,
   threadItemIds,
@@ -37,10 +38,13 @@ const heldOf = (person: CommsPerson, thread: CommsThread, itemId: string): Held 
 
 /** Finds the held conversation in new data. It never settles for another person. `last` is how it stood until now. */
 function resolve(held: Held, everyone: readonly CommsPerson[], items: ReadonlyMap<string, CommsItem>, last: OpenView | null): OpenView | null {
-  const person = findCommsPerson(everyone, held.itemId)?.person ?? everyone.find(({ id }) => id === held.personId);
+  const person = findCommsPerson(everyone, held.itemId)?.person ??
+    everyone.find(({ id }) => id === held.personId) ??
+    (last ? findAgain(everyone, last.person) : null);
   if (!person) return null;
   const threads = buildThreads(person, items, last?.person.id === person.id && last.thread.key === held.threadKey ? last.thread : null);
-  const thread = threads.find(({ key }) => key === held.threadKey) ?? threadWith(threads, held.itemId) ?? threadToOpen(threads, 'all');
+  const thread = threads.find(({ key }) => key === held.threadKey) ?? threadWith(threads, held.itemId) ??
+    threads.find(({ key }) => key === last?.thread.key) ?? threadToOpen(threads, 'all');
   if (!thread) return null;
   const conversations = [...thread.entries, ...thread.drafts, ...(thread.sent ? [thread.sent] : [])];
   const archived = conversations.every(({ conversation }) => isArchived(conversation, items));
@@ -70,6 +74,7 @@ export function useOpenConversation({
 }: OpenConversationOptions) {
   const { everyone } = directory;
   const lastView = useRef<OpenView | null>(null);
+  const lastHeld = useRef<Held | null>(null);
 
   const heldFromHit = useCallback(
     (hit: PersonHit, from: PeopleTab = tab, on: ChannelFilter = channel): Held | null => {
@@ -120,12 +125,12 @@ export function useOpenConversation({
 
   const view = useMemo<OpenView | null>(() => {
     if (!held) return null;
-    const last = lastView.current;
-    const found = resolve(held, everyone, items, last);
-    if (found) return found;
-    return last && last.person.id === held.personId ? { ...last, status: 'gone' } : null;
+    const before = lastView.current;
+    const last = lastHeld.current === held || before?.person.id === held.personId ? before : null;
+    return resolve(held, everyone, items, last) ?? (last && { ...last, status: 'gone' });
   }, [held, everyone, items]);
   lastView.current = view;
+  lastHeld.current = held;
 
   // Nothing is open and there is room: open the first person, then hold them.
   const first = hits[0] ?? null;

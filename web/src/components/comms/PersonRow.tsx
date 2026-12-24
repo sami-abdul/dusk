@@ -1,7 +1,7 @@
 import { memo, useRef } from 'react';
 import { motion } from 'motion/react';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
-import { rowTimes, type CommsPerson, type PeopleSort, type PersonHit } from '@/lib/comms-people';
+import { isClosedDraft, rowTimes, type CommsPerson, type PeopleSort, type PersonHit } from '@/lib/comms-people';
 import { fullMoment, plainLine, shortAge, shortName, TURN_WORDS, type Turn } from '@/lib/comms-words';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
@@ -29,8 +29,9 @@ function Marked({ text, query }: { text: string; query: string }) {
   );
 }
 
-/** Whose turn it is. A draft that is a card in Needs you says where it is answered. */
-function turnOf(person: CommsPerson, inNeedsYou: ReadonlySet<string>): { turn: Turn; word: string } {
+/** Whose turn it is. A draft that is a card in Needs you says where it is answered, and one that closed asks. */
+function turnOf(person: CommsPerson, inNeedsYou: ReadonlySet<string>, closed: boolean): { turn: Turn; word: string } {
+  if (person.next === 'draft' && closed) return { turn: 'draft', word: 'Sent?' };
   const elsewhere = person.next === 'draft' &&
     person.conversations.every(({ next, itemId }) => next !== 'draft' || inNeedsYou.has(itemId));
   return elsewhere ? { turn: 'none', word: 'In Needs you' } : { turn: person.next, word: TURN_WORDS[person.next] };
@@ -58,11 +59,12 @@ export const PersonRow = memo(function PersonRow({
   const ref = useRef<HTMLButtonElement>(null);
   useRegisterFluidHoverItem(registerItem, index, ref);
   const { person, found } = hit;
-  const { turn, word } = turnOf(person, inNeedsYou);
+  const closed = person.conversations.some(isClosedDraft);
+  const { turn, word } = turnOf(person, inNeedsYou, closed);
   const { at, waitingSince } = rowTimes(person, sort);
   const line = found ?? person.lastLine;
   const spoken = person.conversations.find(({ kind }) => kind === 'chat') ?? person.conversations[0];
-  const unsent = !found && person.lastLine?.unsent;
+  const unsent = !found && person.lastLine?.unsent ? (closed ? 'Draft: ' : 'Not sent: ') : null;
   const sender = !found && person.lastLine?.sender ? `${shortName({ kind: 'person', name: person.lastLine.sender })}: ` : '';
   const heavy = selected || turn === 'you';
   const moment = turn === 'you' ? `Your turn since ${fullMoment(person.waitingSince ?? at)}` : fullMoment(at);
@@ -115,7 +117,7 @@ export const PersonRow = memo(function PersonRow({
           <span className="min-w-0 flex-1 truncate">
             {line ? (
               <>
-                {unsent ? 'Not sent: ' : line.fromYou ? 'You: ' : sender}
+                {unsent ?? (line.fromYou ? 'You: ' : sender)}
                 <Marked text={plainLine(line.text)} query={query} />
               </>
             ) : (
