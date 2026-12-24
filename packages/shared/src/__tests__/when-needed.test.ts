@@ -340,6 +340,20 @@ describe('when-needed schedule rules', () => {
     expect(at(card({ kind: 'pr_review', items: [moved, item()] }))[0]).toBe('day:2026-12-29');
   });
 
+  it('names the open question that puts a card under its day', () => {
+    const now = Date.parse('2026-12-24T09:00:00.000Z');
+    const colour = item({ ask: 'Pick a colour' });
+    const grant = item({ ask: 'File the grant', needed: needed({ day: '2026-12-29' }) });
+    const rent = item({ ask: 'Pay the rent', needed: needed({ day: '2026-12-22' }) });
+    const first = (patch: Partial<InboxCard>) => whenCardNeeded(card(patch), now, 'UTC').ask?.ask ?? null;
+    expect([[grant, rent], [grant, colour], [colour, rent], [colour, item()], []].map((items) => first({ items })))
+      .toEqual(['Pay the rent', 'Pick a colour', 'Pay the rent', 'Pick a colour', null]);
+    // One that is answered no longer counts, and a date of the whole card belongs to the first one that is left.
+    const answered = { askMessageId: 'ask-1', metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 0: { choice: 'default' } } } } };
+    expect(first({ ...answered, items: [rent, grant] })).toBe('File the grant');
+    expect(first({ ...answered, items: [colour, item()], dueAt: '2026-12-30T13:00:00Z', defaultDeadlinePkt: '2026-12-30' })).toBe('Approve the change?');
+  });
+
   it('has a failed run under No date while its agent goes on by itself, and under Today once it did not', () => {
     const now = Date.parse('2026-12-24T09:00:00.000Z');
     const run = card({ kind: 'failed_run', items: [], metadata: { failure: { goesOn: true, limitEndsAt: '2026-12-24T10:00:00Z' } } });

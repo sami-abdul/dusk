@@ -90,6 +90,8 @@ export interface CardWhen {
   heading: WhenHeading;
   /** Non-null when the card has a date (from an unanswered item or card deadline). */
   item: ItemWhen | null;
+  /** The open question that puts the card there. Null for a card without questions, and for a schedule point. */
+  ask: NeedsOperatorItem | null;
   /** True when the card counts in the Overdue + Today sidebar and phone badges. */
   countsToday: boolean;
 }
@@ -323,7 +325,7 @@ export function resolveWhenPoint(
   timeZone?: string
 ): CardWhen {
   if (!point || typeof point !== 'object') {
-    return { bucket: 'no_date', heading: NO_DATE_HEADING, item: null, countsToday: false };
+    return { bucket: 'no_date', heading: NO_DATE_HEADING, item: null, ask: null, countsToday: false };
   }
   const is: Needed['is'] = point.is === 'from' ? 'from' : 'by';
   const parsedAt = point.at ? Date.parse(point.at) : NaN;
@@ -363,14 +365,15 @@ export function resolveWhenPoint(
       bucket,
       heading,
       item: heading === item.heading ? item : { ...item, heading },
+      ask: null,
       countsToday: bucket === 'overdue' || bucket === 'today',
     };
   }
 
   if (point.now) {
-    return { bucket: 'today', heading: TODAY_HEADING, item: null, countsToday: true };
+    return { bucket: 'today', heading: TODAY_HEADING, item: null, ask: null, countsToday: true };
   }
-  return { bucket: 'no_date', heading: NO_DATE_HEADING, item: null, countsToday: false };
+  return { bucket: 'no_date', heading: NO_DATE_HEADING, item: null, ask: null, countsToday: false };
 }
 
 /**
@@ -605,8 +608,8 @@ export function whenCardNeeded(card: ScheduleCard, nowMs = Date.now(), timeZone?
   );
   // An open item without a day waits now, also beside one that is for a later day.
   const holdsNobodyUp = isNonBlockingUndatedCard(card, nowMs);
-  const waitsNow =
-    itemsHaveDays && !holdsNobodyUp && open.some((item, index) => !days[index] && item.reading?.kind !== 'offer');
+  const undated = open.find((item, index) => !days[index] && item.reading?.kind !== 'offer');
+  const waitsNow = itemsHaveDays && !holdsNobodyUp && undated !== undefined;
   if (!itemsHaveDays && (all.length === 0 || open.length > 0)) {
     days.push(resolveLegacyDeadline(card.dueAt, card.defaultDeadlinePkt, nowMs, timeZone));
   }
@@ -618,6 +621,8 @@ export function whenCardNeeded(card: ScheduleCard, nowMs = Date.now(), timeZone?
     bucket: heading.kind,
     heading,
     item: placed,
+    // A date of the card as a whole is behind those of its questions, and belongs to the first of them.
+    ask: (placed ? open[days.indexOf(placed)] : undated) ?? open[0] ?? null,
     countsToday: heading.kind === 'overdue' || heading.kind === 'today',
   };
 }

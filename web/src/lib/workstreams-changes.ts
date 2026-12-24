@@ -1,4 +1,4 @@
-import { BRAND, WORK_NAME_MAX, WORKSTREAM_STANDINGS } from '@dusk/shared';
+import { BRAND, compareWhenPoints, WORK_NAME_MAX, WORKSTREAM_STANDINGS } from '@dusk/shared';
 import { capital } from './comms-words';
 import { changeWorkGroup, changeWorkstream, dismissWorkstream, mergeWorkstream, movePlace, restoreWorkstream } from './found-workstreams-api';
 import type { DismissedWorkstream, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged } from './types';
@@ -27,11 +27,11 @@ export const withGroup = (id: string, change: Partial<WorkGroup>): WorkEdit => (
 export const intoNewGroup = (id: string, name: string): WorkEdit => (answer) => {
   const there = answer.groups.find((group) => !group.hidden && group.name === name)?.id;
   const own = there ?? (answer.groups.some((group) => group.id === NEW_GROUP) ? `${NEW_GROUP}:${name}` : NEW_GROUP);
-  const group: WorkGroup = { id: own, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 } };
+  const group: WorkGroup = { id: own, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, nextNeeded: null };
   return withRow(id, { groupId: own })(there ? answer : { ...answer, groups: [...answer.groups, group] });
 };
 
-const rank = ({ standing }: FoundWorkstream) => WORKSTREAM_STANDINGS.indexOf(standing);
+const rank = ({ standing }: Pick<FoundWorkstream, 'standing'>) => WORKSTREAM_STANDINGS.indexOf(standing);
 const later = (a: string | null, b: string | null) => (a === null || (b !== null && b > a) ? b : a);
 
 /** One workstream with everything of the other. The more pressing of the two says where it stands. */
@@ -39,6 +39,8 @@ function joined(row: FoundWorkstream, gone: FoundWorkstream): FoundWorkstream {
   const { standing, status, next } = rank(gone) < rank(row) ? gone : row;
   return {
     ...row, standing, status, next,
+    apart: rank({ standing: gone.apart }) < rank({ standing: row.apart }) ? gone.apart : row.apart,
+    nextNeeded: [row.nextNeeded, gone.nextNeeded].filter((need) => need !== null).sort((a, b) => compareWhenPoints(a, b))[0] ?? null,
     pinned: row.pinned || gone.pinned,
     waitsOn: standing === 'waiting' ? [...new Set([...row.waitsOn, ...gone.waitsOn])] : [],
     asks: row.asks + gone.asks,
