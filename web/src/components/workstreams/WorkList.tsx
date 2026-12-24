@@ -80,7 +80,7 @@ export interface WorkListProps extends LineActs {
   /** The groups whose quiet ones show. */
   unfolded: ReadonlySet<string>;
   /** Words about something finished whose box is gone. Their row says so, and its panel holds them. */
-  unsent?: Pick<LeftWords, 'of' | 'sent'> | null;
+  unsent?: readonly Pick<LeftWords, 'of' | 'sent'>[];
   /** While a row folds or unfolds, the highlight under the mouse has no steady place. */
   moving: boolean;
   nowMs: number;
@@ -96,9 +96,11 @@ export interface WorkListProps extends LineActs {
   children: ReactNode;
 }
 
+const NONE_LEFT: readonly Pick<LeftWords, 'of' | 'sent'>[] = [];
+
 /** The groups with their workstreams. The quiet ones of a group stand behind one line. */
 export function WorkList({
-  sections, groupName, chosen, held, naming, drags, open, pulls, phone, unfolded, unsent = null, moving, nowMs, hoverRef, onOpen, onFold, onPulls, onOpenGroup, onNear, onUnfold, onMenu, onNamed, typedName, children,
+  sections, groupName, chosen, held, naming, drags, open, pulls, phone, unfolded, unsent = NONE_LEFT, moving, nowMs, hoverRef, onOpen, onFold, onPulls, onOpenGroup, onNear, onUnfold, onMenu, onNamed, typedName, children,
 }: WorkListProps) {
   const hover = useFluidHover(hoverRef, { axis: 'y' });
   /** The line of a group that was pressed. Its name and what belongs to no workstream open the same panel, and one of them is marked. */
@@ -109,8 +111,11 @@ export function WorkList({
   };
   const is = (one: Chosen | null, kind: Chosen['kind'], id: string) => one?.kind === kind && one.id === id;
   const badges = useOutboxBadges();
-  const toldOf = ({ row: { id, finished } }: WorkHit) => finished.map((piece) => badges.get(finishedCardId(piece))).find(Boolean)?.status
-    ?? (unsent?.of !== id ? null : unsent.sent === 'maybe' ? 'unconfirmed' : 'failed');
+  const toldOf = ({ row: { id, finished } }: WorkHit) => {
+    const told = finished.map((piece) => badges.get(finishedCardId(piece))).find(Boolean)?.status;
+    const left = told ? [] : unsent.filter(({ of }) => of === id);
+    return told ?? (left.length === 0 ? null : left.some(({ sent }) => sent === 'maybe') ? 'unconfirmed' : 'failed');
+  };
   let index = 0;
   const row = (hit: WorkHit, pinned = false) => (
     <WorkRow

@@ -48,7 +48,7 @@ import { WORK_TAB_PREFIX, WorkTitleBar } from './WorkTitleBar';
 import type { Commit, FoundWork } from './useFoundWork';
 import { useFilterBack } from './useFilterBack';
 import { useSteadyOrder } from './useSteadyOrder';
-import { useWordsBack } from './useWordsBack';
+import { useWordsBack, type LeftWords } from './useWordsBack';
 import { useWorkBack } from './useWorkBack';
 import { useWorkChanges } from './useWorkChanges';
 import { useWorkDetails, type Chosen } from './useWorkDetails';
@@ -234,7 +234,7 @@ export function WorkstreamsPage({
     if (!held) return [];
     return group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
   }, [held, group, panelRow, answer.workstreams]);
-  const { left: unsent, drop: dropUnsent } = useWordsBack({ rows: answer.workstreams, cards: held, round, again: work.again, spare: looked?.card });
+  const { left: unsent, drop: dropUnsent } = useWordsBack({ rows: answer.workstreams, round, again: work.again, spare: looked?.card });
   const parts = panelRow ? partsOf({ ...panelRow, asks: waiting.length }, details.work(panelRow.id)) : [];
   /** Its pull requests are what the panel shows just now. */
   const pullsShown = !phone && (wide || side) && panelRow !== undefined && partShown(parts, part) === 'pulls';
@@ -811,8 +811,9 @@ export function WorkstreamsPage({
   );
   const questions = { cards: waiting, asks: asks && { ...asks, keysEnabled: asks.keysEnabled && (wide || sideShown) }, onLeave: backToLine };
   /** They wait where their box was, and the row leads there. Without either of them they stand over the list. */
-  const unsentHere = unsent !== null && unsent.of === panelRow?.id && (wide || side);
-  const unsentNote = unsent && <LeftWordsNote left={unsent} onDrop={dropUnsent} />;
+  const inPanel = wide || side ? panelRow?.id : undefined;
+  const notesOf = (words: readonly LeftWords[]) => (words.length > 0 ? words.map((one) => <LeftWordsNote key={one.cardId} left={one} onDrop={dropUnsent} />) : null);
+  const unsentElsewhere = notesOf(unsent.filter(({ of }) => of === null || (of !== inPanel && !listed.some(({ id }) => id === of))));
   const panel = current?.kind === 'group' && group ? (
     <GroupPanel
       key={`group:${group.id}`}
@@ -844,7 +845,7 @@ export function WorkstreamsPage({
       onPart={(next) => setAsked({ of: panelRow.id, part: next })}
       {...questions}
       onGood={(piece) => approve(panelRow, piece)}
-      left={unsentHere && unsentNote}
+      left={inPanel && notesOf(unsent.filter(({ of }) => of === inPanel))}
       onPlaceMenu={(button, place) => openMenu({ kind: 'work', id: panelRow.id }, button, { from: 'panel', place, page: place ? 'place' : 'add', end: place !== undefined })}
       heldPlace={menu?.from === 'panel' ? menu.place : null}
       drags={drags}
@@ -963,7 +964,7 @@ export function WorkstreamsPage({
           className="work-list relative flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pt-1.5 pb-10 max-md:px-1.5"
         >
           {notes}
-          {!unsentHere && !listed.some(({ id }) => id === unsent?.of) && unsentNote && <div className="mx-0.5 mt-1.5">{unsentNote}</div>}
+          {unsentElsewhere && <div className="mx-0.5 mt-1.5 grid gap-1.5">{unsentElsewhere}</div>}
           {nothing ? looking ? (
             <div data-work-first aria-hidden className="pt-9">
               {Array.from({ length: 6 }, (_, at) => <WorkRowBones key={at} />)}

@@ -28,7 +28,7 @@ export interface PanelPartsProps {
   children: ReactNode;
   /** What stays in sight under it while it scrolls. */
   foot?: ReactNode;
-  /** The person went into it, with the keyboard or with a press on something in it. */
+  /** The person is at work in it: a press, a key, or the focus. A press gives a button no focus in Safari, and plain text none anywhere. */
   onEnter?: () => void;
 }
 
@@ -53,7 +53,7 @@ export function PanelParts({ of, title, parts, counts, shown, onPart, fills = fa
   const at = parts.indexOf(shown);
   const several = parts.length > 1;
   return (
-    <div data-work-panel={of.id} data-work-part={shown} className="flex min-h-0 flex-1 flex-col" onFocusCapture={onEnter}>
+    <div data-work-panel={of.id} data-work-part={shown} className="flex min-h-0 flex-1 flex-col" onPointerDownCapture={onEnter} onKeyDownCapture={onEnter} onFocusCapture={onEnter}>
       {title && <div className="shrink-0 px-3 pt-3">{title}</div>}
       {several && (
         <div className="shrink-0 overflow-x-auto border-b border-[var(--hairline)] px-3 pt-2 pb-2 [scrollbar-width:none] max-md:px-2.5 max-md:pt-1 max-md:pb-1">

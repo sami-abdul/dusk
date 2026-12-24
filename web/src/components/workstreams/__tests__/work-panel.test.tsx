@@ -5,7 +5,7 @@ import { NOW, detailOf, fromApp, group, piece, question, row } from '@/lib/__tes
 import type { FinishedWork, WorkstreamWait } from '@/lib/types';
 import type { PanelPart } from '@/lib/workstreams-list';
 import { GroupPanel } from '../GroupPanel';
-import { NoneLeft } from '../PanelParts';
+import { NoneLeft, PanelParts, type PanelPartsProps } from '../PanelParts';
 import { WorkDone } from '../WorkDone';
 import { WorkDoneFoot, type WorkDoneFootProps } from '../WorkDoneFoot';
 import { WorkPanel } from '../WorkPanel';
@@ -117,6 +117,23 @@ describe('what an agent finished', () => {
     const newer = { ...flow, id: 'flow-2', what: 'The booking flow, with a calendar' };
     await view.again(done([prices, newer], [], 'done'));
     expect(foot()!.piece).toEqual(newer);
+  });
+
+  it('does not take the place of a question that the person is answering', async () => {
+    const asks = [question('a', 'Which day?')];
+    // This part was open before, and what stood in it has left since
+    view = await mount(done([], asks, 'done'));
+    const { shown, onEnter } = parts() as unknown as PanelPartsProps;
+    expect(shown).toBe('needs');
+    onEnter!();
+    expect(onPart).toHaveBeenLastCalledWith('needs');
+    await view.again(done([flow], asks, 'needs'));
+    expect([parts().shown, parts().onEnter]).toEqual(['needs', undefined]);
+    // A press counts as well, because it gives a button no focus in Safari
+    const { now, unmount } = await mount(() => PanelParts({ of: shop, parts: ['needs', 'about'], counts: {}, shown: 'needs', onPart, onEnter, children: null }));
+    const root = find(now(), (props) => props['data-work-panel'] !== undefined)!;
+    expect([root.onPointerDownCapture, root.onKeyDownCapture, root.onFocusCapture]).toEqual([onEnter, onEnter, onEnter]);
+    await unmount();
   });
 
   it('gives the focus on to the next piece, or else back to the line, and keeps words whose box is gone in sight', async () => {

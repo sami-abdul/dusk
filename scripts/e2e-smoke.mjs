@@ -1176,6 +1176,11 @@ async function main() {
       equal(await js(`[...document.querySelectorAll('[data-work-title] [data-tab]')].map((tab) => tab.getAttribute('aria-label') ?? tab.innerText.trim())[2]`), 'Done 1', 'the tab after "Needs you" counts it');
       const row = (await text(DONE_ROW)).replace(/\s+/g, ' ');
       for (const words of ['Done', 'Every button can be read']) check(row.includes(words), `its row says "${words}"`);
+      // Beside the panel the list has no room for how to look at it
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      const next = `document.querySelector('${DONE_ROW} .work-next')`;
+      await until(`${next}?.offsetParent && ${next}.textContent === 'NextOpen the page with all buttons.'`, 'on a phone it says how to look at it, too');
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await cdp.pointerClick(`${DONE_ROW} .work-name`, 'Accessibility');
       await until(`${CHOSEN_WORK} === 'Accessibility' && ${WORK_PART} === 'done'`, 'the panel opens on what is finished');
       await until(`document.querySelector('[data-work-report]')?.innerText.includes('All 24 buttons')`, 'with what the agent wrote');

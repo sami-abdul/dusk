@@ -407,9 +407,7 @@ export function appendVoiceTranscriptToStoredCardDraft(
   askMessageId: string | null,
   transcript: string,
   /** On a paired machine's card, the hash of the words it showed when they were spoken. */
-  question?: string | null,
-  /** Set for words that were typed for something else. They stand apart, and the box says that they need a look. */
-  mark?: 'text' | 'reply'
+  question?: string | null
 ): void {
   const key = `ci.draft.${cardId}`;
   const clean = transcript.trim();
@@ -437,9 +435,8 @@ export function appendVoiceTranscriptToStoredCardDraft(
     const otherAsk = (parsed.askMessageId ?? null) !== (askMessageId ?? null) || Boolean(question && parsed.question && parsed.question !== question);
     const currentNote = typeof parsed.note === 'string' ? parsed.note : '';
     const nextNote = currentNote
-      ? `${currentNote}${mark ? '\n\n' : /\s$/.test(currentNote) ? '' : ' '}${clean}`
+      ? `${currentNote}${/\s$/.test(currentNote) ? '' : ' '}${clean}`
       : clean;
-    const before = parsed.askChanged;
     writeCardDraft(
       key,
       JSON.stringify({
@@ -448,8 +445,7 @@ export function appendVoiceTranscriptToStoredCardDraft(
         rows: parsed.rows ?? {},
         note: nextNote,
         reopened: Array.isArray(parsed.reopened) ? parsed.reopened : [],
-        // A line that says that something may have arrived stays
-        ...(mark || otherAsk ? { askChanged: before && before !== 'text' ? before : mark ?? 'text' } : {}),
+        ...(otherAsk ? { askChanged: parsed.askChanged ?? 'text' } : {}),
       })
     );
     for (const listener of dictatedListeners) listener(cardId);

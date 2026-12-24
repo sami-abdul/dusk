@@ -307,11 +307,11 @@ export function WorkPanel({ title, part, onPart, cards = NO_CARDS, asks = null, 
       shown={shown}
       onPart={onPart}
       fills={shown === 'needs' && cards.length > 0}
-      // A question that comes in takes nothing away from somebody who is at work in what is finished
-      onEnter={piece && part !== 'done' ? () => onPart('done') : undefined}
+      // A question or a finished piece that comes in takes nothing away from somebody who is at work in the other one
+      onEnter={(shown === 'needs' || shown === 'done') && part !== shown ? () => onPart(shown) : undefined}
       foot={(
         <>
-          {left && <div className={cn('shrink-0 border-t border-[var(--hairline)] px-3 pt-2.5', piece && asks ? 'pb-2.5' : 'pb-[max(12px,env(safe-area-inset-bottom))]')}>{left}</div>}
+          {left && <div className={cn('grid max-h-[45%] shrink-0 gap-1.5 overflow-y-auto border-t border-[var(--hairline)] px-3 pt-2.5', piece && asks ? 'pb-2.5' : 'pb-[max(12px,env(safe-area-inset-bottom))]')}>{left}</div>}
           {piece && asks && (
             <WorkDoneFoot
               key={finishedCardId(piece)}
