@@ -37,6 +37,15 @@ export interface TrackerIssue {
   /** The day it is due, as `2026-12-24`, or null when it has none. */
   dueDate: string | null;
   pullRequests: TrackerPullRequest[];
+  /** The `id` of the task that this one is a step of. This and the next four are left out where nobody asked the tracker for them. */
+  parent?: string | null;
+  /** Linear's milestone or Plane's module that it is in. */
+  milestone?: { id: string; name: string } | null;
+  createdAt?: string | null;
+  /** When work on it began. Plane does not say it. */
+  startedAt?: string | null;
+  /** When it was done. Null for one that was cancelled. */
+  doneAt?: string | null;
 }
 
 export interface TrackerWorkstream {
@@ -90,8 +99,8 @@ export interface WorkstreamsUpdatedEvent {
   /** When the trackers were last read, as `GET /api/workstreams/tracker` reports it. */
   syncedAt: string | null;
   /**
-   * True after a tracker was disconnected, or began to wait for a new sign-in or key: open windows read
-   * again even when `syncedAt` is the same, as it is when nothing newer could be read.
+   * True after every read, and after a tracker was disconnected: open windows read again even when `syncedAt` is the
+   * same. It names the oldest read of all, so it can stay while another tool has news.
    */
   reload?: boolean;
   /** What the person disconnected. Open windows take its rows off at once. */

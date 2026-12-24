@@ -1,13 +1,16 @@
 import { createHash } from 'node:crypto';
 import { readEnvValue, readTrackerFileKey, trackerAccessGuard } from '../collectors/tracker-credentials.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
+import { MAX_WAIT_MS } from '../connectors/sign-in/http.js';
 import type { LinkedGitHub } from '../linked-accounts/types.js';
 import type { Tracker, TrackerSnapshot, WorkstreamSource } from '../types.js';
 import { attachReviews, readGitHub, readWaiting, repoKey, type Gh, type GitHubPr } from './github.js';
 import {
-  readLinear, readPlane, readSignedIn, TrackerReadError,
-  type PlaneReadOptions, type SourceWorkstream, type TrackerConfig, type TrackerRead,
+  linearAsk, readLinear, readPlane, readSignedIn, TrackerReadError,
+  type PlaneReadOptions, type SourceIssue, type SourceWorkstream, type TrackerConfig, type TrackerRead,
 } from './sources.js';
+import { linearTasks, planeTasks, signedInTasks } from './task-readers.js';
+import { createWholeTasks, type TaskReader } from './whole.js';
 
 export interface TrackerDependencies {
   config: TrackerConfig;
@@ -27,10 +30,12 @@ export interface TrackerDependencies {
   warn?: (message: string, details: Record<string, unknown>) => void;
   /** Called when a source failed that has nothing to show yet, with the time until it should be read again. */
   retrySoon?: (delayMs: number) => void;
-  /** Called after each read, also one that gave up. */
+  /** Called after each read, also one that gave up, and when more is known of the tasks of a project. */
   onRead?: () => void;
   /** Called when a source has been read that nobody waited for any longer. */
   onLate?: (syncedAt: string | null) => void;
+  /** Whether a page is open. The tasks of whole projects are read only then. */
+  isWatched?: () => boolean;
 }
 
 export const CACHE_MS = 120_000;
@@ -68,16 +73,19 @@ function reasonOf(err: unknown): { error: string; status?: number; code?: string
   return reason;
 }
 
-/** How long a tracker asked to be left alone, from a rate-limited read, or 0. */
+/** How long a tracker asked to be left alone, from a rate-limited read, or 0. An hour at most, as in the Inbox. */
 function retryAfterOf(err: unknown): number {
   const ms = err instanceof TrackerReadError ? err.retryAfterMs : null;
-  return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : 0;
+  return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? Math.min(ms, MAX_WAIT_MS) : 0;
 }
 
 export type SourceSnapshot = Omit<TrackerSnapshot, 'workstreams'> & { workstreams: SourceWorkstream[] };
 
-/** One source's answer: rows of its own from a tracker, or pull requests still to be placed from GitHub. */
-interface SourceRead extends Partial<Omit<TrackerRead, 'rows'>> { rows: SourceWorkstream[]; prs?: GitHubPr[] }
+/**
+ * One source's answer: rows of its own from a tracker, or pull requests still to be placed from GitHub. `tasks` reads
+ * the tasks of whole projects with the same account.
+ */
+interface SourceRead extends Partial<Omit<TrackerRead, 'rows'>> { rows: SourceWorkstream[]; prs?: GitHubPr[]; tasks?: TaskReader }
 
 /**
  * The account that each source was asked with, by a name that holds no secret, and whether there is an answer of it, if
@@ -132,6 +140,10 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   let route: LinkedGitHub['route'] | undefined;
   /** What all of them brought, put together. Gone as soon as one of them has news. */
   let snapshot: SourceSnapshot | undefined;
+  const wholeTasks = createWholeTasks({
+    now, isWatched: deps.isWatched ?? (() => true), changed: () => deps.onRead?.(), restFor: retryAfterOf,
+    failed: (tracker, err) => warn('The tasks of whole projects could not be read', { tracker, reason: reasonOf(err) }),
+  });
 
   /**
    * What there is to read now: each source with the account it reads with, by a name that holds no secret, and its
@@ -160,7 +172,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       if (access?.signedIn) {
         // A browser sign-in has no key to choose. It reads by itself, and only for its own account.
         const { signedIn } = access;
-        found.set(tracker, { account, read: () => readSignedIn(config, tracker, signedIn) });
+        found.set(tracker, { account, read: async () => ({ ...await readSignedIn(config, tracker, signedIn), tasks: signedInTasks(tracker, signedIn.tasks()) }) });
         continue;
       }
       // An account that waits for a new sign-in or key keeps the rows read with it, as in Needs You.
@@ -174,7 +186,13 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       const pinned = () => trackerAccessGuard(config, tracker, { fromFile: Boolean(fileKey), key: fileKey, generation }, readKey, request).fetch;
       if (tracker === 'linear') {
         const key = fileKey || access?.authorization;
-        if (key) found.set(tracker, { account: fileKey ? 'file:' + hash(key) : linkedId(generation, key), read: () => readLinear(config, key, pinned()) });
+        if (key) found.set(tracker, {
+          account: fileKey ? 'file:' + hash(key) : linkedId(generation, key),
+          read: async () => {
+            const { open, ...rest } = await readLinear(config, key, pinned());
+            return { ...rest, tasks: linearTasks(linearAsk(key, pinned()), open) };
+          },
+        });
         continue;
       }
       // A linked key goes as its own headers: an API key or an OAuth bearer token. It carries its own
@@ -187,7 +205,10 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       const where = [planeBaseUrl, planeWorkspaceSlug];
       found.set(tracker, {
         account: fileKey ? 'file:' + hash([key, ...where]) : linkedId(generation, key) + ':' + hash(where),
-        read: () => readPlane({ ...config, planeBaseUrl, planeWorkspaceSlug }, key, pinned(), deps.plane),
+        read: async () => {
+          const { projects, ...rest } = await readPlane({ ...config, planeBaseUrl, planeWorkspaceSlug }, key, pinned(), deps.plane);
+          return { ...rest, tasks: planeTasks(projects) };
+        },
       });
     }
     const github = linked?.github;
@@ -218,6 +239,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     }
     if (next.size !== sources.size) snapshot = undefined;
     sources = next;
+    wholeTasks.keep(new Map([...next].map(([name, { account }]) => [name, account])));
   }
 
   async function load(name: WorkstreamSource, one: Source, read: ((before?: SourceRead) => Promise<SourceRead>) | null): Promise<void> {
@@ -225,7 +247,8 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     try {
       // Asking again changes nothing for one that waits for the person, and its own row says so.
       if (!read) throw new TrackerReadError('The account waits for a new sign-in', 'signed_out');
-      const { fault, restMs = 0, ...brought } = await read(one.kept);
+      const { fault, restMs = 0, tasks, ...brought } = await read(one.kept);
+      if (tasks && name !== 'github' && sources.get(name) === one) wholeTasks.follow(name, one.account, tasks);
       const { kept } = one;
       // An issue that a list cut short leaves out may still be open, so the last whole list stands a while.
       if (!brought.partial || !kept || kept.partial || now() - kept.at >= WHOLE_LIST_MS) {
@@ -347,8 +370,8 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     round: () => read(one => now() >= one.restsUntil),
     /** Asks the sources again that failed and have nothing to show yet. */
     retry: () => read(one => one.isCold && now() >= one.restsUntil, true),
-    /** Reads what an account that was connected, repaired or taken away has changed. */
-    reload: () => read(one => !one.isWhole, true),
+    /** Reads what an account that was connected, repaired or taken away has changed. Another one that rests goes on resting. */
+    reload: () => read(one => !one.isWhole && now() >= one.restsUntil, true),
     /** The last read, however old. Asks the trackers only when there has been none. */
     latest: async () => ([...sources.values()].some(({ isWhole }) => isWhole !== null) ? current() : read(() => true)),
     /** The same without asking. Before the first read it says what is connected, and which of it waits for a new sign-in. */
@@ -366,6 +389,15 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     },
     /** The logins that GitHub knows the person by, as far as the last reads said. */
     logins: () => [...new Set([...sources.size ? cli.prs : [], ...sources.get('github')?.kept?.prs ?? []].flatMap(({ viewerLogin }) => viewerLogin?.trim() || []))],
+    /**
+     * Every task of these places, however it ended, for each that is known whole. A place goes by the ID that the found
+     * list has for it. The others are left out and read as soon as that can be, while a page is open.
+     */
+    whole(places: Iterable<string>): ReadonlyMap<string, readonly SourceIssue[]> {
+      tune();
+      return wholeTasks.whole(places);
+    },
+    stop: () => wholeTasks.stop(),
     /** Whether a source that has nothing to show yet waits to be asked again. */
     coolingDown: () => lines().some(({ isCold }) => isCold),
   };

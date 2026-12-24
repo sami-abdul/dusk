@@ -13,6 +13,7 @@ import { answerCard, installBrowsers, openPage, realFaults, walkSetup } from '..
 import { agree, build, said, takeAway, watchSilence } from '../lib/commands.mjs';
 import { cardOf, holds, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
+import { insist } from '../lib/outside.mjs';
 import { readme } from '../lib/readme.mjs';
 import { check } from '../lib/report.mjs';
 import { closeBothT3, linkT3, openBothT3 } from '../lib/second-t3.mjs';
@@ -61,7 +62,7 @@ export default async function run(report, { repo, out, home, temp }) {
     // The job fetched one commit, and the old version is an older one.
     const at = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
     head = at('rev-parse', 'HEAD');
-    if (at('rev-parse', '--is-shallow-repository') === 'true') at('fetch', '--quiet', '--unshallow', '--no-tags', 'origin', head);
+    if (at('rev-parse', '--is-shallow-repository') === 'true') insist(() => at('fetch', '--quiet', '--unshallow', '--no-tags', 'origin', head));
     execFileSync('git', ['clone', '--quiet', repo, source], { stdio: 'pipe' });
     execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=main', origin]);
     fs.writeFileSync(oldGuide, git('show', `${OLD}:README.md`));

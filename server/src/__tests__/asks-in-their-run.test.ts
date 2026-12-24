@@ -79,7 +79,8 @@ describe('An ask in the middle of a run that goes on', () => {
     await inbox.sync.syncNow(true);
     expect(await inbox.cards()).toEqual(waiting);
     expect(inbox.asks()).toEqual(open(...waiting));
-    expect(inbox.alerts.map((id) => id.split('/')[1]).sort()).toEqual(waiting);
+    // What a machine brings as it connects makes one alert.
+    expect(inbox.alerts).toHaveLength(1);
   }, 20_000);
 
   it('does not open as its run ends, when it was answered before that', async () => {

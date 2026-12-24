@@ -1,5 +1,5 @@
 import { asRecord, ServiceError } from './http.js';
-import { cleanText } from './text.js';
+import { cleanId, cleanText } from './text.js';
 
 /** Asks one of a service's reading tools, with the session of one signed-in person. */
 export type AskTool = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -22,7 +22,7 @@ export interface IssueGroup {
   identifier?: string;
 }
 
-/** An open issue of a tracker. Workspaces and due rules are worked out later, on each sync. */
+/** An issue of a tracker. Workspaces and due rules are worked out later, on each sync. */
 export interface SignedInIssue {
   id: string;
   key: string;
@@ -40,7 +40,46 @@ export interface SignedInIssue {
   labels: string[];
   team: IssueGroup | null;
   project: IssueGroup | null;
+  /** The ID of the issue that this one is a step of. */
+  parent: string | null;
+  /** Linear's milestone or Plane's module. Left out when the list does not say it. */
+  milestone?: NamedPart | null;
+  createdAt: string | null;
+  startedAt: string | null;
+  /** Null for one that was cancelled. */
+  doneAt: string | null;
 }
+
+export interface NamedPart { id: string; name: string }
+
+/** Where a task is: in a project, or in a team and in no project. */
+export type TaskPlace = { project: string } | { team: string };
+export type SignedInTask = SignedInIssue & { archived: boolean };
+
+/** What changed in the whole account since a moment. */
+export interface MovedTasks {
+  tasks: SignedInTask[];
+  /** The IDs of deleted ones, as far as the service names them. */
+  gone: string[];
+  /** The places of those that came without something Dusk needs. Null for one that does not even say its place. */
+  odd: (TaskPlace | null)[];
+  /** The newest change of all, by the service's own clock. */
+  newest: string | null;
+  /** How many tasks each project has, by its ID, without the archived ones. One that has none is not in it. Only where the service counts them. */
+  counts?: ReadonlyMap<string, number>;
+}
+
+/** Reads the tasks of a project however they ended, so that somebody can count them. */
+export interface TaskLists {
+  /** All of them. Null when they are too many, or when one came without something Dusk needs. */
+  all(place: TaskPlace): Promise<SignedInTask[] | null>;
+  /** Without a moment it only says what is newest. Null when more changed than Dusk reads. */
+  moved(since: string | null): Promise<MovedTasks | null>;
+}
+
+/** The most tasks of one place that are read, and the most that may have changed. */
+export const MOST_TASKS = 5_000;
+export const MOST_MOVED = 1_000;
 
 /** An issue that came without something Dusk needs. It is still open. */
 export interface OddIssue {
@@ -155,4 +194,35 @@ export function names(value: unknown): string[] {
     .filter((name): name is string => name !== null);
 }
 
+/** A milestone or a module, when it came with its ID and its name. */
+export function namedPart(raw: unknown): NamedPart | null {
+  const record = asRecord(raw);
+  const [id, name] = [cleanId(record?.id), cleanText(record?.name, 200)];
+  return id && name ? { id, name } : null;
+}
+
 export const isNoSuchTool = (error: unknown) => error instanceof ServiceError && error.problem === 'no_such_tool';
+
+/** A list changed while its pages were read, so one of it may have slipped between two of them. */
+class ListMoved extends Error {}
+
+/** Reads a list page by page. When it changed meanwhile, it is read once more from the start. */
+export async function steadily<T>(read: (moved: () => never) => Promise<T>): Promise<T> {
+  for (let turn = 1; ; turn++) {
+    try {
+      return await read(() => { throw new ListMoved(); });
+    } catch (error) {
+      if (!(error instanceof ListMoved)) throw error;
+      if (turn > 1) throw new ServiceError('unexpected');
+    }
+  }
+}
+
+/** Whether the service said no to one thing it was asked for. It may well answer the next one. */
+export const isRefusal = (error: unknown) => error instanceof ServiceError && ['tool_failed', 'forbidden', 'unexpected'].includes(error.problem);
+
+/** What the service says to something that Dusk can do without, or null when it says no. */
+export const unlessRefused = <T>(read: Promise<T>): Promise<T | null> => read.catch((error: unknown) => {
+  if (isRefusal(error)) return null;
+  throw error;
+});

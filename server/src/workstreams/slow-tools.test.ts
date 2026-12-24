@@ -140,7 +140,25 @@ describe('a tool that fails', () => {
     await pass(4 * CACHE_MS);
     expect(asked('plane')).toBe(before);
     expect(await page()).toMatchObject({ shows: ['Issue 2', 'Work item 1'], unavailable: ['plane'] });
+    // Another tool that is connected meanwhile is no reason to ask this one.
+    access.linear = { authorization: 'made-up', generation: 2 } as LinkedTrackerAccess;
+    void routes.refreshNow();
+    await pass(0);
+    expect(asked('plane')).toBe(before);
+    expect(await page()).toMatchObject({ shows: ['Issue 2', 'Work item 1'], unavailable: ['plane'] });
     answers('plane', null);
+    await pass(CACHE_MS);
+    expect(await page()).toMatchObject({ unavailable: [] });
+  });
+
+  it('is asked again after an hour, however long it wants to be left alone', async () => {
+    await page();
+    answers('plane', { status: 429, headers: { 'retry-after': '86400' } });
+    await pass(CACHE_MS);
+    answers('plane', null);
+    const before = asked('plane');
+    await pass(60 * 60_000 - CACHE_MS);
+    expect(asked('plane')).toBe(before);
     await pass(CACHE_MS);
     expect(await page()).toMatchObject({ unavailable: [] });
   });

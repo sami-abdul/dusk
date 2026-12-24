@@ -981,7 +981,7 @@ describe('Workstreams live updates', () => {
       now += 60_000;
       await vi.advanceTimersByTimeAsync(60_000);
       expect(runGh).toHaveBeenCalledTimes(1);
-      expect(broadcast).toHaveBeenCalledWith({ changed: [], syncedAt: new Date(now).toISOString() });
+      expect(broadcast).toHaveBeenCalledWith({ changed: [], syncedAt: new Date(now).toISOString(), reload: true });
       await app.close();
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       expect(runGh).toHaveBeenCalledTimes(1);
@@ -990,7 +990,7 @@ describe('Workstreams live updates', () => {
     }
   });
 
-  it('asks open windows once to read again when a tracker begins to wait for a new sign-in', async () => {
+  it('asks open windows to read again after each read, also when the read time stays as a tracker waits for a new sign-in', async () => {
     vi.useFakeTimers();
     let waiting = false;
     const broadcast = vi.fn();
@@ -1004,13 +1004,9 @@ describe('Workstreams live updates', () => {
     try {
       const syncedAt = new Date(Date.parse(timestamp)).toISOString();
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt });
       waiting = true;
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt, reload: true });
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(broadcast).toHaveBeenCalledTimes(3);
-      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt });
+      expect(broadcast.mock.calls).toEqual([[{ changed: [], syncedAt, reload: true }], [{ changed: [], syncedAt, reload: true }]]);
     } finally {
       await app.close();
       vi.useRealTimers();
@@ -1379,12 +1375,12 @@ describe('Workstreams after a failed read', () => {
     try {
       now += 60_000;
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt: null });
+      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt: null, reload: true });
       state.down = false;
       now += COLD_RETRY_MS;
       await vi.advanceTimersByTimeAsync(COLD_RETRY_MS);
       expect(broadcast).toHaveBeenCalledTimes(2);
-      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt: new Date(now).toISOString() });
+      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt: new Date(now).toISOString(), reload: true });
       // With rows read, nothing is asked again before the schedule.
       const reads = request.mock.calls.length;
       now += COLD_RETRY_MS;
@@ -1505,7 +1501,7 @@ describe('Workstreams after Codex R4', () => {
       await tick(5_000);
       const first = request.mock.calls.length;
       expect(first).toBe(1 + PLANE_RATE_RETRIES);
-      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt: null });
+      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt: null, reload: true });
       // The schedule comes round 5 seconds later, inside that wait, and asks Plane nothing.
       await tick(5_000);
       expect(request).toHaveBeenCalledTimes(first);
@@ -1515,7 +1511,7 @@ describe('Workstreams after Codex R4', () => {
       limited = false;
       await tick(1);
       expect(request.mock.calls.length).toBeGreaterThan(first);
-      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt: new Date(now).toISOString() });
+      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt: new Date(now).toISOString(), reload: true });
     } finally {
       await app.close();
       vi.useRealTimers();

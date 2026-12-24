@@ -1,0 +1,1361 @@
+import { mkdirSync, rmdirSync } from 'node:fs';
+import path from 'node:path';
+import { readQuestions } from '@dusk/shared/t3-asks';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import webpush from 'web-push';
+import { Store } from '../db.js';
+import type { T3HostAdapter } from '../t3-host/adapter.js';
+import { EnvironmentAggregator } from '../t3-host/aggregator.js';
+import { closedIn, closureOf, emptyEvidence, EnvironmentAskStore, noteWindow, openPlainAsk, withAsides } from '../t3-host/asks.js';
+import { linkedSource } from '../t3-host/linked-source.js';
+import { questionOf } from '../t3-host/questions.js';
+import type { Message, Projection, ShellThread } from '../t3-host/types.js';
+import type { InboxCard, RuntimeConfig } from '../types.js';
+import {
+  anotherMachine, at, cleanup, cleanUp, database, DONE, dusk, FAILED, later, listed, NEEDS, pair, said, type Listed, type Machine, type Said,
+} from './fixtures/linked-machine.js';
+
+afterEach(cleanUp);
+
+type Dusk = Awaited<ReturnType<typeof dusk>>;
+
+const QUESTION = 'The new start page is ready and the tests pass.\n\nShould I publish it now, or wait until Monday?';
+const OFFER = 'The total now includes the shipping cost, and all tests pass.\n\nWant me to add a note to the changelog as well?';
+
+/** A thread whose agent stopped at this message. */
+const stopped = (id: string, title: string, text = QUESTION, extra: Record<string, unknown> = {}): [Listed, Said[]] =>
+  [listed(id, title, extra), [said(`${id}-start`, 'user', 'Please begin.', 0), said(`${id}-ask`, 'assistant', text, 1)]];
+/** The same thread some minutes later, with more messages. */
+const wentOn = ([row, messages]: [Listed, Said[]], minute: number, more: Said[], extra: Record<string, unknown> = {}): [Listed, Said[]] => {
+  const byPerson = more.filter((m) => m.role === 'user').at(-1);
+  return [{ ...row, updatedAt: at(minute), ...(byPerson && { latestUserMessageAt: byPerson.createdAt, latestUserAuthoredMessageAt: byPerson.createdAt }), ...extra },
+    [...messages, ...more]];
+};
+/** Its next run, which works or is over. */
+const run = (id: string, n: number, from: number, to: number | null = null) => ({
+  latestRunId: `run:${id}:${n}`, latestRunStartedAt: at(from), latestRunCompletedAt: to && at(to), activeRunId: to ? null : `run:${id}:${n}`,
+  status: to ? 'completed' : 'running',
+});
+/** Tells Dusk what T3 holds now, as a new connection does. */
+const tell = (t3: Machine, ...[row, messages]: [Listed, Said[]]) => { t3.hold(row, messages); t3.drop(); };
+
+/** One run of a thread: who began it, when that was not the person, what its agent wrote in it, and how it went. */
+type Run = { by?: Partial<Said>; says?: string[]; status?: string };
+type Runs = Parameters<Machine['state']['runs']['set']>[1];
+/** A thread as T3 holds it after these runs, with a minute between all that was said. Each message names its run. */
+const ran = (id: string, title: string, ...runs: Run[]): [Listed, Said[], Runs] => {
+  let minute = 0;
+  const messages: Said[] = [];
+  const list = runs.map(({ by = {}, says = [], status = 'completed' }, n) => {
+    const [runId, startedAt] = [`run:${id}:${n + 1}`, at(minute)];
+    messages.push({ ...said(`${id}-${n + 1}`, 'user', 'Please begin.', minute), runId, ...by });
+    for (const [i, text] of says.entries()) messages.push({ ...said(`${id}-${n + 1}-${i + 1}`, 'assistant', text, ++minute), runId });
+    return { id: runId, status, startedAt, completedAt: status === 'running' ? null : at(minute++) };
+  });
+  const last = list.at(-1)!;
+  const sent = messages.filter((m) => m.role === 'user');
+  const row = listed(id, title, {
+    status: last.status, latestRunId: last.id, latestRunStartedAt: last.startedAt, latestRunCompletedAt: last.completedAt,
+    activeRunId: last.status === 'running' ? last.id : null, updatedAt: at(minute), latestUserMessageAt: sent.at(-1)!.createdAt,
+    latestUserAuthoredMessageAt: sent.findLast((m) => m.createdBy === 'user' && !m.scheduledTaskId)?.createdAt ?? null,
+  });
+  return [row, messages, list];
+};
+const hold = (t3: Machine, [row, messages, runs]: ReturnType<typeof ran>) => { t3.hold(row, messages); t3.state.runs.set(row.id, runs); };
+/** The run in which the agent asked. */
+const ASKED: Run = { says: [QUESTION] };
+/** A form of T3 that waits for an answer, and the entry with its words. */
+const FORM = { id: 'form', kind: 'user_input', status: 'pending', createdAt: at(4) };
+const WORDS = { id: 'item', requestId: FORM.id, questions: readQuestions([
+  { id: 'colour', header: 'Header', question: 'Which colour?', options: [{ label: 'Blue', description: '' }, { label: 'Green', description: '' }] }]) };
+/** The words of each alert that went out, in order. */
+const alertWords = () => vi.mocked(webpush.sendNotification).mock.calls.map(([, payload]) => JSON.parse(String(payload)) as { title: string; body: string; cardId: string });
+/** A database for a Dusk that has gone by today's rule on DONE since that minute. */
+const ruleSince = (minute: number) => {
+  const dbPath = database();
+  const store = new Store(dbPath);
+  store.setMeta('done_rule_from', at(minute));
+  store.close();
+  return dbPath;
+};
+/** Puts a card away by hand, or opens it again. */
+const move = (d: Dusk, { id }: InboxCard, status: 'done' | 'open') => d.call('POST', `/cards/${encodeURIComponent(id)}/status`, { status });
+/** Waits until the threads with an open card are these. */
+const open = (d: Dusk, ...threads: string[]) => vi.waitFor(async () => expect(await d.cards()).toEqual(threads.sort()), { timeout: 5000 });
+const byThread = async (d: Dusk, title: string) => (await d.board())[title];
+
+/** Dusk without a server and a connection. A test hands it what T3 sends, and `told` has the threads that each alert is about. */
+function byHand(store = new Store(':memory:'), status = 'online', untold: readonly InboxCard[] = []) {
+  const none = path.join(path.dirname(database()), 'none');
+  const machines = new EnvironmentAggregator({ t3EnvironmentId: 'this-device', workspaces: [], wattsonDir: none } as unknown as RuntimeConfig,
+    new EnvironmentAskStore(store.db), store);
+  cleanup.push(() => machines.stop());
+  const threadOf = (card: InboxCard) => linkedSource(card)!.threadId;
+  const told: [string, string[]][] = [];
+  const held: string[] = [];
+  machines.onReturned = (cards) => told.push([linkedSource(cards[0])!.environmentName, cards.map(threadOf).sort()]);
+  machines.onHeld = (card) => held.push(threadOf(card));
+  machines.onOpened = (card) => told.push(['one', [threadOf(card)]]);
+  machines.untold = () => untold;
+  machines.attach({ host: { id: 'studio', name: 'Studio', kind: 'desktop', enabled: true, addedAt: at(0) }, status } as unknown as T3HostAdapter);
+  const list = (...rows: Listed[]) => machines.update('studio', { type: 'snapshot', threads: rows as unknown as ShellThread[] });
+  const row = (thread: Listed) => machines.update('studio', { type: 'thread.updated', thread: thread as unknown as ShellThread });
+  /** T3 sends a thread whole, with what it asks itself and the words of that. */
+  const read = ([{ id }, messages, runs]: ReturnType<typeof ran>, runtimeRequests: object[] = [], turnItems: object[] = []) =>
+    machines.update('studio', { type: 'projection', threadId: id, projection: { messages, runs, runtimeRequests, turnItems } as unknown as Projection });
+  const asks = () => Object.fromEntries((store.db.prepare(
+    "SELECT native_thread_id || '/' || ask_id AS ask, coalesce(resolution_note, status) AS how FROM environment_asks ORDER BY ask_id",
+  ).all() as { ask: string; how: string }[]).map(({ ask, how }) => [ask, how]));
+  return { store, machines, told, held, list, row, read, asks, threadOf };
+}
+
+describe('A question an agent asks in plain words', () => {
+  it('is a card with the question on top, alerts once, and is answered in its thread like any other', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(...stopped('page', 'New start page'));
+    const d = await dusk(t3);
+    await open(d, 'page');
+    const card = await byThread(d, 'New start page');
+    expect(card).toMatchObject({
+      status: 'open', kind: 'decision', priority: 'normal', askMessageId: 'page-ask', askCreatedAt: at(1), body: QUESTION,
+      title: 'New start page: Should I publish it now, or wait until Monday?', summary: 'Should I publish it now, or wait until Monday?',
+      recommendedDefault: null, reversibleDefault: false, environmentName: 'Studio', threadId: '@studio/page',
+    });
+    expect(card.items).toHaveLength(1);
+    await vi.waitFor(() => expect(d.alerts).toEqual([card.id]));
+    expect((await d.call('GET', '/snapshot')).body.counts.needsYou).toBe(1);
+    expect(d.environments.liveThreads(() => true)).toMatchObject([{ title: 'New start page', status: 'needs_you' }]);
+
+    expect(await d.answer('page', 'Publish it now.')).toEqual([200, undefined]);
+    expect(t3.state.answers).toEqual(['page: Publish it now.']);
+    expect(await d.cards()).toEqual([]);
+    expect(await byThread(d, 'New start page')).toMatchObject({ id: card.id, status: 'done', resolutionNote: 'Publish it now.' });
+  });
+
+  it('is quiet and never alerts when the agent is done and only offers more', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(...stopped('total', 'Shipping cost', OFFER));
+    t3.hold(...stopped('photos', 'Sort the photos', 'All 40 photos are sorted by date. Let me know if you want them by place too.'));
+    const d = await dusk(t3);
+    await open(d, 'total');
+    expect(await byThread(d, 'Shipping cost')).toMatchObject({ priority: 'low', summary: 'Want me to add a note to the changelog as well?' });
+    await later();
+    expect(d.alerts).toEqual([]);
+  });
+
+  it('closes when the person answers in T3', async () => {
+    const t3 = await anotherMachine();
+    const thread = stopped('page', 'New start page');
+    t3.hold(...thread);
+    const d = await dusk(t3);
+    await open(d, 'page');
+    tell(t3, ...wentOn(thread, 2, [said('page-yes', 'user', 'Publish it now.', 2)], run('page', 2, 2)));
+    await open(d);
+    expect(await byThread(d, 'New start page')).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
+  });
+
+  it('gives way to a newer question of its thread, which alerts anew', async () => {
+    const t3 = await anotherMachine();
+    const thread = stopped('page', 'New start page');
+    t3.hold(...thread);
+    const d = await dusk(t3);
+    await open(d, 'page');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    const next = 'It is online.\n\nI could not reach the old address. Should I remove the redirect?';
+    tell(t3, ...wentOn(thread, 4, [said('page-yes', 'user', 'Publish it now.', 2), said('page-next', 'assistant', next, 4)], run('page', 2, 2, 4)));
+    await vi.waitFor(async () => expect(await byThread(d, 'New start page')).toMatchObject({ status: 'open', askMessageId: 'page-next' }), { timeout: 5000 });
+    expect(await d.cards()).toEqual(['page']);
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+  });
+
+  it('is never a second card next to what T3 itself asks, or next to closing lines', async () => {
+    const t3 = await anotherMachine();
+    const thread = stopped('page', 'New start page');
+    const pending = { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(2) };
+    t3.hold({ ...thread[0], pendingRuntimeRequest: pending }, thread[1], [pending]);
+    // Closing lines wait too while T3 asks itself.
+    const [lamp, lampSaid] = stopped('lamp', 'Lamp', NEEDS('Choose the lamp'));
+    t3.hold({ ...lamp, pendingRuntimeRequest: pending }, lampSaid, [pending]);
+    // The agent asked with its closing lines, and then wrote on in plain words. That ask stands.
+    t3.hold(...wentOn(stopped('logo', 'Logo', NEEDS('Choose the logo')), 3, [said('logo-more', 'assistant', 'The two logos are in the folder. Which one do you like?', 3)]));
+    const d = await dusk(t3);
+    await open(d, 'lamp', 'logo', 'page');
+    await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ unread: 0 }]));
+    const cards = d.store.listCards().filter((card) => card.threadId);
+    expect(cards.map((card) => card.threadTitle).sort()).toEqual(['Lamp', 'Logo', 'New start page']);
+    expect(d.asks()).toEqual({ 'lamp/request-1': 'open', 'logo/logo-ask': 'open', 'logo/logo-more': 'behind_another_ask',
+      'page/request-1': 'open', 'page/page-ask': 'behind_another_ask' });
+    // The person let the agent run its command, which says nothing to its question.
+    tell(t3, ...thread);
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'page/request-1': 't3_request_completed', 'page/page-ask': 'open' }), { timeout: 5000 });
+    expect(await d.cards()).toEqual(['lamp', 'logo', 'page']);
+  });
+
+  it.each(['started again', 'saw its thread settled'])('comes back as soon as an approval in front of it is decided, also when T3 does not send its message any more (Dusk %s)', async (since) => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', ASKED));
+    const before = await dusk(t3);
+    await open(before, 'page');
+    if (since !== 'started again') {
+      t3.send({ kind: 'thread.removed', sequence: ++t3.state.sequence, location: 'active', threadId: 'page' });
+      await open(before);
+    }
+    await before.close();
+    // The agent works again by itself, so long that a read holds nothing from before, and wants to run a command.
+    const [row, messages, runs] = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const request = { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(4) };
+    t3.hold({ ...row, pendingRuntimeRequest: request }, messages.slice(-1), [request]);
+    t3.state.runs.set('page', runs.slice(1));
+    const d = await dusk(t3, before.dbPath);
+    await vi.waitFor(() => expect(d.asks()).toEqual({ 'page/request-1': 'open', 'page/page-1-1': 'behind_another_ask' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(t3.state.subscribed).toContain('page'));
+    t3.live('page', 'runtime-request.updated', { ...request, status: 'resolved', resolvedAt: at(5) });
+    await vi.waitFor(() => expect(d.asks()).toEqual({ 'page/request-1': 't3_request_completed', 'page/page-1-1': 'open' }));
+    expect(await d.cards()).toEqual(['page']);
+  });
+
+  it('has its turn when the person puts away the card of an approval that T3 still waits for', async () => {
+    const t3 = await anotherMachine();
+    const [row, messages, runs] = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const approval = { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(4) };
+    t3.hold({ ...row, pendingRuntimeRequest: approval }, messages, [approval]);
+    t3.state.runs.set('page', runs);
+    const d = await dusk(t3);
+    await open(d, 'page');
+    await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ unread: 0 }]));
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    expect(d.asks()).toEqual({ 'page/request-1': 'open', 'page/page-1-1': 'behind_another_ask' });
+    await move(d, await byThread(d, 'New start page'), 'done');
+    expect(d.asks()).toEqual({ 'page/request-1': 'open', 'page/page-1-1': 'open' });
+    expect(await byThread(d, 'New start page')).toMatchObject({ status: 'open', askMessageId: 'page-1-1' });
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+  });
+
+  it('leaves its place to closing lines when the person puts away the card of an approval, and so does a failed run', async () => {
+    const t3 = await anotherMachine();
+    const approval = { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(1) };
+    const asksAgain: Run = { by: BY_ITSELF[0][1], says: [NEEDS('Choose the logo')] };
+    for (const [row, messages, runs] of [ran('page', 'New start page', ASKED, asksAgain), ran('build', 'Build the app', { says: ['I build it now.'], status: 'failed' })]) {
+      hold(t3, [row, messages, runs]);
+      t3.hold({ ...row, pendingRuntimeRequest: approval }, messages, [approval]);
+    }
+    const d = await dusk(t3);
+    await open(d, 'build', 'page');
+    await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ unread: 0 }]));
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    expect(d.asks()).toEqual({ 'build/request-1': 'open', 'page/request-1': 'open' });
+    for (const title of ['New start page', 'Build the app']) await move(d, await byThread(d, title), 'done');
+    expect(d.asks()).toEqual({ 'build/request-1': 'open', 'build/failed:run:build:1': 'open', 'page/request-1': 'open', 'page/page-2-1': 'open' });
+    expect(await d.cards()).toEqual(['build', 'page']);
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(3));
+  });
+
+  it('has its turn when the person puts away the card of its own run, which failed after it, but an offer has not', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', { says: [QUESTION], status: 'failed' }));
+    hold(t3, ran('total', 'Shipping cost', { says: [OFFER] }, { by: BY_ITSELF[0][1], says: ['I look at the links.'], status: 'failed' }));
+    const d = await dusk(t3);
+    await open(d, 'page', 'total');
+    const failed = { 'page/failed:run:page:1': 'open', 'total/failed:run:total:2': 'open' };
+    await vi.waitFor(() => expect(d.asks()).toEqual({ ...failed, 'page/page-1-1': 'behind_another_ask', 'total/total-1-1': 'behind_another_ask' }));
+    const card = await byThread(d, 'New start page');
+    for (const one of [card, await byThread(d, 'Shipping cost')]) await move(d, one, 'done');
+    expect(d.asks()).toEqual({ ...failed, 'page/page-1-1': 'open', 'total/total-1-1': 'behind_another_ask' });
+    expect(await d.cards()).toEqual(['page']);
+    expect(await byThread(d, 'New start page')).toMatchObject({ kind: 'decision', askMessageId: 'page-1-1' });
+    // Both stay when the person wants the first one back.
+    await move(d, card, 'open');
+    t3.drop();
+    await vi.waitFor(() => expect(t3.state.sockets).toBe(2), { timeout: 5000 });
+    await later();
+    expect(await d.cards()).toEqual(['page', 'page']);
+  });
+
+  it('has its turn after an approval only once T3 says what the agent wrote since', async () => {
+    const t3 = await anotherMachine();
+    const [by, approval] = [BY_ITSELF[0][1], { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(4) }];
+    const [row, messages, runs] = ran('page', 'New start page', ASKED, { by, status: 'running' });
+    hold(t3, [row, messages, runs]);
+    t3.hold({ ...row, pendingRuntimeRequest: approval }, messages, [approval]);
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(d.asks()).toEqual({ 'page/request-1': 'open', 'page/page-1-1': 'behind_another_ask' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    // The person lets the agent go on there, and it ends with something else that it needs.
+    const now = ran('page', 'New start page', ASKED, { by, says: [NEEDS('Choose the logo')] });
+    hold(t3, now);
+    t3.state.readPieces = 2;
+    t3.send(t3.updated(now[0]));
+    await open(d);
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([[], { 'page/request-1': 't3_request_completed', 'page/page-1-1': 'behind_another_ask' }]);
+    t3.piece();
+    t3.piece();
+    await open(d, 'page');
+    expect(d.asks()).toEqual({ 'page/request-1': 't3_request_completed', 'page/page-1-1': 'superseded_in_t3', 'page/page-2-1': 'open' });
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+  });
+
+  it('comes back with its thread only once T3 says what that holds, when the agent works there', async () => {
+    const t3 = await anotherMachine();
+    const [by, approval] = [BY_ITSELF[0][1], { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(4) }];
+    hold(t3, ran('page', 'New start page', ASKED));
+    const d = await dusk(t3);
+    await open(d, 'page');
+    const [row, messages, runs] = ran('page', 'New start page', ASKED, { by, status: 'running' });
+    hold(t3, [row, messages, runs]);
+    t3.hold({ ...row, pendingRuntimeRequest: approval }, messages, [approval]);
+    t3.send(t3.updated({ ...row, pendingRuntimeRequest: approval }));
+    await vi.waitFor(() => expect(d.asks()).toEqual({ 'page/request-1': 'open', 'page/page-1-1': 'behind_another_ask' }));
+    t3.send({ kind: 'thread.removed', sequence: ++t3.state.sequence, location: 'active', threadId: 'page' });
+    await open(d);
+    // The agent has asked something else meanwhile, and works again.
+    const now = ran('page', 'New start page', ASKED, { by, says: [NEEDS('Choose the logo')] }, { by, status: 'running' });
+    hold(t3, now);
+    t3.state.slowToTell = true;
+    const { length } = t3.state.subscribed;
+    t3.send(t3.updated(now[0]));
+    await vi.waitFor(() => expect(t3.state.subscribed.length).toBeGreaterThan(length));
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([[], { 'page/request-1': 't3_request_completed', 'page/page-1-1': 'behind_another_ask' }]);
+    t3.state.slowToTell = false;
+    t3.drop();
+    await open(d, 'page');
+    expect(d.asks()).toMatchObject({ 'page/page-1-1': 'superseded_in_t3', 'page/page-2-1': 'open' });
+  });
+
+  it.each([['resolved', 'answered_in_t3', 't3_request_completed'], ['expired', 'open', 't3_request_expired']])('is over with the form in which T3 asked the same once that is answered, and only then (%s)', async (status, left, ended) => {
+    const t3 = await anotherMachine();
+    const form = { id: 'form', kind: 'user_input', createdAt: at(4) };
+    const day = 'Monday or Tuesday? Tell me which day you want.';
+    /** Two threads, of which one asked in its text before this run. */
+    const goOn = (request: object, last: Run) => {
+      for (const [row, messages, runs] of [ran('page', 'New start page', { ...last, says: [day, ...last.says ?? []] }), ran('logo', 'Logo', ASKED, { by: BY_ITSELF[0][1], ...last })]) {
+        const now = { ...row, pendingRuntimeRequest: last.status === 'running' ? form : null };
+        t3.hold(now, messages, [request]);
+        t3.state.runs.set(row.id, runs);
+        t3.send(t3.updated(now));
+      }
+    };
+    hold(t3, ran('logo', 'Logo', ASKED));
+    const d = await dusk(t3);
+    await open(d, 'logo');
+    goOn({ ...form, status: 'pending' }, { status: 'running' });
+    await vi.waitFor(() => expect(d.asks()).toEqual({ 'logo/logo-1-1': 'behind_another_ask', 'logo/form': 'open', 'page/form': 'open' }), { timeout: 5000 });
+    goOn({ ...form, status, resolvedAt: at(5) }, { says: ['I noted it.'] });
+    await vi.waitFor(() => expect(d.asks()).toEqual({
+      'logo/logo-1-1': left, 'logo/form': ended, 'page/form': ended, ...(left === 'open' && { 'page/page-1-1': left }),
+    }), { timeout: 5000 });
+  });
+
+  it('waits on behind a form that was answered in the Inbox until T3 says that it has the answer, and so do closing lines', () => {
+    const { store, machines, told, list, row, read, asks, threadOf } = byHand();
+    const threads = [ASKED, { says: [NEEDS('Choose the logo')] }].map((asked, n) =>
+      ran(`page-${n}`, `Page ${n}`, asked, { by: BY_ITSELF[0][1], status: 'running' }));
+    const rows = threads.map(([row]) => ({ ...row, pendingRuntimeRequest: FORM, updatedAt: FORM.createdAt }));
+    list(...rows);
+    for (const thread of threads) read(thread, [FORM], [WORDS]);
+    expect(asks()).toEqual({ 'page-0/form': 'open', 'page-0/page-0-1-1': 'behind_another_ask', 'page-1/form': 'open' });
+    expect(told.splice(0)).toEqual([['Studio', ['page-0', 'page-1']]]);
+    // T3 took both answers, and what it sends next is from before.
+    for (const card of store.listCards('open')) {
+      store.updateCardMetadata(card.id, { ...card.metadata, t3Question: { ...questionOf(card), told: [{ question: 'Which colour?', answer: ['Green'] }] } });
+      store.updateCardStatus(card.id, 'done', { resolutionNote: 'Green' });
+      machines.answered(`@studio/${threadOf(card)}/${FORM.id}`);
+    }
+    for (const one of rows) row({ ...one, updatedAt: at(5) });
+    machines.check();
+    expect([store.listCards('open'), told]).toEqual([[], []]);
+    for (const [row, messages, runs] of threads) {
+      const answer = { ...said('async-answer:form', 'user', 'Which colour?\nGreen', 6), runId: runs.at(-1)!.id };
+      read([row, [...messages, answer], runs], [{ ...FORM, status: 'resolved', resolvedAt: at(6), answers: { colour: 'Green' } }]);
+    }
+    expect(asks()).toEqual({ 'page-0/form': 'answered_in_dusk', 'page-0/page-0-1-1': 'answered_in_t3', 'page-1/form': 'answered_in_dusk' });
+    expect([store.listCards('open'), told]).toEqual([[], []]);
+  });
+
+  it('goes back behind an approval that T3 waits for once more, and has its turn again after that', () => {
+    const { store, machines, told, list, read, asks } = byHand();
+    const page = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const approval = { ...FORM, id: 'approval', kind: 'command' };
+    const says = (status: string) => machines.update('studio', { type: 'runtime-request.updated', threadId: 'page', request: { ...approval, status } });
+    list({ ...page[0], pendingRuntimeRequest: approval, updatedAt: approval.createdAt });
+    read(page, [approval]);
+    for (const [status, how, question] of [['resolved', 't3_request_completed', 'open'], ['pending', 'open', 'behind_another_ask'], ['resolved', 't3_request_completed', 'open']]) {
+      says(status);
+      expect(asks()).toEqual({ 'page/approval': how, 'page/page-1-1': question });
+      expect(store.listCards('open')).toHaveLength(1);
+    }
+    // One alert for each of the two.
+    expect(told).toHaveLength(2);
+  });
+
+  it('leaves it to the closing lines where a message has them, whatever else it asks', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(...stopped('done', 'Done', `Should the page have a footer? I added one.\n\n${DONE}`));
+    t3.hold(...stopped('needs', 'Needs', `Which header do you like?\n\n${NEEDS('Choose the header')}`));
+    const d = await dusk(t3);
+    await open(d, 'needs');
+    expect(await byThread(d, 'Needs')).toMatchObject({ summary: 'Choose the header' });
+    expect(d.asks()).toEqual({ 'needs/needs-ask': 'open' });
+  });
+
+  it.each(['failed', 'interrupted', 'cancelled'])('stands when its run was %s after it, unless the agent only spoke to itself', async (status) => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', { says: [QUESTION], status }));
+    hold(t3, ran('log', 'Read the log', { says: ['The log is long. How far is the build?'], status }));
+    hold(t3, ran('back', 'Taken back', { says: [QUESTION], status: 'rolled_back' }));
+    hold(t3, ran('other', 'Other', ASKED));
+    const d = await dusk(t3);
+    // A run that failed has a card of its own, and one card says both.
+    const failed = status === 'failed';
+    await open(d, 'other', 'page', ...(failed ? ['log'] : []));
+    expect(d.asks()).toEqual({ 'other/other-1-1': 'open',
+      ...(failed ? { 'page/failed:run:page:1': 'open', 'page/page-1-1': 'behind_another_ask', 'log/failed:run:log:1': 'open' } : { 'page/page-1-1': 'open' }) });
+  });
+
+  it('stays the same card over a restart, and one the person put away stays away', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(...stopped('page', 'New start page'));
+    t3.hold(...stopped('done', 'Dealt with'));
+    const d = await dusk(t3);
+    await open(d, 'done', 'page');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    const { id } = await byThread(d, 'New start page');
+    await d.call('POST', `/cards/${encodeURIComponent((await byThread(d, 'Dealt with')).id)}/status`, { status: 'done' });
+    await d.close();
+    const next = await dusk(t3, d.dbPath);
+    await next.shows('New start page');
+    await open(next, 'page');
+    await later();
+    expect(await next.board()).toMatchObject({ 'New start page': { id, status: 'open' }, 'Dealt with': { status: 'done' } });
+    expect(next.alerts).toEqual([]);
+  });
+
+  it('counts for its machine in setup, and says how many threads have yet to be read', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(...stopped('page', 'New start page'));
+    t3.hold(...stopped('total', 'Shipping cost', OFFER));
+    t3.hold(...stopped('photos', 'Sort the photos', 'All 40 photos are sorted by date.'));
+    const d = await dusk(t3);
+    await open(d, 'page', 'total');
+    await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ environmentId: 'studio', waiting: 2, unread: 0 }]));
+  });
+});
+
+/** What T3 puts into a thread that the person did not write. All of it starts a run. */
+const BY_ITSELF: [string, Partial<Said>][] = [
+  ['a test in the background ended', { createdBy: 'agent', text: 'The command in the background has ended.' }],
+  ['a helper of the agent sent its result', { createdBy: 'agent', text: 'The helper is done: all links work.' }],
+  ['T3 made room in the conversation', { createdBy: 'system', text: 'The conversation was made shorter.' }],
+  ['a schedule of the person began', { createdBy: 'user', scheduledTaskId: 'task-1', text: 'Check the links every morning.' }],
+  ['another agent wrote', { createdBy: 'agent', senderThreadId: 'lead', text: 'Tell me how far you are.' }],
+  ['an agent on another machine wrote', { createdBy: 'agent', linkedSender: { environmentId: 'laptop', threadId: 'lead' }, text: 'Tell me how far you are.' }],
+];
+
+describe('What an agent does after its question', () => {
+  it.each(BY_ITSELF)('leaves the card as it is when %s', async (_, by) => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', ASKED));
+    const d = await dusk(t3);
+    await open(d, 'page');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    const { id } = await byThread(d, 'New start page');
+    const states: unknown[] = [];
+    // The run begins, writes on, ends with a report, and another one ends without a word.
+    const report = 'I checked the links in the meantime. They all work.';
+    for (const runs of [[{ by, status: 'running' }], [{ by, says: [report], status: 'running' }], [{ by, says: [report] }], [{ by, says: [report] }, { by }]]) {
+      const now = ran('page', 'New start page', ASKED, ...runs);
+      hold(t3, now);
+      t3.send(t3.updated(now[0]));
+      await later();
+      states.push([await d.cards(), d.asks()]);
+      const read = t3.state.reads.length + t3.state.subscribed.length;
+      t3.drop();
+      await vi.waitFor(() => expect(t3.state.reads.length + t3.state.subscribed.length).toBeGreaterThan(read), { timeout: 5000 });
+      await later();
+      states.push([await d.cards(), d.asks()]);
+    }
+    expect(states).toEqual(states.map(() => [['page'], { 'page/page-1-1': 'open' }]));
+    expect(await byThread(d, 'New start page')).toMatchObject({ id, status: 'open' });
+    expect(d.alerts).toHaveLength(1);
+    expect(await d.answer('page', 'Publish it now.')).toEqual([200, undefined]);
+    expect(t3.state.answers).toHaveLength(1);
+    expect(await d.cards()).toEqual([]);
+  });
+
+  it('stays next to a later run that failed, which has its own card and alert, also over a restart, until the person writes', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', ASKED));
+    const d = await dusk(t3);
+    await open(d, 'page');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    const { id } = await byThread(d, 'New start page');
+    const failed: Run = { by: BY_ITSELF[0][1], says: ['I looked at the links.'], status: 'failed' };
+    const now = ran('page', 'New start page', ASKED, failed);
+    hold(t3, now);
+    t3.send(t3.updated(now[0]));
+    const both = { 'page/page-1-1': 'open', 'page/failed:run:page:2': 'open' };
+    await vi.waitFor(() => expect(d.asks()).toEqual(both));
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+    expect(alertWords()[1].title).toBe('[Urgent] New start page: Run failed');
+    expect(d.store.getCardById(id)).toMatchObject({ status: 'open', resolutionNote: null });
+    await d.close();
+    // T3's list names the failed run before any message is read, and the question is no news after it.
+    const next = await dusk(t3, d.dbPath);
+    const reads = t3.state.reads.length;
+    await vi.waitFor(() => expect(t3.state.reads.length).toBeGreaterThan(reads - 1));
+    await next.shows('New start page');
+    await later();
+    expect([next.asks(), await next.cards(), next.alerts]).toEqual([both, ['page', 'page'], []]);
+    hold(t3, ran('page', 'New start page', ASKED, failed, { says: ['It is online.'] }));
+    t3.drop();
+    await vi.waitFor(async () => expect(await next.cards()).toEqual([]), { timeout: 5000 });
+  });
+
+  it('comes with a later run that failed when its machine is first connected, in one alert, but an offer does not', async () => {
+    const t3 = await anotherMachine();
+    const failed: Run = { by: BY_ITSELF[0][1], says: ['I looked at the links.'], status: 'failed' };
+    hold(t3, ran('page', 'New start page', ASKED, failed));
+    hold(t3, ran('total', 'Shipping cost', { says: [OFFER] }, failed));
+    const d = await dusk(t3);
+    await open(d, 'page', 'page', 'total');
+    expect(d.asks()).toEqual({ 'page/page-1-1': 'open', 'page/failed:run:page:2': 'open', 'total/total-1-1': 'behind_another_ask', 'total/failed:run:total:2': 'open' });
+    await vi.waitFor(() => expect(alertWords().map(({ title }) => title)).toEqual(['[Urgent] Studio: 3 cards need you']));
+  });
+
+  it('leaves it on the list also when a read of T3 does not hold it any more, until the person goes back to before it', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', ASKED));
+    const d = await dusk(t3);
+    await open(d, 'page');
+    // T3 looks at the newest steps of a thread only, and does not say what it left out.
+    const [row, messages, runs] = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], says: ['All links work.'] });
+    const tellOf = async (now: Runs, reads = t3.state.reads.length) => {
+      hold(t3, [row, messages.slice(-1), now]);
+      t3.send(t3.updated(row));
+      await vi.waitFor(() => expect(t3.state.reads.length).toBeGreaterThan(reads));
+      await later();
+    };
+    await tellOf(runs.slice(1));
+    t3.drop();
+    await vi.waitFor(() => expect(t3.state.sockets).toBe(2), { timeout: 5000 });
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([['page'], { 'page/page-1-1': 'open' }]);
+    // It deletes nothing either. The runs that are undone end at that moment, and it names the newest of them.
+    await tellOf([{ ...runs[1], status: 'rolled_back', completedAt: at(9) }]);
+    expect([await d.cards(), d.asks()]).toEqual([[], { 'page/page-1-1': 'superseded_in_t3' }]);
+  });
+
+  it('leaves a question on the list that the agent wrote on after in the same run', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', { says: ['Monday or Tuesday? Tell me which day you want.', 'I noted the open point.'] }));
+    // What it only says to itself on the way is no question to the person.
+    hold(t3, ran('log', 'Read the log', { says: ['I need the log first.', 'Is the build through?', 'The build is through, and all tests pass.'] }));
+    const d = await dusk(t3);
+    await open(d, 'page');
+    await later();
+    expect(d.asks()).toEqual({ 'page/page-1-1': 'open' });
+  });
+
+  it('takes a question in the middle of a run for no ask when T3 calls the run over before it sends its last message', async () => {
+    const t3 = await anotherMachine();
+    const asks = 'The log is long. How far is the build?';
+    hold(t3, ran('log', 'Read the log', { says: [asks], status: 'running' }));
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['log']));
+    const now = ran('log', 'Read the log', { says: [asks, 'The build is through, and all tests pass.'] });
+    hold(t3, now);
+    t3.state.readPieces = 2;
+    t3.send(t3.updated(now[0]));
+    await vi.waitFor(() => expect(t3.state.reads).toEqual(['log']));
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([[], {}]);
+    t3.piece();
+    t3.piece();
+    await later();
+    expect([await d.cards(), d.asks(), d.alerts]).toEqual([[], {}, []]);
+  });
+
+  it('takes it for none either when the next run has begun before T3 sends that last message', async () => {
+    const t3 = await anotherMachine();
+    const asks = 'The log is long. How far is the build?';
+    hold(t3, ran('log', 'Read the log', { says: [asks], status: 'running' }));
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['log']));
+    await later();
+    t3.state.slowToTell = true;
+    const says = [asks, 'The build is through, and all tests pass.'];
+    for (const runs of [[{ says }], [{ says }, { by: BY_ITSELF[0][1], status: 'running' }]]) {
+      const now = ran('log', 'Read the log', ...runs);
+      hold(t3, now);
+      t3.state.readPieces = 2;
+      t3.send(t3.updated(now[0]));
+    }
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['log', 'log']));
+    await later();
+    expect([await d.cards(), d.asks(), d.alerts]).toEqual([[], {}, []]);
+  });
+
+  it('counts after a run that was at work when the connection broke, also when T3 does not name that one any more', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', { status: 'running' }));
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['page']));
+    await later();
+    // That run ends meanwhile, and the next one takes so many steps that a read holds nothing from before it.
+    const [row, messages, runs] = ran('page', 'New start page', { says: ['The page is built.'] }, ASKED);
+    hold(t3, [row, messages.slice(-2), runs.slice(-1)]);
+    t3.drop();
+    await open(d, 'page');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+  });
+
+  it('replaces it with a newer question, which alerts anew, but never with an offer', async () => {
+    const t3 = await anotherMachine();
+    const [by] = [BY_ITSELF[0][1]];
+    hold(t3, ran('page', 'New start page', ASKED));
+    hold(t3, ran('total', 'Shipping cost', ASKED));
+    hold(t3, ran('photos', 'Sort the photos', { says: [OFFER] }));
+    const d = await dusk(t3);
+    await open(d, 'page', 'photos', 'total');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    const next = 'The old address still works. Should I remove it?';
+    for (const now of [ran('page', 'New start page', ASKED, { by, says: [next] }), ran('total', 'Shipping cost', ASKED, { by, says: [OFFER] }),
+      ran('photos', 'Sort the photos', { says: [OFFER] }, { by, says: [next] })]) {
+      hold(t3, now);
+      t3.send(t3.updated(now[0]));
+    }
+    t3.drop();
+    await vi.waitFor(() => expect(d.asks()).toEqual({
+      'page/page-1-1': 'superseded_in_t3', 'page/page-2-1': 'open', 'total/total-1-1': 'open',
+      'photos/photos-1-1': 'superseded_in_t3', 'photos/photos-2-1': 'open',
+    }), { timeout: 5000 });
+    expect(await d.cards()).toEqual(['page', 'photos', 'total']);
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+  });
+
+  it.each([
+    ['RUNNING, without a word to the person', 'It goes on.\n\nRUNNING\nNeeds operator: none\nDefault: none', 'open', false],
+    ['RUNNING, with one', 'It goes on.\n\nRUNNING\nNeeds operator: Look at the draft\nDefault: wait', 'open', false],
+    ['DONE', DONE, 'open', false],
+    ['DONE, from before Dusk had this rule', DONE, 'superseded_in_t3', false],
+    ['FAILED, and ask for nothing', FAILED('none'), 'open', true],
+    ['FAILED, and ask for something', FAILED('Look at the log'), 'superseded_in_t3', true],
+    ['NEEDS YOU', NEEDS('Choose the logo'), 'superseded_in_t3', true],
+  ])('keeps it or gives way when closing lines of a later run say %s', async (says, text, becomes, hasCard) => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', ASKED));
+    const d = await dusk(t3, ruleSince(says.includes('before') ? 9 : 0));
+    await open(d, 'page');
+    hold(t3, ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], says: [text] }));
+    t3.drop();
+    await vi.waitFor(() => expect(t3.state.sockets).toBe(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(d.asks()).toEqual({ 'page/page-1-1': becomes, ...(hasCard && { 'page/page-2-1': 'open' }) }), { timeout: 5000 });
+    await later();
+    expect(await d.cards()).toEqual([...(becomes === 'open' ? ['page'] : []), ...(hasCard ? ['page'] : [])]);
+  });
+
+  it.each(['completed', 'failed'])('stands next to a report of a later run that something failed, and after it (T3 calls that run %s)', async (status) => {
+    const t3 = await anotherMachine();
+    const [by, broke] = [BY_ITSELF[0][1], FAILED('none')];
+    const failed: Run = { by, says: [broke], status };
+    hold(t3, ran('page', 'New start page', ASKED, failed));
+    // Its own run said so, and one card says both.
+    hold(t3, ran('log', 'Read the log', { says: ['Monday or Tuesday? Tell me which day you want.', broke], status }));
+    // The agent asks after it.
+    hold(t3, ran('late', 'Late', { says: [broke] }, { by, says: [QUESTION] }));
+    const d = await dusk(t3, ruleSince(0));
+    const waiting = () => Object.entries(d.asks()).flatMap(([id, state]) => (state === 'open' ? [id] : [])).sort();
+    await open(d, 'late', 'late', 'log', 'page', 'page');
+    expect(waiting()).toEqual(['late/late-1-1', 'late/late-2-1', 'log/log-1-2', 'page/page-1-1', 'page/page-2-1']);
+    // The agent gets over it by itself. Nobody has said yet whether to publish the page.
+    hold(t3, ran('page', 'New start page', ASKED, failed, { by, says: [DONE] }));
+    t3.drop();
+    await open(d, 'late', 'late', 'log', 'page');
+    expect(waiting()).toEqual(['late/late-1-1', 'late/late-2-1', 'log/log-1-2', 'page/page-1-1']);
+  });
+
+  it.each([
+    ['first', undefined, []],
+    ['again, after T3 had signed Dusk out', 0, ['page']],
+  ])('is over with a DONE that came before a person connected its machine for the first time, and only then (connected %s)', async (_, first, cards) => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', ASKED, { by: BY_ITSELF[3][1], says: [DONE] }));
+    hold(t3, ran('other', 'Other', ASKED));
+    const dbPath = ruleSince(0);
+    pair(dbPath, { local: t3 }, at(9), first === undefined ? undefined : at(first));
+    const d = await dusk(null, dbPath);
+    await open(d, 'other', ...cards);
+    await later();
+    expect(await d.cards()).toEqual(['other', ...cards]);
+    expect(d.alerts).toEqual([]);
+  });
+
+  it('stays when the person answers the card of a later run that failed', async () => {
+    const t3 = await anotherMachine();
+    const failed: Run = { by: BY_ITSELF[0][1], says: ['I looked at the links.'], status: 'failed' };
+    hold(t3, ran('page', 'New start page', ASKED, failed));
+    const d = await dusk(t3, ruleSince(0));
+    await open(d, 'page', 'page');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    const card = (await d.feed()).cards.find(({ kind }) => kind === 'failed_run')!;
+    expect(await d.call('POST', `/cards/${encodeURIComponent(card.id)}/reply`, { message: 'Try again.', clientRequestId: 'try-again' })).toMatchObject({ status: 200 });
+    expect(await d.cards()).toEqual(['page']);
+    const [{ messageId, text }] = t3.state.commands;
+    for (const run of [{ status: 'running' }, { says: ['All links work.'] }, { says: [DONE] }]) {
+      hold(t3, ran('page', 'New start page', ASKED, failed, { by: { id: messageId, text }, ...run }));
+      const { sockets } = t3.state;
+      t3.drop();
+      await vi.waitFor(() => expect(t3.state.sockets).toBeGreaterThan(sockets), { timeout: 5000 });
+      await later();
+      expect([await d.cards(), d.asks()]).toEqual([['page'], { 'page/page-1-1': 'open', 'page/failed:run:page:2': 'answered_in_dusk' }]);
+    }
+    expect(d.alerts).toHaveLength(1);
+    // Words written in T3 are for all that waits there.
+    hold(t3, ran('page', 'New start page', ASKED, failed, { says: ['It is online.'] }));
+    t3.drop();
+    await open(d);
+  });
+
+  it('stays next to all that the agent asks later when the person put its card away and opened it again', async () => {
+    const t3 = await anotherMachine();
+    const [by, next] = [BY_ITSELF[0][1], 'The old address still works. Should I remove it?'];
+    hold(t3, ran('page', 'New start page', ASKED));
+    const d = await dusk(t3, ruleSince(0));
+    await open(d, 'page');
+    const card = await byThread(d, 'New start page');
+    await move(d, card, 'done');
+    expect(await d.cards()).toEqual([]);
+    await move(d, card, 'open');
+    const goesOn = async (last: Run, request?: object) => {
+      const now = ran('page', 'New start page', ASKED, { by, says: [next] }, last);
+      hold(t3, now);
+      if (request) t3.hold({ ...now[0], pendingRuntimeRequest: request }, now[1], [request]);
+      const { sockets } = t3.state;
+      t3.drop();
+      await vi.waitFor(() => expect(t3.state.sockets).toBeGreaterThan(sockets), { timeout: 5000 });
+      await later();
+      return d.asks();
+    };
+    expect(await goesOn({ by })).toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'open' });
+    expect(await d.cards()).toEqual(['page', 'page']);
+    expect(await goesOn({ by, status: 'running' }, { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(9) }))
+      .toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'behind_another_ask', 'page/request-1': 'open' });
+    expect(await goesOn({ by, says: [NEEDS('Choose the logo')] }))
+      .toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'superseded_in_t3', 'page/request-1': 't3_request_completed', 'page/page-3-1': 'open' });
+    expect(await d.cards()).toEqual(['page', 'page']);
+    hold(t3, ran('page', 'New start page', ASKED, { by, says: [next] }, { by, says: [NEEDS('Choose the logo')] }, { says: ['It is online.'] }));
+    t3.drop();
+    await open(d);
+  });
+
+  it('waits behind the card of older closing lines, also when T3 does not send those any more, but not once that card is put away', async () => {
+    const t3 = await anotherMachine();
+    const next = 'The old address still works. Should I remove it?';
+    const [row, messages, runs] = ran('page', 'New start page', { says: [NEEDS('Choose the logo')] }, { by: BY_ITSELF[0][1], says: [next] });
+    hold(t3, [row, messages, runs]);
+    const before = await dusk(t3, ruleSince(0));
+    await open(before, 'page');
+    await vi.waitFor(() => expect(before.alerts).toHaveLength(1));
+    await before.close();
+    hold(t3, [row, messages.slice(-2), runs.slice(-1)]);
+    const d = await dusk(t3, before.dbPath);
+    await d.shows('New start page');
+    await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ unread: 0 }]));
+    await later();
+    const waiting = [['page'], { 'page/page-1-1': 'open', 'page/page-2-1': 'behind_another_ask' }];
+    expect([await d.cards(), d.asks()]).toEqual(waiting);
+    // So it is when its thread was archived meanwhile.
+    t3.send({ kind: 'thread.removed', sequence: ++t3.state.sequence, location: 'active', threadId: 'page' });
+    await open(d);
+    t3.send(t3.updated(row));
+    await open(d, 'page');
+    await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ unread: 0 }]));
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual(waiting);
+    // The person has dealt with the logo elsewhere. Nobody told them yet that the agent asks something else.
+    const logo = await byThread(d, 'New start page');
+    await move(d, logo, 'done');
+    expect(await byThread(d, 'New start page')).toMatchObject({ status: 'open', askMessageId: 'page-2-1' });
+    await vi.waitFor(() => expect(d.alerts).toEqual([expect.stringContaining('page-2-1')]));
+    // They want the first one back, and the second one stays.
+    await move(d, logo, 'open');
+    t3.drop();
+    await vi.waitFor(() => expect(t3.state.sockets).toBe(3), { timeout: 5000 });
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([['page', 'page'], { 'page/page-1-1': 'open', 'page/page-2-1': 'open' }]);
+  });
+
+  it('is kept while it waits there, and has its turn also when T3 does not send it any more by then', async () => {
+    const t3 = await anotherMachine();
+    const by = BY_ITSELF[0][1];
+    const asked: Run[] = [{ says: [NEEDS('Choose the logo')] }, { by, says: [QUESTION] }];
+    hold(t3, ran('page', 'New start page', ...asked));
+    const before = await dusk(t3, ruleSince(0));
+    await vi.waitFor(() => expect(before.asks()).toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'behind_another_ask' }), { timeout: 5000 });
+    await before.close();
+    // The agent goes on by itself for so long that a read holds neither of the two, and offers more at the end.
+    const [row, messages, runs] = ran('page', 'New start page', ...asked, { by, says: [OFFER] });
+    hold(t3, [row, messages.slice(-2), runs.slice(-1)]);
+    const d = await dusk(t3, before.dbPath);
+    await d.shows('New start page');
+    await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ unread: 0 }]));
+    await move(d, await byThread(d, 'New start page'), 'done');
+    expect(await byThread(d, 'New start page')).toMatchObject({ status: 'open', askMessageId: 'page-2-1', body: QUESTION });
+    await vi.waitFor(() => expect(d.alerts).toEqual([expect.stringContaining('page-2-1')]));
+  });
+
+  it('is dealt with by the answer to the card of older closing lines, also while T3 has yet to show that answer', async () => {
+    const t3 = await anotherMachine();
+    const asked: Run[] = [{ says: [NEEDS('Choose the logo')] }, { by: BY_ITSELF[0][1], says: ['The old address still works. Should I remove it?'] }];
+    const now = ran('page', 'New start page', ...asked);
+    hold(t3, now);
+    const d = await dusk(t3, ruleSince(0));
+    await open(d, 'page');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    expect(await d.answer('page', 'The round one.')).toEqual([200, undefined]);
+    t3.send(t3.updated(now[0]));
+    d.environments.cardsMoved();
+    await later();
+    expect([await d.cards(), d.asks(), d.alerts.length]).toEqual([[], { 'page/page-1-1': 'answered_in_dusk', 'page/page-2-1': 'behind_another_ask' }, 1]);
+    const [{ messageId, text }] = t3.state.commands;
+    hold(t3, ran('page', 'New start page', ...asked, { by: { id: messageId, text }, says: ['It is the round one now.'] }));
+    t3.drop();
+    await vi.waitFor(() => expect(t3.state.sockets).toBe(2), { timeout: 5000 });
+    await later();
+    expect([await d.cards(), d.asks(), d.alerts.length]).toEqual([[], { 'page/page-1-1': 'answered_in_dusk', 'page/page-2-1': 'answered_in_t3' }, 1]);
+  });
+
+  it('comes at once when the agent asks it after the person put the card of older closing lines away', async () => {
+    const t3 = await anotherMachine();
+    const logo: Run = { says: [NEEDS('Choose the logo')] };
+    hold(t3, ran('page', 'New start page', logo));
+    const d = await dusk(t3, ruleSince(0));
+    await open(d, 'page');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    const card = await byThread(d, 'New start page');
+    await move(d, card, 'done');
+    const now = ran('page', 'New start page', logo, { by: BY_ITSELF[0][1], says: [QUESTION] });
+    hold(t3, now);
+    t3.send(t3.updated(now[0]));
+    await vi.waitFor(async () => expect(await byThread(d, 'New start page')).toMatchObject({ status: 'open', askMessageId: 'page-2-1' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+    // It stays when they open the first card again, and also when they answer that one, which T3 has yet to show.
+    await move(d, card, 'open');
+    t3.drop();
+    await vi.waitFor(() => expect(t3.state.sockets).toBe(2), { timeout: 5000 });
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([['page', 'page'], { 'page/page-1-1': 'open', 'page/page-2-1': 'open' }]);
+    expect(await d.call('POST', `/cards/${encodeURIComponent(card.id)}/reply`, { message: 'The round one.', clientRequestId: 'round' })).toMatchObject({ status: 200 });
+    t3.send(t3.updated(now[0]));
+    d.environments.cardsMoved();
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([['page'], { 'page/page-1-1': 'answered_in_dusk', 'page/page-2-1': 'open' }]);
+  });
+
+  it('leaves a later offer its quiet card when the person has answered it and opened its card again', async () => {
+    const t3 = await anotherMachine();
+    const answered: Run = { says: ['It is online.'] };
+    hold(t3, ran('page', 'New start page', ASKED));
+    const d = await dusk(t3);
+    await open(d, 'page');
+    const card = await byThread(d, 'New start page');
+    hold(t3, ran('page', 'New start page', ASKED, answered));
+    t3.drop();
+    await open(d);
+    await move(d, card, 'open');
+    hold(t3, ran('page', 'New start page', ASKED, answered, { by: BY_ITSELF[0][1], says: [OFFER] }));
+    t3.drop();
+    await open(d, 'page', 'page');
+    expect((await d.feed()).cards.map(({ priority }) => priority).sort()).toEqual(['low', 'normal']);
+  });
+
+  it('is no card when another agent began the run, because the question is for that agent', async () => {
+    const t3 = await anotherMachine();
+    for (const [n, by] of [BY_ITSELF[4][1], BY_ITSELF[5][1]].entries()) {
+      hold(t3, ran(`asked-${n}`, `Asked by an agent ${n}`, { says: ['The page is ready.'] }, { by, says: ['Which branch do you mean?'] }));
+      // The person wrote into the same run, so the question may be for them.
+      const both = ran(`both-${n}`, `Asked by both ${n}`, { says: ['The page is ready.'] }, { by, says: ['Which branch do you mean?'] });
+      both[1].splice(-1, 0, { ...said(`both-${n}-word`, 'user', 'Look at the header too.', 2), runId: `run:both-${n}:2` });
+      hold(t3, both);
+    }
+    // An agent that goes on after its thread moved names its own thread as the sender.
+    hold(t3, ran('moved', 'Moved', { says: ['The page is ready.'] }, { by: { createdBy: 'agent', senderThreadId: 'moved' }, says: [QUESTION] }));
+    const d = await dusk(t3);
+    await open(d, 'both-0', 'both-1', 'moved');
+    await later();
+    expect(await d.cards()).toEqual(['both-0', 'both-1', 'moved']);
+  });
+
+  it('waits until the agent has heard what the person wrote before the question was asked', async () => {
+    const t3 = await anotherMachine();
+    const early = (status: string, ...says: string[]): ReturnType<typeof ran> => {
+      const [row, messages, runs] = ran('page', 'New start page', ASKED);
+      // T3 keeps the message until the run is over, and lists it after what that run wrote.
+      const word = { ...said('page-2', 'user', 'Wait until Monday, please.', 0.5), runId: 'run:page:2' };
+      const more = says.map((text, i) => ({ ...said(`page-2-${i + 1}`, 'assistant', text, 3 + i), runId: 'run:page:2' }));
+      return [{ ...row, latestUserMessageAt: at(0.5), latestUserAuthoredMessageAt: at(0.5), updatedAt: at(3) }, [...messages, word, ...more],
+        [...runs, { id: 'run:page:2', status, userMessageId: 'page-2', startedAt: status === 'queued' ? null : at(2), completedAt: null }]];
+    };
+    hold(t3, early('queued'));
+    hold(t3, ran('other', 'Other', ASKED));
+    const d = await dusk(t3);
+    await open(d, 'other');
+    await later();
+    expect(d.asks()).toEqual({ 'other/other-1-1': 'open' });
+    // It heard it, and said nothing about its question.
+    hold(t3, early('completed', 'All right.'));
+    t3.drop();
+    await open(d, 'other', 'page');
+  });
+
+  it('keeps a question that the person asked back about in the Inbox, also once the agent has replied, until it is answered', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', ASKED));
+    const d = await dusk(t3);
+    await open(d, 'page');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    const { id } = await byThread(d, 'New start page');
+    expect(await d.answer('page', 'What does it cost?')).toEqual([200, undefined]);
+    expect(await d.cards()).toEqual(['page']);
+    const [{ messageId, text }] = t3.state.commands;
+    const by = { id: messageId, text };
+    const goesOn = (run: Run) => {
+      const now = ran('page', 'New start page', ASKED, { by, ...run });
+      hold(t3, now);
+      t3.send(t3.updated(now[0]));
+    };
+    goesOn({ status: 'running' });
+    await vi.waitFor(() => expect(t3.state.subscribed).toContain('page'));
+    await later();
+    expect(await d.cards()).toEqual(['page']);
+    // Whether to publish it is as open as before, and the person knows of it.
+    const reads = t3.state.reads.length;
+    goesOn({ says: ['Five euros a month.'] });
+    await vi.waitFor(() => expect(t3.state.reads.length).toBeGreaterThan(reads));
+    await later();
+    expect(await byThread(d, 'New start page')).toMatchObject({ id, status: 'open' });
+    expect(d.alerts).toHaveLength(1);
+    expect(await d.answer('page', 'Then publish it.')).toEqual([200, undefined]);
+    expect([await d.cards(), t3.state.answers.length]).toEqual([[], 2]);
+  });
+
+  it.each([['T3', 'answered_in_t3'], ['the Inbox', 'answered_in_dusk']])('stays when they ask back about it, although older closing lines that they answered in %s look open again until T3 shows that', async (_, answered) => {
+    const t3 = await anotherMachine();
+    const runs: Run[] = [{ says: [NEEDS('Choose the logo')] }, { says: ['It is the round one now.'] }, { by: BY_ITSELF[0][1], says: [QUESTION] }];
+    /** The thread after these runs, of which T3 sends the newest ones only. */
+    const goOn = (sent: number, ...all: Run[]) => {
+      const [row, messages, list] = ran('page', 'New start page', ...all);
+      const kept = list.slice(-sent);
+      hold(t3, [row, messages.filter(({ runId }) => kept.some(({ id }) => id === runId)), kept]);
+      t3.send(t3.updated(row));
+    };
+    hold(t3, ran('page', 'New start page', runs[0]));
+    const d = await dusk(t3, ruleSince(0));
+    await open(d, 'page');
+    if (answered === 'answered_in_dusk') expect(await d.answer('page', 'The round one.')).toEqual([200, undefined]);
+    // When Dusk hears of the thread again, a read holds nothing of that answer.
+    goOn(1, ...runs);
+    const asks = { 'page/page-1-1': answered, 'page/page-3-1': 'open' };
+    await vi.waitFor(() => expect(d.asks()).toEqual(asks), { timeout: 5000 });
+    expect(await d.answer('page', 'What does it cost?')).toEqual([200, undefined]);
+    d.environments.cardsMoved();
+    const { messageId, text } = t3.state.commands.at(-1)!;
+    t3.state.slowToTell = true;
+    goOn(2, ...runs, { by: { id: messageId, text }, status: 'running' });
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([['page'], asks]);
+    t3.state.slowToTell = false;
+    t3.drop();
+    await vi.waitFor(() => expect(t3.state.sockets).toBe(2), { timeout: 5000 });
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([['page'], asks]);
+  });
+
+  it('puts what the agent asks in its reply in the place of that question', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', ASKED));
+    const d = await dusk(t3);
+    await open(d, 'page');
+    await d.answer('page', 'What does it cost?');
+    const [{ messageId, text }] = t3.state.commands;
+    hold(t3, ran('page', 'New start page', ASKED, { by: { id: messageId, text }, says: ['Five euros a month. Which plan do you want, the small or the large one?'] }));
+    t3.drop();
+    await vi.waitFor(() => expect(d.asks()).toEqual({ 'page/page-1-1': 'superseded_in_t3', 'page/page-2-1': 'open' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+  });
+});
+
+describe('What the messages of a thread say of a question in plain words', () => {
+  type Who = 'agent' | 'schedule' | 'another agent' | 'person' | 'question back';
+  /** Who wrote it, in which run, and what. The first one asks. */
+  type Step = [who: Who, run: number, text?: string];
+  const [NEXT, RUNNING] = ['The old address still works. Should I remove it?', 'It goes on.\n\nRUNNING\nNeeds operator: none\nDefault: none'];
+  const messages = (steps: Step[], named: boolean): Message[] => steps.map(([who, run, text = 'Go on.'], i) => ({
+    id: who === 'question back' ? `back-${i}` : `m${i}`, role: who === 'agent' ? 'assistant' : 'user', text,
+    createdBy: who === 'agent' || who === 'another agent' ? 'agent' : 'user', createdAt: at(i), updatedAt: at(i), ...(named && { runId: `run-${run}` }),
+    ...(who === 'schedule' && { scheduledTaskId: 'task-1' }), ...(who === 'another agent' && { senderThreadId: 'lead' }),
+  }));
+  /** Whether the question stands, as Dusk finds it in the thread, as it weighs a card, and as an answer that sets out reads it. */
+  const stands = (sent: Message[], { doneRuleFrom = 0, reopenedAt = null as string | null } = {}) => {
+    const ask = { kind: 'plain' as const, askId: 'm0', askAt: at(0), reopenedAt };
+    const asides = sent.filter(({ id }) => id.startsWith('back-')).map(({ id, updatedAt }) => ({ id, at: Date.parse(updatedAt) }));
+    const evidence = { ...emptyEvidence(), doneRuleFrom };
+    noteWindow(evidence, sent);
+    const held = withAsides(evidence, asides);
+    return { finds: openPlainAsk(held)?.id === 'm0', weighs: closureOf(ask, held) === null,
+      answers: closedIn(ask, sent, [], { ...emptyEvidence(), doneRuleFrom }, asides) === null };
+  };
+  const all = (stand: boolean) => ({ finds: stand, weighs: stand, answers: stand });
+  const ASKS: Step = ['agent', 1, QUESTION];
+
+  it.each<[string, boolean, Step[]]>([
+    ['a DONE to a schedule', true, [ASKS, ['schedule', 2], ['agent', 2, DONE]]],
+    ['a DONE to each of two others', true, [ASKS, ['another agent', 2], ['agent', 2, DONE], ['schedule', 3], ['agent', 3, DONE]]],
+    ['a DONE in one go with it', false, [ASKS, ['agent', 1, DONE]]],
+    ['a DONE after some work in one go with it', false, [ASKS, ['agent', 1, RUNNING], ['agent', 1, DONE]]],
+    ['a DONE to a message that came in while it was asked', true, [ASKS, ['another agent', 1], ['agent', 1, DONE]]],
+    ['a DONE to a question back', true, [ASKS, ['question back', 2], ['agent', 2, DONE]]],
+    ['the work going on, in its run and in the next', true, [ASKS, ['agent', 1, RUNNING], ['schedule', 2], ['agent', 2, RUNNING]]],
+    ['a failure that the agent got over', true, [ASKS, ['schedule', 2], ['agent', 2, FAILED('none')], ['schedule', 3], ['agent', 3, DONE]]],
+    ['a failure that asks for something', false, [ASKS, ['schedule', 2], ['agent', 2, FAILED('Look at the log')]]],
+    ['closing lines that ask', false, [ASKS, ['schedule', 2], ['agent', 2, NEEDS('Choose the logo')]]],
+    ['closing lines that ask for nothing', true, [ASKS, ['schedule', 2], ['agent', 2, NEEDS('none')]]],
+    ['a newer question', false, [ASKS, ['schedule', 2], ['agent', 2, NEXT]]],
+    ['a newer question that was done in one go', true, [ASKS, ['schedule', 2], ['agent', 2, NEXT], ['agent', 2, DONE]]],
+    ['an offer', true, [ASKS, ['schedule', 2], ['agent', 2, OFFER]]],
+    ['words of a person after a DONE', false, [ASKS, ['schedule', 2], ['agent', 2, DONE], ['person', 3, 'Publish it now.']]],
+  ])('weighs %s the same everywhere, whether T3 names the runs or not', (_, stand, steps) => {
+    for (const named of [true, false]) {
+      expect(stands(messages(steps, named))).toEqual(all(stand));
+      // The agent went on so far that Dusk does not hold the question any more.
+      const onAndOn = Array.from({ length: 250 }, (): Step => ['agent', steps.at(-1)![1], 'Still at it.']);
+      if (stand) expect(stands(messages([...steps, ...onAndOn], named))).toEqual({ finds: false, weighs: true, answers: true });
+    }
+  });
+
+  it('reads a DONE from before the rule by the old one, and RUNNING never ended anything', () => {
+    expect(stands(messages([ASKS, ['schedule', 2], ['agent', 2, RUNNING]], true), { doneRuleFrom: Infinity })).toEqual(all(true));
+    const read = messages([ASKS, ['schedule', 2], ['agent', 2, DONE]], true);
+    expect(stands(read, { doneRuleFrom: Date.parse(at(2)) })).toEqual(all(true));
+    expect(stands(read, { doneRuleFrom: Date.parse(at(2)) + 1 })).toEqual(all(false));
+    expect(stands(read, { doneRuleFrom: Infinity })).toEqual(all(false));
+  });
+
+  it('closes one that was opened again only with what a person writes after that', () => {
+    const steps: Step[] = [ASKS, ['person', 2, 'Publish it now.'], ['agent', 2, DONE], ['schedule', 3], ['agent', 3, NEEDS('Choose the logo')], ['schedule', 4], ['agent', 4, NEXT]];
+    expect(stands(messages(steps, true), { reopenedAt: at(2) })).toMatchObject({ weighs: true, answers: true });
+    expect(stands(messages(steps, true), { reopenedAt: at(0) })).toMatchObject({ weighs: false, answers: false });
+    expect(stands(messages([...steps, ['person', 5, 'Wait.']], true), { reopenedAt: at(2) })).toMatchObject({ weighs: false, answers: false });
+  });
+});
+
+describe('A machine that was away for a week', () => {
+  const asked = (t3: Machine, n: number) => { for (let i = 0; i < n; i++) hold(t3, ran(`page-${i}`, `Page ${i}`, { says: [QUESTION] })); };
+
+  it('brings all its questions and one alert, which says how many there are', async () => {
+    const t3 = await anotherMachine();
+    asked(t3, 60);
+    const d = await dusk(t3);
+    await vi.waitFor(async () => expect(await d.cards()).toHaveLength(60), { timeout: 5000 });
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1), { timeout: 5000 });
+    expect(alertWords()[0]).toMatchObject({ title: 'Studio: 60 cards need you', body: expect.stringContaining('Should I publish it now, or wait until Monday?') });
+    // None of them rings later, neither by itself nor over a restart.
+    await d.sync.syncNow();
+    await later();
+    expect(d.alerts).toHaveLength(1);
+    // The next one rings as always.
+    const next = ran('next', 'Next page', { says: ['Which colour do you want for the header?'] });
+    hold(t3, next);
+    t3.send(t3.updated(next[0]));
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(2), { timeout: 5000 });
+    expect(alertWords()[1].title).toBe('Next page: Which colour do you want for the header?');
+  });
+
+  it('keeps them for one alert that waits for the end of the quiet hours, whatever happens to one of them, also over a restart', async () => {
+    const t3 = await anotherMachine();
+    asked(t3, 3);
+    const quiet = { enabled: true, start: at(60).slice(11, 16), end: at(240).slice(11, 16), timezone: 'UTC' };
+    const d = await dusk(t3, undefined, { quietHours: quiet });
+    await open(d, 'page-0', 'page-1', 'page-2');
+    await later();
+    // One is off the list for an approval when the machine comes back with one more, and has its card again after that.
+    const [row, messages, runs] = ran('page-1', 'Page 1', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const approval = { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(4) };
+    t3.hold({ ...row, pendingRuntimeRequest: approval }, messages, [approval]);
+    t3.state.runs.set('page-1', runs);
+    hold(t3, ran('page-3', 'Page 3', ASKED));
+    t3.drop();
+    await open(d, 'page-0', 'page-1', 'page-2', 'page-3');
+    expect(d.asks()).toMatchObject({ 'page-1/page-1-1-1': 'behind_another_ask', 'page-1/request-1': 'open' });
+    hold(t3, ran('page-1', 'Page 1', ASKED, { by: BY_ITSELF[0][1] }));
+    t3.drop();
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'page-1/page-1-1-1': 'open', 'page-1/request-1': 't3_request_completed' }), { timeout: 5000 });
+    // The person answers the newest, and Dusk starts again.
+    await move(d, await byThread(d, 'Page 2'), 'done');
+    await d.sync.syncNow();
+    await d.close();
+    expect(d.alerts).toEqual([]);
+    const next = await dusk(t3, d.dbPath, { quietHours: { ...quiet, enabled: false } });
+    await open(next, 'page-0', 'page-1', 'page-3');
+    await next.sync.syncNow();
+    await vi.waitFor(() => expect(alertWords().map(({ title }) => title)).toEqual(['Studio: 3 cards need you']));
+    await next.sync.syncNow();
+    await later();
+    expect(next.alerts).toHaveLength(1);
+  });
+
+  it('makes one alert of them also when Dusk starts again before all of its threads are read', async () => {
+    const t3 = await anotherMachine();
+    asked(t3, 4);
+    // T3 takes its time for the last one.
+    t3.state.afterRead = () => { if (t3.state.reads.length === 3) t3.state.readPieces = 2; };
+    const d = await dusk(t3);
+    await vi.waitFor(async () => expect(await d.cards()).toHaveLength(3), { timeout: 5000 });
+    await d.sync.syncNow();
+    await later();
+    await d.close();
+    expect(d.alerts).toEqual([]);
+    t3.state.readPieces = 0;
+    // The one that is new after the start does not alert by itself, and the others wait for it.
+    const next = await dusk(t3, d.dbPath);
+    await next.sync.syncNow();
+    await vi.waitFor(() => expect(alertWords().map(({ title }) => title)).toEqual(['Studio: 4 cards need you']));
+    await later();
+    await next.sync.syncNow();
+    await later();
+    expect(next.alerts).toHaveLength(1);
+  });
+
+  it('alerts with the words of the card when it brings only one', async () => {
+    const t3 = await anotherMachine();
+    asked(t3, 1);
+    hold(t3, ran('photos', 'Sort the photos', { says: [OFFER] }));
+    const d = await dusk(t3);
+    await open(d, 'page-0', 'photos');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    expect(alertWords()[0].title).toBe('Page 0: Should I publish it now, or wait until Monday?');
+  });
+
+  it('lets nobody wait longer than half a minute for threads that T3 is slow to read', () => {
+    vi.useFakeTimers();
+    const { store, machines, told, held, list, read, threadOf } = byHand();
+    const threads = [0, 1, 2, 3, 4].map((n) => ran(`page-${n}`, `Page ${n}`, ASKED));
+    list(...threads.map(([row]) => row));
+    read(threads[0]);
+    read(threads[1]);
+    // Dusk can stop before it tells of them, so what belongs together is known at once.
+    expect([told, held]).toEqual([[], ['page-0', 'page-1']]);
+    // What an agent asks from now on is news by itself.
+    const now: ReturnType<typeof ran> = [{ ...threads[2][0], updatedAt: at(9) }, threads[2][1].map((m) => ({ ...m, createdAt: at(9), updatedAt: at(9) })), threads[2][2]];
+    read(now);
+    expect(told.splice(0)).toEqual([['one', ['page-2']]]);
+    vi.advanceTimersByTime(29_000);
+    expect(told).toEqual([]);
+    vi.advanceTimersByTime(1_000);
+    expect(told.splice(0)).toEqual([['Studio', ['page-0', 'page-1']]]);
+    // The rest makes one alert too, once all is read.
+    read(threads[3]);
+    vi.advanceTimersByTime(5_000);
+    expect(told).toEqual([]);
+    read(threads[4]);
+    expect(told.splice(0)).toEqual([['Studio', ['page-3', 'page-4']]]);
+    vi.advanceTimersByTime(60_000);
+    expect(told).toEqual([]);
+    machines.stop();
+    // After a start its cards wait for a machine that is not here yet as long, and then for nothing.
+    const noted = store.listCards('open').filter((card) => ['page-3', 'page-4'].includes(threadOf(card)));
+    const next = byHand(store, 'connecting', noted);
+    vi.advanceTimersByTime(29_000);
+    expect([next.told, noted.map((card) => next.machines.holds(card))]).toEqual([[], [true, true]]);
+    vi.advanceTimersByTime(1_000);
+    expect([next.told, noted.map((card) => next.machines.holds(card))]).toEqual([[['Studio', ['page-3', 'page-4']]], [false, false]]);
+    vi.useRealTimers();
+  });
+
+  it('waits a moment for the words of a form, and tells of that and of the rest in one alert', () => {
+    vi.useFakeTimers();
+    const { store, told, list, read } = byHand();
+    const [page, logo] = [ran('page', 'New start page', ASKED), ran('logo', 'Logo', { status: 'running' })];
+    list(page[0], { ...logo[0], pendingRuntimeRequest: FORM, updatedAt: FORM.createdAt });
+    read(page);
+    // No card can show the words of this one, which comes without them in the end.
+    read(logo, [FORM], [{ ...WORDS, questions: null }]);
+    vi.advanceTimersByTime(4_900);
+    expect([told, store.listCards('open').length]).toEqual([[], 1]);
+    vi.advanceTimersByTime(200);
+    expect(told).toEqual([['Studio', ['logo', 'page']]]);
+    vi.useRealTimers();
+  });
+
+  it('keeps what its agents asked while T3 had signed Dusk out, when it is connected again', async () => {
+    const t3 = await anotherMachine();
+    const daysAgo = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+    t3.hold(...ended(1, 4, QUESTION));
+    t3.hold(...ended(2, 14, QUESTION));
+    const dbPath = database();
+    // First connected ten days ago, and again just now.
+    pair(dbPath, { local: t3 }, new Date().toISOString(), daysAgo(10));
+    const d = await dusk(null, dbPath);
+    await open(d, 'old-1');
+    await later();
+    expect(await d.cards()).toEqual(['old-1']);
+    // It was asked before this connection, so it is no news.
+    expect(d.alerts).toEqual([]);
+  });
+});
+
+const DAY = 86_400_000;
+/** A thread that ended so many days ago. */
+const ended = (n: number, daysAgo: number, text: string): [Listed, Said[]] => {
+  const [begun, over] = [daysAgo * DAY + 60_000, daysAgo * DAY].map((ago) => new Date(Date.now() - ago).toISOString());
+  const id = `old-${n}`;
+  return [
+    listed(id, `Old thread ${n}`, { createdAt: begun, latestRunStartedAt: begun, latestRunCompletedAt: over, latestUserMessageAt: begun,
+      latestUserAuthoredMessageAt: begun, updatedAt: over }),
+    [{ ...said(`${id}-start`, 'user', 'Please begin.', 0), createdAt: begun, updatedAt: begun },
+      { ...said(`${id}-end`, 'assistant', text, 0), createdAt: over, updatedAt: over }],
+  ];
+};
+
+describe('A T3 with 300 finished threads', () => {
+  const ENDS = [QUESTION, OFFER, 'All 40 photos are sorted by date.'];
+  /** Three threads a day over the last hundred days: a question, an offer and a report. */
+  const full = async () => {
+    const t3 = await anotherMachine();
+    for (let n = 0; n < 300; n++) t3.hold(...ended(n, Math.floor(n / 3) + 0.5, ENDS[n % 3]));
+    return t3;
+  };
+
+  it('brings the questions of the last three days into a new Inbox, and rings for none of them', async () => {
+    const t3 = await full();
+    const dbPath = database();
+    pair(dbPath, { local: t3 }, new Date().toISOString());
+    const d = await dusk(null, dbPath);
+    const recent = ['old-0', 'old-1', 'old-3', 'old-4', 'old-6', 'old-7'];
+    await open(d, ...recent);
+    await vi.waitFor(() => expect(t3.state.reads.length + t3.state.subscribed.length).toBeGreaterThanOrEqual(300), { timeout: 5000 });
+    await later();
+    expect(await d.cards()).toEqual(recent);
+    expect((await d.call('GET', '/snapshot')).body.counts.needsYou).toBe(6);
+    expect(d.alerts).toEqual([]);
+    // What is asked from now on rings.
+    const now = new Date(Date.now() + 1_000).toISOString();
+    const [row, [start, ask]] = stopped('new', 'New start page');
+    t3.hold({ ...row, updatedAt: now, latestRunCompletedAt: now }, [start, { ...ask, createdAt: now, updatedAt: now }]);
+    t3.send(t3.updated(t3.rows.get('new')!));
+    await open(d, ...recent, 'new');
+    await vi.waitFor(() => expect(d.alerts).toEqual([expect.stringContaining('new')]));
+  });
+
+  it('brings in as many when a Dusk that did not know such questions is updated, and rings for none of them', async () => {
+    const t3 = await full();
+    const dbPath = database();
+    const before = await dusk(t3, dbPath);
+    await before.close();
+    // As that version left it: no card for them, and no note since when Dusk knows them.
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(dbPath);
+    db.exec("DELETE FROM environment_asks; DELETE FROM cards; DELETE FROM kv_meta WHERE key = 'plain_questions_quiet_before'");
+    db.close();
+    const d = await dusk(null, dbPath);
+    await open(d, 'old-0', 'old-1', 'old-3', 'old-4', 'old-6', 'old-7');
+    await later();
+    expect(d.alerts).toEqual([]);
+  });
+});
+
+describe('Where the session kit is installed', () => {
+  it('nothing changes: only closing lines make a card, as before', async () => {
+    const dbPath = database();
+    const kit = path.join(path.dirname(dbPath), 'kit');
+    mkdirSync(kit);
+    const t3 = await anotherMachine();
+    const page = stopped('page', 'New start page');
+    for (const thread of [page, stopped('total', 'Shipping cost', OFFER), stopped('logo', 'Logo', NEEDS('Choose the logo'))]) t3.hold(...thread);
+    const d = await dusk(t3, dbPath, { wattsonDir: kit });
+    await open(d, 'logo');
+    await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ waiting: 1, unread: 0 }]));
+    expect(d.asks()).toEqual({ 'logo/logo-ask': 'open' });
+    expect(d.store.listCards().map((card: InboxCard) => card.threadTitle)).toEqual(['Logo']);
+    const threads = () => Object.fromEntries(d.environments.liveThreads(() => true).map((t) => [t.title, t]));
+    expect(Object.values(threads()).filter((t) => t.status === 'needs_you').map((t) => t.title)).toEqual(['Logo']);
+    // Nor does one of them open when the thread goes on and stops at a question again.
+    const next = said('page-next', 'assistant', 'It is online. Should I remove the old address?', 4);
+    tell(t3, ...wentOn(page, 4, [said('page-yes', 'user', 'Publish it now.', 2), next], run('page', 2, 2, 4)));
+    await vi.waitFor(() => expect(threads()['New start page'].lastActivityAt).toBe(at(4)));
+    await later();
+    expect(d.asks()).toEqual({ 'logo/logo-ask': 'open' });
+    expect(d.alerts).toHaveLength(1);
+  });
+
+  /** Dusk next to the kit and a thread that ended with a question, on a clock that `wait` puts forward. */
+  async function withKit() {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const dbPath = database();
+    const kit = path.join(path.dirname(dbPath), 'kit');
+    mkdirSync(kit);
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', ASKED));
+    /** Whether T3 was asked for its threads once more. */
+    const readAgain = async (act: () => unknown) => {
+      const { length } = t3.state.reads;
+      const done = await act();
+      await vi.waitFor(() => expect(t3.state.reads.length).toBeGreaterThan(length), { timeout: 5000 });
+      return done;
+    };
+    const inbox = { d: undefined as unknown as Dusk };
+    await readAgain(async () => { inbox.d = await dusk(t3, dbPath, { wattsonDir: kit }); });
+    /** Lets time pass, and Dusk look at its machines as it does four times a minute. Each thread is read again too. */
+    const wait = async (minutes: number) => {
+      vi.setSystemTime(Date.now() + minutes * 60_000);
+      await readAgain(() => t3.drop());
+      await inbox.d.call('POST', '/environments/probe-all');
+      await later();
+      return Object.keys(inbox.d.asks());
+    };
+    const restart = () => readAgain(async () => {
+      await inbox.d.close();
+      inbox.d = await dusk(null, dbPath, { wattsonDir: kit });
+    });
+    return { t3, kit, inbox, wait, restart };
+  }
+
+  it('brings no old questions when its folder is gone for a moment', async () => {
+    const { kit, wait } = await withKit();
+    rmdirSync(kit);
+    expect(await wait(1)).toEqual([]);
+    mkdirSync(kit);
+    expect(await wait(20)).toEqual([]);
+    rmdirSync(kit);
+    expect(await wait(1)).toEqual([]);
+    vi.useRealTimers();
+  });
+
+  it('brings none either when it is gone for good, but each question asked from then on, which stays when the folder is back', async () => {
+    const { t3, kit, inbox, wait, restart } = await withKit();
+    rmdirSync(kit);
+    await wait(11);
+    expect(await wait(11)).toEqual([]);
+    await restart();
+    const now = new Date().toISOString();
+    const [row, messages, runs] = ran('next', 'Next page', ASKED);
+    hold(t3, [{ ...row, updatedAt: now }, messages.map((m) => ({ ...m, createdAt: now, updatedAt: now })), runs]);
+    expect(await wait(0)).toEqual(['next/next-1-1']);
+    await vi.waitFor(() => expect(inbox.d.alerts).toHaveLength(1));
+    mkdirSync(kit);
+    hold(t3, ran('later', 'Later page', ASKED));
+    expect(await wait(1)).toEqual(['next/next-1-1']);
+    expect(await inbox.d.cards()).toEqual(['next']);
+    // Its agent asks something else later. That makes no card, and takes none away.
+    const soon = new Date(Date.now() + 1_000).toISOString();
+    const [again, all, both] = ran('next', 'Next page', ASKED, { by: BY_ITSELF[0][1], says: ['The old address still works. Should I remove it?'] });
+    hold(t3, [{ ...again, updatedAt: soon }, all.map((m, i) => ({ ...m, createdAt: i < 2 ? now : soon, updatedAt: i < 2 ? now : soon })), both]);
+    await wait(1);
+    expect(inbox.d.asks()).toEqual({ 'next/next-1-1': 'open' });
+    expect(await inbox.d.answer('next', 'Yes')).toEqual([200, undefined]);
+    // The answer says which question it is for, since the agent has asked another one.
+    expect(t3.state.answers).toEqual([expect.stringMatching(/Should I publish it now, or wait until Monday\?[\s\S]*Yes$/)]);
+    vi.useRealTimers();
+  });
+});
