@@ -24,6 +24,8 @@ export function StepLayout({
   const titleRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     titleRef.current?.focus({ preventScroll: true });
+    // A phone scrolls all steps in one place, which stays where the step before was left.
+    titleRef.current?.closest('.onb-stage-wrap')?.scrollTo(0, 0);
   }, []);
   return (
     <>

@@ -22,7 +22,7 @@ import { byAttr, byType, call, click, findAll, hasAttr, key, mount, press, reply
 const ready: Partial<MachineConnection> = { state: 'ready', route: null, fix: 'press' };
 const working: Partial<MachineConnection> = { state: 'connecting', route: null, fix: null, reason: null };
 const joined: Partial<MachineConnection> = { state: 'connected', route: 'tailscale', fix: null, reason: null };
-const asleep: Partial<MachineConnection> = { state: 'asleep', route: null, fix: 'press', reason: 'Asleep or offline. Wake it, then try again.' };
+const asleep: Partial<MachineConnection> = { state: 'asleep', route: null, fix: 'press', reason: 'Asleep, offline, or T3 is closed there. Check it, then try again.' };
 const readOnly: Partial<MachineConnection> = { state: 'read_only', route: 'tailscale', fix: 'press', reason: 'It can be read, but not answered.' };
 /** This device while its T3 is closed. */
 const closed: Partial<MachineConnection> = {
@@ -141,7 +141,7 @@ describe('how a machine stands, in words', () => {
     expect(say(working)).toEqual(['Connecting…', null]);
     expect(say(joined, true)).toEqual(['Connected over Tailscale', null]);
     expect(say({ ...joined, route: 't3_connect' }, true)).toEqual(['Connected over T3 Connect', null]);
-    expect(say(asleep)).toEqual(['Asleep or offline. Wake it, then try again.', 'Try again']);
+    expect(say(asleep)).toEqual(['Asleep, offline, or T3 is closed there. Check it, then try again.', 'Try again']);
     expect(say(readOnly, true)).toEqual(['It can be read, but not answered.', 'Allow replies']);
     expect(say(closed, true)).toEqual(['Its threads show, but cannot be answered yet. Open T3, then try again.', 'Try again']);
     expect(say({ state: 'refused', route: null, reason: 'Its T3 ended the connection.', fix: 'press' }, true))
@@ -336,6 +336,38 @@ describe('the machines a screen shows', () => {
     expect(await refusal(new TypeError('fetch failed'))).toBe('Dusk did not answer. Try again.');
   });
 
+  it('keeps what went wrong with a press until something about its machines changes, and never takes the word of a look for it', async () => {
+    vi.useFakeTimers();
+    const { api, state: kept, set } = server([here, studio, attic]);
+    await open(api);
+    const fail = async (words: string, ...ids: string[]) => {
+      kept.refuse = new ApiError(words, 404);
+      await act(async () => shown.connect(ids));
+      await settle();
+      kept.refuse = null;
+      expect(shown.note).toBe(words);
+    };
+    await fail('Machine not found.', 'env-studio', 'env-attic');
+    // Another machine moves, so the page asks every second.
+    set('env-here', working);
+    await later(MACHINES_RECHECK_MS);
+    await later(MACHINES_MOVING_MS);
+    expect([state('env-here'), shown.note]).toEqual(['connecting', 'Machine not found.']);
+    // T3 no longer links to one of the two.
+    kept.map = { ...kept.map, machines: kept.map.machines.filter((m) => m.environmentId !== 'env-attic') };
+    await later(MACHINES_MOVING_MS);
+    expect(shown.note).toBeNull();
+
+    let look!: (map: SetupMap) => void;
+    api.scanTailnet = () => new Promise((resolve) => { look = resolve; });
+    await act(async () => shown.scan());
+    await fail('Dusk did not answer. Try again.', 'env-studio');
+    await act(async () => look(kept.map));
+    set('env-studio', joined);
+    await later(MACHINES_MOVING_MS);
+    expect([state('env-studio'), shown.note]).toEqual(['connected', 'No other T3 found through Tailscale.']);
+  });
+
   it('says what a pairing link gave: the machine, or only a look at its threads', async () => {
     const { api } = server([here]);
     await open(api);
@@ -474,7 +506,7 @@ describe('step 2 in setup', () => {
     set('env-attic', asleep);
     await later(MACHINES_MOVING_MS * 2);
     expect(step(flow)).toBe(2);
-    expect(flow.markup()).toContain('Asleep or offline. Wake it, then try again.');
+    expect(flow.markup()).toContain('Asleep, offline, or T3 is closed there. Check it, then try again.');
     expect(flow.markup()).toContain('2 of 3 connected');
     expect(main(flow).plan).toEqual({ main: { kind: 'connect', ids: ['env-attic'], label: 'Try again' }, without: 'Go on without Attic' });
     // It woke up by itself later. Nothing moves without a press.
@@ -763,7 +795,7 @@ describe('step 2 in setup', () => {
 
 describe('the list of machines', () => {
   const machines = (over: Partial<Machines> = {}): Machines => ({
-    machines: [here, studio], looking: false, tailscale: true, lost: false, note: null, scanning: false,
+    machines: [here, studio], pressed: [], looking: false, tailscale: true, lost: false, note: null, scanning: false,
     connect: vi.fn(), scan: vi.fn(), reload: vi.fn(), pair: vi.fn(async () => 'Connected Studio.'), ...over,
   });
   const focus = vi.fn();
@@ -777,7 +809,7 @@ describe('the list of machines', () => {
     const html = screen.markup();
     expect(html).toContain('1 of 3 connected');
     expect(html).toContain('This device');
-    expect(html).toContain('Asleep or offline. Wake it, then try again.');
+    expect(html).toContain('Asleep, offline, or T3 is closed there. Check it, then try again.');
     expect(findAll(screen.view(), (el) => el.props['data-onb-machine-button'] !== undefined)).toHaveLength(2);
     const connect = byAttr(screen.view(), 'data-onb-machine-button', 'env-studio');
     expect(connect['aria-label']).toBe('Connect, Studio');
@@ -889,7 +921,7 @@ describe('pairing with a link or a code', () => {
 describe('the connect screen', () => {
   it('says what connecting does, and offers a pairing link only in a first run', async () => {
     const machines: Machines = {
-      machines: [here], looking: false, tailscale: true, lost: false, note: null, scanning: false,
+      machines: [here], pressed: [], looking: false, tailscale: true, lost: false, note: null, scanning: false,
       connect: vi.fn(), scan: vi.fn(), reload: vi.fn(), pair: vi.fn(async () => ''),
     };
     const props = {

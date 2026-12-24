@@ -26,6 +26,7 @@ import {
   persistChunkReloadCardId,
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
+import { isOver } from '@/lib/closed-reason';
 import type { Source } from '@/lib/environments-api';
 import { groupNamer } from '@/lib/groups';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
@@ -575,7 +576,9 @@ export function InboxView({
     const now = snapshot.cards.find((c) => c.id === before.id);
     // The card of a machine that is connected again is not kept.
     const connectedAgain = !now && (before.metadata.environment as Source | undefined)?.signIn;
-    if (connectedAgain || now?.resolutionNote === 'recovered_automatically') {
+    if (now?.resolutionNote === 'machine_connected') {
+      toast.success(`${before.sender} is connected`, { description: 'Its threads come into this inbox now.' });
+    } else if (connectedAgain || (now && isOver(now))) {
       toast.success('Card closed, its cause is gone', { description: `“${before.title}”` });
     }
   }, [snapshot.cards, activeCard, cardShown]);

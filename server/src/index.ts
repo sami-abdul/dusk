@@ -695,6 +695,8 @@ export async function createApp(opts?: {
     const state = onboarding.read();
     return state.installKind === 'existing' || state.status === 'completed';
   };
+  /** Whether nobody goes through a first setup any more, which can be left with Skip too. */
+  const setupOver = () => t3Consented() || onboarding.read().status === 'skipped';
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
   const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs, t3Consented);
 
@@ -1456,7 +1458,7 @@ export async function createApp(opts?: {
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
-    autoRegister: t3Consented,
+    autoRegister: t3Consented, setupOver,
   });
   // Each list names the T3 profile it was read under, so a page knows when its plans are out of date.
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
