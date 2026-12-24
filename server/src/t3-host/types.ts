@@ -51,27 +51,37 @@ export const dispatchPayload = z.object({
 }).strict();
 export type Dispatch = z.infer<typeof dispatchPayload>;
 
-/** The forms in which services write their tokens and keys, each long enough to be no word. */
-const TOKEN = '(?:' + [
+/** Where a token can begin: with a word, or right after a line break or a tab that is written out, as in quoted JSON. */
+const BEGINS = String.raw`(?:\b|(?<=\\[nrt]))`;
+/**
+ * The beginning of a form that asks for something further on in its word. Only the first one in a word is looked at:
+ * when that is no token, no later one in the same word is.
+ */
+const first = (beginning: string) => String.raw`${beginning}(?<!${BEGINS}${beginning}[\w-]*?${beginning})`;
+/**
+ * The forms in which services write their tokens and keys, each long enough to be no word. "20 or more" is written as
+ * 20 and then all that follow, to read long messages in bounded time.
+ */
+const TOKEN = `(?:${[
   String.raw`gh[pousr]_[A-Za-z0-9]{30,}`, String.raw`github_pat_\w{22,}`, String.raw`glpat-[\w-]{20,}`, String.raw`npm_[A-Za-z0-9]{36}`,
-  String.raw`sk-(?=[\w-]*\d)[\w-]{20,}`, String.raw`[prs]k_(?:live|test)_[A-Za-z0-9]{16,}`, String.raw`xox[abposr]-[\w-]{10,}`,
+  String.raw`${first('sk-')}(?=[\w-]*\d)[\w-]{20,}`, String.raw`[prs]k_(?:live|test)_[A-Za-z0-9]{16,}`, String.raw`xox[abposr]-[\w-]{10,}`,
   String.raw`AIza[\w-]{35}`, String.raw`ya29\.[\w-]{20,}`, String.raw`(?:AKIA|ASIA)[A-Z0-9]{16}`, String.raw`lin_(?:api|oauth)_[A-Za-z0-9]{20,}`,
-  String.raw`plane_api_[A-Za-z0-9]{20,}`, String.raw`eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+`, String.raw`xapp-[\w-]{20,}`, String.raw`hf_[A-Za-z0-9]{30,}`,
+  String.raw`plane_api_[A-Za-z0-9]{20,}`, String.raw`${first('eyJ')}[\w-]{8,}\.[\w-]{8,}\.[\w-]+`, String.raw`xapp-[\w-]{20,}`, String.raw`hf_[A-Za-z0-9]{30,}`,
   String.raw`SG\.[\w-]{16,}\.[\w-]{16,}`, String.raw`whsec_[\w+/=]{24,}`, String.raw`shp(?:at|ca|pa|ss)_[A-Za-z0-9]{32}`,
   String.raw`do[opr]_v1_[a-f0-9]{40,}`, String.raw`dckr_[op]at_[\w-]{20,}`, String.raw`pypi-[\w-]{50,}`, String.raw`tskey-[\w-]{20,}`,
   String.raw`ntn_[A-Za-z0-9]{30,}`, String.raw`gsk_[A-Za-z0-9]{40,}`, String.raw`\d{8,10}:AA[\w-]{30,}`,
-].join('|') + ')';
+].join('|')})`.replace(/(\[[^\]]+\]|\\w)\{(\d+),\}/g, '$1{$2}$1*');
 /** A private key, also one that was cut off before its last line. */
 const KEY = String.raw`-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----`
-  + String.raw`(?:(?:(?!-----BEGIN )[^])*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\n)+[\w+/=]{20,})+)`;
-/** A web address, which a list with commas can go on after, a private key, or a token. */
-const SECRETS = new RegExp(String.raw`https?://(?:[^\s<>"'\x60()[\]{}\\|,;]|[,;](?!${TOKEN}))+`
-  + String.raw`|${KEY}|\b${TOKEN}`, 'g');
+  + String.raw`(?:(?:(?!-----BEGIN )[^])*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\[nrt]){1,99}[\w+/=]{20}[\w+/=]*){1,2000})`;
+/** A web address. A list with commas can go on after it, and one with a thousand commas is such a list. */
+const LINK = String.raw`https?://[^\s<>"'\x60()[\]{}\\|,;]*(?:[,;](?!${TOKEN})[^\s<>"'\x60()[\]{}\\|,;]*){0,999}`;
+const SECRETS = new RegExp(`${LINK}|${KEY}|${BEGINS}${TOKEN}`, 'g');
 /**
  * What was said in a thread. Tokens and keys in it are hidden, as T3's history reader does for this computer. A link
  * keeps what it carries, since it leads nowhere without, except for a password or a token before its host.
  */
-const hide = (text: string): string => text.replace(SECRETS, (found) => (found.startsWith('http')
+export const hide = (text: string): string => text.replace(SECRETS, (found) => (found.startsWith('http')
   ? found.replace(/^(\w+:\/\/)([^/?#@:]*)(:[^/?#@]*)?@/, (_, to: string, name: string, password?: string) =>
     `${to}${hide(name)}${password ? ':[masked:token]' : ''}@`)
   : '[masked:token]'));
@@ -101,7 +111,7 @@ export const lineage = z.object({
   relationshipToParent: z.string().nullish(),
 }).nullish();
 export const shellThread = z.object({
-  id: threadId, title: z.string(), updatedAt: z.string(), status: z.string(),
+  id: threadId, title: spoken, updatedAt: z.string(), status: z.string(),
   providerInstanceId: z.string(), modelSelection: z.object({ model: z.string() }),
   createdBy: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
   delegatedFrom: z.unknown().optional(),
@@ -141,21 +151,26 @@ export const projection = z.object({
   runs: z.array(run).default([]),
 });
 export type Projection = z.infer<typeof projection>;
-/** One entry of a thread: something that was said, or a tool, a note or a checkpoint between that. */
+/**
+ * One entry of a thread: something that was said, or a tool, a note or a checkpoint between that. A thread that was
+ * forked begins with the entries of the thread before it, and in each the entries are numbered in order.
+ */
 const entry = z.object({ item: z.object({
-  type: z.string(), status: z.string().nullish(), messageId: threadId.nullish(), runId: z.string().nullish(),
+  threadId, ordinal: z.number(), type: z.string(), status: z.string().nullish(), messageId: threadId.nullish(), runId: z.string().nullish(),
   createdBy: z.string().nullish(), text: spoken.nullish(),
   startedAt: z.string().nullish(), completedAt: z.string().nullish(), updatedAt: z.string(),
 }) });
 const entries = z.array(z.unknown()).transform((items) => items.flatMap((item) => entry.safeParse(item).data?.item ?? []));
+/** T3's own name of a place, which goes into the address that asks for the part before it. */
+const cursor = z.string().max(8_000).nullish();
 /**
  * A part of a thread, in T3's order, and the place where the part before it is found. With `null`, nothing
  * is before it. T3 has one answer for the newest part and another for the ones before.
  */
 export const threadPart = z.union([
-  z.object({ projection: z.object({ visibleTurnItems: entries }), historyCursor: z.string().nullish() })
+  z.object({ projection: z.object({ visibleTurnItems: entries }), historyCursor: cursor })
     .transform((part) => ({ entries: part.projection.visibleTurnItems, cursor: part.historyCursor ?? null })),
-  z.object({ items: entries, nextCursor: z.string().nullish() })
+  z.object({ items: entries, nextCursor: cursor })
     .transform((part) => ({ entries: part.items, cursor: part.nextCursor ?? null })),
 ]);
 export type ThreadPart = z.infer<typeof threadPart>;
@@ -181,6 +196,8 @@ export type StreamEvent = z.infer<typeof streamEvent>;
 export class HostError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
 }
+/** T3 gave no part of a thread from before the ones that are known. */
+export const notGiven = () => new HostError('T3 did not give the earlier messages.', 502);
 /** The reply went out and T3 did not say what became of it. After any other error nothing was sent. */
 export class UnknownOutcome extends HostError {}
 export class AuthError extends HostError {

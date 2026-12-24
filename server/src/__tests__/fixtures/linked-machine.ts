@@ -187,7 +187,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       { ...item, id: 'turn-item:message:' + m.id, type: m.role + '_message', messageId: m.id, text: m.text, ...(m.role === 'user' ? { createdBy: m.createdBy } : {}) },
       ...Array.from({ length: state.work.get(m.id) ?? 0 }, (_, i) => ({ ...item, id: `turn-item:command:${m.id}:${i}`, type: 'command_execution', output: 'ok' })),
     ];
-  }).sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt)).map((item, position) => ({ position, visibility: 'local', item }));
+  }).sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))
+    .map((item, position) => ({ position, visibility: 'local', item: { ...item, ordinal: position + 1 } }));
   const projection = (threadId: string, whole = true) => {
     const all = entries(threadId);
     const live = new Set(runs(threadId).filter((r) => LIVE.has(r.status)).map((r) => r.id));

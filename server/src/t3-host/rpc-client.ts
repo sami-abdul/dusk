@@ -6,7 +6,7 @@ import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js
 import { socketOptions } from './address.js';
 import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, UnknownOutcome, dispatchPayload, message, projection, provider, run, runtimeRequest, sequence, shellThread,
+  AuthError, HostError, UnknownOutcome, dispatchPayload, message, notGiven, projection, provider, run, runtimeRequest, sequence, shellThread,
   threadId, threadPart, type AuthSession, type Dispatch, type ShellThread, type StreamEvent,
 } from './types.js';
 
@@ -583,7 +583,7 @@ export class RpcClient {
       headers: authorization(session), maxBytes: PART_BYTES,
     }).catch(() => null);
     const part = threadPart.safeParse(answer?.data).data;
-    if (!part) throw new HostError('T3 did not give the earlier messages.', 502);
+    if (!part) throw notGiven();
     return part;
   }
 

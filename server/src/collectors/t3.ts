@@ -14,6 +14,7 @@ import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { readTogether, type Row } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
+import { asCollectedText } from '@dusk/shared/long-text';
 import type {
   ActiveRunInfo,
   CardKind,
@@ -2751,13 +2752,6 @@ const sameContact = (a: string, b: string) =>
   a.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ') === b.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
 const sameChannel = (a: string, b: string) =>
   normalizeCommsChannel(a).toLowerCase() === normalizeCommsChannel(b).toLowerCase();
-
-/** A message's text as the collector reads it: a very long one keeps its start and its end. */
-export function asCollectedText(text: string): string {
-  const chars = Array.from(text);
-  if (chars.length <= 24000) return text;
-  return `${chars.slice(0, 10000).join('')}\n...[truncated]...\n${chars.slice(-13500).join('')}`;
-}
 
 /**
  * Whether a message row is still part of the thread: not deleted, cancelled or rolled back, itself or

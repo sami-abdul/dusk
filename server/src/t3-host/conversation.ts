@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { asCollectedText } from '../collectors/t3.js';
+import { asCollectedText } from '@dusk/shared/long-text';
 import type { ActiveRunInfo, ThreadMessageItem } from '../types.js';
-import { HostError, type Projection, type ThreadPart } from './types.js';
+import { HostError, notGiven, type Projection, type ThreadPart } from './types.js';
 
 /** What T3 gives of one thread. */
 export interface ThreadReader {
@@ -30,6 +30,8 @@ export const CONVERSATION_BOUNDS = {
   silentMs: 30_000,
   /** The newest messages do not wait for a part again so soon after one that took too long. */
   slowMs: 30_000,
+  /** How far back a conversation is read, in letters of JSON. With what is said after that, twice as much is kept. */
+  mostRead: 4_000_000,
 };
 /** The longest text one message brings, as the history reader has it. */
 const WHOLE_TEXT = 500_000;
@@ -37,6 +39,7 @@ const WHOLE_TEXT = 500_000;
 const now = () => performance.now();
 const inOrder = (a: Place, b: Place) =>
   a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+const size = (lines: ThreadMessageItem[]) => JSON.stringify(lines).length;
 /** What was taken back or rolled back in T3 is not part of the conversation. */
 const gone = (status: string | null | undefined) => ['rolled_back', 'cancelled', 'canceled', 'deleted'].includes(status ?? '');
 
@@ -108,6 +111,10 @@ export class Conversation {
   private waiting: ThreadMessageItem[] = [];
   /** The place of the part before them. `null`: nothing is before them. `undefined`: T3 was not asked yet. */
   private cursor?: string | null;
+  /** The message that T3's parts begin with on the way back to that place. */
+  private first?: ThreadPart['entries'][number];
+  /** The messages the agent was still writing when they were read. */
+  private unfinished = new Set<string>();
   private activeRun: ActiveRunInfo | null = null;
   /** When the last read of the newest messages began. */
   private readAt = -Infinity;
@@ -155,11 +162,11 @@ export class Conversation {
     });
   }
 
-  /** One message with its whole text, or null when the thread has none with this ID. */
+  /** One message with its whole text as T3 has it now, or null when the thread has none with this ID. */
   message(id: string): Promise<ThreadMessageItem | null> {
     return this.next(async (asked) => {
       const line = () => [...this.lines, ...this.waiting].find((l) => l.id === id);
-      if (!line()) await this.readNewest(asked);
+      await this.readNewest(asked);
       await this.readBack(asked, () => Boolean(line()));
       const found = line();
       return found ? { ...found, text: found.text.slice(0, WHOLE_TEXT), truncated: found.text.length > WHOLE_TEXT } : null;
@@ -184,10 +191,15 @@ export class Conversation {
     if (said.length || began - this.newestAt >= CONVERSATION_BOUNDS.silentMs) {
       const named = new Set(said.map((line) => line.id));
       const meets = this.lines.findIndex((line) => named.has(line.id));
-      // When none of them is known, there may be more in between, so it starts over from the end.
-      if (meets < 0) this.cursor = undefined;
+      const before = this.lines.slice(0, Math.max(meets, 0));
+      // When none of them is known, there may be more in between. One before them that the agent was still writing has
+      // an end nobody read. Then it starts over from the newest, and so it does when more is known than is kept.
+      const startsOver = meets < 0 || before.some((line) => this.unfinished.has(line.id))
+        || size(before) > 2 * CONVERSATION_BOUNDS.mostRead;
+      if (startsOver) this.cursor = undefined;
       // What is known to come after the first of them and is not among them was taken out in T3.
-      this.lines = [...this.lines.slice(0, Math.max(meets, 0)), ...said].sort(inOrder);
+      this.lines = [...(startsOver ? [] : before), ...said].sort(inOrder);
+      this.unfinished = new Set(newest.messages.filter((message) => message.streaming).map((message) => message.id));
       this.newestAt = began;
     }
     this.waiting = waiting;
@@ -200,7 +212,7 @@ export class Conversation {
    * there is something to show without them, so it does not wait long.
    */
   private async readBack(asked: number, enough: () => boolean, newest = () => false) {
-    const { newestMs, readBackMs, slowMs } = CONVERSATION_BOUNDS;
+    const { mostRead, newestMs, readBackMs, slowMs } = CONVERSATION_BOUNDS;
     const began = now();
     while (!enough() && this.cursor !== null) {
       const short = newest();
@@ -208,24 +220,36 @@ export class Conversation {
       if (left <= 0 || (short && now() - this.slowAt < slowMs)) {
         throw new HostError('T3 is still looking for the earlier messages. Try again.', 503);
       }
+      if (size(this.lines) > mostRead) {
+        throw new HostError('This conversation is too long to show from its beginning. Open the thread in T3.', 413);
+      }
+      let part: ThreadPart;
       try {
-        const part = await this.reader.part(this.cursor ?? null, short ? left : undefined);
-        const lines = partLines(part);
-        const named = new Set(lines.map((line) => line.id));
-        // The part at the end stands next to what is known when they share a message. After long work it names none,
-        // and then stands next to what T3 has just given as the newest.
-        const meets = this.cursor !== undefined || this.lines.some((line) => named.has(line.id))
-          || (!lines.length && this.newestAt >= asked);
-        const known = meets ? this.lines : [];
-        const ids = new Set(known.map((line) => line.id));
-        this.lines = [...lines.filter((line) => !ids.has(line.id)), ...known].sort(inOrder);
-        this.cursor = part.cursor;
+        part = await this.reader.part(this.cursor ?? null, short ? left : undefined);
       } catch (error) {
         // T3 may no longer know the place, such as after a rollback. The next try looks for it from the end.
         this.cursor = undefined;
         if (short && now() - began > newestMs / 2) this.slowAt = now();
         throw error;
       }
+      const lines = partLines(part);
+      const named = new Set(lines.map((line) => line.id));
+      // The part at the end stands next to what is known when they share a message. After long work it names none,
+      // and then stands next to what T3 has just given as the newest.
+      const meets = this.cursor !== undefined || this.lines.some((line) => named.has(line.id))
+        || (!lines.length && this.newestAt >= asked);
+      const known = meets ? this.lines : [];
+      const ids = new Set(known.map((line) => line.id));
+      this.lines = [...lines.filter((line) => !ids.has(line.id)), ...known].sort(inOrder);
+
+      // Each part begins before the last one, in T3's own order. One that does not, or names the same place, leads nowhere.
+      const first = part.entries.find(({ messageId }) => messageId);
+      const last = this.cursor === undefined ? undefined : this.first;
+      const older = !first || !last || (first.messageId !== last.messageId
+        && (first.threadId !== last.threadId || first.ordinal <= last.ordinal));
+      const lost = part.cursor !== null && (part.cursor === this.cursor || !older);
+      [this.first, this.cursor] = [first ?? last, part.cursor];
+      if (lost) throw notGiven();
     }
   }
 }
