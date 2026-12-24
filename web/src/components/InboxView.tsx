@@ -637,9 +637,7 @@ export function InboxView({
     : partialOpenEmpty
       ? {
           title: 'No more loaded requests right now.',
-          line: snapshot.t3Coverage?.threadsUnread
-            ? 'Some threads were read only in part. Look in T3 to make sure nothing is still waiting there.'
-            : 'Older activity was omitted above — check T3 directly to make sure nothing older is still waiting.',
+          line: 'Older activity was omitted above — check T3 directly to make sure nothing older is still waiting.',
         }
       : EMPTY_COPY[statusTab];
 

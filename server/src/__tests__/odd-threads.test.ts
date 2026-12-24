@@ -147,7 +147,7 @@ describe('a thread on this computer with something in it that cannot be read', (
     const store = { listCards: () => cards, updateCardStatus: (id: string) => closed.push(id), reconcileWorkstreamsFromOpenCards() {} };
     // Loaded last, or T3's reader would load before the stand-in for this one.
     const { reconcileCards } = await import('../services/card-dedup.js');
-    expect([reconcileCards(store as unknown as Store), closed]).toEqual([1, ['last-20']]);
+    expect([reconcileCards(store as unknown as Store).map(({ id }) => id), closed]).toEqual([['last-20'], ['last-20']]);
   });
 
   it('sends no answer into it, and says where to answer', async () => {
