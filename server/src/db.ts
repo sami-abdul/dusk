@@ -1288,6 +1288,16 @@ export class Store {
     this.db.prepare(`UPDATE cards SET ${assignments} WHERE id = ?`).run(...Object.values(columns), id);
   }
 
+  /** Says the same ask in other words. All else about the card stays, also what the person did to it. */
+  rewordCard(id: string, words: (text: string) => string): void {
+    const card = this.getCardById(id);
+    if (!card) return;
+    const items = card.items.map((item) => ({ ...item, ask: words(item.ask) }));
+    const next = { title: words(card.title), summary: words(card.summary), body: words(card.body), items_json: JSON.stringify(items) };
+    if (next.body === card.body && next.title === card.title && next.summary === card.summary) return;
+    this.updateCardColumns(id, { ...next, updated_at: nextCardVersion(card.updatedAt) });
+  }
+
   updateCardMetadata(id: string, metadata: Record<string, unknown>): InboxCard | null {
     const card = this.getCardById(id);
     if (!card) return null;
