@@ -2,7 +2,7 @@
 
 - [x] 1.1 "The agent has finished" only for a closing block that says DONE
 - [x] 1.2 A request card that T3 lists again keeps its snooze or stays hidden
-- [ ] 1.3 A card removed by an action stays removed
+- [x] 1.3 A card removed by an action stays removed
 
 ## 2. One ID, on the server
 

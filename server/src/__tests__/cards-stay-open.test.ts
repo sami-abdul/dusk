@@ -501,3 +501,47 @@ describe('a card opened again by hand', { timeout: 60_000 }, () => {
     await reopened(VENUE, async () => { await say('user', 'Take the mill.'); await agent.done(); }, async () => { await opens(); });
   });
 });
+
+describe('a card that the person deals with while a sync reads', { timeout: 120_000 }, () => {
+  it.each<[string, (ask: string) => Promise<unknown>]>([
+    ['Done', (ask) => post(url(ask, 'status'), { status: 'done' })],
+    ['Hide', (ask) => post(url(ask, 'status'), { status: 'hidden' })],
+    ['Snooze', (ask) => post(url(ask, 'status'), { status: 'snoozed', snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() })],
+    ['an answer', (ask) => answer(ask, 'Red, please.', { markDone: true })],
+    ['a choice', (ask) => post(url(ask, 'decide'), { decisions: [{ index: 0, choice: 'override', overrideText: 'Red, please.' }] })],
+    ['its default', (ask) => post(url(ask, 'take-default'))],
+  ])('stays away after %s, at whatever point of the sync', async (_what, deals) => {
+    await start();
+    const read = vi.mocked(history.runReader).getMockImplementation()!;
+    // A sync looks at T3 several times. In each round the person acts during another of these looks.
+    let at = 0;
+    for (let reached = true; reached; at++) {
+      const ask = `Which colour for sign ${at + 1}, red or blue?`;
+      await agent.asks(ask, { byDefault: 'Red' });
+      await sync();
+      expect(open()).toEqual([ask]);
+      await say('user', 'Go on.', { by: 'agent' });
+      await say('assistant', 'I look at the signs.');
+      let looks = 0;
+      let dealt: Promise<unknown> | undefined;
+      const act = async () => {
+        dealt = deals(ask);
+        await vi.waitFor(() => expect(open()).toEqual([]), { timeout: 2000 }).catch(() => undefined);
+      };
+      vi.mocked(history.runReader).mockImplementation(async (config, args, ms) => {
+        const found = await read(config, args, ms);
+        if (looks++ === at && !dealt) await act();
+        return found;
+      });
+      await sync();
+      reached = Boolean(dealt);
+      const first = open();
+      if (!reached) await act();
+      await dealt;
+      vi.mocked(history.runReader).mockImplementation(read);
+      await sync();
+      expect([reached ? first : [], open()]).toEqual([[], []]);
+    }
+    expect(at).toBeGreaterThan(3);
+  });
+});
