@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { listContexts } from '../../contexts/service.js';
 import type { WorkGroup } from '../../types.js';
-import { projectPlace, repositoryId, type WorkFacts } from './facts.js';
+import { mayHold, projectPlace, repositoryId, type WorkFacts } from './facts.js';
 import type { FoundList, Listed } from './look.js';
 import { namedInSettings } from './named.js';
+import { keyWords } from './names.js';
+import type { WorkSource } from './source.js';
 
 /*
  * The found list as whatever is not on its page needs it: cards, conversations and the menu ask here which group a
@@ -49,6 +51,20 @@ function onlyOne(groups: Iterable<string>): string | null | undefined {
 
 type Maybe<T> = T | null | undefined;
 
+/** What each group is called, in words, with the longest name first. `key` is what the look calls it. */
+type Names = readonly { id: string; key: string; words: readonly string[] }[];
+
+/** The names on the page, and those that titles and the settings file have for the same groups, since the person can have changed them. */
+function namesOf(groups: Filing['groups'], list: FoundList | null): Names {
+  if (!list) return [];
+  const there = new Set(groups.map(({ id }) => id));
+  const keys = new Map(Array.from(list.ids, ([key, id]) => [id, key]));
+  const labels = listContexts(list.facts.workspaces).map(({ id, label }) => ({ id, name: label }));
+  return [...groups, ...list.groups, ...labels].filter(({ id }) => there.has(id))
+    .map(({ id, name }) => ({ id, key: keys.get(id) ?? id, words: keyWords(name) }))
+    .filter(({ words }) => words.length > 0).sort((a, b) => b.words.length - a.words.length);
+}
+
 /** What one list says of every thread, place and task that it knows. */
 class Filed {
   readonly threads = new Map<string, FiledThread | null>();
@@ -61,7 +77,7 @@ class Filed {
   private readonly groupsAt: ReadonlyMap<string, readonly { id: string; group: string }[]>;
 
   /** `list` is null until the first look after a start. Then only the rows that were kept say something. */
-  constructor(rows: readonly Listed[], private readonly list: FoundList | null, before: ReadonlyMap<string, FiledThread | null>) {
+  constructor(rows: readonly Listed[], private readonly list: FoundList | null, private readonly names: Names, before: ReadonlyMap<string, FiledThread | null>) {
     this.rest = list?.rest ? { groupId: list.rest, workstreamId: null } : null;
     this.groupsAt = Map.groupBy(rows.flatMap(({ one }) => one.places.map(({ id }) => ({ id, group: one.group }))), ({ id }) => id);
     for (const { one, share } of rows) {
@@ -77,6 +93,16 @@ class Filed {
     if (list) this.fileTheRest(list, rows);
   }
 
+  /**
+   * The group whose whole name a title begins with, as "Acme: Services HQ" does with "Acme: Services". That one is not of
+   * "Acme", since the longest name wins. No title takes a thread over the border of a group that the settings file keeps apart.
+   */
+  named(title: string, place: string | null): string | undefined {
+    const words = keyWords(title);
+    const group = this.names.find((one) => one.words.every((word, i) => word === words[i]));
+    return group && mayHold(this.list!.work, group.key, place) ? group.id : undefined;
+  }
+
   private fileTheRest({ facts, work, heads }: FoundList, rows: readonly Listed[]) {
     for (const { environmentId, projects, threads } of facts.machines) {
       for (const project of projects) this.projects.set(`${environmentId}:${project.id}`, projectPlace(environmentId, project));
@@ -88,8 +114,8 @@ class Filed {
     };
     const inGroup = (groupId: Maybe<string>) => (groupId ? { groupId, workstreamId: null } : undefined);
     // The threads that others work for first, since those go by them.
-    for (const { ref, leader, place } of [...work.threads.values()].sort((a, b) => Number(a.leader !== null) - Number(b.leader !== null))) {
-      const filed = isIn(ref) ?? isIn(leader) ?? inGroup(heads.get(ref) ?? heads.get(leader ?? '')) ?? inGroup(this.places.get(place ?? '')) ?? this.rest;
+    for (const { ref, leader, place, title } of [...work.threads.values()].sort((a, b) => Number(a.leader !== null) - Number(b.leader !== null))) {
+      const filed = isIn(ref) ?? isIn(leader) ?? inGroup(this.named(title, place)) ?? inGroup(heads.get(ref) ?? heads.get(leader ?? '')) ?? inGroup(this.places.get(place ?? '')) ?? this.rest;
       if (!this.threads.has(ref)) this.threads.set(ref, filed);
     }
     const holding = Map.groupBy(rows.flatMap(({ one, share }) => share?.tasks.map(({ id }) => ({ id, group: one.group })) ?? []), ({ id }) => id);
@@ -132,12 +158,12 @@ export interface ToFile {
 
 /** Hands out the filing of the newest list, and says when an answer of it can be another one. */
 export class Filer {
-  private filed = new Filed([], null, new Map());
-  private of: Pick<ToFile, 'rows' | 'list'> = { rows: [], list: null };
+  private filed = new Filed([], null, [], new Map());
+  private of: Pick<ToFile, 'rows' | 'list'> & { called: string } = { rows: [], list: null, called: '' };
   private said = '';
   private current!: Filing;
 
-  constructor(private readonly facts: () => Pick<WorkFacts, 'workspaces'>, private readonly placeOf: (environmentId: string, threadId: string) => string | null) {
+  constructor(private readonly facts: () => Pick<WorkFacts, 'workspaces'>, private readonly threadNow: WorkSource['threadNow']) {
     this.renew({ groups: [], went: {} });
   }
 
@@ -147,9 +173,11 @@ export class Filer {
 
   /** Whether an answer can be another one now. */
   file({ rows, list, groups, went }: ToFile): boolean {
-    if (rows !== this.of.rows || list !== this.of.list) {
-      this.filed = new Filed(rows, list, this.filed.threads);
-      this.of = { rows, list };
+    const names = namesOf(groups, list);
+    const called = JSON.stringify(names);
+    if (rows !== this.of.rows || list !== this.of.list || called !== this.of.called) {
+      this.filed = new Filed(rows, list, names, this.filed.threads);
+      this.of = { rows, list, called };
     }
     const { threads, places, tasks, rest, seen, projects } = this.filed;
     const shown = groups.map(({ id, name, hidden }) => ({ id, name, hidden }));
@@ -162,12 +190,11 @@ export class Filer {
   }
 
   private renew({ groups, went }: Pick<Filing, 'groups' | 'went'>) {
-    const { threads, places, tasks, seen, projects, rest } = this.filed;
-    const { list } = this.of;
-    const [facts, placeOf] = [this.facts, this.placeOf];
+    const { filed, facts, threadNow, of: { list } } = this;
+    const { threads, places, tasks, seen, projects, rest } = filed;
     // "Personal" of a fresh copy can be the group of all the rest and still have left the list, and then nobody finds anything there.
     const there = new Set(groups.map(({ id }) => id));
-    const inList = (filed: FiledThread | null) => (filed && there.has(filed.groupId) ? filed : null);
+    const inList = (one: FiledThread | null) => (one && there.has(one.groupId) ? one : null);
     /** Of what the list does not know: nobody can say as long as one of those that could know it sent nothing. */
     const notKnown = (isAway: (list: FoundList) => boolean) => (!list || isAway(list) ? undefined : null);
     const groupAt = (place: FiledPlace): Maybe<string> => {
@@ -183,7 +210,8 @@ export class Filer {
         const ref = `${environmentId}:${threadId}`;
         const known = threads.get(ref);
         if (known !== undefined) return inList(known);
-        const groupId = places.get(placeOf(environmentId, threadId) ?? '');
+        const now = threadNow(environmentId, threadId);
+        const groupId = now && (filed.named(now.title, now.place) ?? places.get(now.place ?? ''));
         return groupId && there.has(groupId) ? { groupId, workstreamId: null } : seen.has(ref) ? inList(rest) : undefined;
       },
       groupOfPlace(place) {

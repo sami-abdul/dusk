@@ -203,7 +203,7 @@ describe('the list', () => {
     expect(called(found, 'Lisbon trip')).toMatchObject({ standing: 'moving', status: null, next: null, asks: 0, askCards: [], counts: { threads: 1 }, places: [{ name: 'Personal' }] });
   });
 
-  it('loses nothing of a machine that sends its list while Dusk sorts', async () => {
+  it('loses nothing of a machine that sends its list during a look', async () => {
     const life = busy();
     const first = start(source(life));
     await look(first);
@@ -440,7 +440,7 @@ describe('what each machine and tool last said', () => {
     expect(found.answer()).toMatchObject({ groups, workstreams });
   });
 
-  it('has no title in it that the settings file keeps out of Dusk', async () => {
+  it('has no title in it that the settings file keeps out', async () => {
     const life = busy();
     const [studio, laptop] = life.machines;
     const found = start(source({ ...life, machines: [{ ...studio, threads: [...studio.threads, thread('home', 'private diary')] }, laptop] }));
@@ -553,7 +553,7 @@ describe('the filing', () => {
     const studio = life.machines[0];
     const hers = { ...studio, threads: [...studio.threads, thread('pf', 'Northwind', { id: 'head' }), thread('home', 'private diary', { id: 'diary' })] };
     const places: Record<string, string> = { late: 'repository:github.com/contoso/shop-web', nowhere: 'repository:github.com/zenith/x' };
-    const found = start(source({ ...life, machines: [hers, life.machines[1]] }, { placeOf: (_machine, id) => places[id] ?? null }));
+    const found = start(source({ ...life, machines: [hers, life.machines[1]] }, { threadNow: (_machine, id) => (places[id] ? { title: 'Which colour?', place: places[id] } : null) }));
     await look(found);
     const filing = found.filing();
     const [northwind, contoso] = found.answer().groups.map(({ id }) => id);

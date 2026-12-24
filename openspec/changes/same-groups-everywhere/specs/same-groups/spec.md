@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: One List Decides The Group
-Every card, draft, thread, task and T3 project SHALL stand in the group that the list of workstreams gives it: the group of the workstream that its thread is in, or else the group that its T3 project, repository or tracker project stands in, when that is exactly one. This SHALL hold for the threads of this computer and of every linked one. What the list does not know SHALL stand where the settings file files it. A repository or project that the settings file names itself SHALL stay where the file puts it. No other rule SHALL decide a group, so the Inbox, Comms, Settings and the Workstreams page never disagree. No group SHALL stand for a machine.
+Every card, draft, thread, task and T3 project SHALL stand in the group that the list of workstreams gives it: the group of the workstream that its thread is in, or else the one whose whole name its title begins with, or else the one that its T3 project, repository or tracker project stands in, when that is exactly one. This SHALL hold for the threads of this computer and of every linked one. What the list does not know SHALL stand where the settings file files it. A repository or project that the settings file names itself SHALL stay where the file puts it, and a title SHALL take no thread over the border of a group that the file keeps apart. No other rule SHALL decide a group, so the Inbox, Comms, Settings and the Workstreams page never disagree. No group SHALL stand for a machine.
 
 #### Scenario: A thread of a linked machine
 - **WHEN** a thread on the linked machine "Studio" belongs to a workstream in the group "Acme"
@@ -10,6 +10,10 @@ Every card, draft, thread, task and T3 project SHALL stand in the group that the
 #### Scenario: A thread in no workstream
 - **WHEN** a thread is in no workstream and its repository stands in the group "Acme" and in no other
 - **THEN** its card stands in "Acme"
+
+#### Scenario: A title that begins with a group
+- **WHEN** the settled thread "Acme: Services HQ" is in no workstream, and there are the groups "Acme" and "Acme: Services"
+- **THEN** its card stands in "Acme: Services", and stays there when the person renames the group
 
 #### Scenario: A repository in two groups
 - **WHEN** the repository of such a thread stands in two groups

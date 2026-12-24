@@ -21,7 +21,7 @@ import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
 import { linkedSource, type LinkedSource } from './linked-source.js';
 import type { MachinePlans } from './plan-checks.js';
 import { says, type Projection, type Provider, type Run, type ShellThread, type StreamEvent } from './types.js';
-import type { MachineWork, WorkProject } from './work-list.js';
+import type { MachineWork, WorkList } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
 type Thread = {
@@ -974,9 +974,9 @@ export class EnvironmentAggregator {
     return JSON.stringify([...this.hosts.values()].map(({ adapter: { host, work }, listed }) => [host.id, host.name, host.enabled, listed, work.revision]));
   }
 
-  /** The project that a thread is in, as its machine says now. */
-  projectOf(environmentId: string, thread: string): WorkProject | null {
-    return this.hosts.get(environmentId)?.adapter.work.projectOf(thread) ?? null;
+  /** What a thread is called and the project that it is in, as its machine says now. */
+  threadNow(environmentId: string, thread: string): ReturnType<WorkList['threadNow']> {
+    return this.hosts.get(environmentId)?.adapter.work.threadNow(thread) ?? null;
   }
 
   /** The asks that the Inbox shows now, the most urgent first, each with the machine and the thread it came from. */

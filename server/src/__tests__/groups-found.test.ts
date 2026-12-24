@@ -16,11 +16,11 @@ const own = (id: string, label: string, more: object = {}): WorkspaceDefinition 
   ({ ...STARTING_WORKSPACES[1]!, id, label, threadTitlePatterns: [`^${label}`], ...more });
 
 /** The two parts that decide it, the list and the groups, over a database with a card for each of these threads. */
-function inbox(given: Partial<WorkFacts>, asks: Record<string, string>) {
+function inbox(given: Partial<WorkFacts>, asks: Record<string, string>, more: Parameters<typeof source>[1] = {}) {
   const { workspaces = STARTING_WORKSPACES } = given;
   const config = { workspaces, t3EnvironmentId: 'Studio' } as RuntimeConfig;
   const store = new Store(':memory:');
-  const from = source({ ...given, ownWorkspaces: workspaces !== STARTING_WORKSPACES });
+  const from = source({ ...given, ownWorkspaces: workspaces !== STARTING_WORKSPACES }, more);
   const tools = { held: () => ({ configured: [], unavailable: [], workstreams: [], syncedAt: null }), read: async () => undefined };
   const work = new FoundWorkstreams({ store, config, machines: () => [], tools, source: from, refiled: () => void contexts.getState() });
   const contexts = new ContextService(store, config, () => ({
@@ -28,7 +28,7 @@ function inbox(given: Partial<WorkFacts>, asks: Record<string, string>) {
   }));
   cleanup.push(() => { work.stop(); store.close(); });
   contexts.getState();
-  for (const [ref, workspace] of Object.entries(asks)) {
+  const ask = (ref: string, workspace: string) => {
     const [on, id] = ref.split(':');
     store.upsertCard({
       id: ref, fingerprint: ref, kind: 'decision', workspace, priority: 'normal', basePriority: 'normal', score: 50, status: 'open',
@@ -36,8 +36,13 @@ function inbox(given: Partial<WorkFacts>, asks: Record<string, string>) {
       threadId: on === 'Studio' ? id : `@${on}/${id}`, threadTitle: null, threadLink: `t3-thread://v2/${on}/${id}`, sourceRef: null, sender: null,
       channel: null, buriedTurns: 0, askCreatedAt: at(0), snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {},
     });
-  }
+  };
+  for (const [ref, workspace] of Object.entries(asks)) ask(ref, workspace);
   return {
+    ask,
+    rename(name: string, to: string) {
+      work.changeGroup(work.answer().groups.find((one) => one.name === name)!.id, { name: to });
+    },
     /** Has the work found, with what is new of it. */
     async look(news: Partial<WorkFacts> = {}) {
       from.now(news);
@@ -96,6 +101,47 @@ describe('a card of a thread', () => {
       menu: ['North', 'Dana', 'Harbor'],
       cards: { 'Studio:checkout': 'North', 'Studio:stock': 'Harbor', 'Studio:bump-a': 'Dana', 'Laptop:log': 'North', 'Attic:gone': 'Dana' },
     });
+  });
+});
+
+describe('a card of a thread that is in no workstream', () => {
+  const done = (at: string, title: string, id: string) => thread(at, title, { id, settled: true, made: 90, moved: 80 });
+
+  it('stands under the group whose whole name the title begins with, also when the thread is settled', async () => {
+    const workspaces = [own('launch', 'Acme: Launch', { githubRepos: ['northwind/shop'], fallback: true }), own('services', 'Acme: Services'), own('clinic', 'Clinic', { isolated: true, githubRepos: ['clinic/files'] })];
+    const studio = machine('Studio', [project('desk', 'Desk'), project('shop', 'shop', 'northwind/shop'), project('files', 'files', 'clinic/files')], [
+      thread('shop', 'Acme: Launch the shop', { id: 'shop' }), done('desk', 'Acme: Services HQ', 'main'), done('desk', 'acme services - old prices', 'prices'),
+      // It says one of the two, and not which.
+      done('desk', 'Acme: Party', 'party'), done('desk', 'Acme: Servicestation map', 'map'),
+      // Nothing takes what is the clinic's out of it, and an agent stays where the thread is that it works for.
+      done('files', 'Acme: Services for the clinic', 'files'), thread('desk', 'Acme: Services, read the prices', { id: 'agent', by: 'agent', from: 'Studio:shop' }),
+    ]);
+    const ids = studio.threads.map(({ id }) => `Studio:${id}`);
+    const { look, shows } = inbox({ workspaces, machines: [studio] }, Object.fromEntries(ids.map((id) => [id, 'gone'])));
+    await look();
+    expect(shows().cards).toEqual({
+      'Studio:shop': 'Acme: Launch', 'Studio:main': 'Acme: Services', 'Studio:prices': 'Acme: Services', 'Studio:party': null, 'Studio:map': null,
+      'Studio:files': 'Clinic', 'Studio:agent': 'Acme: Launch',
+    });
+  });
+
+  it('stays there when the person calls the group otherwise, and a new one is there before the next look', async () => {
+    const studio = machine('Studio', [project('tools', 'tools', 'dana/tools')], [
+      thread('tools', 'Harbor: Stock', { id: 'stock' }), thread('tools', 'Harbor: Rota', { id: 'rota' }),
+      thread('tools', 'Northwind: Checkout', { id: 'checkout' }), thread('tools', 'Northwind: Returns', { id: 'returns' }), done('tools', 'Harbor: Boat photos', 'photos'),
+    ]);
+    const titles: Record<string, string> = { late: 'Harbor: Pier sign', later: 'Marina: Ropes', other: 'Sort the ropes' };
+    const { look, shows, ask, rename } = inbox({ machines: [studio] }, { 'Studio:photos': 'work' }, {
+      threadNow: (_machine, id) => (titles[id] ? { title: titles[id], place: 'repository:github.com/dana/tools' } : null),
+    });
+    await look();
+    expect(shows().cards).toEqual({ 'Studio:photos': 'Harbor' });
+    ask('Studio:late', 'work');
+    ask('Studio:other', 'work');
+    expect(shows().cards).toEqual({ 'Studio:photos': 'Harbor', 'Studio:late': 'Harbor', 'Studio:other': null });
+    rename('Harbor', 'Marina');
+    ask('Studio:later', 'work');
+    expect(shows().cards).toEqual({ 'Studio:photos': 'Marina', 'Studio:late': 'Marina', 'Studio:later': 'Marina', 'Studio:other': null });
   });
 });
 
