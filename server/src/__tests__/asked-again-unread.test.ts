@@ -6,6 +6,7 @@ import { hashReplyText } from '../collectors/t3.js';
 import { createApp } from '../index.js';
 import { personToday } from '../person-time.js';
 import { extractDecisionProgress } from '../services/decisions.js';
+import type { InboxCard } from '../types.js';
 import { createHarness } from './fixtures/inbox-harness.js';
 
 vi.mock('../collectors/health.js', () => ({
@@ -161,12 +162,13 @@ async function sync() {
   await vi.waitFor(() => { expect(all().filter((card) => server.sync.answers!.readingOf(card))).toEqual([]); }, { timeout: 5_000 });
   await server.sync.syncNow(true);
 }
-/** The person opens the card again that their words had closed. */
-async function undo() {
-  const card = server.store.listCards('done').find((one) => one.metadata.closedByWords)!;
-  const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/status`, payload: { status: 'open' } });
+/** The person closes a card by hand, or opens it again. */
+async function sets(card: InboxCard, status: 'open' | 'done') {
+  const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/status`, payload: { status } });
   expect(res.statusCode, res.body).toBe(200);
 }
+/** The person opens the card again that their words had closed. */
+const undo = () => sets(server.store.listCards('done').find((one) => one.metadata.closedByWords)!, 'open');
 /** What the person sends from the only card. T3 has it wait while the agent is at work. */
 async function fromCard(way: 'reply' | 'decide', payload: object, { waits = true } = {}): Promise<Sent> {
   let sent: Sent | null = null;
@@ -811,6 +813,39 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     expect(shown()).toEqual([{ open: [TASKS[2]], settled: { [TASKS[0]]: 'Done.', [TASKS[1]]: 'Done.' } }]);
   });
 
+  it.each([true, false])('gets the answer to its second item from there, and a newer ask that begins with that item gets no other, where a plan can read: %s', async (reads) => {
+    await start(TASKS, { reads });
+    const { run } = await sends('Look at the lights too.', { by: 'agent' });
+    const waiting = await sends(MOVED[2], { waits: true });
+    await sync();
+    await agent.asks(run, TASKS);
+    await queue.begins(waiting);
+    await agent.asks(waiting.run, [TASKS[1], HALL, MENU]);
+    await sync();
+    await sends(`[Re: ${TASKS[1]}]\n\n2. Done.`);
+    await sync();
+    const newer = { open: [HALL, MENU], settled: { [TASKS[1]]: 'Done.' } };
+    expect(shown()).toHaveLength(2);
+    expect(shown()).toEqual(expect.arrayContaining([newer, { open: [TASKS[0], TASKS[2]], settled: { [TASKS[1]]: 'Done.' } }]));
+    // Closed by hand here, the older one is still open there.
+    await sets(open().find((card) => card.items[0].ask === TASKS[0])!, 'done');
+    await sends(`[Re: ${TASKS[0]}]\n\n1. Done.\n3. Done.`);
+    await sync();
+    expect(shown()).toEqual([newer]);
+  });
+
+  it('stays when words from there move something of it, and can be meant for a newer ask as well', async () => {
+    await start(TASKS, { reads: false });
+    await agent.asks((await sends('Look at the hall too.', { by: 'agent' })).run, [HALL, TASKS[0]]);
+    await sync();
+    expect(shown()).toHaveLength(2);
+    const { run } = await sends(`[Re: ${TASKS[0]}]\n\n2. Move to Tuesday next week.`);
+    await agent.done(run);
+    await agent.asks((await sends('Go on.')).run, [LABEL, BAND]);
+    await sync();
+    expect(shown().map((card) => card.open)).toEqual(expect.arrayContaining([TASKS, [HALL, TASKS[0]]]));
+  });
+
   it.each([true, false])('stays when this was off while the agent asked something in plain words and had its answer by number, where a plan can read: %s', async (reads) => {
     const { waiting } = await meanwhile(() => answers(MOVED.join('\n')));
     await server.app.close();
@@ -847,6 +882,21 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     };
     await says('Yes, cancel it, and go ahead with the lights.', 'I am on it.\n\nRUNNING\nNeeds operator: none\nDefault: none');
     await says('Yes, go ahead.', 'The previous question is no longer needed.\n\nDONE\nNeeds operator: none\nDefault: none');
+  });
+
+  it('stays when the agent has checked one of two sign-ins, or goes on after some other word', async () => {
+    const signIns = ['Sign in to Copper on Studio', 'Sign in to the photo library on Studio'];
+    await start(signIns, { reads: false });
+    const { run } = await sends('Look at the lights too.', { by: 'agent' });
+    const waiting = await sends('Move both to Tuesday next week.', { waits: true });
+    await agent.ends(run, 'The lights are fine.');
+    await queue.begins(waiting);
+    await agent.ends(waiting.run, 'Copper login complete. I verified the connection.');
+    await sync();
+    expect(shown()).toEqual([{ open: signIns, settled: {} }]);
+    await agent.ends((await sends('The login is done.')).run, 'I go on.\n\nRUNNING\nNeeds operator: none\nDefault: none');
+    await sync();
+    expect(shown()).toEqual([{ open: signIns, settled: {} }]);
   });
 
   it('stays when the agent asks one of the items again alone, and gives way once it asks for all of them', async () => {

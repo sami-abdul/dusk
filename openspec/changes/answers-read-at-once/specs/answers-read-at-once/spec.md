@@ -111,10 +111,21 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 ### Requirement: Words for One of Several Asks
 An answer from a card SHALL count for the ask of that card. Words in T3 SHALL count for the ask that the line above them names, as every Dusk writes it, and without such a line for what the agent had asked last by then, in closing lines or in plain words. Numbers in the words SHALL be the numbers of that ask. In any other ask the words SHALL settle only an item that is the same there.
 
+The line SHALL name an ask only word for word. When the words begin with numbers and answer something, that SHALL be the item with the first number that they answer. Otherwise it SHALL be the name of the card, or an item that the words move. Of several asks that fit alike the latest SHALL count. Words whose line fits no ask that is known SHALL count for none. An ask that the line may mean all the same SHALL stay when the words move something.
+
 #### Scenario: Dusk on another computer
 - **GIVEN** an ask that waits for the day it was moved to, and a newer ask of the same agent
 - **WHEN** the person answers items 1 and 2 of the older one in Dusk on another computer
 - **THEN** items 1 and 2 of the older ask are settled, and the newer ask stays as it is
+
+#### Scenario: The same item in two asks
+- **GIVEN** an ask with "Call the bank" and "Sign the lease", and a newer one with "Sign the lease" and "Pick a colour"
+- **WHEN** the person presses Done on "Sign the lease" of the older one in Dusk on another computer
+- **THEN** that item is settled in both asks, and "Pick a colour" stays open
+
+#### Scenario: An ask that is not known here
+- **WHEN** the line above an answer from another computer names an ask that was closed here and that T3 no longer sends
+- **THEN** the answer settles nothing in any other ask
 
 #### Scenario: A question in plain words
 - **WHEN** the agent asks two things in plain words after an ask, and the person answers them with "1. Yes" and "2. Fish" in T3

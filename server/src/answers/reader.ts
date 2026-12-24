@@ -24,6 +24,8 @@ export interface PersonsWords {
   isElsewhere?: true;
   /** They say that they are for the ask at hand, or went out from its card. What the agent asked since does not matter then. */
   isForIt?: true;
+  /** They count for another ask, or for none, and what they move can be of the ask at hand all the same. So that one stays. */
+  isMaybe?: true;
 }
 
 /** The ask as `closingCard` files it, in both readers of T3. */
@@ -423,14 +425,17 @@ export class AnswerReader {
       const { messageId, isElsewhere = false } = found;
       const isFor = isElsewhere ? found.to : ask;
       if (isFor) this.remember(isFor, found);
+      if (found.isMaybe) this.noteMove(ask, { messageId, text: found.text, at: found.at });
       // Lines with the numbers of a later ask are the answer to that one.
       const isForAfter = found.after !== undefined && numberedAnswers(found.after, found.text, found.at) !== null;
       // What was read counts, also while no plan can be asked, such as right after a start.
       const mayAsk = this.isAnswerable(ask) && !isForAfter && ((Date.parse(found.at) >= this.from && this.isReadable(ask)) || this.numberedOf(ask, found, null) !== null ||
         (found.to !== undefined && this.numberedOf(found.to, asItsOwn(found), null) !== null));
-      // The rules know nothing of days, and take a move to another one for an answer.
+      // The rules know nothing of days, and take a move to another one for an answer. Words for another ask are none here either. The rules
+      // keep their say on those from before this version, and on what any words end, such as a failed run, when nobody knows that ask.
       const moves = movesAway(ownWords(found.text));
-      const byRules = moves || isElsewhere ? 'read' : 'rules';
+      const isNone = isElsewhere && Date.parse(found.at) >= this.from && (found.to !== undefined || this.isAnswerable(ask));
+      const byRules = moves || isNone ? 'read' : 'rules';
       if (!this.isAnswerable(ask) || !(mayAsk || this.readings.has(ask.threadId!, messageId))) {
         if (ask.said && !isElsewhere) this.openByRule(ask, found);
         if (this.isAnswerable(ask) && (isElsewhere || this.isFromBefore(ask, found.at))) repeated = this.closedBefore(ask, found, []) ?? repeated;
