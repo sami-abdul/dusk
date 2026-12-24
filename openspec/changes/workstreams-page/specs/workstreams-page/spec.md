@@ -40,7 +40,7 @@ Each row SHALL say the workstream's name, its standing in a word and a mark, whe
 
 #### Scenario: Nothing is known but when it moved
 - **WHEN** a workstream has no place, no task and no pull request
-- **THEN** its row says when it last moved, and its panel has no part about where it lives
+- **THEN** its row says when it last moved, and its panel has no part about where it lives, only the way to add a repository or project
 
 #### Scenario: Nothing to say
 - **WHEN** the server has no line for a workstream with three open tasks
@@ -129,6 +129,22 @@ The person SHALL be able to rename, pin and merge a workstream, move it to anoth
 #### Scenario: A repository of its own
 - **WHEN** the person makes a repository a workstream of its own
 - **THEN** it stands in the list and its name can be typed at once
+
+#### Scenario: A workstream onto a group
+- **WHEN** the person drags a row onto another group and lets go
+- **THEN** that group is marked while the mouse is over it, the workstream stands in it, and the note offers Undo, while its own group and the pinned ones take nothing
+
+#### Scenario: A repository onto a workstream
+- **WHEN** the person drags a repository from the panel onto the row of another workstream and lets go
+- **THEN** it belongs to that one, the panel names it no longer, and the list does not move under the mouse
+
+#### Scenario: A project that several use
+- **WHEN** the person opens the menu of a project that other workstreams use too
+- **THEN** the menu says that it belongs to one alone once it is moved
+
+#### Scenario: One to add
+- **WHEN** the person adds a repository to a workstream that has none
+- **THEN** the list to pick from says which workstream each one belongs to now, those of the same group first
 
 #### Scenario: With the keyboard alone
 - **WHEN** the person pins the workstream with the focus, which goes to the top by that, and presses the same key again
