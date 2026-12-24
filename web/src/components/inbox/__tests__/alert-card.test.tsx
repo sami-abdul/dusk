@@ -257,12 +257,16 @@ describe('the card of a machine that can be connected', () => {
       await settle();
       expect([button(asleep).children, said(asleep)]).toEqual(now);
     }
-    // What the server said to a press holds until the server says how the machine stands.
-    answers = [reply({ error: 'T3 has not listed its machines yet.' }, 404), reply(setupMap([])), studio()];
-    await click(button(asleep));
+    await unmountAll();
+
+    // What the server said to a press holds until T3 has listed the machine.
+    const unlisted = 'T3 has not listed its machines yet.';
+    answers = [reply(setupMap([])), reply({ error: unlisted }, 404), reply(setupMap([])), studio()];
+    const early = await connecting();
+    await click(button(early));
     await settle();
-    for (const now of ['T3 has not listed its machines yet.', 'T3 has not listed its machines yet.', '']) {
-      expect(said(asleep)).toBe(now);
+    for (const now of [unlisted, unlisted, '']) {
+      expect(said(early)).toBe(now);
       await call(() => vi.advanceTimersByTimeAsync(MACHINES_RECHECK_MS));
       await settle();
     }

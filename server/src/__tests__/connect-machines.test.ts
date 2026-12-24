@@ -636,7 +636,11 @@ describe('Where a code goes', () => {
       expect(await answer(dusk, link)).toEqual([400, `${says} If it is this device's own, press Connect instead.`]);
       expect(await answer(dusk, link, 'studio')).toEqual([400, says]);
 
+      const trade = held();
+      d.laptop.state.tradeGate = trade.until;
       await dusk.press('laptop');
+      expect(await answer(dusk, link)).toEqual([400, `${says} If it is this device's own: this device is connecting already, so wait a moment.`]);
+      trade.settle();
       await dusk.until('laptop', 'connected');
       expect(await answer(dusk, link)).toEqual([400, says]);
       expect(await answer(dusk, link.replace('127.0.0.1', 'localhost'))).toEqual([400, says]);
@@ -1896,9 +1900,9 @@ describe('A machine that T3 links to and that was left out', () => {
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
     await dusk.press(...connected);
     for (const id of connected) await dusk.until(id, 'connected');
-    const finish = async () => {
+    const finish = async (how: { skipped?: true } = {}) => {
       const { state } = (await dusk.app.inject({ method: 'GET', url: '/api/onboarding/state' })).json();
-      const res = await dusk.app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: state.version } });
+      const res = await dusk.app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: state.version, ...how } });
       expect(res.statusCode).toBe(200);
     };
     return { d, studio, dusk, finish };
@@ -1960,6 +1964,15 @@ describe('A machine that T3 links to and that was left out', () => {
     await dusk.press('studio');
     await vi.waitFor(() => expect(offers(dusk)).toEqual([['done', 'machine_connected']]), PATIENT);
     expect((await dusk.stands('studio'))?.state).toBe('connected');
+  });
+
+  it('is named also when the person left setup with Skip', async () => {
+    const { d, dusk, finish } = await settled('reachable');
+    await look(d, dusk);
+    expect(offers(dusk)).toEqual([]);
+    await finish({ skipped: true });
+    await look(d, dusk);
+    expect(offers(dusk)).toEqual([['open', null]]);
   });
 
   it('is not named again once the person is done with it, also after a restart and when the card is long deleted', async () => {

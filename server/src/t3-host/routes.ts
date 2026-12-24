@@ -48,6 +48,8 @@ type Dependencies = {
    * is completed. A fresh install waits for the operator.
    */
   autoRegister?: () => boolean;
+  /** Whether the first setup is over, finished or not. Until then it shows itself which machines are not connected. */
+  setupOver?: () => boolean;
 };
 
 /** Waits between automatic attempts to add this device while T3 is not ready. */
@@ -360,8 +362,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (sessions.removed(id)) return 'machine_removed';
       return known && !linked.some((link) => link.environmentId === id) ? 'no_longer_linked' : null;
     });
-    // While setup runs, its own list says so.
-    const filed = known && deps.autoRegister?.() && offers.file(linked, (link) => {
+    const filed = known && deps.setupOver?.() && offers.file(linked, (link) => {
       if (link.status !== 'reachable' || hosts.has(link.environmentId) || sessions.removed(link.environmentId)) return false;
       const { state, fix } = connector.linked(link);
       return state === 'ready' && fix === 'press';
@@ -601,6 +602,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const adapter = localAdapter();
       const { state, reason, fix } = adapter ? connector.paired(adapter) : await connector.here();
       if (state === 'ready') throw refuse(', press Connect instead.');
+      if (state === 'connecting') throw refuse(': this device is connecting already, so wait a moment.');
       if (state === 'asleep' || !fix) throw refuse(reason ? `: ${reason}` : '');
       // Without its command, or once a press was refused, T3 here takes a link alone.
       if (fix === 'press' && !connector.hereRefused && !localCredentialProblem(config)) throw refuse(', press the button in its row instead.');

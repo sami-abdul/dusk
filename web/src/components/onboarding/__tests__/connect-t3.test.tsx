@@ -299,14 +299,6 @@ describe('the machines a screen shows', () => {
     await act(async () => answers.at(-1)!(setupMap([here, withState(studio, joined)])));
     await act(async () => answers[0](setupMap([here, studio])));
     expect(state('env-studio')).toBe('connected');
-
-    // Nor does an answer from before a press take away what went wrong with it.
-    api.connect = async () => { throw new TypeError('fetch failed'); };
-    await act(async () => shown.reload());
-    await act(async () => shown.connect(['env-studio']));
-    await settle();
-    await act(async () => answers.at(-1)!(setupMap([here, studio])));
-    expect([state('env-studio'), shown.note]).toEqual(['ready', 'Dusk did not answer. Try again.']);
   });
 
   it('says when the server does not answer, keeps the list, and gives its own words when it has some', async () => {
@@ -330,11 +322,9 @@ describe('the machines a screen shows', () => {
     kept.refuse = new TypeError('fetch failed');
     await later(MACHINES_RECHECK_MS);
     expect(shown.lost).toBe(true);
-    // The press is old news once the server says again how its machine stands.
-    expect(shown.note).toBe('Dusk did not answer. Try again.');
     kept.refuse = null;
     await later(MACHINES_RECHECK_MS);
-    expect([shown.lost, shown.note]).toEqual([false, null]);
+    expect(shown.lost).toBe(false);
 
     const refusal = async (error: Error) => {
       api.pair = async () => { throw error; };
@@ -344,6 +334,38 @@ describe('the machines a screen shows', () => {
     };
     expect(await refusal(new ApiError('That code has expired.', 400))).toBe('That code has expired.');
     expect(await refusal(new TypeError('fetch failed'))).toBe('Dusk did not answer. Try again.');
+  });
+
+  it('keeps what went wrong with a press until something about its machines changes, and never takes the word of a look for it', async () => {
+    vi.useFakeTimers();
+    const { api, state: kept, set } = server([here, studio, attic]);
+    await open(api);
+    const fail = async (words: string, ...ids: string[]) => {
+      kept.refuse = new ApiError(words, 404);
+      await act(async () => shown.connect(ids));
+      await settle();
+      kept.refuse = null;
+      expect(shown.note).toBe(words);
+    };
+    await fail('Machine not found.', 'env-studio', 'env-attic');
+    // Another machine moves, so the page asks every second.
+    set('env-here', working);
+    await later(MACHINES_RECHECK_MS);
+    await later(MACHINES_MOVING_MS);
+    expect([state('env-here'), shown.note]).toEqual(['connecting', 'Machine not found.']);
+    // T3 no longer links to one of the two.
+    kept.map = { ...kept.map, machines: kept.map.machines.filter((m) => m.environmentId !== 'env-attic') };
+    await later(MACHINES_MOVING_MS);
+    expect(shown.note).toBeNull();
+
+    let look!: (map: SetupMap) => void;
+    api.scanTailnet = () => new Promise((resolve) => { look = resolve; });
+    await act(async () => shown.scan());
+    await fail('Dusk did not answer. Try again.', 'env-studio');
+    await act(async () => look(kept.map));
+    set('env-studio', joined);
+    await later(MACHINES_MOVING_MS);
+    expect([state('env-studio'), shown.note]).toEqual(['connected', 'No other T3 found through Tailscale.']);
   });
 
   it('says what a pairing link gave: the machine, or only a look at its threads', async () => {

@@ -28,7 +28,7 @@ export interface Machines {
   tailscale: boolean;
   /** The server is there, and did not say how the machines stand when it was last asked. */
   lost: boolean;
-  /** What went wrong with a press, until the server says how its machines stand, or with a look through Tailscale, or that the look found nothing. */
+  /** What went wrong with a press, until something about its machines changes, or with a look through Tailscale, or that the look found nothing. */
   note: string | null;
   /** A look through Tailscale is running. */
   scanning: boolean;
@@ -41,6 +41,11 @@ export interface Machines {
 
 const connecting: MachineConnection = { state: 'connecting', route: null, reason: null, fix: null };
 
+/** What is said under the list. Words about a press are old once one of its machines stands otherwise than it did on the page then. */
+interface Note { words: string; ids: readonly string[]; stood: string }
+const stand = (map: SetupMap | null, ids: readonly string[]) =>
+  JSON.stringify(ids.map((id) => map?.machines.find((m) => m.environmentId === id)?.connection));
+
 /**
  * The person's machines and how each stands. The server works on a press, not this page, so the page
  * only asks again: every few seconds while `open`, and every second while something is under way.
@@ -49,7 +54,7 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   const [map, setMap] = useState<SetupMap | null>(null);
   const [pressed, setPressed] = useState<readonly string[]>([]);
   const [lost, setLost] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
+  const [note, setNote] = useState<Note | null>(null);
   const [scanning, setScanning] = useState(false);
   /** Looked through Tailscale here. That button stays when Tailscale goes off then, so it keeps the keyboard's place. */
   const [looked, setLooked] = useState(false);
@@ -60,19 +65,19 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   const alive = useRef(true);
   const asked = useRef(0);
   const shown = useRef(0);
-  /** The last press that did not get through, and what had been asked by then. */
-  const failed = useRef<{ ids: readonly string[]; turn: number } | null>(null);
+  const onScreen = useRef<SetupMap | null>(null);
 
   /** Shows an answer, unless a newer one is already on screen. `turn` is when it was asked for. */
   const show = useCallback((next: SetupMap, turn: number) => {
     if (!alive.current || turn < shown.current) return;
     shown.current = turn;
+    onScreen.current = next;
     setMap(next);
     setLost(false);
-    const press = failed.current;
-    if (!press || turn <= press.turn || !press.ids.every((id) => next.machines.some((m) => m.environmentId === id))) return;
-    failed.current = null;
-    setNote(null);
+    setNote((now) => (now && stand(next, now.ids) !== now.stood ? null : now));
+  }, []);
+  const say = useCallback((words: string, ids: readonly string[] = []) => {
+    if (alive.current) setNote({ words, ids, stood: stand(onScreen.current, ids) });
   }, []);
   const ask = useCallback(async (request: () => Promise<SetupMap>) => {
     const turn = ++asked.current;
@@ -107,35 +112,27 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   }, [answers, moving, open, reload, waiting]);
 
   const connect = useCallback((ids: readonly string[]) => {
-    failed.current = null;
     setNote(null);
     setPressed((now) => [...now, ...ids]);
     void ask(() => apiRef.current.connect(ids))
-      .catch((err) => {
-        if (!alive.current) return;
-        failed.current = { ids, turn: asked.current };
-        setNote(saidByServer(err));
-      })
+      .catch((err) => say(saidByServer(err), ids))
       .finally(() => {
         if (!alive.current) return;
         setPressed((now) => now.filter((id) => !ids.includes(id)));
         setAnswers((n) => n + 1);
       });
-  }, [ask]);
+  }, [ask, say]);
 
   const scan = useCallback(() => {
-    failed.current = null;
     setNote(null);
     setLooked(true);
     setScanning(true);
     void apiRef.current.scanTailnet().then((next) => {
       // A look takes a while, and its answer is as new as its end.
       show(next, ++asked.current);
-      if (alive.current && !next.machines.some((m) => m.source === 'tailnet')) setNote('No other T3 found through Tailscale.');
-    }, (err) => {
-      if (alive.current) setNote(saidByServer(err));
-    }).finally(() => { if (alive.current) setScanning(false); });
-  }, [show]);
+      if (!next.machines.some((m) => m.source === 'tailnet')) say('No other T3 found through Tailscale.');
+    }, (err) => say(saidByServer(err))).finally(() => { if (alive.current) setScanning(false); });
+  }, [say, show]);
 
   const pair = useCallback(async (request: PairRequest) => {
     try {
@@ -151,5 +148,5 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   const machines = useMemo(() => (map && pressed.length
     ? map.machines.map((m) => (pressed.includes(m.environmentId) ? { ...m, connection: connecting } : m))
     : map?.machines ?? null), [map, pressed]);
-  return { machines, pressed, looking: map?.looking ?? false, tailscale: looked || (map?.tailscale ?? false), lost, note, scanning, connect, scan, reload, pair };
+  return { machines, pressed, looking: map?.looking ?? false, tailscale: looked || (map?.tailscale ?? false), lost, note: note?.words ?? null, scanning, connect, scan, reload, pair };
 }
