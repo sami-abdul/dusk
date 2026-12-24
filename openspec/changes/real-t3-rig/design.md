@@ -28,7 +28,7 @@ Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where 
 
 | Scope | Methods |
 |---|---|
-| `orchestration:read` | `server.getConfig`, `peerLinks.names`, `subscribeServerConfig`, `getThreadProjection`, `subscribeShell`, `subscribeThread` |
+| `orchestration:read` | `server.getConfig`, `server.refreshProviders`, `peerLinks.names`, `subscribeServerConfig`, `getThreadProjection`, `subscribeShell`, `subscribeThread` |
 | `orchestration:operate` | `dispatchCommand` |
 | `access:read` | `peerLinks.list` |
 | `access:write` | `peerLinks.pairClient` |
@@ -42,6 +42,12 @@ Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where 
 - `peerLinks.pairClient` gives a code, or `unsupported` with `link_access`, `unreachable`, `version` or `refused`. An unknown link, one that has ended and a T3 with linking turned off are a `PeerLinkError` with `unknown_link`, `expired` or `disabled`.
 - T3 looks in this order: turned off, unknown, ended, less than full access, not reached, other T3 too old. Every access below `full-access` gets `link_access`.
 - T3 0.1.11 and older offer `peerLinks` and answer `peerLinks.list`. They do not know `peerLinks.names` and `peerLinks.pairClient`, which came with 0.1.12 and `linkClientPairing`, and answer them as any unknown method.
+
+### Plans
+
+- `server.getConfig` and the first message of `subscribeServerConfig` list every program T3 knows, also those that nobody ever used. After that `providerStatuses` brings the whole list again when something in it changes.
+- `auth.status` is `authenticated`, `unauthenticated` or `unknown`. Before T3 has looked, `installed` is false and `status` is `warning`. With the status `error` it has looked and found no program.
+- `server.refreshProviders` with an `instanceId` has T3 ask that program anew, and answers with the whole list.
 
 ### The list of threads
 

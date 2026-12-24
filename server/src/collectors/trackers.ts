@@ -36,6 +36,12 @@ function mapPlanePriority(p: string | null | undefined): Priority {
 
 const GENERIC_OPERATOR_PRONOUNS = new Set(['me', 'you', 'i', 'myself', 'operator']);
 
+/** The names in the settings that stand for one person. A new install has only words such as "me". */
+function namesOfOperator(config: RuntimeConfig): string[] {
+  return config.operatorNames.map((name) => name.trim().toLowerCase())
+    .filter((name) => name !== '' && !GENERIC_OPERATOR_PRONOUNS.has(name));
+}
+
 function operatorMatchRank(
   config: RuntimeConfig,
   name: string,
@@ -54,13 +60,9 @@ function operatorMatchRank(
     if (matchesEmail) return 2;
     if (lowEmail) return 0;
   }
-  // Exact or whole-word match against non-generic configured operator names (rank 1)
-  const matchedName = config.operatorNames.some((n) => {
-    const clean = n.trim().toLowerCase();
-    if (clean.length < 3 || GENERIC_OPERATOR_PRONOUNS.has(clean)) return false;
-    return lowName === clean || lowName.split(/\s+/).includes(clean);
-  });
-  return matchedName ? 1 : 0;
+  // Exact or whole-word match against non-generic configured operator names (rank 1). One of two letters
+  // names somebody too, but it could be a part of anybody's name, so nobody is found by it.
+  return namesOfOperator(config).some((clean) => clean.length >= 3 && (lowName === clean || lowName.split(/\s+/).includes(clean))) ? 1 : 0;
 }
 
 /** A linked account's credential for a tracker, used when no settings file holds a key. */
@@ -733,20 +735,25 @@ async function readPlane(
     let myMemberId: string | null = null;
     let myMemberMatchRank: 0 | 1 | 2 = 0;
     let myMemberCandidates: string[] = [];
-    // A key linked in Connectors belongs to one Plane user, so it names the user itself. A host set
-    // up with a settings file keeps matching the config's operator email or names.
+    // A key linked in Connectors belongs to one Plane user, so it names the user itself. So does one
+    // in a settings file that says nothing about who the person is. Where it does, only that counts,
+    // since such a key may be somebody else's.
+    const named = Boolean(config.operatorEmail?.trim()) || namesOfOperator(config).length > 0;
     let keyOwnerId: string | null = null;
     let keyOwnerError: string | null = null;
-    if (linkedKey) {
+    if (linkedKey || !named) {
       try {
         const meRes = await fetch(`${planeBaseUrl.replace(/\/$/, '')}/api/v1/users/me/`, {
           headers, redirect: 'error', signal: AbortSignal.timeout(10000),
         });
-        if (meRes.status === 401 || meRes.status === 403) return { items: [], error: `Plane HTTP ${meRes.status}` };
+        const refused = meRes.status === 401 || meRes.status === 403;
+        if (refused && linkedKey) return { items: [], error: `Plane HTTP ${meRes.status}` };
         if (meRes.ok) {
           const me = (await meRes.json()) as { id?: unknown } | null;
           if (typeof me?.id === 'string' && me.id) keyOwnerId = me.id;
-        } else {
+        } else if (!refused && meRes.status !== 404) {
+          // Asking again can help here. It does not help with an older Plane, which has no such page, or with
+          // a key that may read the projects and not ask this.
           keyOwnerError = `HTTP ${meRes.status}`;
         }
       } catch (err) {
@@ -840,15 +847,21 @@ async function readPlane(
       if (keyOwnerId && membersMap.has(keyOwnerId)) {
         myMemberCandidates = [keyOwnerId];
       }
-      if (myMemberCandidates.length > 1) {
-        return { items: [], error: 'Plane operator match is ambiguous across multiple members' };
-      }
-      myMemberId = myMemberCandidates[0] ?? null;
-      if (!myMemberId) {
-        // On a new install the key's owner is the only match, so say why it could not be read.
+      if (myMemberCandidates.length !== 1) {
+        // Plane only failed to say whose key it is, so the next read can still find the person.
         if (keyOwnerError) return { items: [], error: `Plane users/me unavailable (${keyOwnerError})` };
-        return { items: [], error: 'Plane operator could not be matched in members' };
+        const several = myMemberCandidates.length > 1;
+        const what = several ? 'Several people in Plane have the name you set.'
+          : named ? 'Nobody in Plane has the name or email you set.'
+          : `${BRAND.name} cannot tell which person in Plane you are.`;
+        // It stays so until the settings change, so the tool's row says what to add and where.
+        const repair = `Put your Plane email into workspaces.json as "operatorEmail", then start ${BRAND.name} again.`;
+        return {
+          items: [], why: `${what} ${repair}`, repair,
+          error: several ? 'Plane operator match is ambiguous across multiple members' : 'Plane operator could not be matched in members',
+        };
       }
+      myMemberId = myMemberCandidates[0];
     } catch (err) {
       return { items: [], error: `Plane members fetch error: ${(err as Error).message}` };
     }
