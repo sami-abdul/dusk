@@ -33,7 +33,7 @@ export const DoneMark = ({ size = 17 }: { size?: number }) => (
 export function StandingMark({ standing }: { standing: WorkstreamStanding }) {
   if (standing === 'done') return <DoneMark />;
   if (standing === 'needs_you') return <Ring color="var(--brand)"><circle cx="8" cy="8" r="3.1" fill="var(--brand)" stroke="none" /></Ring>;
-  if (standing === 'moving') return <Ring color="var(--ink-secondary)"><path d={HALF} fill="var(--ink-secondary)" stroke="none" /></Ring>;
+  if (standing === 'moving') return <Ring color="var(--ink-muted)"><path d={HALF} fill="var(--ink-muted)" stroke="none" /></Ring>;
   if (standing === 'waiting') return <Ring color="var(--ink-muted)"><path d="M8 4.8V8l2.1 1.4" strokeLinecap="round" strokeLinejoin="round" /></Ring>;
   return <Ring color="var(--hairline-strong)" />;
 }

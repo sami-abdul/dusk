@@ -59,12 +59,17 @@
 
 /* Green says only "Done" on this page. Its row is seen among forty others: a filled sign, a filled word and a pale ground */
 [data-standing="done"] > .work-row { background: var(--done-soft); }
-[data-standing="done"][data-work-chosen] > .work-row { background: linear-gradient(var(--done-soft), var(--done-soft)), var(--selected); }
+[data-standing="done"]:is([data-work-chosen], [data-work-held]) > .work-row { background: linear-gradient(var(--done-soft), var(--done-soft)), var(--done-soft); }
+[data-standing="done"][data-work-chosen] > .work-row { box-shadow: inset 0 0 0 1px var(--done-edge); }
 [data-standing="done"] > .work-row .work-name { font-variation-settings: "wght" 620; }
 [data-standing="done"] > .work-row .work-standing { display: inline-block; padding: 0 7px; border-radius: 999px; background: var(--done); color: var(--on-done); font-size: 11px; line-height: 16px; font-variation-settings: "wght" 640; }
 /* The number of what is done, in its tab */
-[role="tab"][data-done]::before { content: attr(data-done); order: 1; min-width: 17px; margin-left: 2px; padding: 0 5px; border-radius: 999px; background: var(--done); color: var(--on-done); font-size: 11px; line-height: 17px; font-variation-settings: "wght" 640; font-variant-numeric: tabular-nums; text-align: center; }
+[role="tab"][data-done]::before { content: attr(data-done); order: 1; min-width: 17px; margin-left: 2px; padding: 0 5px; border-radius: 999px; background: var(--done); color: var(--on-done); font-size: 11px; line-height: 17px; font-variation-settings: "wght" 640; text-align: center; }
 .work-good { --foreground: var(--done); --background: var(--on-done); color: var(--on-done); font-variation-settings: "wght" 600; }
+/* The conversation, which opens in T3 */
+.work-thread { position: relative; border-radius: 4px; color: var(--ink); text-decoration: underline; text-decoration-color: var(--done-edge); text-underline-offset: 2px; outline: none; }
+.work-thread::after { content: ""; position: absolute; inset: -6px -4px; }
+.work-thread:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
 /* One more finished piece of the same workstream */
 .work-also { display: flex; align-items: center; gap: 8px; width: 100%; height: 34px; min-height: 0; padding: 0 8px 0 5px; border-radius: 8px; color: var(--ink-secondary); font-size: 13px; line-height: 19px; text-align: left; cursor: pointer; outline: none; }
 .work-also:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }

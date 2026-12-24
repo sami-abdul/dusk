@@ -45,6 +45,7 @@ export function PanelParts({ of, title, parts, counts, shown, onPart, children, 
       )}
       <div
         key={shown}
+        data-work-scroll
         role={several ? 'tabpanel' : undefined}
         id={`${PREFIX}-panel-${at}`}
         aria-labelledby={several ? `${PREFIX}-tab-${at}` : undefined}

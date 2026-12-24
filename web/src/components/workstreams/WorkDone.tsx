@@ -6,6 +6,7 @@ import { MarkdownText } from '@/components/MarkdownText';
 import { safeHttpUrl } from '@/lib/api';
 import { fullMoment, shortAge, whenWords } from '@/lib/comms-words';
 import { whenCut } from '@/lib/cut-text';
+import { useOpenInT3 } from '@/lib/open-in-t3';
 import type { FinishedReport, FinishedWork, FoundWorkstream, FoundWorkstreamDetail } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { lookWords } from '@/lib/workstreams-words';
@@ -13,32 +14,42 @@ import { PanelFailed } from './PanelFailed';
 import { DoneMark } from './WorkMarks';
 
 const tab = { target: '_blank', rel: 'noopener noreferrer' } as const;
-/** How much of a report shows at once, in pixels, and how much longer it may be before the rest is folded away. */
-const REPORT_ROOM = 184;
+/** The least of a report that shows, in pixels, how much longer than its room it may be before the rest is folded away, and what stands under it. */
+const REPORT_LEAST = 184;
 const REPORT_SPARE = 56;
+const UNDER_REPORT = 64;
 
-/** What the agent wrote at the end. Of a long one the beginning shows, because what is done stands above it already. */
+/** What the agent wrote at the end. Of a long one as much shows as the panel has room for, because what is done stands above it already. */
 function Report({ text }: { text: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [long, setLong] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const inside = useRef<HTMLDivElement>(null);
+  /** The room of a long one. Null for one that shows as a whole. */
+  const [room, setRoom] = useState<number | null>(null);
   const [whole, setWhole] = useState(false);
   useEffect(() => {
-    const inside = ref.current;
-    if (!inside || typeof ResizeObserver === 'undefined') return;
-    const measure = new ResizeObserver(() => setLong(inside.offsetHeight > REPORT_ROOM + REPORT_SPARE));
-    measure.observe(inside);
-    return () => measure.disconnect();
+    const [clip, words] = [box.current, inside.current];
+    const scroller = clip?.closest<HTMLElement>('[data-work-scroll]');
+    if (!clip || !words || !scroller || typeof ResizeObserver === 'undefined') return;
+    const watch = new ResizeObserver(() => {
+      const above = clip.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+      const free = Math.max(REPORT_LEAST, Math.floor(scroller.clientHeight - above - UNDER_REPORT));
+      setRoom(words.offsetHeight > free + REPORT_SPARE ? free : null);
+    });
+    watch.observe(words);
+    watch.observe(scroller);
+    return () => watch.disconnect();
   }, [text]);
-  const folded = long && !whole;
+  const folded = room !== null && !whole;
   return (
     <section data-work-report={folded ? 'folded' : 'whole'} className="px-1 pt-4">
       <h3 className="pb-1.5 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">What the agent wrote</h3>
       {/* A link further down shows the rest once the keyboard gets there */}
-      <div className={cn(folded && 'overflow-hidden [mask-image:linear-gradient(to_bottom,black_65%,transparent)]')} style={{ maxHeight: folded ? REPORT_ROOM : undefined }} onFocusCapture={() => setWhole(true)}>
-        <div ref={ref}><MarkdownText compact content={text} /></div>
+      {/* The dots of a list hang out to the left of it, so the edge that cuts stands a little further out */}
+      <div ref={box} className={cn('-mx-1 px-1', folded && 'overflow-hidden [mask-image:linear-gradient(to_bottom,black_calc(100%-72px),transparent)]')} style={{ maxHeight: folded ? room : undefined }} onFocusCapture={() => setWhole(true)}>
+        <div ref={inside}><MarkdownText compact content={text} /></div>
       </div>
-      {long && (
-        <Button type="button" variant="ghost" aria-expanded={whole} className="mt-1 -ml-2" onClick={() => setWhole(!whole)}>{whole ? 'Show less' : 'Show all of it'}</Button>
+      {room !== null && (
+        <Button type="button" variant="ghost" aria-expanded={whole} className="mt-1 -ml-3" onClick={() => setWhole(!whole)}>{whole ? 'Show less' : 'Show all of it'}</Button>
       )}
     </section>
   );
@@ -59,6 +70,7 @@ export interface WorkDoneProps {
 export function WorkDone({ row, detail, failed, onRetry, nowMs, piece, onPiece }: WorkDoneProps) {
   const read: FinishedReport | undefined = detail?.finished.find(({ id }) => id === piece.id);
   const url = safeHttpUrl(piece.url);
+  const { link: thread } = useOpenInT3()(piece.link);
   const others = row.finished.filter(({ id }) => id !== piece.id);
   return (
     <>
@@ -67,7 +79,9 @@ export function WorkDone({ row, detail, failed, onRetry, nowMs, piece, onPiece }
           <span className="mt-px"><DoneMark size={18} /></span>
           <div className="min-w-0 flex-1">
             <h3 className="text-[14px] leading-[20px] text-[var(--ink)] max-md:text-[15px]" style={{ fontVariationSettings: '"wght" 600' }}>{piece.what}</h3>
-            <p title={fullMoment(piece.at)} className="mt-0.5 text-[12px] leading-[17px] text-[var(--ink-secondary)]">Done {whenWords(piece.at, nowMs)} in “{piece.thread}”</p>
+            <p title={fullMoment(piece.at)} className="mt-0.5 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
+              Done {whenWords(piece.at, nowMs)} in {thread ? <a data-work-thread className="work-thread" title={`Open “${piece.thread}” in T3`} {...thread}>{piece.thread}</a> : `“${piece.thread}”`}
+            </p>
             {piece.look && <p className="mt-2 text-[13px] leading-[19px] text-[var(--ink)] max-md:text-[14px] max-md:leading-[20px]">{piece.look}</p>}
             {url && (
               <Button asChild variant="secondary" trailingIcon={ArrowUpRight} className="mt-2.5 max-w-full">
