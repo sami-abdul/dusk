@@ -540,7 +540,9 @@ describe('This computer, while its history reader stops and comes back', () => {
   it('leaves out the card of a thread that is snoozed in T3 until the snooze ends, whichever of the two keeps it', async () => {
     const until = tomorrow();
     const [row, messages] = waiting('later', 'Later');
-    const { t3, history } = await studio([{ ...row, snoozedUntil: until }, messages], waiting('open', 'Open'));
+    const [broken, report] = waiting('broken', 'Broken', FAILED('Fix the lint'));
+    const { t3, history } = await studio([{ ...row, snoozedUntil: until }, messages],
+      [{ ...broken, status: 'failed', snoozedUntil: until }, report], waiting('open', 'Open'));
     const dbPath = database();
     pair(dbPath, { local: t3 });
     let d = await dusk(null, dbPath, { ...history.config, ...contexts('Later') });
@@ -552,7 +554,8 @@ describe('This computer, while its history reader stops and comes back', () => {
         inContexts: contextVisibility!.contexts.map((context) => [context.contextId, context.activeItemCount]),
         threads: Object.fromEntries(workstreams.map((w) => [w.title, [w.status, w.blockedOnMeCount, w.blockedOnMeSummary.length]])) };
     };
-    const asleep = { cards: ['Open'], needsYou: 1, inContexts: [['northwind', 0], ['other', 1]], threads: { Later: ['idle', 0, 0], Open: ['needs_you', 1, 1] } };
+    const asleep = { cards: ['Open'], needsYou: 1, inContexts: [['northwind', 0], ['other', 1]],
+      threads: { Later: ['idle', 0, 0], Broken: ['idle', 0, 0], Open: ['needs_you', 1, 1] } };
     await d.shows('Later');
     for (const turn of ['works', 'breaks', 'works'] as const) {
       history[turn]();
@@ -570,9 +573,10 @@ describe('This computer, while its history reader stops and comes back', () => {
     expect(alerts(d)).toEqual([]);
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse(until) + 1);
     await check(d);
-    expect(await seen()).toMatchObject({ needsYou: 2, inContexts: [['northwind', 1], ['other', 1]], threads: { Later: ['needs_you', 1, 1], Open: ['needs_you', 1, 1] } });
-    const [later] = d.store.listCards('open').filter((card) => card.threadId === 'later');
-    await vi.waitFor(() => expect(alerts(d)).toEqual([later.id]));
+    expect(await seen()).toMatchObject({ needsYou: 3, inContexts: [['northwind', 1], ['other', 2]],
+      threads: { Later: ['needs_you', 1, 1], Broken: ['failed', 1, 1], Open: ['needs_you', 1, 1] } });
+    const woken = d.store.listCards('open').filter((card) => card.threadId === 'later' || card.threadId === 'broken');
+    await vi.waitFor(() => expect(alerts(d).sort()).toEqual(woken.map((card) => card.id).sort()));
   });
 
   it('leaves out every card of a thread snoozed in T3 after a start without T3, also one whose ask the link never stored', async () => {

@@ -228,11 +228,6 @@ export class T3HostAdapter {
       (this.connected || Date.now() - this.lastConnectedAt < RECONNECT_MS);
   }
 
-  /** Until when this inbox heard all that T3 said. */
-  get heardUntil() {
-    return this.connected ? Infinity : this.lastConnectedAt;
-  }
-
   /** The shared `EnvironmentView`: the stored environment, its status and nothing secret. */
   publicView(): EnvironmentView {
     return {

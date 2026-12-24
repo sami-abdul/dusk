@@ -62,19 +62,24 @@ function latestRun(state: Thread): RunRef {
   const { row } = state;
   return resolveRun({ id: row.latestRunId || null, startedAt: row.latestRunStartedAt || null }, runList(state));
 }
-/** What a thread shows as. It waits on the person while a card of it is on the list. */
+/** What a thread shows as. It waits on the person while a card of it is on the list. A failure that is snoozed in T3 does not count. */
 function statusOf({ row, queue }: Thread, waits: boolean): Workstream['status'] {
   if (waits) return 'needs_you';
   if ((row.activeRunId && active.has(row.status)) || queue.size || row.status === 'queued') return 'running';
-  return row.status === 'failed' ? 'failed' : 'idle';
+  return row.status === 'failed' && !lasts(row.snoozedUntil) ? 'failed' : 'idle';
 }
 /** A thread of the store as the cards on the list leave it, when some of its open ones are not on it. */
 function waitingOn(thread: Workstream, cards: readonly InboxCard[]): Workstream {
-  const open = cards.filter((c) => c.threadId === thread.threadId && c.status === 'open').map((c) => c.summary);
-  return { ...thread, blockedOnMeCount: open.length, blockedOnMeSummary: open,
-    status: open.length ? thread.status : thread.hasActiveRun ? 'running' : thread.waitingOnOthersCount > 0 ? 'waiting_others' : 'idle' };
+  const open = cards.filter((c) => c.threadId === thread.threadId && c.status === 'open');
+  const quiet = thread.hasActiveRun ? 'running' : thread.waitingOnOthersCount > 0 ? 'waiting_others' : 'idle';
+  return { ...thread, blockedOnMeCount: open.length, blockedOnMeSummary: open.map((c) => c.summary),
+    status: open.some((c) => c.kind === 'failed_run') ? 'failed' : open.length ? 'needs_you' : quiet };
 }
-type Host = { adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[] };
+type Host = {
+  adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[];
+  /** When T3 last sent anything. What it holds is known up to then. */
+  heardAt: number;
+};
 /** A machine's thread, for a page that only links to it. */
 export type LiveThread = Pick<Workstream, 'threadId' | 'title' | 'workspace' | 'status' | 'threadLink' | 'lastActivityAt'> & {
   nativeThreadId: string;
@@ -358,7 +363,8 @@ export class EnvironmentAggregator {
 
   attach(adapter: T3HostAdapter) {
     const prior = this.hosts.get(adapter.host.id);
-    this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [] });
+    this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
+      heardAt: prior?.heardAt ?? -Infinity });
   }
 
   /** A machine taken out of Connections takes its cards off the list. Closed says why. */
@@ -370,6 +376,7 @@ export class EnvironmentAggregator {
   update(id: string, event: StreamEvent) {
     const host = this.hosts.get(id);
     if (!host) return;
+    host.heardAt = Date.now();
     if (event.type === 'thread.removed') this.rememberRemoved(id, host.threads.get(event.threadId));
     const listed = event.type === 'snapshot' ? new Set([...event.threads.map((t) => t.id), ...(event.unread ?? [])]) : null;
     if (listed) for (const [threadId, state] of host.threads) if (!listed.has(threadId)) this.rememberRemoved(id, state);
@@ -406,21 +413,21 @@ export class EnvironmentAggregator {
     const source = linked ?? this.overTheLink(card);
     if (!source) return true;
     const host = this.hosts.get(source.environmentId);
-    // What came over the link is never newer than the link's last word.
+    // What came over the link is never newer than what T3 last sent over it.
     return Boolean(host?.adapter.host.enabled) && !this.snoozed(host!, source, linked ? -Infinity : time(card.askCreatedAt));
   }
 
   /**
-   * Whether the thread of an ask is snoozed in T3, by the last word of the link. While T3's list is not
-   * here, every open ask of the thread stores that word, so any of them says it for one that the link never
+   * Whether the thread of an ask is snoozed in T3, as T3 last said over the link. While T3's list is not
+   * here, every open ask of the thread stores it, so any of them says it for one that the link never
    * stored: an earlier ask of several, or a report on a run that the link stored by the run alone.
    *
-   * While the link is away, the snooze holds back no ask from after that word. The person may have ended
-   * the snooze since, which nothing here can tell, and an ask too many is better than one that nobody sees.
+   * While the link is away, the snooze holds back no ask from after that. The person may have ended the
+   * snooze since, which nothing here can tell, and an ask too many is better than one that nobody sees.
    */
   private snoozed(host: Host, source: Parameters<typeof shownAsk>[0], asked: number): boolean {
     const state = host.threads.get(source.threadId);
-    if (state) return lasts(state.row.snoozedUntil) && asked <= host.adapter.heardUntil;
+    if (state) return lasts(state.row.snoozedUntil) && (host.adapter.status === 'online' || asked <= host.heardAt);
     const stored = this.asks.open(source.environmentId, source.threadId).find((ask) => time(ask.askAt) >= asked);
     return lasts(stored ? stored.snoozedUntil : this.asks.snoozedUntil(shownAsk(source)));
   }
