@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
 import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import type {
-  EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, OpenInT3, ReplyFailure, SetupMap,
+  EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, OpenInT3, ReplyFailure, RouteHint, SetupMap,
 } from '@dusk/shared/types';
 import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
 import { historyReadWithin, localHistoryReadable, t3HistoryAvailable } from '../adapters/t3-history.js';
@@ -22,7 +22,7 @@ import { Connector, hasTailscale, onTailscale } from './connector.js';
 import type { Conversation } from './conversation.js';
 import { scoped, shownAsk, whyClosed } from './linked-cards.js';
 import type { LinkedSource } from './linked-source.js';
-import { SILENT_MS as AWAY_MS, t3Health } from './machine-health.js';
+import { t3Health } from './machine-health.js';
 import { PlanChecks } from './plan-checks.js';
 import type { ReplyIds } from './reply-ids.js';
 import { MOST_LINKS, readPeerLinks } from './rpc-client.js';
@@ -139,6 +139,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   let searching = 0;
   /** Whether T3's app is on this computer, as of the server's last check. Every state of the inbox says it, and reads no file for that. */
   let hasApp = false;
+  /** Where the T3 on this computer answered at that check while this app had no connection to it, such as when it only reads its history. */
+  let hereAt: string | undefined;
   sync.environmentHealth = () => ({
     ...t3Health({
       machines: [...hosts.values()].map((adapter) => (
@@ -289,12 +291,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     void Promise.allSettled([...hosts.values()].filter((a) => a.connectedSince === null).map((a) => a.retry()));
   }
 
-  /** Where the threads of each machine open in a browser. A T3 that starts again keeps its page meanwhile. */
+  /** Where the threads of each machine open in a browser. T3 here shows those of a machine only while it reaches that one. */
   function openIn(): OpenInT3 {
-    const linked = new Set(links().filter(({ status }) => status !== 'expired').map((link) => link.environmentId));
-    const machines: OpenInT3['machines'] = { [config.t3EnvironmentId]: { linkOut: 'app', pages: [], linked: false } };
-    for (const { host, downMs, pages } of hosts.values()) {
-      if (host.enabled) machines[host.id] = { linkOut: host.linkOut, pages: downMs < AWAY_MS ? pages : [], linked: linked.has(host.id) };
+    const linked = new Set(links().filter(({ status }) => status !== 'expired' && status !== 'unreachable').map((link) => link.environmentId));
+    const found: RouteHint[] = hereAt ? [{ kind: 'local', origin: hereAt }] : [];
+    const machines: OpenInT3['machines'] = { [config.t3EnvironmentId]: { linkOut: 'app', pages: found, linked: false } };
+    for (const { host, pages } of hosts.values()) {
+      if (!host.enabled) continue;
+      machines[host.id] = { linkOut: host.linkOut, linked: linked.has(host.id),
+        pages: host.id === config.t3EnvironmentId && !pages.length ? found : pages };
     }
     return { here: config.t3EnvironmentId, app: hasApp, machines };
   }
@@ -835,6 +840,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (!readerMatters || readLately) aggregate.check();
       if (!force) void refreshLinks();
       await registerLocal(force);
+      const here = localAdapter();
+      const away = readerMatters && here?.connectedSince == null && here?.host.enabled !== false;
+      const answersAt = away ? (await discoverLocal(config, signal(3500)).catch(() => undefined))?.target.origin : undefined;
+      if (answersAt !== hereAt && !closing.signal.aborted) {
+        hereAt = answersAt;
+        sync.announce();
+      }
     } finally {
       if (force) {
         searching--;

@@ -31,6 +31,12 @@ import type {
 } from '@/lib/pr11-types';
 import { cn } from '@/lib/utils';
 
+/** The way to a request in T3: the address it came with, or its thread when that is no address. */
+function useT3Link(t3Url: string | null | undefined, threadLink: string | null | undefined) {
+  const open = useOpenInT3();
+  return open(t3Url).link ?? open(threadLink).link;
+}
+
 function normalizeUserInputOption(raw: unknown, idx: number): T3UserInputOption | null {
   if (typeof raw === 'string' && raw.trim()) {
     const v = raw.trim();
@@ -277,7 +283,7 @@ function SecretRequestCard({
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const signInUrl = safeHttpUrl(request.url);
-  const { link: t3Link } = useOpenInT3()(request.t3Url ?? threadLink);
+  const t3Link = useT3Link(request.t3Url, threadLink);
 
   const copyCode = useCallback(async () => {
     if (!request.deviceCode) return;
@@ -449,7 +455,7 @@ function UserInputRequestCard({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [stillPending, setStillPending] = useState(initial.stillPending);
   const userTouchedRef = useRef(false);
-  const { link: t3Link } = useOpenInT3()(request.t3Url ?? threadLink);
+  const t3Link = useT3Link(request.t3Url, threadLink);
 
   // Hydrate drafts migrated across a retired workspace boundary after parent layout effects run.
   useEffect(() => {
@@ -765,7 +771,7 @@ function ApprovalRequestCard({
   request: T3ApprovalRequest;
   threadLink?: string | null;
 }) {
-  const { link: t3Link } = useOpenInT3()(request.t3Url ?? threadLink);
+  const t3Link = useT3Link(request.t3Url, threadLink);
 
   return (
     <section

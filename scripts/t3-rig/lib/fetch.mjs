@@ -83,7 +83,13 @@ export async function fetchT3(wanted, folder) {
     const file = fs.readdirSync(half, { recursive: true, withFileTypes: true }).find((one) => one.name === 't3' && one.isFile());
     if (!file) throw new Error(`${name} holds no program named t3.`);
     fs.mkdirSync(own, { recursive: true });
-    for (const piece of PIECES) if (!fs.existsSync(path.join(own, piece))) fs.renameSync(path.join(file.parentPath, piece), path.join(own, piece));
+    for (const piece of PIECES) {
+      const [from, to] = [file.parentPath, own].map((dir) => path.join(dir, piece));
+      if (fs.existsSync(to)) continue;
+      if (fs.existsSync(from)) fs.renameSync(from, to);
+      // This version came without a page of its own. The empty folder says so the next time.
+      else fs.mkdirSync(to);
+    }
   } finally {
     fs.rmSync(half, { recursive: true, force: true });
   }

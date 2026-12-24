@@ -4,11 +4,11 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { t3HealthSchema } from '@dusk/shared/schemas';
-import type { OpenInT3 } from '@dusk/shared/types';
+import type { EnvironmentView, OpenInT3 } from '@dusk/shared/types';
 import { createApp } from '../index.js';
 import { SILENT_MS } from '../t3-host/machine-health.js';
 import { EnvironmentStore } from '../t3-host/store.js';
-import type { RouteKind } from '../t3-host/types.js';
+import { LOCAL_SCOPES, type RouteKind } from '../t3-host/types.js';
 import type { DashboardSnapshot } from '../types.js';
 import { networks, standInT3, type StandIn } from './stand-in-t3.js';
 
@@ -25,8 +25,8 @@ afterEach(async () => {
 const STUDIO = 'https://studio.example.ts.net';
 const PATIENT = { timeout: 8000, interval: 40 };
 
-/** Dusk on "Laptop", with "Studio" in Connections. */
-async function dusk({ linked = true, studioKind = 'tailscale' as RouteKind, studioAt = STUDIO } = {}) {
+/** Dusk on "Laptop", with "Studio" in Connections. Without `paired` it has no connection to the T3 on Laptop, and no way to one. */
+async function dusk({ linked = true, studioKind = 'tailscale' as RouteKind, studioAt = STUDIO, paired = true } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'open-in-t3-'));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const [laptop, studio] = [await standInT3('laptop', cleanup), await standInT3('studio', cleanup)];
@@ -40,17 +40,23 @@ async function dusk({ linked = true, studioKind = 'tailscale' as RouteKind, stud
 
   const dbPath = path.join(dir, 'inbox.sqlite');
   const db = new DatabaseSync(dbPath);
-  const pair = (host: StandIn, name: string, kind: RouteKind, origin: string) => new EnvironmentStore(db, dbPath).pair({
+  // It has run before, so it may look for the T3 on this computer by itself.
+  db.exec("CREATE TABLE kv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO kv_meta VALUES ('last_synced_at', '2026-01-01T00:00:00.000Z')");
+  const pair = (host: StandIn, name: string, kind: RouteKind, origin: string, auth = host.auth) => new EnvironmentStore(db, dbPath).pair({
     id: host.id, name, kind: 'desktop', preferredRoute: null, activeRoute: null, enabled: true, localFallback: false, linkOut: 'app',
     addedAt: new Date().toISOString(), t3Version: null, switchedAt: 0,
     routes: [{ kind, origin, latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
-  }, kind, host.auth);
-  pair(laptop, 'Laptop', 'local', laptop.origin);
+  }, kind, auth);
+  // The session on this computer may also ask T3 how its links stand.
+  if (paired) pair(laptop, 'Laptop', 'local', laptop.origin, laptop.signIn([...LOCAL_SCOPES]));
   pair(studio, 'Studio', studioKind, studioAt);
   db.close();
-  const none = path.join(dir, 'none');
+  const [t3, none] = [path.join(dir, 'userdata'), path.join(dir, 'none')];
+  mkdirSync(t3);
+  writeFileSync(path.join(t3, 'environment-id'), laptop.id);
+  writeFileSync(path.join(t3, 'server-runtime.json'), JSON.stringify({ port: laptop.port }));
   const { app } = await createApp({ dbPath, disableTimer: true, onboardingAutoStart: false, configOverride: {
-    t3EnvironmentId: 'laptop', t3DataDir: none, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+    t3EnvironmentId: 'laptop', t3DataDir: t3, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none,
   } });
   cleanup.push(() => app.close());
@@ -60,12 +66,17 @@ async function dusk({ linked = true, studioKind = 'tailscale' as RouteKind, stud
     return t3!;
   };
   const openIn = async () => (await health()).openIn as OpenInT3;
+  const machine = async (id: string) =>
+    ((await app.inject({ method: 'GET', url: '/api/environments' })).json().environments as EnvironmentView[]).find((one) => one.id === id)!;
+  /** What setup shows. T3 is asked for its links again for that. */
+  const setupMap = () => app.inject({ method: 'GET', url: '/api/environments/setup-map' });
   const patch = (id: string, payload: object) => app.inject({ method: 'PATCH', url: `/api/environments/${id}`, payload });
   await vi.waitFor(async () => {
     const { machines } = await openIn();
-    expect([machines.laptop.pages.length > 1, machines.studio.pages.length > 0 || studioKind === 't3_connect', machines.studio.linked]).toEqual([true, true, linked]);
+    expect([machines.laptop.pages.length, machines.studio.pages.length, machines.studio.linked])
+      .toEqual([paired ? 4 : 1, studioKind === 't3_connect' ? 0 : 1, paired && linked]);
   }, PATIENT);
-  return { laptop, studio, health, openIn, patch };
+  return { laptop, studio, health, openIn, machine, setupMap, patch };
 }
 
 describe('Where threads open in a browser', () => {
@@ -103,6 +114,30 @@ describe('Where threads open in a browser', () => {
   it('knows a machine that T3 here has no link to, and gives no address of T3 Connect, which is for T3\'s programs', async () => {
     const d = await dusk({ linked: false, studioKind: 't3_connect', studioAt: 'https://prod-51d10a51d10a51d1.t3coderelay.com' });
     expect((await d.openIn()).machines.studio).toEqual({ linkOut: 'app', linked: false, pages: [] });
+  });
+
+  it('leaves the threads of a machine that T3 here no longer reaches to that machine\'s own page', async () => {
+    const d = await dusk();
+    d.laptop.state.links = d.laptop.state.links.map((link) => ({ ...link, status: 'unreachable' }));
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + SILENT_MS });
+    await d.setupMap();
+    await vi.waitFor(async () => expect((await d.openIn()).machines.studio).toEqual({ linkOut: 'app', linked: false, pages: [{ kind: 'tailscale', origin: STUDIO }] }), PATIENT);
+  });
+
+  it('keeps the address of a T3 that answers and lets this app in no longer, because a browser signs in there itself', async () => {
+    const d = await dusk();
+    const before = await d.openIn();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    for (const t3 of [d.laptop, d.studio]) t3.endSessions();
+    for (const id of ['laptop', 'studio']) await vi.waitFor(async () => expect((await d.machine(id)).status).toBe('sign_in'), PATIENT);
+    vi.setSystemTime(Date.now() + 2 * SILENT_MS);
+    expect((await d.openIn()).machines.laptop.pages).toEqual(before.machines.laptop.pages);
+    expect((await d.openIn()).machines.studio.pages).toEqual(before.machines.studio.pages);
+  });
+
+  it('finds the T3 on this computer also while this app cannot be paired with it', async () => {
+    const d = await dusk({ paired: false });
+    expect((await d.openIn()).machines.laptop).toEqual({ linkOut: 'app', linked: false, pages: [{ kind: 'local', origin: d.laptop.origin }] });
   });
 
   it('keeps the address of a T3 that starts again, and drops it once that T3 has been away for a minute', async () => {

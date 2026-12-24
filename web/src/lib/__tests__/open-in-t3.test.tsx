@@ -26,6 +26,15 @@ describe('Opening a thread in T3 on the computer that runs the server', () => {
     expect(openThread(STUDIO, t3, 'localhost')).toEqual(inTheApp('t3code://threads/studio/two'));
   });
 
+  it('offers the page of a machine beside the app when T3 here does not link to it, because the app may not know it', () => {
+    const t3 = t3State({ app: true });
+    const studio = t3.openIn!.machines.studio!;
+    studio.linked = false;
+    expect(openThread(STUDIO, t3, '127.0.0.1')).toEqual({ ...inTheApp('t3code://threads/studio/two'), inBrowser: tab('https://studio.example.ts.net/threads/studio/two') });
+    studio.pages = [];
+    expect(openThread(STUDIO, t3, '127.0.0.1')).toEqual(inTheApp('t3code://threads/studio/two'));
+  });
+
   it('opens it on T3\'s own page without the app, in a tab of its own', () => {
     for (const hostname of ['127.0.0.1', 'localhost', '[::1]']) expect(openThread(HERE, t3State(), hostname), hostname).toEqual(inATab(HERE_ON_T3));
   });
@@ -51,8 +60,13 @@ describe('Opening a thread in T3 from another computer', () => {
   it('uses an address of T3 on the network over which the page was opened', () => {
     const t3 = t3State({ app: true });
     for (const hostname of [TAILSCALE, '100.101.102.103']) expect(openThread(HERE, t3, hostname), hostname).toEqual(inATab('https://laptop.example.ts.net/threads/laptop/one'));
-    for (const hostname of ['192.168.1.20', '10.0.0.4', '172.20.0.4', 'laptop.local']) expect(openThread(HERE, t3, hostname), hostname).toEqual(inATab('http://192.168.1.20:3773/threads/laptop/one'));
+    for (const hostname of ['192.168.1.20', '10.0.0.4', '172.20.0.4', 'laptop.local', 'laptop']) expect(openThread(HERE, t3, hostname), hostname).toEqual(inATab('http://192.168.1.20:3773/threads/laptop/one'));
     expect(openThread(STUDIO, t3, TAILSCALE)).toEqual(inATab('https://laptop.example.ts.net/linked/laptop/studio/two'));
+  });
+
+  it('takes the address the page was opened at when the computer has several of one kind', () => {
+    const t3 = t3State({ machines: { laptop: pages(['lan', 'http://10.0.0.5:3773'], ['lan', 'http://192.168.1.20:3773']) } });
+    for (const hostname of ['10.0.0.5', '192.168.1.20']) expect(openThread(HERE, t3, hostname), hostname).toEqual(inATab(`http://${hostname}:3773/threads/laptop/one`));
   });
 
   it('opens the thread of a linked machine at that machine when only it can be reached', () => {
@@ -62,7 +76,7 @@ describe('Opening a thread in T3 from another computer', () => {
 
   it('leads to T3 on the web without such an address, and never to 127.0.0.1', () => {
     const t3 = t3State({ machines: { laptop: pages(['local', 'http://127.0.0.1:3773']) } });
-    for (const hostname of [TAILSCALE, '192.168.1.20', '172.32.0.4', '100.128.0.4', '203.0.113.7', 'dusk.example.com']) {
+    for (const hostname of [TAILSCALE, '192.168.1.20', '172.32.0.4', '100.128.0.4', '203.0.113.7', 'dusk.example.com', '[fd7a:115c:a1e0::4]']) {
       expect(openThread(HERE, t3, hostname), hostname).toEqual(inATab('https://app.t3.codes/threads/laptop/one'));
       expect(openThread(STUDIO, t3, hostname), hostname).toEqual(inATab('https://app.t3.codes/threads/studio/two'));
     }
@@ -144,9 +158,11 @@ describe('Every button that opens a thread', () => {
   it('asks the same function', () => {
     const Thread = () => <a {...useOpenInT3()(HERE).link}>Open</a>;
     expect(show(<Thread />)).toContain(`<a href="${openThread(HERE, t3State()).link!.href}" target="_blank" rel="noopener noreferrer">Open</a>`);
-    const banner = show(<SecretRequestBanner request={{ kind: 'approval_request', title: 'Wants to run a command' }} threadLink={HERE} />);
-    expect(banner).toMatch(/<a[^>]*data-open-t3-approval[^>]*>/);
-    expect(banner).toContain(`href="${openThread(HERE, t3State()).link!.href}"`);
+    for (const t3Url of [undefined, null, '', 'about:blank']) {
+      const banner = show(<SecretRequestBanner request={{ kind: 'approval_request', title: 'Wants to run a command', t3Url }} threadLink={HERE} />);
+      expect(banner, String(t3Url)).toMatch(/<a[^>]*data-open-t3-approval[^>]*>/);
+      expect(banner, String(t3Url)).toContain(`href="${openThread(HERE, t3State()).link!.href}"`);
+    }
   });
 
   it('leaves no link in the page\'s own code that only this function may write', () => {

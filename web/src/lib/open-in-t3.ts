@@ -9,10 +9,10 @@ import { thisDevice } from './this-device';
  * same place, and none is shown that would lead nowhere.
  */
 
-/** The network over which another device opened this page, as far as the page's own address tells. */
+/** The network over which another device opened this page, as far as the page's own address tells. A name without a dot is one of a local network. */
 function networkOf(hostname: string): RouteKind | null {
   if (hostname.endsWith('.ts.net') || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/.test(hostname)) return 'tailscale';
-  return hostname.endsWith('.local') || /^(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(hostname) ? 'lan' : null;
+  return /^[^.:]+$|\.local$|^(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(hostname) ? 'lan' : null;
 }
 
 /** An ID as T3 itself writes it into an address. A dot in one would make some servers look for a file. */
@@ -26,7 +26,11 @@ function ownPage(machine: string, thread: string, { here, machines }: OpenInT3, 
   const to = `${part(machine)}/${part(thread)}`;
   const nearby = onDuskComputer(hostname);
   const network = networkOf(hostname);
-  const page = (id: string) => machines[id]?.pages.find(({ kind }) => nearby || kind === network)?.origin;
+  // A computer on two networks of one kind has an address in each. The one this page came from is surely reached.
+  const page = (id: string) => {
+    const pages = machines[id]?.pages ?? [];
+    return (pages.find(({ origin }) => new URL(origin).hostname === hostname) ?? pages.find(({ kind }) => nearby || kind === network))?.origin;
+  };
   const home = machine !== here && machines[machine]?.linked && page(here);
   if (home) return `${home}/linked/${part(here)}/${to}`;
   const own = page(machine);
@@ -46,13 +50,16 @@ export interface ThreadLink {
 export interface OpenThread {
   /** Null where nothing would open it from here. Then there is no button. */
   link: ThreadLink | null;
-  /** On a phone, where `link` leads to T3's app: the thread on T3's own page, for a person who has T3 in the browser there. */
+  /**
+   * The thread on T3's own page, where `link` leads to T3's app and nobody knows whether that shows it: on a phone, which
+   * may have T3 in the browser alone, and here for a machine that the T3 on this computer does not link to.
+   */
   inBrowser: ThreadLink | null;
   /** Without a link, where the thread is, such as "T3 on Studio". */
   place: string | null;
 }
 
-/** The words for `link` on a card. Beside `inBrowser` it names the app, because no page can see whether that is on the phone. */
+/** The words for `link` on a card. Beside `inBrowser` it names the app. */
 export const threadWords = (inBrowser: ThreadLink | null) => (inBrowser ? "Open in T3's app" : 'Open in T3');
 export const IN_THE_BROWSER = 'Open T3 in the browser';
 
@@ -62,7 +69,8 @@ const onAPage = (href: string): ThreadLink => ({ href, target: '_blank', rel: 'n
 /**
  * How a thread opens from this page. The link of something else, such as an issue, opens as it is.
  *
- * - On the computer that runs the server: T3's desktop app when it is installed, else T3's own page there.
+ * - On the computer that runs the server: T3's desktop app when it is installed, else T3's own page there. The app says
+ *   so itself when it is not connected to the machine.
  * - On a phone: T3's app, which takes over the address of T3's page on the web and no other one.
  * - On another computer: T3's own page at an address it reaches, else T3's page on the web, which leads on to the app.
  */
@@ -84,9 +92,12 @@ export function openThread(
     const to = `${part(machine)}/${part(thread)}`;
     const onTheWeb = onAPage(`${T3_ON_THE_WEB}/threads/${to}`);
     if (machines[machine]?.linkOut === 'web') return { ...NOWHERE, link: onTheWeb };
-    if (nearby && app) return { ...NOWHERE, link: { href: `t3code://threads/${to}` } };
     const address = ownPage(machine, thread, t3.openIn, hostname);
     const own = address ? onAPage(address) : null;
+    if (nearby && app) {
+      const known = machine === here || machines[machine]?.linked;
+      return { ...NOWHERE, link: { href: `t3code://threads/${to}` }, inBrowser: known ? null : own };
+    }
     if (!nearby && isPhone(device)) return { ...NOWHERE, link: onTheWeb, inBrowser: own };
     if (own || !nearby) return { ...NOWHERE, link: own ?? onTheWeb };
   }

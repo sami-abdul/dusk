@@ -27,7 +27,7 @@ import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredenti
   type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Projection, type Route,
   type RouteKind, type ShellThread, type StreamEvent } from './types.js';
 
-/** How long a reply waits for a connection that went away before it may go another way. */
+/** How long a reply waits for a connection that went away before it may go another way, and how long the machine keeps its page. */
 const RECONNECT_MS = 60_000;
 /**
  * So long without a refusal, and T3's earlier ones count no more. The computer slept, or the machine was away or turned off,
@@ -529,10 +529,13 @@ export class T3HostAdapter {
 
   /**
    * The addresses at which a browser finds this machine's T3, the one in use first. It signs in there itself and gets
-   * nothing from this app, so plain http on a local network is one too. T3 Connect's are for T3's own programs.
+   * nothing from this app, so plain http on a local network is one too, and so is one where T3 refuses this app. T3
+   * Connect's are for T3's own programs. None once nothing has answered for a minute. A T3 that starts again is back sooner.
    */
   get pages(): RouteHint[] {
-    const reached = [this.lastUsed, ...this.host.routes.filter((route) => route.health === 'healthy')]
+    const answering = this.host.routes.filter(({ origin, health }) => origin && (health === 'healthy' || health === 'unauthorized'));
+    if (!answering.length && this.downMs >= RECONNECT_MS) return [];
+    const reached = [this.lastUsed, ...answering]
       .flatMap((route) => (route?.origin && route.kind !== 't3_connect' ? [{ kind: route.kind, origin: route.origin }] : []));
     // Where the T3 on this computer says it is, it is. This app has not tried what another machine says of itself.
     const all = this.host.id === this.config.t3EnvironmentId ? [...reached, ...this.ownPages] : reached;

@@ -203,7 +203,7 @@ export interface ThreadPages {
   linkOut: LinkOutTarget;
   /** The addresses of this machine's own T3 page, the one in use first. None while it has not answered for a minute or more. */
   pages: RouteHint[];
-  /** T3 on this computer links to the machine, so its page shows the machine's threads too. */
+  /** T3 on this computer links to the machine and reached it when it looked last, so its page shows the machine's threads too. */
   linked: boolean;
 }
 

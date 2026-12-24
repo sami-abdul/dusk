@@ -132,18 +132,20 @@ export function programs(setting = process.env.T3_RIG_PROGRAM) {
  */
 export const KEPT = path.join(STATE, 'programs');
 
-function keep({ version, file }) {
+export function keep({ version, file }) {
   const own = path.join(KEPT, version, 't3');
   fs.mkdirSync(path.dirname(own), { recursive: true });
-  const [page, copied] = [file, own].map((one) => path.join(path.dirname(one), 'client'));
-  if (fs.existsSync(page) && !fs.existsSync(copied)) {
-    const half = `${copied}.${process.pid}`;
-    fs.cpSync(page, half, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
-    fs.renameSync(half, copied);
-  }
   const [from, copy] = [fs.statSync(file), fs.statSync(own, { throwIfNoEntry: false })];
   // By time too: a program a person built again can have the size it had.
-  if (file !== own && !(copy?.size === from.size && copy.mtimeMs >= from.mtimeMs)) {
+  const anew = file !== own && !(copy?.size === from.size && copy.mtimeMs >= from.mtimeMs);
+  const [page, copied] = [file, own].map((one) => path.join(path.dirname(one), 'client'));
+  if (fs.existsSync(page) && (anew || !fs.existsSync(copied))) {
+    const half = `${copied}.${process.pid}`;
+    fs.cpSync(page, half, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
+    fs.rmSync(copied, { recursive: true, force: true });
+    fs.renameSync(half, copied);
+  }
+  if (anew) {
     const half = `${own}.${process.pid}`;
     fs.copyFileSync(file, half, fs.constants.COPYFILE_FICLONE);
     fs.renameSync(half, own);
