@@ -17,8 +17,8 @@ export interface KeptOrder {
 export interface CardOrderDeps {
   store: Store;
   read: ReadCardWords;
-  /** Does it as a press on the card's buttons does. `words` are the person's own. */
-  move: (cardId: string, order: CardOrder, words: string) => CardMoved;
+  /** Does it as a press on the card's buttons does. `words` are the person's own, and `seen` the tasks they saw on it. */
+  move: (cardId: string, order: CardOrder, words: string, seen?: readonly string[]) => CardMoved;
   /** Tests make it short. */
   waitMs?: number;
 }
@@ -72,9 +72,9 @@ export class CardOrders {
   }
 
   /** Does what the words want, once. */
-  carryOut({ press, order, moved }: KeptOrder, cardId: string, words: string): CardMoved {
+  carryOut({ press, order, moved }: KeptOrder, cardId: string, words: string, seen?: readonly string[]): CardMoved {
     return moved ?? this.deps.store.transaction(() => {
-      const done = this.deps.move(cardId, order, words);
+      const done = this.deps.move(cardId, order, words, seen);
       this.deps.store.db.prepare('UPDATE card_orders SET moved_json = ? WHERE press = ?').run(JSON.stringify(done), press);
       return done;
     });

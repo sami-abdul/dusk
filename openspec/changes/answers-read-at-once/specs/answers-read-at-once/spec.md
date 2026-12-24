@@ -36,7 +36,7 @@ When a message consists of lines that each begin with the number of an item on t
 
 A line that puts its item off, asks something or could mean something else SHALL NOT settle it by itself. A plan SHALL read such a message, and when none can, the other lines SHALL count. A bare "ok" SHALL count as such a line where only the person can do what the item asks for.
 
-A line that the person types for an item SHALL count more than a button that they press for the same item and send with it, Defer as well as an answer. The agent SHALL get the line without what the button says.
+A line that the person types for an item SHALL count more than a button that they press for the same item and send with it, `Not now` as well as an answer. The agent SHALL get the line without what the button says.
 
 #### Scenario: Five lines for five items
 - **WHEN** a card has five items, and the person answers "1. yes" to "5. Tuesday" in five lines while the agent is busy and the message waits in T3's queue
@@ -51,8 +51,8 @@ A line that the person types for an item SHALL count more than a button that the
 - **THEN** the plan reads the message, and item 3 stays open unless the plan is sure that it is settled
 
 #### Scenario: A button and a line for the same item
-- **WHEN** the person presses Defer on the first of three items, types "1. Move to Tuesday next week." and a line for each of the other two, and sends both
-- **THEN** all three close at once, and the agent gets the three lines alone
+- **WHEN** the person presses `Not now` on the first of three items, types "1. Move to Tuesday next week." and a line for each of the other two, and sends both
+- **THEN** the first stays open under that Tuesday, the other two close at once, and the agent gets the three lines alone
 
 #### Scenario: A line that asks, beside a button
 - **WHEN** the person has chosen an answer for item 1 and types "1. which one is cheaper?"
@@ -80,7 +80,7 @@ While a plan can read the words, a rule SHALL NOT close a card with several open
 ### Requirement: Going On After an Answer
 The person SHALL be able to write more on a card that their words closed, and in T3. It SHALL go to the same agent, and the card SHALL stay closed unless the person asks something about an item, takes it back or puts it off. Then that item SHALL be open again, and all others SHALL stay as they were. When no plan can read it and the rules take it for a question, all that words had settled SHALL be open again. What the person writes in T3 once the agent has gone on with the answer SHALL open nothing.
 
-What the person wrote to one ask SHALL count in the order in which they wrote it, however long each message takes to read. What they press on an item, Hold as well as an answer, SHALL count more than words that they wrote before it.
+What the person wrote to one ask SHALL count in the order in which they wrote it, however long each message takes to read. What they press on an item, `Not now` as well as an answer, SHALL count more than words that they wrote before it.
 
 An answer that waited for a connection SHALL NOT reach the agent after something the person wrote later about the same ask. It SHALL stay with the person, together with the newer words.
 
@@ -96,8 +96,8 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 - **WHEN** the person writes "yes to 1 and 2" and then "wait, what does 2 cost?"
 - **THEN** item 1 is settled and item 2 is open, whichever message is read first
 
-#### Scenario: Hold on a card that has just closed
-- **WHEN** the words close the card while the person has chosen Hold for one of its items, and they press Send
+#### Scenario: Not now on a card that has just closed
+- **WHEN** the words close the card while the person has chosen `Not now` for one of its items, and they press Send
 - **THEN** the card is back with that item open, and the others still settled
 
 #### Scenario: The agent has gone on
@@ -107,6 +107,41 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 #### Scenario: An older answer comes through
 - **WHEN** a phone without a connection keeps "yes, send it" for twenty minutes, and the person has written "wait until tomorrow" on their computer since
 - **THEN** the older answer is not sent, and the phone shows the newer words and asks the person to look again
+
+### Requirement: Words for One of Several Asks
+An answer from a card SHALL count for the ask of that card. Words in T3 SHALL count for the ask that the line above them names, as every Dusk writes it, and without such a line for what the agent had asked last by then, in closing lines or in plain words. Numbers in the words SHALL be the numbers of that ask. In any other ask the words SHALL settle only an item that is the same there.
+
+#### Scenario: Dusk on another computer
+- **GIVEN** an ask that waits for the day it was moved to, and a newer ask of the same agent
+- **WHEN** the person answers items 1 and 2 of the older one in Dusk on another computer
+- **THEN** items 1 and 2 of the older ask are settled, and the newer ask stays as it is
+
+#### Scenario: A question in plain words
+- **WHEN** the agent asks two things in plain words after an ask, and the person answers them with "1. Yes" and "2. Fish" in T3
+- **THEN** the lines settle nothing in the ask before it
+
+### Requirement: An Item Moved to Another Day
+When the person's words put an item off to a day that they name or that follows from their words, the item SHALL stay open under that day, with a time only when they named one. Its card SHALL stand in the list where that day puts it, and SHALL NOT look pressing because of what the item was before. An item that earlier words had settled SHALL open again under the day. The item SHALL say "Moved to" and the day, show the words and offer Undo, which gives it its old day back. It SHALL keep its buttons and count as open, and a press on all defaults SHALL leave it out.
+
+Of several days for one item the one that was written last SHALL count. An answer to the item SHALL take the day away, `Not now` SHALL leave it as it is, and "later" without a day SHALL change nothing. Neither the agent's closing words nor the word rules SHALL close a moved item, also when the agent is done before the plan has read the words. A newer ask of the agent for the same SHALL take its place.
+
+A day SHALL count only when the calendar has it, when it is no earlier than the words and no more than a year after them, and when the words that name it stand in the message. Without a plan an exact date in a line with the item's number SHALL count, and any other wording SHALL leave the item open as it was. Words that never reach the agent SHALL move nothing.
+
+#### Scenario: Next week
+- **WHEN** the person writes "1. Move to Tuesday next week." on a card with three items, and answers the other two
+- **THEN** these two close, and the first stays open and says "Moved to" with that Tuesday and the words
+
+#### Scenario: Back to the old day
+- **WHEN** the person presses Undo beside it
+- **THEN** the item has its old day again, and stays open
+
+#### Scenario: Another day since then
+- **WHEN** the person presses Undo beside a day, and later words have given the item another one by then
+- **THEN** the newer day stays, and the page says that nothing was moved back
+
+#### Scenario: Without a plan
+- **WHEN** no plan can read, and the person writes "1. Move to Tuesday next week."
+- **THEN** the item stays open under its old day, and nothing closes it
 
 ### Requirement: Nothing Moves Below a Hand
 While a finger, the pointer or the focus is at the list of items, an item that the words settle SHALL show a tick and keep its size and its place, and SHALL fold once they are elsewhere. An item that later words open again SHALL stay folded there and say that it is open again, and SHALL open once they are elsewhere, or when the person presses it. An item that the words move to another day SHALL show that day once they are elsewhere. A pointer that only rests there while the person types SHALL NOT hold it back, but while they type in the field of an item, no item of the list SHALL change its size.

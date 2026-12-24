@@ -147,7 +147,7 @@ import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './s
 import { PRIORITY_RANK, ruleTargets } from './services/preferences.js';
 import { cardOrderPrompt, cardOrderSchema, cardOrderValidator, type ReadCardWords } from './requests/card-order.js';
 import { CardOrders, type KeptOrder } from './requests/orders.js';
-import { CardRequests } from './requests/service.js';
+import { CardRequests, TASKS_CHANGED } from './requests/service.js';
 import type { KeptRequest } from './requests/store.js';
 import {
   machineCatalog,
@@ -1193,7 +1193,7 @@ export async function createApp(opts?: {
     if (live.status === 'missing_thread') {
       if (!store.getMeta('t3_coverage')) return false;
       reply.code(409).send({
-        error: 'This thread is no longer available in T3. Nothing was sent; refresh first.',
+        error: 'This thread is no longer in T3. Nothing was sent.',
         dispatchFailedBeforeDelivery: true,
       });
       return true;
@@ -1201,7 +1201,7 @@ export async function createApp(opts?: {
     if (live.status === 'closed') {
       if (live.emptyThread && !store.getMeta('t3_coverage')) return false;
       reply.code(409).send({
-        error: 'The ask changed or closed in T3 before dispatch. Refresh first.',
+        error: 'This question changed or was closed meanwhile. Look at it again before you send.',
         dispatchFailedBeforeDelivery: true,
       });
       return true;
@@ -1222,7 +1222,7 @@ export async function createApp(opts?: {
         );
         if (!matchingDraft) {
           reply.code(409).send({
-            error: 'The draft content, recipient, or channel changed in T3 before confirmation. Refresh and review first.',
+            error: 'The agent changed this draft meanwhile. Look at it again before you confirm.',
             dispatchFailedBeforeDelivery: true,
           });
           return true;
@@ -1232,7 +1232,7 @@ export async function createApp(opts?: {
     const liveItems = live.ask.block?.items ?? [];
     if (opts.rejectAppendedItems && card.items.length > 0 && liveItems.length !== card.items.length) {
       reply.code(409).send({
-        error: 'New or updated decision items appeared in T3 before dispatch. Refresh and review all items first.',
+        error: 'The agent changed its questions meanwhile. Look at them again before you send.',
         dispatchFailedBeforeDelivery: true,
       });
       return true;
@@ -1245,7 +1245,7 @@ export async function createApp(opts?: {
             (opts.defaultsTaken?.includes(idx) && !sameOwnDefaults(liveItems, card.items, [idx]))) {
           const itemNum = expected?.itemNumber ?? idx + 1;
           reply.code(409).send({
-            error: `Item ${itemNum} changed in T3 before dispatch; refresh and review before sending.`,
+            error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
             dispatchFailedBeforeDelivery: true,
           });
           return true;
@@ -1257,7 +1257,7 @@ export async function createApp(opts?: {
         card.items.some((expected, idx) => !liveItems[idx] || hashDecisionItem(liveItems[idx]) !== hashDecisionItem(expected))
       ) {
         reply.code(409).send({
-          error: 'The ask or its proposed defaults changed in T3 before dispatch. Refresh and review before replying.',
+          error: 'The agent changed its questions meanwhile. Look at them again before you send.',
           dispatchFailedBeforeDelivery: true,
         });
         return true;
@@ -2625,7 +2625,11 @@ export async function createApp(opts?: {
    */
   async function replyWithoutThread(req: FastifyRequest, reply: FastifyReply, card: InboxCard, body: CardReply, sentLane: CardReply['lane']) {
     const { message, start, tasks, clientRequestId: press = crypto.randomUUID() } = body;
-    const refuse = (error: string, code = 409) => reply.code(code).send({ error, dispatchFailedBeforeDelivery: true });
+    /** Whether nothing of this press went out before. Known once the tries before this one were looked up. */
+    let isFirst = false;
+    const refuse = (error: string, { code = 409, needsEdit }: { code?: number; needsEdit?: true } = {}) => reply.code(code).send({
+      error, dispatchFailedBeforeDelivery: true, ...(isFirst && { mayHaveArrived: false }), ...(needsEdit && { needsEdit }),
+    });
     const sent = (messageId: string) => ({
       ok: true, keptOpen: true, allResolved: false, askSuperseded: false, dispatchedMessage: message, messageId, snapshot: sync.emitSnapshot(),
     });
@@ -2648,24 +2652,34 @@ export async function createApp(opts?: {
     let order = cardOrders.of(press, message);
     /** The answer once the app did its part. That comes last, so without an agent for the rest nothing of it is done. */
     const carriedOut = (one: KeptOrder, answer: object = { ok: true, allResolved: false, askSuperseded: false, dispatchedMessage: message, messageId: null }) => {
-      const moved = cardOrders.carryOut(one, card.id, message);
+      const moved = cardOrders.carryOut(one, card.id, message, tasks);
       environments.cardsMoved();
       return { ...answer, keptOpen: store.getCardById(card.id)?.status === 'open', moved, snapshot: sync.emitSnapshot() };
     };
     const withOrder = (answer: object | null) => (!answer ? reply : order ? carriedOut(order, answer) : answer);
-    if (order && !order.order.needsAgent) return carriedOut(order);
+    /** What nobody else has to do. Words about tasks that are gone are for none of those that stand there now. */
+    const byItself = (one: KeptOrder) =>
+      !one.moved && cardRequests.areGone(card, tasks) ? refuse(TASKS_CHANGED, { needsEdit: true }) : carriedOut(one);
+    if (order && !order.order.needsAgent) return byItself(order);
 
     const words = [...(body.lane ? [`${body.lane} lane`] : []), message].join('\n\n');
     const same = cardRequests.kept.pressed(press, words);
-    if (same) return withOrder(same.startedAt ? sent(same.messageId) : await begin(same));
+    if (same?.startedAt) return withOrder(sent(same.messageId));
+    if (same) {
+      if ((cardRequests.agentOf(card) ?? same).threadId === same.threadId) return withOrder(await begin(same));
+      // T3 may have them, and then the other agent would do again what they ask for.
+      unclearTries.add(req);
+      return refuse('Another agent works on this card by now. Edit your words to send them to that one.', { needsEdit: true });
+    }
     const ids = replyIds('reply', card.id, press, message, sentLane ?? '', ...body.attachments.map((att) => att.path));
     const attempt: Attempt = { kind: 'reply', cardId: card.id, clientRequestId: press, messageId: ids.messageId, looked: body.confirmNotDelivered };
     const earlier = await earlierTry(req, reply, attempt);
     if (earlier === 'answered') return reply;
     if (earlier && earlier.state !== 'absent') {
-      cardRequests.heard(card, tasks);
+      if (earlier.sent) cardRequests.heard(earlier.sent.threadId, card, tasks);
       return withOrder(alreadySent(attempt, earlier.sent, message));
     }
+    isFirst = !unclearTries.has(req);
     if (card.status !== 'open') return refuse('This card is no longer open');
     if (isMessageCard(card)) return refuse('Nothing was sent. This is somebody\'s message, and you answer it in Comms.');
 
@@ -2675,41 +2689,38 @@ export async function createApp(opts?: {
       const now = store.getCardById(card.id);
       if (now?.status !== 'open') return refuse('This card is no longer open');
       card = now;
-      if (order && !order.order.needsAgent) return carriedOut(order);
+      if (order && !order.order.needsAgent) return byItself(order);
     }
     const appDoes = order !== null;
 
-    const request = cardRequests.kept.of(card.id);
-    const whereabouts = request && cardRequests.whereabouts(request);
-    const environmentId = (whereabouts !== 'gone' && request?.environmentId) || start?.environmentId || request?.environmentId;
-    if (body.attachments.length && environmentId !== config.t3EnvironmentId) return refuse('Files stay on this computer. Send your words without them.');
+    const agent = cardRequests.agentOf(card);
+    // The next agent starts where the last one did, unless the page says otherwise.
+    const last = agent ?? cardRequests.lastOf(card);
+    const where = !agent && start ? start : last && { environmentId: last.environmentId, projectId: last.projectId, plan: last.plan ?? undefined };
+    if (body.attachments.length && where?.environmentId !== config.t3EnvironmentId) return refuse('Files stay on this computer. Send your words without them.', { needsEdit: true });
     const files = body.attachments.map((att) => resolveUploadedAttachmentPath(att.path, uploadsDir));
-    if (files.includes(null)) return refuse('Attachment path must be a valid uploaded file', 400);
+    if (files.includes(null)) return refuse('Attachment path must be a valid uploaded file', { code: 400, needsEdit: true });
     const all = [words, ...(files.length ? [`Attached files:\n${files.map((path) => `- ${path}`).join('\n')}`] : [])].join('\n\n');
 
-    if (request && whereabouts !== 'gone') {
-      if (!request.startedAt && whereabouts === 'unknown') {
-        return refuse(`${request.machine} has not said yet whether the words before these started an agent.`, 503);
-      }
+    if (agent) {
+      if (cardRequests.isUnclear(agent)) return refuse(`${agent.machine} has not said yet whether the words before these started an agent.`, { code: 503 });
       // What it asks has a card of its own here, and the page sends an answer to that one.
-      if (cardRequests.asksOf(request).length) return refuse('The agent asked something meanwhile. Look at it, then send again.');
-      const text = cardRequests.more(request, card, { words: all, appDoes }, tasks);
-      const threadId = cardRequests.keyOf(request);
+      if (cardRequests.asksOf(agent).length) return refuse('The agent asked something meanwhile. Look at it, then send again.');
+      const text = cardRequests.more(agent, card, { words: all, appDoes }, tasks);
+      const threadId = cardRequests.keyOf(agent);
       const done = await sendNamed(req, reply, { card: { ...card, threadId }, attempt, ids, earlier, words: text, openAsk: null },
-        () => environments.tell(request.environmentId, request.threadId, text, ids));
+        () => environments.tell(agent.environmentId, agent.threadId, text, ids));
       if (!done) return reply;
-      cardRequests.heard(card, tasks);
+      cardRequests.heard(threadId, card, tasks);
       store.recordAudit({ action: 't3_reply', targetType: 'card', targetId: card.id, summary: sentFrom.reply(card), detail: message.slice(0, 240) });
       sync.emitTimelineUpdated({ threadIds: [threadId], dbChanged: true, updatedAt: new Date().toISOString() });
       return withOrder(sent(done.messageId));
     }
 
-    // The thread before is gone in T3. The next one starts where that one did, unless the page says otherwise.
-    const where = start ?? (request && { environmentId: request.environmentId, projectId: request.projectId, plan: request.plan ?? undefined });
     if (!where) {
-      return refuse(!environments.starters().length ? 'Nothing was sent. This needs an agent, and no computer can start one now.'
-        : readsCardWords() ? 'Nothing was sent. This needs an agent. Pick the computer and the project for it, then send again.'
-          : 'No agent works on this card. Edit your words and send them again to start one.');
+      return refuse(!environments.starters().length ? 'This needs an agent, and no computer can start one now.'
+        : readsCardWords() ? 'This needs an agent. Edit your words, pick the computer and the project for it, then send them again.'
+          : 'No agent works on this card. Edit your words and send them again to start one.', { needsEdit: true });
     }
     try {
       store.assertWritable();
@@ -2717,7 +2728,7 @@ export async function createApp(opts?: {
       throw new ClientRequestStorageError();
     }
     const next = cardRequests.begin(card, press, { words, all, appDoes }, where, tasks);
-    return 'refused' in next ? refuse(next.refused) : withOrder(await begin(next));
+    return 'refused' in next ? refuse(next.refused, next) : withOrder(await begin(next));
   }
 
   app.post('/api/cards/:id/reply', { preSerialization: sayOutcome }, async (req, reply) => {
@@ -2801,7 +2812,7 @@ export async function createApp(opts?: {
         }
         if (current && !showsSame(current)) {
           reply.code(409).send({
-            error: 'The ask or proposed action changed. Refresh and review before replying.',
+            error: 'This question changed meanwhile. Look at it again before you send.',
             dispatchFailedBeforeDelivery: true,
           });
           return true;
@@ -2837,7 +2848,7 @@ export async function createApp(opts?: {
       ) {
         return reply
           .code(409)
-          .send({ error: 'This card updated with a newer ask; refresh before replying.' });
+          .send({ error: 'The agent asks something new on this card. Look at it before you send.' });
       }
 
       if (inComms) {
@@ -2972,7 +2983,7 @@ export async function createApp(opts?: {
       const preDispatchCard = store.getCardById(id);
       if (rejectStaleReply(preDispatchCard)) return reply;
       if (!cardAskStillMatches(preDispatchCard, expectedAskMsgId, expectedItemHashes)) {
-        return reply.code(409).send({ error: 'The ask changed or closed. Refresh before replying.' });
+        return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
       }
       const pairedCommsIds = store.findPairedOutboundDraftCommsIds(card);
       let confirmReceiptInfo: { status: 'confirmed' | 'uncertain'; createdAtMs: number } | null = null;
@@ -3103,7 +3114,7 @@ export async function createApp(opts?: {
         const latest = store.getCardById(id);
         if (rejectStaleReply(latest)) return reply;
         if (latest?.threadId !== card.threadId || !cardAskStillMatches(latest, expectedAskMsgId, expectedItemHashes)) {
-          return reply.code(409).send({ error: 'The ask changed or closed. Refresh before replying.' });
+          return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
         }
         if (!messageId && isOvertaken(latest!)) return reply;
         if (!(prior ? reserveRequest(requestKey, { retryUncertain: true }) : reserveCardRequest(
@@ -3428,7 +3439,7 @@ export async function createApp(opts?: {
           !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes) ||
           !sameOwnDefaults(beforeDispatch.items, card.items, defaultsTaken)
         ) {
-          return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
+          return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
         }
         const lateNow = retry?.messageId ? null : overtaken(beforeDispatch!, body, pressMs, { presses: false });
         if (lateNow) return reply.code(409).send(lateNow);
@@ -3436,9 +3447,11 @@ export async function createApp(opts?: {
         if (!progress.ok) return reply.code(progress.status).send({ error: progress.error });
         composed.allResolved = progress.allResolved;
       }
-      // Of what the person typed beside their buttons a plan reads the lines for the items that nothing else answers.
-      if (body.toRead && !arrived) {
-        words = answers.begin(card, composed.message, new Date(pressMs).toISOString(), { closes: false, close: () => {} }, body.decisions.map(({ index }) => index));
+      // What the person typed beside their buttons is read for the items that nothing else answers. When T3 had the first try and
+      // the connection broke, nobody has read it yet.
+      if (body.toRead?.length && !(arrived && answers.hasRead(card, retry?.messageId ?? ids.messageId))) {
+        const pressed = card.items.map((_, index) => index).filter((index) => !body.toRead!.includes(index));
+        words = answers.begin(card, composed.message, new Date(pressMs).toISOString(), { closes: false, close: () => {} }, pressed);
       }
       if (source && !arrived) {
         const { words: message, bare, alike } = linkedAnswer(card, composed.message, body.decisions.map(({ index }) => index));
@@ -3599,7 +3612,7 @@ export async function createApp(opts?: {
       if (!card) return reply.code(404).send({ error: 'Card not found' });
       if (isHostAlert(card)) return reply.code(409).send(asksNothing);
       if (earlier && earlier.state !== 'absent') return arrived(earlier.sent);
-      if (changed()) return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
+      if (changed()) return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
       const source = linkedSource(card);
       const refused = source && refuseLinked(card, source, body);
       if (refused) return reply.code(409).send(refused);
@@ -3612,7 +3625,7 @@ export async function createApp(opts?: {
       ) {
         return reply
           .code(409)
-          .send({ error: 'This card updated with a newer ask; refresh before accepting defaults.' });
+          .send({ error: 'The agent asks something new on this card. Look at it before you send.' });
       }
       if (card.kind === 'outbound_draft' || card.kind === 'auth_grant' || Boolean(card.metadata?.t3RuntimeRequest)) {
         return reply
@@ -3641,7 +3654,7 @@ export async function createApp(opts?: {
           .map((_it, idx) => idx)
           .filter((idx) => !initialProgress.items[idx]);
         if (pendingIndices.length === 0) {
-          return reply.code(400).send({ error: 'All decision items on this card are already answered.' });
+          return reply.code(400).send({ error: 'Every question on this card is answered already.' });
         }
         const expectedByIdx = new Map(
           (body?.expectedItems ?? []).map((entry) => [entry.index, entry])
@@ -3668,18 +3681,18 @@ export async function createApp(opts?: {
           );
           if (changedItemIndices.includes(idx) && !hasCompleteExpectedSnapshot) {
             return reply.code(409).send({
-              error: `Item ${itemNum} changed since this card was loaded; refresh and review before taking defaults.`,
+              error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
             });
           }
           if (exp) {
             if (exp.expectedItemHash !== undefined && exp.expectedItemHash !== hashDecisionItem(item)) {
               return reply.code(409).send({
-                error: `Item ${itemNum} changed since you viewed it; refresh before taking defaults.`,
+                error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
             if (exp.expectedAsk !== undefined && exp.expectedAsk.trim() !== item.ask.trim()) {
               return reply.code(409).send({
-                error: `Item ${itemNum} changed since you viewed it; refresh before taking defaults.`,
+                error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
             if (
@@ -3687,7 +3700,7 @@ export async function createApp(opts?: {
               (exp.expectedContext ?? '').trim() !== (item.context ?? '').trim()
             ) {
               return reply.code(409).send({
-                error: `Item ${itemNum} context changed since you viewed it; refresh before taking defaults.`,
+                error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
             if (
@@ -3695,7 +3708,7 @@ export async function createApp(opts?: {
               exp.expectedDefaultAction.trim() !== item.defaultAction.trim()
             ) {
               return reply.code(409).send({
-                error: `Item ${itemNum} proposed default changed since you viewed it; refresh before taking defaults.`,
+                error: `The default of question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
           }
@@ -3785,7 +3798,7 @@ export async function createApp(opts?: {
           !sameRevisions(beforeDispatch) ||
           changed()
         ) {
-          return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
+          return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
         }
         const requestKey = clientRequestKey(ids.messageId, 'default', id);
         const named = goesByName(earlier, attempt);
@@ -3877,7 +3890,7 @@ export async function createApp(opts?: {
     }
     if (isClosed(body.status) && onlyClosesByItself(card)) return reply.code(409).send(staysOpen);
 
-    const { title } = body.status === 'done' ? contexts.dropHiddenTasks(card) : card;
+    const { title } = body.status === 'open' ? card : contexts.dropHiddenTasks(card);
     store.updateCardStatus(card.id, body.status, {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
       resolutionNote: body.note ?? null,
@@ -3944,7 +3957,7 @@ export async function createApp(opts?: {
 
   /** Moves cards as a person wants it, and says what brings them back. To call within a transaction, with `cardsMoved` after it. */
   function moveCards(ids: string[], to: CardStatus, snoozedUntil: string | null, note: string) {
-    if (to === 'done') for (const card of ids.flatMap((id) => store.getCardById(id) ?? [])) contexts.dropHiddenTasks(card);
+    if (to !== 'open') for (const card of ids.flatMap((id) => store.getCardById(id) ?? [])) contexts.dropHiddenTasks(card);
     const updated = store.batchUpdateCardStatus(ids, to, { snoozedUntil: to === 'snoozed' ? snoozedUntil : null, resolutionNote: note });
     store.movedByHand(updated.previousStates.filter((p) => isClosed(p.status) !== isClosed(to)).map((p) => p.id));
     return updated;
@@ -4161,10 +4174,10 @@ export async function createApp(opts?: {
       });
       return 'data' in answer ? answer.data : null;
     },
-    move: (cardId, { to, until, priority }, words) => {
+    move: (cardId, { to, until, priority }, words, seen) => {
       const card = store.getCardById(cardId);
-      // It closed by itself meanwhile, or the time it was put off until is over by now, as the words waited for a connection.
-      if (card?.status !== 'open' || (until && Date.parse(until) <= Date.now())) return { back: null, priority: null };
+      // It closed by itself meanwhile, it has other tasks by now, or the words waited for a connection until their time was over.
+      if (card?.status !== 'open' || cardRequests.areGone(card, seen) || (until && Date.parse(until) <= Date.now())) return { back: null, priority: null };
       const note = (what: Exclude<CardStatus, 'open'> | Priority, action: string, detail = words.slice(0, 240)) =>
         store.recordAudit({ action, targetType: 'card', targetId: cardId, summary: youAsked(what, card.title), detail });
       if (priority) {
@@ -4172,6 +4185,8 @@ export async function createApp(opts?: {
         note(priority, 'priority_change');
       }
       if (!to) return { back: null, priority };
+      // Nobody meant the tasks that came later. They get a card of their own.
+      if (seen && card.kind === 'tracker_triage') store.keepTrackerItems(cardId, cardRequests.tasksOn(card, seen).map(({ id }) => id));
       const { previousStates: [back] } = moveCards([cardId], to, until, to === 'hidden' ? 'hidden_by_operator' : 'marked_done_in_inbox');
       note(to, `card_${to}`, until ?? undefined);
       return { back, priority };

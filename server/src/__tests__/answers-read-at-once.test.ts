@@ -34,6 +34,10 @@ function about(inbox: Inbox, id: string) {
   /** Presses Defer on the first item and types this below, in one message. */
   const defersAndTypes = (note: string) => inbox.post(`${url}/decide`, { decisions: [{ index: 0, choice: 'hold', expectedAsk: now().items[0].ask }],
     note, clientRequestId: randomUUID(), expectedAskMessageId: now().askMessageId });
+  /** Presses these, one for each item by its number, and types `note` below, in one message. */
+  const pressAll = (choices: Record<number, object>, note = '', more: object = {}) => inbox.post(`${url}/decide`, {
+    decisions: Object.entries(choices).map(([number, choice]) => ({ index: Number(number) - 1, expectedAsk: now().items[Number(number) - 1].ask, ...choice })),
+    ...(note ? { note } : {}), clientRequestId: randomUUID(), expectedAskMessageId: now().askMessageId, waitedMs: 0, ...more });
   /** The card as a page gets it. */
   const shown = async () => (await inbox.app.inject('/api/snapshot')).json().cards.find((card: InboxCard) => card.id === id) as InboxCard;
   /** Undo, as the page sends it. */
@@ -43,11 +47,12 @@ function about(inbox: Inbox, id: string) {
   /** The day that the person gave each item, as its row says it. */
   const days = () => now().items.map(({ needed }) => (needed?.saidBy === 'person' ? needed.day : null));
   /** Gives an item its old day back, as the page asks for it. */
-  const undoMove = (index: number, over: object = {}) => {
+  const undoMove = async (index: number, over: object = {}) => {
     const { day, messageId } = now().items[index].needed ?? {};
-    return inbox.post(`${url}/undo-move`, { index, day, messageId, ...over });
+    const res = await inbox.app.inject({ method: 'POST', url: `${url}/undo-move`, payload: { index, day, messageId, ...over } });
+    return { status: res.statusCode, ...res.json() };
   };
-  return { id, now, answered, reply, press, defersAndTypes, shown, undo, closedBy, days, undoMove };
+  return { id, now, answered, reply, press, pressAll, defersAndTypes, shown, undo, closedBy, days, undoMove };
 }
 const soon = (check: () => void) => vi.waitFor(check, { timeout: 3000 });
 
@@ -179,14 +184,14 @@ describe('Lines with the numbers of the items', () => {
   it('count together with the buttons for other items, and more than one for the same item', async () => {
     const { t3, reads, defersAndTypes, now, answered } = await laptop(ASKED);
     expect(await defersAndTypes('2. yes\n3. later')).toMatchObject({ status: 200, allResolved: false });
-    expect(t3.answers()).toEqual([expect.stringMatching(/\n1\. Defer for now\. Do not act on this yet\.\n\n2\. yes\n3\. later$/)]);
+    expect(t3.answers()).toEqual([expect.stringMatching(/\n1\. Not now\. Do not act on this yet\.\n\n2\. yes\n3\. later$/)]);
     expect(answered()).toEqual([[2, 'override', 'yes']]);
     expect(await defersAndTypes('1. blue\n3. Tuesday\n4. no\n5. 12')).toMatchObject({ status: 200, allResolved: true });
     expect(t3.answers()[1]).toMatch(/\n\n1\. blue\n3\. Tuesday\n4\. no\n5\. 12$/);
-    expect(t3.answers()[1]).not.toContain('Defer');
+    expect(t3.answers()[1]).not.toContain('Not now');
     expect(now().status).toBe('done');
-    // Only a plan can say what "later" is.
-    expect(reads.asked.map(({ question }) => question.items.map(({ number }) => number))).toEqual([[1, 3, 4, 5]]);
+    // Only a plan can say what "later" is. Nobody has to read anything for the first item, which the button puts off.
+    expect(reads.asked.map(({ question }) => question.items.map(({ number }) => number))).toEqual([[3, 4, 5]]);
   });
 
   it('count more than a button also when they ask something or put the item off, and leave it open then', async () => {
@@ -201,7 +206,7 @@ describe('Lines with the numbers of the items', () => {
     expect([now().status, answered()]).toEqual(['open', []]);
     // Any other text says nothing against the button.
     expect(await approves('Take your time.\n1. blue')).toMatchObject({ status: 200, allResolved: false });
-    expect(t3.answers()[2]).toMatch(/\n1\. Override: red\n\nTake your time\.\n1\. blue$/);
+    expect(t3.answers()[2]).toMatch(/\n1\. Answer: red\n\nTake your time\.\n1\. blue$/);
     expect(answered()).toEqual([[1, 'override', 'red']]);
   });
 });
@@ -230,8 +235,8 @@ describe('An item that the person moves to another day', () => {
     expect(await undoMove(0)).toMatchObject({ status: 200, ok: true, snapshot: { cards: expect.any(Array) } });
     expect(days()).toEqual([null, TUESDAY, LAST]);
     expect(now().items[0]).toEqual(before.items[0]);
-    expect(now().dueAt).toBe(before.dueAt);
-    expect(await undoMove(0)).toMatchObject({ status: 409 });
+    expect(now().dueAt).toBe(today);
+    expect(await undoMove(0, { day: TUESDAY, messageId: t3.answerIds()[0] })).toMatchObject({ status: 409 });
     expect(t3.answers()).toHaveLength(1);
   });
 
@@ -245,7 +250,8 @@ describe('An item that the person moves to another day', () => {
     expect(now().items[0]).toMatchObject({ deadlineAt: at, deadlinePkt: expect.stringMatching(/ 09:30$/), needed: { at } });
     expect(await press(0, 'hold', 0)).toMatchObject({ status: 200 });
     expect(days()).toEqual([TUESDAY, null, null]);
-    expect(await press(0, 'override', 0)).toMatchObject({ status: 200 });
+    const { revisions } = now().metadata.answeredDecisions as StoredAnsweredDecisionsState;
+    expect(await press(0, 'override', 0, { expectedPriorAnsweredAt: revisions![0] })).toMatchObject({ status: 200 });
     expect(days()).toEqual([null, null, null]);
     expect(answered().map(([number]) => number)).toEqual([1, 2]);
   });
@@ -271,6 +277,61 @@ describe('An item that the person moves to another day', () => {
     await soon(() => expect(now().status).toBe('open'));
     expect(days()).toEqual([TUESDAY, null, null]);
     expect(answered().map(([number]) => number)).toEqual([2, 3]);
+  });
+
+  const PLANS = [['a plan can read', true], ['none can', false]] as const;
+
+  it.each(PLANS)('goes there by words without its number beside a button for another one, where %s', async (_plan, withPlan) => {
+    const { t3, inbox, reads, pressAll, now, days, answered } = await laptop(DUE, withPlan);
+    expect(await pressAll({ 1: { choice: 'done' } }, 'Move the others to Tuesday next week.')).toMatchObject({ status: 200, allResolved: false });
+    expect(t3.answers()).toEqual([expect.stringMatching(/\n1\. Done\.\n\nMove the others to Tuesday next week\.$/)]);
+    expect(reads.asked.map(({ question }) => question.items.map(({ number }) => number))).toEqual(withPlan ? [[2, 3]] : []);
+    const words = 'Move the others to Tuesday next week.';
+    if (withPlan) reads.says({}, { moved: { 2: { words, day: TUESDAY }, 3: { words, day: TUESDAY } } });
+    await soon(() => expect(days()).toEqual(withPlan ? [null, TUESDAY, TUESDAY] : [null, null, null]));
+    expect([now().status, answered().map(([number, by]) => [number, by])]).toEqual(['open', [[1, 'done']]]);
+    expect(inbox.answers.isPutOff(now())).toBe(true);
+  });
+
+  it('gets words beside a button read for what is still open, and for no more', async () => {
+    const { reads, pressAll, now, days, answered } = await laptop(DUE);
+    const asked = () => reads.asked.map(({ question }) => question.items.map(({ number }) => number));
+    expect(await pressAll({ 1: { choice: 'done' } }, 'And the hall is signed, thanks.')).toMatchObject({ status: 200, allResolved: false });
+    reads.says({ 2: 'the hall is signed' });
+    await soon(() => expect(answered().map(([number, by]) => [number, by])).toEqual([[1, 'done'], [2, 'words']]));
+    // What goes on Hold can get its day from the same message. Any other words are not for it.
+    expect(await pressAll({ 3: { choice: 'hold' } }, 'Take your time.')).toMatchObject({ status: 200 });
+    expect(asked()).toEqual([[2, 3]]);
+    const { revisions } = now().metadata.answeredDecisions as StoredAnsweredDecisionsState;
+    expect(await pressAll({ 3: { choice: 'hold', expectedPriorAnsweredAt: revisions![2] } }, 'Move it to Tuesday next week.')).toMatchObject({ status: 200 });
+    reads.says({}, { rest: 'unsure', moved: { 3: { words: 'Move it to Tuesday next week.', day: TUESDAY } } });
+    await soon(() => expect(days()).toEqual([null, null, TUESDAY]));
+    expect(asked()).toEqual([[2, 3], [2, 3]]);
+    // With the last answer nothing is left to be read.
+    expect(await pressAll({ 3: { choice: 'done', expectedPriorAnsweredAt: (now().metadata.answeredDecisions as StoredAnsweredDecisionsState).revisions![2] } }, 'That was all.'))
+      .toMatchObject({ status: 200, allResolved: true });
+    expect([now().status, reads.asked.length]).toEqual(['done', 2]);
+  });
+
+  it.each(PLANS)('goes there by an answer typed on the item itself, which stays open, where %s', async (_plan, withPlan) => {
+    const { t3, inbox, reads, pressAll, now, days, answered } = await laptop(DUE, withPlan);
+    const types = (overrideText: string, more: object = {}) => ({ choice: 'override', overrideText, ...more });
+    expect(await pressAll({ 1: types('Move to Tuesday next week'), 2: { choice: 'done' }, 3: types(`Move it to ${LAST}`) })).toMatchObject({ status: 200, allResolved: false });
+    // Every Dusk that reads the thread sees a move by its first word.
+    expect(t3.answers()[0].split('\n').slice(-3)).toEqual(['1. Move to Tuesday next week', '2. Done.', `3. Move it to ${LAST}`]);
+    expect(reads.asked.map(({ question }) => question.items.map(({ number }) => number))).toEqual(withPlan ? [[1, 3]] : []);
+    if (withPlan) reads.says({}, { moved: { 1: { words: 'Move to Tuesday next week', day: TUESDAY } } });
+    await soon(() => expect(days()).toEqual([withPlan ? TUESDAY : null, null, LAST]));
+    expect([now().status, answered().map(([number, by]) => [number, by])]).toEqual(['open', [[2, 'done']]]);
+    expect(inbox.answers.isPutOff(now())).toBe(true);
+    // It takes back an answer that the item had, and the card stays for it.
+    const revision = (index: number) => (now().metadata.answeredDecisions as StoredAnsweredDecisionsState).revisions![index];
+    expect(await pressAll({ 1: types('called them', { expectedPriorAnsweredAt: revision(0) }) })).toMatchObject({ status: 200, allResolved: false });
+    expect(await pressAll({ 1: types('Please move it to Tuesday next week.', { expectedPriorAnsweredAt: revision(0) }), 3: { choice: 'done', expectedPriorAnsweredAt: revision(2) } }))
+      .toMatchObject({ status: 200, allResolved: false });
+    if (withPlan) reads.says({}, { moved: { 1: { words: 'Please move it to Tuesday next week.', day: TUESDAY } } });
+    await soon(() => expect(days()).toEqual([withPlan ? TUESDAY : null, null, null]));
+    expect([now().status, answered().map(([number]) => number)]).toEqual(['open', [2, 3]]);
   });
 
   it('stays for a card with one item too, where the word rules would close it', async () => {
@@ -317,7 +378,7 @@ describe('The person goes on while their words are read, or after they closed th
     await reply('all of it, I am signed in too', { markDone: false });
     reads.says({ 1: 'all of it', 2: 'all of it', 3: 'I am signed in too' });
     await soon(() => expect(now().status).toBe('done'));
-    const refused = { status: 409, error: expect.stringContaining('You wrote “all of it” about item 2') };
+    const refused = { status: 409, error: expect.stringContaining('You wrote “all of it” about question 2') };
     // It waited on a phone since before they wrote, or nobody knows since when.
     expect(await press(1, 'override', 30_000)).toMatchObject(refused);
     expect(await press(1, 'override')).toMatchObject(refused);
@@ -393,6 +454,15 @@ describe('The person goes on while their words are read, or after they closed th
     expect(t3.answers()).toHaveLength(3);
   });
 
+  it('leaves alone what they had pressed when a question back opens the card without a plan', async () => {
+    const { reply, press, now, answered } = await laptop({}, false);
+    expect(await press(0, 'override', 0)).toMatchObject({ status: 200, allResolved: false });
+    expect(await reply('2. yes\n3. done')).toMatchObject({ status: 200, keptOpen: true });
+    await soon(() => expect(now().status).toBe('done'));
+    await reply('wait, what does B cost?');
+    expect([now().status, answered()]).toEqual(['open', [[1, 'override', 'no']]]);
+  });
+
   it('opens a card that words have just closed when an item goes on Hold', async () => {
     const { inbox, t3, reads, reply, press, answered, now, shown, closedBy } = await laptop();
     await reply('all of it, I am signed in too', { markDone: false });
@@ -427,10 +497,10 @@ describe('The person goes on while their words are read, or after they closed th
 describe('A card of a linked computer', () => {
   const ASKS = ['The contract is ready.', '', 'NEEDS YOU', 'Needs operator: 1. Accept A, B and C 2. Send it to Dana Reyes? 3. Sign in to the shop once',
     'Default: 1. none 2. I keep it 3. none'].join('\n');
-  async function studio(asks = ASKS, count = 3) {
+  async function studio(asks = ASKS, count = 3, withPlan = true) {
     const t3 = await fakeT3('studio', '', asks);
     const reads = plan();
-    const inbox = await startInbox(t3, { readAnswer: reads.readAnswer });
+    const inbox = await startInbox(t3, withPlan ? { readAnswer: reads.readAnswer } : {});
     const card = await vi.waitFor(() => {
       const found = inbox.store.getCardByAsk('@studio/thread-1', t3.askId);
       expect(found?.items).toHaveLength(count);
@@ -493,6 +563,26 @@ describe('A card of a linked computer', () => {
     await inbox.shows(TASKS[0]);
   });
 
+  it.each(['Undo of its moves', 'an answer to one of its items'])('keeps it next to a newer ask after %s', async (what) => {
+    const { t3, inbox, reads, defersAndTypes, now, days, undoMove, press, answered } = await studio(numbered(TASKS), 3);
+    await inbox.shows(TASKS[0]);
+    await defersAndTypes(MOVED.join('\n'));
+    reads.says({}, { moved: TO_TUESDAY });
+    await soon(() => expect(days()).toEqual([TUESDAY, TUESDAY, LAST]));
+    t3.agent(numbered(['Pick a colour', 'Pick a day']));
+    await vi.waitFor(async () => expect((await inbox.linked()).sort()).toEqual([TASKS[0], 'Pick a colour'].sort()), { timeout: 5000 });
+    if (what === 'Undo of its moves') for (const index of [0, 1, 2]) expect(await undoMove(index)).toMatchObject({ status: 200 });
+    else expect(await press(0, 'override')).toMatchObject({ status: 200, allResolved: false });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    t3.agent('One moment.');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect([now().status, answered().map(([number]) => number)]).toEqual(['open', what === 'Undo of its moves' ? [] : [1]]);
+    expect(await inbox.linked()).toHaveLength(2);
+    // What is still open in it is asked once more, so the newer ask takes its place.
+    t3.agent(numbered(['Pick a size', ...TASKS]));
+    await vi.waitFor(() => expect(now().status).toBe('done'), { timeout: 5000 });
+  });
+
   it('opens it again, on the link too, for a question back after the words that closed it', async () => {
     const { t3, inbox, reads, reply, now, answered } = await studio();
     await reply('all of it, I am signed in too', { markDone: false });
@@ -552,6 +642,50 @@ describe('A card of a linked computer', () => {
     expect(t3.answers()).toHaveLength(1);
     reads.says({ 1: 'accept on all' });
     await soon(() => expect(answered()).toEqual([[1, 'words', 'accept on all']]));
+  });
+
+  it.each([
+    ['a line beside a button', { choice: 'hold' }, '1. Move to Tuesday next week.'],
+    ['words without a number beside a button', { choice: 'hold' }, 'Move the first one to Tuesday next week.'],
+    ['an answer typed on the item', { choice: 'override', overrideText: 'Move to Tuesday next week.' }, ''],
+  ])('reads %s that T3 had when the connection broke', async (_what, choice, note) => {
+    const { t3, inbox, reads, id, now, days } = await studio();
+    const pressed = { decisions: [{ index: 0, expectedAsk: now().items[0].ask, ...choice }], ...(note ? { note } : {}),
+      clientRequestId: randomUUID(), expectedAskMessageId: now().askMessageId };
+    const since = Date.now();
+    const press = () => inbox.post(`/api/cards/${encodeURIComponent(id)}/decide`, { ...pressed, waitedMs: Date.now() - since });
+    t3.state.next = 'answer lost';
+    expect(await press()).toMatchObject({ status: 503, mayHaveArrived: true });
+    await inbox.online();
+    expect(await press()).toMatchObject({ status: 200, allResolved: false });
+    expect(t3.answers()).toHaveLength(1);
+    reads.says({}, { moved: { 1: { words: note.replace('1. ', '') || 'Move to Tuesday next week.', day: TUESDAY } } });
+    await soon(() => expect(days()[0]).toBe(TUESDAY));
+    // A page that asks again gets the same answer, and nobody reads it twice.
+    const read = reads.asked.length;
+    expect(await press()).toMatchObject({ status: 200 });
+    expect([t3.answers().length, reads.asked.length, days()[0]]).toEqual([1, read, TUESDAY]);
+  });
+
+  it.each([
+    ['beside a button, without a number', { 1: { choice: 'done' } }, 'Move the others to Tuesday next week.', true],
+    ['beside a button, without a number, and no plan can read them', { 1: { choice: 'done' } }, 'Move the others to Tuesday next week.', false],
+    ['typed on the items themselves', { 1: { choice: 'done' }, 2: { choice: 'override', overrideText: 'Move to Tuesday next week' },
+      3: { choice: 'override', overrideText: 'Move to Tuesday next week' } }, '', true],
+    ['typed on the items themselves, and no plan can read them', { 1: { choice: 'done' }, 2: { choice: 'override', overrideText: 'Move to Tuesday next week' },
+      3: { choice: 'override', overrideText: 'Move to Tuesday next week' } }, '', false],
+  ])('stays next to a newer ask for moves %s', async (_how, choices, note, withPlan) => {
+    const { t3, inbox, reads, pressAll, now, days, answered } = await studio(numbered(TASKS), 3, withPlan);
+    await inbox.shows(TASKS[0]);
+    expect(await pressAll(choices, note)).toMatchObject({ status: 200, allResolved: false });
+    const words = note || 'Move to Tuesday next week';
+    if (withPlan) reads.says({}, { moved: { 2: { words, day: TUESDAY }, 3: { words, day: TUESDAY } } });
+    await soon(() => expect(days()).toEqual(withPlan ? [null, TUESDAY, TUESDAY] : [null, null, null]));
+    t3.agent(numbered(['Pick a colour', 'Pick a day']));
+    await vi.waitFor(async () => expect((await inbox.linked()).sort()).toEqual(['Pick a colour', TASKS[1]].sort()), { timeout: 5000 });
+    t3.agent('One moment.');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect([now().status, answered().map(([number]) => number)]).toEqual(['open', [1]]);
   });
 
   it('sends no answer that waited after newer words', async () => {

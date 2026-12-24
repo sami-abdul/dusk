@@ -1,13 +1,12 @@
 import { proposedDefaultAction } from '@dusk/shared/decision-policy';
-import { namesDay, parseDeadlineToIso } from '../collectors/deadlines.js';
+import { movesAway, namesDay, NUMBERED_LINE } from '@dusk/shared/moves';
+import { parseDeadlineToIso } from '../collectors/deadlines.js';
 import { isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
 import { personClock, personToday } from '../person-time.js';
-import { DEFERS, extractDecisionProgress, hashDecisionItem, isDecisionItemSensitive, type DecisionRequestPayload } from '../services/decisions.js';
+import { DEFERS, extractDecisionProgress, hashDecisionItem, isDecisionItemSensitive, isHold, type DecisionRequestPayload } from '../services/decisions.js';
 import type { InboxCard } from '../types.js';
 import { itemsOf, laterDay, ownWords, safeWords, saysAll, type AskItem } from './question.js';
 
-/** The number of an item, and what the person says of it: "2. no", "2) no", "2: no" or "2 - no". */
-const LINE = /^(\d{1,3})(?:[.):]| [-\u2013\u2014](?= ))(?:\s+|(?=[a-z]))(\S.*)$/i;
 /** Another number begins further on in the line, as in "1. yes 2. no". The day in "Move to Dec 31." does not. */
 const ANOTHER = /(?:^|\s)\d{1,3}[.):](?=\s+\S|[a-z])/i;
 /** More than this in one line is no plain answer. */
@@ -32,20 +31,14 @@ const ASKS_LEAVE = /\b(?:may|shall|should|can|could) (?:i|we)\b.*\?/i;
 const ASKS_THEM = /\b(?:can|could|would|will) you\b|\bplease\b/i;
 /** Says what shall become of something that only the person can do. */
 const ORDERS = /^(?:please )?(?:cancel|drop|forget|leave|remove|do not|don'?t|stop|use|take)\b/i;
-const MOVES = /^(?:please )?(?:move|shift|push|reschedule)\b/i;
-/** The same with a day alone behind it. */
+/** Moves something to a day, and says nothing else. */
 const MOVES_TO = /^(?:please )?(?:move|shift|push|reschedule)(?: (?:it|this|that|these|them|both|all))? (?:to|until|till) (\S.{2,30}?)[\s.!]*$/i;
-
-/** Whether somebody writes that a thing shall move to another day. The word rules never take that for the answer. */
-export const movesAway = (text: string): boolean => MOVES.test(text.trim()) && namesDay(text);
 
 export interface NumberedAnswers {
   /** By the index of the item, the words that answer it. */
   settled: Map<number, string>;
-  /** The items whose line moves them to an exact date, such as "Move to 31 Dec.", for when no plan can tell more of it. */
-  moved: Map<number, { words: string; day: string; time: string | null }>;
-  /** A line moves its item, to whatever day. */
-  hasMove: boolean;
+  /** The items whose line moves them, with the day of an exact date such as "Move to 31 Dec.". Only a plan can tell any other. */
+  moved: Map<number, { words: string; day?: string; time?: string | null }>;
   /** The items whose line asks something or puts them off, also to another day. */
   leftOpen: number[];
   /** Those of them that have only what Hold writes, as on a card of the same ask on another computer. */
@@ -61,8 +54,8 @@ export interface NumberedAnswers {
 function linesOf(text: string): Map<number, string> | null {
   const lines = new Map<number, string>();
   for (const line of text.split(/\r?\n/).map((one) => one.trim()).filter(Boolean)) {
-    const [, number, words] = LINE.exec(line) ?? [];
-    if (!number || (lines.get(Number(number)) ?? DEFERS) !== DEFERS) return null;
+    const [, number, words] = NUMBERED_LINE.exec(line) ?? [];
+    if (!number || !isHold(lines.get(Number(number)) ?? DEFERS)) return null;
     lines.set(Number(number), words);
   }
   return lines.size ? lines : null;
@@ -81,16 +74,14 @@ export function numberedAnswers(ask: Pick<InboxCard, 'kind' | 'items' | 'summary
   // Whoever moves the only thing there is needs no number for it.
   const lines = linesOf(own) ?? (!others.length && movesAway(own) && !own.includes('\n') ? new Map([[only, own]]) : null);
   if (!lines || [...lines.keys()].some((number) => !items.has(number))) return null;
-  const said: NumberedAnswers = { settled: new Map(), moved: new Map(), hasMove: false, leftOpen: [], held: [], isWhole: false };
+  const said: NumberedAnswers = { settled: new Map(), moved: new Map(), leftOpen: [], held: [], isWhole: false };
   for (const [number, words] of lines) {
     const item = items.get(number)!;
     const isMove = movesAway(words);
-    if (words === DEFERS) said.held.push(item.index);
+    if (isHold(words)) said.held.push(item.index);
     if (!isMove && isAnswer(item, words, isTheirs(ask, item))) said.settled.set(item.index, safeWords(words));
-    else if (isMove || words === DEFERS || words.includes('?') || isGeneralFollowUp(words) || namesDay(words)) said.leftOpen.push(item.index);
-    said.hasMove ||= isMove;
-    const later = isMove ? exactDay(words, writtenAt) : null;
-    if (later) said.moved.set(item.index, { words: safeWords(words), ...later });
+    else if (isMove || isHold(words) || words.includes('?') || isGeneralFollowUp(words) || namesDay(words)) said.leftOpen.push(item.index);
+    if (isMove) said.moved.set(item.index, { words: safeWords(words), ...exactDay(words, writtenAt) });
   }
   said.isWhole = said.settled.size + said.held.length === lines.size;
   return said;
@@ -107,20 +98,28 @@ function exactDay(words: string, writtenAt: string): { day: string; time: string
 }
 
 /**
- * Buttons that go out together with a text in which the person answered items by their numbers. Such a line is an answer like
- * one that they typed on the item itself, and it counts more than a button for the same item, also when it asks something or
- * puts the item off. The text goes out as it is.
+ * Buttons that go out together with a text. A line in it with the number of an item is an answer like one that the person typed on
+ * the item itself, and it counts more than a button for the same item, also when it asks something or puts the item off. Any other
+ * words are read for the items that the buttons leave open. What the person typed on an item to move it to another day is no
+ * answer to it. The text goes out as it is.
  */
-export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'typed' | 'toRead'> {
-  const said = payload.note && card.items.length ? numberedAnswers(card, payload.note) : null;
-  if (!said) return payload;
+export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'typed' | 'moved' | 'toRead'> {
+  const note = (payload.note ?? '').trim();
+  const said = note && card.items.length ? numberedAnswers(card, note) : null;
   const changed = new Set(Array.isArray(card.metadata.changedItemIndices) ? card.metadata.changedItemIndices as unknown[] : []);
-  const typed = [...said.settled].filter(([index]) => !changed.has(index));
-  const { revisions } = extractDecisionProgress(card);
+  const typed = [...said?.settled ?? []].filter(([index]) => !changed.has(index));
+  const { items: answered, revisions } = extractDecisionProgress(card);
   const indices = typed.map(([index]) => index);
+  const pressed = payload.decisions.filter(({ index }) => !indices.includes(index) && !said?.leftOpen.includes(index));
+  const moved = pressed.filter(({ choice, overrideText }) => choice === 'override' && movesAway(overrideText ?? '')).map(({ index }) => index);
+  // One that the person puts on Hold, or wants to do first, can get its day from words that move something.
+  const waits = movesAway(note) ? pressed.filter(({ choice, awaitOperator }) => choice === 'hold' || awaitOperator).map(({ index }) => index) : [];
+  const isOver = new Set([...indices, ...pressed.map(({ index }) => index).filter((index) => !moved.includes(index) && !waits.includes(index))]);
+  const open = card.items.map((_, index) => index).filter((index) => !isOver.has(index));
+  const isRead = moved.length > 0 || (said ? !said.isWhole : note !== '' && open.some((index) => !answered[index]));
   return {
-    ...payload, typed: indices, toRead: !said.isWhole,
-    decisions: [...payload.decisions.filter(({ index }) => !indices.includes(index) && !said.leftOpen.includes(index)), ...typed.map(([index, overrideText]) => ({
+    ...payload, typed: indices, moved, toRead: isRead ? open : [],
+    decisions: [...pressed, ...typed.map(([index, overrideText]) => ({
       index, choice: 'override' as const, overrideText, expectedItemHash: hashDecisionItem(card.items[index]), expectedPriorAnsweredAt: revisions[index] ?? null,
     }))],
   };

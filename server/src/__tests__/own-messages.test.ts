@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { classifyStoredCommsItem, collectVaultComms, withOwnMessages } from '../collectors/comms.js';
+import { classifyStoredCommsItem, collectVaultComms, isOperatorSender, withOwnMessages } from '../collectors/comms.js';
 import { signedInAs, WhoIsMe } from '../comms/me.js';
 import { markOwnMessages, namesOf, type Me, type Who } from '../comms/own-messages.js';
 import { apiKeyVerdict, mailboxOwner } from '../connectors/api-keys.js';
@@ -55,6 +55,17 @@ describe('whose message it is', () => {
     expect(theirs([own, say('Robin Hale Moreno')])).toEqual(['Robin Hale']);
     // A file that calls the person "You" does so everywhere. The other one is a relative.
     expect(theirs([say('You', 'Hi', { isOperator: true }), say('Robin Hale Moreno')])).toEqual(['You']);
+  });
+
+  it('tells the person from somebody whose name differs only by a number', () => {
+    const who = known({ operatorNames: ['me', 'you', 'Building Site 12'] });
+    expect(theirs([say('Building Site 14'), say('Building Site (12)')], who)).toEqual(['Building Site (12)']);
+    // A longer name can be theirs, and a number makes it somebody else's.
+    expect(theirs([say('Robin Hale 2')])).toEqual([]);
+    expect(theirs([say('Robin Hale 2'), say('Robin Hale Moreno')])).toEqual(['Robin Hale Moreno']);
+    // So does the reader of a log, which knows a label by its brackets.
+    const labelled = ['Robin Hale (Design)', 'Robin Hale [ext]', 'Robin Hale (+49 170 0000001)', 'Robin Hale (14:30)', 'Robin Hale (17.12.)'];
+    expect([...labelled, 'Robin Hale (2)', 'Robin Hale [2]'].filter((sender) => isOperatorSender(sender, ['Robin Hale']))).toEqual(labelled);
   });
 
   it('takes a longer name for nobody on a mail, which has an address and comes alone', () => {
@@ -155,6 +166,9 @@ describe('a message in a group that is for somebody else', () => {
       expect(waits('Riley, can you send the design to the boss?', who)).toBe(false);
     }
     expect(waits('Riley, kannst du den Plan von Dana schicken?', learned(['Robin von Hale']))).toBe(false);
+    // A number is a part of the name, and stands in many other sentences.
+    const office = learned([], 'Building Site (120)');
+    expect(['Riley, can you send 120 of them?', 'Riley and Building Site 120, can you send the plan?'].map((text) => waits(text, office))).toEqual([false, true]);
   });
 });
 
@@ -222,6 +236,17 @@ describe('what is stored', () => {
     expect(repair).not.toHaveBeenCalled();
     me.say('Dana Reyes', null);
     expect(repair).not.toHaveBeenCalled();
+  });
+
+  it('gives a message back that an older version took for theirs, because the names differ only by a number', () => {
+    const store = new Store(':memory:');
+    const who = config({ operatorNames: ['Building Site 12'], me: nobody });
+    const taken = conversation([say('Building Site 14', 'Can you send the plan?', { isOperator: true, knownBy: 'name' })], { channel: 'WhatsApp', state: 'waiting', direction: 'waiting_external', waitReason: 'operator_replied' });
+    store.upsertCommsItem(taken);
+    // What the version before this one wrote down once it had marked everything.
+    store.setMeta('comms_marked_for', JSON.stringify([1, who.operatorNames, who.operatorEmail, nobody]));
+    new WhoIsMe(store, who, () => []).refresh();
+    expect(store.getCommsById(taken.id)).toMatchObject({ state: 'needs_reply', messages: [{ isOperator: false }] });
   });
 
   it('keeps an answered question settled when the newest message turns out to be their own', () => {

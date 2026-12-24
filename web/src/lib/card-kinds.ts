@@ -1,30 +1,56 @@
-import {
-  AlertTriangle,
-  GitPullRequest,
-  KeyRound,
-  Layers,
-  Link2,
-  Mail,
-  ShieldAlert,
-  Sparkles,
-  type LucideIcon,
-} from 'lucide-react';
 import { isHostAlert } from '@dusk/shared';
+import { takesRequest } from '@dusk/shared/card-requests';
 import { plainWords } from '@dusk/shared/markdown';
 import type { InboxCard } from '@/lib/types';
 import type { Tone } from '@/components/ToneBadge';
 import { getRemainingDecisionItems, type UrgencyLevel } from '@/lib/urgency';
 
-export const KIND_META: Record<InboxCard['kind'], { label: string; icon: LucideIcon }> = {
-  decision: { label: 'Decision', icon: Sparkles },
-  outbound_draft: { label: 'Client draft', icon: Mail },
-  auth_grant: { label: 'Sign-in or grant', icon: KeyRound },
-  pr_review: { label: 'PR review', icon: GitPullRequest },
-  connector_alert: { label: 'Connector alert', icon: ShieldAlert },
-  tracker_triage: { label: 'Tracker triage', icon: Layers },
-  failed_run: { label: 'Failed run', icon: AlertTriangle },
-  linked_item: { label: 'Linked account', icon: Link2 },
+export const KIND_WORDS: Record<InboxCard['kind'], string> = {
+  decision: 'Question',
+  outbound_draft: 'Draft to send',
+  auth_grant: 'Sign-in or access',
+  pr_review: 'Pull request',
+  connector_alert: 'Alert',
+  tracker_triage: 'Due items',
+  failed_run: 'Failed run',
+  linked_item: 'Linked account',
 };
+const PULL_REQUEST = /\bpull requests?\b|\bmerge requests?\b|\bprs?\b|\/pull\/\d/i;
+/** Code hosts are places one is on. Every other service is one a person is in. */
+const ON_IT = new Set(['GitHub', 'GitLab']);
+
+export interface CardFace {
+  /** What the card is, in plain words. */
+  kind: string;
+  /**
+   * Whether an agent waits behind the card. Only an agent reads an answer, and only an agent can use a tool, so without
+   * one the card has no questions to decide and no tip to connect something.
+   */
+  agent: boolean;
+  /** Whether the card has a box: its agent reads what is typed there, or one starts with it. */
+  box: boolean;
+  /** Where the link of the card leads while that is not a thread in T3: "on GitHub", "in Linear". */
+  place: string | null;
+}
+
+/** What a card is and has, for every part of the page that shows one. */
+export function cardFace(
+  card: Pick<InboxCard, 'kind' | 'source' | 'threadId' | 'channel' | 'summary' | 'items' | 'metadata'>
+): CardFace {
+  const service = card.kind === 'linked_item' ? card.channel : null;
+  const request = card.metadata.t3RuntimeRequest as { type?: string } | undefined;
+  const asked = [card.summary, ...card.items.map(({ ask }) => ask)].join('\n');
+  return {
+    kind: isHostAlert(card) ? KIND_WORDS.connector_alert
+      : request?.type === 'approval_request' ? 'Approval'
+        // Its kind also covers merges and deploys that name no pull request.
+        : card.kind === 'pr_review' && !PULL_REQUEST.test(asked) ? KIND_WORDS.decision
+          : service ?? KIND_WORDS[card.kind],
+    agent: card.threadId !== null,
+    box: card.threadId !== null || takesRequest(card),
+    place: service && card.threadId === null ? `${ON_IT.has(service) ? 'on' : 'in'} ${service}` : null,
+  };
+}
 
 /** The line a card is known by: the ask's summary (preferring remaining open items after partial answers), or the title for system cards. */
 export function cardHeadline(
@@ -47,8 +73,8 @@ export function cardHeadline(
 }
 
 /** Who the card is from, as the queue and the detail header show it. An agent can name its thread with marks. */
-export function cardSource(card: Pick<InboxCard, 'kind' | 'sender' | 'threadTitle'>): string {
-  return plainWords(card.sender ?? card.threadTitle ?? KIND_META[card.kind].label);
+export function cardSource(card: Parameters<typeof cardFace>[0] & Pick<InboxCard, 'sender' | 'threadTitle'>): string {
+  return plainWords(card.sender ?? card.threadTitle ?? cardFace(card).kind);
 }
 
 export const URGENCY_TONE: Record<UrgencyLevel, Tone> = {

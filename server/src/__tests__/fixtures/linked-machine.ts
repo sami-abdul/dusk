@@ -71,6 +71,7 @@ export const listed = (id: string, title: string, extra: Record<string, unknown>
   modelSelection: { instanceId: 'claudeAgent', model: 'model-1' }, runtimeMode: 'full-access', interactionMode: 'default',
   lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id }, forkedFrom: null,
   latestRunId: `run:${id}:1`, latestRunStartedAt: at(0), latestRunCompletedAt: at(1), activeRunId: null, status: 'completed',
+  lastError: null, lastErrorClass: null, lastErrorCode: null, usageLimitResetAt: null, limitRecovery: null,
   pendingRuntimeRequest: null, latestVisibleMessage: null, latestUserMessageAt: at(0), latestUserAuthoredMessageAt: at(0),
   itemCount: 2, createdAt: at(0), updatedAt: at(1), archivedAt: null, settledOverride: null, settledAt: null, unsettledAt: null,
   snoozedUntil: null, deletedAt: null, ...extra,
@@ -111,6 +112,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     leavesOut: false, failEntries: 0,
     /** A thread's own list of its runs, when it says more than the thread's row. */
     runs: new Map<string, Run[]>(),
+    /** What went wrong in a thread, which T3 lists for who begins to follow it. */
+    wentWrong: new Map<string, object[]>(),
     /** How many commands an agent ran after a message, by the message's ID. */
     work: new Map<string, number>(),
     /** How many entries of a thread, commands and all, T3 has in its newest part and looks through for one before. */
@@ -305,7 +308,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         if (state.slowToTell) return;
         return void chunk(payload.threadId, { kind: 'snapshot', snapshotSequence: state.sequence,
           projection: { ...projection(payload.threadId), turnItems: [
-            ...asked.get(payload.threadId) ?? [], ...(state.leavesOut ? [] : [wanted.get(payload.threadId)].filter((one) => one !== undefined))] } });
+            ...asked.get(payload.threadId) ?? [], ...state.wentWrong.get(payload.threadId) ?? [],
+            ...(state.leavesOut ? [] : [wanted.get(payload.threadId)].filter((one) => one !== undefined))] } });
       }
       if (tag === 'orchestration.getThreadProjection') {
         state.reads.push(payload.threadId);

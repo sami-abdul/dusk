@@ -51,6 +51,8 @@ export interface Outgoing {
   againAt?: number;
   /** Why the last try did not bring it to T3. */
   reason?: string;
+  /** The same words would be refused again. It goes out no more, and the person can take them back to change them. */
+  needsEdit?: boolean;
   /** What came after the draft that it is about. It stopped, so the card can ask whether it still goes out. */
   later?: DraftLaterActivity;
   /** The newest one of these that the person knows of, as T3 names it. */
@@ -58,7 +60,7 @@ export interface Outgoing {
 }
 
 /** What words for an agent are for, when it asks nothing. They stay in one row, whatever becomes of the tasks on the card. */
-const NO_ASK = '/';
+export const NO_ASK = '/';
 
 /** What an open card asks now. The words belong to it, because an agent can change them under one ID. */
 export const askOf = (card: InboxCard): string =>

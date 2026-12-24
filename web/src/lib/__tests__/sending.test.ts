@@ -260,12 +260,26 @@ describe('a message from the Inbox', () => {
       await pass();
     }
     expect(page.toast.success.mock.calls.map(([, more]) => more?.description)).toEqual([
-      'This card stays open.', '1 item is still open on this card.', '2 items are still open on this card.',
+      'This card stays open.', '1 question is still open on this card.', '2 questions are still open on this card.',
     ]);
   });
 
+  it('that starts an agent around midnight leads to the card of the next day, which has it too', async () => {
+    const page = await openWindow();
+    answers = [({ clientRequestId }) => {
+      request = { press: clientRequestId, machine: 'Laptop', project: 'Shop' };
+      openCards = ['card', 'tomorrow'];
+      const snapshot = state();
+      snapshot.cards[0].status = 'done';
+      return Response.json({ ok: true, messageId: 'message-1', askSuperseded: false, snapshot });
+    }];
+    write(page, 'Close them');
+    await pass();
+    expect(page.toast.success.mock.calls).toEqual([['An agent works on it', { cardId: 'tomorrow', cardTitle: 'Alpha', description: 'On Laptop, in Shop.' }]]);
+  });
+
   it('that starts an agent says where it works, and what became of the words when none started', async () => {
-    const start: Partial<Outgoing> = { machine: null, request: { to: 'reply', message: 'Close them', options: { expectedAskMessageId: null, start: { environmentId: 'laptop', projectId: 'shop' }, tasks: ['one'] } } };
+    const start: Partial<Outgoing> = { machine: null, ask: '/', request: { to: 'reply', message: 'Close them', options: { expectedAskMessageId: null, start: { environmentId: 'laptop', projectId: 'shop' }, tasks: ['one'] } } };
     openCards = ['card'];
     const page = await openWindow();
     answers = [({ clientRequestId }) => {
@@ -302,8 +316,9 @@ describe('a message from the Inbox', () => {
       return page.sayMoved.mock.lastCall!.at(-1);
     };
     const due = { kind: 'tracker_triage', metadata: { trackerItemIds: ['a', 'b'] } };
-    const [linear, plane] = [{ id: 'a', source: 'linear' }, { id: 'b', source: 'plane' }];
-    expect(await says(null, due, [linear, { ...linear, id: 'b' }, { id: 'c', source: 'plane' }])).toBe('The tasks stay as they are in Linear.');
+    const task = (id: string, source: string) => ({ id, source, workspace: 'w', ownerBucket: 'me', dueDate: '2026-01-01', isOverdue: false, isDueToday: true, priority: 'normal' });
+    const [linear, plane] = [task('a', 'linear'), task('b', 'plane')];
+    expect(await says(null, due, [linear, task('b', 'linear'), task('c', 'plane')])).toBe('The tasks stay as they are in Linear.');
     expect(await says(null, due, [linear, plane])).toBe('The tasks stay as they are in Linear and Plane.');
     // A review has no tasks, so there is nothing more to say.
     expect(await says(null, { kind: 'linked_item' })).toBeFalsy();
@@ -372,6 +387,17 @@ describe('a message from the Inbox', () => {
     await pass(60_000);
     // Nothing of what is in the box again went out by itself.
     expect(words()).not.toContain('And bold');
+  });
+
+  it('that got no answer was not sent all the same, once the server knows that nothing of it went out', async () => {
+    answers = [() => 'broken', () => refused('The tasks on this card changed meanwhile.', 409, { mayHaveArrived: false })];
+    const page = await openWindow();
+    write(page, 'Red');
+    await pass();
+    expect(page.outgoing()).toMatchObject([{ mayHaveArrived: true, stopped: false }]);
+    await pass(60_000);
+    expect(page.outgoing()).toMatchObject([{ mayHaveArrived: false, stopped: true }]);
+    expect(page.toast.error.mock.calls[0][0]).toBe('Your reply was not sent');
   });
 
   it('that may have arrived goes out again only by the person, who looked', async () => {

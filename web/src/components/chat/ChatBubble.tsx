@@ -198,7 +198,7 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
 
         {children ?? (
           <div className={cn('relative', folded && 'max-h-[294px] overflow-hidden')} data-folded={folded || undefined}>
-            <RichContent content={text} />
+            <RichContent content={text} asWritten={message.asWritten} />
             {folded && (
               <div
                 aria-hidden

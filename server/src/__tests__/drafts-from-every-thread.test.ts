@@ -715,7 +715,7 @@ describe('One draft', () => {
     note(d, (await waiting(d))[0], 'Say Tuesday');
     goesOn(['user', 'Revise it: say Tuesday'], ['assistant', draft('Dana Reyes', 'Hi Dana, shall we talk on Tuesday?')]);
     expect(await answer(0, 'Not this week.')).toMatchObject({ status: 409,
-      body: { error: 'The ask changed or closed in T3 before dispatch. Refresh first.' } });
+      body: { error: 'This question changed or was closed meanwhile. Look at it again before you send.' } });
     expect(studio.state.answers).toEqual([]);
   });
 

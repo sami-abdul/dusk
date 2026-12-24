@@ -18,8 +18,8 @@ export function AnswerInComms({ card, typed, onForget, onOpenComms }: {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span>Your answer goes to {who}{card.channel && card.channel !== who ? ` in ${card.channel}` : ''}.</span>
         {onOpenComms && typeof commsId === 'string' && (
-          <Button type="button" size="compact" variant="secondary" onClick={() => onOpenComms(commsId)}>
-            Answer in Comms
+          <Button type="button" size="compact" variant="secondary" className="pointer-coarse:h-11" onClick={() => onOpenComms(commsId)}>
+            Reply in Comms
           </Button>
         )}
       </div>

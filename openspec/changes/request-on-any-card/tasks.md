@@ -4,7 +4,7 @@
 - [x] 1.2 Keep a request with its text, and start its thread once for each press
 - [x] 1.3 Send more words to that thread, with the tasks that came since
 - [x] 1.4 Show the card with its thread, how the agent stands and what it asks
-- [x] 1.5 Read the tool again when the agent stops, and give a request under way to the next day's card
+- [x] 1.5 Read the tool again when the agent stops, and show an agent under way on each card with a task of it
 - [x] 1.6 Name the machine and the project where a request would start
 
 ## 2. Page

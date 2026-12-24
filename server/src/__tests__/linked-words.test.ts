@@ -52,7 +52,7 @@ function thread(id = 'shop') {
     /** Sends the row of the list, as T3 does after each step. */
     lists: () => send({ type: 'thread.updated', thread: row() }),
     /** Sends the thread whole, as T3 does when Dusk reads it. */
-    shows: (all = messages) => send({ type: 'projection', threadId: id, projection: { messages: all, runs, runtimeRequests: [], turnItems: [] } }),
+    shows: (all = messages) => send({ type: 'projection', threadId: id, projection: { messages: all, runs, runtimeRequests: [] } }),
     snapshot: () => ({ type: 'snapshot', threads: [row()] }),
     says(message: Said) {
       const known = messages.findIndex((m) => m.id === message.id);
@@ -96,6 +96,7 @@ type Thread = ReturnType<typeof thread>;
  */
 function dusk(t3: Thread, { withPlan = true, waitMs = 60_000, store = new Store(':memory:'), isRead = true, since = at(0) as string | null } = {}) {
   if (since) store.setMeta('answers_read_since', since);
+  store.setMeta('done_rule_from', at(0));
   const reads = plan();
   const alerts: string[] = [];
   const news: string[] = [];
@@ -223,6 +224,24 @@ describe('Words typed in the T3 of another machine', () => {
     await soon(() => expect(d.list()).toEqual([]));
     expect(d.card('ask-2')).toMatchObject({ status: 'done' });
     expect(d.asked).toHaveLength(3);
+  });
+
+  it('leave the card closed that they settled one after the other, also when a question back opened it in between', async () => {
+    const { t3, d } = waiting(ASKS(...FIVE.slice(0, 3)));
+    t3.queues('words-1', 'all of it', 5, 'run-3');
+    d.says({ 1: 'all of it', 2: 'all of it', 3: 'all of it' });
+    await soon(() => expect(d.list()).toEqual([]));
+    t3.queues('words-2', 'wait, what does the first one cost?', 6, 'run-4');
+    d.says({}, { again: [1] });
+    await soon(() => expect(d.list()).toEqual([['ask-1', [1]]]));
+    t3.queues('words-3', 'fine, accept on all', 7, 'run-5');
+    d.says({ 1: 'accept on all' });
+    await soon(() => expect(d.list()).toEqual([]));
+    t3.lists();
+    t3.shows();
+    await settled();
+    expect(d.list()).toEqual([]);
+    expect(d.ask('ask-1')).toMatch(/^answered/);
   });
 
   it('are read for the ask that was there first when both come at once, after the machine was away', async () => {
@@ -564,6 +583,241 @@ describe('Lines with the numbers of the items', () => {
     const d = dusk(t3, { store, since: at(60) });
     await settled();
     onlyNewIsOpen(d);
+  });
+});
+
+describe('An ask that the person moves to another day', () => {
+  const POINTS = ['Answer the offer of the printer', 'Sign the lease', 'Book the stand at the fair'];
+  /** The day so many days after the thread began, as T3 and a card write it, and as a person does. */
+  const day = (ahead: number) => new Date(Date.parse(at(0)) + ahead * 86_400_000).toISOString().slice(0, 10);
+  const inWords = (date: string) => `${Number(date.slice(8))} ${'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[Number(date.slice(5, 7)) - 1]}`;
+  /** As a card sends it: Defer on the first point, and the lines that the person typed. */
+  const MOVES = `[Re: ${POINTS[0]}]\n\n1. Defer for now. Do not act on this yet.\n\n1. Move to Tuesday next week.\n2. Move to Tuesday next week.\n3. Move to ${inWords(day(9))}.`;
+  const DONE = 'All three are moved.\n\nDONE\nNeeds operator: nothing until Tuesday\nDefault: none';
+  /** The agent waits. Their message starts a run, and that ends with a DONE two minutes later. */
+  const moves = (t3: Thread) => {
+    t3.says({ ...said('lines', 'user', MOVES, 20), runId: 'run-2' });
+    t3.run({ id: 'run-2', status: 'running', startedAt: at(20), userMessageId: 'lines' });
+    t3.lists();
+    t3.ends('done', DONE, 22, 'run-2');
+  };
+  const asking = (how: Parameters<typeof dusk>[1] = {}) => {
+    const t3 = thread();
+    const d = dusk(t3, how);
+    t3.ends('ask-1', ASKS(...POINTS), 11);
+    return { t3, d };
+  };
+  /** The plan has read the lines: two points wait for the Tuesday, and the third one a little longer. */
+  const reads = async (d: ReturnType<typeof dusk>) => {
+    await soon(() => expect(d.asked).toHaveLength(1));
+    const until = (number: number, words: string, date: string) => ({ number, settled: 'moved' as const, words, day: date, time: '' });
+    d.asked[0].answer({ asksBack: false, items: [until(1, 'Move to Tuesday next week', day(5)), until(2, 'Move to Tuesday next week', day(5)),
+      until(3, `Move to ${inWords(day(9))}`, day(9))] });
+  };
+  const days = (d: ReturnType<typeof dusk>) => {
+    const { moved } = (d.card('ask-1')?.metadata.answeredDecisions ?? {}) as { moved?: Record<string, { day: string }> };
+    return Object.entries(moved ?? {}).map(([index, by]) => [Number(index) + 1, by.day]);
+  };
+  const MOVED = [[1, day(5)], [2, day(5)], [3, day(9)]];
+  /** The card is on the list with all its points, and nothing has closed it. */
+  const stays = (d: ReturnType<typeof dusk>) => {
+    expect([d.list(), d.ask('ask-1')]).toEqual([[['ask-1', [1, 2, 3]]], 'open']);
+    expect(closedBy(d.card('ask-1'))).toBeUndefined();
+  };
+  /** It is under its new days, whatever comes from T3 once more. */
+  const isMoved = async (d: ReturnType<typeof dusk>, t3: Thread) => {
+    await soon(() => expect(days(d)).toEqual(MOVED));
+    stays(d);
+    t3.lists();
+    t3.shows();
+    await settled();
+    stays(d);
+    expect(days(d)).toEqual(MOVED);
+    expect(d.asked).toHaveLength(1);
+  };
+
+  it('stays under its new days, also after the DONE', async () => {
+    const { t3, d } = asking();
+    moves(t3);
+    stays(d);
+    await reads(d);
+    await isMoved(d, t3);
+    expect(d.alerts).toEqual(['ask-1']);
+  });
+
+  it('stays when the plan takes longer than the DONE', async () => {
+    const { t3, d } = asking({ waitMs: 40 });
+    moves(t3);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    stays(d);
+    await reads(d);
+    await isMoved(d, t3);
+  });
+
+  it('comes back when the rules on words had closed it before the plan was done', async () => {
+    const { t3, d } = asking({ waitMs: 40 });
+    t3.says({ ...said('typed', 'user', 'All of that on Tuesday next week, please.', 20), runId: 'run-2' });
+    t3.run({ id: 'run-2', status: 'running', startedAt: at(20), userMessageId: 'typed' });
+    t3.lists();
+    await soon(() => expect([d.list(), d.ask('ask-1')]).toEqual([[], 'answered_in_t3']));
+    t3.ends('done', DONE, 22, 'run-2');
+    d.asked[0].answer({ asksBack: false, items: [1, 2, 3].map((number) => ({ number, settled: 'moved' as const, words: 'on Tuesday next week', day: day(5), time: '' })) });
+    await soon(() => expect(days(d)).toEqual([1, 2, 3].map((number) => [number, day(5)])));
+    stays(d);
+    expect(d.alerts).toEqual(['ask-1']);
+  });
+
+  it('stays when no plan can read it, with the one day that needs no plan', async () => {
+    const { t3, d } = asking({ withPlan: false });
+    moves(t3);
+    await settled();
+    stays(d);
+    expect([days(d), d.asked]).toEqual([[[3, day(9)]], []]);
+    t3.shows();
+    stays(d);
+  });
+
+  it.each(['the machine was away', 'Dusk was not running'])('stays when %s meanwhile', async (what) => {
+    const store = new Store(':memory:');
+    const { t3, d } = asking({ store });
+    if (what === 'Dusk was not running') d.stop();
+    t3.away(() => moves(t3));
+    const now = what === 'Dusk was not running' ? dusk(t3, { store, since: at(60) }) : d;
+    if (now === d) {
+      d.hears(t3.snapshot());
+      t3.shows();
+    }
+    await reads(now);
+    await isMoved(now, t3);
+  });
+
+  it('gets its days after an update, when the version before it had sent the words', async () => {
+    const store = new Store(':memory:');
+    const t3 = thread();
+    const before = dusk(t3, { store, since: null });
+    t3.ends('ask-1', ASKS(...POINTS), 11);
+    store.recordDispatchedReply('@studio/shop', before.card('ask-1')!.id, 'hash', at(20), 'lines', 'ask-1');
+    store.replyLeavesOpen('@studio/shop', 'lines', 'ask-1');
+    moves(t3);
+    stays(before);
+    before.stop();
+    const d = dusk(t3, { store, since: at(60) });
+    await reads(d);
+    await isMoved(d, t3);
+  });
+
+  it('is found by a Dusk that first sees the thread after the DONE', async () => {
+    const t3 = thread();
+    t3.ends('ask-1', ASKS(...POINTS), 11);
+    moves(t3);
+    const d = dusk(t3, { since: at(60) });
+    await reads(d);
+    await isMoved(d, t3);
+  });
+
+  it('leaves room for what the agent asks next, and goes once that is the same', async () => {
+    const { t3, d } = asking();
+    moves(t3);
+    await reads(d);
+    await isMoved(d, t3);
+    t3.begins('run-3', 30);
+    t3.ends('ask-2', PLAIN, 31);
+    expect(d.list().sort()).toEqual([['ask-1', [1, 2, 3]], ['ask-2', [1]]]);
+    t3.begins('run-4', 40);
+    t3.ends('ask-3', ASKS('Pick a colour'), 41);
+    expect(d.list().map(([id]) => id)).toEqual(expect.arrayContaining(['ask-1', 'ask-3']));
+    t3.begins('run-5', 50);
+    t3.ends('ask-4', ASKS('Pick a size', ...POINTS), 51);
+    expect(d.list().map(([id]) => id)).toEqual(['ask-4']);
+  });
+
+  it.each([true, false])('is not answered by lines for a newer ask that Dusk sees together with them (a plan can read: %s)', async (withPlan) => {
+    const { t3, d } = asking({ withPlan });
+    moves(t3);
+    if (withPlan) await reads(d);
+    await settled();
+    const [moved, asked] = [days(d), d.asked.length];
+    t3.away(() => {
+      t3.begins('run-3', 30);
+      t3.ends('ask-3', ASKS('Pick a colour', 'Pick a day'), 31);
+      t3.says({ ...said('lines-2', 'user', '1. the blue one\n2. Friday is fine', 35), runId: 'run-4' });
+      t3.run({ id: 'run-4', status: 'running', startedAt: at(35), userMessageId: 'lines-2' });
+    });
+    d.hears(t3.snapshot());
+    t3.shows();
+    await settled();
+    expect([d.list(), days(d)]).toEqual([[['ask-1', [1, 2, 3]]], moved]);
+    // A plan that reads them for the older ask too hears what the newer one asked.
+    for (const { question, answer } of d.asked.slice(asked)) {
+      if (question.items.length === 3) expect(question.later.join()).toContain('Pick a colour');
+      answer(null);
+    }
+    await settled();
+    expect([d.list(), days(d)]).toEqual([[['ask-1', [1, 2, 3]]], moved]);
+  });
+
+  it.each([true, false])('gets the answer that Dusk on another computer sends for it, and the newer ask does not (a plan can read: %s)', async (withPlan) => {
+    const { t3, d } = asking({ withPlan });
+    moves(t3);
+    if (withPlan) await reads(d);
+    t3.begins('run-3', 30);
+    t3.ends('ask-3', ASKS('Pick a colour', 'Pick a day'), 31);
+    await settled();
+    const both = [['ask-1', [1, 2, 3]], ['ask-3', [1, 2]]];
+    expect(d.list().sort()).toEqual(both);
+    // The line above the words is the one that every Dusk puts there. Which card they were sent from, only the other one knows.
+    t3.says({ ...said('from-there', 'user', `[Re: ${POINTS[0]}]\n\n1. Done.\n2. Done.`, 35), runId: 'run-4' });
+    t3.run({ id: 'run-4', status: 'running', startedAt: at(35), userMessageId: 'from-there' });
+    t3.lists();
+    await settled();
+    expect(d.list().sort()).toEqual([['ask-1', [3]], ['ask-3', [1, 2]]]);
+    // The same line above the newer one's own words.
+    t3.says({ ...said('from-there-2', 'user', '[Re: Pick a colour]\n\n1. Done.\n2. Done.', 36), runId: 'run-5' });
+    t3.lists();
+    await soon(() => expect(d.list()).toEqual([['ask-1', [3]]]));
+  });
+
+  it('stays next to a newer ask also when no plan can tell the day', async () => {
+    const { t3, d } = asking({ withPlan: false });
+    t3.says({ ...said('lines', 'user', POINTS.map((_, i) => `${i + 1}. Move to Tuesday next week.`).join('\n'), 20), runId: 'run-2' });
+    t3.run({ id: 'run-2', status: 'running', startedAt: at(20), userMessageId: 'lines' });
+    t3.lists();
+    t3.ends('done', DONE, 22, 'run-2');
+    await settled();
+    stays(d);
+    t3.begins('run-3', 30);
+    t3.ends('ask-3', ASKS('Pick a colour'), 31);
+    t3.shows();
+    await settled();
+    expect(d.list().map(([id]) => id).sort()).toEqual(['ask-1', 'ask-3']);
+  });
+
+  it('keeps what a message moves, puts off or does not name, and Hold takes back an answer from before', async () => {
+    const { t3, d } = waiting(ASKS(...FIVE), { withPlan: false });
+    t3.queues('words-1', `4. blue\n5. Move to ${inWords(day(9))}.\n1. Not now. Do not act on this yet.`, 5, 'run-3');
+    await settled();
+    expect([d.list(), days(d)]).toEqual([[['ask-1', [1, 2, 3, 5]]], [[5, day(9)]]]);
+    t3.ends('done', DONE, 8, 'run-2');
+    t3.begins('run-3', 9);
+    await settled();
+    expect([d.list(), days(d)]).toEqual([[['ask-1', [1, 2, 3, 5]]], [[5, day(9)]]]);
+    t3.queues('words-2', '4. Not now. Do not act on this yet.', 12, 'run-4');
+    await soon(() => expect([d.list(), days(d)]).toEqual([[['ask-1', [1, 2, 3, 4, 5]]], [[5, day(9)]]]));
+    t3.shows();
+    await settled();
+    expect(d.list()).toEqual([['ask-1', [1, 2, 3, 4, 5]]]);
+  });
+
+  it('takes an answer after the DONE', async () => {
+    const { t3, d } = asking();
+    moves(t3);
+    await reads(d);
+    await isMoved(d, t3);
+    const source = linkedSource(d.card('ask-1')!)!;
+    const live = { messages: t3.messages, runs: t3.runs, runtimeRequests: [] } as unknown as Parameters<ReturnType<typeof d.machines.closedBy>>[0];
+    expect(d.machines.closedBy(source, 'reply-1', false)(live)).toBeNull();
+    d.machines.answered(shownAsk(source));
+    expect(d.list()).toEqual([]);
   });
 });
 

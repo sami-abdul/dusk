@@ -378,7 +378,7 @@ describe('the words for new cards', () => {
   });
 
   it('say nothing twice, and nothing of a group where there is one only', () => {
-    expect(newCardWords([card('a', { threadTitle: null, summary: 'Decision' })], () => null)).toEqual({ title: 'Decision', from: '' });
+    expect(newCardWords([card('a', { threadTitle: null, summary: 'Question' })], () => null)).toEqual({ title: 'Question', from: '' });
   });
 
   it('name three sources and count the rest', () => {

@@ -197,15 +197,16 @@ describe('A card of due tasks', () => {
     expect(told('error')).toEqual([['Pick a project first', 'The agent starts in it. What you typed is kept.']]);
   });
 
-  it('offers no second try of words whose tasks have all left the card, only to change them', async () => {
-    answer = () => json({ error: 'The tasks on this card changed meanwhile.', dispatchFailedBeforeDelivery: true }, 409);
+  it('offers no second try of words that would be refused again, only to change them, also when a task of theirs is due again', async () => {
+    answer = () => json({ error: 'The tasks on this card changed meanwhile.', dispatchFailedBeforeDelivery: true, needsEdit: true }, 409);
     const page = await open(dueCard());
     await write(page, ORDER);
     await press(page);
     const offers = () => ['data-retry-message', 'data-edit-message'].map((what) => page.markup().includes(what));
-    expect(offers()).toEqual([true, true]);
-    await page.show(dueCard({ metadata: { trackerItemIds: ['linear:3'] } }));
-    expect(offers()).toEqual([false, true]);
+    for (const ids of [['linear:3'], ['linear:1', 'linear:3']]) {
+      await page.show(dueCard({ metadata: { trackerItemIds: ids } }));
+      expect(offers()).toEqual([false, true]);
+    }
     expect(words(page.markup())).toContain('Not sent The tasks on this card changed meanwhile.');
   });
 
@@ -319,11 +320,16 @@ describe('The card of an agent', () => {
       threadFilter={null} onClearThreadFilter={none} cards={[card]} sections={null} activeCardId={null} nowMs={Date.parse(at(30))} workspaceLabelFor={null} selectMode={false} selectedIds={new Set()}
       selectedCount={0} batchBusy={false} onToggleSelectMode={none} onToggleSelected={none} onSelectAll={none} onBatch={none} onOpenCard={none} /></FluidProvider>);
     for (const [card, says] of [[cardAtWork(), 'An agent works on it'], [cardAtWork({ state: 'asks', ask: ownAsk() }), 'The agent asks you'],
-      [cardAtWork({ state: 'answered' }), 'The agent answered'], [cardAtWork({ state: 'failed' }), 'The agent stopped with an error'], [cardAtWork({ state: 'away' }), 'Laptop is away']] as const) {
+      [cardAtWork({ state: 'answered' }), 'The agent answered'], [cardAtWork({ state: 'failed' }), 'The agent stopped with an error']] as const) {
       expect(words(list(card))).toContain(says);
       expect(words(markup(card))).toContain(`${says} · `);
     }
     expect(list(dueCard())).not.toContain('data-queue-agent');
+    // Nobody knows how it stands while its machine is away. The card and the list say that as they do of any machine.
+    const away = cardAtWork({ state: 'away' }, { environmentId: 'laptop', environmentName: 'Laptop', stale: true } as object);
+    expect(list(away)).not.toContain('data-queue-agent');
+    expect(words(list(away))).toContain('Laptop is out of reach');
+    expect(words(markup(away))).toContain('Laptop cannot be reached right now.');
     // A closed card is dealt with, whatever became of its agent.
     expect(list(cardAtWork({ state: 'failed' }, { status: 'done' }))).not.toContain('data-queue-agent');
   });
@@ -342,7 +348,7 @@ describe('A card with somebody\'s message', () => {
     const page = await open(messageCard(), { onOpenComms });
     const html = page.markup();
     expect(html).not.toMatch(/<textarea|data-prompt-composer|data-agent-start/);
-    expect(words(html)).toContain('Your answer goes to Dana Reyes in Slack. Answer in Comms');
+    expect(words(html)).toContain('Your answer goes to Dana Reyes in Slack. Reply in Comms');
     const bar = byType(page.view(), AnswerInComms) as unknown as ComponentProps<typeof AnswerInComms>;
     await call((byAttr(AnswerInComms(bar), 'onClick') as { onClick: () => void }).onClick);
     expect(onOpenComms).toHaveBeenCalledWith('slack:1');

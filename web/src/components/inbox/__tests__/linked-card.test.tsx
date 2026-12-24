@@ -1,4 +1,4 @@
-import { asCut, CUT_MARK } from '@dusk/shared';
+import { asCut, CUT_MARK, type MachineHealth } from '@dusk/shared';
 import { act, useState, type ComponentProps, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +18,7 @@ import { byAttr, byType, call, click, findAll, json, mount, press, stubWindow, t
 import { InputMessage } from '@/components/ui/input-message';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import { draft as draftItem } from '@/lib/__tests__/comms-builders';
+import { formatLocalTime } from '@/lib/api';
 import { groupCommsPeople } from '@/lib/comms';
 import { endDraft, heldDrafts, holdDraft, readHolds } from '@/lib/comms-held-drafts';
 import { clearAllScopedDrafts, sha256Hex } from '@/lib/draft-store';
@@ -108,7 +109,7 @@ describe('the card of a paired machine', () => {
     read = (url) => { asked.push(url); return answer(url); };
     const html = (await open(linkedCard())).markup();
     expect(asked).toEqual(['/api/threads/@studio/colours/messages?limit=16']);
-    expect(words(html)).toContain('Colours of the shop Decision · Work · Studio · ');
+    expect(words(html)).toContain('Colours of the shop Question · Work · Studio · ');
     expect(actions(html)).toEqual(['done', 'snooze', 'priority', 'hide']);
     expect(markup(linkedCard())).toContain('href="https://app.t3.codes/threads/studio/colours"');
     expect(html.indexOf('Find a blue for the shop.')).toBeLessThan(html.indexOf('I look at the paint samples.'));
@@ -149,18 +150,19 @@ describe('the card of a paired machine', () => {
     }
   });
 
-  it('marks the message it names, or the agent\'s message with its words, and otherwise says them by itself', () => {
-    const lines = [...TALK, said('message-later', 11, 'Import stopped.')];
-    const chat = (card: InboxCard) => buildCardChat(card, lines, { linked: true }).map(({ id, variant }) => (variant === 'ask' ? '* ' : '') + id);
-    expect(chat(linkedCard())).toEqual(['message-first', 'message-note', '* message-ask', 'message-later']);
-    // A run that failed without a report has the agent's last words.
-    const failed = linkedCard({ kind: 'failed_run', askMessageId: null, body: 'Import stopped.', askCreatedAt: at(20) });
-    expect(chat(failed)).toEqual(['message-first', 'message-note', 'message-ask', '* message-later']);
-    expect(chat({ ...failed, body: 'Find a blue for the shop.' })).toEqual(
-      ['message-first', 'message-note', 'message-ask', 'message-later', '* ask:card-1']);
-    // What T3 asks by itself is no message, and the nearest one is not it.
+  it('marks the message it names, and lets what T3 said by itself stand on its own', () => {
+    const lines = [...TALK, said('message-later', 11, 'The run stopped')];
+    const chat = (card: InboxCard) => buildCardChat(card, lines, { linked: true })
+      .map(({ id, variant, sender }) => (variant === 'ask' ? `${sender}: ${id}` : id));
+    expect(chat(linkedCard())).toEqual(['message-first', 'message-note', 'Agent: message-ask', 'message-later']);
+    // That a run failed is no message, also when an agent has written the same.
+    const failed = linkedCard({ kind: 'failed_run', askMessageId: null, body: 'The run stopped', askCreatedAt: at(20) });
+    expect(chat(failed)).toEqual(['message-first', 'message-note', 'message-ask', 'message-later', 'T3: ask:card-1']);
+    // One that closed before an update has the last words of its thread, which T3 did not say.
+    expect(chat({ ...failed, body: 'Find a blue for the shop.' }).at(-1)).toBe('Agent: ask:card-1');
+    // What T3 asks by itself is no message either, and the nearest one is not it.
     const question = linkedCard({ askMessageId: null, body: 'Input requested in T3', askCreatedAt: at(10) });
-    expect(chat(question)).toEqual(['message-first', 'message-note', 'message-ask', '* ask:card-1', 'message-later']);
+    expect(chat(question)).toEqual(['message-first', 'message-note', 'message-ask', 'Agent: ask:card-1', 'message-later']);
   });
 
   it('shows a picture an agent made when that is on this computer, and else where it is', () => {
@@ -172,17 +174,39 @@ describe('the card of a paired machine', () => {
     expect(own).not.toContain('This file is on');
   });
 
-  it('says that a run failed after its ask, or after the last words of its agent', () => {
-    expect(markup(linkedCard())).not.toContain('data-run-failed');
-    expect(askOf(markup(linkedCard({}, {}, { runFailed: true })))[0]).toContain('The run failed after this message.');
-    // Without a report it has the agent's last words, or none at all.
-    const failed = (body: string, change: Partial<InboxCard> = {}) =>
-      markup({ ...linkedCard({ kind: 'failed_run', askMessageId: null, summary: 'Run failed', body }), ...change });
-    expect(askOf(failed('I start the import.'))[0]).toMatch(/I start the import\. .*The run failed after this message\./);
-    expect(failed('Run failed')).not.toContain('data-run-failed');
-    // Its own report tells of it, and so does what this computer's history reader found.
-    expect(failed('The import stopped.', { askMessageId: 'message-ask' })).not.toContain('data-run-failed');
-    expect(failed('The import stopped.', { metadata: {} })).not.toContain('data-run-failed');
+  const REASON = 'The signing certificate ran out on 20 December.';
+
+  it('says below the words of its agent that the run stopped after them, and why', () => {
+    const after = (metadata: object, kind: InboxCard['kind'] = 'decision') => askOf(markup(linkedCard({ kind }, {}, metadata)))[0];
+    expect(after({})).not.toContain('The run stopped');
+    expect(after({ runFailed: true })).toContain(' The run stopped after this message. ');
+    expect(after({ runFailed: true, failure: { reason: `${REASON}\nat upload (build.ts:12)` } })).toContain(` The run stopped after this message: ${REASON} `);
+    // A report that the agent wrote itself says enough when T3 says nothing.
+    expect(after({ failure: { reason: null } }, 'failed_run')).not.toContain('The run stopped');
+    expect(after({ failure: { reason: REASON } }, 'failed_run')).toContain(` The run stopped after this message: ${REASON} `);
+    expect(after({ failure: { reason: 'Again and again. '.repeat(40) } }, 'failed_run')).toMatch(/after this message: (Again and again\. )+Again[^.]*…/);
+  });
+
+  it('says once, as T3\'s own words, why a run without a word of its agent stopped', () => {
+    const why = (link: string) => `The run stopped: ${REASON}\n    at upload (src/__tests__/upload.ts:12)\n# See ${link}. (${link})`;
+    const html = markup(linkedCard({ kind: 'failed_run', askMessageId: null, items: [], summary: `The run stopped: ${REASON}`,
+      body: why('https://store.example/why_not_(now)') }, {}, { failure: { reason: REASON } }));
+    expect(askOf(html)[0]).toContain(`T3 The run stopped: ${REASON}`);
+    // An error is no Markdown: it has each sign and each line, and its link opens.
+    expect(html).toContain(why('<a href="https://store.example/why_not_(now)" target="_blank" rel="noopener noreferrer">https://store.example/why_not_(now)</a>'));
+    expect(html).not.toContain('data-run-failed');
+  });
+
+  it('says when the limit that stopped a run ends, and that the agent goes on by itself then', () => {
+    const ask = (failure: object) => askOf(markup(linkedCard({ kind: 'failed_run', askMessageId: null }, {}, { failure: { reason: REASON, ...failure } })))[0];
+    const line = (failure: object) => ask(failure).match(/(?:The limit|T3 has).*?\./)?.[0];
+    expect(line({})).toBeUndefined();
+    expect(line({ limitEndsAt: at(45) })).toBe(`The limit ends on ${formatLocalTime(at(45))}.`);
+    expect(line({ limitEndsAt: at(45), goesOn: true })).toBe(`T3 has the agent go on by itself on ${formatLocalTime(at(45))}, when the limit ends.`);
+    expect(line({ limitEndsAt: at(20), goesOn: true })).toBe(`The limit ended on ${formatLocalTime(at(20))}.`);
+    // Until then it needs nobody.
+    const badge = (limitEndsAt: string, goesOn: boolean) => ask({ limitEndsAt, goesOn }).match(/Needs you|Goes on by itself/)?.[0];
+    expect([badge(at(45), false), badge(at(45), true), badge(at(20), true)]).toEqual(['Needs you', 'Goes on by itself', 'Needs you']);
   });
 
   it('sends an approval that T3 waits for to T3, and offers no box for it', () => {
@@ -303,9 +327,10 @@ describe('the card of a paired machine', () => {
     const away = linkedCard({}, { stale: true });
     const page = await soon(open(away));
     expect(words(page.markup())).toContain('Studio · 01 Dec, ');
-    expect(words(page.markup())).toContain(' Out of date ');
     await passes(2_500);
-    expect(words(page.markup())).toContain('Studio cannot be reached right now. The current ask is still here.');
+    // One line for the machine and for the conversation, with nothing to press: the page reads on by itself.
+    expect(words(page.markup())).toContain('Studio cannot be reached right now. An answer waits here and goes out by itself once it is back.');
+    expect(page.markup()).not.toContain('data-thread-state="error"');
     expect(askOf(page.markup())[0]).toContain('Which blue do you want?');
     // It takes an answer all the same, which goes out once Studio is back.
     expect(page.markup()).toContain('data-prompt-composer');
@@ -315,16 +340,13 @@ describe('the card of a paired machine', () => {
     read = () => json({ ok: true, threadId: '@studio/colours', messages: TALK, activeRun: null });
     await show(linkedCard());
     expect(page.markup()).toContain('I look at the paint samples.');
-    expect(page.markup()).not.toContain('data-thread-state="error"');
-    expect(words(page.markup())).not.toContain('Out of date');
+    expect(page.markup()).not.toMatch(/data-machine-away|data-thread-state="error"/);
 
     // Away again, with nothing else going on: what was read stays, and the line above it says why there is no more.
     read = cannotRead;
     await show(away);
-    await passes(2_000);
-    expect(page.markup()).not.toContain('data-thread-state="error"');
-    await passes(1_000);
-    expect(words(page.markup())).toContain('Studio cannot be reached right now. Showing saved messages.');
+    await passes(3_000);
+    expect(words(page.markup())).toContain('Studio cannot be reached right now. An answer waits here');
     expect(page.markup()).toContain('I look at the paint samples.');
 
     // A connection that comes right back is worth no line.
@@ -437,12 +459,31 @@ describe('the card of a paired machine', () => {
     expect(askOf(html)[0]).toContain('The shop has two shades of blue.');
   });
 
-  it('names the machine and says that it is out of reach on a phone too', () => {
+  it('says at once since when its machine is out of reach and what becomes of an answer', () => {
+    const wide = window.matchMedia;
+    const t3 = t3State();
+    const notice = (change: Partial<MachineHealth>, source: Partial<Source> = {}) => {
+      const machines = t3.machines.map((machine) => (machine.id === 'studio' ? { ...machine, ...change } : machine));
+      const [head, page] = markup(linkedCard({}, { stale: true, ...source }), { onBack() {} }, { ...t3, machines }).split('</header>');
+      expect(words(head)).toContain('Question · Work · Studio');
+      return page.includes('data-machine-away') ? words(page.split('data-machine-away="true"')[1].split('</p>')[0]).replace(/^[^>]*>/, '').trim() : null;
+    };
+    for (const phone of [false, true]) {
+      window.matchMedia = ((query: string) => ({ ...wide(query), matches: phone && query === PHONE_QUERY })) as typeof window.matchMedia;
+      for (const silent of [false, true]) expect(notice({ silent, lastSuccessAt: at(12) })).toMatch(/^Studio has been out of reach since \d\d:12\. An answer waits here and goes out by itself once it is back\.$/);
+      expect(notice({ silent: true })).toBe('Studio cannot be reached right now. An answer waits here and goes out by itself once it is back.');
+      // No answer is taken here for a machine that may only be read, and none can go out before the person signs in again.
+      expect(notice({ silent: true }, { readOnly: true })).toBe('Studio cannot be reached right now.');
+      expect(notice({ state: 'refused', silent: true })).toBe('Studio has to be connected again before it takes an answer. Connect it again');
+      // Nothing is asked on a closed card, so nobody has to know.
+      expect(markup(linkedCard({ status: 'done' }, { stale: true }), { onBack() {} })).not.toContain('data-machine-away');
+    }
+  });
+
+  it('names the machine on a phone too', () => {
     const wide = window.matchMedia;
     window.matchMedia = ((query: string) => ({ ...wide(query), matches: query === PHONE_QUERY })) as typeof window.matchMedia;
-    const head = (card: InboxCard) => words(markup(card, { onBack() {} }).split('</header>')[0]);
-    expect(head(linkedCard())).toContain('Decision · Work · Studio Done');
-    expect(head(linkedCard({}, { stale: true }))).toContain('Decision · Work · Studio Out of date Done');
+    expect(words(markup(linkedCard(), { onBack() {} }).split('</header>')[0])).toContain('Question · Work · Studio Done');
   });
 
   it('is Reopen alone, with how it was dealt with, once a person took it off the list', () => {
@@ -641,7 +682,19 @@ describe('an answer to the card of a paired machine', () => {
     await settle();
     await page.show(half);
     expect(list().rows.map(({ answered }) => answered?.onItsWay)).toEqual([undefined, undefined]);
-    expect(told.mock.calls).toEqual([['Answer sent to Studio', expect.objectContaining({ description: '1 item is still open on this card.' })]]);
+    expect(told.mock.calls).toEqual([['Answer sent to Studio', expect.objectContaining({ description: '1 question is still open on this card.' })]]);
+  });
+
+  it('says that it waits, and leaves its question open, while a message before it was not sent', async () => {
+    for (const kind of ['error', 'warning'] as const) vi.spyOn(toastModule.toast, kind).mockReturnValue('toast-1');
+    answer = () => refused('T3 has no such thread.', false);
+    const page = await openPage(linkedCard());
+    await write(page, 'Which wall?');
+    await press(page);
+    const { onSendSelections } = byType(page.view(), DecisionPanel) as unknown as ComponentProps<typeof DecisionPanel>;
+    await act(async () => expect(await onSendSelections([{ index: 0, choice: 'default' }])).toBe('Waiting'));
+    expect((byType(page.view(), DecisionPanel).state as DecisionDraftState).pending).toHaveLength(1);
+    expect(rows(page)[1]).toContain('Waiting It waits for the one above.');
   });
 
   it('lets nobody confirm a draft of its card until the agent has it, because that can close the card', async () => {
@@ -725,6 +778,11 @@ describe('an answer to the card of a paired machine', () => {
     await write(page, 'The dark');
     await page.show(plain({}, { readOnly: true }));
     expect(box(page).reply.note).toBe('The dark');
+    // Nothing goes out from here, also not later.
+    await page.show(plain({}, { readOnly: true, stale: true }));
+    expect(words(page.markup())).toContain('Studio cannot be reached right now.');
+    expect(words(page.markup())).not.toContain('An answer waits here');
+    await page.show(plain({}, { readOnly: true }));
     await write(page, '');
     expect(page.markup()).toContain('Studio can be read, but not answered from here.');
     expect(page.markup()).not.toContain('data-prompt-composer');

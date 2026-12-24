@@ -14,7 +14,8 @@ import { isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, propose
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
-import { closingCard, doneByWords, readClosingAsk, type ClosingAsk } from './closing-card.js';
+import { closingCard, doneByWords, readClosingAsk, readPlainQuestion, type ClosingAsk } from './closing-card.js';
+import { readPlainAsk } from './plain-ask.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import {
   asksAbout, collected, DRAFT_START, draftFacts, draftNames, draftsIn, holdsDraft, judgeDraft, messageKey, newerDrafts, notedBefore, takesBack,
@@ -99,11 +100,29 @@ export function classifyDefaultAction(
   // Any other default (including "ok", "Approve", "Ship it", "Confirmed", "Proceed") inherits
   // the irreversibility of the ask/context.
   const isExplicitlyPassiveDefault =
-    /^(?:keep\b|leave\b|stay\b|save\b|draft\b|defer\b|postpone\b|reopen\b|label\b|tag\b|skip\b|snooze\b|use\s+option\b|pick\b|select\b|switch\s+theme\b|set\s+priority\b|do\s+not\b|don't\b)/i.test(
+    /^(?:keep\b|leave\b|stay\b|save\b|draft\b|defer\b|postpone\b|reopen\b|label\b|tag\b|skip\b|snooze\b|switch\s+theme\b|set\s+priority\b|do\s+not\b|don't\b)/i.test(
       strippedLead
     );
 
-  if (reversible && lowerHint && !isExplicitlyPassiveDefault) {
+  // "Use option A", "Pick Option 2", "Select A", or "Option A": judge the named option's own text,
+  // and ask once more when that option's text is not found in the ask/context.
+  const optionPick = strippedLead.match(OPTION_PICK_RE);
+  if (reversible && optionPick) {
+    const label = (optionPick[1] ?? optionPick[2] ?? '').toLowerCase();
+    const optText = (lowerHint ? findOptionText(lowerHint, label) : null) ?? findOptionText(lowerDef, label);
+    if (!optText) {
+      reversible = false;
+    } else {
+      const strippedOpt = optText
+        .replace(/^(?:(?:i(?:'ll|\s+will|\s+shall)?|we(?:'ll|\s+will)?|agent\s+will)\s+|auto(?:[- ]+))/i, '')
+        .trim();
+      reversible =
+        !compoundIrreversibleRe.test(optText) &&
+        !nonReversibleRe.test(optText) &&
+        !nonReversibleRe.test(strippedOpt) &&
+        !isIrreversibleDeploy(optText, lowerDef);
+    }
+  } else if (reversible && lowerHint && !isExplicitlyPassiveDefault) {
     const strippedHint = lowerHint
       .replace(
         /^(?:(?:i(?:'ll|\s+will|\s+shall)?|we(?:'ll|\s+will)?|agent\s+will)\s+|auto(?:[- ]+))/i,
@@ -121,6 +140,26 @@ export function classifyDefaultAction(
     defaultAction: defText,
     reversible,
   };
+}
+
+const OPTION_PICK_RE =
+  /^(?:(?:use|pick|select|choose|go\s+with)\s+)?(?:option|choice)\s+([a-z0-9]+)(?=$|[\s.,;:)!—–-])|^(?:use|pick|select|choose|go\s+with)\s+([a-d]|[1-9])(?=$|[.,;:)!—–-]|\s+(?:instead|please|now|for\s+now|by\b|at\b|until\b))/i;
+const OPTION_MARKER_RE =
+  /(?:^|[\s.;,(\n])(?:(?:option|choice)\s+([a-z0-9]+)(?:\s*[:)\-—–.]\s*|\s+\()|\(([a-d]|[1-9])\)\s*|([a-d]|[1-9])\s*[):]\s*)|(?:^|\n)\s*([1-9])\.\s+/gi;
+
+function findOptionText(hint: string, label: string): string | null {
+  const target = label.toLowerCase();
+  const hits: { label: string; start: number; bodyStart: number }[] = [];
+  for (const m of hint.matchAll(OPTION_MARKER_RE)) {
+    const found = (m[1] ?? m[2] ?? m[3] ?? m[4] ?? '').toLowerCase();
+    if (!found) continue;
+    hits.push({ label: found, start: m.index ?? 0, bodyStart: (m.index ?? 0) + m[0].length });
+  }
+  const idx = hits.findIndex((h) => h.label === target);
+  if (idx < 0) return null;
+  const end = idx + 1 < hits.length ? hits[idx + 1].start : hint.length;
+  const raw = hint.slice(hits[idx].bodyStart, end).replace(/\s+\bor\s*$/i, '').trim();
+  return raw || null;
 }
 
 /** The default line as the agent wrote it, when it proposes no step and says more than that there is none. */
@@ -564,10 +603,10 @@ function isDecisionDeferral(text: string): boolean {
 }
 
 const EXPLICIT_AUTH_COMPLETION_FULL_RE =
-  /^(?:(?:ok(?:ay)?|yes|yep|yeah|alright|sure)[.,!\s]+)?(?:all\s+done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth))|\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on)))?|done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth)))?|(?:done|granted|approved|renewed)\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on))|approved(?:\s+it)?|granted(?:\s+it)?|completed(?:\s+it)?|renewed(?:\s+it)?|all\s+set|signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|continue|proceed|go\s+ahead|resolved|fixed|try\s+(?:now|again))[.!\s]*$/i;
+  /^(?:(?:ok(?:ay)?|yes|yep|yeah|alright|sure)[.,!\s]+)?(?:all\s+done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth))|\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on)))?|done(?:\s*:\s*(?:"[^"\n]{1,60}"|“[^”\n]{1,60}”)|\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth)))?|(?:done|granted|approved|renewed)\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on))|approved(?:\s+it)?|granted(?:\s+it)?|completed(?:\s+it)?|renewed(?:\s+it)?|all\s+set|signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|continue|proceed|go\s+ahead|resolved|fixed|try\s+(?:now|again))[.!\s]*$/i;
 
 const EXPLICIT_AUTH_COMPLETION_PREFIX_RE =
-  /^(?:all\s+done|done|granted|approved|renewed)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on|thanks|thank\s+you)\b|^(?:ok(?:ay)?)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|(?:all\s+)?done)\b/i;
+  /^(?:all\s+done|done|granted|approved|renewed)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on|thanks|thank\s+you)\b|^(?:ok(?:ay)?)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|(?:all\s+)?done)\b|^done\s*:\s*(?:"[^"\n]{1,60}"|“[^”\n]{1,60}”)(?=$|[\s.!,;])/i;
 
 const EXPLICIT_AUTH_COMPLETION_BODY_RE =
   /\b(?:signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|(?:i(?:\s+have|['’]ve)?\s+)?(?:approved|granted|completed|finished|renewed|did)\s+(?:it|that|this|(?:the\s+|that\s+|this\s+|my\s+)?(?:aws|sso|oauth|grant|login|sign[ -]?in|auth(?:entication)?|access))|(?:i(?:\s+have|['’]ve)?\s+)?(?:filed|requested|submitted)\s+(?:the\s+|that\s+|this\s+|my\s+|today['’]s\s+)?(?:(?!not\b|never\b|yet\b|whether\b|if\b)[\w:-]+\s+){0,5}grant\b|grant\s+(?:(?:for|to|into|on|in)\s+(?:the\s+|your\s+|this\s+|my\s+|our\s+)?(?:(?!not\b|never\b|still\b|pending\b|needed\b|required\b|expired\b|failed\b|failing\b|waiting\b|blocked\b)[\w./-]+\s+){1,5})?(?:is\s+|has\s+been\s+)?(?:filed|requested|submitted)\b|(?:added|updated|set|rotated|saved)\s+(?:the\s+)?(?:api\s+)?(?:key|token|secret|credentials?)|(?:aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth(?:entication)?|access)\s+(?:(?:for|to|into|on|in)\s+(?:the\s+|your\s+|this\s+|my\s+|our\s+)?(?:(?!not\b|never\b|still\b|pending\b|needed\b|required\b|expired\b|failed\b|failing\b|waiting\b|blocked\b)[\w./-]+\s+){1,5})?(?:is\s+|has\s+(?:been\s+)?)?(?:done|completed?|approved|granted|renewed|active|working|ready|fixed|resolved|succeeded|successful)|(?:it(?:['’]?s|s|\s+is)|that(?:['’]?s|s|\s+is)|i(?:['’]?m|\s+am))\s+(?:all\s+)?(?:done|signed\s+in|logged\s+in|all\s+set|re-?authenticated))\b/i;
@@ -731,6 +770,8 @@ export function isGeneralFollowUp(message: string): boolean {
     return true;
   }
   const unquoted = stripReportedSpeech(text);
+  // Any "Not now. Do not act on this yet." line keeps at least one question open on the card.
+  if (/\bnot\s+now\.\s+do\s+not\s+act\s+on\s+this\s+yet\b/i.test(unquoted)) return true;
   const deferral = evaluateDecisionDeferralUnquoted(unquoted);
   if (deferral.deferred) return true;
   const hasQuestionOrStatusPrompt =
@@ -4322,11 +4363,11 @@ export interface ThreadReadingRules {
   /** T3's data on the runs could not be read, so nothing here tells what people wrote. */
   metadataUnavailable?: boolean;
   /** Tells what the person's own words settle. Where it has read them, the rules on words pass over them. */
-  answers?: Pick<AnswerReader, 'isGone' | 'isMissed' | 'isPutOff' | 'look'>;
+  answers?: Pick<AnswerReader, 'from' | 'isGone' | 'isMissed' | 'isPutOff' | 'look'>;
   /** The context of the thread, which says whether a plan may read it. */
   workspace?: InboxCard['workspace'];
-  /** What the person sent and T3 still holds back from the agent. `own` went out from a card of this inbox. */
-  waiting?: readonly (PersonsWords & { own: boolean })[];
+  /** What the person sent and T3 still holds back from the agent. `own` went out from a card of this inbox, the one of `sentFor`. */
+  waiting?: readonly (PersonsWords & { own: boolean; sentFor?: string | null })[];
   /** Names the thread's drafts as this inbox keeps them. */
   nameDrafts?: NameDrafts;
 }
@@ -4475,7 +4516,7 @@ export interface CollectFromT3Options {
   /** Brings what can be read when the reader runs out of time for a part. Without this such a pass brings nothing. */
   insists?: boolean;
   /** Reads the person's own words. It also hears which of them reached the agent, and which never did. */
-  answers?: Pick<AnswerReader, 'gone' | 'isGone' | 'isMissed' | 'isPutOff' | 'look' | 'reached'>;
+  answers?: Pick<AnswerReader, 'from' | 'gone' | 'isGone' | 'isMissed' | 'isPutOff' | 'look' | 'reached'>;
 }
 
 export interface DispatchedReplyRecord {
@@ -4774,7 +4815,8 @@ function wordsThatWait(held: readonly DispatchTurn[], dispatched: DispatchedRepl
     if (!text?.trim() || isScheduledPrompt(messageId) || !(created_by === 'user' || sent.has(i))) return [];
     const at = wordedAt(message);
     // What was changed since is no answer from a card any more.
-    return [{ messageId, text, at, own: sent.has(i) && at === created_at }];
+    const own = sent.has(i) && at === created_at;
+    return [{ messageId, text, at, own, ...(own ? { sentFor: sent.get(i)!.askMessageId } : {}) }];
   });
 }
 
@@ -5208,7 +5250,46 @@ function normalizeScopedMatchText(text: string, preservePathCase: boolean): stri
   return collapsed.replace(/\S+/g, (tok) => (/[._/#]/.test(tok) ? tok : tok.toLowerCase()));
 }
 
-function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): boolean {
+const doesScopedHeaderMatchAsk = (headerText: string, ask: EvaluatedThreadAsk): boolean =>
+  doesHeaderName(headerText, [ask.askText, ...(ask.block?.items.map((it) => it.ask) ?? [])]);
+
+/** An ask of a thread, and when the agent had written it to its end. */
+export interface AskedAt {
+  at: number;
+  ask: OpenAsk;
+}
+
+/**
+ * A person's words with the ask that they had in front of them, when it is another one than the ask at hand. `others` are all other
+ * asks of the thread that are known. Words from a card are for its ask, `sentFor`. The inbox on another computer says in the line
+ * above the words which ask they are for. All others are for what the agent asked last by then: `to` from before the one at hand,
+ * `after` from after it.
+ */
+export function theirAsk(words: PersonsWords, { at, ask }: AskedAt, others: readonly AskedAt[], sentFor?: string | null): PersonsWords {
+  const writtenAt = Date.parse(words.at);
+  const known = others.filter((one) => one.at <= writtenAt).sort((a, b) => a.at - b.at);
+  const line = /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i.exec(words.text)?.[1];
+  const says = (...asks: string[]) => line !== undefined && doesHeaderName(line, asks);
+  // It has the summary of the card, or one item of it.
+  const isBySummary = [ask, ...known.map((one) => one.ask)].some((one) => says(one.summary));
+  const isNamed = (one: OpenAsk) => (sentFor ? one.askMessageId === sentFor : isBySummary ? says(one.summary) : says(...one.items.map((item) => item.ask)));
+  const named = known.filter((one) => isNamed(one.ask));
+  if (writtenAt < at) {
+    const before = (sentFor || named.length || isNamed(ask) ? named : known).at(-1);
+    return before ? { ...words, to: before.ask } : words;
+  }
+  if (isNamed(ask)) {
+    // An agent can ask the same once more. Of two asks that only begin alike, the later one is meant.
+    const asksFor = (one: OpenAsk) => [one.summary, ...one.items.map((item) => item.ask)].join('\n');
+    const later = named.filter((one) => one.at > at && asksFor(one.ask) !== asksFor(ask)).at(-1);
+    return later ? { ...words, after: later.ask } : { ...words, isForIt: true };
+  }
+  if (named.length || sentFor) return { ...words, to: named.at(-1)?.ask, isElsewhere: true };
+  const last = known.filter((one) => one.at > at).at(-1);
+  return last ? { ...words, after: last.ask } : words;
+}
+
+function doesHeaderName(headerText: string, candidates: readonly string[]): boolean {
   const preservePathCase = /[._/#]/.test(headerText);
   const headerNorm = normalizeScopedMatchText(headerText, preservePathCase);
   if (!headerNorm) return false;
@@ -5217,10 +5298,6 @@ function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): 
     .split(/\s*(?:\.{3}|…)\s*/)
     .map((p) => p.trim())
     .filter(Boolean);
-  const candidates = [
-    ask.askText,
-    ...(ask.block?.items.map((it) => it.ask) ?? []),
-  ];
   for (const raw of candidates) {
     const norm = normalizeScopedMatchText(raw, preservePathCase);
     if (!norm) continue;
@@ -5266,6 +5343,17 @@ function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): 
     }
   }
   return false;
+}
+
+/** Item numbers marked completed in a numbered reply ("1. Done.\n2. Done." or `1. Done: "filed"`). */
+const NUMBERED_STEP_DONE_RE = /^\s*(\d+)\.\s*(?:done(?:\s*:\s*(?:"[^"\n]{1,60}"|“[^”\n]{1,60}”))?|completed|i\s+did\s+it)\.?$/i;
+function completedStepNumbers(words: string): number[] {
+  const done: number[] = [];
+  for (const line of stripReplyEnvelope(words).split(/\r?\n/)) {
+    const match = line.match(NUMBERED_STEP_DONE_RE);
+    if (match) done.push(Number(match[1]));
+  }
+  return done;
 }
 
 /** Whether an ask no longer waits for the person: each default was due by then, or it failed and asked for nothing. */
@@ -5549,7 +5637,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const takeOut = (ask: EvaluatedThreadAsk): boolean =>
     [openAsks, leftOpen, resolvedAsks].some((list) => list.includes(ask) && list.splice(list.indexOf(ask), 1));
 
-  /** The asks that the rules leave open at the message at hand, because a plan has read it for them, or reads it now. */
+  /** The asks that the rules leave open at the message at hand: a plan has read it for them or reads it now, or the person moved them to another day. */
   const noAsks: ReadonlySet<EvaluatedThreadAsk> = new Set();
   let leftToPlan = noAsks;
   const resolveAsk = (ask: EvaluatedThreadAsk, resolvedAt: string): void => {
@@ -5577,11 +5665,30 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       new RegExp(`["“]${escapeRegExp(command)}["”]`, 'i').test(ask.askText);
   };
 
+  const doneStepsByAsk = new WeakMap<EvaluatedThreadAsk, Set<number>>();
+  const isAuthAskAnswered = (ask: EvaluatedThreadAsk, i: number, scopedBody?: string): boolean => {
+    const words = scopedBody ?? messages[i].text ?? '';
+    const scoped = scopedBody !== undefined;
+    if (scoped ? isExplicitAuthCompletion(words) : isMsgAuthCompletion(i)) return true;
+    const items = ask.block?.items ?? ask.items ?? [];
+    if (items.length <= 1) return false;
+    const nums = completedStepNumbers(words);
+    if (nums.length === 0) return false;
+    let seen = doneStepsByAsk.get(ask);
+    if (!seen) {
+      seen = new Set<number>();
+      doneStepsByAsk.set(ask, seen);
+    }
+    for (const n of nums) seen.add(n);
+    if (isAuthFollowUp(words)) return false;
+    return items.every((it, idx) => seen!.has(it.itemNumber ?? idx + 1));
+  };
+
   /** Whether words typed for this question answer it. `scopedBody` is what stands under a `[Re: …]` header. */
   const isAnswerTo = (ask: EvaluatedThreadAsk, i: number, scopedBody?: string): boolean => {
     const words = scopedBody ?? messages[i].text ?? '';
     const scoped = scopedBody !== undefined;
-    if (ask.isAuthAsk) return scoped ? isExplicitAuthCompletion(words) : isMsgAuthCompletion(i);
+    if (ask.isAuthAsk) return isAuthAskAnswered(ask, i, scopedBody);
     return (
       isQuotedIn(ask, words) ||
       (!(scoped ? isHousekeepingText(words) : isMsgHousekeeping(i)) &&
@@ -5633,6 +5740,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       const ask = [...openAsks, ...leftOpen, ...resolvedAsks].filter(isMarked).at(-1);
       if (!ask) continue;
       takeOut(ask);
+      doneStepsByAsk.delete(ask);
       Object.assign(ask, { resolvedAt: null, typedUnder: undefined, endedWithDraft: undefined, openedAtMs: mark.atMs });
       addToTalk(ask);
     }
@@ -5688,18 +5796,48 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     return { messageId, text: text ?? '', at: sentMs < Date.parse(at) ? new Date(sentMs).toISOString() : at, t3At: created_at };
   };
   const finishedAt = (i: number): string => messages[i].msg_updated_at ?? messages[i].created_at;
-  /** These words together with what the agent had asked last by then, when that is not this ask. */
-  const withTheirAsk = (words: PersonsWords, ask: EvaluatedThreadAsk): PersonsWords => {
+  /** What a message asks in plain words. One that the agent went on after may be said to itself, so it has to be surely for the person. */
+  const plainAt = (i: number): ClosingAsk | null => {
+    const { role, text, drafts } = messages[i];
+    const plain = role === 'assistant' && text && !parsedByIdx.has(i) ? readPlainAsk(text) : null;
+    const isLast = messages.slice(i + 1).find((one) => one.role === 'user' || one.role === 'assistant')?.role !== 'assistant';
+    return plain && !plain.offer && (plain.sure || isLast) ? readPlainQuestion(threadId, threadTitle, text!, plain, drafts) : null;
+  };
+  const askedByIdx = new Map<number, AskedAt | null>();
+  /** What the agent asks in a message, with closing lines or without them. */
+  const askedIn = (i: number): AskedAt | null => {
+    if (!askedByIdx.has(i)) {
+      const said = saidByIdx.get(i) ?? plainAt(i);
+      const { message_id: messageId, created_at: createdAt, text } = messages[i];
+      askedByIdx.set(i, said && {
+        at: Date.parse(finishedAt(i)),
+        ask: { ...closingCard(said, { threadId, threadTitle, threadLink: null, workspace, text: text ?? '', messageId, createdAt, buriedTurns: 0 }), finishedAt: finishedAt(i) },
+      });
+    }
+    return askedByIdx.get(i)!;
+  };
+  /** These words with the ask that they are for, when it is another one than this. `sentFor` is the ask whose card they were sent from. */
+  const withTheirAsk = (words: PersonsWords, ask: EvaluatedThreadAsk, sentFor?: string | null): PersonsWords => {
     const ms = Date.parse(words.at);
-    if (ask.msgIdx < 0 || !(ms < Date.parse(finishedAt(ask.msgIdx)))) return words;
-    const [i, said] = [...saidByIdx].filter(([at]) => at !== ask.msgIdx && Date.parse(finishedAt(at)) <= ms)
-      .sort(([a], [b]) => Date.parse(finishedAt(a)) - Date.parse(finishedAt(b))).at(-1) ?? [];
-    if (i === undefined || !said) return words;
-    const { message_id: messageId, created_at: createdAt, text } = messages[i];
-    return { ...words, to: { ...closingCard(said, { threadId, threadTitle, threadLink: null, workspace, text: text ?? '', messageId, createdAt, buriedTurns: 0 }), finishedAt: finishedAt(i) } };
+    const at = ask.msgIdx < 0 ? ask.createdAtMs : Date.parse(finishedAt(ask.msgIdx));
+    if (ms >= at && sentFor && ask.mergedMessageIds.has(sentFor)) return { ...words, isForIt: true };
+    if (ms < at && ask.msgIdx < 0) return words;
+    // One that has waited for its day for long is from before all messages here.
+    const others = preWindowAsks.filter((one) => one !== ask).map((one): AskedAt => ({ at: one.createdAtMs, ask: asShown(one) }));
+    others.push(...[...saidByIdx.keys()].flatMap((i) => (i === ask.msgIdx ? [] : askedIn(i) ?? [])));
+    // What it asked in plain words counts when that was the last by then.
+    for (let i = messages.length - 1, plain: AskedAt | null = null; i >= 0 && !plain; i--) {
+      if (!(Date.parse(finishedAt(i)) <= ms)) continue;
+      if (i === ask.msgIdx || saidByIdx.has(i)) break;
+      plain = askedIn(i);
+      if (plain) others.push(plain);
+    }
+    return theirAsk(words, { at, ask: asShown(ask) }, others, sentFor);
   };
   /** Whether the person moved this ask, or an item of it, to another day. It waits for that day then, whatever the agent does until it asks anew. */
   const isPutOff = (ask: EvaluatedThreadAsk): boolean => answers?.isPutOff({ threadId, askMessageId: ask.messageId }) === true;
+  /** The same for one with several items: what the agent says of one of them is nothing about the others. */
+  const waitsForItsDay = (ask: EvaluatedThreadAsk): boolean => isPutOff(ask) && asShown(ask).items.length > 1;
   /** Whether a plan has read what the person typed for this ask, or reads it now. The rules on words pass over it then. */
   const isLeftToPlan = (ask: EvaluatedThreadAsk, i: number): boolean => {
     if (!answers || dispatches.has(i) || !messages[i].text?.trim()) return false;
@@ -5713,18 +5851,26 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
    */
   const wordsFor = (ask: EvaluatedThreadAsk): PersonsWords[] => {
     const isBeforeOpening = (ms: number) => ask.openedAtMs !== undefined && !(ms > ask.openedAtMs);
-    const read = userTurns.filter((i) => {
+    // What was sent from the card of another ask is for that one.
+    const isFromItsCard = (sentFor: string | null | undefined) => !sentFor || ask.mergedMessageIds.has(sentFor);
+    // What a button of this version says is on the card, or comes there with the next try.
+    const isMissed = (sentAtMs: number, one: PersonsWords) => sentAtMs < answers!.from && answers!.isMissed(asShown(ask), one);
+    const read = (i: number) => withTheirAsk(wordsAt(i), ask, dispatches.get(i)?.askMessageId);
+    const arrived = userTurns.filter((i) => {
       const ms = Date.parse(messages[i].created_at);
       if (!operatorTurn(i) || !messages[i].text?.trim() || isBeforeOpening(ms)) return false;
       // T3 may date a message by when its run began, and this inbox knows when it was sent.
       if (canResolve(ask, i, ms)) {
-        return !dispatches.has(i) || dispatches.get(i)!.createdAtMs < ask.createdAtMs || answers!.isGone(threadId, messages[i].message_id) || answers!.isMissed(asShown(ask), wordsAt(i));
+        const sent = dispatches.get(i);
+        return !sent || sent.createdAtMs < ask.createdAtMs ||
+          (isFromItsCard(sent.askMessageId) && (answers!.isGone(threadId, messages[i].message_id) || isMissed(sent.createdAtMs, read(i))));
       }
       return i < ask.msgIdx && !hadRead(i, ask.msgIdx);
     });
-    const held = waiting.filter((one) => !isBeforeOpening(Date.parse(one.at)) && !(one.own && Date.parse(one.at) > ask.createdAtMs && !answers!.isMissed(asShown(ask), one)));
-    return [...read.map(wordsAt), ...held.map(({ messageId, text, at }) => ({ messageId, text, at }))]
-      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map((one) => withTheirAsk(one, ask));
+    const held = waiting.filter(({ at }) => !isBeforeOpening(Date.parse(at)))
+      .map(({ own, sentFor, ...words }) => ({ own, sentFor, words: withTheirAsk(words, ask, sentFor) }))
+      .filter(({ own, sentFor, words }) => !(own && Date.parse(words.at) > ask.createdAtMs && !(isFromItsCard(sentFor) && isMissed(Date.parse(words.at), words))));
+    return [...arrived.map(read), ...held.map(({ words }) => words)].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   };
 
   /**
@@ -5787,7 +5933,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             !strippedReplyBody ||
             isHousekeepingText(strippedReplyBody) ||
             isGeneralFollowUp(strippedReplyBody) ||
-            /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now)\b/i.test(
+            /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now|not\s+now\.\s+do\s+not\s+act\s+on\s+this\s+yet)\b/i.test(
               personsWords(strippedReplyBody)
             );
         }
@@ -5796,7 +5942,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         scopedReply = false;
       }
       if (!operatorTurn(i) || dispatches.has(i)) continue;
-      leftToPlan = new Set([...leftOpen, ...openAsks].filter((ask) => canResolve(ask, i, msgMs) && isLeftToPlan(ask, i)));
+      leftToPlan = new Set([...leftOpen, ...openAsks].filter((ask) => canResolve(ask, i, msgMs) && (isLeftToPlan(ask, i) || isPutOff(ask))));
       const msgText = rawMsgText;
       if (OPERATOR_INVENTORY_QUESTION_RE.test(scopedHeaderMatch ? strippedReplyBody : msgText)) {
         pendingInventoryQuestionIdx = i;
@@ -5874,7 +6020,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
                 cleanCmd.length <= 300 &&
                 new RegExp(`["“]${escapeRegExp(cleanCmd)}["”]`, 'i').test(target.askText);
               const answered = target.isAuthAsk
-                ? isExplicitAuthCompletion(strippedReplyBody)
+                ? isAuthAskAnswered(target, i, strippedReplyBody)
                 : exactQuotedCmd ||
                   (!isKeepOpenScopedReply &&
                     !isUnrelatedCompletionForChoiceAsk(target.askText, strippedReplyBody));
@@ -6093,7 +6239,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const newer = newerDrafts(msg.text, waiting.length > 0 ? msg.drafts ?? extractDraftBlocks(msg.text) : []);
     if (cancelled.length > 0 || newer.whom.size > 0) {
       for (const prev of waiting) {
-        const isCancelled = cancelled.includes(prev);
+        const isCancelled = cancelled.includes(prev) && !isPutOff(prev);
         if (prev.msgIdx < i && (isCancelled || endsWithDraft(prev, i, newer))) {
           if (!isCancelled) prev.endedWithDraft = true;
           resolveAsk(prev, msg.created_at);
@@ -6138,7 +6284,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
 
     if (openAsks.length + leftOpen.length > 0) {
       // 1. Explicit assistant auth verification (e.g., "Copper login complete. I verified the connection.")
-      const eligibleAuth = [...leftOpen, ...openAsks].filter((a) => a.isAuthAsk && canResolve(a, i, msgMs));
+      const eligibleAuth = [...leftOpen, ...openAsks].filter((a) => a.isAuthAsk && canResolve(a, i, msgMs) && !waitsForItsDay(a));
       if (eligibleAuth.length > 0) {
         const allAsks = [...leftOpen.filter((a) => a.isAuthAsk), ...cycleAsks];
         const confirmedKeys = evaluateAssistantAuthConfirmation(
@@ -6202,7 +6348,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
           }
           const priorMs = Date.parse(messages[priorHumanIdx].created_at);
           const priorText = operatorText(priorHumanIdx);
-          const openAuth = openAsks.filter((a) => a.isAuthAsk && canResolve(a, priorHumanIdx, priorMs) && !isLeftToPlan(a, priorHumanIdx));
+          const openAuth = openAsks.filter((a) => a.isAuthAsk && canResolve(a, priorHumanIdx, priorMs) && !isLeftToPlan(a, priorHumanIdx) && !isPutOff(a));
           if (cycleAsks.length <= 1) {
             for (const ask of openAuth) {
               resolveAsk(ask, messages[priorHumanIdx].created_at);
@@ -6291,7 +6437,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         // Retire any open ask on the same thread that this newer message directly restates/supersedes
         // (same grant permission set, same quoted choice, same draft target, or same-issue restatement).
         for (const prev of [...leftOpen, ...openAsks]) {
-          if (supersedesOpenAskInThread(prev, newAsk)) {
+          // Once all of one that waits for its day is asked again, `card-dedup.ts` closes it.
+          if (!waitsForItsDay(prev) && supersedesOpenAskInThread(prev, newAsk)) {
             resolveAsk(prev, newAsk.createdAt);
             const prevCycleIdx = cycleAsks.indexOf(prev);
             if (prevCycleIdx !== -1) {

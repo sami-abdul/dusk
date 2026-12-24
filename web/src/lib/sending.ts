@@ -4,7 +4,7 @@ import { askedOn } from './card-request';
 import { cardToast } from './cardToast';
 import type { Source } from './environments-api';
 import { takeOverOldOutbox } from './old-outbox';
-import { change, LIMIT_MS, nextOf, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, unheard, type Outgoing } from './outgoing';
+import { change, LIMIT_MS, nextOf, NO_ASK, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, unheard, type Outgoing } from './outgoing';
 import { canReach, subscribeReach } from './reach';
 import type { DashboardSnapshot, InboxCard } from './types';
 import { getRemainingDecisionItems } from './urgency';
@@ -28,10 +28,12 @@ const linkTo = ({ cardId, title }: Outgoing) => ({ cardId, cardTitle: title });
 
 /** What stays to do on a card after an answer. Without anything it closes, and the next one opens. */
 function leftOn(card: InboxCard | undefined): string | undefined {
+  if (card?.status !== 'open') return undefined;
+  const asked = askedOn(card);
   // While the plan reads the answer nobody knows how many it leaves.
-  if (card?.status !== 'open' || askedOn(card).reading) return undefined;
-  const left = getRemainingDecisionItems(askedOn(card)).length;
-  if (left > 0) return `${left} ${left === 1 ? 'item is' : 'items are'} still open on this card.`;
+  if (asked.reading) return undefined;
+  const left = getRemainingDecisionItems(asked).length;
+  if (left > 0) return `${left} ${left === 1 ? 'question is' : 'questions are'} still open on this card.`;
   // With an agent on it, a card stays until its tasks are done, and shows how that one stands.
   return card.request ? undefined : 'This card stays open.';
 }
@@ -52,8 +54,9 @@ function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResul
     sayMoved(card, result.moved, result.snapshot, (snapshot) => onSnapshot?.(snapshot), besides(result, card));
     return;
   }
-  // Around midnight the tasks and their agent can be on the card of the next day by now.
-  const started = cards.find(({ request }) => request?.press === message.id);
+  // After midnight the tasks and their agent are on the card of the next day too, and the one that has closed still names them.
+  const its = cards.filter(({ request }) => request?.press === message.id);
+  const started = its.find(({ status }) => status === 'open') ?? its[0];
   if (started) {
     const { machine, project } = started.request!;
     cardToast.success('An agent works on it', { ...linkTo(message), cardId: started.id, description: `On ${machine}, in ${project}.` });
@@ -70,8 +73,8 @@ function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResul
 }
 
 function sayStopped(message: Outgoing, status: number): void {
-  // The first words on a card reply to nobody.
-  const what = message.request.to === 'reply' && message.request.options.start ? 'Your words' : 'Your reply';
+  // On a card that asks nothing they reply to nobody.
+  const what = message.ask === NO_ASK ? 'Your words' : 'Your reply';
   const became = message.mayHaveArrived ? 'may have arrived' : what === 'Your words' ? 'were not sent' : 'was not sent';
   cardToast.error(`${what} ${became}`, { ...linkTo(message), description: message.reason });
   // The card is no longer what the person answered, so the page shows what it says now.
@@ -112,16 +115,16 @@ async function tryNext(cardId: string, alone: boolean): Promise<void> {
     result = await bring(message);
   } catch (err) {
     const status = err instanceof ApiError ? err.status : 0;
-    const { error, repeat, mayHaveArrived } = replyFailure(err);
+    const { error, repeat, mayHaveArrived, needsEdit } = replyFailure(err);
     const failed = change(id, (one) => ({
       ...one,
       since: undefined,
       tries: one.tries + 1,
       nextAt: Date.now() + WAITS_MS[Math.min(one.tries, WAITS_MS.length - 1)],
-      mayHaveArrived: one.mayHaveArrived || mayHaveArrived,
+      mayHaveArrived: mayHaveArrived ?? one.mayHaveArrived ?? false,
       sentAnyway: one.sentAnyway && !mayHaveArrived,
       // Whoever is not let in is asked to sign in, and that says nothing of the message.
-      ...(status !== 401 && { reason: error, stopped: !repeat, later: err instanceof ApiError ? err.laterActivity : undefined }),
+      ...(status !== 401 && { reason: error, stopped: !repeat, needsEdit, later: err instanceof ApiError ? err.laterActivity : undefined }),
     }));
     if (failed?.stopped) sayStopped(failed, status);
     return;

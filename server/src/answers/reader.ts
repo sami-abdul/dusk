@@ -1,13 +1,13 @@
 import { sha1Hex, type ClosedByWords, type MovedDecision, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
-import { namesDay } from '../collectors/deadlines.js';
+import { movesAway, namesDay } from '@dusk/shared/moves';
 import type { Store } from '../db.js';
 import { keeping } from '../long-texts.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { closedByThread } from '../t3-host/linked-source.js';
 import type { InboxCard } from '../types.js';
-import { movesAway, numberedAnswers } from './numbered.js';
+import { numberedAnswers } from './numbered.js';
 import { answerQuestion, beginning, checked, itemsOf, momentOn, ownWords, safeWords, type AnswerQuestion, type AnswerReading, type AskItem } from './question.js';
-import { AnswerReadings, type Reading, type Verdict } from './readings.js';
+import { AnswerReadings, isPutOffBy, type Reading, type Verdict } from './readings.js';
 
 /** What a person wrote to the agent, as T3 holds it. `text` as T3 shows it, with the line above it that is none of theirs. */
 export interface PersonsWords {
@@ -18,6 +18,12 @@ export interface PersonsWords {
   t3At?: string;
   /** What the agent had asked last by then, when it has asked again since. The numbers in these words are the ones of that ask. */
   to?: OpenAsk;
+  /** What the agent had asked last by then, when that is a later ask than the one at hand. The numbers are the ones of that. */
+  after?: OpenAsk;
+  /** They say that they are for another ask, for `to` when it is known. They answer the one at hand only where that repeats the other. */
+  isElsewhere?: true;
+  /** They say that they are for the ask at hand, or went out from its card. What the agent asked since does not matter then. */
+  isForIt?: true;
 }
 
 /** The ask as `closingCard` files it, in both readers of T3. */
@@ -113,6 +119,8 @@ const NOTHING: Verdict = { settled: 'no', words: '' };
 const UNSAID: Verdict = { settled: 'unsure', words: '' };
 /** What Hold says of an item. */
 const HELD: Verdict = { settled: 'again', words: '' };
+/** What a message says of each item when it moves something of an ask and nobody can tell what. */
+const KEPT: Verdict = { settled: 'unsure', words: '', keeps: true };
 
 /** An item as it is put to the plan. `settledBy`: earlier words of the person had settled it. */
 type AskedItem = AskItem & { settledBy: string | null };
@@ -123,10 +131,10 @@ interface Numbered {
   isWhole: boolean;
 }
 
-/** With what a plan said of the same message: a line that settles its item stands, and an exact date where the plan has none. */
+/** With what a plan said of the same message: a line that settles its item stands, and so does an exact date that moves it. */
 function withNumbered(said: Reading['items'], numbered: Numbered | null): Reading['items'] {
-  const own = Object.entries(numbered?.items ?? {}).filter(([mark, { settled }]) => settled === 'yes' || settled === 'again' ||
-    (settled === 'moved' && said[mark]?.settled !== 'yes' && said[mark]?.settled !== 'moved'));
+  const own = Object.entries(numbered?.items ?? {}).filter(([mark, { settled, day }]) => settled === 'yes' || settled === 'again' ||
+    (settled === 'moved' && said[mark]?.settled !== 'yes' && (day !== undefined || said[mark]?.settled !== 'moved')));
   return { ...said, ...Object.fromEntries(own) };
 }
 
@@ -147,6 +155,9 @@ interface Going {
   since: string;
   /** The ask it was written to, and all it is read for: that one, and a newer one that repeats its items. */
   ask: OpenAsk;
+  /** The other ask that the person had in front of them then. */
+  after?: OpenAsk;
+  isForIt?: true;
   asks: Map<string, OpenAsk>;
   /** The marks of the items that the person answered with buttons in the same message. Nobody reads anything for these. */
   pressed: ReadonlySet<string>;
@@ -197,13 +208,17 @@ const hashOf = keeping((text: string) => sha1Hex(safeWords(ownWords(text)).repla
 /** The person's words as a card keeps them. */
 const keptWords = (text: string) => safeWords(beginning(ownWords(text), REMEMBERED.length)).slice(0, KEPT_WORDS);
 
+/** Words that name `to` as the ask that they are for, as that one takes them. */
+const asItsOwn = ({ isElsewhere, ...words }: PersonsWords): PersonsWords => (isElsewhere ? { ...words, isForIt: true } : words);
+
 /** What was read of a message whose whole text is not at hand any more. */
 const quotesOf = (items: Reading['items']) => [...new Set(Object.values(items).map((verdict) => verdict.words).filter(Boolean))].join(' ');
 
 const marksOf = (ask: OpenAsk) => itemsOf(ask).map((item) => item.mark);
-/** A reading that says nothing of some items any more. */
+/** A reading that says nothing of some items any more, but that they were moved once. */
 const without = (reading: Reading, isOver: ((mark: string) => boolean) | null): Reading => (isOver
-  ? { ...reading, items: Object.fromEntries(Object.entries(reading.items).map(([mark, verdict]) => [mark, isOver(mark) ? NOTHING : verdict])) } : reading);
+  ? { ...reading, items: Object.fromEntries(Object.entries(reading.items).map(([mark, verdict]) =>
+    [mark, !isOver(mark) ? verdict : isPutOffBy(verdict) ? { ...NOTHING, keeps: true as const } : NOTHING])) } : reading);
 
 /** The answers of a card with no day for these items any more. */
 function withoutDays<Progress extends Pick<StoredAnsweredDecisionsState, 'moved'>>({ moved, ...progress }: Progress, indices: readonly (number | string)[]) {
@@ -328,10 +343,13 @@ export class AnswerReader {
         this.remember(card, words);
         if (!one) {
           this.openByRule(card, words);
+          this.noteMove(card, words);
           return;
         }
         one.messageId = messageId;
         one.sentAt = at;
+        // No reader of T3 reads what went out from a card. So a move is written down before the plan has read it, for when Dusk stops.
+        if (moves) this.noteMove(card, words, null, 'going');
         if (!keepsOpen) one.byRule!.done = rule.closes;
         if (one.isLate) this.useRule(one);
         this.settleIfRead(one);
@@ -384,7 +402,7 @@ export class AnswerReader {
   /** Whether a plan has read a message for this ask, or reads it now. */
   hasRead({ threadId, askMessageId }: Pick<InboxCard, 'threadId' | 'askMessageId'>, messageId: string): boolean {
     if (!threadId || !askMessageId) return false;
-    return this.readings.get(threadId, messageId, askMessageId) !== null ||
+    return this.finished(threadId, messageId, askMessageId) !== null ||
       [...this.going].some((one) => one.threadId === threadId && one.messageId === messageId && one.asks.has(askMessageId));
   }
 
@@ -400,23 +418,29 @@ export class AnswerReader {
     const read: Reading[] = [];
     const [only, ...others] = itemsOf(ask);
     let repeated: ClosedByWords | null = null;
+    let isMoving = false;
     for (const found of words) {
-      const { messageId } = found;
-      this.remember(ask, found);
+      const { messageId, isElsewhere = false } = found;
+      const isFor = isElsewhere ? found.to : ask;
+      if (isFor) this.remember(isFor, found);
+      // Lines with the numbers of a later ask are the answer to that one.
+      const isForAfter = found.after !== undefined && numberedAnswers(found.after, found.text, found.at) !== null;
       // What was read counts, also while no plan can be asked, such as right after a start.
-      const mayAsk = this.isAnswerable(ask) && ((Date.parse(found.at) >= this.from && this.isReadable(ask)) || this.numberedOf(ask, found, null) !== null ||
-        (found.to !== undefined && this.numberedOf(found.to, found, null) !== null));
+      const mayAsk = this.isAnswerable(ask) && !isForAfter && ((Date.parse(found.at) >= this.from && this.isReadable(ask)) || this.numberedOf(ask, found, null) !== null ||
+        (found.to !== undefined && this.numberedOf(found.to, asItsOwn(found), null) !== null));
       // The rules know nothing of days, and take a move to another one for an answer.
-      const byRules = movesAway(ownWords(found.text)) ? 'read' : 'rules';
+      const moves = movesAway(ownWords(found.text));
+      const byRules = moves || isElsewhere ? 'read' : 'rules';
       if (!this.isAnswerable(ask) || !(mayAsk || this.readings.has(ask.threadId!, messageId))) {
-        if (ask.said) this.openByRule(ask, found);
-        if (this.isAnswerable(ask) && this.isFromBefore(ask, found.at)) repeated = this.closedBefore(ask, found, []) ?? repeated;
+        if (ask.said && !isElsewhere) this.openByRule(ask, found);
+        if (this.isAnswerable(ask) && (isElsewhere || this.isFromBefore(ask, found.at))) repeated = this.closedBefore(ask, found, []) ?? repeated;
+        read.push(...this.noteMove(ask, found));
         how.set(messageId, byRules);
         continue;
       }
       const before = this.readOf(ask, found);
       const one = { ...found, at: this.writtenAt(ask.threadId!, found, before) };
-      const isFromBefore = this.isFromBefore(ask, found.at, one.at);
+      const isFromBefore = isElsewhere || this.isFromBefore(ask, found.at, one.at);
       if (isFromBefore) repeated = this.closedBefore(ask, one, before) ?? repeated;
       const reading = this.known(ask, one, before, isFromBefore) ?? (isFromBefore ? this.carried(ask, one) : null);
       if (reading) {
@@ -428,13 +452,16 @@ export class AnswerReader {
       }
       const way = isFromBefore ? this.join(ask, one) : mayAsk ? this.follow(ask, one) : 'rules';
       // Lines with the numbers of the items are read by now.
-      const plain = way === 'wait' ? this.readings.get(ask.threadId!, messageId, ask.askMessageId!) : null;
+      const plain = way === 'wait' ? this.finished(ask.threadId!, messageId, ask.askMessageId!) : null;
       if (plain) read.push(plain);
       if (way === 'rules' && ask.said) this.openByRule(ask, one);
+      if (way === 'rules') read.push(...this.noteMove(ask, one));
+      isMoving ||= moves && way === 'wait' && !plain;
       how.set(messageId, plain ? 'read' : way === 'rules' ? byRules : way);
     }
     const sum = this.sum(ask, read);
-    return { words: how, ...sum, closed: sum.closed ?? (sum.keepsOpen ? null : repeated) };
+    const keepsOpen = sum.keepsOpen || (isMoving && !sum.closed);
+    return { words: how, ...sum, keepsOpen, closed: sum.closed ?? (keepsOpen ? null : repeated) };
   }
 
   /** Whether anything that the person wrote in this thread was read, or is kept as gone. */
@@ -458,7 +485,7 @@ export class AnswerReader {
     if (closed && !known.some((reading) => reading.askMessageId === closed.askMessageId)) {
       this.readings.put({ ...closed, threadId, messageId, wordsHash: '', items: {}, asksBack: false, state: 'gone' });
     }
-    const read = known.filter((reading) => reading.state === 'read');
+    const read = known.filter(({ state }) => state === 'read' || state === 'going');
     if (read.length) this.readings.mark(threadId, messageId, 'gone');
     // The word rules can have closed the card of the ask that it was sent for.
     const sentFor = this.deps.store.replyByMessage(threadId, messageId)?.askMessageId;
@@ -483,14 +510,14 @@ export class AnswerReader {
   }
 
   /**
-   * Whether the person moved an item of this ask to another day, and has not dealt with it since. No DONE of the agent closes
-   * such an ask.
+   * Whether the person has put something of this ask off to another day, also when nobody could read to which, and when they took
+   * the day off again or answered that item. No DONE of the agent closes such an ask, and no other ask does.
    */
   isPutOff({ threadId, askMessageId }: Pick<OpenAsk, 'threadId' | 'askMessageId'>): boolean {
-    if (!threadId || !askMessageId || !this.readings.hasAny(threadId)) return false;
-    const card = this.cardOf({ threadId, askMessageId });
-    if (card) return extractDecisionProgress(card).moved !== undefined;
-    return this.readings.ofAsk(threadId, askMessageId).some(({ state, items }) => state === 'read' && Object.values(items).some(({ settled }) => settled === 'moved'));
+    if (!threadId || !askMessageId) return false;
+    return [...this.going].some((one) => one.threadId === threadId && one.asks.has(askMessageId) && !one.isUndone && movesAway(ownWords(one.text))) ||
+      (this.readings.hasAny(threadId) &&
+        this.readings.ofAsk(threadId, askMessageId).some(({ state, items }) => (state === 'read' || state === 'going') && Object.values(items).some(isPutOffBy)));
   }
 
   /** The person takes back the day that their words gave an item. It stands where the agent had put it, and stays open. */
@@ -535,6 +562,12 @@ export class AnswerReader {
 
   // ---- What is known ----
 
+  /** What was read of a message for an ask, or null while a plan still reads it and when Dusk stopped before it had. */
+  private finished(threadId: string, messageId: string, askMessageId: string): Reading | null {
+    const reading = this.readings.get(threadId, messageId, askMessageId);
+    return reading?.state === 'going' ? null : reading;
+  }
+
   /** What was read of a message for any ask, now that a reader of T3 has it with this text, and the agent gets it. */
   private readOf(ask: OpenAsk, { messageId, text, at }: PersonsWords): Reading[] {
     const threadId = ask.threadId!;
@@ -577,14 +610,14 @@ export class AnswerReader {
   private known(ask: OpenAsk, words: PersonsWords, read: readonly Reading[], isFromBefore: boolean): Reading | null {
     const [threadId, askMessageId, { messageId }] = [ask.threadId!, ask.askMessageId!, words];
     const same = read.find((reading) => reading.askMessageId === askMessageId);
-    if (same) return same;
+    if (same) return same.state === 'going' ? null : same;
     const said = this.saidOf(threadId, messageId, read);
     const marks = marksOf(ask);
     if (isFromBefore ? !Object.keys(said).length || this.goingOf(threadId, words).length : !marks.every((mark) => said[mark])) return null;
     const card = this.cardOf(ask);
     const reading = without({
       threadId, messageId, askMessageId, wordsHash: hashOf(words.text), writtenAt: words.at, state: 'read',
-      items: Object.fromEntries(marks.map((mark) => [mark, said[mark] ?? NOTHING])), asksBack: read.some((one) => one.asksBack),
+      items: Object.fromEntries(marks.map((mark) => [mark, said[mark] ?? NOTHING])), asksBack: !words.isElsewhere && read.some((one) => one.asksBack),
     }, card && this.overruled(card, words.at, messageId));
     this.readings.put(reading);
     return reading;
@@ -594,8 +627,8 @@ export class AnswerReader {
   private carried(ask: OpenAsk, words: PersonsWords): Reading | null {
     const { to, messageId } = words;
     const threadId = ask.threadId!;
-    if (!to || this.readings.has(threadId, messageId) || this.goingOf(threadId, words).length || !this.numberedOf(to, words, null)) return null;
-    this.start(to, words, null, { also: ask });
+    if (!to || this.readings.has(threadId, messageId) || this.goingOf(threadId, words).length || !this.numberedOf(to, asItsOwn(words), null)) return null;
+    this.start(to, asItsOwn(words), null, { also: ask });
     return this.known(ask, words, this.readings.ofMessage(threadId, messageId), true);
   }
 
@@ -603,7 +636,7 @@ export class AnswerReader {
   private saidOf(threadId: string, messageId: string, read: readonly Reading[]): Reading['items'] {
     const pressed = this.pressed(threadId, messageId);
     // Words that the person took back settle nothing in an ask that repeats those items either. A button beside them stands.
-    return Object.assign({}, pressed, ...read.map(({ state, items }) => (state === 'read' ? items
+    return Object.assign({}, pressed, ...read.map(({ state, items }) => (state === 'read' || state === 'going' ? items
       : Object.fromEntries(Object.keys(items).map((mark) => [mark, NOTHING])))),
       Object.fromEntries(Object.entries(pressed).filter(([, { settled }]) => settled === 'yes'))) as Reading['items'];
   }
@@ -642,6 +675,7 @@ export class AnswerReader {
     const moved: Record<string, MovedDecision> = {};
     const revisions: Record<string, string> = {};
     let last: Reading | null = null;
+    let isPutOff = false;
     const all = itemsOf(ask);
     const settled = new Set<number>();
     for (const reading of [...read].sort((a, b) => Date.parse(a.writtenAt) - Date.parse(b.writtenAt))) {
@@ -652,7 +686,8 @@ export class AnswerReader {
           delete items[index];
           revisions[index] = reading.writtenAt;
         }
-        if (verdict?.settled === 'moved' && ask.items.length) moved[index] = movedBy(verdict, reading.messageId, mark, reading.writtenAt);
+        isPutOff ||= verdict !== undefined && isPutOffBy(verdict);
+        if (verdict?.settled === 'moved' && verdict.day && ask.items.length) moved[index] = movedBy(verdict, reading.messageId, mark, reading.writtenAt);
         if (verdict?.settled !== 'yes' || settled.has(index)) continue;
         settled.add(index);
         delete moved[index];
@@ -663,11 +698,11 @@ export class AnswerReader {
         revisions[index] = reading.writtenAt;
       }
     }
-    const keepsOpen = Object.keys(moved).length > 0;
+    const hasDays = Object.keys(moved).length > 0;
     return {
-      answered: ask.items.length && (last || keepsOpen) ? { askMessageId: ask.askMessageId ?? null, items, revisions, ...(keepsOpen ? { moved } : {}) } : null,
+      answered: ask.items.length && (last || hasDays) ? { askMessageId: ask.askMessageId ?? null, items, revisions, ...(hasDays ? { moved } : {}) } : null,
       closed: last && settled.size === all.length ? { at: last.writtenAt, writtenAt: last.writtenAt, words: this.shown(last), said: last.messageId } : null,
-      keepsOpen,
+      keepsOpen: isPutOff && settled.size < all.length,
     };
   }
 
@@ -781,15 +816,15 @@ export class AnswerReader {
    * Has a plan read a message. Those to one ask are read one after the other: the later ones go on from what the earlier ones
    * settled, and the last word counts.
    */
-  private start(ask: OpenAsk, { messageId, text, at }: { messageId: string | null; text: string; at: string }, rule: WordRule | null,
+  private start(ask: OpenAsk, { messageId, text, at, after, isForIt }: Omit<PersonsWords, 'messageId'> & { messageId: string | null }, rule: WordRule | null,
     { pressed = [], also }: { pressed?: readonly number[]; also?: OpenAsk } = {}): Going | null {
     const threadId = ask.threadId!;
-    const numbered = this.numberedOf(ask, { text, at }, rule);
+    const numbered = this.numberedOf(ask, { text, at, after, isForIt }, rule);
     // Lines that go by the numbers of the items are read from any time, those that need a plan too.
     const mayAsk = !numbered?.isWhole && (rule !== null || numbered !== null || Date.parse(at) >= this.from) && this.isReadable(ask);
     if (!numbered && !mayAsk) return null;
     const one: Going = {
-      threadId, messageId, text, wordsHash: hashOf(text), writtenAt: at, sentAt: at, since: new Date().toISOString(), ask,
+      threadId, messageId, text, wordsHash: hashOf(text), writtenAt: at, sentAt: at, since: new Date().toISOString(), ask, after, isForIt,
       asks: new Map([ask, ...(also ? [also] : [])].map((each) => [each.askMessageId!, each])),
       pressed: new Set(itemsOf(ask).filter(({ index }) => pressed.includes(index)).map(({ mark }) => mark)), numbered, isPlain: false, isAsked: false, isLate: false, isUndone: false, byRule: rule && { ...rule, done: false, waits: false }, stop: new AbortController(), timers: [], ended: null,
     };
@@ -821,11 +856,11 @@ export class AnswerReader {
 
   /**
    * What the plan is asked about a message: the items of the ask it was written to, as they stood then. What earlier words of the
-   * person had settled goes along, since later ones can open it again. A press is changed by a press alone. `nothing`: the
-   * person has gone on from all of it since. Null when it cannot be put to a plan.
+   * person had settled goes along, since later ones can open it again. A press is changed by a press alone, or by a line that
+   * moves its item. `nothing`: the person has gone on from all of it since. Null when it cannot be put to a plan.
    */
   private questionOf(one: Going): { question: AnswerQuestion; items: AskedItem[]; card: InboxCard } | 'nothing' | null {
-    const { threadId, messageId, text, writtenAt, ask, byRule } = one;
+    const { threadId, messageId, text, writtenAt, ask, after, isForIt, byRule } = one;
     const card = this.cardsOf(one).at(-1);
     if (!card) return null;
     const written = Date.parse(writtenAt);
@@ -836,15 +871,16 @@ export class AnswerReader {
     const items = itemsOf(ask).filter(({ mark }) => !one.pressed.has(mark)).flatMap((item): AskedItem[] => {
       const by = settled.get(item.mark);
       if (!by || !isBefore(by.answeredAt)) return [{ ...item, settledBy: closedWith }];
-      return by.by === 'words' ? [{ ...item, settledBy: by.text }] : [];
+      return by.by === 'words' || one.numbered?.items[item.mark]?.settled === 'moved' ? [{ ...item, settledBy: by.text }] : [];
     });
     const isOver = this.overruled(card, writtenAt, messageId);
     if (items.every(({ mark }) => isOver(mark))) return 'nothing';
     // What they wrote about something else that this agent had asked says nothing here.
     const before = (this.lastWords.get(threadId) ?? []).filter(({ id, isPress, at, asks }) => id !== messageId && !isPress && at <= written && asks.has(ask.askMessageId!))
       .map((one) => one.text);
-    // Words that Dusk sends were written on this very card. In T3 they can be for what the agent asked last.
-    const question = answerQuestion(items, ask.body, before, ownWords(text), byRule ? [] : this.deps.store.asksAfter(card, writtenAt), writtenAt);
+    // Words that Dusk sends were written on this very card. In T3 they can be for what the agent asked last, which may have no card.
+    const later = byRule || isForIt ? [] : [...(after ? [itemsOf(after).map((item) => item.ask).join(' / ')] : []), ...this.deps.store.asksAfter(card, writtenAt)];
+    const question = answerQuestion(items, ask.body, before, ownWords(text), [...new Set(later)], writtenAt);
     return question && { question, items, card };
   }
 
@@ -917,6 +953,25 @@ export class AnswerReader {
   }
 
   /**
+   * No plan can tell what a message moves to another day, or to which. So the ask stays until the person says more, or the agent
+   * asks for the same anew. Returns that as the reading of the message. `marks` are the items that it was read for, in an ask from
+   * after it that repeats some of them.
+   */
+  private noteMove(ask: OpenAsk, { messageId, text, at, after, isElsewhere }: PersonsWords, marks: readonly string[] | null = null, state: 'read' | 'going' = 'read'): Reading[] {
+    const status = this.cardOf(ask)?.status;
+    // Without a list a failed run asks for nothing that could go to another day.
+    const isForLater = after !== undefined && !(after.kind === 'failed_run' && !after.items.length);
+    if (isForLater || isElsewhere || !this.isAnswerable(ask) || !(status === 'open' || status === 'snoozed') || Date.parse(at) < this.from || (!marks && this.isFromBefore(ask, at)) ||
+      !movesAway(ownWords(text)) || this.finished(ask.threadId!, messageId, ask.askMessageId!)) return [];
+    const reading: Reading = {
+      threadId: ask.threadId!, messageId, askMessageId: ask.askMessageId!, wordsHash: hashOf(text), writtenAt: at, state, asksBack: false,
+      items: Object.fromEntries(marksOf(ask).map((mark) => [mark, !marks || marks.includes(mark) ? KEPT : NOTHING])),
+    };
+    this.readings.put(reading);
+    return [reading];
+  }
+
+  /**
    * No plan can tell what a message is about that came after the words that closed a card. When the word rules take it for a
    * question back, all that words had settled there is open again.
    */
@@ -925,17 +980,17 @@ export class AnswerReader {
     if (!card || !isClosedByWords(card) || closedByWords(card)!.said === messageId) return;
     if (!(Date.parse(at) > closedAt(card)) || !this.deps.asksBack(card, ownWords(text))) return;
     const { items } = extractDecisionProgress(card);
-    this.reopen(card, itemsOf(card).filter(({ index }) => (items[index]?.by ?? 'words') === 'words'), at);
+    this.reopen(card, itemsOf(card).filter(({ index }) => !items[index] || items[index].by === 'words'), at);
   }
 
   /**
    * What a message says in lines with the numbers of the items. In T3 the person can have meant what the agent asked last, so
    * there it counts for nothing older.
    */
-  private numberedOf(ask: OpenAsk, { text, at }: Pick<PersonsWords, 'text' | 'at'>, rule: WordRule | null): Numbered | null {
-    const said = numberedAnswers(ask, text, at);
-    if (!said || !(said.settled.size || said.hasMove || said.held.length)) return null;
-    const card = rule ? null : this.cardOf(ask);
+  private numberedOf(ask: OpenAsk, { text, at, after, isElsewhere, isForIt }: Omit<PersonsWords, 'messageId'>, rule: WordRule | null): Numbered | null {
+    const said = after || isElsewhere ? null : numberedAnswers(ask, text, at);
+    if (!said || !(said.settled.size || said.moved.size || said.held.length)) return null;
+    const card = rule || isForIt ? null : this.cardOf(ask);
     if (card && this.deps.store.asksAfter(card, at).length) return null;
     const verdict = (index: number): Verdict => {
       const words = said.settled.get(index);
@@ -960,10 +1015,16 @@ export class AnswerReader {
     }
     this.end(one);
     if (ended === 'none') {
-      for (const askMessageId of one.asks.keys()) this.leaveToRules(nameOf(threadId, messageId, askMessageId) + one.wordsHash);
+      for (const [askMessageId, ask] of one.asks) {
+        this.leaveToRules(nameOf(threadId, messageId, askMessageId) + one.wordsHash);
+        this.noteMove(ask, { messageId, text: one.text, at: writtenAt, after: one.after }, marksOf(one.ask));
+      }
       one.isLate = true;
       this.useRule(one);
     } else {
+      // A plan can miss what the words move, and then the ask stays, as it does without a plan.
+      const isMissed = movesAway(ownWords(one.text)) && !one.after && Object.values(ended.items).every((verdict) => verdict.settled !== 'yes' && !isPutOffBy(verdict));
+      if (isMissed) ended.items = Object.fromEntries(Object.entries(ended.items).map(([mark, verdict]) => [mark, { ...verdict, keeps: true as const }]));
       // The same words can have been read for another ask that has these items.
       const said: Reading['items'] = Object.assign({}, ...this.readings.ofMessage(threadId, messageId).map((reading) => (reading.state === 'read' ? reading.items : {})), ended.items);
       const state = one.isUndone ? 'undone' : 'read';
@@ -1048,17 +1109,21 @@ export class AnswerReader {
     const isByRule = this.isClosedBy(one.messageId!, card);
     const { items } = extractDecisionProgress(card);
     const isNewer = (at: string | undefined) => !at || Date.parse(at) < Date.parse(one.writtenAt);
-    // Who gives an item that they had settled another day, takes the answer back.
-    const again = itemsOf(card).filter(({ index, mark }) => (said[mark]?.settled === 'again' || (said[mark]?.settled === 'moved' && isNewer(items[index]?.answeredAt))) &&
-      (items[index]?.by ?? 'words') === 'words');
+    // Who gives an item that they had settled another day, takes the answer back. A plan is not asked about what they had pressed
+    // on, but a line with the number of such an item says so too.
+    const again = itemsOf(card).filter(({ index, mark }) => said[mark]?.settled === 'again' || (said[mark]?.settled === 'moved' && isNewer(items[index]?.answeredAt)));
     if (!isByRule && card.status !== 'open' && card.status !== 'snoozed') {
-      if (again.length && isClosedByWords(card)) this.reopen(card, again, one.writtenAt);
+      if (!again.length || !isClosedByWords(card)) return;
+      this.reopen(card, again, one.writtenAt);
+      const now = this.deps.store.getCardById(card.id);
+      // It is open now, so what the words move can get its day.
+      if (now?.status === 'open') this.settle(now, one, said);
       return;
     }
     const open = itemsOf(card).filter((item) => !items[item.index]);
     const settled = open.filter((item) => said[item.mark]?.settled === 'yes');
     const back = again.filter((item) => items[item.index]);
-    const moved = card.items.length ? itemsOf(card).filter((item) => said[item.mark]?.settled === 'moved' && (!items[item.index] || back.includes(item))) : [];
+    const moved = card.items.length ? itemsOf(card).filter((item) => said[item.mark]?.settled === 'moved' && said[item.mark].day && (!items[item.index] || back.includes(item))) : [];
     const isAll = settled.length === open.length && !back.length;
     // The rules closed its only item. The plan has to be sure that nothing was settled to open it again.
     const stands = isByRule && open.length === 1 && !['no', 'again', 'moved'].includes(said[open[0].mark]?.settled);
