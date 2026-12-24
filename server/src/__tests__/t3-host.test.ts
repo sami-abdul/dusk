@@ -474,7 +474,7 @@ describe('Authenticated RPC and environment routes', () => {
     const host = await mockServer('home-lab');
     host.state.answerHeartbeat = false;
     const client = new RpcClient({ session: host.auth, environmentId: host.id,
-      target: transport.target(host.origin, 'local'), heartbeatMs: 35, accepts: () => true, onEvent: vi.fn(), onChange: vi.fn() });
+      target: transport.target(host.origin, 'local'), heartbeatMs: 35, owner: () => 'person', onEvent: vi.fn(), onChange: vi.fn() });
     cleanup.push(() => client.stop());
     client.start();
     await vi.waitFor(() => expect(host.state.sockets).toBeGreaterThan(1), { timeout: 2500 });
@@ -930,12 +930,13 @@ describe('Paired-machine asks are stored and reconciled', () => {
     expect(events.flat()).not.toContain('@workstation-alpha/never-held');
   });
 
-  it('checks, just before a reply goes out, that the thread is still the operator\'s and a failed run has not recovered', async () => {
+  it('checks, just before a reply goes out, that the thread is still here at the top and a failed run has not recovered', async () => {
     const { host, call, reply } = await selfPaired();
     // The thread became an agent's own fork since the card was read.
     host.state.thread = { id: row.id, title: row.title, createdBy: 'user', lineage: { parentThreadId: 'other', relationshipToParent: 'fork', rootThreadId: 'other' } };
     expect((await reply(askCardId('ask-id'))).status).toBe(409);
-    host.state.thread = { id: row.id, title: row.title, createdBy: 'agent' };
+    // It goes on on another machine.
+    host.state.thread = { id: row.id, title: row.title, createdBy: 'user', handoff: { state: 'departed', environmentId: 'attic', label: 'Attic' } };
     expect((await reply(askCardId('ask-id'))).status).toBe(409);
     expect(host.state.sent).toEqual([]);
 
@@ -1605,6 +1606,32 @@ describe('This device joins Connections on its own', () => {
     await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('compatibility'), { timeout: 5000 });
   });
 
+  it('says that a closed T3 here is read through its history only while the reader reads', async () => {
+    const stands = ({ sync }: Awaited<ReturnType<typeof boot>>) => {
+      const { state, machines } = sync.environmentHealth!();
+      return [state, ...machines.map((machine) => machine.state)];
+    };
+    for (const [script, paired, never] of [
+      [WORKING_READER, ['connected', 'history'], ['connected', 'history']], [BROKEN_READER, ['connecting', 'asleep'], ['missing']],
+    ] as const) {
+      const host = await mockServer('dev-laptop');
+      const t3 = localT3(host);
+      const dbPath = existingDatabase(t3.root);
+      const first = await boot(dbPath, t3, { t3EnvironmentId: host.id });
+      await vi.waitFor(async () => expect((await first.machines())[0]).toMatchObject({ status: 'online', localFallback: false }), { timeout: 5000 });
+      await first.close();
+      await host.close();
+      writeFileSync(t3.reader, script, { mode: 0o755 });
+      writeFileSync(path.join(t3.dir, 'statev2.sqlite'), '');
+      // One that was connected before the reader was there, and one that never was.
+      for (const [database, expected] of [[dbPath, paired], [existingDatabase(path.dirname(t3.reader)), never]] as const) {
+        const dusk = await boot(database, t3, { t3EnvironmentId: host.id });
+        await vi.waitFor(() => expect(stands(dusk)).toEqual(expected), { timeout: 5000 });
+        await dusk.close();
+      }
+    }
+  });
+
   it('files no card and sends no alert from the stream after a restart until the reader\'s first check answers', async () => {
     /** A reader whose answers wait until `gate` exists, as a slow first read after a start does. */
     const gated = (gate: string, reads: boolean) => '#!/bin/sh\n' + `while [ ! -f '${gate}' ]; do sleep 0.05; done\n` +
@@ -2101,7 +2128,7 @@ describe('A message to a thread of this device', () => {
 
   it('tells a no about the thread from a T3 that could not be asked', async () => {
     const { host, environments, ids } = await online();
-    host.state.thread = { id: row.id, title: row.title, createdBy: 'agent' };
+    host.state.thread = { id: row.id, title: row.title, createdBy: 'user', lineage: { parentThreadId: 'other', relationshipToParent: 'fork', rootThreadId: 'other' } };
     expect(await environments.localReply(row.id, 'Sent.', { ids })).toMatchObject({ failedBeforeDelivery: true, refused: true, repeat: false });
     host.state.beforeRead = () => host.drop();
     expect(await environments.localReply(row.id, 'Sent.', { ids })).toMatchObject({ failedBeforeDelivery: true, refused: false, repeat: true });
@@ -2767,9 +2794,9 @@ describe('Upgrade from main', () => {
   const at = (minutes: number) => new Date(Date.parse(date) + minutes * 60_000).toISOString();
   const note = { id: 'later-note', role: 'assistant' as const, updatedAt: at(5), text: 'Trying the build again.' };
   // A run that fails before it starts writes nothing. What the thread holds stays as it was.
-  for (const { how, fails, body } of [
-    { how: 'before it starts', fails: { latestRunStartedAt: null, updatedAt: at(4) }, body: 'Run failed' },
-    { how: 'without a report', fails: { latestRunStartedAt: at(4), latestVisibleMessage: note, updatedAt: at(6) }, body: note.text },
+  for (const { how, fails } of [
+    { how: 'before it starts', fails: { latestRunStartedAt: null, updatedAt: at(4) } },
+    { how: 'without a report', fails: { latestRunStartedAt: at(4), latestVisibleMessage: note, updatedAt: at(6) } },
   ]) {
     it(`keeps an old failed run one card with no new alert through a restart, and gives the next run its own card and one alert when it fails ${how}`, async () => {
       Object.assign(READER_BOUNDS, { askWaitMs: 400 });
@@ -2819,9 +2846,9 @@ describe('Upgrade from main', () => {
       await new Promise((resolve) => setTimeout(resolve, 900));
       expect(shown(app)).toEqual([card.id, second].sort());
       expect(alerted().map((c) => c.id)).toEqual([second]);
-      // run-1's report is run-1's: run-2's card and its alert take no words from it.
+      // run-1's report is run-1's: run-2's card and its alert take no words from it, nor from what was said since.
       for (const c of [app.sync.buildSnapshot().cards.find((one) => one.id === second), ...alerted()]) {
-        expect([c?.summary, c?.body]).toEqual(['Run failed', body]);
+        expect([c?.summary, c?.body]).toEqual(['The run stopped', 'The run stopped. T3 does not say why.']);
       }
       await app.close();
     }, 20_000);

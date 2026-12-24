@@ -130,7 +130,11 @@ export class Scene {
     if (who !== 'dusk') {
       await this.rig.startT3(who);
       const client = await this.rig.client(who);
-      for (const one of this.requests(who)) one.shows = (await client.thread(one.id)).runtimeRequests.some(({ status }) => status === 'pending') ? 'card' : 'thread';
+      for (const one of this.requests(who)) {
+        const waits = (await client.thread(one.id)).runtimeRequests.some(({ status }) => status === 'pending');
+        // An agent's own thread shows only while T3 waits for a person there.
+        one.shows = waits ? 'card' : one.by === 'agent' ? 'nothing' : 'thread';
+      }
       return;
     }
     await this.rig.startDusk();
@@ -143,9 +147,9 @@ export class Scene {
   /** The rig's own threads, one of every state. */
   async fill() {
     const made = await addContent(this.rig);
-    for (const { key, machine, title, shows, steps } of CONTENT) {
+    for (const { key, by, machine, title, shows, steps } of CONTENT) {
       const request = steps.some((step) => step.ask || step.approve);
-      if (made[key]) this.threads.set(title, { machine, id: made[key], shows, alerts: null, request });
+      if (made[key]) this.threads.set(title, { machine, by, id: made[key], shows, alerts: null, request });
     }
   }
 
@@ -158,11 +162,11 @@ export class Scene {
   }
 
   /** Starts a thread whose agent does `steps`. What Dusk has to show of it is not said yet. */
-  async add(machine, title, steps, { alerts = 0, project = 'Docs', wait = true } = {}) {
+  async add(machine, title, steps, { alerts = 0, by, project = 'Docs', wait = true } = {}) {
     // The first one would be forgotten, and its alert would belong to nobody.
     if (this.threads.has(title)) throw new Error(`The check gave the name "${title}" to two threads.`);
-    const id = await this.rig.thread(machine, { title, project, steps, wait });
-    this.threads.set(title, { machine, id, shows: null, alerts });
+    const id = await this.rig.thread(machine, { by, title, project, steps, wait });
+    this.threads.set(title, { machine, by, id, shows: null, alerts });
     return id;
   }
 
@@ -193,6 +197,20 @@ export class Scene {
   async newAsk(machine, title, within) {
     await this.ask(machine, title);
     return this.shows(title, 'card', within);
+  }
+
+  /** The threads of both machines that hold a message sent to their agent with these words, once for each such message. */
+  async arrivals(words) {
+    const found = [];
+    for (const machine of this.rig.machines) {
+      const client = await this.rig.client(machine);
+      const { threads, archivedThreads } = await client.threads();
+      for (const { id } of [...threads, ...archivedThreads]) {
+        const { messages } = await client.thread(id);
+        found.push(...messages.filter((one) => one.role === 'user' && one.text.includes(words)).map(() => id));
+      }
+    }
+    return found;
   }
 
   /* ---------- What Dusk shows ---------- */

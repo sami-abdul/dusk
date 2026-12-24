@@ -15,7 +15,7 @@
 ## 3. The page
 
 - [ ] 3.1 The conversation with its button and its key, on every size
-- [ ] 3.2 "Something is wrong here" on cards, workstreams, projects and repositories
+- [ ] 3.2 "Tell the maintenance agent" on cards, workstreams, projects and repositories
 - [ ] 3.3 The remembered sentences in Settings
 
 ## 4. Checks

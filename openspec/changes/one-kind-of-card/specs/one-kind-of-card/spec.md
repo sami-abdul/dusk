@@ -232,12 +232,61 @@ A question or an approval that T3 waits on SHALL show what is asked in the agent
 - **WHEN** a question alerts
 - **THEN** the alert names the thread and the question, and it goes out once its words are known
 
+### Requirement: A Sign-In Is Shown Whole and Kept Nowhere
+When an agent asks for a sign-in, a key or a password through T3's own card, the card SHALL show all that T3 shows of it, on this computer with and without the history reader and on a linked machine. The same SHALL hold for a machine that T3 asks to connect, wherever a link to that T3 says so. The title and the alert SHALL name what it is for, without any link or code. Dusk SHALL store none of its other words. The card SHALL close only once T3 is done with the request, and SHALL say how it ended.
+
+#### Scenario: Sign-in page with a code
+- **WHEN** an agent asks the person to open a page and enter a code there
+- **THEN** the card shows why, with the line breaks and the formatting of the agent, a button that names the host of the page, and the code with a button that copies it
+
+#### Scenario: Several values
+- **WHEN** the request asks for more than one value
+- **THEN** the card names each of them, and says which one may stay empty
+
+#### Scenario: Link under another name
+- **WHEN** the words of the agent hold a link whose text is not its address
+- **THEN** the host it leads to stands beside it
+
+#### Scenario: Locked phone
+- **WHEN** the request alerts, or its card is stored
+- **THEN** the alert and the store have its name and neither the link, the code nor the reason
+
+#### Scenario: Saved, declined or over
+- **WHEN** a person saves or declines it in T3, or T3 stops asking because the time is up, somebody wrote to the agent, or the agent was stopped
+- **THEN** the card closes, says that it was saved, that it was declined or that T3 stopped asking, and "Done" only where a person did it
+
+#### Scenario: Machine away
+- **WHEN** the machine that asks cannot be reached, also after Dusk was started again
+- **THEN** the card stays open with its name, says that the rest is not here, and shows it again once the machine is back
+
+#### Scenario: Words that cannot be shown
+- **WHEN** a link is no web page, parts of it are hidden, or a field cannot be read
+- **THEN** the card shows the rest, says that T3 has more, and opens the thread there
+
+#### Scenario: Machine to connect
+- **WHEN** T3 on a linked computer asks whether another machine may be connected
+- **THEN** the card says which one and why, that T3 has more where the agent named the access it wants, and opens the thread in T3 for the answer
+
 ### Requirement: A Failed Run Says So
-A run that failed SHALL make one card that says that the run failed and the reason T3 gives, on every machine.
+A run that failed SHALL make one card that says that the run stopped and the reason T3 gives, on every machine, and its alert SHALL say the same. Words that were said before in the thread, such as its task, SHALL NOT stand for the reason. What only a person can do, such as a sign-in or a message to somebody, SHALL need more than one press on this card too.
 
 #### Scenario: Failure with a reason
 - **WHEN** a run on a paired machine fails and T3 gives a reason
-- **THEN** the card says that the run failed and shows the reason
+- **THEN** the card and its alert say from the first moment that the run stopped and why, and the open card says it after what was said last
+
+#### Scenario: Failure without a reason
+- **WHEN** T3 calls a run failed and gives no reason, also when a step of that run went wrong before
+- **THEN** the card says that the run stopped and that T3 does not say why
+
+#### Scenario: Another reason
+- **WHEN** T3 tries a failed run again, or a person has the agent go on, and that fails for another reason
+- **THEN** the card says that reason, and never the one of the run before
+
+#### Scenario: Limit of a plan
+- **WHEN** a run stops because a plan is used up
+- **THEN** the card says when that limit ends
+- **AND** when T3 has the agent go on by itself then, the card says so and is not urgent
+- **AND** the card needs the person again when the agent did not go on soon after that time
 
 #### Scenario: Failed closing block
 - **WHEN** an agent on a paired machine ends with a closing block whose state is FAILED, whether T3 calls its run failed or says that it ended well
@@ -253,7 +302,11 @@ A run that failed SHALL make one card that says that the run failed and the reas
 
 #### Scenario: Failed run that ends with an ask
 - **WHEN** a run fails and its last message asks the person for something
-- **THEN** the turn has one card, with the ask, that also says that the run failed
+- **THEN** the turn has one card, with the ask, that also says that the run stopped after it and why
+
+#### Scenario: Sign-in for a failed run
+- **WHEN** the report of a failed run asks for a sign-in or for a message to somebody and names a default
+- **THEN** the card does not offer that default with one press
 
 ### Requirement: Updating Keeps the Cards
 The first start of a version with one store SHALL file each open ask of a paired machine once, under the ID its card had. It SHALL NOT file an ask that closed before, change a card of this computer, or alert again for an ask that alerted.

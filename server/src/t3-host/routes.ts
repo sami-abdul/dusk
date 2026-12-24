@@ -3,11 +3,12 @@ import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
 import type { T3Drafts, ToldAnswer } from '@dusk/shared/t3-asks';
 import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
+import type { AnswerReader } from '../answers/reader.js';
 import type {
   EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, OpenInT3, ReplyFailure, RouteHint, SetupMap,
 } from '@dusk/shared/types';
 import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
-import { historyReadWithin, localHistoryReadable, t3HistoryAvailable } from '../adapters/t3-history.js';
+import { historyReadWithin, localHistoryReadable, localHistoryState } from '../adapters/t3-history.js';
 import { t3AppInstalled, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { endT3Session, listT3Links, t3SessionId } from '../adapters/t3-links.js';
 import { checkLocalHistory, t3WrittenAt } from '../collectors/t3.js';
@@ -15,7 +16,7 @@ import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.j
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import { clientName, computerName } from '../this-computer.js';
-import type { InboxCard, RuntimeConfig } from '../types.js';
+import type { InboxCard, RuntimeConfig, T3Project } from '../types.js';
 import { answerQuestion } from './answer-question.js';
 import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState, threadOf } from './aggregator.js';
@@ -33,6 +34,7 @@ import type { KeptQuestion } from './questions.js';
 import type { ReplyIds, StartIds } from './reply-ids.js';
 import { MOST_LINKS, readPeerLinks } from './rpc-client.js';
 import { EnvironmentStore } from './store.js';
+import { ThreadRead } from './thread-read.js';
 import { buildSetupMap, scanTailnet, tailnetOrigins, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
 import { tailnetPeers } from '../adapters/tailscale.js';
 import { badCode, TAILSCALE_OFF } from './address.js';
@@ -53,6 +55,8 @@ type Dependencies = {
    * is completed. A fresh install waits for the operator.
    */
   autoRegister?: () => boolean;
+  /** Reads what the person writes to their agents. */
+  answers?: AnswerReader;
   /** Whether the first setup is over, finished or not. Until then it shows itself which machines are not connected. */
   setupOver?: () => boolean;
 };
@@ -143,7 +147,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const hosts = new Map<string, T3HostAdapter>();
   const oldUntil = { asks: oldAsksUntil(deps.store), reports: oldAsksUntil(deps.store, 'reports'), plain: oldAsksUntil(deps.store, 'plain') };
   const asks = new EnvironmentAskStore(deps.store.db);
-  const aggregate = new EnvironmentAggregator(config, asks, deps.store, () => sync.groupOf());
+  const aggregate = new EnvironmentAggregator(config, asks, deps.store, () => sync.groupOf(), deps.answers ?? null);
   aggregate.oldUntil = oldUntil;
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
@@ -153,18 +157,29 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentThreadGroup = (key) => aggregate.groupOfThread(key);
   const planChecks = new PlanChecks(deps.store, config);
   sync.environmentPlans = (subscriptions) => planChecks.read(aggregate.plans(), subscriptions);
-  sync.environmentCheckPlan = async (machine, plan) => get({ id: machine }).refreshPlan(plan);
+  sync.environmentCheckPlan = async (machine, plan) => {
+    const adapter = get({ id: machine });
+    return adapter.whole(adapter.refreshPlan(plan));
+  };
   /** The checks that a start or a finished setup asked for. While one runs, a T3 that is not there may still turn up. */
   let searching = 0;
   /** Whether T3's app is on this computer, as of the server's last check. Every state of the inbox says it, and reads no file for that. */
   let hasApp = false;
   /** Where the T3 on this computer last answered that check, and when, while this app had no connection to it, such as when it only reads its history. */
   let hereAt: { origin: string; at: number } | undefined;
+  /**
+   * Whether the syncs read this computer's T3 through its history. A reader whose check failed reads nothing. One that
+   * was not checked yet counts, except while the server still looks: nobody checks it once this computer is disconnected.
+   */
+  function readsHistory() {
+    const reader = localHistoryState(config);
+    return reader === 'readable' || (reader === 'unknown' && searching === 0);
+  }
   sync.environmentHealth = () => ({
     ...t3Health({
       machines: [...hosts.values()].map((adapter) => (
         { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs, tookNone: adapter.tookNone })),
-      looking: searching > 0, readsHistory: t3HistoryAvailable(config), otherProfile: t3ProfileState(config) === 'mismatch',
+      looking: searching > 0, readsHistory: readsHistory(), otherProfile: t3ProfileState(config) === 'mismatch',
     }),
     openIn: openIn(),
   });
@@ -178,6 +193,11 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     void hosts.get(id)?.question(threadId, requestId, itemId).then((now) => {
       if (now && now.status !== 'pending') publish(id, { type: 'runtime-request.updated', threadId, request: now });
     }, () => undefined);
+  };
+
+  aggregate.onUnread = async (id, threadId, signInId) => {
+    const signIn = await hosts.get(id)?.signIn(threadId, signInId);
+    if (signIn) publish(id, { type: 'sign-in.updated', threadId, item: signIn });
   };
 
   let flush: NodeJS.Timeout | undefined;
@@ -500,6 +520,22 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     return hosts.get(config.t3EnvironmentId);
   }
 
+  /** The machine of a thread, and T3's name for the thread there. `key` names both, or T3's ID alone on this device. */
+  function machineOf(key: string): { adapter: T3HostAdapter | undefined; id: string } {
+    const linked = [...hosts.values()].find((one) => key.startsWith(scoped(one.host.id, '')));
+    return linked ? { adapter: linked, id: key.slice(scoped(linked.host.id, '').length) }
+      : { adapter: key.startsWith('@') ? undefined : localAdapter(), id: key };
+  }
+
+  /** Why nothing can be sent to a machine, as far as this inbox knows, or null. It passes by itself only with a 503. */
+  function shutOff(adapter: T3HostAdapter): HostError | null {
+    const { name, enabled } = adapter.host;
+    if (!enabled) return new HostError(`${name} is turned off in Connections. Turn it on there, then send again.`, 409);
+    if (adapter.status === 'sign_in') return new HostError(`Pair ${name} again in Connections, then send again.`, 409);
+    if (!adapter.canReply) return cannotAnswer(name);
+    return adapter.status === 'online' ? null : unreachable(name);
+  }
+
   /**
    * Whether T3 has the message an earlier try of a reply may have brought it. It fails with a 503 while
    * T3 cannot be asked. Asking again won't help when T3 does not show the thread, or when the machine was
@@ -515,6 +551,24 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       throw error instanceof HostError && error.status === 503
         ? new UnknownOutcome('T3 did not answer, so it is not known yet whether your message arrived.', 503)
         : new UnknownOutcome('T3 did not show this thread, so it is not known whether your message arrived. Look in T3.', 502);
+    }
+  }
+
+  /** Sends a message over T3's connection alone, under IDs of ours. */
+  async function send(
+    adapter: T3HostAdapter | undefined, id: string, text: string, { commandId, messageId }: ReplyIds, settled: boolean
+  ): Promise<T3Dispatch> {
+    try {
+      if (!adapter) throw new HostError('This device is not connected to T3.', 503);
+      const result = await adapter.dispatch({
+        threadId: id, text, environmentId: adapter.host.id, requestId: commandId, confirmed: true,
+      }, messageId, undefined, settled);
+      return { ok: true, stdout: JSON.stringify(result), stderr: '' };
+    } catch (error) {
+      const failedBeforeDelivery = !(error instanceof UnknownOutcome);
+      if (!(error instanceof HostError)) return { ok: false, stdout: '', stderr: 'Could not send to T3.', failedBeforeDelivery };
+      const repeat = error.status === 503;
+      return { ok: false, stdout: '', stderr: error.message, failedBeforeDelivery, repeat, refused: !repeat };
     }
   }
 
@@ -540,6 +594,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       attach(host).manager.select(true);
     }
     bindLocal(id);
+  }
+
+  /** The same as `shutOff` for a machine that may be gone from Connections. */
+  function noWay(id: string, name: string): HostError | null {
+    const adapter = hosts.get(id);
+    return adapter ? shutOff(adapter) : new HostError(`${name} is no longer in Connections.`, 409);
   }
 
   /** Takes the placeholder out of Connections, and returns it. */
@@ -970,6 +1030,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (origin) hereAt = { origin, at: Date.now() };
       else if (!away || Date.now() - (hereAt?.at ?? 0) >= AWAY_MS) hereAt = undefined;
       if (hereAt?.origin !== before) sync.announce();
+      // Another machine whose connection is in its last days gets the next one. This device's own was renewed above.
+      if (!force) {
+        for (const adapter of [...hosts.values()]) await connector.renew(adapter);
+      }
     } finally {
       if (force) {
         searching--;
@@ -1065,6 +1129,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     api.patch('/:id', async (req) => {
       const adapter = get(req.params);
       adapter.patch(patchRequest.parse(req.body));
+      // A machine that was turned off takes its drafts along now, not at the next check.
+      aggregate.check();
       return { environment: view(adapter) };
     });
     api.delete('/:id', async (req): Promise<EnvironmentDisconnected> => {
@@ -1127,7 +1193,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     threadNow: (environmentId: string, thread: string) => aggregate.threadNow(environmentId, thread),
     openAsks: () => aggregate.openAsks(),
     /** Those of their threads that pass, as they are now, for the panel about a person in Comms. */
-    liveThreads: (passes: (thread: { id: string; title: string }) => boolean) => aggregate.liveThreads(passes),
+    liveThreads: (passes: (thread: { key: string; title: string }) => boolean) => aggregate.liveThreads(passes),
     /** Waits up to `ms` while a machine is still connecting or sending its list, such as one paired a moment ago. */
     async settled(ms: number) {
       const until = Date.now() + ms;
@@ -1175,47 +1241,71 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
      * its card does: with its machine, or by T3's ID alone on this device.
      */
     async holds(key: string, messageId: string): Promise<boolean | null> {
-      const linked = [...hosts.values()].find((one) => key.startsWith(scoped(one.host.id, '')));
-      const adapter = linked ?? (key.startsWith('@') ? undefined : localAdapter());
-      return adapter?.paired ? holds(adapter, linked ? key.slice(scoped(linked.host.id, '').length) : key, messageId) : null;
+      const { adapter, id } = machineOf(key);
+      return adapter?.paired ? holds(adapter, id, messageId) : null;
+    },
+    /** The question an agent left in this thread, with closing lines or in plain words, while nothing shows that a person answered it. */
+    openAsk(key: string): string | null {
+      const { adapter, id } = machineOf(key);
+      return (adapter && asks.standing(adapter.host.id, id).findLast((ask) => ask.kind === 'closing' || ask.kind === 'plain')?.askId) ?? null;
+    },
+    /** Whether this device is connected with its own T3, also while that one does not answer. */
+    localPaired: () => localAdapter()?.paired === true,
+    /**
+     * A thread as T3 has it now, for a draft in it. It fails with why the thread cannot be read, and with `toSend`
+     * also with why no note can go there. Only a 503 passes by itself.
+     */
+    async read(key: string, { toSend = false } = {}): Promise<ThreadRead> {
+      const { adapter, id } = machineOf(key);
+      if (!adapter) throw new HostError('This machine is no longer in Connections.', 409);
+      const refused = toSend ? shutOff(adapter) : null;
+      // The `t3` command still writes to this device when its connection may only read.
+      if (refused && !(refused.status === 403 && adapter === localAdapter())) throw refused;
+      try {
+        return new ThreadRead(await adapter.read(id), aggregate.lookup(adapter.host.id, id));
+      } catch (error) {
+        throw error instanceof HostError && error.status === 503
+          ? unreachable(adapter.host.name) : new HostError('T3 did not show this thread. Nothing was sent.', 502);
+      }
     },
     /**
      * Why an answer to a linked card cannot go out, as far as this inbox knows, or null. It passes by itself
-     * only with a 503, such as while the machine sleeps.
+     * only with a 503, such as while the machine sleeps. `more`: the person's own words closed the card, and they go on.
      */
-    keepsBack(source: LinkedSource): HostError | null {
-      const adapter = hosts.get(source.environmentId);
-      const name = adapter?.host.name ?? source.environmentName;
-      const closed = aggregate.closedAsk(source);
-      if (!adapter) return new HostError(`${name} is no longer in Connections.`, 409);
-      if (closed) return new HostError(whyClosed(closed, name), 409);
-      if (!adapter.host.enabled) return new HostError(`${name} is turned off in Connections. Turn it on there, then send again.`, 409);
-      if (adapter.status === 'sign_in') return new HostError(`Pair ${name} again in Connections, then send again.`, 409);
-      if (!adapter.canReply) return cannotAnswer(name);
-      return adapter.status === 'online' ? null : unreachable(name);
+    keepsBack(source: LinkedSource, more = false): HostError | null {
+      const name = hosts.get(source.environmentId)?.host.name ?? source.environmentName;
+      const closed = !more && hosts.has(source.environmentId) ? aggregate.closedAsk(source) : null;
+      return closed ? new HostError(whyClosed(closed, name), 409) : noWay(source.environmentId, name);
     },
     /**
      * Sends an answer over the link to the machine of a linked card, under IDs of ours. It goes out only while
      * T3 says just now that the thread still waits on the ask of that card, in the words the card shows. It fails
      * with an `UnknownOutcome` when the answer may have arrived. After any other error nothing went out. `bare`: the
-     * answer does not say itself what it is for, such as an approval. Returns what the message is called in T3,
-     * which is another window's name for it when that one sent one of `alike` and the agent has not answered yet.
+     * answer does not say itself what it is for, such as an approval. `more`: the person's own words closed the card, and
+     * they go on, so the thread need not wait on that ask any more. `late`: why it comes too late, once that read is there.
+     * Returns what the message is called in T3, which is another window's name for it when that one sent one of `alike` and
+     * the agent has not answered yet.
      */
-    async answer(source: LinkedSource, text: string, { commandId, messageId }: ReplyIds,
-      { bare, alike }: { bare: boolean; alike: readonly string[] }): Promise<string> {
+    async answer(source: LinkedSource, text: string, { commandId, messageId }: ReplyIds, { bare, alike, more = false, late }: {
+      bare: boolean; alike: readonly string[]; more?: boolean; late?: () => string | null;
+    }): Promise<string> {
       const { environmentId, environmentName, threadId } = source;
       const adapter = hosts.get(environmentId);
       const name = adapter?.host.name ?? environmentName;
       const closedBy = aggregate.closedBy(source, messageId, bare);
       try {
         if (!adapter) throw unreachable(name);
-        const sent = await adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
-          const closed = closedBy(live);
-          if (!closed) return aggregate.sentAlready(source, messageId, live, alike);
+        const sent = await adapter.whole(adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
+          // This also hands over what the person wrote by now, which `late` goes by.
+          const now = closedBy(live);
+          const closed = more ? null : now;
+          const there = closed ? null : aggregate.sentAlready(source, messageId, live, alike);
+          const why = closed ? whyClosed(closed, name) : there ? null : late?.();
+          if (!why) return there;
           // What keeps the answer back is news for the card too, which the person looks at next.
           publish(environmentId, { type: 'projection', threadId, projection: live });
-          return new HostError(whyClosed(closed, name), 409);
-        });
+          return new HostError(why, 409);
+        }));
         return sent.messageId;
       } catch (error) {
         if (error instanceof UnknownOutcome) throw error;
@@ -1242,13 +1332,45 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (!project && adapter.status !== 'online') throw unreachable(name);
       if (!project) throw new HostError(`${name} no longer has that project. Pick another one.`, 404);
       try {
-        return { machine: name, project: project.title, threadId: await adapter.startThread(asked, ids, project, offers) };
+        return { machine: name, project: project.title, threadId: await adapter.whole(adapter.startThread(asked, ids, project, offers)) };
       } catch (error) {
         throw error instanceof HostError && !(error instanceof UnknownOutcome) && error.status === 503 ? unreachable(name) : error;
       }
     },
+    /** The machines where threads start over the connection: first those that are there, and of these this computer before all others. */
+    starters(): string[] {
+      const able = [...hosts.values()].filter((adapter) => adapter.startsThreads);
+      const rank = (adapter: T3HostAdapter) => (adapter.takesReplies ? 0 : 2) + (adapter === localAdapter() ? 0 : 1);
+      return able.sort((a, b) => rank(a) - rank(b)).map((adapter) => adapter.host.id);
+    },
+    /** A project where a thread can start, with the name of its machine. Null when there is none like it. */
+    startsIn(environmentId: string, projectId: string): { machine: string; project: T3Project } | null {
+      const project = aggregate.projects().find((one) => one.environmentId === environmentId && one.id === projectId);
+      return project ? { machine: hosts.get(environmentId)!.host.name, project } : null;
+    },
+    startedThread: (environmentId: string, thread: string) => aggregate.startedThread(environmentId, thread),
+    asShown: (card: InboxCard) => aggregate.asShown(card),
+    /**
+     * Sends more words to a thread that this app started, under IDs of ours, whatever the thread waits on. A settled one
+     * opens again. It fails with an `UnknownOutcome` when they may have arrived. After any other error nothing went out.
+     */
+    async tell(environmentId: string, thread: string, text: string, { commandId, messageId }: ReplyIds): Promise<string> {
+      const adapter = hosts.get(environmentId);
+      const name = adapter?.host.name ?? 'That machine';
+      const refused = noWay(environmentId, name);
+      if (refused) throw refused;
+      try {
+        return (await adapter!.dispatch({ environmentId, threadId: thread, text, requestId: commandId, confirmed: true }, messageId, undefined, true)).messageId;
+      } catch (error) {
+        if (error instanceof UnknownOutcome) throw error;
+        if (!(error instanceof HostError)) throw new HostError(`Could not send to ${name}.`, 502);
+        throw error.status === 503 ? unreachable(name) : error;
+      }
+    },
     /** A person closed or opened cards by hand, so the asks of linked ones follow. */
     cardsMoved: () => aggregate.check(),
+    /** Something besides T3 says now what counts in the thread with this key, so its asks are weighed again. */
+    heard: (threadKey: string) => aggregate.heard(threadKey),
     /**
      * Sends what a person chose on the card of a question over the link to its machine, and returns what the agent got. It
      * fails with an `UnknownOutcome` when that may have arrived. After any other error nothing went out.
@@ -1260,8 +1382,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const machine = adapter?.host.name ?? source?.environmentName ?? 'This device';
       if (!adapter) throw unreachable(machine);
       try {
-        return await answerQuestion({ adapter, machine, threadId, cardThreadId: card.threadId!, question, tried: deps.store.answers,
-          byReader: Boolean(card.metadata.t3RuntimeRequest), news: (event) => publish(environmentId, event) }, chosen);
+        return await adapter.whole(answerQuestion({ adapter, machine, threadId, cardThreadId: card.threadId!, question, tried: deps.store.answers,
+          byReader: Boolean(card.metadata.t3RuntimeRequest), news: (event) => publish(environmentId, event) }, chosen));
       } catch (error) {
         if (error instanceof UnknownOutcome) throw error;
         if (!(error instanceof HostError)) throw new HostError(`Could not send to ${machine}.`, 502);
@@ -1287,20 +1409,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     ): Promise<T3Dispatch> {
       const refused = t3ProfileProblem(config);
       if (refused) return { ok: false, stdout: '', stderr: refused, failedBeforeDelivery: true };
-      if (!ids) return dispatchToT3Thread(config, id, text);
-      try {
-        const adapter = localAdapter();
-        if (!adapter) throw new HostError('This device is not connected to T3.', 503);
-        const result = await adapter.dispatch({
-          threadId: id, text, environmentId: adapter.host.id, requestId: ids.commandId, confirmed: true,
-        }, ids.messageId, undefined, settled);
-        return { ok: true, stdout: JSON.stringify(result), stderr: '' };
-      } catch (error) {
-        const failedBeforeDelivery = !(error instanceof UnknownOutcome);
-        if (!(error instanceof HostError)) return { ok: false, stdout: '', stderr: 'Could not send to T3.', failedBeforeDelivery };
-        const repeat = error.status === 503;
-        return { ok: false, stdout: '', stderr: error.message, failedBeforeDelivery, repeat, refused: !repeat };
-      }
+      return ids ? send(localAdapter(), id, text, ids, settled) : dispatchToT3Thread(config, id, text);
+    },
+    /** Sends a note about a draft over the link to its thread on another machine. A settled thread opens again. */
+    note(key: string, text: string, ids: ReplyIds): Promise<T3Dispatch> {
+      const { adapter, id } = machineOf(key);
+      return send(adapter, id, text, ids, true);
     },
   };
 }

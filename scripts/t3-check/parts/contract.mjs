@@ -4,10 +4,11 @@
  * found here before anybody's Dusk meets it.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { APP } from '../../lib/product.mjs';
-import { Skip, check } from '../../mac-check/lib/report.mjs';
+import { check } from '../../mac-check/lib/report.mjs';
 import { closing } from '../../t3-rig/lib/content.mjs';
 import { sleep } from '../../t3-rig/lib/rig.mjs';
 
@@ -17,18 +18,29 @@ const WHERE = { laptop: 'its own computer', studio: 'the linked machine' };
 /** T3 reads its repositories again when a list opens more than a minute after the last time. */
 const REPOSITORIES_AFTER = 61_000;
 
-export async function run({ report, rig, scene, dusk }) {
-  // The list is a part of the version that is checked, where the packages it needs are installed.
-  const file = path.join(dusk.folder, 'server', 'src', '__tests__', 't3-contract.ts');
+/**
+ * The list that lies beside this check, because the rig does what that one asks for. The version that is checked can
+ * have an older or a newer one. It lends only the packages that the list needs, which this folder may not have.
+ */
+async function listWith(packages) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 't3-contract-'));
+  try {
+    fs.copyFileSync(path.join(import.meta.dirname, '../../../server/src/__tests__/t3-contract.ts'), path.join(folder, 'list.mts'));
+    fs.symlinkSync(packages, path.join(folder, 'node_modules'));
+    return (await import(pathToFileURL(path.join(folder, 'list.mts')).href)).contract;
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+}
 
-  const thread = async (machine, name, state) => {
-    const id = await rig.thread(machine, { title: name, project: 'Old work', steps: [{ say: `That is done.\n\n${closing('DONE')}` }] });
+/** The T3 of each machine, with all that the list asks for. */
+export function askable({ rig, scene }) {
+  const thread = async (machine, name, state, by) => {
+    const id = await rig.thread(machine, { by, title: name, project: 'Old work', steps: [{ say: `That is done.\n\n${closing('DONE')}` }] });
     if (state) await rig.mark(machine, id, state);
     return id;
   };
   const open = (machine) => thread(machine, 'Count the chairs');
-
-  /** The T3 of a machine, as the list asks for it. */
   const t3 = async (machine) => ({
     origin: rig.t3Url(machine),
     code: async (scopes) => (await rig.code(machine, { label: 'Contract', scopes })).credential,
@@ -38,6 +50,7 @@ export async function run({ report, rig, scene, dusk }) {
     answer: async (threadId, text) => rig.answer(machine, threadId, text),
     set: async (patch) => { await (await rig.client(machine)).call('server.updateSettings', { patch }); },
     goBack: async (threadId, turns) => rig.goBack(machine, threadId, turns),
+    opens: async (by) => thread(machine, by === 'agent' ? 'Count the stools' : 'Count the shelves', null, by),
     readRepositories: async () => {
       await sleep(REPOSITORIES_AFTER);
       await (await rig.client(machine)).list();
@@ -58,10 +71,13 @@ export async function run({ report, rig, scene, dusk }) {
       return { settled: lists[0], subagent };
     },
   });
+  return { t3, open };
+}
 
+export async function run({ report, rig, scene, dusk }) {
+  const contract = await listWith(path.join(dusk.folder, 'server', 'node_modules'));
+  const { t3, open } = askable({ rig, scene });
   await Promise.all(rig.machines.map((machine) => report.point(`The T3 of ${WHERE[machine]} does all that ${APP} relies on`, async () => {
-    if (!fs.existsSync(file)) throw new Skip('This version has no list of that.');
-    const { contract } = await import(pathToFileURL(file).href);
     const under = await t3(machine);
     const faults = [];
     let another = true;

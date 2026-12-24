@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import webpush from 'web-push';
 import { Store } from '../db.js';
 import { THIS_COMPUTER } from '../own-devices.js';
 import { T3HostAdapter } from '../t3-host/adapter.js';
@@ -485,6 +486,33 @@ describe('A failed run on another machine', () => {
     expect(again.alerts).toEqual([]);
   }, 20_000);
 
+  it('still alerts after a restart when the alert was on its way as the report came', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(listed('other', 'Other'), []);
+    const inbox = await dusk(t3);
+    await inbox.shows('Other');
+    // The push service has not answered when Dusk stops.
+    const sending = vi.mocked(webpush.sendNotification).mockImplementationOnce(() => new Promise(() => {}));
+    const { row, report } = failedNow();
+    t3.hold(listed('import', 'Nightly import', row), [report('report')]);
+    t3.state.failReads = Infinity;
+    t3.send(t3.updated(t3.rows.get('import')!));
+    await vi.waitFor(() => expect(sending).toHaveBeenCalledOnce(), { timeout: 5000 });
+    t3.state.failReads = 0;
+    t3.send(t3.updated({ ...t3.rows.get('import')!, updatedAt: new Date().toISOString() }));
+    await vi.waitFor(async () => expect(await words(inbox)).toEqual({ 'import/report': 'check the file' }), { timeout: 5000 });
+    await inbox.sync.syncNow(true);
+    await later();
+    expect(sending).toHaveBeenCalledOnce();
+    await inbox.close();
+    const again = await dusk(t3, inbox.dbPath);
+    await again.sync.syncNow(true);
+    await vi.waitFor(() => expect(again.alerts).toEqual(['@studio/import/failed:run:import:1']), { timeout: 5000 });
+    await again.sync.syncNow(true);
+    await later();
+    expect(again.alerts).toHaveLength(1);
+  }, 20_000);
+
   it('alerts once when the report comes first, also after a restart', async () => {
     const t3 = await anotherMachine();
     t3.hold(listed('import', 'Nightly import', { status: 'running', activeRunId: 'run:import:1', latestRunCompletedAt: null }), [said('u1', 'user', 'Run it', 0)]);
@@ -520,7 +548,7 @@ describe('A failed run on another machine', () => {
   }
 
   it.each<[string, (id: string) => Said[], Record<string, string>]>([
-    ['without a report', () => [], { 'import/failed:run:import:1': 'Run failed' }],
+    ['without a report', () => [], { 'import/failed:run:import:1': 'The run stopped' }],
     ['with the agent\'s report', (now) => [{ ...said('report', 'assistant', FAILED('check the file'), 0), createdAt: now, updatedAt: now }], { 'import/report': 'check the file' }],
   ])('keeps its card %s when T3\'s list is a moment behind the thread\'s own messages', async (_which, report, card) => {
     const { t3, inbox, running } = await watched();
@@ -556,7 +584,7 @@ describe('A failed run on another machine', () => {
     // What waits for its turn, or never had one, is no newer run.
     const { t3, inbox, running } = await opensWith({ id: 'run:import:3', status: 'queued', startedAt: null },
       { id: 'run:import:2', status: 'cancelled', startedAt: null }, { id: 'run:import:1', status: 'failed', startedAt: at(0) });
-    const card = { 'import/failed:run:import:1': 'Run failed' };
+    const card = { 'import/failed:run:import:1': 'The run stopped' };
     await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
     t3.send(t3.updated({ ...running, title: 'Nightly import, row 12' }, 12));
     await inbox.shows('Nightly import, row 12');
@@ -576,12 +604,12 @@ describe('A failed run on another machine', () => {
       // The row of that moment comes after it, and names the run that counts for T3.
       t3.send(t3.updated({ ...running, ...failedNow().row, title: 'Nightly import, row 13' }, 13));
       await inbox.shows('Nightly import, row 13');
-      expect(await words(inbox)).toEqual({ 'import/failed:run:import:1': 'Run failed' });
+      expect(await words(inbox)).toEqual({ 'import/failed:run:import:1': 'The run stopped' });
     }, 20_000);
 
   it('has its card back when T3 tries the same run again and it fails again, and the card can be answered', async () => {
     const { t3, inbox, running } = await watched();
-    const card = { 'import/failed:run:import:1': 'Run failed' };
+    const card = { 'import/failed:run:import:1': 'The run stopped' };
     t3.send(t3.updated(listed('import', 'Nightly import', failedNow().row)));
     await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
     t3.send(t3.updated({ ...running, status: 'preparing', updatedAt: new Date().toISOString() }));
@@ -599,11 +627,12 @@ describe('A failed run on another machine', () => {
     const { t3, inbox } = await watched();
     const first = failedNow().row;
     t3.live('import', 'run.updated', { id: 'run:import:1', status: 'failed', startedAt: at(0), completedAt: first.latestRunCompletedAt });
+    await vi.waitFor(() => expect(inbox.alerts).toEqual(['@studio/import/failed:run:import:1']), { timeout: 5000 });
     const before = t3.state.sequence;
     t3.live('import', 'run.updated', { id: 'run:import:2', status: 'running', startedAt: first.updatedAt, completedAt: null });
     const { row } = failedNow();
     t3.live('import', 'run.updated', { id: 'run:import:2', status: 'failed', startedAt: first.updatedAt, completedAt: row.latestRunCompletedAt });
-    const card = { 'import/failed:run:import:2': 'Run failed' };
+    const card = { 'import/failed:run:import:2': 'The run stopped' };
     await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
     // The row from when the first run had failed, and then the one that names the second.
     t3.send(t3.updated(listed('import', 'Nightly import, row 12', first), before));
@@ -623,7 +652,7 @@ describe('A failed run on another machine', () => {
     t3.live('import', 'run.updated', { id: 'run:import:1', status: 'completed', startedAt: at(0), completedAt: at(1) });
     t3.live('import', 'run.updated', { id: 'run:import:2', status: 'running', startedAt: at(2), completedAt: null });
     t3.live('import', 'run.updated', { id: 'run:import:2', status: 'failed', startedAt: at(2), completedAt: row.latestRunCompletedAt });
-    const card = { 'import/failed:run:import:2': 'Run failed' };
+    const card = { 'import/failed:run:import:2': 'The run stopped' };
     await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
     t3.hold(listed('import', 'Nightly import, stopped', { ...row, latestRunId: 'run:import:2', latestRunStartedAt: at(2) }), []);
     t3.send(t3.updated(t3.rows.get('import')!));
@@ -807,7 +836,7 @@ describe('The first list of a machine', () => {
     const lists: string[][] = [];
     const reads: string[] = [];
     const client = new RpcClient({
-      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, owner: () => 'person',
       onEvent: (event) => {
         if (event.type === 'snapshot') lists.push(event.threads.map((t) => t.id).sort());
         if (event.type === 'projection') reads.push(event.threadId);
@@ -1124,7 +1153,7 @@ describe('Reads of idle threads', () => {
     };
     const events: StreamEvent[] = [];
     const client = new RpcClient({
-      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, owner: () => 'person',
       onEvent: (event) => events.push(event), onChange: () => {}, readAgainMs: [200, 200],
     });
     cleanup.push(() => client.stop());
@@ -1140,7 +1169,7 @@ describe('Reads of idle threads', () => {
     t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
     t3.state.failReads = Infinity;
     const client = new RpcClient({
-      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, owner: () => 'person',
       onEvent: () => {}, onChange: () => {}, readAgainMs: [20, 40],
     });
     cleanup.push(() => client.stop());
@@ -1157,7 +1186,7 @@ describe('Reads of idle threads', () => {
     const t3 = await anotherMachine();
     t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
     const client = new RpcClient({
-      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, owner: () => 'person',
       onEvent: (event) => { if (event.type === 'projection') throw new Error('database or disk is full'); },
       onChange: () => {}, readAgainMs: [20, 40],
     });
@@ -1203,7 +1232,8 @@ describe('The scan in setup', () => {
 
   it.each([['unknown', 'sending'], ['healthy', 'sending'], ['offline', 'signed_out']])(
     'counts a machine whose other route is %s as %s after one route refused the pairing', (health, state) => {
-      const machines = new EnvironmentAggregator({} as RuntimeConfig, {} as EnvironmentAskStore, { listCards: () => [] as InboxCard[] } as Store);
+      const store = { bringDraftsBack: () => 0, listCards: () => [] as InboxCard[] } as unknown as Store;
+      const machines = new EnvironmentAggregator({} as RuntimeConfig, {} as EnvironmentAskStore, store);
       const routes = [{ kind: 'lan', health: 'unauthorized' }, { kind: 'tailnet', health }];
       machines.attach({ status: 'sign_in', host: { id: 'studio', name: 'Studio', enabled: true, routes } } as unknown as T3HostAdapter);
       expect(machines.threadLists()).toEqual([{ environmentId: 'studio', label: 'Studio', state, threads: [], waiting: 0, unread: 0 }]);

@@ -5,22 +5,28 @@
  * Host settings such as file paths and tokens are not here. They stay in `server/src/types.ts`.
  */
 
+import type { AskItem, AskReading } from './contracts/asks.js';
 import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { T3Health } from './contracts/environments.js';
 import type { WorkstreamsFoundEvent } from './contracts/found-workstreams.js';
 import type { MaintenanceEvent } from './contracts/maintenance.js';
+import type { Needed } from './contracts/needed.js';
 import type { AlertRefusal, AlertSettings, TidyingFault } from './contracts/onboarding.js';
+import type { PageAlert } from './contracts/page-alerts.js';
 import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
 import type { StateChanges } from './state-changes.js';
 
 export * from './contracts/access.js';
+export * from './contracts/asks.js';
 export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
 export * from './contracts/found-workstreams.js';
 export * from './contracts/maintenance.js';
+export * from './contracts/needed.js';
 export * from './contracts/onboarding.js';
+export * from './contracts/page-alerts.js';
 export * from './contracts/sign-in.js';
 export * from './contracts/contexts.js';
 export * from './contracts/workstreams.js';
@@ -69,13 +75,17 @@ export interface NeedsOperatorItem {
   context?: string | null;
   defaultAction: string;
   hasDefault?: boolean;
-  /** The agent's default line when it proposes no action but says more than "wait", such as why. */
+  /** The agent's default line when it proposes no step, such as "wait". */
   defaultNote?: string | null;
   reversible: boolean;
   /** Requires a human action. A plan approval must leave this item open. */
   sensitive?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
+  /** When the person is needed for it, where somebody read that. It goes before `deadlineAt`, which the rules found. */
+  needed?: Needed | null;
+  /** What the picked plan read of this item. Only on a card with `askReading`. */
+  reading?: AskItem;
 }
 
 export interface InboxCard {
@@ -126,7 +136,74 @@ export interface InboxCard {
   updatedAt: string;
   /** When the person opened this card again by hand. Only what came later closes it. */
   reopenedAt?: string;
+  /** What the person asked for here, on a card that had no thread. Its thread is the card's from then on. */
+  request?: CardRequest;
+  /** Where words on this card start an agent. Null while no machine starts threads. Left out where no agent takes them. */
+  start?: RequestPlace | null;
+  /** The picked plan reads right now which of the items the person's own words settle, for about ten seconds at most. */
+  reading?: { since: string };
+  /** What the picked plan read in the message behind this card. Without it, the card is as the rules made it. */
+  askReading?: AskReading;
+  /** Since when the picked plan reads that message. The buttons wait for it for `ASK_READ_WAIT_MS` at most. */
+  askReadSince?: string;
 }
+
+/**
+ * How the agent stands that a card went to. `starting`: T3 has not said yet that it made the thread. `asks`: it waits for
+ * the person. `answered`: it stopped and may have more to say in the conversation. `away`: its machine is not there.
+ */
+export type CardRequestState = 'starting' | 'working' | 'asks' | 'answered' | 'failed' | 'away';
+
+export interface CardRequest {
+  /** The person's own words. The agent got the card along with them. */
+  words: string;
+  askedAt: string;
+  /** What the browser called the press that sent them. */
+  press: string;
+  /** What T3 calls the message with these words. */
+  messageId: string;
+  machine: string;
+  project: string;
+  state: CardRequestState;
+  /** What the thread asks now. It has no place of its own in the list while this card is open. */
+  ask?: InboxCard;
+}
+
+/**
+ * What the app itself did with a card because the person's words on it asked for that, as a press on its buttons does.
+ * Both are null when the card had changed since, or when the time they named was over before they arrived.
+ */
+export interface CardMoved {
+  /** Brings the card back as it was. */
+  back: CardStateSnapshot | null;
+  /** The priority that the card has since. */
+  priority: Priority | null;
+}
+
+/** A machine whose T3 starts the thread, and the project there, or null when the person has to pick one. */
+export interface RequestPlace {
+  environmentId: string;
+  projectId: string | null;
+}
+
+/** A plan of T3's with a model and its choices, such as the effort. */
+export interface PlanChoice {
+  provider: string;
+  model: string;
+  options?: Record<string, string>;
+}
+
+/** Why the run of a card failed, as T3 says it. The server puts it in `metadata.failure`. */
+export interface RunFailure {
+  /** In T3's own words, or null when it gives none. */
+  reason: string | null;
+  /** When the limit of the plan that stopped the run is over. */
+  limitEndsAt?: string;
+  /** T3 has the agent go on by itself then. */
+  goesOn?: boolean;
+}
+/** How the card of a failed run begins when its agent left no word on it. */
+export const RUN_STOPPED = 'The run stopped';
 
 export interface OpenPullRequest {
   repository: string;
@@ -206,6 +283,14 @@ export interface CommsMessage {
   truncated?: boolean;
   /** True when `id` was synthesized locally rather than read from an explicit source event ID. */
   syntheticId?: boolean;
+  /** The address a mail in a shared inbox came from. Elsewhere it stands in `sender`. */
+  address?: string;
+  /** With `isOperator`: the tool did not say that the person wrote it. They were known by this, and it is looked at again when more is known. */
+  knownBy?: 'name' | 'address';
+  /** The text it has in keys. Set when names stand in `text` for the numbers that WhatsApp writes in a mention. */
+  keyText?: string;
+  /** Whom somebody else's message in a group speaks to by a mention. Not set when that is everybody, or nobody can tell. */
+  speaksTo?: 'you' | 'others';
 }
 
 /**
@@ -214,7 +299,7 @@ export interface CommsMessage {
  */
 export type CommsWaitReason =
   | 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
-  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler';
+  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else';
 
 export interface CommsItem {
   /** Set only for messages read from a linked account. The server owns the reply destination. */
@@ -239,6 +324,8 @@ export interface CommsItem {
   /** Stable identity of the conversation across dated snapshot files. */
   conversationKey?: string | null;
   sourceMessageId?: string | null;
+  /** Stands for the question at the end of a draft's message. Two versions of a draft that ask the same share it. */
+  askKey?: string;
   lastInboundAt?: string | null;
   lastActivityAt?: string | null;
   /**
@@ -486,6 +573,8 @@ export interface T3Coverage {
   threadsOmitted: number;
   messageWindowsTruncated: number;
   asksOmitted: number;
+  /** Very long messages of which not every draft could be read. Missing on servers from before those are read whole. */
+  draftsUnread?: number;
   /** Threads that hold something that cannot be read. Their cards stay as they were. */
   threadsUnread?: number;
 }
@@ -530,8 +619,17 @@ export interface DashboardSnapshot {
   t3?: T3Health;
   /** Set while the plan picked for tidying cannot run. */
   tidyingFault?: TidyingFault;
+  /** When tidying last ran or was changed. A page with older settings of it reads them again. */
+  tidyingUpdatedAt?: string | null;
   /** Set while tidying runs, whoever started it: this window, another one or the clock. */
   tidying?: true;
+  /**
+   * The plan picked for tidying, by the machines where a thread can start with it now. The agent that a card goes to
+   * starts with it. Elsewhere T3 picks, as for any new thread. Left out while no card takes words for an agent.
+   */
+  cardPlans?: Record<string, PlanChoice>;
+  /** The picked plan reads first what the person types on such a card. The app then puts it off, closes or hides it itself. */
+  readsCardWords?: true;
   subscriptions: SubscriptionStatus[];
   trackers: TrackerItem[];
   rules: PreferenceRule[];
@@ -567,10 +665,12 @@ export interface ReplyFailure {
   /** Nothing is wrong with the reply itself. The same request, sent again a little later, may go through. */
   repeat?: boolean;
   /**
-   * The message went out and T3 did not say whether it has it. When a repeat leaves this out, nothing
-   * new is known about the tries before it.
+   * The message went out and T3 did not say whether it has it. False: neither this try nor one before it went out.
+   * When a repeat leaves this out, nothing new is known about the tries before it.
    */
   mayHaveArrived?: boolean;
+  /** The same message would be refused again. The person has to change it first. */
+  needsEdit?: boolean;
 }
 
 // ---- Live events (GET /api/events) ----
@@ -584,6 +684,7 @@ export interface LiveEventMap {
   workstreams_updated: WorkstreamsUpdatedEvent;
   workstreams_found: WorkstreamsFoundEvent;
   maintenance: MaintenanceEvent;
+  alert: PageAlert;
   catalog: { providers: unknown[] };
   heartbeat: { ts: string };
 }
@@ -592,6 +693,7 @@ export type LiveEventName = keyof LiveEventMap;
 
 export const LIVE_EVENT_NAMES = [
   'snapshot', 'changes', 'timeline_updated', 'workstreams_updated', 'workstreams_found', 'maintenance', 'catalog', 'heartbeat',
+  'snapshot', 'changes', 'timeline_updated', 'workstreams_updated', 'workstreams_found', 'alert', 'catalog', 'heartbeat',
 ] as const satisfies readonly LiveEventName[];
 
 // ---- Optional host integrations (GET /api/health) ----

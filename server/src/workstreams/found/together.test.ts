@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { busy, but, type Ids } from '../../__tests__/made-up-plan.js';
-import { apart, pull, reviews, row as project, source, thread } from '../../__tests__/made-up-work.js';
+import { apart, clients, pull, reviews, row as project, source, thread } from '../../__tests__/made-up-work.js';
 import { pass, Plan } from '../../__tests__/picked-plan.js';
 import { Store } from '../../db.js';
 import type { WorkstreamsChanged } from '../../types.js';
 import { FoundWorkstreams } from './service.js';
+import { FoundStore } from './store.js';
 
 /*
  * What the person changes in a list that a plan sorted. Their word goes before the plan's at every later look, after a
@@ -629,6 +630,49 @@ describe('the question', () => {
     const [was, is] = [now, after].map(({ workstreams }) => workstreams.filter((one) => !isFree(one)).map(({ namedBy: _by, ...one }) => one));
     expect(is).toEqual(was);
     expect([after.groups, after.dismissed, after.workstreams.filter(isFree)]).toMatchObject([now.groups, now.dismissed, [{ key: now.workstreams.find(isFree)!.key, name: 'Bookings', namedBy: 'plan' }]]);
+  });
+});
+
+describe('two clients who call their things alike', () => {
+  const holding = (name: string) => row(name).places.map((one) => one.name).sort();
+  const THEIRS = ['Boiler Shop', ...['agents', 'api', 'core', 'designs', 'security', 'website'].map((name) => `boiler-shop/${name}`)];
+  beforeEach(async () => {
+    found.stop();
+    await live(clients(), (all) => all.same());
+  });
+
+  it('share a row where the person says so, and a plan puts nothing more of the other one there', async () => {
+    found.merge(id('Agents'), id('Boiler Shop'));
+    expect(holding('Boiler Shop')).toEqual(['Agents', ...THEIRS]);
+    const now = picture();
+    await restart();
+    await ask((all) => but(all, [{ name: 'Boiler Shop', group: all.group('Personal'), has: all.rows('Boiler Shop', 'API') }]));
+    expect(picture()).toEqual(now);
+    // Nobody asks again and again for what does not go together.
+    const { length } = plan.questions;
+    await pass(5 * HOUR);
+    expect([plan.questions.length, picture()]).toEqual([length, now]);
+  });
+
+  it('come apart with the update where an earlier answer made one of them, and a plan is asked once more', async () => {
+    const kept = new FoundStore(store).planning()!;
+    const { byOwner: _since, ...last } = kept.last!;
+    const [agents, checks, boiler] = ['Agents', ' security', 'Boiler Shop'].map((end) => last.workstreams.find(({ name }) => name.endsWith(end))!);
+    const isTheirs = ({ id: its }: { id: string }) => its.endsWith('boiler-shop/agents');
+    const workstreams = [
+      ...last.workstreams.filter((one) => ![agents, checks, boiler].includes(one)), { ...boiler, places: boiler.places.filter((one) => !isTheirs(one)) },
+      { ...agents, name: 'Security agents', namedBy: 'plan' as const, threads: checks.threads, places: [...agents.places, ...checks.places, ...boiler.places.filter(isTheirs)] },
+    ];
+    found.stop();
+    new FoundStore(store).keepPlanning({ ...kept, last: { ...last, workstreams } });
+    const { length } = plan.questions;
+    await start();
+    expect([holding('Boiler Shop'), holding('Agents'), found.answer().unsorted]).toEqual([THEIRS, ['Agents'], 2]);
+    await pass(2 * HOUR);
+    expect(plan.questions).toHaveLength(length + 1);
+    plan.now.answer((all) => all.same());
+    await pass(5 * HOUR);
+    expect([plan.questions.length, holding('Boiler Shop'), found.answer().unsorted]).toEqual([length + 1, THEIRS, 0]);
   });
 });
 

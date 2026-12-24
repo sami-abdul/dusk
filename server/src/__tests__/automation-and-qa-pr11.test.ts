@@ -768,8 +768,8 @@ describe('Structured provider checks', () => {
         '-c', 'model_reasoning_effort=high', '--output-schema', call.schemaPath, '-']);
       expect(fs.existsSync(call.schemaPath)).toBe(false);
     } else {
-      expect(call.args.slice(0, 7)).toEqual(['--print', '--output-format', 'json', '--json-schema', JSON.stringify(schema),
-        '--tools', '']);
+      expect(call.args.slice(0, 8)).toEqual(['--print', '--output-format', 'stream-json', '--verbose', '--json-schema',
+        JSON.stringify(schema), '--tools', '']);
       expect(call.args.slice(-4)).toEqual(['--model', model.model, '--effort', 'high']);
     }
     fs.writeFileSync(file('output'), 'untrusted bad output');
@@ -1133,23 +1133,17 @@ describe('Final QA hardening regressions', () => {
     expect(send).toHaveBeenCalledTimes(2);
 
     // 4. runtimeCardForStorage strips embedded device code and URL from label
+    const label = 'Sign in at https://auth.example.test/pair code ABCD-1234';
     const storedRuntime = runtimeCollector.runtimeCardForStorage({
       ...nativeCard,
       threadId: nativeCard.threadId ?? 'thread-native-1',
-      title: 'Thread: Sign in at https://auth.example.test/pair code ABCD-1234',
-      summary: 'Sign in at https://auth.example.test/pair code ABCD-1234',
+      title: `Thread: ${label}`,
+      summary: label,
       body: 'Open https://auth.example.test/pair code ABCD-1234',
       metadata: {
-        t3RuntimeRequest: {
-          turnItemId: 'ti-2',
-          type: 'secret_request',
-          label: 'Sign in at https://auth.example.test/pair code ABCD-1234',
-          reason: 'Enter ABCD-1234',
-          url: 'https://auth.example.test/pair',
-          deviceCode: 'ABCD-1234',
-          placeholder: null,
-          status: 'waiting',
-        },
+        t3RuntimeRequest: { turnItemId: 'ti-2', type: 'secret_request', status: 'waiting', label },
+        t3SignIn: { id: 'ti-2', kind: 'secret', label, words: {
+          reason: 'Enter ABCD-1234', url: 'https://auth.example.test/pair', code: 'ABCD-1234', fields: [], isWhole: true } },
       },
     });
     expect(JSON.stringify(storedRuntime)).not.toContain('ABCD-1234');

@@ -9,6 +9,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { storeCommsPeople } from './lib/comms-fixture.mjs';
 import { foundWork, standInForFinding } from './lib/found-work.mjs';
 import { bootSyntheticApp, connectPlans, openBrowser, REPO_ROOT, sleep } from './lib/synthetic-app.mjs';
@@ -23,7 +24,10 @@ const prefix = readArg('prefix', 'screen');
 
 async function main() {
   fs.mkdirSync(outDir, { recursive: true });
-  const { FoundWorkstreams } = await import(path.join(REPO_ROOT, 'server/dist/workstreams/found/service.js'));
+  // Workstreams shows made-up work in several groups, more than the server would find in the fixtures
+  const finding = path.join(REPO_ROOT, 'server/dist/workstreams/found/service.js');
+  if (!fs.existsSync(finding)) throw new Error('There is no build yet. Run `pnpm build` first.');
+  const { FoundWorkstreams } = await import(pathToFileURL(finding));
   standInForFinding(FoundWorkstreams, foundWork());
   const synthetic = await bootSyntheticApp();
   const browser = await openBrowser();
@@ -105,15 +109,29 @@ async function main() {
         await shot(`${name}-about-${theme}`);
       }
     }
+
+    // Workstreams in its three forms: the list with the panel, the list alone, and one at a time on a phone
+    for (const [name, size] of [
+      ['workstreams', { width: 1440, height: 900, scale: 2 }],
+      ['workstreams-folded', { width: 1100, height: 760, scale: 2 }],
+      ['mobile-workstreams', { width: 390, height: 844, scale: 2, mobile: true }],
+    ]) {
+      await cdp.setViewport(size);
+      for (const theme of ['light', 'dark']) {
+        await browser.navigate(`${synthetic.baseUrl}/?view=workstreams`);
+        await cdp.waitFor(`document.querySelectorAll('[data-work-row]').length >= 5`, 'the workstreams');
+        await setTheme(theme === 'dark');
+        if (size.mobile) await shot(`${name}-list-${theme}`);
+        await cdp.pointerClick('[data-work-row="shop"] .work-name', 'the online shop');
+        // Out of the way, or its row shows what it shows under a mouse
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+        await cdp.waitFor(`Boolean(document.querySelector('${size.mobile ? '[data-work-side="page"] ' : ''}[data-work-panel="shop"] [data-work-wait="you"]'))`, 'what needs the person there');
+        await shot(`${name}-${theme}`);
+      }
+    }
     await cdp.setViewport({ width: 1440, height: 900, scale: 2 });
     await browser.navigate(synthetic.baseUrl);
     await setTheme(false);
-
-    await cdp.click('[data-nav="workstreams"]', 'Workstreams nav');
-    await cdp.waitFor(`Boolean(document.querySelector('[data-work-row="shop"]'))`, 'workstreams');
-    await cdp.click('[data-work-row="shop"]', 'Online shop');
-    await cdp.waitFor(`Boolean(document.querySelector('[data-work-panel="shop"]'))`, 'what belongs to it');
-    await shot('workstreams-light');
 
     connectPlans(synthetic);
     await cdp.click('[data-nav="health"]', 'Health nav');

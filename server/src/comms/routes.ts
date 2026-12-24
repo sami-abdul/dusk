@@ -1,8 +1,11 @@
-import { commsItemIdOf } from '@dusk/shared/comms-people';
+import { commsDisplayName, commsItemIdOf, namesNobody } from '@dusk/shared/comms-people';
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import { isHidden } from '../contexts/service.js';
-import type { CommsItemResponse } from '../types.js';
+import type { SyncEngine } from '../sync.js';
+import type { CommsItemResponse, MyNameResponse } from '../types.js';
 import { aboutPerson, type AboutDeps } from './about.js';
+import type { WhoIsMe } from './me.js';
 
 /** Comms as people. Every route sits behind the server's sign-in hook, like the rest of `/api`. */
 export function registerCommsPeopleRoutes(app: FastifyInstance, comms: AboutDeps): void {
@@ -25,5 +28,20 @@ export function registerCommsPeopleRoutes(app: FastifyInstance, comms: AboutDeps
     reply.header('Cache-Control', 'private, no-store');
     const about = aboutPerson((req.params as { id: string }).id, comms);
     return about ?? reply.code(404).send({ error: 'This person is no longer in Comms.' });
+  });
+}
+
+const myNameRequest = z.object({
+  name: z.string().trim().min(1).max(300).refine((name) => !namesNobody(commsDisplayName(name))),
+  mine: z.boolean().nullable(),
+});
+
+/** "This is me" and "This is not me" on a name in Comms, and with `mine: null` the way back. It counts in every conversation. */
+export function registerMyNamesRoute(app: FastifyInstance, me: WhoIsMe, sync: SyncEngine): void {
+  app.put('/api/comms/my-names', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const { name, mine } = myNameRequest.parse(req.body);
+    const before = me.say(name, mine);
+    return { before, snapshot: sync.emitSnapshot() } satisfies MyNameResponse;
   });
 }

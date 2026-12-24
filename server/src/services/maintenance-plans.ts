@@ -194,6 +194,12 @@ export function tidyingFault({ settings, t3, subscriptions, problem, now = Date.
 const effortOption = (model: ProviderCatalogEntry['models'][number]) =>
   model.options.find((o) => /effort|reasoning|thinking|thought/i.test(`${o.id} ${o.label}`)) ?? null;
 
+/** A level as T3 takes it with a new thread. Without one that the model has, T3 picks. */
+export function effortChoice(model: ProviderCatalogEntry['models'][number], effort: string | null): { options?: Record<string, string> } {
+  const option = effortOption(model);
+  return option && effort && option.values.some(({ value }) => value === effort) ? { options: { [option.id]: effort } } : {};
+}
+
 /** Levels of T3's own that no program takes: a word for the prompt, and a run with many agents. */
 const NO_LEVEL = new Set(['ultrathink', 'ultracode']);
 

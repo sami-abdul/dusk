@@ -1,5 +1,5 @@
 import { groupsOf } from '@dusk/shared/groups';
-import { KIND_META } from './card-kinds';
+import { KIND_WORDS } from './card-kinds';
 import { groupNamer } from './groups';
 import type { DashboardSnapshot, InboxCard, PreferenceRule } from './types';
 
@@ -17,12 +17,16 @@ function inItsGroup({ workspace, groupId }: Pick<PreferenceRule, 'workspace' | '
   return name ? ` in ${name}` : '';
 }
 
+/** The thread that a card came from. One of due tasks came from a tool, also while an agent works on it in a thread. */
+export const cameFrom = ({ threadId, request }: InboxCard): string | null => (request ? null : threadId);
+
 /**
  * What hides later cards like this one: their thread, or else who they are from. Null for what a rule never
  * hides, so that nobody misses that something stopped.
  */
 export function hideTarget(card: InboxCard): HideTarget | null {
-  const { kind, threadId, threadTitle, sender, workspace } = card;
+  const { kind, threadTitle, sender, workspace } = card;
+  const threadId = cameFrom(card);
   if (kind === 'auth_grant' || kind === 'connector_alert') return null;
   // A card of due tasks can show under several groups. The rule goes away with the first of them.
   const where = { workspace, groupId: groupsOf(card)[0] ?? null };
@@ -32,7 +36,7 @@ export function hideTarget(card: InboxCard): HideTarget | null {
 
 /** Whether a card is one of those that a rule for this target goes by. */
 export const isOneOf = (card: InboxCard, { matchField, matchValue, workspace }: HideTarget): boolean =>
-  matchField === 'thread_id' ? card.threadId === matchValue : card.sender === matchValue && card.workspace === workspace;
+  matchField === 'thread_id' ? cameFrom(card) === matchValue : card.sender === matchValue && card.workspace === workspace;
 
 /** The rule that hides these, once there is one. */
 export const ruleThatHides = (rules: PreferenceRule[], { matchField, matchValue, workspace }: HideTarget): PreferenceRule | undefined =>
@@ -54,7 +58,7 @@ export function ruleSentence(rule: PreferenceRule, page: Page & Pick<DashboardSn
     sender: rule.matchName ? `from ${value}` : `from senders like “${value}”`,
     source: `from the source “${value}”`,
     keyword: `with the ${/\s/.test(value) ? 'words' : 'word'} “${value}”`,
-    kind: `of the kind “${KIND_META[value as InboxCard['kind']]?.label ?? value}”`,
+    kind: `of the kind “${KIND_WORDS[value as InboxCard['kind']] ?? value}”`,
   }[matchField];
   const what = ruleType === 'suppress' ? 'are hidden'
     : priorityOverride ? `get ${priorityOverride} priority`

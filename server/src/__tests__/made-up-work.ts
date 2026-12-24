@@ -241,6 +241,44 @@ export const apart = () => {
   };
 };
 
+/**
+ * Two clients who call their things alike, and products of the person's own. Fabrikam has "Agents", "Website", "API" and "Security" in Plane, and the
+ * Boiler Shop has repositories of these names and one project in Linear. With `own` a settings file says whose is whose.
+ */
+export const clients = ({ own = false } = {}) => {
+  const of = (group: string) => (own ? group : 'work');
+  return facts({
+    ...(own && { ownWorkspaces: true, workspaces: [
+      workspace('fabrikam', 'Fabrikam', { threadTitlePatterns: ['^fabrikam'], trackerSources: ['plane'], githubOrgs: ['fabrikam-labs'] }),
+      workspace('boiler', 'Boiler Shop', { threadTitlePatterns: ['^boiler shop'], githubOrgs: ['boiler-shop'], linearProjects: ['Boiler Shop'] }),
+      workspace('launch', 'Launch', { threadTitlePatterns: ['^launch'], trackerSources: ['linear'], fallback: true }),
+    ] }),
+    machines: [machine('Studio', [
+      ...['platform', 'app', 'api'].map((name) => project(`f-${name}`, name, `fabrikam-labs/${name}`)),
+      ...['core', 'agents', 'website', 'api', 'security', 'designs'].map((name) => project(`b-${name}`, name, `boiler-shop/${name}`)),
+      project('rocket', 'rocket', 'danareyes/rocket'), project('misc', 'projects'),
+    ], [
+      thread('f-platform', 'Fabrikam: Wiki', { id: 'wiki', made: 30, issues: ['WIKI-1'], pulls: [['fabrikam-labs/platform', 1, 'WIKI-1 Collect the pages', 'feat/wiki-1']] }),
+      thread('f-app', 'Fabrikam: Booking', { id: 'booking', made: 20, pulls: [['fabrikam-labs/app', 2, 'BOOK-1 Reminders', 'feat/book-1']] }),
+      thread('f-platform', 'Fabrikam: Security HQ', { id: 'locks', made: 20 }),
+      thread('b-core', 'Boiler Shop HQ', { id: 'boiler', made: 30 }),
+      thread('b-agents', 'Fix the queue', { id: 'queue', by: 'agent', from: 'Studio:boiler', moved: 1, pulls: [['boiler-shop/agents', 3, 'Fix the queue']] }),
+      ...['website', 'api', 'security', 'designs'].map((name) => thread(`b-${name}`, `Look at ${name}`, { by: 'agent', moved: 2, pulls: [[`boiler-shop/${name}`, 4, 'A small step']] })),
+      thread('rocket', 'Launch: Security', { id: 'checks', made: 12 }), thread('rocket', 'Launch: Rocket', { id: 'rocket', made: 14 }),
+    ])],
+    board: [
+      row('plane:planeProjects', 'Wiki', null, [['WIKI-1', 'Collect the pages'], ['WIKI-2', 'Ask the nurses']], of('fabrikam')),
+      row('plane:planeProjects', 'Booking', null, [['BOOK-1', 'Reminders']], of('fabrikam')),
+      row('plane:planeProjects', 'Agents', null, many(4, (letter, i) => [`AG-${i + 1}`, `Lock door ${letter}`, { by: 'Omar Haddad' }]), of('fabrikam')),
+      row('plane:planeProjects', 'Website', null, [['WEB-1', 'New start page']], of('fabrikam')), row('plane:planeProjects', 'API', null, [['API-1', 'Limit the calls']], of('fabrikam')),
+      row('plane:planeProjects', 'Security', null, [['SEC-1', 'Change the keys'], ['SEC-2', 'List who has one']], of('fabrikam')),
+      row('linear:linearProjects', 'Boiler Shop', null, many(5, (letter, i) => [`DR-${i + 1}`, `Order boiler ${letter}`]), of('boiler')),
+      row('linear:linearProjects', 'Rocket', null, [['DR-11', 'Pick a day'], ['DR-12', 'Write to the first ten']], of('launch')),
+      row('linear:linearProjects', 'Website', null, [['DR-21', 'A page for the rocket']], of('launch')),
+    ],
+  });
+};
+
 /** Nothing is away but this. */
 export const away = (these: Partial<Away> = {}): Away => ({ machines: new Set(), tools: new Set(), accounts: new Map(), isNameless: false, ...these });
 

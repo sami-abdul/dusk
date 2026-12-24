@@ -1,9 +1,9 @@
 import { pr11Api } from './pr11-api';
 import { NoAnswerError, reach } from './reach';
-import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, ReplyFailure, T3Drafts } from '@dusk/shared';
+import type { CardMoved, CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, Needed, ReplyFailure, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
-import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PreferenceRule, Priority, ThreadMessageItem } from './types';
+import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PlanChoice, PreferenceRule, Priority, ThreadMessageItem } from './types';
 
 /** What a 401 means for the page. */
 export interface Refusal {
@@ -350,7 +350,10 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
           uncertainConfirmation = err.uncertainConfirmation === true;
           if (err.retryable === false) retryable = false;
           if (typeof err.messageId === 'string' && err.messageId) messageId = err.messageId;
-          outcome = { repeat: err.repeat === true, mayHaveArrived: err.mayHaveArrived === true };
+          outcome = {
+            repeat: err.repeat === true, mayHaveArrived: typeof err.mayHaveArrived === 'boolean' ? err.mayHaveArrived : undefined,
+            ...(err.needsEdit === true && { needsEdit: true }),
+          };
           if (err.code === LATER_ACTIVITY_CODE) {
             laterActivity = readDraftLaterActivity(err.laterActivity) ?? undefined;
           }
@@ -374,6 +377,13 @@ export interface ReplyAttachment {
   path: string;
 }
 
+/** Where words on a card that no thread waits behind start an agent. Without a plan T3 picks one. */
+export interface AgentStart {
+  environmentId: string;
+  projectId: string;
+  plan?: PlanChoice;
+}
+
 export interface ExpectedReplyItem {
   ask: string;
   context?: string | null;
@@ -387,6 +397,8 @@ export interface CardReplyResult {
   keptOpen?: boolean;
   dispatchedMessage: string;
   messageId?: string | null;
+  /** What the app did with the card itself, because the words asked for that. `messageId` is null when that was all of it. */
+  moved?: CardMoved;
   snapshot: DashboardSnapshot;
 }
 
@@ -458,7 +470,6 @@ export const api = {
       expectedAskMessageId: string | null;
       /** The hash of the text a linked machine's card showed. */
       expectedTextHash?: string;
-      expectedQuestionsHash?: string | null;
       expectedItems?: ExpectedReplyItem[];
       expectedDraftId?: string | null;
       expectedDraftContact?: string | null;
@@ -471,7 +482,13 @@ export const api = {
       sendAnyway?: string;
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
+      /** On a card that no thread waits behind: where the words start an agent. */
+      start?: AgentStart;
+      /** The tasks that such a card showed, by ID. */
+      tasks?: string[];
       clientRequestId?: string;
+      /** How long ago the person sent it. What they have written to the agent since then counts more. */
+      waitedMs?: number;
       signal?: AbortSignal;
     }
   ) =>
@@ -487,7 +504,6 @@ export const api = {
         lane: opts.lane ?? null,
         expectedAskMessageId: opts.expectedAskMessageId,
         expectedTextHash: opts.expectedTextHash,
-        ...(opts.expectedQuestionsHash ? { expectedQuestionsHash: opts.expectedQuestionsHash } : {}),
         ...(opts.expectedItems && opts.expectedItems.length > 0
           ? { expectedItems: opts.expectedItems }
           : {}),
@@ -503,7 +519,10 @@ export const api = {
           : {}),
         ...(opts.expectedBodyHash ? { expectedBodyHash: opts.expectedBodyHash } : {}),
         attachments: opts.attachments ?? [],
+        ...(opts.start ? { start: opts.start } : {}),
+        ...(opts.tasks ? { tasks: opts.tasks } : {}),
         ...(opts.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
+        waitedMs: opts.waitedMs,
       }),
     }).then(assertMutationResult),
 
@@ -527,6 +546,8 @@ export const api = {
       markDone?: boolean;
       confirmNotDelivered?: boolean;
       clientRequestId?: string;
+      /** How long ago the person pressed. What they have written to the agent since then counts more. */
+      waitedMs: number;
       signal?: AbortSignal;
     }
   ) =>
@@ -543,6 +564,7 @@ export const api = {
         markDone: payload.markDone,
         ...(payload.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
         clientRequestId: payload.clientRequestId,
+        waitedMs: payload.waitedMs,
       }),
     }).then(assertMutationResult),
 
@@ -604,6 +626,13 @@ export const api = {
           ? { expectedAskMessageId: opts.expectedAskMessageId }
           : {}),
       }),
+    }).then(assertMutationResult),
+
+  /** Gives an item its old day back. Takes the move that the person sees, so another one stays. */
+  undoMove: (id: string, index: number, { day, messageId }: Pick<Needed, 'day' | 'messageId'>) =>
+    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/undo-move`, {
+      method: 'POST',
+      body: JSON.stringify({ index, day, messageId }),
     }).then(assertMutationResult),
 
   batchSetCardStatus: (

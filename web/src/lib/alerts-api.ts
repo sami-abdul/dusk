@@ -1,4 +1,6 @@
-import { mergeAlertSettings, type AlertRefusal, type AlertSettings, type AlertSettingsPatch, type TestAlertResult } from '@dusk/shared';
+import {
+  mergeAlertSettings, type AlertRefusal, type AlertSettings, type AlertSettingsPatch, type PageAlertAnswer, type PageAlertVerdict, type TestAlertResult,
+} from '@dusk/shared';
 import { apiFetch, assertMutationResult } from './api';
 import type { DashboardSnapshot } from './types';
 
@@ -11,7 +13,7 @@ export const alertsApi = {
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>('/api/alerts', { method: 'PATCH', body: JSON.stringify(patch) })
       .then(assertMutationResult),
 
-  subscribe: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }, signal?: AbortSignal) =>
+  subscribe: (sub: { endpoint: string; keys: { p256dh: string; auth: string }; sound: boolean }, signal?: AbortSignal) =>
     post<{ ok: boolean }>('/api/push/subscribe', sub, signal),
 
   unsubscribe: (endpoint: string) => post<{ ok: boolean }>('/api/push/unsubscribe', { endpoint }),
@@ -20,6 +22,9 @@ export const alertsApi = {
     post<{ known: boolean; refusal: AlertRefusal | null }>('/api/push/status', { endpoint }),
 
   test: (endpoint: string) => post<TestAlertResult>('/api/push/test', { endpoint }),
+
+  /** Says how this page stands to an `alert` event, and hears what it does. */
+  answer: (answer: PageAlertAnswer) => post<PageAlertVerdict>('/api/alerts/page', answer),
 };
 
 /** Whether the server's settings already hold this change. */

@@ -65,7 +65,7 @@ describe('A long thread does not hold up the page', () => {
     }
     const { open, timesOver } = evaluate(messages);
     expect(open.map((a) => a.messageId)).toEqual(['ask-first']);
-    // 15 times today, and each new pattern adds one. It is 43 when every step judges each message again.
+    // 18 times today, and each new pattern adds one. It is 43 when every step judges each message again.
     expect(timesOver).toBeLessThan(20);
   });
 

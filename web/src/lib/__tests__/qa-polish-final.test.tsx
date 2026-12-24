@@ -8,8 +8,6 @@ import { FluidProvider } from '@/lib/fluid-provider';
 import { setStagedCardAttachments } from '@/lib/draft-store';
 import { newStartId, readFailure } from '@/components/new-thread/starts';
 import { NewWorkstreamModal } from '@/components/NewWorkstreamModal';
-import { shouldKeepCardOpenOnReply } from '@/components/composer/useCardReply';
-import { formatQueueErrorMessage } from '@/components/composer/useMessageQueue';
 import {
   ApiError,
   api,
@@ -17,6 +15,7 @@ import {
   assertSnapshotResult,
   assertStartThreadResult,
   isValidDashboardSnapshot,
+  replyFailure,
 } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 import type { DashboardSnapshot } from '@/lib/types';
@@ -128,7 +127,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('Final QA polish: single-ask reply semantics, launch safety, snapshot validation, and boot recovery', () => {
+describe('Final QA polish: launch safety, snapshot validation, and boot recovery', () => {
   it('places one missing-file alert before the entire scrollable dock on a four-decision card', () => {
     const snapshot = makeValidSnapshot();
     const card = snapshot.cards[0];
@@ -136,7 +135,7 @@ describe('Final QA polish: single-ask reply semantics, launch safety, snapshot v
       ask: `Approve step ${i + 1}`, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
     }));
     setStagedCardAttachments(card.id, {
-      askMessageId: card.askMessageId ?? null, lane: null, files: [], uploads: {},
+      ask: null, lane: null, files: [], uploads: {},
       missing: [{ name: 'diagram.csv', status: 'ready' }],
     });
     try {
@@ -151,38 +150,6 @@ describe('Final QA polish: single-ask reply semantics, launch safety, snapshot v
       expect(html).toMatch(/data-missing-attachments.*diagram\.csv.*Remove missing files.*data-detail-dock.*data-decision-panel.*data-prompt-composer/s);
     } finally {
       setStagedCardAttachments(card.id, null);
-    }
-  });
-
-  it('keeps single-ask decision questions and deferrals open while closing concrete answers', () => {
-    const decisionCard = { kind: 'decision' as const, items: [] };
-    for (const keepOpen of [
-      'Can I test now?',
-      'How much work is left?',
-      'What is the status of the checks?',
-      'Could you explain the difference? This is a read-only question.',
-      'I have not decided.',
-      'I will decide on this tomorrow.',
-      'Please wait. I have not chosen an engine.',
-      'Show me the evidence first.',
-      'Before I choose, can you list the tradeoffs?',
-      'What are you recommending and why?',
-      'How much would it cost to switch?',
-      'Do not use Blue for Copper. I have not made a choice.',
-      'You previously said “Use Red for Copper”. I have not decided on it.',
-    ]) {
-      expect(shouldKeepCardOpenOnReply(decisionCard, 1, keepOpen), keepOpen).toBe(true);
-    }
-
-    for (const closeNow of [
-      'Use PostgreSQL.',
-      'Use the second option.',
-      'Go with the default.',
-      'Use PostgreSQL for release. What else do you need?',
-      'Use Postgres instead of MySQL',
-      "Don't deploy, merge only",
-    ]) {
-      expect(shouldKeepCardOpenOnReply(decisionCard, 1, closeNow), closeNow).toBe(false);
     }
   });
 
@@ -308,8 +275,8 @@ describe('Final QA polish: single-ask reply semantics, launch safety, snapshot v
     expect(replyErr).toBeInstanceOf(ApiError);
     expect((replyErr as ApiError).isServerJsonError).toBe(false);
     expect((replyErr as ApiError).dispatchFailedBeforeDelivery).toBe(false);
-    // Message queue treats malformed 200 mutation response as uncertain (timedOut: true) rather than blind retry
-    expect(formatQueueErrorMessage(replyErr, true, true).timedOut).toBe(true);
+    // It may be through, and goes out again under its own ID
+    expect(replyFailure(replyErr)).toMatchObject({ repeat: true, mayHaveArrived: true });
 
     await expect(api.setCardStatus('card-1', 'done')).rejects.toMatchObject({
       status: 200,

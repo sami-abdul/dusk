@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import type { CardStateSnapshot } from '@/lib/api';
-import { moveCards, noticesWithRoom, openCardsWith, prioritizeCard, takeBackLast, takesBackNext } from '@/lib/card-moves';
+import { lastMoveAt, moveCards, noticesWithRoom, openCardsWith, prioritizeCard, sayAnswered, sayMoved, takeBackLast, takesBackNext } from '@/lib/card-moves';
 import { extractCardToastData } from '@/lib/cardToast';
 import { change, send, take } from '@/lib/outgoing';
 import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule } from '@/lib/types';
@@ -510,6 +510,87 @@ describe('a card that a reply is on its way to', () => {
   });
 });
 
+describe('a card that the words of the person closed', () => {
+  const closed = (id: string, words: string, resolutionNote = words) => ({ card: card(id), now: card(id, { status: 'done', resolvedAt: '2026-12-24T05:00:00.000Z', resolutionNote }), words });
+
+  it('is told with those words, and Undo opens it again', async () => {
+    const one = closed('a', 'accept on all');
+    const dusk = serve(one.now);
+    sayAnswered([one], show);
+    expect(notices()).toEqual(['Your answer closed this card | Pick a colour for a | You wrote “accept on all”. | Undo']);
+    await press();
+    expect(dusk.card('a')).toMatchObject({ status: 'open', resolutionNote: null });
+    expect(dusk.asked[0].entries).toEqual([{ id: 'a', status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null,
+      expectedStatus: 'done', expectedSnoozedUntil: null, expectedResolutionNote: 'accept on all' }]);
+    expect(opened).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('is told with those words also when the card keeps something else, as one about a sign-in does, and with the first of many', () => {
+    sayAnswered([closed('a', 'I am **signed in**', 'operator_confirmed')], show);
+    sayAnswered([closed('b', 'ja '.repeat(80))], show);
+    expect(notices()).toEqual([
+      `Your answer closed this card | Pick a colour for b | You wrote “${'ja '.repeat(46)}j…”. | Undo`,
+      'Your answer closed this card | Pick a colour for a | You wrote “I am signed in”. | Undo',
+    ]);
+  });
+
+  it('says so when something that was not sent is still in it', () => {
+    sayAnswered([closed('a', 'accept on all')], show, true);
+    expect(notices()).toEqual(['Your answer closed this card | Pick a colour for a | What you had begun to write is still there. | Undo']);
+  });
+
+  it('comes back with the key Z too, together with others that closed at once', async () => {
+    const both = [closed('a', 'yes to both'), closed('b', 'yes to both')];
+    const dusk = serve(...both.map(({ now }) => now));
+    sayAnswered(both, show);
+    expect(notices()).toEqual(['Your answers closed 2 cards | Undo']);
+    await pressZ();
+    expect([dusk.card('a').status, dusk.card('b').status]).toEqual(['open', 'open']);
+  });
+});
+
+describe('a card that moved because the words on it asked for that', () => {
+  const MONDAY = new Date(2026, 11, 28, 9, 0).toISOString();
+  const LEFT = 'The tasks stay as they are in Linear.';
+  const back = (to: CardStatus, until: string | null = null): CardStateSnapshot => ({
+    id: 'a', status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null, expectedStatus: to, expectedSnoozedUntil: until, expectedResolutionNote: 'asked',
+  });
+  const page = () => ({ cards: [card('a')], workspaces: [], rules: [] }) as unknown as DashboardSnapshot;
+
+  it('is told like one that a press moved, with what became of the rest, and Undo brings it back', async () => {
+    const dusk = serve(card('a', { status: 'snoozed', snoozedUntil: MONDAY, resolutionNote: 'asked' }));
+    sayMoved(card('a'), { back: back('snoozed', MONDAY), priority: null }, page(), show, LEFT);
+    expect(notices()).toEqual([`Snoozed until Monday at 09:00 | Pick a colour for a | ${LEFT} | Undo`]);
+    await press();
+    expect(dusk.card('a')).toMatchObject({ status: 'open', snoozedUntil: null });
+    expect(notices()).toEqual(['Back in Open | Pick a colour for a']);
+  });
+
+  it('comes back with the key Z too, and offers what a hidden card offers', async () => {
+    const dusk = serve(card('a', { status: 'hidden', resolutionNote: 'asked' }));
+    sayMoved(card('a'), { back: back('hidden'), priority: null }, page(), show);
+    expect(notices()).toEqual(['Hidden | Pick a colour for a | Always hide this thread | Undo']);
+    await pressZ();
+    expect(dusk.card('a').status).toBe('open');
+  });
+
+  it('has its new priority in the same notice, and none to take back when that was all', () => {
+    serve(card('a'));
+    sayMoved(card('a'), { back: back('snoozed', MONDAY), priority: 'high' }, page(), show, LEFT);
+    sayMoved(card('a'), { back: null, priority: 'low' }, page(), show, 'An agent works on the rest.');
+    expect(notices()).toEqual([
+      'Priority is now low | Pick a colour for a | An agent works on the rest.',
+      `Snoozed until Monday at 09:00 | Pick a colour for a | Priority is now high. ${LEFT} | Undo`,
+    ]);
+  });
+
+  it('says so when nothing moved, because it had changed or the time was over', () => {
+    serve(card('a'));
+    sayMoved(card('a'), { back: null, priority: null }, page(), show, LEFT);
+    expect(notices()).toEqual(['This card stays here | Pick a colour for a | It has changed since, or the time you named is over.']);
+  });
+});
+
 describe('the key Z', () => {
   it('takes back one move after the other, the last one first, also once its notice is gone', async () => {
     const dusk = serve(card('a'), card('b'));
@@ -527,12 +608,31 @@ describe('the key Z', () => {
     expect(notices()[0]).toBe('Nothing to undo');
   });
 
+  it('knows when the move was made that it would take back', async () => {
+    const dusk = serve(card('a'), card('b'));
+    expect(lastMoveAt()).toBe(0);
+    const first = Date.now();
+    await moveCards([card('a')], 'done', { show });
+    await vi.advanceTimersByTimeAsync(5_000);
+    const second = Date.now();
+    await moveCards([card('b')], 'done', { show });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(lastMoveAt()).toBe(second);
+    await pressZ();
+    expect([dusk.card('b').status, lastMoveAt()]).toEqual(['open', first]);
+    await pressZ();
+    expect(lastMoveAt()).toBe(0);
+  });
+
   it('works away from the Inbox only while the notice shows', async () => {
     const dusk = serve(card('a'));
+    const movedAt = Date.now();
     await moveCards([card('a')], 'done', { show });
+    expect(lastMoveAt(false)).toBe(movedAt);
     const id = toast.toasts()[0].id;
     toast.dismiss(id);
     await vi.advanceTimersByTimeAsync(1_000);
+    expect([lastMoveAt(false), lastMoveAt(true)]).toEqual([0, movedAt]);
     expect(await pressZ(false)).toBe(false);
     expect(dusk.card('a').status).toBe('done');
     expect(await pressZ()).toBe(true);

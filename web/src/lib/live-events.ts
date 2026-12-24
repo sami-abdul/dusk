@@ -1,17 +1,38 @@
-import { stateName } from '@dusk/shared';
+import { stateName, type PageAlert } from '@dusk/shared';
 import { watchDusk } from './away';
 import { rememberUpdate } from './dusk-about';
 import { stateFrom } from './known-state';
-import type { DashboardSnapshot, TimelineUpdatedEvent, WorkstreamSource, WorkstreamsUpdatedEvent } from './types';
+import type { DashboardSnapshot, TimelineUpdatedEvent } from './types';
 
 type TimelineListener = (event: TimelineUpdatedEvent) => void;
 type SnapshotListener = (snapshot: DashboardSnapshot) => void;
-type WorkstreamsListener = (event: WorkstreamsUpdatedEvent) => void;
+type PageAlertListener = (alert: PageAlert) => void;
 
 const timelineListeners = new Set<TimelineListener>();
 const snapshotListeners = new Set<SnapshotListener>();
-const workstreamsListeners = new Set<WorkstreamsListener>();
 const foundListeners = new Set<() => void>();
+const pageAlertListeners = new Set<PageAlertListener>();
+
+/** Calls the listener when cards newly need the person. The server waits for its answer: see `usePageAlerts`. */
+export function subscribePageAlerts(listener: PageAlertListener): () => void {
+  pageAlertListeners.add(listener);
+  return () => {
+    pageAlertListeners.delete(listener);
+  };
+}
+
+/** Passes on an `alert` event. One that is not whole is dropped, and the server then takes this page for closed. */
+export function notifyPageAlert(rawData: string): void {
+  let alert: Partial<PageAlert> | null;
+  try {
+    alert = JSON.parse(rawData) as Partial<PageAlert> | null;
+  } catch {
+    return;
+  }
+  const { id, cardIds } = alert ?? {};
+  if (typeof id !== 'string' || !Array.isArray(cardIds)) return;
+  for (const listener of pageAlertListeners) listener({ id, cardIds: cardIds.filter((card) => typeof card === 'string') });
+}
 
 /**
  * Calls the listener when the list of found workstreams changed, or how far the finding is. It also calls
@@ -28,38 +49,6 @@ export function notifyWorkstreamsFound(): void {
   for (const listener of foundListeners) {
     try {
       listener();
-    } catch {
-      // ignore listener errors
-    }
-  }
-}
-
-export function subscribeWorkstreamsUpdated(listener: WorkstreamsListener): () => void {
-  workstreamsListeners.add(listener);
-  return () => {
-    workstreamsListeners.delete(listener);
-  };
-}
-
-/** Passes on a `workstreams_updated` event. Malformed fields are dropped, never guessed. */
-export function notifyWorkstreamsUpdated(raw: unknown): void {
-  if (!raw || typeof raw !== 'object') return;
-  const { changed, syncedAt, reload, disconnected } = raw as Partial<Record<keyof WorkstreamsUpdatedEvent, unknown>>;
-  const event: WorkstreamsUpdatedEvent = {
-    changed: (Array.isArray(changed) ? changed : []).filter(
-      (row): row is WorkstreamsUpdatedEvent['changed'][number] =>
-        Boolean(row) && typeof row.id === 'string' && typeof row.contextId === 'string' &&
-        typeof row.contextLabel === 'string'
-    ).map(({ id, contextId, contextLabel }) => ({ id, contextId, contextLabel })),
-    syncedAt: typeof syncedAt === 'string' ? syncedAt : null,
-    ...(reload === true ? { reload: true } : {}),
-    ...(Array.isArray(disconnected)
-      ? { disconnected: disconnected.filter((t): t is WorkstreamSource => ['linear', 'plane', 'github'].includes(t as string)) }
-      : {}),
-  };
-  for (const listener of workstreamsListeners) {
-    try {
-      listener(event);
     } catch {
       // ignore listener errors
     }
@@ -126,7 +115,6 @@ export interface ManagedSseStreamOptions {
   /** Gets each new state whole. Returns `true` when it was valid and counts as live stream activity. */
   onState: (state: unknown) => boolean;
   onTimelineUpdatedData?: (rawData: string) => void;
-  onWorkstreamsUpdatedData?: (rawData: string) => void;
   onCatalogData?: (rawData: string) => void;
   /**
    * Loads the state, before each connection. The stream then sends what changed since. It calls `comes`
@@ -148,6 +136,9 @@ export interface ManagedSseStream {
   again: (goneAt: number, askedAt: number) => void;
   stop: () => void;
 }
+
+/** Since then the person has this page. The server goes by it when it says what is new to them. */
+const LOADED_AT = Date.now();
 
 /**
  * Manages the `/api/events` SSE `EventSource` with a ~35s heartbeat watchdog so silently
@@ -237,7 +228,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     /** The last state this stream sent, and at first the one the page has. Its changes lead on from there. */
     let latest = whole ? null : opts.knownState?.() ?? null;
     const since = latest && stateName(latest);
-    const source = createEventSource(`${url}?changes=1${since ? `&since=${encodeURIComponent(since)}` : ''}`);
+    const source = createEventSource(`${url}?changes=1${since ? `&since=${encodeURIComponent(since)}` : ''}&open=${Date.now() - LOADED_AT}`);
     es = source;
     armWatchdog();
     let first = true;
@@ -301,16 +292,16 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       opts.onTimelineUpdatedData?.((ev as MessageEvent).data);
     });
 
-    source.addEventListener('workstreams_updated', (ev) => {
-      if (!active || es !== source) return;
-      recordLiveActivity();
-      opts.onWorkstreamsUpdatedData?.((ev as MessageEvent).data);
-    });
-
     source.addEventListener('workstreams_found', () => {
       if (!active || es !== source) return;
       recordLiveActivity();
       notifyWorkstreamsFound();
+    });
+
+    source.addEventListener('alert', (ev) => {
+      if (!active || es !== source) return;
+      recordLiveActivity();
+      notifyPageAlert((ev as MessageEvent).data);
     });
 
     source.addEventListener('catalog', (ev) => {
@@ -382,5 +373,6 @@ export function followDusk(opts: ManagedSseStreamOptions): () => void {
 export function clearLiveEventListeners(): void {
   timelineListeners.clear();
   snapshotListeners.clear();
-  workstreamsListeners.clear();
+  foundListeners.clear();
+  pageAlertListeners.clear();
 }

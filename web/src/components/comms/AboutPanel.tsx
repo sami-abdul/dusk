@@ -31,6 +31,8 @@ export interface AboutPanelProps {
   onRetry: () => void;
   /** Opens the message a point came from, a draft or a call. */
   onOpen: (itemId: string, messageId: string | null) => void;
+  /** Says that this person is the operator. Null where it cannot be, or where the messages show a name to press. */
+  onThisIsMe: (() => void) | null;
   /** Hides the title, for a drawer that has its own. */
   bare?: boolean;
 }
@@ -38,7 +40,7 @@ export interface AboutPanelProps {
 const LONG_NAME = 26;
 
 /** Everything about one person in one place: where things stand, what is open on both sides, what belongs to them. */
-export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare = false }: AboutPanelProps) {
+export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, onThisIsMe, bare = false }: AboutPanelProps) {
   const fingers = useFingers();
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
@@ -182,6 +184,13 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
           })}
         </SideSection>
       </div>
+
+      {onThisIsMe && (
+        <div data-about-mine className="mt-4 flex items-center justify-between gap-2 px-2 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">
+          <span>Are these your own messages?</span>
+          <Button type="button" variant="ghost" onClick={onThisIsMe}>This is me</Button>
+        </div>
+      )}
 
       {state === 'failed' && (
         <div data-about-failed className="mt-4 flex items-center justify-between gap-2 rounded-xl bg-[var(--surface-subtle)] px-3 py-2 text-[12px] leading-[17px] text-[var(--ink-secondary)]">

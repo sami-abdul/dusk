@@ -1,7 +1,8 @@
 import { countCommsPeople, groupCommsPeople } from './comms-people.js';
 import { inGroup } from './groups.js';
-import { getActionableHealthSummary, getNearestDueMs, type BadgeTone } from './sorting.js';
+import { getActionableHealthSummary, priorityOf, type BadgeTone } from './sorting.js';
 import type { DashboardSnapshot } from './types.js';
+import { whenCardNeeded } from './when-needed.js';
 
 export interface RailBadge {
   count: number;
@@ -18,7 +19,8 @@ export interface RailBadges {
 /**
  * Pure, single source of truth for the left-rail attention badges and tab title.
  * Every number matches the exact actionable item count in its view for `groupFilter`, a group or `all`:
- * - inbox: open cards in the group (crimson if any urgent priority, amber if any due < 24h, else cobalt)
+ * - inbox: open cards in the group that are Overdue or Today in `timeZone` (crimson if any is urgent,
+ *   amber if any is overdue or dated for today, else cobalt). Future-day and No date cards do not count.
  * - workstreams: streams in the group with status needs_you or failed (crimson if failed, else amber)
  * - comms: people waiting on a reply, over all their channels, as the "Waiting on you" tab counts them.
  * - health: exact count of issues visible on the Health banner: broken connectors + signed-out
@@ -28,7 +30,8 @@ export interface RailBadges {
 export function computeRailBadges(
   snapshot: DashboardSnapshot | null,
   groupFilter: string,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  timeZone?: string
 ): RailBadges {
   if (!snapshot) {
     return {
@@ -39,13 +42,13 @@ export function computeRailBadges(
     };
   }
 
-  // 1. Needs you
+  // 1. Needs you: Overdue and Today only. What is for a later day counts when its day arrives.
   const openCards = snapshot.cards.filter((c) => c.status === 'open' && inGroup(c, groupFilter));
-  const hasUrgent = openCards.some((c) => c.priority === 'urgent');
-  const hasDueSoon = openCards.some((c) => {
-    const dueMs = getNearestDueMs(c, nowMs);
-    return dueMs !== null && dueMs - nowMs <= 24 * 3600 * 1000;
-  });
+  const dueNow = openCards
+    .map((card) => ({ card, when: whenCardNeeded(card, nowMs, timeZone) }))
+    .filter(({ when }) => when.countsToday);
+  const hasUrgent = dueNow.some(({ card }) => priorityOf(card) === 'urgent');
+  const hasDueSoon = dueNow.some(({ when }) => when.bucket === 'overdue' || when.item !== null);
   const inboxTone: BadgeTone = hasUrgent ? 'crimson' : hasDueSoon ? 'amber' : 'cobalt';
 
   // 2. Workstreams
@@ -63,7 +66,7 @@ export function computeRailBadges(
   const healthSummary = getActionableHealthSummary(snapshot);
 
   return {
-    inbox: { count: openCards.length, tone: inboxTone },
+    inbox: { count: dueNow.length, tone: inboxTone },
     workstreams: { count: attentionStreams.length, tone: wsTone },
     comms: { count: countCommsPeople(people, groupFilter).waiting, tone: 'cobalt' },
     health: { count: healthSummary.count, tone: healthSummary.tone },
