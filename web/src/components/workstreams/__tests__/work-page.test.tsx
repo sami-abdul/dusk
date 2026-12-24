@@ -188,9 +188,9 @@ describe('the panel', () => {
   });
 
   const waits = [
-    { on: 'you', kind: 'review', text: 'Checkout in one step', ref: '#214', since: ago(2), url: 'https://example.com/pull/214' },
-    { on: 'Theo', kind: 'review', text: 'Checkout in one step', ref: '#214', since: ago(2), url: 'https://example.com/pull/214' },
-    { on: 'you', kind: 'late', text: 'Return policy page', ref: 'NW-131', since: '2026-12-22', url: null },
+    { on: 'you', kind: 'review', text: 'Checkout in one step', ref: '#214', since: ago(2), url: 'https://example.com/pull/214', about: 'pull:https://example.com/pull/214' },
+    { on: 'Theo', kind: 'review', text: 'Checkout in one step', ref: '#214', since: ago(2), url: 'https://example.com/pull/214', about: 'pull:https://example.com/pull/214' },
+    { on: 'you', kind: 'late', text: 'Return policy page', ref: 'NW-131', since: '2026-12-22', url: null, about: 'task:NW-131' },
   ] as const;
 
   it('puts the own review first and keeps the other person behind it', () => {
@@ -273,7 +273,7 @@ describe('the tasks of an open row', () => {
 it('shows what belongs to no workstream in steps, in the order of the server, with a search', () => {
   const of = group('north', 'Northwind', { loose: { tasks: 120, pullRequests: 125 } });
   const detail = {
-    ...of, waits: [{ on: 'you', kind: 'review' as const, text: 'Build tools', ref: '#7', since: null, url: null }],
+    ...of, waits: [{ on: 'you', kind: 'review' as const, text: 'Build tools', ref: '#7', since: null, url: null, about: null }],
     tasks: Array.from({ length: 120 }, (_, at) => task(`NW-${at}`, `Task ${at}`)), pullRequests: Array.from({ length: 125 }, (_, at) => pull(at + 1, `Change ${at}`)),
   };
   const html = renderToStaticMarkup(<GroupPanel group={of} detail={detail} failed={false} onRetry={vi.fn()} nowMs={NOW} />);

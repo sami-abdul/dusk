@@ -2,15 +2,19 @@
 
 import { z } from 'zod';
 import {
-  WORK_CONTEXT_MAX, WORK_NAME_MAX, WORK_PLACE_KINDS, WORKSTREAM_DISMISSALS, WORKSTREAM_STANDINGS, WORKSTREAM_WAIT_KINDS, WORKSTREAMS_WITHOUT_PLAN,
-  type DismissedWorkstream, type FoundTask, type FoundWorkstream, type FoundWorkstreamDetail, type WorkGroup, type WorkGroupChange,
-  type WorkGroupDetail, type WorkGroupMake, type WorkPlace, type WorkPlaceMove, type WorkstreamChange, type WorkstreamDismiss, type WorkstreamMerge,
-  type WorkstreamsAnswer, type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamsUndo,
-  type WorkstreamWait,
+  WORK_BUILD_STAGES, WORK_CONTEXT_MAX, WORK_HOLD_KINDS, WORK_NAME_MAX, WORK_PLACE_KINDS, WORKSTREAM_DISMISSALS, WORKSTREAM_STANDINGS,
+  WORKSTREAM_WAIT_KINDS, WORKSTREAMS_WITHOUT_PLAN,
+  type DismissedWorkstream, type FoundTask, type FoundWorkstream, type FoundWorkstreamDetail, type WorkAgent, type WorkBuild, type WorkBuildChange,
+  type WorkBuildCounts, type WorkBuildsAnswer, type WorkGroup, type WorkGroupChange, type WorkGroupDetail, type WorkGroupMake, type WorkHold,
+  type WorkMessage, type WorkMessageChange, type WorkMessagesAnswer, type WorkModule, type WorkPlace, type WorkPlaceMove, type WorkProgress,
+  type WorkReminderMade, type WorkReminderMake, type WorkReview, type WorkstreamChange, type WorkstreamDismiss, type WorkstreamMerge,
+  type WorkstreamsAnswer, type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamsUndo, type WorkstreamWait,
 } from './found-workstreams.js';
 import { trackerIssueSchema, trackerPullRequestSchema, trackerReadingSchema } from './workstreams.schema.js';
 
 const count = z.number().int().nonnegative();
+/** An address out of a tool, which the page makes a link of. Any other kind could run something. */
+const webUrl = z.string().max(2_000).regex(/^https?:\/\/[^\s/]/i, 'Only http and https open from here.');
 
 export const workGroupSchema = z.object({
   id: z.string(),
@@ -32,6 +36,13 @@ export const workPlaceSchema = z.object({
   shared: z.boolean(),
 }) satisfies z.ZodType<WorkPlace>;
 
+export const workProgressSchema = z.object({ all: count, done: count, review: count, moving: count })
+  .refine(({ all, done, review, moving }) => done + review + moving <= all, 'More tasks stand somewhere than there are.') satisfies z.ZodType<WorkProgress>;
+
+export const workBuildCountsSchema = z.object({
+  running: count, held: count, review: count, ready: count, idle: count, landed: count,
+}) satisfies z.ZodType<WorkBuildCounts>;
+
 export const foundWorkstreamSchema = z.object({
   id: z.string(),
   groupId: z.string(),
@@ -48,6 +59,8 @@ export const foundWorkstreamSchema = z.object({
   asks: count,
   askCards: z.array(z.string()),
   counts: z.object({ threads: count, tasks: count, pullRequests: count }),
+  progress: workProgressSchema.nullable(),
+  stages: workBuildCountsSchema,
   places: z.array(workPlaceSchema),
   movedAt: z.string().nullable(),
 }) satisfies z.ZodType<FoundWorkstream>;
@@ -59,15 +72,102 @@ export const workstreamWaitSchema = z.object({
   ref: z.string().nullable(),
   since: z.string().nullable(),
   url: z.string().nullable(),
+  about: z.string().nullable(),
 }) satisfies z.ZodType<WorkstreamWait>;
 
-export const foundTaskSchema = trackerIssueSchema.extend({ mine: z.boolean() }) satisfies z.ZodType<FoundTask>;
+export const foundTaskSchema = trackerIssueSchema.extend({
+  mine: z.boolean(),
+  module: z.string().nullable(),
+  parent: z.string().nullable(),
+  createdAt: z.string().nullable(),
+  startedAt: z.string().nullable(),
+  doneAt: z.string().nullable(),
+}) satisfies z.ZodType<FoundTask>;
 
-export const foundWorkstreamDetailSchema = foundWorkstreamSchema.extend({
+export const workHoldSchema = z.object({
+  kind: z.enum(WORK_HOLD_KINDS),
+  on: z.string().nullable(),
+  since: z.string().nullable(),
+  url: webUrl.nullable(),
+  card: z.string().nullable(),
+}) satisfies z.ZodType<WorkHold>;
+
+export const workReviewSchema = z.object({
+  by: z.string(),
+  agent: z.boolean(),
+  said: z.enum(['approved', 'changes', 'commented', 'rounds']),
+  at: z.string().nullable(),
+  url: webUrl.nullable(),
+  rounds: z.object({ count, found: count, fixed: count }).nullable(),
+}).refine(({ said, rounds }) => (said === 'rounds') === (rounds !== null), 'Rounds have their numbers, and nothing else has any.') satisfies z.ZodType<WorkReview>;
+
+export const workAgentSchema = z.object({
+  ref: z.string(),
+  title: z.string(),
+  link: z.string().startsWith('t3-thread://v2/'),
+  machine: z.string(),
+  model: z.string().nullable(),
+  running: z.boolean(),
+  ranAt: z.string().nullable(),
+}) satisfies z.ZodType<WorkAgent>;
+
+export const workBuildSchema = z.object({
+  id: z.string().regex(/^(?:pull:https?:\/\/|thread:)[^\s]/, 'A build goes by its pull request or by its thread.'),
+  title: z.string(),
+  stage: z.enum(WORK_BUILD_STAGES),
+  holds: z.array(workHoldSchema),
+  pull: z.object({ repository: z.string(), number: z.number().int().positive(), url: webUrl, draft: z.boolean(), author: z.string().nullable() }).nullable(),
+  checks: z.enum(['passing', 'failing', 'running']).nullable(),
+  reviews: z.array(workReviewSchema),
+  reviewers: z.array(z.string()),
+  agents: z.array(workAgentSchema),
+  task: z.string().nullable(),
+  taskBy: z.enum(['tool', 'name', 'person']).nullable(),
+  module: z.string().nullable(),
+  startedAt: z.string().nullable(),
+  movedAt: z.string().nullable(),
+  landedAt: z.string().nullable(),
+}) satisfies z.ZodType<WorkBuild>;
+
+export const workModuleSchema = z.object({
+  id: z.string(),
+  kind: z.enum(['task', 'milestone', 'module', 'thread']),
+  name: z.string(),
+  ref: z.string().nullable(),
+  url: webUrl.nullable(),
+  progress: workProgressSchema.nullable(),
+  stages: workBuildCountsSchema,
+}) satisfies z.ZodType<WorkModule>;
+
+export const workBuildsAnswerSchema = z.object({
+  builds: z.array(workBuildSchema),
+  older: z.object({ landed: count, before: z.string() }).nullable(),
+}) satisfies z.ZodType<WorkBuildsAnswer>;
+
+export const foundWorkstreamDetailSchema = foundWorkstreamSchema.merge(workBuildsAnswerSchema).extend({
   waits: z.array(workstreamWaitSchema),
   tasks: z.array(foundTaskSchema),
   pullRequests: z.array(trackerPullRequestSchema),
+  modules: z.array(workModuleSchema),
 }) satisfies z.ZodType<FoundWorkstreamDetail>;
+
+export const workMessageSchema = z.object({
+  id: z.string(),
+  about: z.string(),
+  channel: z.string(),
+  direction: z.enum(['in', 'out']),
+  person: z.string().nullable(),
+  text: z.string().refine((value) => !/[\r\n]/.test(value), 'A message stands on one line here.'),
+  at: z.string(),
+  conversation: z.string().nullable(),
+  url: webUrl.nullable(),
+  link: z.enum(['certain', 'proposed', 'confirmed']),
+  why: z.string(),
+}) satisfies z.ZodType<WorkMessage>;
+
+export const workMessagesAnswerSchema = z.object({ messages: z.array(workMessageSchema) }) satisfies z.ZodType<WorkMessagesAnswer>;
+
+export const workReminderMadeSchema = z.object({ conversation: z.string() }) satisfies z.ZodType<WorkReminderMade>;
 
 export const workGroupDetailSchema = workGroupSchema.extend({
   waits: z.array(workstreamWaitSchema),
@@ -130,6 +230,8 @@ const name = z.string()
     .refine((value) => !UNREADABLE.test(value), 'This name holds characters that nobody can see. Type it instead of pasting it.')
     .refine((value) => value.length <= WORK_NAME_MAX, `Keep the name to ${WORK_NAME_MAX} characters.`));
 const id = z.string().min(1).max(200);
+/** One that has a thread or an address in it, as long as an address of this server takes it. */
+const longId = z.string().min(1).max(1_400);
 /** Every way a program breaks a line, such as the soft break that slides paste as a vertical tab. */
 const LINE_BREAK = /\r\n?|[\v\f\u0085\u2028\u2029]/gu;
 /** A text as it is kept: with its lines, and without what nobody can see. One that shows nothing is no text. */
@@ -172,5 +274,18 @@ export const workGroupChangeSchema = z.object({
   hidden: z.boolean().optional(),
   ...contextChange,
 }).strict().refine(saysWhatWas, unsaid) satisfies z.ZodType<WorkGroupChange, z.ZodTypeDef, unknown>;
+
+export const workBuildChangeSchema = z.union([
+  z.object({ task: id.nullable() }).strict(),
+  z.object({ module: longId.nullable() }).strict(),
+  z.object({ asFound: z.literal(true) }).strict(),
+]) satisfies z.ZodType<WorkBuildChange>;
+
+export const workMessageChangeSchema = z.union([
+  z.object({ about: longId }).strict(),
+  z.object({ link: z.enum(['confirmed', 'not_about_it']) }).strict(),
+]) satisfies z.ZodType<WorkMessageChange>;
+
+export const workReminderMakeSchema = z.object({ about: longId, to: id }).strict() satisfies z.ZodType<WorkReminderMake>;
 
 export const workstreamsUndoSchema = z.object({ undo: id }).strict() satisfies z.ZodType<WorkstreamsUndo>;
