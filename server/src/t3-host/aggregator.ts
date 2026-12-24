@@ -450,6 +450,7 @@ export class EnvironmentAggregator {
 
   /** Brings the cards up to date with the asks, and alerts for the new ones. Returns whether a card changed. */
   private file(): boolean {
+    this.drafts.nameThreads();
     const { opened, changed, next } = this.cards.file();
     clearTimeout(this.later);
     this.later = next === null ? undefined : setTimeout(() => { if (this.file()) this.onChanged?.(); }, next).unref();

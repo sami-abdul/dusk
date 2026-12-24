@@ -867,7 +867,7 @@ export class SyncEngine {
     const refreshedEvalByThread = new Map<string, ThreadAskEvalResult>();
     if (t3Res.t3Error) return refreshedEvalByThread;
     // The history reader reads, so this computer's drafts are looked after, whatever Connections says.
-    this.store.bringDraftsBack(this.config.t3EnvironmentId, this.config.t3EnvironmentId);
+    this.store.bringDraftsBack(this.config.t3EnvironmentId);
     if (t3Res.projectsOk) {
       this.store.replaceProjects(t3Res.projects);
     }
@@ -2139,6 +2139,7 @@ export class SyncEngine {
     if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
     this.store.pruneOldResolvedCards(30);
+    this.store.pruneAwayDrafts(90);
     this.lastSyncedAt = nowIso;
     this.store.setMeta('last_synced_at', nowIso);
     this.announce();

@@ -20,7 +20,7 @@ Dusk SHALL file every draft that an agent addressed to a person in a finished me
 - **THEN** nothing is filed until the message is finished
 
 ### Requirement: A draft waits as long as its thread does
-Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew, also when that message has no words, such as a picture alone. A draft SHALL leave the list once the agent says DONE after it, and once a newer one for the same person and channel takes its place: one that asks for the same, one that the agent says to use instead, or the answer to a change the person asked for. Other drafts for the same person SHALL stay side by side. A message of a run that was rolled back SHALL NOT count.
+Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew, also when that message has no words, such as a picture alone. A draft SHALL leave the list once the agent says DONE after it, and once a newer one for the same person and channel takes its place: one that asks for the same, one that the agent says to use instead, the first one after the person's own message, or the answer to a change the person asked for. Its card SHALL close with it when the newer one asks nothing, unless the card asks for something else as well. Other drafts for the same person SHALL stay side by side. All of this SHALL hold also for a draft from before the part of the thread that was read. A message of a run that was rolled back SHALL NOT count.
 
 #### Scenario: The agent finishes
 - **WHEN** the agent writes DONE after the draft
@@ -28,10 +28,14 @@ Both ways of reading SHALL decide alike which drafts still wait. A draft that th
 
 #### Scenario: The answer to a requested change
 - **WHEN** a person asks for a change of a draft and the agent writes a newer one for the same person and channel
-- **THEN** Comms shows the newer one alone
+- **THEN** Comms shows the newer one alone, and the question about the older one is gone from the Inbox
 
 #### Scenario: Two drafts for one person
 - **WHEN** the agent writes a draft about a photo and another about a price for the same person, and nobody asked for a change
+- **THEN** Comms shows both
+
+#### Scenario: A long thread
+- **WHEN** a draft about a photo waits, the agent writes hundreds of messages, and then a draft about a price for the same person
 - **THEN** Comms shows both
 
 #### Scenario: An old thread
@@ -73,7 +77,7 @@ Confirming a draft or asking for a change SHALL write one note into the thread o
 - **THEN** nothing is sent, the draft stays, and Dusk says that the machine cannot be reached
 
 ### Requirement: Drafts follow their machine
-When a person takes a machine out of Connections or turns it off there, its waiting drafts SHALL leave Comms. They SHALL come back as they were once the machine is turned on or paired again, also when their thread is old by then. Drafts the person confirmed or put away SHALL NOT come back. A machine that is only offline SHALL keep its drafts.
+When a person takes a machine out of Connections or turns it off there, its waiting drafts SHALL leave Comms. They SHALL come back as they were once the machine is turned on or paired again, also when their thread is old by then. Drafts the person confirmed or put away SHALL NOT come back, and Dusk SHALL forget the others once their machine was away for 90 days. A machine that is only offline SHALL keep its drafts, and this computer's SHALL stay while its history reader reads them.
 
 #### Scenario: A machine is turned off and on
 - **WHEN** a person turns a machine off in Connections and later on again

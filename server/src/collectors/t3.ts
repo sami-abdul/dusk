@@ -12,8 +12,8 @@ import { normalizeCommsChannel } from '../db.js';
 import { closingCard, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import {
-  draftFacts, draftNames, holdsDraft, judgeDraft, waitingDrafts, LATER_CANDIDATES,
-  type CheckedDraft, type DraftCheck, type LaterMessage, type NameDraft, type StoredDraft,
+  draftFacts, draftNames, holdsDraft, judgeDraft, notedBefore, takesBack, waitingDrafts, LATER_CANDIDATES,
+  type CheckedDraft, type DraftCheck, type LaterMessage, type NameDraft,
 } from './thread-drafts.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
@@ -4049,6 +4049,8 @@ export interface EvaluatedThreadAsk {
   block?: ParsedClosingBlock;
   cardId?: string;
   resolvedAt: string | null;
+  /** It was about one draft, and ended when a newer one took that back. */
+  endedWithDraft?: boolean;
 }
 
 export interface ThreadEvalInput {
@@ -4130,7 +4132,7 @@ export interface CollectFromT3Options {
     Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
   >;
   /** The drafts this inbox has of a thread, so that one keeps its name however its words come. */
-  storedDrafts?: (threadId: string) => readonly StoredDraft[];
+  storedDrafts?: (threadId: string) => readonly CommsItem[];
 }
 
 export interface DispatchedReplyRecord {
@@ -4373,6 +4375,7 @@ type DispatchTurn = Omit<RawMsgRow, 'thread_id'>;
 /**
  * One receipt per message. T3 knows a reply by its ID. Only the `t3` command leaves one without, and it
  * writes as an agent, so what a person typed in T3 is never taken for a reply of ours that says the same.
+ * A note about a draft that went out before the first of these messages has a place below zero.
  */
 export function matchDispatchedReplies(
   messages: DispatchTurn[],
@@ -4409,6 +4412,9 @@ export function matchDispatchedReplies(
     matched.set(i, candidates[0]);
     remaining.splice(remaining.indexOf(candidates[0]), 1);
   }
+  const seen = new Set(matched.values());
+  const before = dispatched.filter((r) => r.draftId && !seen.has(r) && earliest > r.createdAtMs + 2 * 60_000);
+  for (const [i, note] of before.entries()) matched.set(i - before.length, note);
   return matched;
 }
 
@@ -5071,15 +5077,22 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   let scopedReply = false;
   let pendingInventoryQuestionIdx = -1;
   let latestDoneAt: string | null = null;
-  const notedDraftIds = new Set<string>();
+  const notedDraftIds = notedBefore(dispatches);
   /** Drafts whose Inbox card closed with a reply in other words. */
   const answeredDraftIds = new Set<string>();
   const finishedDraftIds = new Set<string>();
-  let answersDraftNote = false;
+  let answersDraftNote = notedDraftIds.size > 0;
   let hadDoneToNote = false;
   const holdsUnansweredDraft = (ask: EvaluatedThreadAsk): boolean =>
     extractDraftBlocks(ask.bodyText).map((d) => nameDraft(ask.messageId, d).id)
       .some((id) => !notedDraftIds.has(id) && !answeredDraftIds.has(id));
+  /** Whether an ask is about one draft and nothing else, and message `i` takes that back without asking the same again. */
+  const endsWithDraft = (ask: EvaluatedThreadAsk, i: number, newer: readonly DraftBlock[]): boolean => {
+    const about = extractDraftBlocks(ask.bodyText);
+    const asks = ask.block?.items.length ?? ask.askText.split('\n').length;
+    return about.length === 1 && asks < 2 && timelineAskByIdx.get(i)?.dedupKey !== ask.dedupKey &&
+      takesBack(messages[i].text!, newer, { ...about[0], id: nameDraft(ask.messageId, about[0]).id }, notedDraftIds);
+  };
   let latestResolvedProgressHumanIdx = -1;
   let latestResolvedProgressRunningIdx = -1;
 
@@ -5411,10 +5424,14 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
 
     // Explicit assistant cancellation/replacement of previous asks (e.g. "The previous question is
     // cancelled. Ignore my previous question.") retires earlier open asks immediately, whether
-    // standalone or accompanied by a new question on a different topic.
-    if (openAsks.length > 0 && EXPLICIT_PREVIOUS_ASK_CANCEL_RE.test(msg.text)) {
+    // standalone or accompanied by a new question on a different topic. A newer draft does the same to
+    // the ask about the draft it takes back.
+    const cancelsAll = openAsks.length > 0 && EXPLICIT_PREVIOUS_ASK_CANCEL_RE.test(msg.text);
+    const newDrafts = openAsks.length > 0 ? extractDraftBlocks(msg.text) : [];
+    if (cancelsAll || newDrafts.length > 0) {
       for (const prev of [...openAsks]) {
-        if (prev.msgIdx < i) {
+        if (prev.msgIdx < i && (cancelsAll || endsWithDraft(prev, i, newDrafts))) {
+          if (!cancelsAll) prev.endedWithDraft = true;
           resolveAsk(prev, msg.created_at);
           const prevCycleIdx = cycleAsks.indexOf(prev);
           if (prevCycleIdx !== -1) {
@@ -7428,8 +7445,8 @@ async function readT3History(
     const dispatches = matchDispatchedReplies(
       threadMsgs, dispatchedRepliesByThread.get(th.thread_id), hasOlderUnscanned
     );
-    for (const receipt of dispatches.values()) {
-      if (receipt.resolveOnEcho && receipt.id) recoveredReplyIds.push(receipt.id);
+    for (const [place, receipt] of dispatches) {
+      if (place >= 0 && receipt.resolveOnEcho && receipt.id) recoveredReplyIds.push(receipt.id);
     }
     const operatorTurn = (i: number) => threadMsgs[i].role === 'user' &&
       (threadMsgs[i].created_by === 'user' || dispatches.has(i));
@@ -7498,7 +7515,9 @@ async function readT3History(
     const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = evalResult.unresolvedAsks
       .filter((a): a is EvaluatedThreadAsk & { block: ParsedClosingBlock } => a.msgIdx >= 0 && Boolean(a.block))
       .map((a) => ({ idx: a.msgIdx, block: a.block }));
-    draftComms.push(...waitingDrafts({ threadId: th.thread_id, threadLink, workspace }, threadMsgs, dispatches, evalResult, nameDraft));
+    const farBack = () => (hasOlderUnscanned ? options?.storedDrafts?.(th.thread_id) ?? [] : []).filter((draft) =>
+      draft.state === 'pending_review' && draft.sourceMessageId && Date.parse(draft.createdAt) < Date.parse(threadMsgs[0].created_at));
+    draftComms.push(...waitingDrafts({ threadId: th.thread_id, threadLink, workspace }, threadMsgs, dispatches, evalResult, nameDraft, farBack));
 
     const blockedOnMeSummary: string[] = [];
     const waitingOnOthersSummary: string[] = [];

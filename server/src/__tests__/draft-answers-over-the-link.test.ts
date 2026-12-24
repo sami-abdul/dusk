@@ -114,6 +114,45 @@ for (const [where, options, threadId] of [
       expect(waiting()[0].id).not.toBe(item.id);
     });
 
+    it('takes its card along when the new one comes without a question', async () => {
+      for (const asked of [true, false]) {
+        const { t3, inbox, change, card, shows } = await written(options);
+        if (asked) expect(await change()).toMatchObject({ status: 200 });
+        t3.agent(`${asked ? 'Here it is.' : 'Use this one instead.'}\n\n${draft(TUESDAY)}`);
+        await shows(TUESDAY);
+        await inbox.shows();
+        expect(card()).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' });
+        t3.agent('I tidied the folder meanwhile.');
+        await later();
+        expect([asked, card()?.status, await inbox.linked()]).toEqual([asked, 'done', []]);
+        await cleanUp();
+      }
+    });
+
+    it('leaves its card open for what else that asks, when the new one comes without a question', async () => {
+      const { t3, inbox, change, shows } = await written(options, asks(HELLO, '1. Send the draft 2. Pick a photo'));
+      expect(await change()).toMatchObject({ status: 200 });
+      t3.agent(draft(TUESDAY));
+      await shows(TUESDAY);
+      await later();
+      expect(await inbox.linked()).toHaveLength(1);
+    });
+
+    it('gives way to the changed one also when the thread went on far past it, or past the request too', async () => {
+      for (const past of ['the draft', 'the request']) {
+        const { t3, inbox, change, card, shows } = await written(options);
+        if (past === 'the draft') t3.goesOn(250);
+        expect(await change()).toMatchObject({ status: 200 });
+        if (past === 'the request') t3.goesOn(250);
+        t3.otherAgent('The deploy went through.');
+        t3.agent(draft(TUESDAY));
+        await shows(TUESDAY);
+        await inbox.shows();
+        expect([past, card()?.status]).toEqual([past, 'done']);
+        await cleanUp();
+      }
+    });
+
     it('leaves the question about another draft open when the agent is done with this one', async () => {
       const OMAR = 'Hi Omar, the footer is ready.';
       const forOmar = draft(OMAR, 'Omar Lindt');
@@ -195,6 +234,20 @@ for (const [where, options, threadId] of [
       vi.spyOn(Date, 'now').mockImplementation(() => now + 31 * 60_000);
       await inbox.turn(true);
       expect(words()).toEqual([]);
+    });
+
+    it('stays with its card for the time to press again when its note did not go out, and a newer one came', async () => {
+      const { t3, inbox, confirm, card, words } = await written(options);
+      t3.state.next = 'refused';
+      expect(await confirm()).toMatchObject({ dispatchFailedBeforeDelivery: true });
+      t3.agent(`Use this one instead.\n\n${draft(TUESDAY)}`);
+      await vi.waitFor(() => expect(words().sort()).toEqual([HELLO, TUESDAY]), { timeout: 5000 });
+      await later();
+      expect(card()?.status).toBe('open');
+      const now = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => now + 31 * 60_000);
+      await inbox.turn(true);
+      expect([words(), card()?.status]).toEqual([[TUESDAY], 'done']);
     });
 
     it('gets its note once when the connection breaks before T3 says that it has it', async () => {

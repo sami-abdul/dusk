@@ -1063,6 +1063,21 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
   });
 
   it.each([
+    ['takes its card along', DANA, []],
+    ['leaves its card open for what else that asks', DANA.replace('Send the WhatsApp draft to Dana Reyes', '1. Send the draft 2. Pick the menu'), ['open']],
+  ])('%s when the new version of a draft that was sent back comes without a question', async (_what, first, left) => {
+    say('m-1', 'assistant', first);
+    const [draft] = await start();
+    expect((await revise(draft.id, 'Say confirmed.')).statusCode).toBe(200);
+    say('m-2', 'assistant', '**Draft for Dana Reyes, WhatsApp**\n\nHi Dana, the venue is confirmed for Friday.', { at: new Date(Date.now() + 1000).toISOString() });
+    for (const _again of [1, 2]) {
+      await sync();
+      expect(drafts().map((d) => d.fullText)).toEqual(['Hi Dana, the venue is confirmed for Friday.']);
+      expect(server.store.listCards('open').map((c) => c.status)).toEqual(left);
+    }
+  });
+
+  it.each([
     ['with the same ask', NEWER],
     ['that tells to discard it', `Discard the previous draft.\n\n${draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, Friday is on.', 'Send the new version')}`],
   ])('does not bring back the older version of the draft it finishes, when a newer one %s came before a sync', async (_how, newer) => {

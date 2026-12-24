@@ -303,6 +303,7 @@ export function ownHistory(id = 'studio') {
     },
     /** Adds or changes a thread as T3 stores it. */
     hold(row: Listed, messages: readonly Said[]) {
+      db.exec('BEGIN');
       db.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_threads VALUES (?, 'project-1', ?, 'claudeAgent', 'claude', ?, ?, NULL, NULL)`)
         .run(row.id, row.title, String(row.updatedAt), JSON.stringify({ createdBy: 'user' }));
       db.prepare('DELETE FROM orchestration_v2_projection_messages WHERE thread_id = ?').run(row.id);
@@ -310,6 +311,7 @@ export function ownHistory(id = 'studio') {
         db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, ?, 0, ?, ?, ?)')
           .run(m.id, row.id, m.role, m.createdAt, m.updatedAt, JSON.stringify({ createdBy: m.createdBy, text: m.text }));
       }
+      db.exec('COMMIT');
     },
     /** The reader stops reading, or reads again. */
     breaks: () => writeFileSync(path.join(dir, 'broken'), ''),

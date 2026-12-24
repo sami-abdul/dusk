@@ -10,13 +10,15 @@
 - [x] 2.1 `thread-drafts.ts`: the name of a draft, the drafts of a thread that wait, the facts of a card about its draft
 - [x] 2.2 The history reader uses it. For a person whose reader works one thing changes: the answer to a requested change takes the place of the old draft
 - [x] 2.3 A draft with masked parts keeps the row it has, and masked words never replace real ones
+- [x] 2.4 A draft from before the part of its thread that was read goes by the same rules as the others
+- [x] 2.5 The question about a draft ends when a newer version takes its place and asks nothing
 
 ## 3. Drafts over the link
 
 - [x] 3.1 The marks of a thread keep who wrote a message, and the text of a person's messages and of drafts
 - [x] 3.2 `linked-drafts.ts` files and retires the drafts of each thread, as the sync does for the reader
 - [x] 3.3 This computer's drafts change hands with its cards, when the reader stops and when it is back
-- [x] 3.4 A machine that is removed or turned off takes its waiting drafts along, and brings them back as they were
+- [x] 3.4 A machine that is removed or turned off takes its waiting drafts along, and brings them back as they were within 90 days
 - [x] 3.5 Memory of the marks measured with 1,000 threads of 10 turns, against what the marks of `main` take:
   - With 400 characters in each message of a person, 22.7 MB against 18.3 MB. With 2,000 characters, 49.9 MB against 28.3 MB.
   - With every text at the limit of 24,000 characters, 394 MB against 128 MB. No real thread looks like that.

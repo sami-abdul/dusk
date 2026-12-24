@@ -64,6 +64,27 @@ export function draftFacts(messageId: string | null, drafts: readonly DraftBlock
   return { draftId: id, draftBody: words, draftContact: draft.contact, draftChannel: normalizeCommsChannel(draft.channel) };
 }
 
+/** What an agent says when a newer draft is to be used in place of an older one. */
+const INSTEAD =
+  /\b(?:discard|replace|supersede|ignore)\b[^.\n]{0,40}\b(?:old|previous|earlier|prior)\b[^.\n]{0,20}\bdraft\b|\buse\s+this\s+(?:one|draft)\s+instead\b/i;
+
+/**
+ * Whether a message takes an older draft back: it has one for the same person on the same channel, and
+ * says to use that instead, or the agent had a note about the older one, such as a change it was asked for.
+ */
+export const takesBack = (text: string, drafts: readonly DraftBlock[], older: { id: string; contact: string; channel: string },
+  noted: ReadonlySet<string>) => drafts.some((d) => forSame(d, older)) && (noted.has(older.id) || INSTEAD.test(text));
+
+/** The drafts with a note that lies before the messages which were read. `matchDispatchedReplies` says where a note is. */
+export const notedBefore = (notes: ReadonlyMap<number, Pick<DispatchedReplyRecord, 'draftId'>>) =>
+  new Set([...notes].flatMap(([place, { draftId }]) => (place < 0 && draftId ? [draftId] : [])));
+
+/** Stands for what a message asks at its end, or undefined when it asks nothing. */
+function askKeyOf(text: string, createdAt: string): string | undefined {
+  const asks = parseClosingBlock(text, createdAt)?.items.map((item) => item.ask).join('\n').trim().toLowerCase().replace(/\s+/g, ' ');
+  return asks ? crypto.createHash('sha1').update(asks).digest('hex').slice(0, 16) : undefined;
+}
+
 /** Where a thread is, for the rows of its drafts. */
 export interface DraftThread {
   threadId: string;
@@ -76,21 +97,32 @@ export type DraftMessage = ThreadEvalMessage & { is_streaming?: number | boolean
 
 /**
  * The drafts of a thread that still wait, as rows for Comms. `messages` are the thread's, oldest first,
- * `notes` which of them this inbox sent, and `said` is what the evaluator found in them.
+ * `notes` which of them this inbox sent, and `said` is what the evaluator found in them. `farBack` gives
+ * the drafts that wait already in messages which were not read, since the thread went on far past them.
+ * It is asked only when there is a draft that could take the place of one.
  */
 export function waitingDrafts(
   thread: DraftThread,
   messages: readonly DraftMessage[],
   notes: ReadonlyMap<number, Pick<DispatchedReplyRecord, 'draftId'>>,
   said: Pick<ThreadAskEvalResult, 'lastHumanIdx' | 'latestDoneAt' | 'finishedDraftIds'>,
-  name: NameDraft
+  name: NameDraft,
+  farBack: () => readonly CommsItem[]
 ): CommsItem[] {
   const { lastHumanIdx } = said;
   const latestDoneMs = said.latestDoneAt ? Date.parse(said.latestDoneAt) : NaN;
   const lastHumanMs = Date.parse(messages[lastHumanIdx]?.created_at ?? '');
-  const latestDraftByKey = new Map<string, CommsItem>();
+  /**
+   * By person, channel and what is asked, so that drafts which ask for different things stay side by side,
+   * and a newer version that asks the same takes the place of the older one. One that asks nothing is kept
+   * by its own name.
+   */
+  const latest = new Map<string, CommsItem>();
+  const put = (item: CommsItem) => latest.set(
+    `${item.contact.trim().toLowerCase()}::${item.channel.toLowerCase()}::${item.askKey ? `ask:${item.askKey}` : `id:${item.id}`}`, item);
+  let lookedBack = false;
   /** The drafts the agent got a note about so far, such as a change it was asked for. */
-  const noted = new Set<string>();
+  const noted = notedBefore(notes);
   for (const [i, msg] of messages.entries()) {
     const about = notes.get(i)?.draftId;
     if (about) noted.add(about);
@@ -98,46 +130,29 @@ export function waitingDrafts(
     if (msg.role !== 'assistant' || !msg.text || msg.is_streaming) continue;
     // The operator's message answers what was there to read, not what the agent was still writing.
     if (i < lastHumanIdx && !(Date.parse(msg.msg_updated_at ?? '') > lastHumanMs)) continue;
-    const msgMs = Date.parse(msg.created_at);
-    const completedByDone = Number.isFinite(latestDoneMs) && Number.isFinite(msgMs) && latestDoneMs > msgMs;
-    if (completedByDone) continue;
+    if (latestDoneMs > Date.parse(msg.created_at)) continue;
     const drafts = extractDraftBlocks(msg.text);
     if (!drafts.length) continue;
 
-    // Always extract explicit **Draft for X, channel** blocks the operator has not answered.
-    // Key by (contact, channel, normalized ask) so distinct asks stay separate (even with
-    // identical 80-char openings), while revisions of the SAME ask, explicit discard/replace
-    // corrections and the answer to a requested change retire the superseded older draft cleanly.
-    const parsed = parseClosingBlock(msg.text, msg.created_at);
-    const askKey = parsed
-      ? (parsed.items.length > 1
-          ? parsed.items.map((it) => it.ask).join('\n')
-          : (parsed.items[0]?.ask ?? '')
-        )
-          .trim()
-          .toLowerCase()
-          .replace(/\s+/g, ' ')
-      : '';
-    const explicitReplace =
-      /\b(?:discard|replace|supersede|ignore)\b[^.\n]{0,40}\b(?:old|previous|earlier|prior)\b[^.\n]{0,20}\bdraft\b|\buse\s+this\s+(?:one|draft)\s+instead\b/i.test(
-        msg.text
-      );
-    for (const dr of drafts) {
-      const channel = normalizeCommsChannel(dr.channel);
-      const { id, words } = name(msg.message_id, dr);
-      const recipientChannelPrefix = `${dr.contact.trim().toLowerCase()}::${channel.toLowerCase()}::`;
-      for (const [key, older] of [...latestDraftByKey]) {
-        if (key.startsWith(recipientChannelPrefix) && (explicitReplace || (noted.has(older.id) && older.sourceMessageId !== msg.message_id))) {
-          latestDraftByKey.delete(key);
-        }
+    if (!lookedBack) {
+      for (const item of farBack()) {
+        const writtenMs = Date.parse(item.createdAt);
+        if (!(latestDoneMs > writtenMs || lastHumanMs > writtenMs)) put(item);
       }
-      latestDraftByKey.set(askKey ? `${recipientChannelPrefix}ask:${askKey}` : `${recipientChannelPrefix}id:${id}`, {
+      lookedBack = true;
+    }
+    for (const [place, older] of [...latest]) if (takesBack(msg.text, drafts, older, noted)) latest.delete(place);
+    const askKey = askKeyOf(msg.text, msg.created_at);
+    for (const dr of drafts) {
+      const { id, words } = name(msg.message_id, dr);
+      put({
         id,
         workspace: thread.workspace,
-        channel,
+        channel: normalizeCommsChannel(dr.channel),
         direction: 'outbound_draft',
         state: 'pending_review',
         sourceMessageId: msg.message_id,
+        ...(askKey ? { askKey } : {}),
         contact: dr.contact,
         subject: `Draft reply for ${dr.contact}`,
         preview: words.slice(0, 220),
@@ -151,7 +166,7 @@ export function waitingDrafts(
     }
   }
   // A finished draft leaves only now, so that no older version of it counts as the newest.
-  return [...latestDraftByKey.values()].filter((draft) => !said.finishedDraftIds.has(draft.id));
+  return [...latest.values()].filter((draft) => !said.finishedDraftIds.has(draft.id));
 }
 
 /** A draft that is about to be confirmed or changed. */

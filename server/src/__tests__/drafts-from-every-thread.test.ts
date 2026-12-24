@@ -10,7 +10,11 @@ import {
   type Listed, type Machine, type Said,
 } from './fixtures/linked-machine.js';
 
-afterEach(cleanUp);
+const usual = { ...READER_BOUNDS };
+afterEach(async () => {
+  Object.assign(READER_BOUNDS, usual);
+  await cleanUp();
+});
 
 type Dusk = Awaited<ReturnType<typeof dusk>>;
 type Says = [role: Said['role'], text: string];
@@ -65,12 +69,15 @@ describe('A draft in a thread', () => {
     thread('finished', 'Finished', ['assistant', draft('Dana Reyes', 'Hi Dana, one more old one.')], ['assistant', DONE]),
     thread('better', 'Better', ['assistant', draft('Dana Reyes', 'Hi Dana, a first try.')],
       ['assistant', `Use this one instead.\n\n${draft('Dana Reyes', 'Hi Dana, a better try.')}`]),
+    // Nothing asks about the first try any more.
+    thread('better-now', 'Better now', ['assistant', `${draft('Dana Reyes', 'Hi Dana, a first try.')}\n\n${ASKS('Send the first')}`],
+      ['assistant', `Use this one instead.\n\n${draft('Dana Reyes', 'Hi Dana, a better one.')}`]),
     thread('two-things', 'Two things', ['assistant', `${draft('Dana Reyes', 'Hi Dana, about the photo.')}\n\n${ASKS('Send the photo')}`],
       ['assistant', `${draft('Dana Reyes', 'Hi Dana, about the price.')}\n\n${ASKS('Send the price')}`]),
     (([row, messages]) => [{ ...row, updatedAt: new Date(Date.now() - 30 * 86_400_000).toISOString() }, messages] as [Listed, Said[]])(
       thread('old', 'Old', ['assistant', draft('Dana Reyes', 'Hi Dana, from last month.')])),
   ];
-  const WAIT = ['better', 'says-nothing', 'asks', 'two-people', 'two-people', 'two-things', 'two-things'].sort();
+  const WAIT = ['better', 'better-now', 'says-nothing', 'asks', 'two-people', 'two-people', 'two-things', 'two-things'].sort();
 
   it('waits in Comms alike, whether the history reader read the thread or T3\'s own connection', async () => {
     const history = ownHistory();
@@ -199,10 +206,8 @@ describe('The thread of a draft', () => {
 });
 
 describe('One draft', () => {
-  const usual = { ...READER_BOUNDS };
   // The threads change hands at every check that finds the reader another way than before.
-  beforeEach(() => { Object.assign(READER_BOUNDS, { handOverMs: 0 }); });
-  afterEach(() => { Object.assign(READER_BOUNDS, usual); });
+  beforeEach(() => { READER_BOUNDS.handOverMs = 0; });
   const link = (address: string) => draft('Dana Reyes', `Hi Dana, here it is: ${address}\n\nShall we talk on Monday?`);
   const LINK = 'https://files.example.com/share/header-photo?key=8f3a1c5e7b9d2046';
 
@@ -232,7 +237,7 @@ describe('One draft', () => {
   for (const off of [false, true]) {
     it(`keeps its row when the machine turns out to be this computer${off ? ' while it is turned off' : ''}`, async () => {
       const studio = await anotherMachine();
-      studio.hold(...thread('header', 'Header', ['assistant', HELLO]));
+      studio.hold(...thread('header', 'Header', ['assistant', `${HELLO}\n\n${ASKS('Send it')}`]));
       const first = await dusk(studio);
       await shows(first, 'Dana Reyes: Hi Dana, the new header is live.');
       const [before] = await waiting(first);
@@ -245,6 +250,92 @@ describe('One draft', () => {
       await next.shows('Header');
       await check(next);
       expect(await waiting(next)).toMatchObject([{ id: before.id, threadId: 'header', fullText: 'Hi Dana, the new header is live.' }]);
+      expect(cards(next).map((card) => [card.threadId, card.metadata.draftId])).toEqual([['header', before.id]]);
+    });
+  }
+
+  it('is the same with its whole link when the reader brings it masked, after this computer was taken out meanwhile', async () => {
+    const history = ownHistory();
+    const studio = await anotherMachine();
+    const [row, masked] = thread('photo', 'Photo', ['assistant', link('[masked:url]')]);
+    const [, whole] = thread('photo', 'Photo', ['assistant', link(LINK)]);
+    history.hold(row, masked);
+    studio.hold(row, whole);
+    history.breaks();
+    const d = await here(studio, history.config);
+    await shows(d, `Dana Reyes: Hi Dana, here it is: ${LINK}\n\nShall we talk on Monday?`);
+    const before = await waiting(d);
+    expect((await d.call('DELETE', '/environments/studio')).status).toBe(200);
+    expect(await words(d)).toEqual([]);
+    history.works();
+    await check(d);
+    expect(await waiting(d)).toEqual(before);
+  });
+
+  it('comes with the next look at its thread when it could not be stored at first', async () => {
+    const studio = await anotherMachine();
+    const [row, messages] = thread('header', 'Header', ['assistant', HELLO]);
+    studio.hold(row, messages);
+    vi.spyOn(Store.prototype, 'upsertCommsItem').mockImplementationOnce(() => { throw new Error('database is locked'); });
+    const d = await dusk(studio);
+    await d.shows('Header');
+    await check(d);
+    await shows(d, 'Dana Reyes: Hi Dana, the new header is live.');
+  });
+});
+
+describe('A draft that waits far back in its thread', () => {
+  const PHOTO = draft('Dana Reyes', 'Hi Dana, about the photo.');
+  const PRICE = draft('Dana Reyes', 'Hi Dana, about the price.');
+  const asking = (what: string, ask: string) => `${what}\n\n${ASKS(ask)}`;
+  const NEWER = 'Dana Reyes: Hi Dana, about the price.';
+  const BOTH = ['Dana Reyes: Hi Dana, about the photo.', NEWER];
+  const long: Says[] = Array.from({ length: 600 }, (_, step) => ['assistant', `Still at it, step ${step}.`]);
+  /** Both ways of reading the thread. Neither goes back 600 messages. */
+  const ways: [string, (first: Says) => Promise<{ d: Dusk; goesOn: (...says: Says[]) => Promise<void> }>][] = [
+    ['the history reader', async (first) => {
+      const history = ownHistory();
+      history.hold(...thread('header', 'Header', first));
+      const d = await dusk(null, database(), history.config);
+      await d.sync.syncNow();
+      return { d, goesOn: async (...says) => {
+        history.hold(...thread('header', 'Header', first, ...says));
+        await d.sync.syncNow();
+      } };
+    }],
+    ['T3\'s own connection', async (first) => {
+      const studio = await anotherMachine();
+      studio.hold(...thread('header', 'Header', first));
+      const d = await dusk(studio);
+      return { d, goesOn: async (...says) => {
+        studio.hold(...thread('header', 'Header', first, ...says));
+        studio.send(studio.updated(studio.rows.get('header')!));
+        await vi.waitFor(async () => expect((await words(d)).at(-1)).toBe(NEWER), { timeout: 5000 });
+      } };
+    }],
+  ];
+  for (const [way, start] of ways) {
+    it.each([
+      ['stays beside a newer one that asks something else', asking(PHOTO, 'Send the photo'), [['assistant', asking(PRICE, 'Send the price')]], BOTH],
+      ['stays beside a newer one when neither asks', PHOTO, [['assistant', PRICE]], BOTH],
+      ['goes when the newer one asks the same', asking(PHOTO, 'Send it'), [['assistant', asking(PRICE, 'Send it')]], [NEWER]],
+      ['goes when the agent says to use the newer one instead', PHOTO, [['assistant', `Use this one instead.\n\n${PRICE}`]], [NEWER]],
+      ['goes with the first new one after the person wrote', PHOTO, [['user', 'Rather the price.'], ['assistant', PRICE]], [NEWER]],
+      ['goes once the agent was done', PHOTO, [['assistant', DONE], ['assistant', PRICE]], [NEWER]],
+    ] as [string, string, Says[], string[]][])(`%s, as ${way} sees it`, async (_what, first, says, left) => {
+      const { d, goesOn } = await start(['assistant', first]);
+      await shows(d, BOTH[0]);
+      await goesOn(...long, ...says);
+      expect(await words(d)).toEqual(left);
+    });
+
+    it(`goes with its card when the agent was asked to change it long ago, as ${way} sees it`, async () => {
+      const { d, goesOn } = await start(['assistant', asking(PHOTO, 'Send it')]);
+      await shows(d, BOTH[0]);
+      const [{ id, threadId }] = await waiting(d);
+      d.store.recordDispatchedReply(threadId!, null, 'words', at(2), 'header-2', null, null, 'header-2', { draftId: id, change: 'About the price' });
+      await goesOn(['user', 'Revise it: about the price'], ...long, ['assistant', PRICE]);
+      expect([await words(d), cards(d)]).toEqual([[NEWER], []]);
     });
   }
 });
@@ -348,6 +439,41 @@ describe('The drafts of a machine', () => {
     history.works();
     await check(d);
     expect(await waiting(d)).toEqual(before);
+  });
+
+  it('stay when this computer is turned off and its history reader fails for a moment', async () => {
+    const history = ownHistory();
+    const studio = await anotherMachine();
+    for (const one of two) { studio.hold(...one); history.hold(...one); }
+    const d = await here(studio, history.config);
+    await both(d);
+    const before = await waiting(d);
+    await turn(d, false);
+    history.breaks();
+    await check(d);
+    expect(await waiting(d)).toEqual(before);
+    READER_BOUNDS.handOverMs = 0;
+    await check(d);
+    expect(await words(d)).toEqual([]);
+    history.works();
+    await check(d);
+    expect(await waiting(d)).toEqual(before);
+  });
+
+  it('are forgotten once it was off for three months', async () => {
+    const studio = await anotherMachine();
+    for (const one of two) studio.hold(...one);
+    const d = await dusk(studio);
+    await both(d);
+    for (const [days, left] of [[80, 2], [100, 0]]) {
+      await turn(d, false);
+      expect(await words(d)).toEqual([]);
+      d.store.db.prepare('UPDATE away_drafts SET away_since = ?').run(new Date(Date.now() - days * 86_400_000).toISOString());
+      await d.sync.syncNow();
+      for (const one of old) studio.hold(...one);
+      await turn(d, true);
+      expect([days, (await words(d)).length]).toEqual([days, left]);
+    }
   });
 
   it('are back as soon as it is paired again, before its threads are read', async () => {

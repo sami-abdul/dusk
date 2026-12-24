@@ -4,7 +4,7 @@ import { draftNames, waitingDrafts, type DraftMessage, type DraftThread, type St
 import { asCollectedText, evaluateT3ThreadAsks, matchDispatchedReplies } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
-import type { RuntimeConfig } from '../types.js';
+import type { CommsItem, RuntimeConfig } from '../types.js';
 import { time, type MessageMark, type ThreadEvidence } from './asks.js';
 import { scoped } from './linked-cards.js';
 import type { ShellThread } from './types.js';
@@ -32,59 +32,82 @@ export interface ThreadWithDrafts {
 export class LinkedDrafts {
   /** What each thread said when its drafts were last read, by thread key. */
   private readonly seen = new Map<string, string>();
-  /** Threads with a draft that somebody was just asked about. It keeps its place until they answered. */
-  private readonly held = new Set<string>();
+  /**
+   * Threads to look at again, though nothing changed there: somebody was just asked about a draft, which
+   * keeps its place until they answered, or a draft could not be stored.
+   */
+  private readonly again = new Set<string>();
   /** What decides how every draft is filed: this computer's T3 ID, who reads its threads, and the contexts. */
   private places = '';
+  /** This computer's T3 ID, once its threads go by it. */
+  private here = '';
 
   constructor(private readonly config: RuntimeConfig, private readonly store: Store,
     /** Whether the link brings a machine's drafts now. The history reader brings this computer's while it reads. */
     private readonly keeps: (environmentId: string) => boolean) {}
 
+  /**
+   * This computer's threads go by T3's own ID, and so does what was filed of them before that machine
+   * turned out to be this computer. It comes before its cards, which find their drafts by the thread.
+   */
+  nameThreads(): void {
+    if (this.here === this.config.t3EnvironmentId) return;
+    this.here = this.config.t3EnvironmentId;
+    this.store.renameThreads(scoped(this.here, ''));
+  }
+
   /** Files the drafts of a thread that changed. Returns whether it had to look at them. */
   look(environmentId: string, thread: ThreadWithDrafts): boolean {
     if (!thread.read || !this.keeps(environmentId)) return false;
-    const { row } = thread;
+    const { row, evidence } = thread;
     const out = (m: MessageMark) => thread.takenBack.has(m.id) || (m.runId !== null && (thread.takenBack.has(m.runId) || thread.queue.has(m.runId)));
     // A person's message can have no words, such as a picture alone.
-    const marks = thread.evidence.marks.filter((m) => m.text !== null && !out(m));
+    const marks = evidence.marks.filter((m) => m.text !== null && !out(m));
     const key = scoped(environmentId, row.id);
     const says = createHash('sha1').update(JSON.stringify([row.title, ...marks.map((m) => m.id + m.updatedAt)])).digest('base64');
-    if (this.seen.get(key) === says && !this.held.delete(key)) return false;
-    this.seen.set(key, says);
+    if (this.seen.get(key) === says && !this.again.has(key)) return false;
+    this.again.delete(key);
 
     // By T3's own ID on this computer, and with the machine elsewhere, as its cards name the thread.
     const threadId = environmentId === this.config.t3EnvironmentId ? row.id : key;
     const stored = this.store.threadDrafts(threadId);
+    const waiting = stored.filter((d) => d.state === 'pending_review');
     const recent = Date.now() - time(row.updatedAt) < RECENT_MS;
-    if (!stored.some((d) => d.state === 'pending_review') && !(recent && marks.some((m) => m.draft))) return false;
-    this.file({ threadId, threadLink: `t3-thread://v2/${environmentId}/${row.id}`, workspace: classifyWorkspace(this.config, row.title) },
-      row.title, marks, stored);
-    if (stored.some((d) => this.store.isDraftHeld(d.id))) this.held.add(key);
-    return true;
+    const looks = waiting.length > 0 || (recent && marks.some((m) => m.draft));
+    if (looks) {
+      const farBack = waiting.filter((d) => d.sourceMessageId && !evidence.marks.some((m) => m.id === d.sourceMessageId));
+      try {
+        this.file({ threadId, threadLink: `t3-thread://v2/${environmentId}/${row.id}`, workspace: classifyWorkspace(this.config, row.title) },
+          row.title, marks, stored, farBack);
+      } catch (error) {
+        this.again.add(key);
+        console.warn('[comms] the drafts of a paired machine\'s thread could not be stored:', (error as Error).message);
+        return false;
+      }
+    }
+    this.seen.set(key, says);
+    if (waiting.some((d) => this.store.isDraftHeld(d.id))) this.again.add(key);
+    return looks;
   }
 
   /**
-   * Looks again at the threads whose drafts were kept for somebody's answer. When this computer got its T3
-   * ID, when its threads change hands with the history reader, and when the contexts changed, at every
-   * thread. A machine that is turned off takes its drafts along, and one that is turned on brings them
-   * back. Returns whether anything may have changed.
+   * Looks once more at the threads in `again`. When this computer got its T3 ID, when its threads change
+   * hands with the history reader, and when the contexts changed, at every thread. A machine that is
+   * turned off takes its drafts along, and one that is turned on brings them back. Returns whether
+   * anything may have changed.
    */
   check(machines: Iterable<[string, { enabled: boolean; threads: Iterable<ThreadWithDrafts> }]>): boolean {
     const here = this.config.t3EnvironmentId;
     const places = JSON.stringify([here, this.keeps(here), this.config.workspaces]);
     const all = places !== this.places;
     this.places = places;
-    if (all) {
-      this.seen.clear();
-      this.store.renameThreads(scoped(here, ''));
-    }
+    if (all) this.seen.clear();
     let changed = false;
     for (const [environmentId, { enabled, threads }] of machines) {
-      changed = (enabled ? this.comeBack(environmentId) : this.leave(environmentId)) || changed;
-      if (!enabled || (!all && !this.held.size)) continue;
+      changed = (enabled ? this.comeBack(environmentId) : this.keeps(environmentId) && this.leave(environmentId)) || changed;
+      if (!enabled || (!all && !this.again.size)) continue;
       for (const thread of threads) {
-        if (all || this.held.has(scoped(environmentId, thread.row.id))) changed = this.look(environmentId, thread) || changed;
+        if (all || this.again.has(scoped(environmentId, thread.row.id))) changed = this.look(environmentId, thread) || changed;
       }
     }
     return changed;
@@ -95,10 +118,10 @@ export class LinkedDrafts {
    * waiting drafts leave Comms. Those of this computer stay while the history reader looks after them.
    */
   leave(environmentId: string): boolean {
-    for (const key of [...this.seen.keys()]) {
+    for (const key of [...this.seen.keys(), ...this.again]) {
       if (!key.startsWith(scoped(environmentId, ''))) continue;
       this.seen.delete(key);
-      this.held.delete(key);
+      this.again.delete(key);
     }
     // `local` is no machine: it stands for this computer until T3 has written its ID.
     if (environmentId === 'local') return false;
@@ -112,10 +135,10 @@ export class LinkedDrafts {
    * this computer the sync brings back as well, once the history reader reads.
    */
   comeBack(environmentId: string): boolean {
-    return this.store.bringDraftsBack(environmentId, this.config.t3EnvironmentId) > 0;
+    return this.store.bringDraftsBack(environmentId) > 0;
   }
 
-  private file(thread: DraftThread, threadTitle: string, marks: readonly MessageMark[], stored: readonly StoredDraft[]) {
+  private file(thread: DraftThread, threadTitle: string, marks: readonly MessageMark[], stored: readonly StoredDraft[], farBack: readonly CommsItem[]) {
     const { threadId } = thread;
     const messages = marks.map((m): DraftMessage => ({
       message_id: m.id, role: m.agent ? 'assistant' : 'user', created_by: m.human ? 'user' : 'agent',
@@ -123,12 +146,22 @@ export class LinkedDrafts {
     })).sort((a, b) => (time(a.created_at) < time(b.created_at) ? -1 : time(a.created_at) > time(b.created_at) ? 1 : 0));
     const notes = matchDispatchedReplies(messages, this.store.getRecentDispatchedReplies(14, threadId).get(threadId), true);
     const nameDraft = draftNames(threadId, () => stored);
-    const said = evaluateT3ThreadAsks({ threadId, threadTitle, messages, dispatches: notes, nameDraft });
-    const drafts = waitingDrafts(thread, messages, notes, said, nameDraft);
+    const cardOf = (messageId: string) => {
+      const card = this.store.getCardByAsk(threadId, messageId);
+      return card && (card.status === 'open' || card.status === 'snoozed') ? [card] : [];
+    };
+    const said = evaluateT3ThreadAsks({ threadId, threadTitle, messages, dispatches: notes, nameDraft,
+      storedCards: [...new Set(farBack.map((d) => d.sourceMessageId!))].flatMap(cardOf) });
+    const drafts = waitingDrafts(thread, messages, notes, said, nameDraft, () => farBack);
     this.store.transaction(() => {
       for (const draft of drafts) this.store.upsertCommsItem(draft);
       this.store.retireSupersededThreadDrafts(drafts, new Map(said.latestDoneAt ? [[threadId, said.latestDoneAt]] : []),
         said.finishedDraftIds, threadId);
+      // To the link a question is open until a later one or a person's message. One about a draft ends with it.
+      const ended = said.resolvedAsks.flatMap((ask) => (ask.endedWithDraft && ask.messageId ? cardOf(ask.messageId) : []))
+        .filter((card) => !this.store.isDraftHeld(card.metadata.draftId));
+      for (const card of ended) this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'superseded_in_t3' });
+      if (ended.length) this.store.reconcileWorkstreamsFromOpenCards();
     });
   }
 }

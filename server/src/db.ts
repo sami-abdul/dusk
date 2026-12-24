@@ -12,7 +12,6 @@ import {
 } from './collectors/comms.js';
 import { sameWords } from './collectors/masked-words.js';
 import { classifyDefaultAction, fingerprintAsk, withoutClosingLines, type DispatchedReplyRecord } from './collectors/t3.js';
-import type { StoredDraft } from './collectors/thread-drafts.js';
 import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { stampOnlyReads } from './collectors/trackers.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
@@ -204,7 +203,7 @@ const DRAFT_QUESTION_HOLD_MS = 30 * 60_000;
 const COMMS_COLUMNS = [
   'workspace', 'channel', 'direction', 'state', 'contact', 'subject', 'preview', 'full_text', 'messages_json', 'source_file',
   'thread_id', 'thread_link', 'updated_at', 'conversation_key', 'wait_reason', 'source_message_id', 'last_inbound_at',
-  'last_activity_at', 'key_at', 'event_key', 'linked_reply_json',
+  'last_activity_at', 'key_at', 'event_key', 'linked_reply_json', 'ask_key',
 ];
 // Every pass lists all recent conversations, and nearly all are as they were. Those are not written again.
 const UPSERT_COMMS = `INSERT INTO comms_items (id, created_at, ${COMMS_COLUMNS.join(', ')})
@@ -368,7 +367,9 @@ export class Store {
       CREATE TABLE IF NOT EXISTS away_drafts (
         id TEXT PRIMARY KEY,
         environment_id TEXT NOT NULL,
-        item_json TEXT NOT NULL
+        thread_id TEXT NOT NULL,
+        item_json TEXT NOT NULL,
+        away_since TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS health_checks (
@@ -557,7 +558,7 @@ export class Store {
       this.db.exec('ALTER TABLE cards ADD COLUMN ask_message_id TEXT');
     }
     const commsCols = this.db.prepare('PRAGMA table_info(comms_items)').all() as { name: string }[];
-    for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'key_at', 'event_key', 'linked_reply_json']) {
+    for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'key_at', 'event_key', 'linked_reply_json', 'ask_key']) {
       if (!commsCols.some((c) => c.name === column)) {
         this.db.exec('ALTER TABLE comms_items ADD COLUMN ' + column + ' TEXT');
       }
@@ -2026,12 +2027,20 @@ export class Store {
     return false;
   }
 
-  /** The drafts of a thread this inbox has, those that wait first. One a person confirmed or put away is among them. */
-  threadDrafts(threadId: string): (StoredDraft & Pick<CommsItem, 'state'>)[] {
-    return this.db.prepare(
-      `SELECT id, source_message_id AS sourceMessageId, contact, channel, full_text AS fullText, state FROM comms_items
-       WHERE direction = 'outbound_draft' AND thread_id = ? ORDER BY state = 'pending_review' DESC, created_at DESC, id`
-    ).all(threadId) as ReturnType<Store['threadDrafts']>;
+  /**
+   * The drafts of a thread this inbox has, those that wait first. One a person confirmed or put away is
+   * among them, and so is one whose machine is away.
+   */
+  threadDrafts(threadId: string): CommsItem[] {
+    const here = this.db.prepare(
+      `SELECT * FROM comms_items WHERE direction = 'outbound_draft' AND thread_id = ? ORDER BY state = 'pending_review' DESC, created_at DESC, id`
+    ).all(threadId) as Record<string, unknown>[];
+    return [...this.awayDrafts('thread_id', threadId), ...here.map((row) => this.rowToComms(row))];
+  }
+
+  private awayDrafts(column: 'thread_id' | 'environment_id', value: string): CommsItem[] {
+    const rows = this.db.prepare(`SELECT thread_id AS threadId, item_json AS item FROM away_drafts WHERE ${column} = ?`).all(value);
+    return (rows as { threadId: string; item: string }[]).map(({ threadId, item }) => ({ ...JSON.parse(item), threadId }));
   }
 
   /** Puts the waiting drafts of a machine's threads aside, where no list or count sees them. Returns how many. */
@@ -2042,10 +2051,12 @@ export class Store {
     ).all(link.length, link) as { id: string }[];
     if (rows.length) {
       this.transaction(() => {
-        const keep = this.db.prepare('INSERT OR REPLACE INTO away_drafts (id, environment_id, item_json) VALUES (?, ?, ?)');
+        const keep = this.db.prepare('INSERT OR REPLACE INTO away_drafts (id, environment_id, thread_id, item_json, away_since) VALUES (?, ?, ?, ?, ?)');
         const take = this.db.prepare('DELETE FROM comms_items WHERE id = ?');
+        const now = new Date().toISOString();
         for (const { id } of rows) {
-          keep.run(id, environmentId, JSON.stringify(this.getCommsById(id)));
+          const item = this.getCommsById(id)!;
+          keep.run(id, environmentId, item.threadId, JSON.stringify(item), now);
           take.run(id);
         }
       });
@@ -2053,20 +2064,21 @@ export class Store {
     return rows.length;
   }
 
-  /**
-   * Puts them back into Comms as they were, except those a person closed meanwhile. Returns how many.
-   * That the machine is this computer, whose T3 ID is `here`, can have turned out after they left.
-   */
-  bringDraftsBack(environmentId: string, here: string): number {
-    const rows = this.db.prepare('SELECT item_json AS item FROM away_drafts WHERE environment_id = ?').all(environmentId) as { item: string }[];
-    if (rows.length) {
+  /** Puts them back into Comms as they were, except those a person closed meanwhile. Returns how many. */
+  bringDraftsBack(environmentId: string): number {
+    const items = this.awayDrafts('environment_id', environmentId);
+    if (items.length) {
       this.transaction(() => {
-        for (const { item } of rows) this.upsertCommsItem(JSON.parse(item) as CommsItem);
+        for (const item of items) this.upsertCommsItem(item);
         this.db.prepare('DELETE FROM away_drafts WHERE environment_id = ?').run(environmentId);
-        if (environmentId === here) this.renameThreads(`@${here}/`);
       });
     }
-    return rows.length;
+    return items.length;
+  }
+
+  /** Forgets the drafts of machines that have been away for so many days. */
+  pruneAwayDrafts(retentionDays: number): void {
+    this.db.prepare('DELETE FROM away_drafts WHERE away_since < ?').run(new Date(Date.now() - retentionDays * 86_400_000).toISOString());
   }
 
   /**
@@ -2074,7 +2086,7 @@ export class Store {
    * out to be this computer, goes by it too, so a draft keeps its row and the notes sent about it.
    */
   renameThreads(prefix: string): void {
-    for (const table of ['comms_items', 'dispatched_replies', 'own_t3_messages']) {
+    for (const table of ['comms_items', 'away_drafts', 'dispatched_replies', 'own_t3_messages']) {
       this.db.prepare(`UPDATE OR IGNORE ${table} SET thread_id = substr(thread_id, ?) WHERE substr(thread_id, 1, ?) = ?`)
         .run(prefix.length + 1, prefix.length, prefix);
     }
@@ -3437,7 +3449,8 @@ export class Store {
           ...item.linkedReply, draftSaved: existing?.linkedReply?.draftSaved || item.linkedReply.draftSaved,
           // They wrote again, so the answer from here is no longer the last word.
           answer: changed ? undefined : existing?.linkedReply?.answer,
-        }) : null
+        }) : null,
+        item.askKey ?? null
       );
   }
 
@@ -3737,6 +3750,7 @@ export class Store {
       messages: parsedMessages,
       ...(r.linked_reply_json ? { linkedReply: JSON.parse(String(r.linked_reply_json)) } : {}),
       sourceMessageId: r.source_message_id ? String(r.source_message_id) : null,
+      ...(r.ask_key ? { askKey: String(r.ask_key) } : {}),
       lastInboundAt: r.last_inbound_at ? String(r.last_inbound_at) : null,
       lastActivityAt: r.last_activity_at ? String(r.last_activity_at) : null,
       ...(r.key_at ? { keyAt: String(r.key_at) } : {}),

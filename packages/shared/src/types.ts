@@ -212,6 +212,8 @@ export interface CommsItem {
   /** Stable identity of the conversation across dated snapshot files. */
   conversationKey?: string | null;
   sourceMessageId?: string | null;
+  /** Stands for the question at the end of a draft's message. Two versions of a draft that ask the same share it. */
+  askKey?: string;
   lastInboundAt?: string | null;
   lastActivityAt?: string | null;
   /**
