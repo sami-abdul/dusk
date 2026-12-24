@@ -828,7 +828,7 @@ describe('Phase 4 — Deduplicated Expired-Token Recovery Alerts & Auto-Clear', 
 
     // Re-authenticate Outlook -> alert card MUST auto-clear cleanly. Nothing says that it is the same account as before.
     probeStatus = 200;
-    store.upsertConnector({ id: 'outlook-zoho', tier: 'tier_b', status: 'reconnect_required', metadata: { me: { name: 'Dana Reyes', address: null } } });
+    store.upsertConnector({ id: 'outlook-zoho', tier: 'tier_b', status: 'expired', metadata: { me: { name: 'Dana Reyes', address: null } } });
     const s2 = oauth.startAuthorization({
       connectorId: 'outlook-zoho',
       redirectUri: 'http://127.0.0.1:8470/api/connectors/outlook-zoho/oauth/callback',
