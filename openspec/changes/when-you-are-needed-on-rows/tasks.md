@@ -14,9 +14,9 @@
 
 ## 3. The page
 
-- [ ] 3.1 The day on each row, in one fixed place, and what opens it
-- [ ] 3.2 The tab "Needs you" under the same days as the list of Needs you
-- [ ] 3.3 One line on top: when the person is needed next in all of it, and where
+- [x] 3.1 The day on each row, in one fixed place, and what opens it
+- [x] 3.2 The tab "Needs you" under the same days as the list of Needs you
+- [x] 3.3 One line on top: when the person is needed next in all of it, and where
 
 ## 4. Before it is done
 
