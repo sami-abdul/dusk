@@ -109,23 +109,29 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 - **THEN** the older answer is not sent, and the phone shows the newer words and asks the person to look again
 
 ### Requirement: Words for One of Several Asks
-An answer from a card SHALL count for the ask of that card. Words in T3 SHALL count for the ask that the line above them names, as every Dusk writes it, and without such a line for what the agent had asked last by then, in closing lines or in plain words. What the agent asked without stopping for it SHALL be that only for lines with its numbers, as long as a question that it stopped for waits. Numbers in the words SHALL be the numbers of that ask. In any other ask the words SHALL settle only an item that is the same there.
+An answer from a card SHALL count for the ask of that card alone, and for the same ask once more. The ID of its message in T3 SHALL name that ask, so that Dusk on every other computer knows it too, whatever the words say and whatever stands above them. What the person types in T3 itself SHALL count for what the agent had asked last by then, in closing lines or in plain words. What the agent asked without stopping for it SHALL be that only for lines with its numbers, as long as a question that it stopped for waits. Numbers in the words SHALL be the numbers of that ask.
 
-The line SHALL name an ask only when it is, word for word, what its card is called or one of its items. When one known ask has it, the words SHALL be for that one. When several have it that are the same ask once more, they SHALL be for the latest. When several have it that differ, the words SHALL settle nothing in any of them, and each of them SHALL stay when the words move something. When no known ask has it, the words SHALL count for none.
+A message that has the line of a card above it and names no ask in its ID, as an older Dusk and the `t3` command send it, SHALL settle nothing. Neither SHALL an answer to an ask that is not known here. When such words move something, each ask that may be meant SHALL stay.
+
+An answer that an older Dusk had sent, without hearing whether T3 has it, SHALL go out under the same ID after an update, so that T3 has it once.
 
 #### Scenario: Dusk on another computer
-- **GIVEN** an ask that waits for the day it was moved to, and a newer ask of the same agent
-- **WHEN** the person answers items 1 and 2 of the older one in Dusk on another computer
-- **THEN** items 1 and 2 of the older ask are settled, and the newer ask stays as it is
+- **GIVEN** an ask that waits for the day it was moved to, and a newer ask of the same agent that has two of its items too and nothing else
+- **WHEN** the person answers these two items of the older one in Dusk on another computer
+- **THEN** they are settled in the older ask, and the newer ask stays open here with both
 
-#### Scenario: The same item in two asks
-- **GIVEN** an ask with "Call the bank" and "Sign the lease", and a newer one with "Sign the lease" and "Pick a colour"
-- **WHEN** the person presses Done on "Sign the lease" of either one in Dusk on another computer
-- **THEN** both asks stay open here with all their items, until the agent goes on or the person answers here
+#### Scenario: Asked once more meanwhile
+- **WHEN** the person answers an ask in Dusk on another computer while the agent asks the same once more
+- **THEN** the ask closes here, whichever of the two messages that Dusk had on its card
 
 #### Scenario: An ask that is not known here
-- **WHEN** no ask that is known here has the line above an answer from another computer
-- **THEN** the answer settles nothing here
+- **GIVEN** an ask that the person closed by hand here, or that is far back in the thread
+- **WHEN** they answer it in Dusk on another computer
+- **THEN** a newer ask with the same item stays as it is
+
+#### Scenario: An older Dusk on another computer
+- **WHEN** Dusk on another computer is not updated yet, and the person answers one of two asks there
+- **THEN** both stay open here with all their items, until the agent goes on or the person answers here
 
 #### Scenario: A question in plain words
 - **WHEN** the agent asks two things in plain words after an ask, and the person answers them with "1. Yes" and "2. Fish" in T3

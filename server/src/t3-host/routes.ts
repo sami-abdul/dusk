@@ -9,7 +9,7 @@ import type {
 } from '@dusk/shared/types';
 import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
 import { historyReadWithin, localHistoryReadable, localHistoryState } from '../adapters/t3-history.js';
-import { t3AppInstalled, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
+import { t3AppInstalled, t3InstallState, t3NotAnsweringMessage, withoutT3 } from '../adapters/t3-install.js';
 import { endT3Session, listT3Links, t3SessionId } from '../adapters/t3-links.js';
 import { checkLocalHistory, t3WrittenAt } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.js';
@@ -59,6 +59,7 @@ type Dependencies = {
   answers?: AnswerReader;
   /** Whether the first setup is over, finished or not. Until then it shows itself which machines are not connected. */
   setupOver?: () => boolean;
+  pulls?: EnvironmentAggregator['pulls'];
   /** The person disconnected a machine. */
   disconnected?: (environmentId: string) => void;
 };
@@ -158,6 +159,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const asks = new EnvironmentAskStore(deps.store.db);
   const aggregate = new EnvironmentAggregator(config, asks, deps.store, () => sync.groupOf(), deps.answers ?? null);
   aggregate.oldUntil = oldUntil;
+  aggregate.pulls = deps.pulls;
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
   sync.environmentFeed = (base, hiddenGroups) => aggregate.merge(base, hiddenGroups);
@@ -172,6 +174,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   };
   /** The checks that a start or a finished setup asked for. While one runs, a T3 that is not there may still turn up. */
   let searching = 0;
+  /** When this computer was last seen without a T3. One that turns up later is on its way, for as long as any that starts. */
+  let withoutAt = -Infinity;
+  const turnsUp = () => Boolean(deps.autoRegister?.()) && Date.now() - withoutAt < AWAY_MS;
   /** Whether T3's app is on this computer, as of the server's last check. Every state of the inbox says it, and reads no file for that. */
   let hasApp = false;
   /** Where the T3 on this computer last answered that check, and when, while this app had no connection to it, such as when it only reads its history. */
@@ -180,18 +185,23 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    * Whether the syncs read this computer's T3 through its history. A reader whose check failed reads nothing. One that
    * was not checked yet counts, except while the server still looks: nobody checks it once this computer is disconnected.
    */
-  function readsHistory() {
+  function readsHistory(looking: boolean) {
     const reader = localHistoryState(config);
-    return reader === 'readable' || (reader === 'unknown' && searching === 0);
+    return reader === 'readable' || (reader === 'unknown' && !looking);
   }
-  sync.environmentHealth = () => ({
-    ...t3Health({
-      machines: [...hosts.values()].map((adapter) => (
-        { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs, tookNone: adapter.tookNone })),
-      looking: searching > 0, readsHistory: readsHistory(), otherProfile: t3ProfileState(config) === 'mismatch',
-    }),
-    openIn: openIn(),
-  });
+  sync.environmentHealth = () => {
+    const never = withoutT3(config);
+    if (never) withoutAt = Date.now();
+    const looking = searching > 0 || turnsUp();
+    return {
+      ...t3Health({
+        machines: [...hosts.values()].map((adapter) => (
+          { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs, tookNone: adapter.tookNone })),
+        looking, never, readsHistory: readsHistory(looking), otherProfile: t3ProfileState(config) === 'mismatch',
+      }),
+      openIn: openIn(),
+    };
+  };
   aggregate.onOpened = (card) => sync.notifyCards([card]);
   aggregate.onHeld = (card) => sync.bringTogether([card]);
   aggregate.untold = (id) => sync.untold(id);
@@ -301,6 +311,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       // Without a stream event, something about the machine itself changed, such as what it links to.
       if (!event && host.id === config.t3EnvironmentId) shareLinks();
       publish(host.id, event);
+      if (firstT3 && host.id === config.t3EnvironmentId) tellPlans(hosts.get(host.id)?.sentLimits);
     }, () => aggregate.threads(host.id));
     hosts.set(host.id, adapter);
     aggregate.attach(adapter);
@@ -396,8 +407,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   /**
    * Lists the links through the `t3` command, in the background and seldom, while T3's interface does
    * not say where they are. A run that failed on the way says nothing about them, so another follows soon.
+   * A T3 that nobody has opened links to nothing, and its command stays unused.
    */
   function listLinks() {
+    if (withoutT3(config)) return;
     const adapter = localAdapter();
     const since = adapter?.connectedSince ?? 0;
     const streamed = adapter?.linked();
@@ -427,7 +440,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    */
   function looking(): boolean {
     const adapter = localAdapter();
-    if ((adapter && !adapter.host.enabled) || listsLinks()) return false;
+    if (withoutT3(config) || (adapter && !adapter.host.enabled) || listsLinks()) return false;
     return cannotAt < (adapter?.connectedSince ?? 0) || Boolean(adapter?.namesLinks);
   }
   /** Whether T3 has listed its machines since this device last connected. */
@@ -617,6 +630,17 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     return placeholder;
   }
 
+  /** Whether this inbox got its T3 on this device in this run, who hears of that T3's plans then, and the last list told. */
+  let firstT3 = false;
+  let onFirstPlans: ((plans: readonly T3ProviderLimits[]) => void) | undefined;
+  let told: readonly T3ProviderLimits[] | undefined;
+  /** `sent` is the list of that T3, once it is connected. */
+  function tellPlans(sent: readonly T3ProviderLimits[] | null | undefined) {
+    if (!sent || sent === told) return;
+    told = sent;
+    onFirstPlans?.(sent);
+  }
+
   /**
    * Binds this inbox to this device's T3 profile at its first local pairing: once this device is
    * stored under the ID T3's own folder names. A configured ID never binds, nor does the placeholder.
@@ -626,6 +650,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (!hosts.get(id)?.host.routes.some((r) => r.kind === 'local')) return;
     sessions.bind(id);
     config.t3BoundEnvironmentId = config.t3EnvironmentId = sessions.profile() ?? id;
+    firstT3 = true;
   }
 
   /**
@@ -912,7 +937,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       machines: [...hosts.values()].map(view), linkOrder: own.map((link) => link.environmentId), links: unpaired(own),
       pressed: connector.leftovers((id) => hosts.has(id) || own.some((link) => link.environmentId === id)),
       found, elsewhere: connector.elsewhere(), scannedAt, looking: looking(),
-      tailscale: tailscaleOn && hasTailscale(),
+      tailscale: tailscaleOn && hasTailscale(), t3: t3InstallState(config),
     });
   }
 
@@ -1012,6 +1037,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    */
   async function checkPass(force: boolean) {
     hasApp = t3AppInstalled();
+    if (withoutT3(config)) withoutAt = Date.now();
     if (force) searching++;
     try {
       const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !disconnected());
@@ -1101,7 +1127,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     // Starts a press for each machine and answers at once. The map says how each one stands.
     api.post('/connect', async (req) => {
       // One press names this device and every machine that is ready: all it links to, and those paired before.
-      const ids = new Set(z.object({ environmentIds: z.array(environmentId).min(1).max(2 * MOST_LINKS) }).strict().parse(req.body).environmentIds);
+      const { environmentIds } = z.object({ environmentIds: z.array(environmentId).min(1).max(2 * MOST_LINKS) }).strict().parse(req.body);
+      // A page may know this device by the placeholder still, when T3 has given it its own ID meanwhile.
+      const ids = new Set(environmentIds.map((id) => (id === 'local' ? config.t3EnvironmentId : id)));
       for (const id of ids) {
         if (id === config.t3EnvironmentId || hosts.has(id) || seen.has(id)) continue;
         // A card in the inbox can name one before T3 did in this run.
@@ -1201,6 +1229,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     workLists: () => aggregate.workLists(),
     workStamp: () => aggregate.workStamp(),
     threadNow: (environmentId: string, thread: string) => aggregate.threadNow(environmentId, thread),
+    workThread: (environmentId: string, thread: string) => aggregate.workThread(environmentId, thread),
+    followsPull: (environmentId: string, id: string) => aggregate.followsPull(environmentId, id),
     openAsks: () => aggregate.openAsks(),
     /** How far each of the person's own threads is, and what T3 says just now of how one came to its newest message. */
     lastWords: () => aggregate.lastWords(),
@@ -1230,6 +1260,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /** The same as that T3 sent it last by itself, without asking. */
     localLimitsSent: () => hosts.get(config.t3EnvironmentId)?.sentLimits ?? null,
+    /** Tells of each list of plans that the T3 on this device sends, in the run in which this inbox got that T3. */
+    onFirstPlans(listener: (plans: readonly T3ProviderLimits[]) => void) { onFirstPlans = listener; },
     /** Adds this device now if this install may, such as right after setup is completed. */
     registerLocal: () => checkPass(true),
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */

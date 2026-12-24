@@ -1,4 +1,4 @@
-import { BRAND, type DashboardSnapshot, type InboxCard, type MachineHealth, type T3Health } from '@dusk/shared';
+import { BRAND, T3_DOWNLOAD, type DashboardSnapshot, type InboxCard, type MachineHealth, type T3Health } from '@dusk/shared';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { find, installBrowser, mount, press, withData, wordsOf } from '@/components/comms/__tests__/harness';
@@ -155,6 +155,40 @@ describe('an Inbox without open cards', () => {
   });
 });
 
+describe('an Inbox with neither a T3 nor a tool', () => {
+  const nothing = (patch: Partial<DashboardSnapshot> = {}): Parameters<typeof says> => [t3('absent'), { unconnected: 'not_installed', ...patch }];
+  const WAYS = 'Connect T3 or a tool, and what needs you comes in here.';
+
+  it('says so, with both ways out, and is caught up once a tool is connected', () => {
+    expect(says(...nothing())).toEqual(['unconnected', 'Nothing is connected yet', WAYS, 'Connect a tool']);
+    const link = /<a [^>]*data-get-t3[^>]*>/.exec(inbox(...nothing()).html)![0];
+    for (const part of [`href="${T3_DOWNLOAD}"`, 'target="_blank"', 'rel="noopener noreferrer"']) expect(link).toContain(part);
+    expect(says(t3('absent'))).toEqual(CAUGHT_UP);
+    expect(inbox(t3('absent')).html).not.toContain('data-get-t3');
+  });
+
+  it('says it in the list too, in one line where the card has its place next to it', () => {
+    const { list, html } = inbox(...nothing());
+    expect(list).toBeNull();
+    expect(html).toContain('>Nothing is connected yet.</p>');
+    expect(html).not.toContain('No open cards in this view.');
+  });
+
+  it('asks to open a T3 that is there, and names the computer it belongs on when the page is open elsewhere', () => {
+    const there = { hostName: 'Studio Mac' };
+    const line = (patch: Partial<DashboardSnapshot>) => says(...nothing(patch))[2];
+    expect(line({ unconnected: 'not_opened' })).toBe('Open T3 Code once or connect a tool, and what needs you comes in here.');
+    expect(line(there)).toBe('Connect T3 on Studio Mac, or a tool, and what needs you comes in here.');
+    expect(line({ unconnected: 'not_opened', ...there })).toBe('Open T3 Code once on Studio Mac, or connect a tool, and what needs you comes in here.');
+    expect(inbox(...nothing({ unconnected: 'not_opened' })).html).not.toContain('data-get-t3');
+  });
+
+  it('still says how many cards wait outside a picked group', () => {
+    const cards = [{ ...CLOSED_CARD, id: 'b', workspace: 'home', status: 'open' } as InboxCard];
+    expect(says(t3('absent'), { unconnected: 'not_installed', cards, workspace: 'work' })[2]).toBe(`${WAYS} One card waits outside this view.`);
+  });
+});
+
 it.each([true, false])('changes by itself when T3 comes, and says nothing about T3 in a search and in the other tabs (wide: %s)', async (wide) => {
   installBrowser({ wide });
   Object.assign(window, { setInterval, clearInterval });
@@ -176,6 +210,10 @@ it.each([true, false])('changes by itself when T3 comes, and says nothing about 
   await list('onStatusTab', 'open');
   await page.again(shows(t3('connected', [LAPTOP])));
   expect(title()).toBe("You're caught up");
+  await page.again(() => InboxView(propsFor(t3('absent'), { unconnected: 'not_installed' })));
+  expect([title(), queue().emptyLine]).toEqual(['Nothing is connected yet', 'Nothing is connected yet.']);
+  await list('onStatusTab', 'later');
+  expect([title(), queue().emptyLine]).toEqual(['Nothing snoozed', undefined]);
   await page.unmount();
 });
 

@@ -9,6 +9,7 @@ import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { EnvironmentAskStore } from '../t3-host/asks.js';
 import { shownAsk } from '../t3-host/linked-cards.js';
 import { linkedSource } from '../t3-host/linked-source.js';
+import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { StreamEvent } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 import { plan } from './fixtures/answers.js';
@@ -23,6 +24,8 @@ const ASKS = (...asks: string[]) => `Ready for you.\n\nNEEDS YOU\nNeeds operator
 const FIVE = ['Accept A, B and C', 'Send it to Dana Reyes?', 'Sign in to the shop once', 'Pick a colour', 'Say who checks it'];
 const ONE = 'Merge the branch?';
 const PLAIN = 'The new start page is ready.\n\nShould I publish it now, or wait until Monday?';
+/** What T3 calls an answer from the card of this ask, whichever Dusk it was sent from. */
+const answerTo = (askId: string, name = 'lines') => forAsk(replyIds('reply', name), askId).messageId;
 
 /** One thread of another machine, as its T3 tells of it. Every step is some minutes after the last. */
 function thread(id = 'shop') {
@@ -676,9 +679,9 @@ describe('An ask that the person moves to another day', () => {
   const MOVES = `[Re: ${POINTS[0]}]\n\n1. Defer for now. Do not act on this yet.\n\n1. Move to Tuesday next week.\n2. Move to Tuesday next week.\n3. Move to ${inWords(day(9))}.`;
   const DONE = 'All three are moved.\n\nDONE\nNeeds operator: nothing until Tuesday\nDefault: none';
   /** The agent waits. Their message starts a run, and that ends with a DONE two minutes later. */
-  const moves = (t3: Thread) => {
-    t3.says({ ...said('lines', 'user', MOVES, 20), runId: 'run-2' });
-    t3.run({ id: 'run-2', status: 'running', startedAt: at(20), userMessageId: 'lines' });
+  const moves = (t3: Thread, id = answerTo('ask-1')) => {
+    t3.says({ ...said(id, 'user', MOVES, 20), runId: 'run-2' });
+    t3.run({ id: 'run-2', status: 'running', startedAt: at(20), userMessageId: id });
     t3.lists();
     t3.ends('done', DONE, 22, 'run-2');
   };
@@ -779,7 +782,7 @@ describe('An ask that the person moves to another day', () => {
     t3.ends('ask-1', ASKS(...POINTS), 11);
     store.recordDispatchedReply('@studio/shop', before.card('ask-1')!.id, 'hash', at(20), 'lines', 'ask-1');
     store.replyLeavesOpen('@studio/shop', 'lines', 'ask-1');
-    moves(t3);
+    moves(t3, 'lines');
     stays(before);
     before.stop();
     const d = dusk(t3, { store, since: at(60) });
@@ -871,53 +874,126 @@ describe('An ask that the person moves to another day', () => {
     expect([d.list(), days(d)]).toEqual([[['ask-1', [1, 2, 3]]], moved]);
   });
 
-  it.each([true, false])('gets the answer that Dusk on another computer sends for it, and the newer ask does not (a plan can read: %s)', async (withPlan) => {
-    const { t3, d } = asking({ withPlan });
+  /** The person moved something of the first ask, so it stands next to `newer`. Then `sends` is what comes from the cards of another Dusk. */
+  const beside = async (newer: string[], how: Parameters<typeof dusk>[1] = {}) => {
+    const { t3, d } = asking(how);
     moves(t3);
-    if (withPlan) await reads(d);
+    if (how.withPlan !== false) await reads(d);
     t3.begins('run-3', 30);
-    t3.ends('ask-3', ASKS('Pick a colour', 'Pick a day'), 31);
+    t3.ends('ask-3', ASKS(...newer), 31);
     await settled();
-    const both = [['ask-1', [1, 2, 3]], ['ask-3', [1, 2]]];
-    expect(d.list().sort()).toEqual(both);
-    // The line above the words is the one that every Dusk puts there. Which card they were sent from, only the other one knows.
-    t3.says({ ...said('from-there', 'user', `[Re: ${POINTS[0]}]\n\n1. Done.\n2. Done.`, 35), runId: 'run-4' });
-    t3.run({ id: 'run-4', status: 'running', startedAt: at(35), userMessageId: 'from-there' });
-    t3.lists();
-    await settled();
-    expect(d.list().sort()).toEqual([['ask-1', [3]], ['ask-3', [1, 2]]]);
-    // The same line above the newer one's own words.
-    t3.says({ ...said('from-there-2', 'user', '[Re: Pick a colour]\n\n1. Done.\n2. Done.', 36), runId: 'run-5' });
-    t3.lists();
-    await soon(() => expect(d.list()).toEqual([['ask-1', [3]]]));
-  });
-
-  it('gets no answer that Dusk on another computer sends when a newer ask has the item in the line too, and neither does that one', async () => {
-    const { t3, d } = asking({ withPlan: false });
-    moves(t3);
-    t3.begins('run-3', 30);
-    t3.ends('ask-3', ASKS('Pick a colour', POINTS[0], 'Pick a day'), 31);
-    await settled();
-    const sends = async (text: string, minute: number) => {
-      t3.says({ ...said(`from-there-${minute}`, 'user', text, minute), runId: `run-${minute}` });
-      t3.run({ id: `run-${minute}`, status: 'running', startedAt: at(minute), userMessageId: `from-there-${minute}` });
+    expect(d.list().sort()).toEqual([['ask-1', [1, 2, 3]], ['ask-3', newer.map((_, i) => i + 1)]]);
+    const sends = async (id: string, text: string, minute: number) => {
+      t3.says({ ...said(id, 'user', text, minute), runId: `run-${minute}` });
+      t3.run({ id: `run-${minute}`, status: 'running', startedAt: at(minute), userMessageId: id });
       t3.lists();
       await settled();
     };
-    await sends(`[Re: ${POINTS[0]}]\n\n2. Done.`, 35);
+    return { t3, d, sends };
+  };
+
+  it.each([true, false])('gets the answer that Dusk on another computer sends for it, and a newer ask with the same items does not (a plan can read: %s)', async (withPlan) => {
+    // Nothing is in the newer one that is not in the older one too. The line above the words would do for both.
+    const { d, sends } = await beside([POINTS[0], POINTS[1]], { withPlan });
+    await sends(answerTo('ask-1', 'there'), `[Re: ${POINTS[0]}]\n\n1. Done.\n2. Done.`, 35);
+    expect(d.list().sort()).toEqual([['ask-1', [3]], ['ask-3', [1, 2]]]);
+    await sends(answerTo('ask-3', 'there'), `[Re: ${POINTS[0]}]\n\n1. Done.`, 36);
+    expect(d.list().sort()).toEqual([['ask-1', [3]], ['ask-3', [2]]]);
+    // One that names its question itself has no line above it.
+    await sends(answerTo('ask-3', 'there too'), '2. Done.', 37);
+    expect(d.list()).toEqual([['ask-1', [3]]]);
+  });
+
+  it('is closed by an answer in free words from there also without a plan, and a newer ask is not', async () => {
+    const { t3, d } = asking({ withPlan: false });
+    t3.says({ ...said('typed', 'user', `3. Move to ${inWords(day(9))}.`, 20), runId: 'run-2' });
+    t3.run({ id: 'run-2', status: 'running', startedAt: at(20), userMessageId: 'typed' });
+    t3.lists();
+    t3.ends('ask-3', ASKS(POINTS[0]), 31, 'run-2');
+    await settled();
+    expect(d.list().sort()).toEqual([['ask-1', [1, 2, 3]], ['ask-3', [1]]]);
+    t3.says({ ...said(answerTo('ask-3'), 'user', 'Yes, that is done.', 35), runId: 'run-4' });
+    t3.run({ id: 'run-4', status: 'running', startedAt: at(35), userMessageId: answerTo('ask-3') });
+    t3.lists();
+    await soon(() => expect(d.list()).toEqual([['ask-1', [1, 2, 3]]]));
+  });
+
+  it('gets no answer that does not say so in its ID, such as one from a Dusk that is not updated, and neither does a newer ask', async () => {
+    const { t3, d, sends } = await beside(['Pick a colour', POINTS[0], 'Pick a day'], { withPlan: false });
     const both = [['ask-1', [1, 2, 3]], ['ask-3', [1, 2, 3]]];
-    expect(d.list().sort()).toEqual(both);
+    // The line can be the one of the newer ask alone, and still nobody knows whether another one has it too.
+    for (const [i, line] of [POINTS[0], POINTS[1], 'Pick a colour'].entries()) {
+      await sends(replyIds('reply', `older-${i}`).messageId, `[Re: ${line}]\n\n1. Done.\n2. Done.\n3. Done.`, 35 + i);
+      expect(d.list().sort()).toEqual(both);
+    }
     // What they move stays in both, also when the agent says that it is done.
-    await sends(`[Re: ${POINTS[0]}]\n\n2. Move to Tuesday next week.`, 36);
-    t3.ends('done-2', DONE, 37, 'run-36');
+    await sends(replyIds('reply', 'older').messageId, `[Re: ${POINTS[0]}]\n\n2. Move to Tuesday next week.`, 40);
+    t3.ends('done-2', DONE, 41, 'run-40');
     await settled();
     expect(d.list().sort()).toEqual(both);
+  });
+
+  it.each([
+    ['has only a line above it', replyIds('reply', 'older').messageId],
+    ['names an ask that is not known here', answerTo('ask-gone', 'there')],
+  ])('leaves a newer draft of a message as it is when the answer from there %s', async (_, id) => {
+    const { d, sends } = await beside(['Send the email to the client', 'Pick a colour'], { withPlan: false });
+    // No plan reads what is written for a draft, and any later message would close it.
+    expect(d.card('ask-3')?.kind).toBe('outbound_draft');
+    await sends(id, `[Re: ${POINTS[0]}]\n\n1. Done.`, 35);
+    expect(d.list().sort()).toEqual([['ask-1', [1, 2, 3]], ['ask-3', [1, 2]]]);
+    expect(d.ask('ask-3')).toBe('open');
+  });
+
+  it.each(['a while later', 'after a start'])('leaves a newer ask as it is when somebody answers it there that had closed it here, %s', async (when) => {
+    const store = new Store(':memory:');
+    const { t3, d, sends } = await beside([POINTS[0], 'Pick a colour', 'Pick a day'], { store, withPlan: false });
     d.move(d.card('ask-1')!.id, 'done');
     // T3 no longer sends what it asked.
     t3.messages.splice(t3.messages.findIndex(({ id }) => id === 'ask-1'), 1);
-    t3.shows();
-    for (const [i, line] of [POINTS[0], POINTS[1], 'Water the plants'].entries()) await sends(`[Re: ${line}]\n\n2. Done.`, 40 + i);
-    expect(d.list()).toEqual([['ask-3', [1, 2, 3]]]);
+    if (when === 'after a start') d.stop();
+    const now = when === 'after a start' ? dusk(t3, { store, withPlan: false }) : d;
+    if (now === d) t3.shows();
+    for (const [i, words] of ['1. Done.\n2. Done.', '1. Done.\n2. Done.\n3. Move to Tuesday next week.', 'Yes, all of it is done.'].entries()) {
+      await sends(answerTo('ask-1', `there-${i}`), `[Re: ${POINTS[0]}]\n\n${words}`, 40 + i);
+      expect(now.list()).toEqual([['ask-3', [1, 2, 3]]]);
+    }
+    expect(now.answers.isPutOff({ threadId: '@studio/shop', askMessageId: 'ask-3' })).toBe(false);
+  });
+
+  it.each(['1. Done.\n2. Done.\n3. Done.', 'Yes, all of that is done.'].flatMap((words) => [[words, 'ask-1'], [words, 'ask-2']]))(
+    'is closed by an answer from there also when the agent has asked it once more: %j to %s', async (words, askId) => {
+      const { t3, d } = asking({ withPlan: false });
+      t3.begins('run-2', 20);
+      t3.ends('ask-2', ASKS(...POINTS), 21);
+      expect(d.list()).toEqual([['ask-2', [1, 2, 3]]]);
+      // The other one had not heard yet that the agent asked again.
+      t3.says({ ...said(answerTo(askId), 'user', `[Re: ${POINTS[0]}]\n\n${words}`, 22), runId: 'run-3' });
+      t3.run({ id: 'run-3', status: 'running', startedAt: at(22), userMessageId: answerTo(askId) });
+      t3.lists();
+      await soon(() => expect(d.list()).toEqual([]));
+    });
+
+  it.each(['while Dusk was not running', 'before Dusk saw the thread', 'since then'])('stays without a new day when a Dusk that is not updated sent the words from there, %s', async (when) => {
+    const store = new Store(':memory:');
+    const t3 = thread();
+    const first = when === 'before Dusk saw the thread' ? null : dusk(t3, { store });
+    t3.ends('ask-1', ASKS(...POINTS), 11);
+    if (when !== 'since then') first?.stop();
+    moves(t3, replyIds('reply', 'older').messageId);
+    const d = when === 'since then' ? first! : dusk(t3, { store, since: at(60) });
+    const stands = async (...others: [string, number[]][]) => {
+      await settled();
+      expect([d.list().sort(), days(d)]).toEqual([[['ask-1', [1, 2, 3]], ...others], []]);
+    };
+    await stands();
+    t3.begins('run-3', 70);
+    t3.ends('ask-3', ASKS('Pick a colour'), 71);
+    await stands(['ask-3', [1]]);
+    t3.begins('run-4', 80);
+    t3.ends('done-2', 'All set.\n\nDONE\nNeeds operator: none\nDefault: none', 81);
+    await settled();
+    expect(d.list()).toContainEqual(['ask-1', [1, 2, 3]]);
   });
 
   it('stays next to a newer ask also when no plan can tell the day', async () => {

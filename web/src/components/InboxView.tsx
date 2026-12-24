@@ -5,7 +5,7 @@ import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AlertCard } from '@/components/inbox/AlertCard';
 import { CardDetail } from '@/components/inbox/CardDetail';
-import { EmptyInbox } from '@/components/inbox/EmptyInbox';
+import { EmptyInbox, type InboxFix } from '@/components/inbox/EmptyInbox';
 import { emptyWords } from '@/components/inbox/empty-words';
 import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
 import {
@@ -32,6 +32,7 @@ import {
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
 import { byClosing, byReturn, isOver } from '@/lib/closed-reason';
+import { onDuskComputer } from '@/lib/dusk-computer';
 import type { Source } from '@/lib/environments-api';
 import { groupNamer, resolveFilter } from '@/lib/groups';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
@@ -67,7 +68,7 @@ interface InboxViewProps {
   /** Opens Settings on Connectors, at the row of this tool or at the top. */
   onOpenConnectors?: (toolId: string | null) => void;
   /** Opens the part of Settings where it is fixed that nothing comes in from T3. */
-  onOpenSettings?: (place: 'connections') => void;
+  onOpenSettings?: (place: InboxFix) => void;
   /** On a phone an open card lies over the whole screen, so the bars behind it take no focus. */
   onCover?: (covered: boolean) => void;
   /** Whether a card is on the screen, beside the list or in its place. */
@@ -647,7 +648,8 @@ export function InboxView({
   // A group or a thread that is picked hides cards that wait all the same, and so does ticking cards.
   const inTab = snapshot.cards.filter((card) => tabOf(card) === statusTab).length;
   const empty = emptyWords({
-    tab: statusTab, searched: Boolean(queueQuery.trim()), outside: inTab - filteredCards.length, leftOut: coverageIncomplete, t3: snapshot.t3,
+    tab: statusTab, searched: Boolean(queueQuery.trim()), outside: inTab - filteredCards.length, leftOut: coverageIncomplete,
+    t3: snapshot.t3, unconnected: snapshot.unconnected, there: onDuskComputer() ? null : snapshot.hostName,
   });
 
   return (
@@ -685,6 +687,7 @@ export function InboxView({
         batchBusy={batchBusy}
         // Below this width the list is all there is to see.
         empty={isLargeViewport || selectMode ? null : <EmptyInbox words={empty} onFix={onOpenSettings} />}
+        emptyLine={empty.kind === 'unconnected' ? `${empty.title}.` : undefined}
         onToggleSelectMode={() => {
           setSelectMode((on) => !on);
           setSelectedIds(new Set());
