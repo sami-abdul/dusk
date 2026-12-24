@@ -6,6 +6,7 @@ import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
 import type { GroupOf } from '../contexts/grouping.js';
 import { cardsForView, isHidden, outsideHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
+import type { PullSight } from '../pulls/types.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, T3Project, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
 import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
@@ -30,7 +31,7 @@ import {
   says, type ForCards, type NewThreadSettings, type Project, type Projection, type Provider, type QuestionItem, type Run, type RuntimeRequest,
   type ShellThread, type StreamEvent,
 } from './types.js';
-import type { MachineWork, WorkList } from './work-list.js';
+import type { MachineWork, WorkList, WorkThread } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
 type Thread = {
@@ -606,6 +607,8 @@ export class EnvironmentAggregator {
   untold?: (environmentId: string) => readonly InboxCard[];
   /** Called when cards changed with no news from a machine, so the inbox is sent again. */
   onChanged?: () => void;
+  /** Called with how a machine's T3 saw the pull requests that it just spoke of, by their IDs. */
+  onPulls?: (environmentId: string, sights: ReadonlyMap<string, PullSight>) => void;
   /** Called when T3 no longer waits for an answer to a question and did not say how that ended. */
   onUnclear?: (environmentId: string, threadId: string, requestId: string, itemId: string | null) => void;
   /** Files again the asks that wait for the history reader. */
@@ -658,6 +661,7 @@ export class EnvironmentAggregator {
     const prior = this.hosts.get(adapter.host.id);
     // One that is paired again counts as heard, so its work has to stay until the new connection sends its list.
     if (prior && prior.adapter !== adapter) adapter.work.goOnFrom(prior.adapter.work);
+    adapter.work.onPulls = (sights) => this.onPulls?.(adapter.host.id, sights);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
       projects: prior?.projects ?? new Map(), plans: prior?.plans ?? [], settings: prior?.settings ?? null,
       plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false, back: prior?.back });
@@ -1350,6 +1354,18 @@ export class EnvironmentAggregator {
   /** Another text as soon as `workLists` says something else. */
   workStamp(): string {
     return JSON.stringify([...this.hosts.values()].map(({ adapter: { host, work }, listed }) => [host.id, host.name, host.enabled, listed, work.revision]));
+  }
+
+  /** One thread of those lists, with the name of its machine, without a look at the others. */
+  workThread(environmentId: string, id: string): { thread: WorkThread; machine: string } | null {
+    const adapter = this.hosts.get(environmentId)?.adapter;
+    const thread = adapter?.host.enabled ? adapter.work.thread(id) : null;
+    return thread && { thread, machine: adapter!.host.name };
+  }
+
+  /** Whether the T3 of a connected machine looks at this pull request again and again. */
+  followsPull(id: string): boolean {
+    return [...this.hosts.values()].some(({ adapter }) => adapter.host.enabled && adapter.connectedSince !== null && adapter.work.follows(id));
   }
 
   /** What a thread is called and the project that it is in, as its machine says now. */

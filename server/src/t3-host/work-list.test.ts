@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { PullSight } from '../pulls/types.js';
+import { modelWords } from './model-words.js';
 import { readWorkThread, WorkList } from './work-list.js';
 
 const project = (id: string, more: object = {}) => ({ id, title: 'shop', workspaceRoot: '/home/dana/shop', archivedAt: null, ...more });
@@ -114,11 +116,90 @@ describe('what a machine says of the work on it', () => {
     expect(read?.pulls.map(({ number, open }) => [number, open])).toEqual([[7, true], [8, false]]);
   });
 
+  it('says why a pull request is on a thread', () => {
+    const read = readWorkThread(thread('t1', {
+      modelSelection: { instanceId: 'claude', model: 'claude-opus-5-6', options: [] }, branchPullRequest: { ...pull({ number: 10, url: 'https://github.com/northwind/shop/pull/10' }), source: undefined },
+      pullRequests: [pull({ source: 'created' }), pull({ number: 8, url: 'https://github.com/northwind/shop/pull/8', source: 'stack' }), pull({ number: 9, url: 'https://github.com/northwind/shop/pull/9', reviewTarget: true })],
+    }));
+    expect(read?.model).toBe('Opus 5.6');
+    expect(read?.pulls.map(({ number, source, ofBranch, underReview }) => [number, source, ofBranch, underReview])).toEqual([
+      [7, 'created', false, false], [8, 'stack', false, false], [9, 'agent', false, true], [10, null, true, false],
+    ]);
+  });
+
+  describe('how T3 saw a pull request', () => {
+    const ID = 'pull:https://github.com/northwind/shop/pull/7';
+    const saw = (snapshot: object, more: object = {}) => pull({ snapshot: { state: 'open', title: 'Pay by card', headBranch: 'feat/card', updatedAt: '2026-12-24T08:00:00Z', syncedAt: '2026-12-24T08:01:00Z', ...snapshot }, ...more });
+    function told(...messages: unknown[]) {
+      const [list, onPulls] = [new WorkList(), vi.fn<(sights: ReadonlyMap<string, PullSight>) => void>()];
+      list.onPulls = onPulls;
+      for (const message of messages) list.take(message);
+      return { list, sights: onPulls.mock.calls.map(([sights]) => sights) };
+    }
+
+    it('tells of its tests, reviews and conflicts in words of its own', () => {
+      const { sights } = told(whole([], [thread('t1', { pullRequests: [saw({
+        isDraft: true, checksState: 'pending', reviewDecision: 'changes-requested', mergeability: 'conflicting', author: { login: 'dana', name: 'Dana Reyes', avatarUrl: null },
+      })] })]));
+      expect(sights).toEqual([new Map([[ID, {
+        url: 'https://github.com/Northwind/Shop/pull/7', repository: 'Northwind/Shop', number: 7, title: 'Pay by card', branch: 'feat/card', state: 'open', draft: true,
+        author: { login: 'dana', name: 'Dana Reyes', kind: 'person' }, checks: 'running', conflict: true, decision: 'changes',
+        movedAt: '2026-12-24T08:00:00Z', mergedAt: null, closedAt: null, seenAt: '2026-12-24T08:01:00Z',
+      }]])]);
+    });
+
+    it('tells one without tests from one whose tests nobody knows', () => {
+      const of = (snapshot: object) => told(whole([], [thread('t1', { pullRequests: [saw(snapshot)] })])).sights[0].get(ID);
+      expect(of({ checksState: null, reviewDecision: null })).toMatchObject({ checks: 'none', decision: 'none', conflict: null });
+      expect(of({})).toMatchObject({ checks: null, decision: null, draft: null, author: null });
+      expect(of({ checksState: 'odd', reviewDecision: 3, mergeability: 'unknown', isDraft: 'yes', author: 'dana' })).toMatchObject({ checks: null, decision: null, conflict: null, draft: null, author: null });
+    });
+
+    it('goes by the thread that T3 looked at last, and says nothing of one that it never looked at', () => {
+      const old = thread('t1', { settledAt: '2026-12-20T09:00:00Z', pullRequests: [saw({ syncedAt: '2026-12-20T09:00:00Z' })] });
+      const now = thread('t2', { pullRequests: [saw({ state: 'merged' }), pull({ number: 8, url: 'https://github.com/northwind/shop/pull/8', snapshot: null })] });
+      for (const threads of [[old, now], [now, old]]) expect([...told(whole([], threads)).sights[0]].map(([id, { state }]) => [id, state])).toEqual([[ID, 'merged']]);
+    });
+
+    it('is no news for the sorting when only its tests ended', () => {
+      const { list, sights } = told(whole([], [thread('t1', { pullRequests: [saw({ checksState: 'pending' })] })]));
+      const { revision } = list;
+      list.take({ kind: 'thread.updated', thread: thread('t1', { pullRequests: [saw({ checksState: 'passing', syncedAt: '2026-12-24T08:09:00Z' })] }) });
+      expect([list.revision, sights.length]).toEqual([revision, 1]);
+    });
+
+    it('follows those of the threads that the person is not done with', () => {
+      const { list } = told(whole([], [thread('t1', { pullRequests: [saw({})] }), thread('t2', { pullRequests: [saw({})] })]));
+      const follows = () => list.follows(ID);
+      expect(follows()).toBe(true);
+      list.take({ kind: 'thread.updated', thread: thread('t1', { pullRequests: [saw({})], settledAt: '2026-12-24T09:00:00Z' }) });
+      expect(follows()).toBe(true);
+      list.take({ kind: 'thread.removed', threadId: 't2' });
+      expect(follows()).toBe(false);
+      list.take({ kind: 'thread.updated', thread: thread('t1', { pullRequests: [saw({})] }) });
+      const later = new WorkList();
+      later.goOnFrom(list);
+      expect(later.follows(ID)).toBe(true);
+      later.take(whole([], [thread('t3')]), true);
+      expect(later.follows(ID)).toBe(false);
+    });
+  });
+
   it('leaves out what a newer T3 says in another way, and keeps the rest', () => {
     const { threads } = listOf(
       whole([null, { id: 4 }], [thread('t1', { pullRequests: [{ odd: true }, pull({ url: 'no address' })], issues: 'none', group: 7, branch: ['x'] }), { title: 'No ID' }, 'odd']),
       { kind: 'something.new' }, null, 'odd', { kind: 'thread.updated' }, { kind: 'project.updated', project: 5 },
     );
     expect(threads).toMatchObject([{ id: 't1', pulls: [], issues: [], group: null, branch: null }]);
+  });
+});
+
+describe('a model as a person says it', () => {
+  it.each([
+    ['claude-opus-5-6', 'Opus 5.6'], ['claude-opus-5-6[1m]', 'Opus 5.6'], ['claude-opus-4-20250514', 'Opus 4'], ['claude-3-5-sonnet-20241022', 'Sonnet 3.5'], ['anthropic/claude-opus-5.6', 'Opus 5.6'],
+    ['gpt-6.2-sol', 'GPT-6.2 Sol'], ['gpt-5.6-mini', 'GPT-5.6 Mini'], ['gpt-6.4-astra-2026-11-01', 'GPT-6.4 Astra'], ['gpt-6-luna', 'GPT-6 Luna'], ['gemini-4-neon', 'Gemini 4 Neon'], ['o5-mini', 'o5 Mini'],
+    ['composer', 'Composer'], ['default', null], ['', null],
+  ])('says %s as %s', (slug, words) => {
+    expect(modelWords(slug)).toBe(words);
   });
 });
