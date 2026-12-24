@@ -797,16 +797,13 @@ describe('A read of a thread that does not hold the ask', () => {
   };
 
   it('puts the older message that T3 adds at the end where it was written', () => {
-    const ids = (...last: ReturnType<typeof said>[]) => {
-      const { messages, from } = inOrder([...newest, ...last]);
-      return [messages.map((m) => m.id).join(' '), from];
-    };
-    expect(ids(said('begin', 1, 'person'))).toEqual(['begin one two three', 1]);
-    expect(ids(said('note', 1, 'another agent'))).toEqual(['note one two three', 1]);
-    expect(ids(said('answer', 33, 'person'))).toEqual(['one two three answer', 0]);
-    expect(ids(said('same moment', 30, 'person'))).toEqual(['one two three same moment', 0]);
-    expect(ids()).toEqual(['one two three', 0]);
-    expect(inOrder([])).toEqual({ messages: [], from: 0 });
+    const ids = (...last: ReturnType<typeof said>[]) => inOrder([...newest, ...last]).map((m) => m.id).join(' ');
+    expect(ids(said('begin', 1, 'person'))).toBe('begin one two three');
+    expect(ids(said('note', 1, 'another agent'))).toBe('note one two three');
+    expect(ids(said('answer', 33, 'person'))).toBe('one two three answer');
+    expect(ids(said('same moment', 30, 'person'))).toBe('one two three same moment');
+    expect(ids()).toBe('one two three');
+    expect(inOrder([])).toEqual([]);
   });
 
   const begin = said('begin', 1, 'person');

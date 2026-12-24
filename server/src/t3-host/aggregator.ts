@@ -220,7 +220,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     // When a run started does not change, so even a late read says it.
     noteRuns(state, projection.runs, late || (event.sequence ?? Infinity) < said.run);
     noteWindow(state.evidence, projection.messages);
-    const { messages } = inOrder(projection.messages);
+    const messages = inOrder(projection.messages);
     const latest = messages.at(-1);
     if (latest && latest.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) row.latestVisibleMessage = latest;
     return { ids: [event.threadId], fresh: !late && messages.length > 0, window: messages.map(markOf) };

@@ -143,6 +143,29 @@ A card of a linked machine SHALL have the same reply box, messages and lines as 
 - **WHEN** a person answers a card of a machine whose link may only read
 - **THEN** nothing is sent, and the card says that replies are not allowed there and where to allow them
 
+### Requirement: An Ask Counts From When The Agent Finished It
+An agent can ask for something and go on in the same run. An ask of a linked machine SHALL count from when the agent finished writing it, whatever time T3 gives it as the run ends: from when the agent began its next message at the latest. What a person sends after that SHALL answer the ask. What they sent before that, what another agent sends, and what Dusk sent without closing the ask SHALL NOT. When T3 no longer returns an ask, only messages of the agent SHALL show that it was removed.
+
+#### Scenario: Asked and answered before Dusk was connected
+- **WHEN** a person answered an ask in T3 while the agent went on, its run has ended since, and Dusk sees the thread for the first time
+- **THEN** no card opens for it, and no alert goes out
+
+#### Scenario: Still waiting after its run
+- **WHEN** nobody answered such an ask, or all that was sent went out before the agent had finished asking
+- **THEN** its card stays open, also after the run has ended and Dusk started again
+
+#### Scenario: Answered in T3 a moment ago
+- **WHEN** a person answers a card whose ask was answered in T3 in the middle of its run, and Dusk has not heard of it yet
+- **THEN** nothing is sent, and the card says that it was answered there
+
+#### Scenario: A message that waited for the run
+- **WHEN** T3 no longer returns an open ask, and still returns a message that was sent before it and waited for its run to end
+- **THEN** the card stays open
+
+#### Scenario: A card from before the update
+- **WHEN** an earlier version kept such a card open although a person had answered in the middle of the run
+- **THEN** it closes the next time the thread is read
+
 ### Requirement: The Agent Has Finished Only When It Says So
 The question before a draft is sent SHALL name a later DONE only for a message that holds DONE alone on a line, as a closing block writes it. A message that only mentions the word SHALL NOT count, however many there are. When more than a hundred later messages hold such a line and none of the newest hundred closes with it, the question SHALL name the newest of them.
 

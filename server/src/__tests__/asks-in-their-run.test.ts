@@ -1,0 +1,142 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Store } from '../db.js';
+import { anotherMachine, at, cleanUp, dusk, later, listed, NEEDS, said, type Machine, type Said } from './fixtures/linked-machine.js';
+
+afterEach(cleanUp);
+
+/** A message of a run, begun and finished at these minutes. */
+const inRun = (run: number, id: string, role: Said['role'], text: string, begun: number, finished = begun): Said =>
+  ({ ...said(id, role, text, begun), updatedAt: at(finished), runId: `run:${run}` });
+
+/**
+ * What an agent said in a run that it asked something in and then went on with. It asked from minute 2 to 3, and
+ * the run ended at 9. T3 0.1.17 and 0.1.18 then give all that an ACP agent said since its last command the time
+ * of that end.
+ */
+const work = (id: string, over = true): Said[] => [
+  inRun(1, `${id}-task`, 'user', 'Do the page.', 0),
+  inRun(1, `${id}-look`, 'assistant', 'I look at it.', 1, over ? 9 : 2),
+  inRun(1, `ask-${id}`, 'assistant', NEEDS('pick a colour'), 2, over ? 9 : 3),
+  { ...inRun(1, `${id}-on`, 'assistant', 'Meanwhile I do the footer.', 3, over ? 9 : 4), streaming: !over },
+];
+/** What a person or another agent sent at that minute. T3 lists it after all of the run that it had to wait for. */
+const sent = (id: string, minute: number, by = 'user'): Said => ({ ...inRun(2, `${id}-sent`, 'user', 'Take blue.', minute), createdBy: by });
+/** What the agent said to it. It asks for nothing, and says nothing of the ask. */
+const next = (id: string): Said => inRun(2, `${id}-next`, 'assistant', 'I am on it.', 10, 12);
+
+/** T3's row of such a thread, with when a person wrote last. */
+const row = (id: string, wrote: number, more: Record<string, unknown> = {}) =>
+  listed(id, id, { latestUserAuthoredMessageAt: at(wrote), latestUserMessageAt: at(wrote), latestRunCompletedAt: at(12), updatedAt: at(12), ...more });
+const running = { status: 'running', activeRunId: 'run:1', latestRunId: 'run:1', latestRunCompletedAt: null, updatedAt: at(4) };
+
+const settle = (check: () => Promise<void>) => vi.waitFor(check, { timeout: 5000 });
+const open = (...ids: string[]) => Object.fromEntries(ids.map((id) => [`${id}/ask-${id}`, 'open']));
+
+/** A machine whose agent has asked and works on, and Dusk, which has seen that. */
+async function seen(id = 'colour') {
+  const t3 = await anotherMachine();
+  t3.hold(row(id, 0, running), work(id, false));
+  const inbox = await dusk(t3);
+  await settle(async () => expect(await inbox.cards()).toEqual([id]));
+  return { t3, inbox };
+}
+
+/** The run of a thread ends, and T3 says so: message by message, and then in its list. */
+function ends(t3: Machine, id: string, wrote: number, after: Said[] = []) {
+  t3.hold(row(id, wrote), [...work(id), ...after]);
+  for (const message of work(id).filter((m) => m.role === 'assistant')) t3.live(id, 'message.updated', message);
+  t3.send(t3.updated(t3.rows.get(id)!));
+}
+
+describe('An ask in the middle of a run that goes on', () => {
+  it('is closed when it was answered before Dusk was connected, and open when it was not', async () => {
+    const t3 = await anotherMachine();
+    // Answered in T3 while the agent worked on: sent for after the run, or straight into it.
+    t3.hold(row('answered', 5), [...work('answered'), sent('answered', 5), next('answered')]);
+    t3.hold(row('steered', 5), [...work('steered'), { ...sent('steered', 5), runId: 'run:1' }]);
+    // This T3 does not say when a person wrote.
+    t3.hold(row('unsaid', 5, { latestUserAuthoredMessageAt: undefined }), [...work('unsaid'), sent('unsaid', 5), next('unsaid')]);
+    // Nobody answered these: nothing came, or it was sent before the agent had asked, or another agent sent it.
+    t3.hold(row('waits', 0), work('waits'));
+    t3.hold(row('before', 1.5), [...work('before'), sent('before', 1.5), next('before')]);
+    t3.hold(row('typing', 2.5), [...work('typing'), sent('typing', 2.5), next('typing')]);
+    t3.hold(row('agent', 0), [...work('agent'), sent('agent', 5, 'agent'), next('agent')]);
+    const inbox = await dusk(t3);
+    const waiting = ['agent', 'before', 'typing', 'waits'];
+    await settle(async () => expect(await inbox.cards()).toEqual(waiting));
+    await later();
+    await inbox.sync.syncNow(true);
+    expect(await inbox.cards()).toEqual(waiting);
+    expect(inbox.asks()).toEqual(open(...waiting));
+    expect(inbox.alerts.map((id) => id.split('/')[1]).sort()).toEqual(waiting);
+  }, 20_000);
+
+  it('does not open as its run ends, when it was answered before that', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(row('colour', 5, running), [...work('colour', false), sent('colour', 5)]);
+    t3.hold(row('size', 0), work('size'));
+    const inbox = await dusk(t3);
+    await settle(async () => expect(await inbox.cards()).toEqual(['size']));
+    expect(t3.state.subscribed).toEqual(['colour']);
+    ends(t3, 'colour', 5, [sent('colour', 5)]);
+    await settle(async () => expect(t3.state.reads.filter((id) => id === 'colour').length).toBeGreaterThan(0));
+    await later();
+    expect(await inbox.cards()).toEqual(['size']);
+    expect(inbox.asks()).toEqual(open('size'));
+  }, 20_000);
+
+  it('stays open through the end of its run and a restart, until somebody answers it', async () => {
+    const { t3, inbox } = await seen();
+    // Sent before the agent had finished asking, so this answers something else.
+    const early = sent('colour', 2.5);
+    ends(t3, 'colour', 2.5, [early, next('colour')]);
+    await settle(async () => expect(t3.state.reads).toContain('colour'));
+    await later();
+    expect(inbox.asks()).toEqual(open('colour'));
+    await inbox.close();
+    const again = await dusk(t3, inbox.dbPath);
+    await settle(async () => expect((await again.feed()).threads).toHaveLength(1));
+    await later();
+    expect([await again.cards(), again.asks()]).toEqual([['colour'], open('colour')]);
+    t3.hold(row('colour', 13, { updatedAt: at(13) }), [...work('colour'), early, next('colour'), { ...sent('colour', 13), id: 'answer', runId: 'run:3' }]);
+    t3.send(t3.updated(t3.rows.get('colour')!));
+    await settle(async () => expect(again.asks()).toEqual({ 'colour/ask-colour': 'answered_in_t3' }));
+  }, 20_000);
+
+  it('takes no second answer once it was answered in T3 while it was open here', async () => {
+    const { t3, inbox } = await seen();
+    // Dusk has not heard of it yet.
+    t3.hold(row('colour', 5), [...work('colour'), sent('colour', 5)]);
+    expect(await inbox.answer('colour', 'Take red.')).toEqual([409, 'This was already answered in T3.']);
+    expect(t3.state.answers).toEqual([]);
+  }, 20_000);
+
+  it('stays open when the agent goes on so far that T3 no longer sends the ask', async () => {
+    const t3 = await anotherMachine();
+    const more = (id: string) => [next(id), ...[13, 14, 15].map((minute) => inRun(2, `${id}-${minute}`, 'assistant', 'One more step.', minute))];
+    t3.hold(row('agent', 0), work('agent'));
+    t3.hold(row('before', 1.5), [...work('before'), sent('before', 1.5)]);
+    const inbox = await dusk(t3);
+    await settle(async () => expect(await inbox.cards()).toEqual(['agent', 'before']));
+    // Of the run with the ask only its last words are left, or nothing but what had to wait for it.
+    t3.hold(row('agent', 0, { updatedAt: at(15) }), [...work('agent').slice(-1), sent('agent', 9.5, 'agent'), ...more('agent')]);
+    t3.hold(row('before', 1.5, { updatedAt: at(15) }), [sent('before', 1.5), ...more('before')]);
+    const reads = t3.state.reads.length;
+    t3.send(t3.updated(t3.rows.get('agent')!), t3.updated(t3.rows.get('before')!));
+    await settle(async () => expect(t3.state.reads.length).toBe(reads + 2));
+    await later();
+    expect(inbox.asks()).toEqual(open('agent', 'before'));
+  }, 20_000);
+
+  it('closes at the next read when an earlier version filed it with the time of the run\'s end', async () => {
+    const { t3, inbox } = await seen();
+    await inbox.close();
+    const store = new Store(inbox.dbPath);
+    store.db.prepare('UPDATE environment_asks SET ask_at = ?').run(at(9));
+    store.close();
+    t3.hold(row('colour', 5), [...work('colour'), sent('colour', 5), next('colour')]);
+    const again = await dusk(t3, inbox.dbPath);
+    await settle(async () => expect(again.asks()).toEqual({ 'colour/ask-colour': 'answered_in_t3' }));
+    expect(await again.cards()).toEqual([]);
+  }, 20_000);
+});
