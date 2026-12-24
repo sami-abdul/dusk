@@ -49,6 +49,8 @@ const PATIENT = { timeout: 8000, interval: 40 };
 /** What a disconnect says when only the person can end this app's access in T3. */
 const revokeOn = (where: string) =>
   `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${where} and revoke ${BRAND.name}, or Inbox from an earlier version.`;
+/** What a T3 that does not do what it is asked for says. */
+const refusal = () => new HostError('T3 refused the request.', 502);
 /** A promise that a test settles. */
 const held = () => {
   let settle!: () => void;
@@ -364,34 +366,42 @@ describe('One press connects a machine', () => {
       looking: false, machines: [{ environmentId: 'laptop', connection: { state: 'connected' } }],
     }), PATIENT);
     vi.spyOn(RpcClient.prototype, 'peerLinks').mockRejectedValue(offline());
-    const known = ['laptop'];
+    const lists = vi.spyOn(t3Links, 'listT3Links');
+    const known = { looking: false, machines: ['laptop'] };
+    const shown = async () => {
+      const { looking, machines } = await dusk.map();
+      return { looking, machines: machines.map((m) => m.environmentId) };
+    };
     // The second time the command has only just run, and is asked again all the same.
     for (const id of ['studio', 'office']) {
       await d.link(id, [`https://${id}.example.ts.net`]);
-      known.push(id);
+      known.machines.push(id);
       d.laptop.drop();
-      await vi.waitFor(async () => {
-        const { looking, machines } = await dusk.map();
-        expect({ looking, machines: machines.map((m) => m.environmentId) }).toEqual({ looking: false, machines: known });
-      }, PATIENT);
+      await vi.waitFor(async () => expect(await shown()).toEqual(known), PATIENT);
     }
+    // A later question that the command cannot answer takes nothing back.
+    rmSync(d.cli);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 31_000 });
+    await dusk.map();
+    await vi.waitFor(() => expect(lists.mock.settledResults.at(-1)).toMatchObject({ type: 'fulfilled', value: null }), PATIENT);
+    expect(await shown()).toEqual(known);
   });
 
-  it('does not take a list that its command was asked for before this device was connected', async () => {
+  it.each([['a list', []], ['that it cannot list them', null]])('does not take %s from the command when it was asked before this device was connected', async (_, says) => {
     const d = await desk();
-    const lists: ((links: []) => void)[] = [];
+    const lists: ((links: [] | null) => void)[] = [];
     vi.spyOn(t3Links, 'listT3Links').mockImplementation(() => new Promise((resolve) => { lists.push(resolve); }));
-    vi.spyOn(RpcClient.prototype, 'peerLinks').mockRejectedValue(offline());
+    vi.spyOn(RpcClient.prototype, 'peerLinks').mockRejectedValue(refusal());
     const dusk = await d.open();
     await dusk.map();
     await dusk.press('laptop');
     await dusk.until('laptop', 'connected');
-    lists[0]([]);
+    lists[0](says as [] | null);
     await vi.waitFor(async () => {
       expect((await dusk.map()).looking).toBe(true);
       expect(lists).toHaveLength(2);
     }, PATIENT);
-    lists[1]([]);
+    lists[1](says as [] | null);
     await vi.waitFor(async () => expect((await dusk.map()).looking).toBe(false), PATIENT);
   });
 
@@ -399,7 +409,7 @@ describe('One press connects a machine', () => {
     const d = await desk();
     await d.link('studio', [TAILSCALE]);
     const lists = vi.spyOn(t3Links, 'listT3Links').mockResolvedValue(null);
-    const refuses = vi.spyOn(RpcClient.prototype, 'peerLinks').mockRejectedValue(new HostError('T3 refused the request.', 502));
+    const refuses = vi.spyOn(RpcClient.prototype, 'peerLinks').mockRejectedValue(refusal());
     const dusk = await d.open();
     await dusk.press('laptop');
     await dusk.until('laptop', 'connected');
@@ -423,14 +433,15 @@ describe('One press connects a machine', () => {
   });
 
   describe.each([
-    ['refuses to name its links', () => { vi.spyOn(RpcClient.prototype, 'peerLinks').mockRejectedValue(new HostError('T3 refused the request.', 502)); }],
+    ['refuses to name its links', () => { vi.spyOn(RpcClient.prototype, 'peerLinks').mockRejectedValue(refusal()); }],
     ['does not offer to name its links', (laptop: StandIn) => { laptop.state.capabilities = {}; }],
   ])('with a T3 that %s', (_, make) => {
-    it('waits for what its command says once this device is connected', async () => {
+    it.each(['listed none', 'was not there'])('waits for what its command says once this device is connected, when it %s before', async (before) => {
       const d = await desk();
       make(d.laptop);
       const command = readFileSync(d.cli, 'utf8'), go = path.join(d.root, 'go');
       d.runs(1024);
+      if (before === 'was not there') rmSync(d.cli);
       const dusk = await d.open();
       await vi.waitFor(async () => expect(await dusk.map()).toMatchObject({ looking: false, machines: [{ environmentId: 'laptop' }] }), PATIENT);
       await d.link('studio', [TAILSCALE]);

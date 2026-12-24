@@ -157,15 +157,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     return adapter;
   }
 
-  /** The machines this device's T3 links to, as its `t3` command listed them. Null until it has. */
-  let listed: Linked[] | null = null;
+  /** The machines this device's T3 links to, as its `t3` command listed them when it was asked at `listedAt`. */
+  let listed: readonly Linked[] = [];
+  let listedAt = -Infinity;
+  /** When it was asked and could not list them here. A run that failed on the way says neither. */
+  let cannotAt = -Infinity;
   let listing: Promise<void> | undefined;
   /** When the command was last asked, and when it may be again. */
   let askedAt = -Infinity;
   let nextList = -Infinity;
-  /** When it was asked for the last answer it gave: that list, or that it cannot be asked for one here. */
-  let toldAt = -Infinity;
-  let cannotList = false;
   /** Every machine T3 has linked to in this run, by ID, with its name. */
   const seen = new Map<string, string>();
 
@@ -177,9 +177,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const adapter = localAdapter();
     if (adapter && !adapter.host.enabled) return [];
     const streamed = adapter?.linked();
-    if (!streamed || streamed.at === -Infinity || (!cannotList && toldAt > streamed.at)) return listed ?? [];
+    if (!streamed || listedAt > streamed.at) return listed;
     return streamed.detailed ? streamed.links
-      : streamed.links.map((link) => listed?.find((l) => l.environmentId === link.environmentId) ?? link);
+      : streamed.links.map((link) => listed.find((l) => l.environmentId === link.environmentId) ?? link);
   }
 
   /** Tells each connected machine the addresses this device's T3 has for it. */
@@ -202,12 +202,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       || (Date.now() < nextList && askedAt >= since)) return;
     let pause = LIST_MS;
     nextList = Infinity;
-    const at = askedAt = Date.now();
+    askedAt = Date.now();
     listing = listT3Links(config, closing.signal).then((entries) => {
-      toldAt = at;
-      cannotList = !entries;
+      if (!entries) cannotAt = askedAt;
       if (!entries || closing.signal.aborted) return;
       listed = readPeerLinks(entries).flatMap((link) => readLinked(link, config.allowInsecureLan) ?? []);
+      listedAt = askedAt;
       shareLinks();
       publish(config.t3EnvironmentId);
     }).catch(() => { pause = LINKS_MS; }).finally(() => {
@@ -218,17 +218,16 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   }
 
   /**
-   * Whether machines may still come to the list. T3 names its links over its interface or through its command.
-   * Each time this device connects, only what T3 was asked since then counts: it may have been closed before, and
-   * the person may have linked a machine meanwhile. An answer that did not come in time is asked for again. Without
-   * one the looking ends only when neither can be asked here.
+   * Whether machines may still come to the list. Each time this device connects, only what T3 was asked since then
+   * counts: it may have been closed before, and the person may have linked a machine meanwhile. The first list ends the
+   * looking, whether T3's interface gave it or its command. Without a list, it ends only when neither can give one here.
    */
   function looking(): boolean {
     const adapter = localAdapter();
     if (adapter && !adapter.host.enabled) return false;
     const since = adapter?.connectedSince ?? 0;
-    if ((adapter?.linked().at ?? -Infinity) >= since) return false;
-    return toldAt < since || (cannotList && Boolean(adapter?.namesLinks));
+    if (Math.max(adapter?.linked().at ?? -Infinity, listedAt) >= since) return false;
+    return cannotAt < since || Boolean(adapter?.namesLinks);
   }
 
   const connector = new Connector({
