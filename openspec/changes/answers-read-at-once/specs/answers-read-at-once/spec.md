@@ -64,13 +64,17 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 - **THEN** the older answer is not sent, and the phone shows the newer words and asks the person to look again
 
 ### Requirement: Nothing Moves Below a Hand
-While a finger, the pointer or the focus is at the list of items, an item that the words settle SHALL show a tick and keep its size and its place, and SHALL fold once they are elsewhere. A pointer that only rests there while the person types SHALL NOT hold it back.
+While a finger, the pointer or the focus is at the list of items, an item that the words settle SHALL show a tick and keep its size and its place, and SHALL fold once they are elsewhere. An item that later words open again SHALL stay folded there and say that it is open again, and SHALL open once they are elsewhere, or when the person presses it. A pointer that only rests there while the person types SHALL NOT hold it back.
 
-A card that the words closed SHALL stay in the window where the person is still busy with it: while something typed or chosen there was not sent, while they speak to it, and while one of its menus is open. Done SHALL let it go. What the person types meanwhile SHALL stay, with the caret in its field.
+A card that the words closed SHALL stay in the window where the person is still busy with it: while something typed or chosen there was not sent, while something that they wrote to it is being read, while they speak to it, and while one of its menus is open. Done SHALL let it go. What the person types or chooses meanwhile SHALL stay, with the caret in its field.
 
 #### Scenario: A finger on an item
 - **WHEN** the plan answers while the person's finger rests on the list of items
 - **THEN** the settled items show a tick and nothing moves below the finger, and they fold after it has lifted
+
+#### Scenario: A question back below the pointer
+- **WHEN** the person asks something back about an item that their words had settled, and the pointer is at the list when the plan has read it
+- **THEN** nothing below the pointer moves and the item says "Open again", and it opens after the pointer has left, or at a press
 
 #### Scenario: Writing on
 - **WHEN** the words close the card while the person already types more
@@ -79,6 +83,10 @@ A card that the words closed SHALL stay in the window where the person is still 
 #### Scenario: A choice that was made meanwhile
 - **WHEN** the person has pressed a choice for an item, and their earlier words settle that item before they send it
 - **THEN** the choice stays, the card says that it takes the place of the words, and it goes out when they press Send
+
+#### Scenario: A question back on a card that just closed
+- **WHEN** the words close the card while the person types on, and what they send then asks something back
+- **THEN** the card stays, says that the answer is being read, and the item that they ask about opens again on it
 
 ### Requirement: A Repeated Ask Stays Closed
 When the agent repeats a settled item in a message that it wrote before it had read the person's answer, that item SHALL stay closed. It SHALL come back when the agent asks for it again after it had read the answer, and when the answer never reaches the agent, because it was taken out of T3's queue or failed there.
