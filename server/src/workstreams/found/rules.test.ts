@@ -685,8 +685,8 @@ describe('groups', () => {
 
   it('file loose threads and places of a client with their group also without a sure row for that account', () => {
     const given = facts({
-      machines: [machine('Studio', [project('home', 'home', 'danareyes/home'), project('all', 'fabrikam-labs', 'fabrikam-labs/fabrikam-labs'), project('shop', 'shop', 'contoso/shop')], [
-        thread('home', 'Fabrikam: Booking', { made: 20, issues: ['BK-1'] }), thread('home', 'Fabrikam: Wiki', { made: 20, issues: ['WK-1'] }),
+      machines: [machine('Studio', [project('app', 'app', 'fl-care/app'), project('wiki', 'wiki', 'fl-care/wiki'), project('all', 'fl-care', 'fl-care/fl-care'), project('shop', 'shop', 'contoso/shop')], [
+        thread('app', 'Fabrikam: Booking', { made: 20, issues: ['BK-1'] }), thread('wiki', 'Fabrikam: Wiki', { made: 20, issues: ['WK-1'] }),
         thread('all', 'Why is it so slow?', { id: 'loose' }), thread('shop', 'Lamps', { made: 20, pinned: true }),
       ])],
       board: [row('plane:planeProjects', 'Booking', null, [['BK-1', 'Book it']]), row('plane:planeProjects', 'Wiki', null, [['WK-1', 'Write it']])],
@@ -694,7 +694,7 @@ describe('groups', () => {
     const { groups, homes } = sortByRules(given);
     const fabrikam = groups.find(({ name }) => name === 'Fabrikam')!;
     expect(fabrikam.threads).toEqual(['Studio:loose']);
-    expect(homes.get('repository:github.com/fabrikam-labs/fabrikam-labs')).toBe(fabrikam.key);
+    expect(homes.get('repository:github.com/fl-care/fl-care')).toBe(fabrikam.key);
   });
 
   it('keep a loose thread of a client out of Personal in a folder whose only row is private', () => {
@@ -734,16 +734,16 @@ describe('groups', () => {
   });
 
   it('need more than half of an owner\'s rows and a known login to take an unlabelled group for theirs', () => {
-    const withGroup = (threads: Parameters<typeof machine>[2], more: Partial<WorkFacts> = {}) =>
-      groupsOf({ app: 'fabrikam-labs/app' }, threads, ['fabrikam-labs/site'], more);
-    // 2 of 4 in Autumn is half, not more than half, so Site stays in Personal.
-    expect(withGroup([...['Bells', 'Locks'].map((name) => thread('app', name, { made: 20, group: 'Autumn' })), thread('app', 'Hinges', { made: 20, group: 'Winter' })]))
-      .toEqual({ Autumn: ['Bells', 'Locks'], Personal: ['Lamps', 'Site'], Winter: ['Hinges'] });
-    // 3 of 5 is more than half, so Site joins Autumn.
-    expect(withGroup([...['Bells', 'Locks', 'Keys'].map((name) => thread('app', name, { made: 20, group: 'Autumn' })), thread('app', 'Hinges', { made: 20, group: 'Winter' })]))
-      .toEqual({ Autumn: ['Bells', 'Keys', 'Locks', 'Site'], Personal: ['Lamps'], Winter: ['Hinges'] });
+    const withGroup = (threads: Parameters<typeof machine>[2], silent: string[], more: Partial<WorkFacts> = {}) =>
+      groupsOf({ app: 'fabrikam-labs/app' }, threads, silent, more);
+    // 2 of 4 in Autumn is half, not more than half, so Keys and Site stay in Personal.
+    expect(withGroup(['Bells', 'Locks'].map((name) => thread('app', name, { made: 20, group: 'Autumn' })), ['fabrikam-labs/keys', 'fabrikam-labs/site']))
+      .toEqual({ Autumn: ['Bells', 'Locks'], Personal: ['Keys', 'Lamps', 'Site'] });
+    // 3 of 5 is more than half, so Keys and Site join Autumn.
+    expect(withGroup(['Bells', 'Locks', 'Hinges'].map((name) => thread('app', name, { made: 20, group: 'Autumn' })), ['fabrikam-labs/keys', 'fabrikam-labs/site']))
+      .toEqual({ Autumn: ['Bells', 'Hinges', 'Keys', 'Locks', 'Site'], Personal: ['Lamps'] });
     // Even 3 of 4 does not move Site while nobody knows the person's login.
-    expect(withGroup(['Bells', 'Locks', 'Keys'].map((name) => thread('app', name, { made: 20, group: 'Hobby' })), { me: { names: ['Dana Reyes'], logins: [], isUnsure: true } }))
+    expect(withGroup(['Bells', 'Locks', 'Keys'].map((name) => thread('app', name, { made: 20, group: 'Hobby' })), ['fabrikam-labs/site'], { me: { names: ['Dana Reyes'], logins: [], isUnsure: true } }))
       .toEqual({ Hobby: ['Bells', 'Keys', 'Locks'], Personal: ['Lamps', 'Site'] });
   });
 

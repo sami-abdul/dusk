@@ -300,12 +300,12 @@ describe('the list', () => {
     await look(first);
     expect(names(first)).toEqual({ 'Acme: Launch': ['Security'], Fabrikam: ['Website'], Contoso: ['Website'] });
     // Pretend an earlier version had stored the long name with the group in front, kept across an automatic look.
+    first.stop();
     const { list: raw } = store.db.prepare('SELECT list FROM work_list').get() as { list: string };
     const stored = JSON.parse(raw);
     stored.workstreams = stored.workstreams.map((one: { name: string; threads: string[]; places: unknown[] }) =>
       (one.name === 'Security' ? { ...one, name: 'Acme: Launch security', given: { own: { threads: one.threads, places: one.places } } } : one));
     store.db.prepare('UPDATE work_list SET list = ?').run(JSON.stringify(stored));
-    first.stop();
     freeze();
     const again = start(from, { config: { workspaces } });
     again.start();
