@@ -63,7 +63,7 @@ it('shows a change at once, keeps it once the server has answered, and takes it 
   expect(notes).toEqual([{ title: '“Online shop” moved to Lumen', refused: false, undo: expect.any(Function) }]);
 
   undone.mockResolvedValue(list);
-  await act(async () => notes[0]!.undo!());
+  await act(async () => expect(await notes[0]!.undo!()).toBeNull());
   await settle();
   expect([undone.mock.calls, groupOfShop(), back.mock.calls.length, notes.at(-1)]).toEqual([[['token']], 'north', 1, null]);
   // There is nothing left to take back
@@ -148,8 +148,10 @@ it('takes a change back before the next one goes out, however fast the person is
 it('can take a change back later when the server did not answer the first time', async () => {
   sent.mockResolvedValue({ ...inLumen, undo: 'token' });
   await act(async () => void (await view.now().make(moveWork(shop, lumen))));
-  undone.mockRejectedValueOnce(new Error('Failed to fetch')).mockResolvedValue(list);
-  await act(async () => void view.now().undo());
+  const lost = new Error('Failed to fetch');
+  undone.mockRejectedValueOnce(lost).mockResolvedValue(list);
+  // Whoever pressed it can wait for how it went
+  await act(async () => expect(await notes.at(-1)!.undo!()).toBe(lost));
   await settle();
   expect(notes.at(-1)).toMatchObject({ refused: true, undo: expect.any(Function) });
   await act(async () => expect(view.now().undo()).toBe(true));
