@@ -5281,7 +5281,7 @@ export function theirAsk(words: PersonsWords, { at, ask }: AskedAt, others: read
     const later = named.filter((one) => one.at > at && asksFor(one.ask).join('\n') !== asksFor(ask).join('\n')).at(-1);
     return later ? { ...words, after: later.ask } : { ...words, isForIt: true };
   }
-  if (named.length) return { ...words, to: named.at(-1)!.ask, isElsewhere: true };
+  if (named.length || sentFor) return { ...words, to: named.at(-1)?.ask, isElsewhere: true };
   const last = known.filter((one) => one.at > at).at(-1);
   return last ? { ...words, after: last.ask } : words;
 }
