@@ -679,14 +679,13 @@ it('keeps an ask put off when the words begin with a move and the plan finds non
   }
 });
 
-it.each(['isElsewhere', 'after'] as const)('keeps an ask put off by words that may move something of it, and takes no answer from them: %s', (by) => {
+it('keeps an ask put off by words that may move something of it, and takes no answer from them', () => {
   const { answers, asked, file } = reader();
   const card = file('ask-1');
-  const other = by === 'after' ? { after: askCard({ askMessageId: 'ask-2', askCreatedAt: '2026-12-01T09:05:00.000Z', items: [item('Cancel the hall?'), item('Fish or pasta?')] }) } : { isElsewhere: true as const };
   const text = '1. yes\n2. Move to Tuesday next week.';
-  expect(answers.look(card, [wrote(text, other)])).toMatchObject({ answered: null, closed: null, keepsOpen: false });
+  expect(answers.look(card, [wrote(text, { isElsewhere: true })])).toMatchObject({ answered: null, closed: null, keepsOpen: false });
   expect(answers.isPutOff(card)).toBe(false);
-  const words = wrote(text, { ...other, isMaybe: true });
+  const words = wrote(text, { isElsewhere: true, isMaybe: true });
   for (let i = 0; i < 2; i += 1) expect(answers.look(card, [words])).toMatchObject({ answered: null, closed: null, keepsOpen: true, words: new Map([[words.messageId, 'read']]) });
   expect(answers.isPutOff(card)).toBe(true);
   expect(asked).toEqual([]);

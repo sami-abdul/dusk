@@ -26,7 +26,7 @@ export interface PersonsWords {
   isElsewhere?: true;
   /** They say that they are for the ask at hand, or went out from its card. What the agent asked since does not matter then. */
   isForIt?: true;
-  /** They count for another ask, or for none, and what they move can be of the ask at hand all the same. So that one stays. */
+  /** They count for another ask, or for none, and can be meant for the ask at hand all the same. So that one stays when they move something. */
   isMaybe?: true;
 }
 

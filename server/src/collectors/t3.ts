@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import { movesAway } from '@dusk/shared/moves';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
-import { numberedAnswers, quotedAbove } from '../answers/numbered.js';
+import { numberedAnswers } from '../answers/numbered.js';
 import { ownWords } from '../answers/question.js';
 import type { AnswerReader, OpenAsk, PersonsWords, WordsRead } from '../answers/reader.js';
 import {
@@ -5173,46 +5173,45 @@ export interface AskedAt {
 
 /**
  * A person's words with the ask that they had in front of them, when it is another one than the ask at hand. `others` are all other
- * asks of the thread that are known. Words from a card are for its ask, `sentFor`. The inbox on another computer says in the line
- * above the words which ask they are for, and words whose line fits none that is known are for none of them. All others are for what
- * the agent asked last by then: `to` from before the one at hand, `after` from after it. What it asked in passing is that only for
- * lines with its numbers, and `beside` tells it what else waited.
+ * asks of the thread that are known. Words from a card are for its ask, `sentFor`. The inbox on another computer quotes above the
+ * words what its card is called, or one of its items. Nobody can tell which ask is meant when several have that and differ, so the
+ * words are for none of them then, as they are when none has it. All others are for what the agent asked last by then.
  */
 export function theirAsk(words: PersonsWords, asked: AskedAt, others: readonly AskedAt[], sentFor?: string | null): PersonsWords {
-  const { at, ask, isInPassing } = asked;
+  const { at, ask } = asked;
   const writtenAt = Date.parse(words.at);
+  const isEarlier = writtenAt < at;
   const known = others.filter((one) => one.at <= writtenAt).sort((a, b) => a.at - b.at);
   const line = sentFor ? undefined : /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i.exec(words.text)?.[1];
-  const says = (what: string) => isQuoteOf(line!, what);
-  // An item that the line has goes before a card of that name.
-  const fit = (one: OpenAsk): number => {
-    if (sentFor) return one.askMessageId === sentFor ? 1 : 0;
-    if (line === undefined || !asksOf(one).some(says)) return 0;
-    const { items, name } = quotedAbove(one, words.text);
-    return items.some(says) ? 2 : name.some(says) ? 1 : 0;
-  };
-  const isEarlier = writtenAt < at;
-  const fits = known.map((one) => fit(one.ask));
-  const own = isEarlier ? 0 : fit(ask);
-  const best = Math.max(1, own, ...fits);
-  const named = known.filter((_, i) => fits[i] === best);
-  const isSaid = Boolean(sentFor) || line !== undefined;
+  if (!sentFor && line === undefined) return withLastAsked(words, asked, known);
+  const isMeant = (one: OpenAsk) => (sentFor ? one.askMessageId === sentFor : asksOf(one).some((what) => isQuoteOf(line!, what)));
+  const isOwn = !isEarlier && isMeant(ask);
+  const meant = [...known.map((one) => one.ask).filter(isMeant), ...(isOwn ? [ask] : [])];
+  // An agent can ask the same once more, and then the latest is meant.
+  const isClear = Boolean(sentFor) || new Set(meant.map((one) => asksOf(one).join('\n'))).size === 1;
+  if (isOwn && isClear) return { ...words, isForIt: true };
+  const to = isClear ? meant.at(-1) : undefined;
+  if (isEarlier) return to ? { ...words, to } : words;
+  // What they move stays in each ask that may be meant, also where the line only begins like it.
+  const isMaybe = !to && line !== undefined && movesAway(ownWords(words.text)) && (isOwn || doesHeaderName(line, asksOf(ask)));
+  return { ...words, to, isElsewhere: true, ...(isMaybe ? { isMaybe } : {}) };
+}
+
+/**
+ * Words that name no ask, with the one that the agent asked last by then: `to` from before the one at hand, `after` from after it.
+ * What it asked in passing is that only for lines with its numbers, and `beside` tells it what else waited.
+ */
+function withLastAsked(words: PersonsWords, asked: AskedAt, known: readonly AskedAt[]): PersonsWords {
+  const { at, isInPassing } = asked;
+  const writtenAt = Date.parse(words.at);
   const hasNumbers = (one: AskedAt) => numberedAnswers(one.ask, words.text, words.at) !== null;
-  const isMeant = (one: AskedAt) => !one.isInPassing || hasNumbers(one);
-  if (isEarlier) {
-    const before = isSaid ? named.at(-1) : known.findLast(isMeant) ?? known.at(-1);
+  const isFor = (one: AskedAt) => !one.isInPassing || hasNumbers(one);
+  if (writtenAt < at) {
+    const before = known.findLast(isFor) ?? known.at(-1);
     return before ? { ...words, to: before.ask } : words;
   }
-  // What they move stays in each ask that they may mean, also where the line only begins like it.
-  const isMaybe = line !== undefined && movesAway(ownWords(words.text)) && doesHeaderName(line, asksOf(ask)) ? { isMaybe: true as const } : {};
-  if (own === best) {
-    // An agent can ask the same once more. Of two asks that fit alike, the later one is meant.
-    const later = named.filter((one) => one.at > at && asksOf(one.ask).join('\n') !== asksOf(ask).join('\n')).at(-1);
-    return later ? { ...words, after: later.ask, ...isMaybe } : { ...words, isForIt: true };
-  }
-  if (isSaid) return { ...words, to: named.at(-1)?.ask, isElsewhere: true, ...isMaybe };
   const later = known.filter((one) => one.at > at);
-  const last = later.findLast(isMeant) ?? (isInPassing ? later.at(-1) : undefined);
+  const last = later.findLast(isFor) ?? (isInPassing ? later.at(-1) : undefined);
   const stopped = isInPassing ? known.findLast((one) => one.at < at && !one.isInPassing) : undefined;
   const beside = stopped?.waitedAt?.(writtenAt) ? stopped : undefined;
   // What the agent stopped for and what it asked in passing wait side by side, and lines with numbers answer one of them.
