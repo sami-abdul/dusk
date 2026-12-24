@@ -486,7 +486,7 @@ describe('free-text replies while T3 is waiting for input', () => {
       const stale = await reply(change === 'count' ? [] : original);
       expect(stale.statusCode).toBe(409);
       expect(stale.json()).toEqual({
-        error: 'The ask or proposed action changed. Refresh and review before replying.',
+        error: 'This question changed meanwhile. Look at it again before you send.',
         dispatchFailedBeforeDelivery: true,
       });
       expect(send).not.toHaveBeenCalled();

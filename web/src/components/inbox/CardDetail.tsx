@@ -1272,7 +1272,7 @@ export function CardDetail({
         )}
       </div>
 
-      {away && (timeline.error || (open && away.missed)) ? (
+      {away && (timeline.error || open) ? (
         <MachineAway away={away} answers={open && linked && !elsewhere && !source?.readOnly} nowMs={nowMs} />
       ) : timeline.error && (
         <div

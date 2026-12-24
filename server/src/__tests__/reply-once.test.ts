@@ -390,7 +390,7 @@ describe('An answer to a card of this device is one message in T3', () => {
 
   it('takes no default that changed while T3 was asked about the first try', async () => {
     for (const [next, answer, said] of [
-      ['command lost', { status: 409, mayHaveArrived: true, error: expect.stringContaining('The ask changed') }, []],
+      ['command lost', { status: 409, mayHaveArrived: true, error: expect.stringContaining('This question changed') }, []],
       ['answer lost', { status: 200, ok: true, askSuperseded: true }, ['Go with your default: use blue']],
     ] as const) {
       const { t3, inbox, card, status } = await laptop({ recommendedDefault: 'use blue', reversibleDefault: true });

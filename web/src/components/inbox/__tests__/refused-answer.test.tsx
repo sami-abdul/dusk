@@ -7,8 +7,10 @@ import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
 import { PromptComposer } from '@/components/composer/PromptComposer';
 import { clearAllCardOutboxes, getCardOutboxItems, resetOutboxMemoryForTest } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
+import { DecisionRow } from '@/components/decision/DecisionRow';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { byType, mount, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { api, ApiError } from '@/lib/api';
 import { clearAllScopedDrafts } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
@@ -98,6 +100,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  await unmountAll();
   await leave();
   clearAllCardOutboxes();
   clearAllScopedDrafts();
@@ -105,7 +108,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const MOVED = 'The ask changed or closed before dispatch. Refresh first.';
+const MOVED = 'This question changed or was closed meanwhile. Look at it again before you send.';
 
 describe('an answer that the server refuses', () => {
   it('stays with the person when the agent asked again meanwhile', async () => {
@@ -208,7 +211,7 @@ describe('an answer that the server refuses', () => {
     await act(async () => void (await composer().submit()));
     expect(composer().unconfirmed).not.toBeNull();
     expect(composer().note).toBe('');
-    reply.mockRejectedValueOnce(new ApiError('This card updated with a newer ask.', 409, true, true));
+    reply.mockRejectedValueOnce(new ApiError('The agent asks something new on this card. Look at it before you send.', 409, true, true));
     vi.spyOn(api, 'getSnapshot').mockResolvedValue(snapshotOf(asked('ask-a', [])));
     await act(async () => composer().retryUnconfirmed());
     expect(reply).toHaveBeenCalledTimes(2);
@@ -224,7 +227,8 @@ describe('the default of the only question, taken at one press', () => {
 
   const one = asked('ask-a', [question('Which colour for the header?', 1)]);
   const TAKES = [{
-    index: 0, choice: 'default' as const, expectedDefaultAction: 'Keep it', expectedAsk: 'Which colour for the header?', expectedPriorAnsweredAt: null,
+    index: 0, choice: 'default' as const, expectedDefaultAction: 'Keep it', expectedAsk: 'Which colour for the header?', expectedContext: '',
+    expectedPriorAnsweredAt: null,
   }];
   /** Presses the button. What it says at the end stands in `says`, and is empty as long as the answer is on its way. */
   async function take() {
@@ -253,6 +257,14 @@ describe('the default of the only question, taken at one press', () => {
     expect([press.says, getCardOutboxItems('card-1').map(({ delivery }) => delivery)]).toEqual(['', ['sending']]);
     await answers[0].takes();
     expect([press.says, ids().length]).toEqual(['Sent', 1]);
+  });
+
+  it('names all that the person saw of the question, since the server refuses it without that once the agent changed the words', async () => {
+    server();
+    await open({ ...one, items: [{ ...one.items[0], context: 'The shop opens in spring.' }] });
+    const panel = await mount(() => DecisionPanel(questions()));
+    await act(async () => void (byType(panel.view(), DecisionRow).onTake as () => Promise<void>)());
+    expect(vi.mocked(api.decideCard).mock.calls[0][1].decisions).toEqual([{ ...TAKES[0], expectedContext: 'The shop opens in spring.' }]);
   });
 
   it('goes out once however often it is pressed after it failed', async () => {

@@ -66,8 +66,9 @@ function linkedMessages(card: InboxCard): Message[] {
 /** What the agent gets of some answers. */
 const said = (answers: DecisionSelection[]) => JSON.stringify(answers.map(({ index, choice, overrideText }) => [index, choice, overrideText]));
 /** What their questions were when they were given. */
-const given = (answers: DecisionSelection[]) =>
-  JSON.stringify(answers.map(({ expectedAsk, expectedDefaultAction, expectedPriorAnsweredAt }) => [expectedAsk, expectedDefaultAction, expectedPriorAnsweredAt]));
+const given = (answers: DecisionSelection[]) => JSON.stringify(answers.map(
+  ({ expectedAsk, expectedContext, expectedDefaultAction, expectedPriorAnsweredAt }) => [expectedAsk, expectedContext, expectedDefaultAction, expectedPriorAnsweredAt]
+));
 
 /**
  * Sends answers at one press, for a button that then says "Sent". It ends once they are out, or with the word for

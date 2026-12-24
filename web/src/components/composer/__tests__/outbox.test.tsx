@@ -173,8 +173,8 @@ describe('answers on their way', () => {
 });
 
 describe('The default, taken at one press', () => {
-  const take = (expectedPriorAnsweredAt: string | null = null) => on(() =>
-    pane.sendAtOnce([{ index: 0, choice: 'default', expectedDefaultAction: 'Blue', expectedAsk: 'Red or blue?', expectedPriorAnsweredAt }]));
+  const take = (expectedPriorAnsweredAt: string | null = null, expectedContext = '') => on(() =>
+    pane.sendAtOnce([{ index: 0, choice: 'default', expectedDefaultAction: 'Blue', expectedAsk: 'Red or blue?', expectedContext, expectedPriorAnsweredAt }]));
   const stop = (more: Partial<Outgoing> = {}) => on(() => change(outgoing()[0].id, (message) => ({ ...message, stopped: true, ...more })));
   const row = () => pane.decision.rows[0].answered?.onItsWay;
 
@@ -198,15 +198,18 @@ describe('The default, taken at one press', () => {
   });
 
   // The server refuses it for good then, so the same message must not go out again and again.
-  it('is a new message once its question was answered elsewhere, unless words of the person go with the old one', async () => {
+  it('is a new message once its question was answered or changed elsewhere, unless words of the person go with the old one', async () => {
     const since = '2026-12-20T02:00:00.000Z';
     await show(one());
     await take();
-    const [{ id }] = outgoing();
-    await stop();
-    expect(await take(since)).toBeUndefined();
-    expect(outgoing()).toMatchObject([{ request: { options: { decisions: [{ choice: 'default', expectedPriorAnsweredAt: since }] } } }]);
-    expect(outgoing()[0].id).not.toBe(id);
+    const ids = [outgoing()[0].id];
+    for (const [expectedPriorAnsweredAt, expectedContext] of [[null, 'For the shop.'], [since, '']] as const) {
+      await stop();
+      expect(await take(expectedPriorAnsweredAt, expectedContext)).toBeUndefined();
+      expect(outgoing()).toMatchObject([{ request: { options: { decisions: [{ choice: 'default', expectedPriorAnsweredAt, expectedContext }] } } }]);
+      ids.push(outgoing()[0].id);
+    }
+    expect(new Set(ids).size).toBe(3);
     await edit(outgoing()[0]);
     await write('And tell Dana.');
     await press();

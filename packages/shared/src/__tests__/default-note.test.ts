@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { proposedDefaultAction, readDefaultNote } from '../index.js';
+import { proposedDefaultAction, readDefaultNote, stepAsksForWords } from '../index.js';
 
 describe('what a default says when it proposes no action', () => {
   it.each([
@@ -57,5 +57,31 @@ describe('what a default says when it proposes no action', () => {
   ])('leaves the proposal "%s" alone', (line) => {
     expect(proposedDefaultAction(line)).toBe(line);
     expect(readDefaultNote(line)).toBeNull();
+  });
+});
+
+describe('a step that only the person can do', () => {
+  it.each([
+    'Sign in to the registrar', 'Can you sign in to the registry?', 'You need to sign in to AWS', 'Complete the OAuth consent',
+    '**Sign in to AWS**: run `aws sso login` on the laptop', 'Run `gh auth login` or open the link below',
+    "Sign in to the registry and let me know when you're done", 'Tell me when you are signed in',
+    'Enter the device code ABCD-1234 at https://example.com/device', 'Open the page and enter the code below.',
+    'Go to https://example.com/device, then enter the code here: ABCD-1234', 'Enter your password in the window that opened',
+    'Set the NPM_TOKEN secret in the repository settings', 'Provide access to the staging database',
+    'Give the bot access to the repository', 'Give me write access to the repository', 'Send me an invite to the workspace',
+    'Send Dana the link', 'Share the link with Dana', 'Send the email to the client',
+  ])('is done or not: "%s"', (ask) => {
+    expect(stepAsksForWords(ask)).toBe(false);
+  });
+
+  it.each([
+    'What is the 6-digit code from your authenticator app?', 'Which account should I sign in with?', 'The code from your phone?',
+    'Do you have access to the bank account?', 'Should I send the email to the client?', 'Would you like me to sign in with the shop account?',
+    'Send me the verification code', 'Could you send me the code?', 'Send the code to me', 'Sign in and send me the code it shows',
+    'Give me the API key for the payments sandbox', 'Give me the access key for the bucket', 'Please provide the API key', 'Provide AWS access keys',
+    'Reply with the code', 'I need the OTP from your phone', 'Let me know which account to use', 'Sign in to the registry. Then tell me the account name.',
+    'Enter the one-time code here', 'Paste the code from the login page in this thread', 'Open the link, sign in, then paste the code below.',
+  ])('ends with words for the agent: "%s"', (ask) => {
+    expect(stepAsksForWords(ask)).toBe(true);
   });
 });

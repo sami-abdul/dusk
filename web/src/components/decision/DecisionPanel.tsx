@@ -24,6 +24,7 @@ import {
   isPending,
   outcomeWords,
   rowAskText,
+  rowContextText,
   rowDefaultAction,
   rowDraftStaleReason,
   rowRevision,
@@ -256,11 +257,14 @@ export function DecisionPanel({
           : rowDefaultAction(row);
       const expectedAsk =
         entry?.baseAsk !== undefined ? entry.baseAsk : rowAskText(row);
+      const expectedContext =
+        entry?.baseContext !== undefined ? entry.baseContext : rowContextText(row);
       return {
         index: row.index,
         choice: 'default',
         expectedDefaultAction,
         expectedAsk,
+        expectedContext,
         expectedPriorAnsweredAt,
       };
     });

@@ -159,6 +159,11 @@ describe('row models', () => {
     const { selections } = buildSelections([signIn], { ...emptyDraft('msg_1'), rows: { '0': { choice: 'done', text: '' } } });
     expect(previewReply([signIn], selections)).toBe('I did it.');
     expect(willResolve([signIn], selections)).toBe(true);
+    // A step stays one when it is asked as a question. One that ends with words for the agent has only words as its answer.
+    const open = { defaultAction: '', hasDefault: false, reversible: false, sensitive: true };
+    expect(rowOf('Can you sign in to the registry?', open).accept).toBe('done');
+    const code = rowOf('Sign in to the registry and send me the code it shows', open);
+    expect(choicesFor(code).map((choice) => choiceLabel(choice, code))).toEqual(['Answer', 'Not now']);
   });
 
   it('calls every choice by what it does on this question', () => {

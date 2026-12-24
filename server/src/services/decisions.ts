@@ -212,7 +212,7 @@ export function validateAndComposeDecisions(
     return {
       ok: false,
       status: 409,
-      error: 'This card updated with a newer ask; refresh and review before confirming.',
+      error: 'The agent asks something new on this card. Look at it before you send.',
     };
   }
 

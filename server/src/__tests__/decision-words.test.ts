@@ -14,6 +14,19 @@ const sent = (kind: InboxCard['kind'], asks: string[], decisions: DecisionSelect
   return composed.message;
 };
 
+it('takes the default of a question that the agent changed only with all that the person saw of it', () => {
+  const card = {
+    id: 'card', kind: 'decision', askMessageId: 'ask', items: [{ ...item('How many retries?'), context: 'The registry is slow.' }], metadata: { changedItemIndices: [0] },
+  } as unknown as InboxCard;
+  const saw = { expectedDefaultAction: 'Use two retries', expectedAsk: 'How many retries?', expectedPriorAnsweredAt: null };
+  const answer = (more: Partial<DecisionSelectionInput>) =>
+    validateAndComposeDecisions(card, { expectedAskMessageId: 'ask', decisions: [{ index: 0, choice: 'default', ...saw, ...more }] }, '');
+  expect(answer({ expectedContext: 'The registry is slow.' })).toMatchObject({ ok: true, message: 'Go with your default: Use two retries' });
+  for (const stale of [{}, { expectedContext: '' }]) {
+    expect(answer(stale)).toEqual({ ok: false, status: 409, error: 'Question 1 changed meanwhile. Look at it again before you send.' });
+  }
+});
+
 describe('the words of an answer, read in the thread by another Dusk', () => {
   it('"Not now" leaves the question open', () => {
     const one = sent('decision', ['How many retries?'], [{ index: 0, choice: 'hold' }]);

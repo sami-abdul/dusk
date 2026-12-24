@@ -10,7 +10,7 @@ export interface AwayMachine {
   name: string;
   /** Missing until the server says how the machine stands. */
   machine?: MachineHealth;
-  /** It has been away for longer than a T3 that starts again, so it is worth a word by itself. */
+  /** It has been away for longer than a T3 that starts again, so the list says it too. */
   missed: boolean;
 }
 

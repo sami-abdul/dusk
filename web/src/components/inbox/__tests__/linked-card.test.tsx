@@ -368,7 +368,7 @@ describe('the card of a paired machine', () => {
     expect(askOf(html)[0]).toContain('The shop has two shades of blue.');
   });
 
-  it('says since when its machine is out of reach and what becomes of an answer, once that is more than a short break', () => {
+  it('says at once since when its machine is out of reach and what becomes of an answer', () => {
     const wide = window.matchMedia;
     const t3 = t3State();
     const notice = (change: Partial<MachineHealth>, source: Partial<Source> = {}) => {
@@ -379,12 +379,13 @@ describe('the card of a paired machine', () => {
     };
     for (const phone of [false, true]) {
       window.matchMedia = ((query: string) => ({ ...wide(query), matches: phone && query === PHONE_QUERY })) as typeof window.matchMedia;
-      expect(notice({ silent: false, lastSuccessAt: at(29) })).toBeNull();
-      expect(notice({ silent: true, lastSuccessAt: at(12) })).toMatch(/^Studio has been out of reach since \d\d:12\. An answer waits here and goes out by itself once it is back\.$/);
+      for (const silent of [false, true]) expect(notice({ silent, lastSuccessAt: at(12) })).toMatch(/^Studio has been out of reach since \d\d:12\. An answer waits here and goes out by itself once it is back\.$/);
       expect(notice({ silent: true })).toBe('Studio cannot be reached right now. An answer waits here and goes out by itself once it is back.');
       // No answer is taken here for a machine that may only be read, and none can go out before the person signs in again.
       expect(notice({ silent: true }, { readOnly: true })).toBe('Studio cannot be reached right now.');
       expect(notice({ state: 'refused', silent: true })).toBe('Studio has to be connected again before it takes an answer. Connect it again');
+      // Nothing is asked on a closed card, so nobody has to know.
+      expect(markup(linkedCard({ status: 'done' }, { stale: true }), { onBack() {} })).not.toContain('data-machine-away');
     }
   });
 

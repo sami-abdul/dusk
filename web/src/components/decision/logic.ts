@@ -6,6 +6,7 @@ import {
   proposedDefaultAction,
   readDefaultNote,
   requiresExplicitAnswer,
+  stepAsksForWords,
   type DefaultNote,
 } from '@dusk/shared';
 
@@ -229,9 +230,10 @@ function describeItem(
   const defaultAction = item.hasDefault ? proposedDefaultAction(item.defaultAction) : '';
   const hasDefault = Boolean(defaultAction);
   const reversible = hasDefault && item.reversible;
-  const requiresAnswer = (!hasDefault && requiresExplicitAnswer(item.ask)) || isImplicitReferenceApproval(item.ask);
   const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
+  const wantsWords = sensitive ? stepAsksForWords : requiresExplicitAnswer;
+  const requiresAnswer = (!hasDefault && wantsWords(item.ask)) || isImplicitReferenceApproval(item.ask);
   const safe = reversible && !humanAction && !card.metadata?.t3RuntimeRequest;
   const accept = requiresAnswer ? null : sensitive ? 'done' : safe ? 'default' : 'approve';
   return {

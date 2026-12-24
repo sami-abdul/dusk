@@ -235,3 +235,34 @@ export function requiresExplicitAnswer(ask: string): boolean {
   // Allow bare Approve only when the ask reads as a yes/no permission or concrete authorization.
   return !mainClauses.some((clause) => YES_NO_OR_ACTION_ALLOWLIST_RE.test(clause));
 }
+
+/** A step put as a question. "Would you like me to …?" is a real one. */
+const POLITE_STEP = /^(?:(?:please|kindly)\s+)*(?:can|could|would|will)\s+you\b(?!\s+(?:like|want|prefer|rather)\b)/i;
+/** What a person can hand over as text. */
+const HANDED_OVER = '(?:codes?|otp|pin|passcode|passwords?|keys?|tokens?|secrets?|credentials?|ids?|numbers?|address|links?|urls?)';
+const WANTS_WORDS = [
+  // Told or given to the agent, and not "tell me when you are in" or "give me access".
+  /\b(?:tell|give|send|show|forward)\s+(?:me|us)\s+(?!(?:when|once|if|after|that)\b|(?:[\w-]+\s+){0,3}(?:access(?!\s+(?:key|token|code))|permissions?|rights|role|invit\w+)\b)/i,
+  /\blet\s+(?:me|us)\s+know\s+(?:which|what|who|where|how|the|your)\b/i,
+  // Written into the conversation. A code to "enter here: https://…" or to "enter below" goes elsewhere.
+  /\b(?:paste|type|share|enter|provide|send|post|reply)\b.{0,200}\b(?:here(?!\s*:)|in\s+(?:this|the)\s+(?:chat|thread|card|reply)\b)/i,
+  /\b(?:paste|reply)\b.{0,200}\bbelow[.!]*$/i,
+  // Something to hand over, and nobody else named who gets it.
+  new RegExp(
+    `^(?:paste|share|provide|supply|specify|send|reply\\s+with)\\s+(?:(?:the|your|an?|any|that|this|its)\\s+)?(?:(?!(?:the|your|an?)\\b)[\\w-]+\\s+){0,3}${HANDED_OVER}\\b(?!.*\\s(?:at|into|on|in|via|(?:to|with)(?!\\s+(?:me|us)\\b))\\s)`,
+    'i'
+  ),
+  new RegExp(`^(?:(?:i|we)\\s+(?:still\\s+|also\\s+)?)?need\\s+(?:the|your|an?)\\s+(?:[\\w-]+\\s+){0,4}${HANDED_OVER}\\b`, 'i'),
+];
+
+/**
+ * Whether a step that only the person can do, such as a sign-in, ends with words for the agent: a code, a key or an
+ * answer. "I did it" says nothing then. False where the text leaves it open, since an answer can always be written too.
+ */
+export function stepAsksForWords(ask: string): boolean {
+  const sentences = ask.trim().replace(/^[\s>*#_`-]+/, '').replace(/\s+/g, ' ').split(/(?<=[.!?;])\s+/);
+  return sentences.some((sentence) =>
+    (sentence.endsWith('?') && !POLITE_STEP.test(sentence)) ||
+    sentence.split(/\s*,\s+(?:(?:and|then)\s+)*|\s+(?:and|then)\s+(?:then\s+)?/i)
+      .some((part) => WANTS_WORDS.some((wanted) => wanted.test(part.replace(POLITE_REQUEST_PREFIX, '')))));
+}
