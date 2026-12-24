@@ -341,7 +341,10 @@ export interface ThreadMessageItem {
   dispatchedCardId?: string | null;
   dispatchedAskMessageId?: string | null;
   dispatchedRequestId?: string | null;
+  /** Its place in the conversation. For what a person wrote that is when the agent began with it. */
   createdAt: string;
+  /** When it was written, if that was before then. */
+  writtenAt?: string;
   text: string;
   truncated?: boolean;
   /** Only for one message with its whole text: a hash of it, to tell whether a card's question has the same words. */

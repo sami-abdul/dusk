@@ -457,6 +457,9 @@ function extractDispatchedMessageId(stdout: string): string | null {
   return null;
 }
 
+/** When a message was written, which for one that waited is before its place in the conversation. */
+const writtenMs = (m: ThreadMessageItem) => Date.parse(m.writtenAt ?? m.createdAt);
+
 /** Says which messages on a page the person sent from here. Calls `missing` when earlier ones it needs cannot be read. */
 async function attributeTimelinePage(
   config: RuntimeConfig, threadId: string, page: ThreadMessageItem[], limit: number, receipts: DispatchedReplyRecord[],
@@ -466,7 +469,7 @@ async function attributeTimelinePage(
   const exactIds = new Set(receipts.map((r) => r.messageId).filter(Boolean));
   const hashes = new Set(page.filter((m) => m.role === 'user' && m.createdBy === 'agent' && !exactIds.has(m.id))
     .map((m) => hashReplyText(m.text)));
-  const firstMs = Date.parse(page[0].createdAt);
+  const firstMs = Math.min(...page.map(writtenMs));
   const lastMs = Date.parse(page.at(-1)!.createdAt);
 
   // Include earlier messages from every overlapping match window, so a legacy
@@ -1750,7 +1753,7 @@ export async function createApp(opts?: {
       if (!page || page.some((m) => m.id === before?.id || !Number.isFinite(Date.parse(m.createdAt)))) return block();
       const turns = page.filter((m) => m.role === 'user');
       for (const turn of turns) {
-        if (!turn.truncated || Date.parse(turn.createdAt) < prior.createdAtMs) continue;
+        if (!turn.truncated || writtenMs(turn) < prior.createdAtMs) continue;
         const full = await getThreadSingleMessage(config, threadId, turn.id);
         if (!full || full.truncated || full.id !== turn.id || full.role !== 'user') return block();
         turn.text = full.text;
@@ -1764,7 +1767,7 @@ export async function createApp(opts?: {
     const current = receipts();
     const foreignIds = new Set(current.filter((r) => r.id !== prior.id && r.messageId).map((r) => r.messageId));
     const echoes = markOperatorMessages(history, current).filter((m) =>
-      !foreignIds.has(m.id) && Date.parse(m.createdAt) >= prior.createdAtMs &&
+      !foreignIds.has(m.id) && writtenMs(m) >= prior.createdAtMs &&
       hashReplyText(m.text) === prior.messageHash
     );
     // An ID of ours was written down before the send, so it says nothing about whether T3 has the message.
@@ -2003,7 +2006,7 @@ export async function createApp(opts?: {
       // Detect any unsynced sibling draft ask directly in the live T3 timeline so a draft created
       // and confirmed in T3 before sync runs can never falsely approve an earlier timed-out draft.
       const ordered = timeline
-        .map((msg, idx) => ({ msg, idx, ms: Date.parse(msg.createdAt) }))
+        .map((msg, idx) => ({ msg, idx, ms: writtenMs(msg) }))
         .sort((a, b) => {
           const aOk = Number.isFinite(a.ms);
           const bOk = Number.isFinite(b.ms);
@@ -2017,7 +2020,7 @@ export async function createApp(opts?: {
       // If the 20-message page was truncated after the reservation (or after the original ask
       // without including the ask itself), earlier intervening drafts could have been dropped.
       if (timeline.length >= TIMELINE_LIMIT) {
-        const oldestMs = ordered[0]?.ms ?? NaN;
+        const oldestMs = Date.parse(timeline[0].createdAt);
         if (!Number.isFinite(oldestMs) || oldestMs >= minTimestampMs) return false;
         if (
           scope.sourceMessageId &&

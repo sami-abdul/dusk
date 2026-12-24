@@ -36,7 +36,8 @@ export const CONVERSATION_BOUNDS = {
 };
 
 const now = () => performance.now();
-const inOrder = (a: Place, b: Place) =>
+/** Sorts a conversation, the first message first. */
+export const inOrder = (a: Place, b: Place) =>
   a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 const size = (lines: ThreadMessageItem[]) => JSON.stringify(lines).length;
 /** What was taken back or rolled back in T3 is not part of the conversation. */
@@ -54,7 +55,9 @@ function newestLines({ messages, runs }: Projection): { said: ThreadMessageItem[
     const run = runs.find((r) => (runId ? r.id === runId : r.userMessageId === id));
     if (!text || run?.status === 'rolled_back' || (role === 'user' && gone(run?.status) && !run?.startedAt)) return [];
     const written = message.createdAt ?? message.updatedAt;
-    const begun = role === 'user' && run ? run.startedAt ?? run.completedAt : written;
+    // The end of the one it had waited for is when it was sent.
+    const own = runs.find((r) => r.userMessageId === id) ?? run;
+    const begun = role === 'user' && own ? own.startedAt ?? own.completedAt : written;
     return [{
       waits: !begun,
       added: message.delegatedCompletion !== undefined || message.workflowScript !== undefined,

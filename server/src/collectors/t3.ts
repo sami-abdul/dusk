@@ -17,6 +17,7 @@ import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { readTogether, type Row } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
+import { inOrder, type Place } from '../t3-host/conversation.js';
 import { asCollectedText } from '@dusk/shared/long-text';
 import type {
   ActiveRunInfo,
@@ -3807,12 +3808,17 @@ async function readTimelineBatch(
   const beforeClause = !time ? '' : beforeId
     ? `AND (created_at < '${time}' OR (created_at = '${time}' AND message_id < '${beforeId.replaceAll("'", "''")}'))`
     : `AND created_at < '${time}'`;
-  const rows = `FROM orchestration_v2_projection_messages
+  const written = `FROM orchestration_v2_projection_messages
       WHERE thread_id = '${escaped}'
         AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
         ${beforeClause}
       ORDER BY created_at DESC, message_id DESC
       LIMIT ${fetchLimit}`;
+  // One that waited for the agent is older than its place, so the runs of the time of these rows name theirs too.
+  const ids = `SELECT message_id FROM (SELECT message_id ${written})
+      UNION SELECT json_extract(payload_json, '$.userMessageId') FROM orchestration_v2_projection_runs
+      WHERE thread_id = '${escaped}' ${time ? `AND requested_at < '${time}'` : ''}
+        AND COALESCE(completed_at, '9') >= (SELECT MIN(created_at) FROM (SELECT created_at ${written}))`;
   // The runs and steps are looked up by the same rows, so all of it goes to the reader in one start.
   const [res, runsRes, turnItemsRes, presenceRes] = await Promise.all([
     runT3Sql<RawTimelineMsgRow>(
@@ -3837,8 +3843,10 @@ async function readTimelineBatch(
           THEN substr(json_extract(payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(payload_json, '$.text'), -13500)
           ELSE COALESCE(json_extract(payload_json, '$.text'), '')
         END AS text
-      ${rows}`,
-      fetchLimit, TIMELINE_COLUMNS
+      FROM orchestration_v2_projection_messages
+      WHERE message_id IN (${ids})
+      ORDER BY created_at DESC, message_id DESC`,
+      fetchLimit + 100, TIMELINE_COLUMNS
     ),
     runT3Sql<RawRunMetaRow>(
       config,
@@ -3858,11 +3866,11 @@ async function readTimelineBatch(
       FROM orchestration_v2_projection_runs
       WHERE thread_id = '${escaped}'
         AND (completed_at IS NULL
-          OR run_id IN (SELECT json_extract(payload_json, '$.runId') ${rows})
-          OR json_extract(payload_json, '$.userMessageId') IN (SELECT message_id ${rows}))
+          OR run_id IN (SELECT json_extract(payload_json, '$.runId') FROM orchestration_v2_projection_messages WHERE message_id IN (${ids}))
+          OR json_extract(payload_json, '$.userMessageId') IN (${ids}))
       ORDER BY requested_at DESC
-      LIMIT 120`,
-      120, RUN_COLUMNS
+      LIMIT 240`,
+      240, RUN_COLUMNS
     ),
     runT3Sql<RawTurnItemMetaRow>(
       config,
@@ -3884,10 +3892,9 @@ async function readTimelineBatch(
       FROM orchestration_v2_projection_turn_items
       WHERE thread_id = '${escaped}'
         AND type IN ('user_message', 'assistant_message')
-        AND (json_extract(payload_json, '$.messageId') IN (SELECT message_id ${rows})
-          OR turn_item_id IN (SELECT message_id ${rows}))
-      LIMIT 120`,
-      120, STEP_COLUMNS
+        AND (json_extract(payload_json, '$.messageId') IN (${ids}) OR turn_item_id IN (${ids}))
+      LIMIT 240`,
+      240, STEP_COLUMNS
     ),
     runT3Sql<{ present?: number }>(
       config,
@@ -3985,10 +3992,21 @@ async function readTimelineBatch(
     return null;
   };
 
+  // The rows go by when they were written. One that waited can stand in this batch, or in the one before or after it.
+  const last = res.rows[fetchLimit - 1];
+  const isHere = (place: Place) =>
+    (!time || inOrder(place, { createdAt: time, id: beforeId ?? '' }) < 0) &&
+    (!last || inOrder(place, { createdAt: last.created_at, id: last.message_id }) >= 0);
   const kept: ThreadMessageItem[] = [];
   for (const m of res.rows) {
+    const text = (m.text ?? '').trim();
     const role: ThreadMessageItem['role'] =
       m.role === 'user' || m.role === 'assistant' ? m.role : 'system';
+    // What a person wrote stands where the agent began with it, as in T3. It may have waited for that for a long time.
+    const begunAt = role !== 'user' ? undefined : (runsByUserMsgId.get(m.message_id) ?? [])
+      .flatMap((r) => nonEmptyString(r.started_at) ?? nonEmptyString(r.completed_at ?? r.payload_completed_at) ?? []).sort()[0];
+    const createdAt = begunAt && begunAt > m.created_at ? begunAt : m.created_at;
+    if (!text || m.message_id === beforeId || !isHere({ createdAt, id: m.message_id })) continue;
     const ti = turnItemByMsgId.get(m.message_id);
     const run = pickRunForMessage(m, ti);
     const runStatus = (run?.status ?? '').trim().toLowerCase();
@@ -4067,19 +4085,19 @@ async function readTimelineBatch(
       runId: m.run_id,
       role,
       createdBy: m.created_by,
-      createdAt: m.created_at,
-      text: (m.text ?? '').trim(),
+      createdAt,
+      ...(createdAt !== m.created_at && { writtenAt: m.created_at }),
+      text,
       truncated: Boolean(m.is_truncated),
       ...(deliveryState ? { deliveryState } : {}),
     });
-    if (kept.length >= safeLimit) break;
   }
 
   return {
-    messages: kept,
+    messages: kept.sort((a, b) => inOrder(b, a)).slice(0, safeLimit),
     activeRun,
     partial: Boolean(runsRes.error || turnItemsRes.error || presenceRes.error),
-    next: res.rows.length === fetchLimit ? res.rows.at(-1) : undefined,
+    next: last,
   };
 }
 
@@ -6664,7 +6682,7 @@ export function markOperatorMessages(
   windowFull = false
 ): ThreadMessageItem[] {
   const matches = matchDispatchedReplies(messages.map((m) => ({
-    message_id: m.id, role: m.role, created_by: m.createdBy, created_at: m.createdAt, text: m.text,
+    message_id: m.id, role: m.role, created_by: m.createdBy, created_at: m.writtenAt ?? m.createdAt, text: m.text,
   })), dispatched, windowFull);
   return messages.map((message, index) => {
     const receipt = matches.get(index);

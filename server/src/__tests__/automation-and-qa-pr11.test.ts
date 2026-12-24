@@ -1955,7 +1955,8 @@ else console.log('[]');
       expect(sApp.store.getCommsById('draft_leg_2')?.state).toBe('pending_review');
 
       // 5. Durable pre-dispatch reservation survives mid-dispatch PRAGMA query_only across restart,
-      // AND an earlier "Sent message to Partner." echo from BEFORE the reservation never falsely closes it
+      // AND an earlier "Sent message to Partner." echo from BEFORE the reservation never falsely closes it,
+      // not even one that waited and that the agent began with after it
       const midRoDb = file('mid-ro-restart.sqlite');
       const earlierEchoMs = Date.now() - 5_000;
       const earlierEchoReader = file('reader-earlier-echo.cjs');
@@ -1963,7 +1964,8 @@ else console.log('[]');
         earlierEchoReader,
         `#!/usr/bin/env node
 console.log(JSON.stringify(process.argv.at(-1).includes("type = 'user_input_request'") ? [] : [
-  { message_id: 'old-echo', thread_id: 'th-mro', role: 'user', created_by: 'user', created_at: ${JSON.stringify(new Date(earlierEchoMs).toISOString())}, text: 'Sent message to Partner.' },
+  { message_id: 'old-echo', thread_id: 'th-mro', role: 'user', created_by: 'user', created_at: ${JSON.stringify(new Date(earlierEchoMs).toISOString())}, text: 'Sent message to Partner.',
+    run_id: 'run-old', user_message_id: 'old-echo', status: 'running', started_at: ${JSON.stringify(new Date(earlierEchoMs + 3_600_000).toISOString())} },
   { message_id: 'bad-ts', thread_id: 'th-mro', role: 'user', created_by: 'user', created_at: 'not-a-date', text: 'Confirmed sent.' }
 ]));
 `,
@@ -2940,13 +2942,20 @@ if (sql.includes("type = 'user_input_request'")) {
           created_at: new Date(baseMs + (idx + 1) * 100).toISOString(), text: `Progress update ${idx}`,
         })),
       ];
-      fs.writeFileSync(tlFile, JSON.stringify(clippedMsgs));
-      const rClipRetry = await r9App.app.inject({
-        url: '/api/comms/r9_clip_a/confirm', method: 'POST',
-        payload: { action: 'approved_sent', clientRequestId: 'r9-clip-2' },
-      });
-      expect(rClipRetry.statusCode).toBe(409);
-      expect(r9App.store.getCommsById('r9_clip_a')?.state).toBe('pending_review');
+      // Nor does one of them that was written long before and waited until after the echo show that nothing is missing.
+      const waited = {
+        message_id: 'waited', thread_id: 'th-r9-clip', role: 'user', created_by: 'user', created_at: tOld, text: 'And the footer.',
+        run_id: 'run-waited', user_message_id: 'waited', status: 'completed', started_at: new Date(baseMs + 50).toISOString(),
+      };
+      for (const page of [clippedMsgs, [...clippedMsgs.slice(0, -1), waited]]) {
+        fs.writeFileSync(tlFile, JSON.stringify(page));
+        const rClipRetry = await r9App.app.inject({
+          url: '/api/comms/r9_clip_a/confirm', method: 'POST',
+          payload: { action: 'approved_sent', clientRequestId: 'r9-clip-2' },
+        });
+        expect(rClipRetry.statusCode).toBe(409);
+        expect(r9App.store.getCommsById('r9_clip_a')?.state).toBe('pending_review');
+      }
 
       // 3. Genuine echoes STILL reconcile (200) after: (a) "I will draft the reply now.", (b) a draft revision, and (c) an earlier locally completed draft with no T3 echo
       r9App.store.upsertCommsItem({

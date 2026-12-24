@@ -194,8 +194,8 @@ describe('The conversation of a thread on another machine', () => {
   it('shows a message that was sent into a run that worked, also when it had waited first or began the run anew', async () => {
     const t3 = await anotherMachine();
     const { messages, runs } = hold(t3, 'launch', 3);
-    messages.push({ ...said('blue', 'user', 'Make it blue.', 4.15), runId: 'run:launch:3' }, { ...said('stop', 'user', 'No, green.', 4.25), runId: 'run:launch:3' });
-    // The run of its own that the first one waited for is over, and T3 names the second one as what the run works on.
+    messages.push({ ...said('blue', 'user', 'Make it blue.', 4.05), runId: 'run:launch:3' }, { ...said('stop', 'user', 'No, green.', 4.25), runId: 'run:launch:3' });
+    // The run of its own that the first one waited for was over when it was sent, and T3 names the second one as what the run works on.
     runs.push({ id: 'run:launch:4', status: 'cancelled', startedAt: null, completedAt: at(4.15), userMessageId: 'blue' });
     runs[2].userMessageId = 'stop';
     t3.state.window = 8;
@@ -576,11 +576,17 @@ describe('The conversation of a thread on this computer', () => {
     ['', []], [', also with threads that a rule keeps out', ['^Secret']],
   ])('is the same from its history reader and over the link, when the reader stops and when it works again%s', async (_, excludeThreadTitlePatterns) => {
     const t3 = await anotherMachine();
-    const { messages } = hold(t3, 'launch', 7);
+    const { messages, runs } = hold(t3, 'launch', 7);
+    // Written while the turn before still worked, near and far back. One was sent into its run, and another one still waits.
+    for (const turn of [2, 7]) messages.find((m) => m.id === `u${turn}`)!.createdAt = at(2 * (turn - 2) + 0.15);
+    messages.splice(messages.findIndex((m) => m.id === part(5, 3)), 0, { ...said('blue', 'user', 'Make it blue.', 8.05), runId: 'run:launch:5' });
+    runs.push({ id: 'run:launch:9', status: 'cancelled', startedAt: null, completedAt: at(8.25), userMessageId: 'blue' });
+    messages.splice(-2, 0, { ...said('later', 'user', 'And then this.', 12.25), runId: 'run:launch:8' });
+    runs.push({ id: 'run:launch:8', status: 'queued', startedAt: null, completedAt: null, userMessageId: 'later' });
     const long = 'All of it. '.repeat(3000).trim();
     messages.find((m) => m.id === part(7, 2))!.text = long;
     const own = ownHistory();
-    own.hold(t3.rows.get('launch')!, messages);
+    own.hold(t3.rows.get('launch')!, messages, runs);
     const d = await dusk(t3, database(), { ...own.config, excludeThreadTitlePatterns });
     await d.shows('Launch the site');
     // Each page begins with a message of the agent, whose ID the next page is asked by.

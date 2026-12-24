@@ -70,6 +70,11 @@ A card SHALL open with the conversation of its thread and with its ask marked, w
 #### Scenario: Message that waits for its turn
 - **WHEN** a person writes while the agent works, and much is said before the agent begins with that message
 - **THEN** the card shows that it waits, misses nothing that was said, and shows the message where the agent began with it afterwards
+- **AND** so does a card of this computer whose conversation the history reader gives
+
+#### Scenario: Message that waited and was sent into the work
+- **WHEN** a person has T3 send a waiting message to the agent before its work is over
+- **THEN** the conversation shows the message where it was sent, and not where it was typed
 
 #### Scenario: Message taken back
 - **WHEN** a person takes back a message in T3 before the agent began with it
