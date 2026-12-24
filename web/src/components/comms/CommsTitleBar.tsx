@@ -1,6 +1,4 @@
-import { BRAND } from '@dusk/shared';
-import { CloudOff, RefreshCw } from 'lucide-react';
-import { ToneBadge } from '@/components/ToneBadge';
+import { RefreshCw } from 'lucide-react';
 import { Tabs } from '@/components/ui/tabs';
 import { PEOPLE_TABS, type PeopleTab } from '@/lib/comms-people';
 import { fullMoment, readWords } from '@/lib/comms-words';
@@ -16,7 +14,6 @@ export interface CommsTitleBarProps {
   /** When the messages were last read from the accounts. */
   readAt: string;
   nowMs: number;
-  offline: boolean;
   syncing: boolean;
   onSync?: () => void;
   /** Title and tabs in two rows, where one column shows at a time. */
@@ -24,17 +21,8 @@ export interface CommsTitleBarProps {
 }
 
 /** What this screen is, who is on it, and how fresh it is. */
-export function CommsTitleBar({ tab, counts, onTab, readAt, nowMs, offline, syncing, onSync, stacked }: CommsTitleBarProps) {
-  const freshness = offline ? (
-    <ToneBadge
-      tone="high"
-      data-comms-offline
-      title={`${BRAND.name} does not answer. This is what it showed at ${fullMoment(readAt)}.`}
-      icon={<CloudOff className="size-3" strokeWidth={2} aria-hidden />}
-    >
-      Offline
-    </ToneBadge>
-  ) : (
+export function CommsTitleBar({ tab, counts, onTab, readAt, nowMs, syncing, onSync, stacked }: CommsTitleBarProps) {
+  const freshness = (
     <div data-comms-read className="-mr-2 flex min-w-0 items-center gap-0.5">
       <span title={fullMoment(readAt)} className="min-w-0 truncate text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
         {syncing ? 'Checking for messages' : readWords(readAt, nowMs)}

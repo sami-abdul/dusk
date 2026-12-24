@@ -3,6 +3,7 @@ import { BRAND, type AlertRefusal } from '@dusk/shared';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { alertsApi } from '@/lib/alerts-api';
 import { failureText } from '@/lib/api';
+import { useAgainWhenBack } from '@/lib/away';
 import { alertsTurnedOff, giveSignUp, keyBytes, madeWithKey, rememberTurnedOff, signUp } from '@/lib/browser-push';
 import type { DashboardSnapshot } from '@/lib/types';
 
@@ -81,6 +82,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     // Only the newest read counts, and none while a change of ours is on its way.
     if (read === reads.current && !working.current) setAlerts(next);
   }, [vapidPublicKey, renewing]);
+  useAgainWhenBack(alerts.state === 'unknown', () => void check());
 
   // The person can change the permission in the browser's own settings, and another window can turn
   // alerts off, so the state is read again when either may have happened.

@@ -188,3 +188,21 @@ export function withReplyContext(
   }
   return `[Re: ${concise}]\n\n${message}`;
 }
+
+/**
+ * What T3 gets when the operator confirms a draft or asks for a change. It quotes the draft, so an
+ * agent with two drafts for one person knows which one is meant. `others` are the thread's other
+ * drafts for that person and channel: when one starts the same, the quote takes the part that differs.
+ * The first words and the final period are how the collector tells a note from an answer.
+ */
+export function draftNote(
+  draft: { contact: string; channel: string; body: string },
+  opts: { change?: string; newer?: boolean; others?: readonly string[] } = {}
+): string {
+  const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
+  const quote = formatReplyContextSummary(draft.body, opts.others).replace(/"/g, "'");
+  const which = `This is about your ${flat(draft.channel)} draft that reads "${quote}"${opts.newer ? ', not the newest one' : ''}.`;
+  return opts.change === undefined
+    ? `Sent message to ${flat(draft.contact)}. ${which}`
+    : `Revise the draft for ${flat(draft.contact)}: ${opts.change}\n\n${which}`;
+}

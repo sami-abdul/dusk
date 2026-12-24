@@ -76,11 +76,9 @@ describe('the Comms screen', () => {
     expect([offered(closed('answered', 'Dana Reyes', 5, true)), offered(dana)]).toEqual(['Next: Kim', undefined]);
   });
 
-  it('says when the messages were last checked, and when the server is away', () => {
+  it('says when the messages were last checked, also while the server is away', () => {
     expect(drawn([dana], { more: { syncedAt: ago(5) } }).markup).toMatch(/Last checked [^<]*5/);
-    const away = drawn([dana], { offline: true, more: { syncedAt: ago(5) } }).markup;
-    expect(away).toContain('data-comms-offline');
-    expect(away).not.toContain('Last checked');
+    expect(drawn([dana], { offline: true, more: { syncedAt: ago(5) } }).markup).toMatch(/Last checked [^<]*5/);
   });
 
   it('never says that nobody is there while people are', () => {

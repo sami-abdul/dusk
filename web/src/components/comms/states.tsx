@@ -1,6 +1,7 @@
 import { BRAND } from '@dusk/shared';
 import { useEffect, useState, type ReactNode } from 'react';
 import { AlertCircle, Archive, CheckCheck, MessagesSquare, PencilLine, Plug, RefreshCw, type LucideIcon } from 'lucide-react';
+import { useAgainWhenBack } from '@/lib/away';
 import type { LostConversation, LostReason, PeopleTab } from '@/lib/comms-people';
 import { connectorsApi } from '@/lib/connectors-api';
 import { whatsappApi } from '@/lib/whatsapp-api';
@@ -39,6 +40,8 @@ type HasAccount = 'asking' | 'yes' | 'no' | 'unknown';
 /** Whether an account that brings messages is connected. */
 function useHasAccount(ask: boolean): HasAccount {
   const [has, setHas] = useState<HasAccount>('asking');
+  const [round, setRound] = useState(0);
+  useAgainWhenBack(has === 'unknown', () => setRound((n) => n + 1));
   useEffect(() => {
     if (!ask) return;
     let alive = true;
@@ -53,7 +56,7 @@ function useHasAccount(ask: boolean): HasAccount {
     return () => {
       alive = false;
     };
-  }, [ask]);
+  }, [ask, round]);
   return has;
 }
 
