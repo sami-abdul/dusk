@@ -861,15 +861,7 @@ export class SyncEngine {
       this.store.replaceProjects(t3Res.projects);
     }
     // Positive-evidence pruning: close ONLY open cards whose thread_id T3 explicitly reports as settled or non-user
-    const openThreadIds = this.store.listOpenT3ThreadIds();
-    if (openThreadIds.length > 0) {
-      const inactive = await this.findInactive(t3Res, openThreadIds);
-      for (const threadId of inactive.settled) this.settledDuringSync.add(threadId);
-      this.store.pruneCardsForThreadIds(inactive.settled, 'settled_in_t3', inactive.settledAt ?? new Map());
-      if (inactive.nonUser.size > 0) {
-        this.store.pruneCardsForThreadIds(inactive.nonUser, 'non_user_thread_filtered', new Map());
-      }
-    }
+    await this.closeInactive(t3Res, this.store.listOpenT3ThreadIds());
     this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
 
     // Re-check ONLY newly reserved dispatched_replies recorded while collectFromT3 was in flight,
@@ -1253,11 +1245,18 @@ export class SyncEngine {
     return { runtime: await requests, t3Res, autoReconcileEnabled };
   }
 
-  /** Which of these threads T3 says are closed, or not a person's own. A list read a moment ago proves its threads open. */
-  private findInactive(t3Res: T3CollectionResult, threadIds: readonly string[]) {
+  /**
+   * Closes the cards of those threads that T3 says are closed, or not a person's own. A list read a moment ago
+   * proves its threads open.
+   */
+  private async closeInactive(t3Res: T3CollectionResult, threadIds: readonly string[]): Promise<void> {
     const isNew = performance.now() - this.t3ListedAt < T3_LIST_PROVES_MS;
     const listed = new Set(isNew ? t3Res.workstreams.map((workstream) => workstream.threadId) : []);
-    return findInactiveThreadIds(this.config, threadIds.filter((id) => !listed.has(id)));
+    const { settled, nonUser, settledAt = new Map() } =
+      await findInactiveThreadIds(this.config, threadIds.filter((id) => !listed.has(id)));
+    for (const threadId of settled) this.settledDuringSync.add(threadId);
+    this.store.pruneCardsForThreadIds(settled, 'settled_in_t3', settledAt);
+    if (!t3Res.t3Error) this.store.pruneCardsForThreadIds(nonUser, 'non_user_thread_filtered', new Map());
   }
 
   private async runFastT3Pass(
@@ -1698,12 +1697,7 @@ export class SyncEngine {
       });
     };
     // Absence from a bounded message scan is never proof of settlement.
-    const inactive = await this.findInactive(t3Res, [
-      ...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId),
-    ]);
-    for (const threadId of inactive.settled) this.settledDuringSync.add(threadId);
-    this.store.pruneCardsForThreadIds(inactive.settled, 'settled_in_t3');
-    if (!t3Res.t3Error) this.store.pruneCardsForThreadIds(inactive.nonUser);
+    await this.closeInactive(t3Res, [...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId)]);
     // Without the history reader there is nothing to repair: T3 is read through its own interface.
     const historyReader = t3HistoryAvailable(this.config);
     if (runtime.error && historyReader) {
