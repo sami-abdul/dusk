@@ -354,9 +354,9 @@ describe('Triage cards while a sync waits on T3, after Codex R6', () => {
         release();
         const after = await pass;
         expect(leaks(after.cards)).toEqual([]);
-        // The hidden workspace has the issue once more for each day, and stands with it where the operator left it.
+        // The hidden workspace has the issue once more for each day, except one put off until a later day, which stays put off.
         expect(store.listCards().filter((c) => c.kind === 'tracker_triage' && c.groupId === 'hidden').map((c) => c.metadata.trackerItemIds))
-          .toEqual(day === 'today' ? [[issue.id]] : [[issue.id], [issue.id]]);
+          .toEqual(day === 'today' || status === 'snoozed' ? [[issue.id]] : [[issue.id], [issue.id]]);
       });
     }
   }

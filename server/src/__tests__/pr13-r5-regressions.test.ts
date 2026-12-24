@@ -227,12 +227,12 @@ describe('Triage cards after Codex R5', () => {
     const [ofLinear, ofPlane] = ['Linear', 'Plane'].map((sender) => cards.find((c) => c.sender === sender)!);
     expect([ofLinear, ofPlane].map((c) => c.metadata.trackerItemIds)).toEqual([[issue.id], workItems.map((w) => w.id)]);
 
+    beforeDay2(store, cards.map((c) => c.id));
     vi.setSystemTime(DAY_2);
     linear.mockResolvedValue({
       items: [{ ...issue, workspace: 'hidden', isOverdue: true, isDueToday: false }], error: null,
     });
     plane.mockResolvedValue({ items: [], error: 'Plane API error 429' });
-    beforeDay2(store, cards.map((c) => c.id));
     const snapshot = await sync.syncNow(false);
     return { store, snapshot, ofLinear, ofPlane };
   }

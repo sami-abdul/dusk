@@ -164,7 +164,10 @@ export function alignDueCards(store: Store, { today, nowIso, heard, answered, ch
     // One that does not say its tasks waits for every tracker.
     const isWaiting = taskIds.length === 0 ? !TRACKERS.every(answered) : waiting.length > 0 && !answered(trackerOfDueCard(card));
     if (!isWaiting) store.updateCardStatus(id, 'done', { resolutionNote: 'all_due_items_cleared' });
-    else if (waiting.length < taskIds.length) store.listDueTasks(id, placeOf(card), waiting, describe(waiting, stored, store.getCardById(id)!));
+    else {
+      if (waiting.length < taskIds.length) store.listDueTasks(id, placeOf(card), waiting, describe(waiting, stored, store.getCardById(id)!));
+      if (status === 'snoozed' && !isAway(card)) store.updateCardStatus(id, 'open');
+    }
   }
 
   return [...lists.values()].map(({ tasks, card }) => {
