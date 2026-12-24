@@ -22,6 +22,7 @@ import {
 import { PhoneDialog, PhoneReminder } from '../PhoneReminder';
 import { idleScan, type ScanState } from '../plan-scan';
 import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
+import { StepLayout } from '../StepLayout';
 import { TidyingStep } from '../TidyingStep';
 import { PlanCards } from '../../tidying/PlanCards';
 import { claudePick, codexPick, scanResult } from './fixtures';
@@ -73,6 +74,18 @@ function withPrefs(initial: OnboardingPreferences) {
   };
   return { box, usePrefs };
 }
+
+it('opens a screen at its top, also after one that was read to its end', async () => {
+  const scrollTo = vi.fn();
+  const title = { focus: vi.fn(), closest: (selector: string) => (selector === '.onb-stage-wrap' ? { scrollTo } : null) };
+  await mount(() => {
+    const screen = StepLayout({ step: 2, title: 'Connect', copy: '', children: null });
+    (byAttr(screen, 'data-onb-title').ref as { current: unknown }).current = title;
+    return screen;
+  });
+  expect(title.focus).toHaveBeenCalledWith({ preventScroll: true });
+  expect(scrollTo).toHaveBeenCalledWith(0, 0);
+});
 
 describe('the plan for tidying', () => {
   const onCheckAgain = vi.fn();

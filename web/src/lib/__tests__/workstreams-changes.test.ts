@@ -60,6 +60,14 @@ describe('what a change does to the list before the server has answered', () => 
     expect(after(second, next).workstreams.map(({ groupId }) => groupId)).toEqual([NEW_GROUP, NEW_GROUP]);
   });
 
+  it('keeps two new groups apart that the server has yet to answer', () => {
+    const both = after(moveWorkToNewGroup(billing, 'Harbor Studio'), after(moveWorkToNewGroup(shop, 'Fern & Field')));
+    const nameOf = (id: string) => both.groups.find((group) => group.id === id)?.name;
+    expect(both.workstreams.map(({ groupId }) => nameOf(groupId))).toEqual(['Fern & Field', 'Harbor Studio']);
+    void moveWork(shop, both.groups.at(-1)!).send();
+    expect(api.changeWorkstream).toHaveBeenLastCalledWith('shop', { newGroup: 'Harbor Studio' });
+  });
+
   it('pins, hides and describes', () => {
     expect(after(pinWork(shop, 'Northwind')).workstreams[0].pinned).toBe(false);
     expect(after(hideGroup(lumen, true)).groups.map(({ hidden }) => hidden)).toEqual([false, true]);

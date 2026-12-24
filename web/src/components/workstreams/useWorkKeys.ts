@@ -36,6 +36,8 @@ export function useWorkKeys(keys: WorkKeys): void {
     const onUndo = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.shiftKey || event.altKey || event.isComposing) return;
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z' || elsewhere(event)) return;
+      // Somebody whose field went away meant their own words
+      if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       if (latest.current.undo()) event.preventDefault();
     };
     const onKey = (event: KeyboardEvent) => {

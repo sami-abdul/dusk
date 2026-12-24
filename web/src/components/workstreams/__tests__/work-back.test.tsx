@@ -42,3 +42,11 @@ it('puts several into one note, and leaves out what is old news', async () => {
   await show(row('old', 'north', { backSince: ago(24 * 9) }));
   expect(said()).toEqual([]);
 });
+
+it('says it once in a browser that blocks its storage, however often the list comes in', async () => {
+  const blocked = () => { throw new Error('blocked'); };
+  vi.stubGlobal('localStorage', { getItem: blocked, setItem: blocked });
+  await show(shop);
+  await view.again(() => useWorkBack([{ ...shop }], NOW));
+  expect(said()).toEqual(['“Online shop” is in your list again']);
+});

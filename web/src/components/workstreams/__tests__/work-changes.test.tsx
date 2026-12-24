@@ -5,7 +5,7 @@ import { answer, group, row } from '@/lib/__tests__/work-builders';
 import { ApiError } from '@/lib/api';
 import * as api from '@/lib/found-workstreams-api';
 import type { WorkstreamsAnswer, WorkstreamsChanged } from '@/lib/types';
-import { describeWork, moveWork, pinWork } from '@/lib/workstreams-changes';
+import { describeWork, dismissWork, moveWork, pinWork } from '@/lib/workstreams-changes';
 import type { Commit } from '../useFoundWork';
 import { useWorkChanges, type WorkNote } from '../useWorkChanges';
 
@@ -165,4 +165,19 @@ it('leaves it to the field of a context to say how the saving went', async () =>
   sent.mockRejectedValueOnce(new ApiError('Another window changed this text while you wrote.', 409));
   await act(async () => expect(await view.now().make(describeWork('work', 'shop', 'Mine', null))).toMatchObject({ status: 409 }));
   expect(notes).toEqual([null]);
+});
+
+it('brings a dismissed one back by its note, also when texts were saved meanwhile', async () => {
+  const [dismissing, restoring] = [vi.mocked(api.dismissWorkstream), vi.mocked(api.restoreWorkstream)];
+  dismissing.mockResolvedValue({ ...answer([north, lumen], [row('billing', 'lumen')]), undo: 'dismissed' });
+  sent.mockResolvedValue({ ...list, undo: 'text' });
+  await act(async () => void (await view.now().make(dismissWork(shop, { why: 'wrong' }, undefined, '2026-12-24T09:00:00.000Z'))));
+  for (const text of ['Mine', 'Mine and yours']) await act(async () => void (await view.now().make(describeWork('work', 'billing', text, null))));
+  expect(notes.map((note) => note?.title)).toEqual(['“Online shop” is taken apart']);
+
+  undone.mockRejectedValueOnce(new ApiError('This can no longer be taken back.', 404));
+  restoring.mockResolvedValue(list);
+  await act(async () => notes[0]!.undo!());
+  await settle();
+  expect([undone.mock.calls, restoring.mock.calls, groupOfShop(), notes.at(-1)]).toEqual([[['dismissed']], [['shop']], 'north', null]);
 });

@@ -5,7 +5,7 @@ import { errorWords } from '@/lib/comms-words';
 import { findWorkstreams } from '@/lib/found-workstreams-api';
 import type { FoundWorkstream, WorkGroup, WorkstreamsAnswer } from '@/lib/types';
 import {
-  describeWork, dismissWork, hideGroup, mergeWork, moveWork, moveWorkToNewGroup, NEW_GROUP, renameWork, restoreWork, type WorkChange,
+  describeWork, dismissWork, hideGroup, isNewGroup, mergeWork, moveWork, moveWorkToNewGroup, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import { counted, looseLine } from '@/lib/workstreams-words';
 import type { Saver } from '../whatsapp/WhatsAppSetupRow';
@@ -260,7 +260,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
 
   // ---- The parts ----
   /** Nothing changes in a replay, nor in a new group that the server has yet to answer for. */
-  const fixed = (one: One) => !live || one.id === NEW_GROUP;
+  const fixed = (one: One) => !live || isNewGroup(one.id);
   /** A name: a button that turns into a field, or plain words where nothing changes. */
   const nameOf = (one: One) => {
     const key = keyOf(one);
@@ -474,7 +474,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
         </div>
       </div>
       {/* It hangs from a spot in the window, and the blur behind the card would move that spot. */}
-      {live && <WorkMenu menu={menu} groups={answer?.groups ?? []} rows={answer?.workstreams ?? []} without={['pin']} onClose={closeMenu} onAct={act} />}
+      {live && <WorkMenu menu={menu} groups={answer?.groups ?? []} rows={answer?.workstreams ?? []} without={['pin', 'about']} onClose={closeMenu} onAct={act} />}
     </StepLayout>
   );
 }

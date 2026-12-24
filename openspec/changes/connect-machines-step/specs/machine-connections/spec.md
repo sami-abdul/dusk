@@ -11,8 +11,8 @@ The server SHALL give this device, each paired machine and each machine this dev
 - **THEN** it lists this device as not connected yet, and both machines with the way each will be reached
 
 #### Scenario: Machine asleep
-- **WHEN** a linked machine answers at none of its addresses
-- **THEN** its row says it is asleep or offline and to wake it and try again, and that Tailscale may be off there when only Tailscale leads to it
+- **WHEN** a linked machine answers at none of its addresses, because it sleeps, has no network or its T3 is closed
+- **THEN** its row names all three and says to check it and try again, and that Tailscale may be off there when only Tailscale leads to it
 
 #### Scenario: Reload during a press
 - **WHEN** the page is reloaded while a machine is connecting, or after it failed
@@ -82,7 +82,7 @@ A connected machine SHALL say which routes take over when the one in use stops, 
 #### Scenario: Tailscale is turned on
 - **WHEN** the person turns Tailscale on while that row is on screen
 - **THEN** the row says how Studio is reached and offers `Connect`, and T3 is asked again at once
-- **AND** when Studio still does not answer T3 twenty seconds later, the row says that it is asleep, offline, or that Tailscale is off there
+- **AND** when Studio still does not answer T3 twenty seconds later, the row says that it is asleep, offline, or that T3 or Tailscale is off there
 
 #### Scenario: Pressed right after Tailscale came on
 - **WHEN** the person presses `Connect` for Studio while Tailscale still looks for its machines
@@ -146,7 +146,7 @@ The server SHALL keep as routes of a machine the addresses T3 gives for it: thos
 - **THEN** T3 Connect is checked at most once a minute
 
 ### Requirement: Codes And Sessions Go Only Where T3 Said
-A T3 Connect address SHALL count as one only over https, without a port, when the whole host name is `prod-`, hexadecimal digits and `.t3coderelay.com`, and it resolves to a public address. A code or a session SHALL be sent only to an address T3 gave, in a link or from the machine's own T3, or one the person entered, in a pairing link or beside a code. What was entered and cannot be used SHALL be refused with where to get a good one. Plain http SHALL be used on this device, and on a Tailscale address only while the connection leaves over this device's own Tailscale, checked before anything is sent. Elsewhere it SHALL be refused unless insecure LAN is allowed. An address that cannot be used SHALL be said, not dropped in silence, when the machine has no other.
+A T3 Connect address SHALL count as one only over https, without a port, when the whole host name is `prod-`, hexadecimal digits and `.t3coderelay.com`, and it resolves to a public address. A code or a session SHALL be sent only to an address T3 gave, in a link or from the machine's own T3, or one the person entered, in a pairing link or beside a code. What was entered and cannot be used SHALL be refused with where to get a good one. A link or an address on the loopback works only on its own machine. Its code SHALL go to T3 on this device only when it may be meant for that: it was given for this device, or nothing but a link connects this device, also because T3 refused the last press on it. Any other SHALL be named as that before anything is tried, with what connects the machine: T3's own link between the two, or a new link after Tailscale HTTPS was turned on there. While this device is not connected either, the answer SHALL also say what connects it, because the link may be its own. Plain http SHALL be used on this device, and on a Tailscale address only while the connection leaves over this device's own Tailscale, checked before anything is sent. Elsewhere it SHALL be refused unless insecure LAN is allowed. An address that cannot be used SHALL be said, not dropped in silence, when the machine has no other.
 
 #### Scenario: Look-alike host
 - **WHEN** a link or a pasted pairing link names `prod-0a1b.t3coderelay.com.example.net`, `t3coderelay.com` alone, or a host with a port or a user name
@@ -159,6 +159,27 @@ A T3 Connect address SHALL count as one only over https, without a port, when th
 #### Scenario: Pairing link with a T3 Connect address
 - **WHEN** the person pastes a pairing link whose address is a machine's T3 Connect address
 - **THEN** the machine is paired over T3 Connect
+
+#### Scenario: Pairing link that works only on its own machine
+- **WHEN** this device is connected and the person pastes a link that T3 on another machine made with the address `http://127.0.0.1:3773`
+- **THEN** T3 on this device never sees its code
+- **AND** the answer says that the link only works on the machine it was made on, to link that machine in T3 here, or to turn on Tailscale HTTPS there and make a new link
+
+### Requirement: A Machine That Was Left Out Is Offered Once
+Once setup was finished or skipped, the server SHALL file one card for each machine that this device's T3 links to, that is not connected and that one press can connect, as soon as T3 finds that it answers. The card SHALL be an offer and no alert. It SHALL name the machine and what connecting it brings, hold the press that connects it with what that press said, stand among the cards of low priority unless a rule of the person says otherwise, go to no phone, and offer Done and Snooze. A machine SHALL be offered once: after Done, a restart or a year no other card SHALL name it. None SHALL be filed for a machine the person disconnected in Dusk, nor for one that takes a pairing link. The card SHALL close by itself and say why once the machine is connected, wherever that was pressed, once the person disconnects it in Dusk, or once T3 links to it no more. A list T3 gave before this device last connected SHALL NOT close it. A press that gave reading alone, or whose machine went to sleep, SHALL leave it open with what helps.
+
+#### Scenario: Left out in setup
+- **WHEN** the person went on in setup without Studio because its T3 was closed, and that T3 is opened later
+- **THEN** one card says `Studio can be connected`, and nothing goes to a phone
+- **AND** its button `Connect` connects Studio, and the card closes and says that Studio is connected
+
+#### Scenario: The person does not want it
+- **WHEN** the person presses Done on that card, and Studio then sleeps and wakes up, or Dusk starts again
+- **THEN** no card names Studio again, and Connections still offers it
+
+#### Scenario: Linked after setup
+- **WHEN** the person links Attic in T3 a week after setup
+- **THEN** one card offers Attic
 
 ### Requirement: A Disconnect Ends Access And Says What Is Left
 Disconnecting a machine SHALL stop a press on it that runs, and that press SHALL store nothing afterwards. The server SHALL end this device's own sessions in T3 with T3's command, also one that a pairing cut off by the disconnect had just made, and also the earlier ones when this device is paired again. T3 lets no session end itself and none end one on another machine, so for another machine the answer to a disconnect and Connections SHALL say in one sentence where in its T3 the person revokes Dusk. They SHALL say the same for this device when T3's command did not end the session in time. The sentence SHALL name both entries T3 may show: Dusk, and Inbox for a pairing of an earlier version. The sentence SHALL stay until the next press, and SHALL NOT show when nothing is left. The server SHALL NOT end sessions of other clients.
