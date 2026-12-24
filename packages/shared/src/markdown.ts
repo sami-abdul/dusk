@@ -57,7 +57,7 @@ export function normalizeTypedBullets(body: string): string {
 const MORE_THAN = '>(?=[ \\t]*(?:=|[~$€£¥]?\\d(?!\\d*[.)][ \\t])))';
 const IN_ITEM = new RegExp(`^([ \\t]*(?:(?:[-*+]|\\d{1,9}[.)])[ \\t]+)+)(${MORE_THAN})`, 'u');
 /** `> 1 week`, `+ 10%`, `- 10%`, `# of seats: 5` */
-const IN_ONE_LINE = new RegExp(`^( {0,3})(${MORE_THAN}|\\+(?=[ \\t])|-(?=[ \\t]+(?:[$€£¥]|\\d[\\d.,]*[ \\t]*(?:[%$€£¥]|$)))|#(?=[ \\t]+of\\b))`, 'u');
+const IN_ONE_LINE = new RegExp(`^( {0,3})(${MORE_THAN}|\\+(?=[ \\t]+[^-+*>\\s])|-(?=[ \\t]+(?:[$€£¥]|\\d[\\d.,]*[ \\t]*(?:[%$€£¥]|$)))|#(?=[ \\t]+of\\b))`, 'u');
 
 /** The text as it is read: typed bullets are a list, and a sign that begins a line and belongs to its words is no mark. */
 export function sourceOf(body: string): string {
