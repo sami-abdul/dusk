@@ -18,6 +18,8 @@ export const CONVERSATION_BOUNDS = {
   everyMs: 1_000,
   /** How long one answer reads on through earlier parts. The next one goes on from there. */
   readBackMs: 15_000,
+  /** While a run works without a word, T3's newest part names no message. What stands before the work is read again this often at most. */
+  silentMs: 30_000,
 };
 /** The longest text one message brings, as the history reader has it. */
 const WHOLE_TEXT = 500_000;
@@ -84,6 +86,8 @@ export class Conversation {
   private activeRun: ActiveRunInfo | null = null;
   /** When the last read of the newest messages began. */
   private readAt = -Infinity;
+  /** When the last read began that showed the messages in `lines` to be the newest ones. */
+  private newestAt = -Infinity;
   /** The answers are put together one after the other, so none changes what another one stands on. */
   private turn: Promise<unknown> = Promise.resolve();
 
@@ -132,15 +136,17 @@ export class Conversation {
     const began = now();
     const newest = await this.reader.newest();
     const lines = newestLines(newest);
-    const known = new Set(this.lines.map((line) => line.id));
-    // After a long time nothing of what is known may be among them. Then there is a gap, so it starts over.
-    if (!lines.some((line) => known.has(line.id))) {
-      this.lines = [];
+    const named = new Set(lines.map((line) => line.id));
+    const meets = this.lines.some((line) => named.has(line.id));
+    if (meets) {
+      // What is known of this part and is not among them was taken out in T3.
+      this.lines = [...this.lines.filter((line) => !named.has(line.id) && inOrder(line, lines[0]) < 0), ...lines];
+    } else if (lines.length || began - this.newestAt >= CONVERSATION_BOUNDS.silentMs) {
+      // Between them and what is known there may be more, so it starts over from the end.
+      this.lines = lines;
       this.cursor = undefined;
     }
-    // What is known of this part and is not among them was taken out in T3.
-    const named = new Set(lines.map((line) => line.id));
-    this.lines = [...this.lines.filter((line) => !named.has(line.id) && inOrder(line, lines[0]) < 0), ...lines];
+    if (meets || this.cursor === undefined) this.newestAt = began;
     this.activeRun = workingRun(newest);
     this.readAt = began;
   }
@@ -152,8 +158,12 @@ export class Conversation {
       if (now() > until) throw new HostError('T3 is still looking for the earlier messages. Try again.', 503);
       try {
         const part = await this.reader.part(this.cursor ?? null);
-        const known = new Set(this.lines.map((line) => line.id));
-        this.lines = [...partLines(part).filter((line) => !known.has(line.id)), ...this.lines].sort(inOrder);
+        const lines = partLines(part);
+        const named = new Set(lines.map((line) => line.id));
+        // The part at the end stands next to what is known only when they share a message.
+        const known = this.cursor !== undefined || this.lines.some((line) => named.has(line.id)) ? this.lines : [];
+        const ids = new Set(known.map((line) => line.id));
+        this.lines = [...lines.filter((line) => !ids.has(line.id)), ...known].sort(inOrder);
         this.cursor = part.cursor;
       } catch (error) {
         // T3 may no longer know the place, such as after a rollback. The next try looks for it from the end.

@@ -506,8 +506,9 @@ export class RpcClient {
     if (!this.ready) throw offline();
     const { target, session } = this.options;
     const path = `/api/orchestration/threads/${encodeURIComponent(threadId.parse(id))}/${cursor === null ? 'bounded' : 'history'}`;
-    const query = cursor === null ? '' : '?' + new URLSearchParams({ cursor, view: 'conversation' });
-    const answer = await requestJson(target, path + query, AbortSignal.any([this.controller!.signal, AbortSignal.timeout(PART_MS)]), {
+    // What the tools gave back is most of a part, and nobody reads it here.
+    const query = new URLSearchParams(cursor === null ? { compactTurnItems: '1', compactItemBodies: '1' } : { cursor, view: 'conversation' });
+    const answer = await requestJson(target, `${path}?${query}`, AbortSignal.any([this.controller!.signal, AbortSignal.timeout(PART_MS)]), {
       headers: authorization(session, 'GET', target.origin + path), maxBytes: PART_BYTES,
     }).catch(() => null);
     const part = threadPart.safeParse(answer?.data).data;
