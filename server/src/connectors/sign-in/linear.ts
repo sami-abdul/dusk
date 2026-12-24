@@ -66,8 +66,7 @@ function group(raw: unknown, id: unknown, key?: string): IssueGroup | null {
 
 /** An issue's ID. The older tools keep it in `uuid`, and the key in `id`. */
 const issueId = (row: Record<string, unknown> | null) => cleanId(row?.uuid ?? row?.id);
-/** What an issue goes by: its ID, or its key when it came without one. */
-const issueName = (row: Record<string, unknown> | null) => issueId(row) ?? cleanId(row?.identifier ?? row?.id);
+const issueKey = (row: Record<string, unknown> | null) => cleanId(row?.identifier ?? row?.id);
 
 /** One issue from either set of tools. `asked` is the kind of state that list was asked for, when it was asked for one. */
 function readIssue(row: Record<string, unknown>, id: string, service: SignInService, me: string, mine: boolean, asked: string | null): SignedInIssue | null {
@@ -99,7 +98,7 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
   const add = (raw: unknown, mine: boolean, asked: string | null = null) => {
     const row = asRecord(raw);
     const id = issueId(row);
-    found.add(issueName(row), row && id ? readIssue(row, id, service, me, mine, asked) : null, mine);
+    found.add(id, issueKey(row), row && id ? readIssue(row, id, service, me, mine, asked) : null, mine);
   };
 
   const newer = async (mine: boolean, most: number) => {
@@ -112,18 +111,20 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
         view: { type: 'All' }, filter, orderBy: 'updatedAt', orderDirection: 'DESC', limit: NEW_PAGE, skip, select: SELECT,
       }));
       const rows = needList(answer.issues);
-      const again = skip > 0 ? issueName(asRecord(rows[0])) : null;
+      const first = asRecord(rows[0]);
+      const again = skip > 0 ? issueId(first) ?? issueKey(first) : null;
       if (mine && skip > 0 && !found.has(again)) found.incomplete = true;
       // Without a name that row is still the last one of the page before, so it is not counted twice.
       rows.slice(skip > 0 && !again ? 1 : 0).forEach((row) => add(row, mine));
       const before = read;
       read = skip + rows.length;
       const page = asRecord(answer.page);
-      const total = Number(page?.totalCount ?? answer.totalCount);
-      const more = typeof page?.hasMore === 'boolean' ? page.hasMore : Number.isFinite(total) ? read < total : read > before;
-      if (!more) return;
+      const total = [page?.totalCount, answer.totalCount].find((one) => typeof one === 'number');
+      const said = typeof page?.hasMore === 'boolean' ? page.hasMore : total === undefined ? null : read < total;
+      if (!(said ?? read > before)) return;
       if (read + 1 >= most) {
-        if (mine) throw new ServiceError('too_many');
+        if (mine && said) throw new ServiceError('too_many');
+        if (mine) found.incomplete = true;
         return;
       }
       if (read <= before) throw new ServiceError('unexpected');
@@ -143,13 +144,12 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
         read += rows.length;
         const next: string | null = typeof answer.cursor === 'string' ? answer.cursor : null;
         if (!mine || !goesOn(answer.hasNextPage, rows.length, OLD_PAGE, next)) break;
-        if (!next || next === cursor || rows.length === 0) {
-          if (answer.hasNextPage === true) throw new ServiceError('unexpected');
+        if (read >= most || !next || next === cursor || rows.length === 0) {
+          if (answer.hasNextPage === true) throw new ServiceError(read >= most ? 'too_many' : 'unexpected');
           // It may have been the last page after all, so what came is good.
           found.incomplete = true;
           break;
         }
-        if (read >= most) throw new ServiceError('too_many');
         cursor = next;
       } while (cursor);
     }

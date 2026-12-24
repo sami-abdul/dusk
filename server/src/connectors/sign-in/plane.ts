@@ -96,7 +96,7 @@ export async function planeIssues(ask: AskTool, me: string, facts: Record<string
         const group = asRecord(row?.state)?.group;
         // Asked for open ones only. One that is finished is left out, as with a key.
         if (group === 'completed' || group === 'cancelled') continue;
-        found.add(id ?? itemKey(row), row && id ? readItem(row, id, facts, me, mine) : null, mine);
+        found.add(id, itemKey(row), row && id ? readItem(row, id, facts, me, mine) : null, mine);
       }
       // Pages are cut by position. When the count changed between two of them, one may have slipped through.
       if (mine && page > 1 && answer.total_count !== total) found.incomplete = true;
@@ -104,7 +104,8 @@ export async function planeIssues(ask: AskTool, me: string, facts: Record<string
       const next: string | null = typeof answer.next_cursor === 'string' ? answer.next_cursor : null;
       if (!goesOn(answer.next_page_results, rows.length, PAGE, next)) return;
       if (page >= pages) {
-        if (mine) throw new ServiceError('too_many');
+        if (mine && answer.next_page_results === true) throw new ServiceError('too_many');
+        if (mine) found.incomplete = true;
         return;
       }
       if (!next || next === cursor || rows.length === 0) {

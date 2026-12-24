@@ -61,44 +61,57 @@ export interface SignedInIssues {
  */
 export class IssueCollector {
   private readonly issues = new Map<string, SignedInIssue>();
+  /** The keys of all that came, so one that lacks its ID on one list is known on the other. */
   private readonly keys = new Set<string>();
   private readonly odd = new Map<string, { mine: boolean }>();
   /** Rows with neither, in this list and in the list that had the most of them. The same one may be on both. */
   private unnamed = 0;
   private mostUnnamed = 0;
+  /** A list ended with issues on it and none that could be read. */
+  private noneRead = false;
   incomplete = false;
 
   /** `issue` is null for one that came without something Dusk needs. `mine` says which list it is on. */
-  add(name: string | null, issue: SignedInIssue | null, mine: boolean): void {
+  add(id: string | null, key: string | null, issue: SignedInIssue | null, mine: boolean): void {
+    const name = id ?? key;
     if (!name) {
       this.unnamed++;
       this.incomplete = true;
-    } else if (!issue) {
-      if (!this.has(name)) this.odd.set(name, { mine });
+      return;
+    }
+    if (!issue) {
+      if (!this.has(id) && !this.has(key)) this.odd.set(name, { mine });
     } else if (!this.issues.has(name)) {
-      this.issues.set(name, issue);
-      this.keys.add(issue.key);
+      // The odd copy on the person's own list says that it is theirs, also when the whole one does not.
+      const own = (this.odd.get(name) ?? this.odd.get(issue.key))?.mine;
+      this.issues.set(name, own ? { ...issue, mine: true, assigned: true } : issue);
       this.odd.delete(name);
       this.odd.delete(issue.key);
     }
+    if (key) this.keys.add(key);
   }
 
   has(name: string | null): boolean {
     return name !== null && (this.issues.has(name) || this.keys.has(name) || this.odd.has(name));
   }
 
-  /** One list was read to its end. Issues came and none could be read: that must never look like an empty list. */
+  /** One list was read to its end. */
   endList(): void {
     this.mostUnnamed = Math.max(this.mostUnnamed, this.unnamed);
     this.unnamed = 0;
-    if (this.issues.size === 0 && this.missing > 0) throw new ServiceError('unexpected');
+    if (this.issues.size === 0 && this.missing > 0) this.noneRead = true;
   }
 
   private get missing(): number {
     return this.odd.size + this.mostUnnamed;
   }
 
+  /**
+   * What both lists gave. Issues came and none could be read: that must never look like an empty list.
+   * Everyone's list makes up for the person's own only when it has one of theirs whole.
+   */
   done(): SignedInIssues {
+    if (this.noneRead && ![...this.issues.values()].some((issue) => issue.mine)) throw new ServiceError('unexpected');
     return { issues: [...this.issues.values()], odd: this.odd, incomplete: this.incomplete, missing: this.missing };
   }
 }

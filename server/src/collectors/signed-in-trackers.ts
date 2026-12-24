@@ -87,11 +87,12 @@ export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: nu
       return {
         items: found.issues.map((issue) => trackerItem(config, tracker, issue, today)).filter((item): item is OwnedTrackerItem => item !== null),
         error: null,
-        // A key names an issue only within one account. And a row read as another person may name the
-        // wrong one, so it stays only when the issue is on this person's own list.
+        // A key names an issue only within one account. And the person's own row, or one read as another
+        // person, stays only when the issue is on this person's own list: it may be somebody else's now.
         keeps: (row) => {
-          const came = found.odd.get(ownId(tracker, row.id));
-          return row.account === account ? came !== undefined || found.odd.has(row.issueKey) : came?.mine === true;
+          const same = row.account === account;
+          const came = found.odd.get(ownId(tracker, row.id)) ?? (same ? found.odd.get(row.issueKey) : undefined);
+          return came !== undefined && (came.mine || (same && !row.mine));
         },
         incomplete: found.incomplete && (found.missing > 0 || 'list'),
         note: missingWords(found.missing, 'open issue') ?? undefined,

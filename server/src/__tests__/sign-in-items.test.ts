@@ -271,6 +271,25 @@ describe('odd answers', () => {
     expect(health(`connector:${id}`)).toMatchObject({ state: 'degraded', summary });
   });
 
+  it.each([
+    ['linear', 'new', 'hasMore', 'Linear read partial: 1030 open issues synced'],
+    ['linear', 'old', 'hasNextPage', 'Linear read partial: 1000 open issues synced'],
+    ['plane', 'new', 'next_page_results', 'Plane read partial: 1000 open work items synced'],
+  ] as const)('%s with its %s tools: a list as long as Dusk reads is good, unless it says that more follow', async (id, style, flag, summary) => {
+    await start();
+    const company = dusk.companies[id];
+    dusk.companies.linear.linearStyle = style;
+    await new Browser(dusk).signIn(id);
+    await sync();
+    company.issues = Array.from({ length: 1_050 }, (_, at) => fakeIssue(at + 1));
+    company.odd = { without: [flag] };
+    await sync();
+    expect(health(`connector:${id}`)).toMatchObject({ state: 'degraded', summary: `${summary}, and the list it sent may lack some` });
+    company.odd = {};
+    await sync();
+    expect(health(`connector:${id}`)?.summary).toContain('has more open issues of yours than can be read');
+  });
+
   it('gitlab: a page that does not say whether more follow is not the last one', async () => {
     await start();
     const { gitlab } = dusk.companies;
@@ -645,6 +664,54 @@ describe('items that come without what Dusk needs', () => {
         expect(check(id)).toMatchObject({ state: 'ok' });
       }
     }
+  });
+
+  it.each([['linear', 'new'], ['linear', 'old'], ['plane', 'new']] as const)('%s with its %s tools: the only one of the person counts as theirs when just the list of everyone has it whole', async (id, style) => {
+    await start();
+    const company = dusk.companies[id];
+    const whole = fakeIssue(1, { due: dayFromNow(-1) });
+    company.issues = [whole];
+    const { line } = await signIn(id, style);
+    await sync();
+    const before = cards();
+    expect(before).toHaveLength(1);
+    for (const odd of ['id', 'title'] as const) {
+      // The whole copy does not say whose it is.
+      company.issues = [{ ...whole, [odd]: '', forAll: { [odd]: whole[odd], mine: false } }];
+      await sync();
+      expect(await line()).toMatchObject({ state: 'read', line: '1 open issue is assigned to you, 1 is due' });
+      expect(check(id)).toMatchObject({ state: 'ok' });
+      expect(cards()).toEqual(before);
+    }
+  });
+
+  it.each([['linear', 'new'], ['linear', 'old'], ['plane', 'new']] as const)('%s with its %s tools: one that lacks something else on each of its two lists counts once', async (id, style) => {
+    await start();
+    const company = dusk.companies[id];
+    const whole = fakeIssue(1);
+    company.issues = [whole, fakeIssue(2)];
+    const { line } = await signIn(id, style);
+    await sync();
+    for (const [own, everyones] of [['id', 'title'], ['title', 'id']] as const) {
+      company.issues = [{ ...whole, [own]: '', forAll: { [own]: whole[own], [everyones]: '' } }, fakeIssue(2)];
+      await sync();
+      expect(await line()).toMatchObject({ line: '2 open issues are assigned to you. 1 open issue could not be read.' });
+    }
+  });
+
+  it.each([['linear', 'title'], ['linear', 'id'], ['plane', 'title'], ['plane', 'id']] as const)('%s: one that was given to somebody else leaves Needs You, also when it comes without its %s', async (id, missing) => {
+    await start();
+    const company = dusk.companies[id];
+    const theirs = { mine: false, assignee: 'Robin' };
+    const [due, other] = [fakeIssue(1, { due: dayFromNow(-1) }), fakeIssue(3, theirs)];
+    company.issues = [due, fakeIssue(2), other];
+    await signIn(id, 'new');
+    await sync();
+    expect(cards()).toHaveLength(1);
+    company.issues = [{ ...due, ...theirs, [missing]: '' }, fakeIssue(2), { ...other, [missing]: '' }];
+    await sync();
+    expect(cards()).toEqual([]);
+    expect(keys(id)).toEqual(['WEB-2', 'WEB-3']);
   });
 
   it('one without an ID does not get in the way of another that had its key before', async () => {

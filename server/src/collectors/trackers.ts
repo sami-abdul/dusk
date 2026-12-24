@@ -90,6 +90,9 @@ export function linkedTrackerKeyInUse(
   return !readTrackerFileKey(config, 'plane') && Boolean(linked?.headers || linked?.signedIn);
 }
 
+/** A stored row: whether it is the person's own, and the account it was read with, null when that is not known. */
+export interface StoredTrackerRow { id: string; issueKey: string; mine: boolean; account: string | null }
+
 /** What a tracker read found. `disconnected` means the person disconnected it, so its stored items go. */
 export interface TrackerReadResult {
   items: OwnedTrackerItem[];
@@ -98,7 +101,7 @@ export interface TrackerReadResult {
   /** Items the service listed but sent malformed this time. Their stored rows stay as they were. */
   keepIds?: string[];
   /** The same where a whole stored ID is not known: whether a stored row is one of those items. */
-  keeps?: (row: { id: string; issueKey: string; account: string | null }) => boolean;
+  keeps?: (row: StoredTrackerRow) => boolean;
   /**
    * Set when an item came back with no usable id, so which stored row it is cannot be told. Every
    * stored row this read does not replace then stays until a complete read. It is `list` when each

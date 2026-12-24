@@ -304,7 +304,7 @@ export class FakeCompany {
           priority: i.priority, status: i.state, statusType: i.stateType, ...(who(i) ? { assignee: who(i) } : {}), team: TEAM,
           ...(i.project ? { project: { id: PROJECT_ID, name: i.project } } : {}), labels: (i.labels ?? []).map((label) => ({ name: label, color: '#5e6ad2' })),
         }));
-        return { generatedFilter: '{}', page: { offset: Number(args.skip ?? 0), count: issues.length, hasMore: more }, issues };
+        return { generatedFilter: '{}', page: { offset: Number(args.skip ?? 0), count: issues.length, hasMore: more }, totalCount: null, issues };
       }
       case 'get_workspace': return { id: WORKSPACE.id, name: WORKSPACE.name, urlKey: WORKSPACE.slug };
       case 'list_issues': {
