@@ -24,30 +24,52 @@ const changed = () => {
   for (const listener of listeners) listener();
 };
 
-/** Taken back. The page can still show one for a moment. */
+const UNDONE_KEY = 'ci.commsUndoneReplies';
+/** Taken back. Shared across tabs so a second window never re-locks or restores words twice. */
 const undone = new Set<string>();
-export const isTakenBack = (replyId: string | undefined): boolean => replyId !== undefined && undone.has(replyId);
+function readUndone(): void {
+  try {
+    for (const id of JSON.parse(window.localStorage.getItem(UNDONE_KEY) ?? '[]') as string[]) undone.add(id);
+  } catch {
+    // This page still knows what it took back
+  }
+}
+export function isTakenBack(replyId: string | undefined): boolean {
+  if (replyId === undefined) return false;
+  if (undone.has(replyId)) return true;
+  readUndone();
+  return undone.has(replyId);
+}
 export function markTakenBack(replyId: string): void {
+  readUndone();
   if (undone.has(replyId)) return;
   undone.add(replyId);
+  try {
+    window.localStorage.setItem(UNDONE_KEY, JSON.stringify([...undone].slice(-50)));
+  } catch {
+    // Kept in memory for this page
+  }
   changed();
 }
 
 export function readReplyLock(itemId: string): ReplyLock | null {
   try {
     const raw = window.localStorage.getItem(PREFIX + itemId);
-    if (raw) {
-      const before = known.get(itemId);
-      if (before?.raw === raw) return before.lock;
-      const { at, replyId, step } = JSON.parse(raw) as Partial<ReplyLock>;
-      const lock: ReplyLock = {
-        itemId,
-        at: typeof at === 'string' ? at : new Date(0).toISOString(),
-        ...(typeof replyId === 'string' && { replyId, ...((step === 'taken' || step === 'back') && { step }) }),
-      };
-      known.set(itemId, { raw, lock });
-      return lock;
+    if (!raw) {
+      memory.delete(itemId);
+      known.delete(itemId);
+      return null;
     }
+    const before = known.get(itemId);
+    if (before?.raw === raw) return before.lock;
+    const { at, replyId, step } = JSON.parse(raw) as Partial<ReplyLock>;
+    const lock: ReplyLock = {
+      itemId,
+      at: typeof at === 'string' ? at : new Date(0).toISOString(),
+      ...(typeof replyId === 'string' && { replyId, ...((step === 'taken' || step === 'back') && { step }) }),
+    };
+    known.set(itemId, { raw, lock });
+    return lock;
   } catch {
     // Storage is blocked or holds something else: the copy in memory still counts
   }
@@ -56,11 +78,12 @@ export function readReplyLock(itemId: string): ReplyLock | null {
 
 export function lockReply(itemId: string, at = new Date().toISOString(), more?: Pick<ReplyLock, 'replyId' | 'step'>): ReplyLock {
   const lock = { itemId, at, ...more };
-  memory.set(itemId, lock);
   try {
     window.localStorage.setItem(PREFIX + itemId, JSON.stringify({ at, ...more }));
+    memory.delete(itemId);
   } catch {
     // Kept in memory for this page
+    memory.set(itemId, lock);
   }
   changed();
   return lock;
@@ -115,7 +138,7 @@ export function subscribeReplyLocks(listener: () => void): () => void {
   if (typeof window === 'undefined' || !window.addEventListener) return () => {};
   listeners.add(listener);
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key.startsWith(PREFIX)) listener();
+    if (event.key === null || event.key.startsWith(PREFIX) || event.key === UNDONE_KEY) listener();
   };
   window.addEventListener('storage', onStorage);
   return () => {

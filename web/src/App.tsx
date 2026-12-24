@@ -406,7 +406,7 @@ export function App() {
   useEffect(() => (letIn ? startSending((next) => flushSync(() => setSnapshot(next))) : undefined), [letIn, setSnapshot]);
   useEffect(() => noteMachines(snapshot?.cards ?? []), [snapshot?.cards]);
   // Here and not in Comms, because a reply goes out also while the person looks at something else.
-  useEffect(() => (letIn && snapshot ? followReplies(snapshot.comms) : undefined), [letIn, snapshot]);
+  useEffect(() => (letIn && snapshot ? followReplies(snapshot.comms, setSnapshot) : undefined), [letIn, snapshot, setSnapshot]);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
   const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.

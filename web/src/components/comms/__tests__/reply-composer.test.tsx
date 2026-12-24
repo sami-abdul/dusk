@@ -391,7 +391,7 @@ describe('a reply in a linked account', () => {
     }));
   });
 
-  it('restores words from the server in a second window before the state arrives, and settles a lock without a new state', async () => {
+  it('restores words from the server in a second window before the state arrives, and checks confirmed replies without cancelling them', async () => {
     vi.useFakeTimers();
     // Pre-SSE Undo in a second window gets words and byAgent from the server
     fate = async () => json({ fate: 'undone', text: WORDS, byAgent: true });
@@ -401,18 +401,25 @@ describe('a reply in a linked account', () => {
     await press(button(second, 'data-undo-reply'));
     expect([field(second)!.value, isReplyByAgent(second.item), readReplyLock(second.item.id)]).toEqual([`${WORDS}\n\nAnother note.`, true, null]);
 
-    // A lock that another device settled before SSE settles on its own timer without a new state
+    // A confirmed reply waiting on the server after 10 s without SSE is checked via snapshot and never cancelled by /send/undo
     const view = await open();
     await view.follow(view.item);
     await send(view);
+    const replyId = sends().at(-1)!.replyId as string;
     expect(chip(view)).toBe('Sending');
-    fate = async () => json({ fate: 'undone', text: WORDS });
+    vi.mocked(api.getSnapshot).mockResolvedValueOnce(snapshotOf([withReply(view.item, { id: replyId, state: 'waiting' })]));
     await act(() => vi.advanceTimersByTimeAsync(11_000));
-    expect(undos().at(-1)).toEqual({ commsId: view.item.id, replyId: sends().at(-1)!.replyId });
+    expect(undos()).toHaveLength(1);
+    expect(chip(view)).toBe('Sending');
+
+    // Once another device undoes it before SSE, the snapshot check settles the lock and restores words without calling /send/undo
+    vi.mocked(api.getSnapshot).mockResolvedValueOnce(snapshotOf([view.item]));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(undos()).toHaveLength(1);
     expect([field(view)!.value, readReplyLock(view.item.id), readSentWords(view.item.id)]).toEqual([WORDS, null, null]);
   });
 
-  it('does not overwrite an Undo pressed in another window while the send was in flight', async () => {
+  it('does not overwrite an Undo pressed in another window while the send was in flight, even when Undo finished first', async () => {
     let arrive = (_: Response) => {};
     answer = () => new Promise((resolve) => (arrive = resolve));
     fate = async () => json({ fate: 'undone', text: WORDS });
@@ -431,6 +438,38 @@ describe('a reply in a linked account', () => {
     expect(view.onTaken).not.toHaveBeenCalled();
     expect(undos()).toEqual([{ commsId: view.item.id, replyId }]);
     expect([field(view)!.value, readReplyLock(view.item.id)]).toEqual([WORDS, null]);
+
+    // When another window already completed Undo (recorded in localStorage) before confirmReply returns, this window does not re-lock or duplicate words
+    let arrive2 = (_: Response) => {};
+    answer = () => new Promise((resolve) => (arrive2 = resolve));
+    const view2 = await open();
+    await type(view2);
+    const onKeyDown2 = field(view2)!.onKeyDown as (event: unknown) => void;
+    await act(async () => {
+      onKeyDown2({ key: 'Enter', nativeEvent: { isComposing: false }, preventDefault: vi.fn() });
+    });
+    const replyId2 = readReplyLock(view2.item.id)!.replyId!;
+    window.localStorage.removeItem(`ci.commsReplyLock.${view2.item.id}`);
+    window.localStorage.setItem('ci.commsUndoneReplies', JSON.stringify([replyId2]));
+    await act(async () => {
+      arrive2(json({ taken: true }));
+    });
+    expect(view2.onTaken).not.toHaveBeenCalled();
+    expect([readReplyLock(view2.item.id), readSentWords(view2.item.id), readReply(view2.item)]).toEqual([null, null, '']);
+  });
+
+  it('sees when another window removes a lock from localStorage', async () => {
+    const view = await open(asked('outlook-zoho'));
+    writeReply(view.item, WORDS);
+    await act(async () => void lockReply(view.item.id));
+    expect(withData(view.now(), 'data-reply-locked')).not.toBeNull();
+    // Another window clears localStorage directly
+    window.localStorage.removeItem(`ci.commsReplyLock.${view.item.id}`);
+    await act(async () => {
+      window.dispatchEvent(Object.assign(new Event('storage'), { key: `ci.commsReplyLock.${view.item.id}` }));
+    });
+    expect(readReplyLock(view.item.id)).toBeNull();
+    expect(withData(view.now(), 'data-reply-locked')).toBeNull();
   });
 
   it('stays open for another try when the server says that nothing went out', async () => {

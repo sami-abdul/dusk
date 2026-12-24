@@ -3949,6 +3949,11 @@ export class Store {
         .run(state, now, id);
     }
     if (updated?.linkedReply && state !== 'needs_reply') this.closeLinkedCommsCard(id);
+    if (state === 'waiting' && updated?.linkedReply?.outgoing?.state === 'unsure') {
+      const { outgoing } = updated.linkedReply;
+      this.replaceOutgoingReply(id, outgoing, { ...outgoing, text: '', state: 'sent' });
+      return this.getCommsById(id);
+    }
     return updated;
   }
 

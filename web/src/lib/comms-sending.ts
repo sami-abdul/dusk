@@ -2,12 +2,13 @@ import { BRAND } from '@dusk/shared/brand';
 import { commsDisplayName, isSlackChannel, REPLY_UNDO_MS } from '@dusk/shared/comms-people';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { newTryId } from './access-api';
-import { ApiError } from './api';
+import { api, ApiError } from './api';
+import { isOnItsWay } from './comms';
 import { isTakenBack, keepSentWords, lockReply, markTakenBack, readReplyLock, readSentWords, subscribeReplyLocks, unlockReply } from './comms-reply-lock';
 import { isReplyByAgent, markReplyByAgent, readReply, writeReply } from './comms-typed';
 import { errorWords } from './comms-words';
 import { connectorsApi } from './connectors-api';
-import type { CommsItem, OutgoingReply, ReplyFate, ReplyUndone } from './types';
+import type { CommsItem, DashboardSnapshot, OutgoingReply, ReplyFate, ReplyUndone } from './types';
 
 /**
  * Replies to a person that go out with one press. The server keeps each for a moment and sends it once, also when this
@@ -182,6 +183,10 @@ export async function sendReply(item: CommsItem, text: string): Promise<boolean>
     return answer !== null;
   }
   busy.delete(item.id);
+  if (isTakenBack(replyId)) {
+    letGo(item, replyId);
+    return false;
+  }
   const lock = readReplyLock(item.id);
   if (lock?.replyId === replyId && lock.step === 'back') {
     void askAgain(item, replyId);
@@ -340,9 +345,44 @@ function say(item: CommsItem, { id, state, why }: OutgoingReply): void {
   }
 }
 
+/** Looks at the server's state for a reply that it confirmed, without ever taking it back by itself. */
+async function checkTaken(item: CommsItem, replyId: string): Promise<void> {
+  if (isTakenBack(replyId)) return letGo(item, replyId);
+  busy.add(item.id);
+  let snapshot: DashboardSnapshot;
+  try {
+    snapshot = await api.getSnapshot(AbortSignal.timeout(TRY_MS));
+  } catch {
+    return lookSoon();
+  } finally {
+    busy.delete(item.id);
+  }
+  const lock = readReplyLock(item.id);
+  // The person pressed Undo while we were looking
+  if (undoing.has(replyId) || (lock?.replyId === replyId && lock.step === 'back')) {
+    return void askAgain(item, replyId);
+  }
+  if (isTakenBack(replyId)) return letGo(item, replyId);
+  const fresh = snapshot.comms.find(({ id }) => id === item.id);
+  const outgoing = fresh?.linkedReply?.outgoing;
+  if (outgoing?.id === replyId) {
+    updateSnapshot?.(snapshot);
+    if (isOnItsWay(outgoing)) return;
+    letGo(item, replyId);
+    say(fresh!, outgoing);
+    return;
+  }
+  if (!fresh) return letGo(item, replyId);
+  updateSnapshot?.(snapshot);
+  const hasWords = settle(fresh, replyId, { fate: 'undone' });
+  pressed.delete(replyId);
+  notSent(fresh, replyId, hasWords);
+}
+
 /** The newest state. */
 let latest: readonly CommsItem[] = [];
 const newest = (item: CommsItem) => latest.find(({ id }) => id === item.id) ?? item;
+let updateSnapshot: ((snapshot: DashboardSnapshot) => void) | null = null;
 let isFollowing = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let stopLocks: (() => void) | null = null;
@@ -365,22 +405,27 @@ function isOpen(item: CommsItem): boolean {
   // Two when another window went on with the conversation
   const open = [...new Set([own?.id, lock?.replyId])].flatMap((id) => {
     if (id === undefined) return [];
+    if (isTakenBack(id)) {
+      letGo(item, id);
+      return [];
+    }
     const held = lock?.replyId === id ? lock : null;
-    if (held?.step === 'back') return [{ id, isDue: true }];
+    if (held?.step === 'back') return [{ id, isDue: true, checkOnly: false }];
     if (outgoing?.id === id) {
       letGo(item, id);
       return [];
     }
     const age = ageOf(held?.at ?? own!.at);
-    // A press from here without an answer, one that was taken, or one from another window
-    return [{ id, isDue: own?.id !== id ? age > OLD_MS : (held !== null && !held.step) || age > OUT_MS }];
+    const checkOnly = held === null || held.step === 'taken';
+    // A confirmed reply only reads the server's state; an unanswered press asks with Undo so it goes out once or not at all
+    return [{ id, isDue: own?.id !== id ? age > OLD_MS : !checkOnly || age > OUT_MS, checkOnly }];
   });
   const now = Date.now();
   const due = open.find(({ id, isDue }) => isDue && canAsk(id, now));
   if (due) {
     const seen = asked.get(due.id);
     asked.set(due.id, { first: seen?.first ?? now, last: now });
-    void askAgain(item, due.id);
+    void (due.checkOnly ? checkTaken : askAgain)(item, due.id);
   }
   return open.length > 0;
 }
@@ -401,9 +446,10 @@ function look(): void {
  * Goes through a new state: settles what this browser was not sure of, and says what became of the replies. While
  * something is open it looks again by itself, until the function it returns is called.
  */
-export function followReplies(comms: readonly CommsItem[]): () => void {
+export function followReplies(comms: readonly CommsItem[], onSnapshot?: (snapshot: DashboardSnapshot) => void): () => void {
   stopLocks?.();
   latest = comms;
+  updateSnapshot = onSnapshot ?? null;
   asked.clear();
   isFollowing = true;
   look();
@@ -415,6 +461,7 @@ export function followReplies(comms: readonly CommsItem[]): () => void {
     stopLocks = null;
     isFollowing = false;
     latest = [];
+    updateSnapshot = null;
     asked.clear();
     focusReplyId = null;
     clearTimeout(timer);

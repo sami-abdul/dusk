@@ -566,5 +566,15 @@ describe('a stop while a reply waits', () => {
     store.upsertCommsItem({ ...asks, state: 'waiting', waitReason: 'operator_replied' });
     expect(state()).toMatchObject({ state: 'sent', text: '' });
     expect(replies.undo({ ...first, didNotArrive: true })).toEqual({ fate: 'sent' });
+
+    // Also when a linked sync closes the row via updateCommsState(..., 'waiting') without upsertCommsItem
+    store.updateCommsState(asks.id, 'needs_reply');
+    store.replaceOutgoingReply(asks.id, { id: 'reply-0001', state: 'sent' }, null);
+    press(replies, { replyId: 'reply-0002' });
+    await pass(5_000);
+    expect(state()?.state).toBe('unsure');
+    store.updateCommsState(asks.id, 'waiting');
+    expect(state()).toMatchObject({ id: 'reply-0002', state: 'sent', text: '' });
+    expect(replies.undo({ commsId: asks.id, replyId: 'reply-0002', didNotArrive: true })).toEqual({ fate: 'sent' });
   });
 });
