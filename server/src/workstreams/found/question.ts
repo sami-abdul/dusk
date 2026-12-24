@@ -119,6 +119,7 @@ const FOLDERS = [
   /(?<![\p{L}\p{N}])(?:~|\.{1,2}|[A-Za-z]:)[/\\][\p{L}\p{N}._@-]+[/\\]?/gu,
   /(?<![\p{L}\p{N}/])(?:[\p{Ll}\p{N}._@-]+[/\\]){2,}[\p{L}\p{N}._@-]*/gu,
 ];
+const PHONE = new RegExp(`\\+?${NUMBER_RE.source}`, 'gu');
 /** What nobody can see, or what turns the direction of a text. */
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\u2028\u2029]+/gu;
 /** What is left of a title that had only a number in it. */
@@ -150,7 +151,7 @@ class Asking {
    * tracker. Empty when nothing is left that says anything.
    */
   private say(title: string): string {
-    const text = [sendable, this.withoutOwners, ...[ADDRESS, LOGIN, ...FOLDERS, NUMBER_RE, UNSEEN].map((pattern) => (one: string) => one.replace(pattern, ' ')), this.withoutKeys]
+    const text = [sendable, this.withoutOwners, ...[ADDRESS, LOGIN, ...FOLDERS, PHONE, UNSEEN].map((pattern) => (one: string) => one.replace(pattern, ' ')), this.withoutKeys]
       .reduce((left, clean) => clean(left), title.normalize('NFC')).replace(/\[(?:link|redacted)\]/g, ' ').replace(/\s+/gu, ' ').trim();
     if (NO_WORDS.test(text)) return '';
     return text.length > TITLE_CHARS ? `${text.slice(0, TITLE_CHARS).trimEnd()}…` : text;
