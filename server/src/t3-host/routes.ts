@@ -1199,6 +1199,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     workStamp: () => aggregate.workStamp(),
     threadNow: (environmentId: string, thread: string) => aggregate.threadNow(environmentId, thread),
     openAsks: () => aggregate.openAsks(),
+    putOffAsks: () => aggregate.putOffAsks(),
     /** How far each of the person's own threads is, and what T3 says just now of how one came to its newest message. */
     lastWords: () => aggregate.lastWords(),
     async ending(environmentId: string, thread: string): Promise<Ending> {
