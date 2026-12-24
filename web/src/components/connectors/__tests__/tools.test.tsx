@@ -1,4 +1,6 @@
-import { OAUTH_COMPLETE_CHANNEL, type ConnectorProbeResponse, type ConnectorSetupResponse, type ConnectorSetupService, type ToolIntake } from '@dusk/shared';
+import {
+  OAUTH_COMPLETE_CHANNEL, type ClosedSignIns, type ConnectorProbeResponse, type ConnectorSetupResponse, type ConnectorSetupService, type ToolIntake,
+} from '@dusk/shared';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -8,9 +10,9 @@ import { clearLiveEventListeners, notifyLiveSnapshot } from '@/lib/live-events';
 import { NoAnswerError, unreachable } from '@/lib/reach';
 import type { DashboardSnapshot } from '@/lib/types';
 import { ConnectPanel } from '../ConnectPanel';
-import { ServiceRow, ToolList } from '../ToolRow';
+import { ClosedNotice, ServiceRow, ToolList } from '../ToolRow';
 import { ToolScan } from '../ToolScan';
-import { computerWords, disconnectWords, listWords, onDuskComputer, scanWords, toolWords } from '../tool-words';
+import { closedWords, computerWords, disconnectWords, listWords, onDuskComputer, scanWords, toolWords } from '../tool-words';
 import { FIRST_SCAN_WAIT_MS, useTools, type Tools, type ToolsApi } from '../useTools';
 
 const service = (patch: Partial<ConnectorSetupService> = {}): ConnectorSetupService => ({
@@ -56,7 +58,7 @@ const later = (ms: number) => act(async () => void (await vi.advanceTimersByTime
 async function open(patch: Partial<ToolsApi>, preview: string | null = null) {
   const api: ToolsApi = {
     getSetup: vi.fn(async () => setupOf([service()])), runMachineCheck: vi.fn(async () => setupOf([service()])),
-    connect: vi.fn(), revoke: vi.fn(), probe: vi.fn(), startOAuth: vi.fn(), ...patch,
+    connect: vi.fn(), revoke: vi.fn(), probe: vi.fn(), startOAuth: vi.fn(), startNewFile: vi.fn(), ...patch,
   };
   let tools!: Tools;
   const screen: Mounted = await mount(() => {
@@ -171,6 +173,8 @@ describe('the words of a tool in each state', () => {
       'Dusk forgets this Linear account. Nothing changes in the GitHub CLI.', 'Dusk forgets this Linear account.',
       'Dusk forgets this Linear account. The key stays in linear.env.', 'Dusk forgets this Linear account and deletes its key.', 'Dusk forgets this Linear account.',
     ]);
+    // There is no key left to delete.
+    expect(asked('api_key', { ...over, gone: true })).toBe('Dusk forgets this Linear account.');
   });
 });
 
@@ -785,6 +789,103 @@ describe('an account that could not be checked or read', () => {
     const html = await list.html('slack');
     expect(html).toContain('Nothing waits on you now');
     expect(html).not.toMatch(/did not answer|did not work/);
+  });
+});
+
+describe('saved keys and sign-ins that cannot be opened', () => {
+  const CLOSED: ClosedSignIns = { reason: 'key_missing', why: 'The file connectors.key, which opens them, is missing.', folder: '/data/dusk/connectors' };
+  const account = { authMode: 'api_key', accountLabel: 'dana@northwind.example' } as const;
+  const locked = (id: string, name: string) => service({ id, name, status: 'connected', methods: [], locked: true, ...account });
+  const gone = (id: string, name: string) => service({ id, name, status: 'expired', gone: true, ...account });
+  const shut = () => setupOf([connectedGitHub(null), locked('linear', 'Linear'), locked('slack', 'Slack'), service({ id: 'jira', name: 'Jira', methods: [] })], { closed: CLOSED });
+  const notice = (list: Awaited<ReturnType<typeof open>>) => mount(() => ClosedNotice({ tools: list.tools(), place: 'this Mac' }));
+
+  it('leave every tool on the list, say why above it and name both ways back', async () => {
+    const list = await open({ getSetup: vi.fn(async () => shut()) });
+    expect(list.ids()).toEqual(['github', 'linear', 'slack', 'jira']);
+    const html = (await notice(list)).markup();
+    expect(html).toContain('Dusk cannot open your saved keys and sign-ins');
+    expect(html).toContain('The file connectors.key, which opens them, is missing. Until that is put right, Linear and Slack are not read, and no new key or sign-in can be saved.');
+    expect(html).toContain('If you have a copy of the folder <code>/data/dusk/connectors</code>, put it back on this Mac. This page then goes on by itself.');
+    expect(html).toContain('Or start a new file and connect your tools again. The old one stays in that folder.');
+    // It is above the rows, and the button is the only thing to press for them.
+    const page = list.screen.markup();
+    expect(page.indexOf('data-tools-closed')).toBeLessThan(page.indexOf('data-onb-service'));
+    for (const id of ['linear', 'slack']) {
+      const row = await list.html(id);
+      expect(row).toMatch(/data-state="locked".*Not read now.*As dana@northwind\.example/s);
+      expect(row).not.toContain('<button');
+    }
+    expect(await list.html('jira')).not.toContain('<button');
+    expect(await list.html('github')).toContain('Connected');
+  });
+
+  it('are worded for one tool, for none, and for a folder that this computer keeps shut', () => {
+    const words = (patch: Partial<ClosedSignIns>, services: ConnectorSetupService[]) => closedWords({ ...CLOSED, ...patch }, services, 'Studio');
+    expect(words({}, [locked('linear', 'Linear')]).what).toContain('Until that is put right, Linear is not read, and no new key or sign-in can be saved.');
+    expect(words({}, [service()]).what).toContain('Until that is put right, no new key or sign-in can be saved.');
+    expect(Object.values(words({ reason: 'no_access' }, []).back).join('')).toBe('Let Dusk read the folder /data/dusk/connectors on Studio again. This page then goes on by itself.');
+  });
+
+  it('get a new file on a press, and then each tool asks to be connected again', async () => {
+    let now = shut();
+    const startNewFile = vi.fn(async () => (now = setupOf([connectedGitHub(null), gone('linear', 'Linear'), gone('slack', 'Slack')])));
+    const list = await open({ getSetup: vi.fn(async () => now), startNewFile });
+    await click(byAttr((await notice(list)).view(), 'data-new-file'));
+    await settle();
+    expect(startNewFile).toHaveBeenCalledTimes(1);
+    expect(list.screen.markup()).not.toContain('data-tools-closed');
+    const row = await list.html('linear');
+    expect(row).toContain('Dusk no longer has this key');
+    expect(row).toContain('Connect again');
+    // The button is gone, so the first tool that needs the person takes the keyboard.
+    expect([list.tools().row('linear').landed > 0, list.tools().row('slack').landed]).toEqual([true, 0]);
+    expect(toolWords(gone('linear', 'Linear'), 'this Mac')).toMatchObject({ pill: { text: 'Sign in again' }, main: { press: { kind: 'open' } } });
+    expect(toolWords({ ...gone('linear', 'Linear'), authMode: 'oauth_pkce' }, 'this Mac').line).toBe('Dusk no longer has this sign-in');
+  });
+
+  it('take an open panel away with the ways in, instead of saying that there are none yet', async () => {
+    let now = setupOf([connectedGitHub(), service()]);
+    const list = await open({ getSetup: vi.fn(async () => now) });
+    await list.press('linear', 'data-onb-connect');
+    expect(await list.html('linear')).toContain('data-onb-connect-panel');
+    now = setupOf([connectedGitHub(null), service({ methods: [] })], { closed: CLOSED });
+    await later(5_000);
+    expect(list.tools().row('linear').open).toBe(true);
+    expect(await list.html('linear')).not.toMatch(/data-onb-connect-panel|not available yet/);
+  });
+
+  it('say why no new file could be started', async () => {
+    const text = 'Dusk could not start a new file in /data/dusk/connectors. Check that it may write there, then try again.';
+    const list = await open({ getSetup: vi.fn(async () => shut()), startNewFile: vi.fn(async () => Promise.reject(new Error(text))) });
+    await click(byAttr((await notice(list)).view(), 'data-new-file'));
+    await settle();
+    await later(10_000);
+    expect((await notice(list)).markup()).toContain(text);
+  });
+
+  it.each([
+    ['', shut],
+    [', also after a new file', () => setupOf([connectedGitHub(null), gone('linear', 'Linear')])],
+  ])('are asked for again by themselves, so the page goes on once the folder is back%s', async (_, before) => {
+    let now = before();
+    const getSetup = vi.fn(async () => now);
+    const list = await open({ getSetup });
+    now = setupOf([connectedGitHub(null), service({ status: 'connected', intake: { state: 'read', line: 'Nothing waits on you now' }, ...account })]);
+    await later(10_000);
+    expect(list.screen.markup()).not.toContain('data-tools-closed');
+    expect(await list.html('linear')).toContain('Nothing waits on you now');
+    const asked = getSetup.mock.calls.length;
+    await later(30_000);
+    expect(getSetup).toHaveBeenCalledTimes(asked);
+  });
+
+  it('stay as they are in a replay of setup', async () => {
+    const list = await open({ getSetup: vi.fn(async () => shut()) }, 'Nothing changes here.');
+    await click(byAttr((await notice(list)).view(), 'data-new-file'));
+    await settle();
+    expect(list.api.startNewFile).not.toHaveBeenCalled();
+    expect((await notice(list)).markup()).toContain('Nothing changes here.');
   });
 });
 

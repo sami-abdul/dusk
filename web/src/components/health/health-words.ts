@@ -287,13 +287,14 @@ export interface HealthTool extends StateWords {
   name: string;
 }
 
-/** The tools that are connected, or were and need a new sign-in. The others are in Settings. */
+/** The tools that are connected, with those that need a new sign-in or whose saved one cannot be opened. The others are in Settings. */
 export function toolRows(setup: ConnectorSetupResponse | null, whatsapp: WhatsAppStatusResponse | null): HealthTool[] {
   const rows = (setup?.services ?? []).flatMap((service): HealthTool[] => {
     const { id, intake } = service;
     const row = (state: string, tone: HealthTone, line: string | null): HealthTool[] => [{ id, name: service.name, state, tone, line }];
     const state = toolState(service);
     if (state === 'sign_in_again') return row('Connect again', 'high', null);
+    if (state === 'locked') return row('Not read now', 'high', null);
     if (state !== 'connected') return [];
     if (intake?.state === 'failed') return row('Cannot be read', 'high', intake.line);
     if (intake?.state === 'reading') return row('Reading', 'neutral', intake.line);

@@ -21,6 +21,7 @@ export interface ToolsApi {
   /** Asks the tool whether it still takes this account. */
   probe: (id: string) => Promise<ConnectorProbeResponse>;
   startOAuth: (id: string) => Promise<OAuthStartResponse>;
+  startNewFile: () => Promise<ConnectorSetupResponse>;
 }
 
 const DEFAULT_API: ToolsApi = {
@@ -29,6 +30,7 @@ const DEFAULT_API: ToolsApi = {
   connect: connectorsApi.connect,
   revoke: connectorsApi.revoke,
   probe: connectorsApi.probe,
+  startNewFile: connectorsApi.startNewFile,
   // The company's page sends the browser back to the address this page is open on.
   startOAuth: (id) =>
     connectorsApi.startOAuth(id, { redirectUri: `${window.location.origin}/api/connectors/${encodeURIComponent(id)}/oauth/callback` }),
@@ -47,6 +49,8 @@ const SOON_FOR_MS = 30_000;
 const SIGN_IN_WAIT_MS = 10 * 60_000;
 /** Dusk did not answer this many times in a row, so the page says so. */
 const MISSES_SHOWN = 3;
+/** The notice about the saved keys and sign-ins that cannot be opened works and fails like a row. */
+export const NEW_FILE = 'new-file';
 
 export type ToolPlace = { id: string; state: ToolState };
 
@@ -86,6 +90,8 @@ export interface Tools {
   disconnect: (service: ConnectorSetupService) => Promise<void>;
   /** Asks the tool again, after its account could not be checked or read. */
   check: (service: ConnectorSetupService) => Promise<void>;
+  /** Puts a new file in the place of saved keys and sign-ins that cannot be opened. `row(NEW_FILE)` says how it goes. */
+  startNewFile: () => Promise<void>;
   /** Opens or closes the panel of a row. One panel is open at a time. */
   toggle: (id: string) => void;
   ask: (id: string | null) => void;
@@ -303,7 +309,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   const shown = services ?? [];
   const soon = shown.some((s) => s.intake?.state === 'reading') || Object.keys(signIns).length > 0;
   // The list says that Dusk does not answer until an answer comes, so it goes on asking.
-  const failed = shown.some((s) => s.status === 'error' || s.intake?.state === 'failed');
+  // So it does while the saved sign-ins cannot be opened or are gone, since the person may be putting the file back.
+  const failed = setup?.closed !== undefined || shown.some((s) => s.status === 'error' || s.gone || s.intake?.state === 'failed');
   const pace = !setup ? null : soon ? 'soon' : loadError || failed ? 'later' : null;
   useEffect(() => {
     if (!pace) return;
@@ -427,6 +434,19 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     [api, refresh, work]
   );
 
+  const startNewFile = useCallback(
+    () =>
+      work(NEW_FILE, async () => {
+        const next = await api.startNewFile();
+        if (!alive.current) return;
+        changes.current += 1;
+        take(next);
+        // The notice went away with its button, so the first tool that needs the person takes the keyboard.
+        setLanded({ id: (next.services.find((s) => s.gone) ?? next.services[0])?.id ?? NEW_FILE, at: changes.current });
+      }, true),
+    [api, take, work]
+  );
+
   const toggle = useCallback(
     (id: string) => {
       if (preview) return fail(id, preview);
@@ -462,6 +482,6 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
       signInUrl: signIns[id]?.url ?? null,
       landed: landed?.id === id ? landed.at : 0,
     }),
-    start, scan: () => look(true), connect, signIn, signedIn, disconnect, check, toggle, ask, type, replay: preview !== null,
+    start, scan: () => look(true), connect, signIn, signedIn, disconnect, check, startNewFile, toggle, ask, type, replay: preview !== null,
   };
 }

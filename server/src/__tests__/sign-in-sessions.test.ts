@@ -496,6 +496,20 @@ describe('a company that ends every session of a person with one of them', () =>
   });
 });
 
+describe('a sign-in that could not be saved', () => {
+  it('is not made at the company either', async () => {
+    await start({ keep: true });
+    const browser = new Browser(dusk);
+    const { attempt, openPath } = await browser.panel('linear');
+    const back = await browser.press(openPath);
+    fs.writeFileSync(path.join(dusk.dir, 'connectors', 'connectors.vault.enc'), '{}');
+    await browser.visit(back, 'cross-site');
+    expect(await browser.status('linear', attempt)).toMatchObject({ state: 'failed', message: expect.stringContaining('could not save the sign-in') });
+    expect(dusk.companies.linear.count('POST /token')).toBe(0);
+    expect(dusk.companies.linear.liveSessions).toEqual([]);
+  });
+});
+
 describe('one way in at a time', () => {
   it('a key in place of a sign-in ends its session, and a sign-in in place of a key is used from then on', async () => {
     await start();
