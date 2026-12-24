@@ -133,14 +133,17 @@ describe('the conversation that is open', () => {
     const mail = chat({ id: 'mail', contact: 'Dana Reyes', channel: 'Email', subject: 'Invoice 42', lines: [[DAY, 'them', 'Is it paid?']] });
     const copied = draft({ id: 'copied', contact: 'Dana Reyes' });
     const view = await opened([mail, copied], { tab: 'drafts', selectedId: 'copied' });
-    const channel = () => view.now().open.view!.thread.channelGroup;
-    expect(channel()).toBe('WhatsApp');
+    const shown = () => {
+      const { thread, status } = view.now().open.view!;
+      return [thread.key, status];
+    };
+    expect(shown()).toEqual(['draft:WhatsApp:person_mail', 'open']);
     // It was sent, so by now there is a chat on that channel
     const talk = chat({ id: 'talk', contact: 'Dana Reyes', lines: [[1, 'me', copied.fullText]] });
     await view.change([], 'drafts', closedMeanwhile(copied, [mail, talk]));
-    expect(channel()).toBe('WhatsApp');
+    expect(shown()).toEqual(['talk', 'open']);
     await view.change([mail, talk], 'drafts');
-    expect(channel()).toBe('WhatsApp');
+    expect(shown()).toEqual(['talk', 'open']);
   });
 
   it('shows nobody else for someone who leaves the moment they are opened', async () => {

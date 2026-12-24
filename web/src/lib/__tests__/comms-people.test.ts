@@ -323,8 +323,12 @@ describe('a draft that closed while the operator was in the middle of it', () =>
     // The chat it stood in turned out to belong to somebody else, who keeps the ID that this made
     const before = only(directoryOf([asked, copied]).people);
     const now = directoryOf([{ ...asked, contact: 'Front desk' }, newer]);
-    const { people } = withHeldDrafts(now, [{ item: copied, person: before, unheard: false }], 'all');
-    expect(people.map(({ id, name }) => [name, id]).sort()).toEqual([['Dana Reyes', 'person_newer'], ['Front desk', before.id]]);
+    const directory = withHeldDrafts(now, [{ item: copied, person: before, unheard: false }], 'all');
+    for (const list of [directory.people, directory.everyone]) {
+      expect(list.map(({ name, id, conversations }) => [name, id, conversations.map(({ itemId }) => itemId)]).sort()).toEqual([
+        ['Dana Reyes', 'person_newer', ['newer', 'copied']], ['Front desk', before.id, ['asked']],
+      ]);
+    }
   });
 
   it('is no closed one while it waits with somebody else', () => {

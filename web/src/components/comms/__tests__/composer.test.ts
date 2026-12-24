@@ -26,8 +26,10 @@ const free = { picked: false, focused: false };
 function propsFor(items: CommsItem[], status: ComposerProps['status'], on: string | null = null): ComposerProps {
   const { people, items: known } = withHeldDrafts(directoryOf(items), heldDrafts(readHolds()), 'all');
   const threads = buildThreads(people[0]!, known);
+  const thread = on ? threads.find(({ channelGroup, key }) => on === channelGroup || on === key) : threads[0];
+  if (!thread) throw new Error(`No conversation ${on}`);
   return {
-    person: people[0]!, thread: threads.find(({ channelGroup, key }) => on === channelGroup || on === key) ?? threads[0]!, status, wanted: null, answeredAt: null, offline: false, nowMs: NOW, stamp: '', next: null,
+    person: people[0]!, threads, thread, status, wanted: null, answeredAt: null, offline: false, nowMs: NOW, stamp: '', next: null,
     thenNext: false, onThenNext: vi.fn(), onSnapshot: vi.fn(), onConfirmed: vi.fn(), onSentReply: vi.fn(), onUnsaved: vi.fn(),
   };
 }
@@ -86,9 +88,15 @@ describe('the way to answer that is open', () => {
   });
 });
 
+/** Lets go of what a test left in the operator's hands, also when it failed halfway. */
+const letGo = () => {
+  for (const id of readHolds().keys()) endDraft(id);
+  vi.unstubAllGlobals();
+};
+
 describe('words whose field is gone', () => {
   beforeEach(() => void installBrowser());
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(letGo);
 
   const answered = (id: string) => ({ ...message(id, 30), state: 'waiting' as const, direction: 'waiting_external' as const });
   const using = (items: CommsItem[], status: ComposerProps['status'] = 'open', on: string | null = null) => {
@@ -276,7 +284,7 @@ describe('words whose field is gone', () => {
     expect(wordsOf(noticeIn(await open([asked], 'open', 'Slack')))).toContain('Sunday is better');
   });
 
-  it('leaves them to a closed draft that still has them on offer from the one before it', async () => {
+  it('waits with the words from before a closed draft until that one is answered', async () => {
     const asked = message('asked-first', 60);
     const mail = (id: string, minutesAgo: number) => draft({ id, contact: 'Mira Holt', channel: 'Email', threadId: 'thread-mail', minutesAgo });
     const [old, copied] = [mail('old', 20), mail('copied-after-old', 10)];
@@ -289,18 +297,20 @@ describe('words whose field is gone', () => {
     expect(wordsOf(noticeIn(await open([asked], 'open', 'Slack')))).toContain('Tuesday was better');
   });
 
-  it('leaves them to a closed draft that asks under another mail than before', async () => {
+  it('leaves them to the draft that asks or waits under another mail now', async () => {
     const mail = (id: string, subject: string) => chat({ id, contact: 'Mira Holt', channel: 'Outlook', subject, lines: [[HOUR, 'them', subject]] });
     const answer = (id: string, minutesAgo: number, text: string) => draft({ id, contact: 'Mira Holt', channel: 'Outlook', threadId: 'thread-mail', minutesAgo, text });
     const [plan, copied] = [mail('plan', 'Plan'), answer('copied-under-plan', 10, 'Paid today.')];
     await open([plan, copied], 'open', 'plan');
     writeDraftText(copied, 'Paid on Monday');
-    holdDraft(copied.id, { mayBeOut: true });
-    // The one in its place names another mail, so both stand there
+    // The one in its place names another mail and has them on offer there. Once that is gone too, nobody has
     const items = [plan, mail('invoice', 'Invoice 42'), answer('next', 1, 'Subject: Invoice 42\n\nPaid yesterday.')];
+    expect(noticeIn(await open(items, 'open', 'plan'))).toBeNull();
+    expect(wordsOf(noticeIn(await open(items.slice(0, 2), 'open', 'plan')))).toContain('Paid on Monday');
+    // A closed one that still asks stands beside it, with its own words
+    holdDraft(copied.id, { mayBeOut: true });
     const [here, there] = [await open(items, 'open', 'plan'), await open(items, 'open', 'invoice')];
     expect([noticeIn(here), find(there.now(), (_, kind) => kind === DraftComposer)]).toMatchObject([null, { item: { id: copied.id }, closed: true }]);
-    endDraft(copied.id);
   });
 
   it('leaves them to a draft that only moved to another channel', async () => {
@@ -323,10 +333,7 @@ describe('words whose field is gone', () => {
 
 describe('a draft that closes while the operator is in the middle of it', () => {
   beforeEach(() => void installBrowser());
-  afterEach(() => {
-    for (const id of readHolds().keys()) endDraft(id);
-    vi.unstubAllGlobals();
-  });
+  afterEach(letGo);
 
   const composing = (items: CommsItem[], wanted: ComposerProps['wanted'] = null) => {
     const props = { ...propsFor(items, 'open'), wanted };

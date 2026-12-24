@@ -9,6 +9,7 @@ import {
 } from '@/lib/comms-people';
 import { readDraftText, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
 import { excerptOf, onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
+import { typedSlotOf } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { ComposerFrame, ComposerWords } from './ComposerFrame';
 import { Button, Menu, MenuItem, useFingers } from './controls';
@@ -75,6 +76,8 @@ const mayBeOut = ({ kind, item }: ComposerChoice) =>
 
 export interface ComposerProps {
   person: CommsPerson;
+  /** All conversations with them, and the one that is open. */
+  threads: readonly CommsThread[];
   thread: CommsThread;
   status: OpenView['status'];
   /** A draft or a message the operator came for, from a card, a link or the panel. */
@@ -97,7 +100,7 @@ export interface ComposerProps {
 
 /** Below every conversation: the way to answer it, or where to answer it instead. */
 export function Composer({
-  person, thread, status, wanted, answeredAt, offline, nowMs, stamp, next, thenNext, onThenNext, onSnapshot, onConfirmed, onSentReply, onUnsaved,
+  person, threads, thread, status, wanted, answeredAt, offline, nowMs, stamp, next, thenNext, onThenNext, onSnapshot, onConfirmed, onSentReply, onUnsaved,
 }: ComposerProps) {
   const choices = useMemo(() => (status === 'open' ? composerChoices(thread) : []), [thread, status]);
   const closed = useMemo(() => closedDrafts(thread), [thread]);
@@ -131,10 +134,12 @@ export function Composer({
   const shownId = status === 'gone' ? thread.drafts[0]?.conversation.itemId ?? null : null;
   // A draft that stands in another conversation has its own words there, and those of an old one whose place it took
   const standing = status === 'gone' ? NO_DRAFTS : standingDrafts(person);
-  const standsElsewhere = new Set(person.conversations
-    .filter(({ itemId }) => standing.has(itemId) && !choices.some(({ item }) => item.id === itemId))
-    .map(({ channel }) => channel));
-  const opened = [...(place === alone ? [] : openedAt(place)), ...openedAt(alone).filter(({ channel }) => !standsElsewhere.has(channel))];
+  const elsewhere = status === 'gone' ? [] : threads.flatMap(({ key, drafts }) => (key === thread.key ? [] : drafts.flatMap(({ item }) => item ?? [])));
+  const [slots, channels] = [new Set(elsewhere.map(typedSlotOf)), new Set(elsewhere.map(({ channel }) => channel))];
+  const opened = [
+    ...(place === alone ? [] : openedAt(place).filter((item) => !slots.has(typedSlotOf(item)))),
+    ...openedAt(alone).filter(({ channel }) => !channels.has(channel)),
+  ];
   const left = leftReply(thread, choices) ?? leftFromDrafts(opened, choices, standing, shownId);
   const field = choice && choice.kind !== 'draft' ? choice : choices.find(({ kind }) => kind !== 'draft') ?? null;
   const fieldMayBeOut = useSyncExternalStore(subscribeReplyLocks, () => field !== null && mayBeOut(field), () => false);
