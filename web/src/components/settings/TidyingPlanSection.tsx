@@ -13,6 +13,7 @@ import { PlanCards } from '@/components/tidying/PlanCards';
 import { fitPick, planOffer, planOnScreen, type PlanOffer } from '@/components/tidying/plans';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
+import { useAgainWhenBack } from '@/lib/away';
 import { pr11Api } from '@/lib/pr11-api';
 
 const ASK_ID = 'tidying-plan-ask';
@@ -114,6 +115,7 @@ export function TidyingPlanSection({
     void read(false);
   }, [read, settings.profile]);
   useEffect(() => () => { newestRead.current += 1; }, []);
+  useAgainWhenBack(failed, () => void read(false));
   // A plan picked in another window may be newer in T3 than this list, which then says nothing about it.
   useEffect(() => {
     const now = planOf(settings);

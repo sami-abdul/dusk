@@ -325,6 +325,8 @@ export function pair(dbPath: string, by: { local?: Machine; lan?: Machine }, add
   const environments = new EnvironmentStore(seed.db, dbPath);
   for (const { kind } of routes) environments.pair(machine, kind, by[kind]!.session);
   seed.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/device-1', p256dh: 'key', auth: 'auth', letInAs: THIS_COMPUTER });
+  // Signed up before the asks below, so each of them alerts it.
+  seed.db.prepare('UPDATE push_subscriptions SET created_at = ?').run(at(0));
   seed.close();
   if (by.lan && !vi.isMockFunction(transport.target)) {
     const { target } = transport;
@@ -346,7 +348,7 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
   const none = path.join(path.dirname(dbPath), 'none');
   const { app, store, sync, environments } = await createApp({ dbPath, disableTimer: true, configOverride: {
     t3EnvironmentId: 'this-device', t3DataDir: none, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
-    vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, quietHoursPkt: { start: 0, end: 0 }, ...config,
+    vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null }, ...config,
   } });
   let open = true;
   const close = async () => { if (open) { open = false; await app.close(); } };

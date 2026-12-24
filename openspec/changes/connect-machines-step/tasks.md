@@ -24,3 +24,13 @@
 - [x] 4.1 Both machines, each route cut in turn and back, a machine asleep, stopped and removed, wrong and expired codes, two linked machines at once, an older T3, and a read-only pairing from the build before
 - [x] 4.2 Step 2 and Connections in a browser at three sizes, light and dark, by keyboard, with slow and failing answers
 - [x] 4.3 Pass typecheck, tests, build and `openspec validate --all --strict`
+
+## 5. What the review before the merge found
+
+- [x] 5.1 Setup waits for a machine that can be read and not answered, says where the right to answer comes from, and lets the person go on by choice
+- [x] 5.2 A machine that wakes up later brings its threads to the import step
+- [x] 5.3 This device does not count as connected while only its history can be read
+- [x] 5.4 A disconnect ends this device's session in T3, stops a press that runs, and says where the rest is ended
+- [x] 5.5 The marker of any later step asks what the main button asks, and every linked machine is listed
+- [x] 5.6 Only a T3 that cannot be asked ends the looking for linked machines, and the words after a disconnect name the entry of an earlier version too
+- [ ] 5.7 The same on real T3, in Dusk's interface and on the screen

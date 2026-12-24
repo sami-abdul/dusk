@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const fixture = (name: string) => path.join(import.meta.dirname, 'fixtures', name);
 const all = fs.mkdtempSync(path.join(os.tmpdir(), 'scripts-'));
+afterAll(() => fs.rmSync(all, { recursive: true, force: true, maxRetries: 5 }));
 
 /** Starts a script that opens a browser, in a temp folder and a process group of its own. */
 function start(name: string, words: string[] = [], env = {}) {
@@ -87,7 +88,6 @@ describe('a script that opened a browser', () => {
         // Its cleaner was quicker.
       }
     }
-    fs.rmSync(all, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it.each(Object.entries(ends))('leaves nothing after %s', async (name, end) => {
@@ -127,13 +127,22 @@ describe('a script that opened a browser', () => {
 });
 
 describe('a click of a script', () => {
-  it('waits until its button is there', async () => {
+  const [early, moved] = [{ x: 1, y: 1 }, { x: 1, y: 9 }];
+
+  it.each([
+    ['click', [null, null, true]],
+    ['clickText', [null, null, true]],
+    ['pointerClick', [null, null, early, moved, moved]],
+    ['selectTab', [null, null, early, moved, moved]],
+  ])('waits until its button is there, and the mouse until it stands still: %s', async (step, looks) => {
     const { CdpClient } = await import(new URL('../../../scripts/lib/synthetic-app.mjs', import.meta.url).href);
-    for (const step of ['click', 'clickText', 'pointerClick', 'selectTab']) {
-      const seen = [null, null, { x: 1, y: 1 }];
-      const page = Object.assign(Object.create(CdpClient.prototype), { evalJs: async () => seen.shift(), send: async () => {} });
-      await page[step]('Save');
-      expect(seen, step).toEqual([]);
-    }
+    const pressed: unknown[] = [];
+    const send = async (_method: string, { type, y }: { type: string; y: number }) => {
+      if (type !== 'mouseMoved') pressed.push([type, y]);
+    };
+    const page = Object.assign(Object.create(CdpClient.prototype), { evalJs: async () => looks.shift(), send });
+    await page[step]('Save');
+    expect(looks).toEqual([]);
+    expect(pressed).toEqual(step.startsWith('click') ? [] : [['mousePressed', 9], ['mouseReleased', 9]]);
   });
 });

@@ -4,6 +4,7 @@ import type { MachineConnection, SetupMap, SetupMapMachine } from '@dusk/shared'
 import { MACHINES_MOVING_MS, MACHINES_RECHECK_MS, useMachines, type Machines, type MachinesApi } from '@/hooks/use-machines';
 import { ApiError } from '@/lib/api';
 import { connectedCount, findMachines, isRead, machineButton, machineText } from '@/lib/machines';
+import { NoAnswerError } from '@/lib/reach';
 import { connectPlan, EXAMPLE_MACHINES } from '../connect-step';
 import { CONNECT_COPY, ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
@@ -160,7 +161,7 @@ describe('how a machine stands, in words', () => {
 function server(machines: SetupMapMachine[], looking = false) {
   const calls: string[] = [];
   const state = {
-    map: setupMap(machines, looking), refuse: null as string | null,
+    map: setupMap(machines, looking), refuse: null as Error | null,
     /** Machines that can be read, and whose threads a read of T3 does not find yet. */
     sending: [] as string[],
     /** A read of T3 fails. */
@@ -172,12 +173,12 @@ function server(machines: SetupMapMachine[], looking = false) {
   const api: MachinesApi = {
     setupMap: vi.fn(async () => {
       calls.push('map');
-      if (state.refuse) throw new TypeError(state.refuse);
+      if (state.refuse) throw state.refuse;
       return state.map;
     }),
     connect: vi.fn(async (ids) => {
       calls.push(`connect ${ids.join(' ')}`);
-      if (state.refuse) throw new TypeError(state.refuse);
+      if (state.refuse) throw state.refuse;
       for (const id of ids) set(id, working);
       return state.map;
     }),
@@ -273,7 +274,7 @@ describe('the machines a screen shows', () => {
     vi.useFakeTimers();
     const { api, state: kept } = server([here, studio]);
     await open(api);
-    kept.refuse = 'fetch failed';
+    kept.refuse = new TypeError('fetch failed');
     await act(async () => shown.connect(['env-studio']));
     await settle();
     // The browser's words mean nothing to a person.
@@ -282,6 +283,14 @@ describe('the machines a screen shows', () => {
     await later(MACHINES_RECHECK_MS);
     expect(shown.lost).toBe(true);
     expect(shown.machines).toHaveLength(2);
+    // When nothing answers at all, the line on top of the page says so, and this list says no more.
+    kept.refuse = new NoAnswerError(null);
+    await later(MACHINES_RECHECK_MS);
+    expect(shown.lost).toBe(false);
+    expect(shown.machines).toHaveLength(2);
+    kept.refuse = new TypeError('fetch failed');
+    await later(MACHINES_RECHECK_MS);
+    expect(shown.lost).toBe(true);
     kept.refuse = null;
     await later(MACHINES_RECHECK_MS);
     expect(shown.lost).toBe(false);
@@ -334,6 +343,8 @@ describe('step 2 in setup', () => {
   async function atConnect(machines: SetupMapMachine[], { mode = 'first-run' as OnboardingMode, looking = false } = {}) {
     vi.useFakeTimers();
     const kept = server(machines, looking);
+    /** A machine stays paired once it was connected, so a scan names it while it is away too. */
+    const paired = new Set<string>();
     http.mockImplementation(async (url, init) => {
       const name = `${init?.method ?? 'GET'} ${String(url)}`;
       const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
@@ -341,9 +352,13 @@ describe('step 2 in setup', () => {
       if (name === 'POST /api/environments/connect') return reply(await kept.api.connect(body.environmentIds as string[]));
       if (name === 'POST /api/onboarding/scan-preview') {
         if (kept.state.unread) return reply({ ok: false, error: 'T3 could not be read.' }, 500);
-        const found = kept.state.map.machines.filter(isRead).map(({ environmentId: id, label, source }) => ({
-          id, name: label, thisDevice: source === 'this_device', threads: 5, state: kept.state.sending.includes(id) ? 'sending' as const : 'read' as const,
-        }));
+        const found = kept.state.map.machines.flatMap((machine) => {
+          const { environmentId: id, label: name, source } = machine;
+          const here = isRead(machine);
+          if (here) paired.add(id);
+          const state = !here ? 'offline' : kept.state.sending.includes(id) ? 'sending' : 'read';
+          return paired.has(id) ? [{ id, name, thisDevice: source === 'this_device', threads: state === 'read' ? 5 : 0, state } as const] : [];
+        });
         return reply({ ok: true, preview: scanResult({ machines: found }) });
       }
       if (name === 'PATCH /api/onboarding/state') return reply({ ok: true, state: stateDto({ status: 'in_progress' }) });
@@ -375,6 +390,19 @@ describe('step 2 in setup', () => {
     expect(step(flow)).toBe(3);
     // The import screen reads T3 again, so the new machine's threads are there.
     expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }, { workspaceOverrides: [], refresh: true }]);
+  });
+
+  it('stays until T3 has said which machines it links to, however long that takes', async () => {
+    const { flow, state, set } = await atConnect([newHere], { looking: true });
+    await call(main(flow).onContinue);
+    set('env-here', { ...joined, route: 'local' });
+    await later(90_000);
+    expect(step(flow)).toBe(2);
+    expect(main(flow).plan).toEqual({ main: { kind: 'wait', label: 'Looking for machines…' }, without: 'Go on without looking' });
+    state.map = { ...state.map, looking: false, machines: [...state.map.machines, studio] };
+    await later(MACHINES_MOVING_MS);
+    expect(step(flow)).toBe(2);
+    expect(main(flow).plan.main.label).toBe('Connect Studio');
   });
 
   it('keeps what failed on screen with its reason, and goes on without it only by the button that says so', async () => {
@@ -514,6 +542,7 @@ describe('step 2 in setup', () => {
     await call(main(flow).onWithout);
     expect(step(flow)).toBe(3);
     expect(flow.markup()).toContain(UNPAIRED_NOTE);
+    expect(scans()).toHaveLength(1);
     // T3 opens and this device connects by itself, so T3 is read again, now with its plans.
     set('env-here', { ...joined, route: 'local' });
     await later(MACHINES_RECHECK_MS);
@@ -576,26 +605,45 @@ describe('step 2 in setup', () => {
       expect(scans()).toHaveLength(all);
     });
 
-    it('waits for them a minute at most, and keeps what it has when a read fails', async () => {
+    it('waits for them a minute at most, then says they come in by themselves', async () => {
       const { flow, state } = await atConnect([here, withState(studio, joined)]);
       await call(main(flow).onContinue);
       state.sending = ['env-studio'];
       await call(preview(flow).onRescan);
       await settle();
-      state.unread = true;
-      await pass(CONNECTING_RESCAN_MS * 5);
-      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
-      state.unread = false;
-      await pass(CONNECTING_RESCAN_FOR_MS);
+      await pass(CONNECTING_RESCAN_FOR_MS + CONNECTING_RESCAN_MS * 2);
       const all = scans().length;
       expect(all).toBeGreaterThan(CONNECTING_RESCAN_FOR_MS / CONNECTING_RESCAN_MS / 2);
       await pass(MACHINES_RECHECK_MS * 4);
       expect(scans()).toHaveLength(all);
       expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
+      expect(flow.markup()).toContain('You can go on. The threads of Studio come in by themselves.');
       // Asked for by the person, it is read again, and the threads are there.
       state.sending = [];
       await call(preview(flow).onRescan);
       await settle();
+      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop', 'Studio'] });
+    });
+
+    it('brings them when the machine comes back long after that minute, though T3 cannot be read just then', async () => {
+      const { flow, set, state } = await atConnect([here, withState(studio, joined)]);
+      await call(main(flow).onContinue);
+      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop', 'Studio'] });
+      set('env-studio', asleep);
+      await pass(MACHINES_RECHECK_MS);
+      await call(preview(flow).onRescan);
+      await pass(CONNECTING_RESCAN_FOR_MS + MACHINES_RECHECK_MS);
+      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
+      const all = scans().length;
+      await pass(MACHINES_RECHECK_MS * 4);
+      expect(scans()).toHaveLength(all);
+      set('env-studio', joined);
+      state.unread = true;
+      await pass(MACHINES_RECHECK_MS);
+      expect(scans().length).toBeGreaterThan(all);
+      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
+      state.unread = false;
+      await pass(CONNECTING_RESCAN_MS * 2);
       expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop', 'Studio'] });
     });
   });

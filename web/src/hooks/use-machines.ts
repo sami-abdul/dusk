@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EnvironmentPaired, MachineConnection, PairRequest, SetupMap, SetupMapMachine } from '@dusk/shared';
 import { environmentsApi, saidByServer, type Machine } from '@/lib/environments-api';
 import { isConnecting } from '@/lib/machines';
+import { NoAnswerError } from '@/lib/reach';
 
 /** What a screen of machines asks the server for. Tests pass their own. */
 export interface MachinesApi {
@@ -21,7 +22,7 @@ export interface Machines {
   machines: readonly SetupMapMachine[] | null;
   /** T3 is still being asked which machines it links to. */
   looking: boolean;
-  /** The server did not answer when it was last asked. */
+  /** The server is there, and did not say how the machines stand when it was last asked. */
   lost: boolean;
   /** What went wrong with a press or a look on the tailnet, or that the look found nothing. */
   note: string | null;
@@ -69,7 +70,8 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
 
   const reload = useCallback(() => {
     void ask(() => apiRef.current.setupMap())
-      .catch(() => { if (alive.current) setLost(true); })
+      // That no answer came at all is said by the line on top of every page.
+      .catch((err) => { if (alive.current) setLost(!(err instanceof NoAnswerError)); })
       .finally(() => { if (alive.current) setAnswers((n) => n + 1); });
   }, [ask]);
 

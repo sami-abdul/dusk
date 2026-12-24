@@ -62,9 +62,12 @@ export interface OnboardingFinish {
   applyError?: string | null;
 }
 
+/** The zone of this browser's clock, or null when it names none that it knows, such as Chrome's `Etc/Unknown`. */
 export function browserTimeZone(): string | null {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+    const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+    new Intl.DateTimeFormat('en', { timeZone });
+    return timeZone || null;
   } catch {
     return null;
   }
