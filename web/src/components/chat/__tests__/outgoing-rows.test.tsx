@@ -156,6 +156,16 @@ describe('the messages under a conversation', () => {
     vi.mocked(Date.now).mockRestore();
   });
 
+  it('stand below one that T3 has taken already, also when the clock shows the same moment or was set back', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const page = await open();
+    await call(() => { write('Red'); });
+    await call(() => { noteArrival(outgoing()[0], 't3-red'); write('And bold'); });
+    await call(() => { noteArrival(outgoing()[0], 't3-bold'); clock.mockReturnValue(Date.now() - 60_000); write('More'); });
+    expect(rows(page).map(([text]) => text)).toEqual(['Red', 'And bold', 'More']);
+    clock.mockRestore();
+  });
+
   it('come into view when they are sent, and not when the card opens', async () => {
     write('Red');
     await open();
