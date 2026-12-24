@@ -120,6 +120,15 @@ describe('open pages', () => {
     expect(told.map(({ verdicts }) => verdicts.map(({ notified }) => notified))).toEqual([[false, true], [true, false]]);
   });
 
+  it('hear once of an ask that this device and its link bring at the same moment', async () => {
+    signUp(PHONE);
+    open = [{}];
+    const thread = { threadId: 'thread-1', askMessageId: 'message-1' };
+    const environment = { environmentId: 'here', threadId: 'thread-1', askId: 'message-1' };
+    expect(await alertFor(cardOf('read-here', thread), cardOf('linked', { ...thread, metadata: { environment } }))).toEqual([true, false]);
+    expect([told.map(({ alert }) => alert.cardIds), sent.map(({ cardId }) => cardId)]).toEqual([[['read-here']], ['read-here']]);
+  });
+
   it('are waited for only until the last of them has answered, and an answer to an earlier alert counts for nothing', async () => {
     signUp(PHONE);
     open = [{ inUse: true }, {}];
@@ -289,15 +298,16 @@ describe('a running copy', () => {
   let dir: string;
   let server: Server;
   let sent: { mock: { calls: unknown[][] } };
+  const start = (dbPath: string) => createApp({
+    disableTimer: true, dbPath, uploadsDir: path.join(dir, 'uploads'), onboardingAutoStart: false,
+    configOverride: {
+      t3DataDir: dir, t3HistoryBin: path.join(dir, 'missing-reader'), t3CliBin: path.join(dir, 'missing-cli'), vaultDir: dir,
+      apiToken: null, workspaces: [], operatorNames: ['Operator'], excludeThreadTitlePatterns: [], metaThreadTitlePatterns: [], quietHours: NEVER,
+    },
+  });
   beforeEach(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'page-alerts-'));
-    server = await createApp({
-      disableTimer: true, dbPath: ':memory:', uploadsDir: path.join(dir, 'uploads'), onboardingAutoStart: false,
-      configOverride: {
-        t3DataDir: dir, t3HistoryBin: path.join(dir, 'missing-reader'), t3CliBin: path.join(dir, 'missing-cli'), vaultDir: dir,
-        apiToken: null, workspaces: [], operatorNames: ['Operator'], excludeThreadTitlePatterns: [], metaThreadTitlePatterns: [], quietHours: NEVER,
-      },
-    });
+    server = await start(':memory:');
     sent = vi.spyOn(webpush, 'sendNotification').mockResolvedValue(took);
   });
   afterEach(async () => {
@@ -350,6 +360,31 @@ describe('a running copy', () => {
     expect((await send('POST', '/api/alerts/page', { id: alert.id, browser: LAPTOP, inUse: true, sound: 'ready' })).json()).toEqual({ due: [], sound: null, notified: false });
     expect((await send('POST', '/api/alerts/page', { id: alert.id, browser: '', inUse: true, sound: 'ready' })).statusCode).toBe(400);
     page.stream.destroy();
+  });
+
+  it('loses no alert when it stops before an open page or a push service has answered, and sends none for what somebody dealt with', async () => {
+    const startAgain = async () => {
+      await server.app.close();
+      server = await start(path.join(dir, 'inbox.sqlite'));
+    };
+    await startAgain();
+    await signUp(LAPTOP);
+    const page = await openPage();
+    for (const id of ['a', 'dealt-with']) file(id);
+    await server.sync.syncNow();
+    await page.alert();
+    server.store.updateCardStatus('dealt-with', 'done');
+    await startAgain();
+    page.stream.destroy();
+    vi.mocked(webpush.sendNotification).mockImplementationOnce(() => new Promise(() => {}));
+    await server.sync.syncNow();
+    await vi.waitFor(() => expect(alerted()).toEqual(['a']));
+    await startAgain();
+    await server.sync.syncNow();
+    await vi.waitFor(() => expect(alerted()).toEqual(['a', 'a']));
+    // This time it arrived.
+    await startAgain();
+    expect(server.push.wouldNotify(server.store.getCardById('a')!)).toBe(false);
   });
 
   it('does not alert for what the person raised or brought back themself', async () => {

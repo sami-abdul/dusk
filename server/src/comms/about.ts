@@ -1,5 +1,5 @@
 import { BRAND } from '@dusk/shared/brand';
-import { clipLine, commsDisplayName, isRelayAddress, isSlackChannel, withoutCodeMarks } from '@dusk/shared/comms-people';
+import { clipLine, commsDisplayName, draftWords, isRelayAddress, isSlackChannel } from '@dusk/shared/comms-people';
 import {
   askingParts, openQuestions, speaksAbout, teamBesides, teamOrMachine, withoutLinkMarks, withoutSmallTalk,
 } from '../collectors/comms.js';
@@ -220,7 +220,7 @@ export function aboutPerson(id: string, { store, people, summaries, linkedWork, 
     itemId: draftItem.id,
     state: wasSentBack(store, draftItem.id) ? DRAFT_SENT_BACK : DRAFT_READY,
     madeAt: draftItem.updatedAt,
-    line: clipLine(withoutCodeMarks(draftItem.fullText || draftItem.preview), LINE_CHARS),
+    line: clipLine(draftWords(draftItem.fullText || draftItem.preview), LINE_CHARS),
   } : null;
   const calls = linkedWork.callsOf(found);
   const kept = summaries.about(found, calls, (itemId) => items.get(itemId));
@@ -294,7 +294,7 @@ function askedOfThem(
   for (const { itemId, next, channelGroup, kind } of person.conversations) {
     const item = kind === 'draft' && next === 'them' ? items.get(itemId) : undefined;
     if (!item) continue;
-    const message = { id: '', sender: '', isOperator: true, sentAt: item.updatedAt, text: withoutCodeMarks(item.fullText).trim() };
+    const message = { id: '', sender: '', isOperator: true, sentAt: item.updatedAt, text: draftWords(item.fullText).trim() };
     const said = all.flatMap(({ messages }) => messages);
     const yours = said.filter(({ isOperator }) => isOperator).map(({ text }) => clipLine(text, Infinity));
     const since = all.filter((thread) => thread.channelGroup === channelGroup).flatMap(({ messages }) => messages).filter(({ sentAt }) => ms(sentAt) > ms(message.sentAt));
