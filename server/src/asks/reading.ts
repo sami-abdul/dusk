@@ -93,7 +93,7 @@ class Reader {
   read({ guesses, items, title, finished }: PlanAnswer): ReadAsk {
     if (items.filter(({ kind }) => kind !== 'aside').length > MOST.items) wrong('It found more than eight things to do.');
     const pointed = items.flatMap(({ kind, ...item }) => {
-      const place = kind !== 'aside' && this.asking(item.lines);
+      const place = kind !== 'aside' && this.asking(item);
       return place ? [{ item: { ...item, kind }, place }] : [];
     });
     onlyOnce(pointed.map(({ place }) => place));
@@ -180,9 +180,10 @@ class Reader {
     return says && says.length <= LONGEST_ANSWER ? says : null;
   }
 
-  /** Where an item asks. A plan often names a sentence that explains it too, and only one of them is the ask. */
-  private asking(numbers: readonly number[]): Place | undefined {
-    const places = this.own(numbers);
+  /** Where an item asks. A plan often names the sentences around it too, such as the default or one that explains it. */
+  private asking({ lines, default: [without] }: Pick<PlanAnswer['items'][number], 'lines' | 'default'>): Place | undefined {
+    const ask = lines.filter((line) => !without?.lines.includes(line));
+    const places = this.own(ask.length ? ask : lines);
     return places.find((place) => this.rules.some((rule) => this.holds(place, rule))) ?? places.find(({ words }) => words.includes('?')) ?? places.at(-1);
   }
 
@@ -194,6 +195,7 @@ class Reader {
     for (const number of [...new Set(numbers)].sort((a, b) => a - b)) {
       const one = sentences[number - 1];
       if (!one || one.message.by !== 'agent' || messages.indexOf(one.message) < asked || this.isCited(one.message, one.span)) continue;
+      if (ONLY_STATE.test(one.message.text.slice(one.span.start, one.span.end))) continue;
       if (number === before + 1 && parts.at(-1)?.[0].message === one.message) parts.at(-1)!.push(one);
       else parts.push([one]);
       before = number;
@@ -356,6 +358,8 @@ const ADDRESS = /[\p{L}\p{N}._+-]*@[\p{L}\p{N}.-]+|[\p{L}\p{N}_-]+(?:\.[\p{L}\p{
 /** The number of an ask, at the start of its line or behind the sentence before it: "2. Rename the file?", "Question 2: ...". */
 const NUMBERED = /(?:^|[.?!:;,]\s+|\(\s*|#|\b(?:question|item|point|decision|ask|no\.?)\s+)[\s>*_-]*\(?(\d{1,2})[.):]\s*[\s*_"'\u201c\u2018`(]*$/i;
 const ended = (words: string) => (/[.!?]$/.test(words) ? words : `${words}.`);
+/** The line that names how a message ends. It says nothing by itself. */
+const ONLY_STATE = /^[\s>*_#-]*(?:NEEDS YOU|DONE|RUNNING|FAILED)[\s*_:.]*$/;
 /** What stands before the words of an ask and is none of them: a mark, a number, or the name of a line that ends a message. */
 const LEAD = /^(?:[\s>*_#-]+|\(?\d{1,2}[.):][*_]*\s+|(?:needs operator|needs you|default|question|decision)(?:\s*\d{1,2})?\s*:[\s*_]*)+/i;
 /** How a plan speaks of the two who write to each other. Neither is somebody else that a text could go to. */
