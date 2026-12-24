@@ -9,8 +9,10 @@ import type { TrackerEntity } from './tracker-ownership.js';
 export const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
 
 /** A team, a project or the like, as the workspace rule reads it. */
-export const isEntity = (value: unknown): value is TrackerEntity =>
-  typeof value === 'object' && value !== null && isText((value as TrackerEntity).id) && typeof (value as TrackerEntity).name === 'string';
+export const isEntity = (value: unknown): value is TrackerEntity => {
+  const { id, name, key, identifier } = rec(value);
+  return isText(id) && typeof name === 'string' && [key, identifier].every((one) => one == null || typeof one === 'string');
+};
 
 /** Somebody who has a task and whose name the tracker does not say. */
 export const UNNAMED_MEMBER = 'Member';

@@ -30,26 +30,34 @@ const withPulls = (row: BoardRow, pulls: (known: TrackerPullRequest[], at: strin
   issues: row.issues.map((issue) => ({ ...issue, pullRequests: pulls(issue.pullRequests, `${row.tracker}:${issue.id}`) })),
 });
 
-/** Only GitHub knows the pull requests, and the rows of the trackers carry them. So each of them can be missing without the other. */
+/** One row for each ID, with all that is in those rows. What comes first counts. */
+const joined = (rows: readonly BoardRow[]): BoardRow[] => [...Map.groupBy(rows, ({ id }) => id).values()].map((same) => ({
+  ...same[0], issues: same.flatMap(({ issues }) => issues),
+  unmatchedPrs: same.flatMap(({ unmatchedPrs }) => unmatchedPrs).filter(({ url }, i, all) => all.findIndex((one) => one.url === url) === i),
+}));
+
+/**
+ * Only GitHub knows the pull requests, and the rows of the trackers carry them. So each of them can be missing without the
+ * other. A tracker can send a part of its list too. That counts, and the rest is as it was before.
+ */
 function boardWith({ workspaces, board }: Pick<WorkFacts, 'workspaces' | 'board'>, seen: readonly BoardRow[], away: ReadonlySet<string>): BoardRow[] {
   const contexts = listContexts(workspaces);
   // The settings file can be another one since.
   const before = seen.filter(({ workspaceId, contextId }) => contexts.some(({ id }) => id === contextId) && contexts.some(({ workspaceIds }) => workspaceIds.includes(workspaceId)));
-  const missing = before.filter(({ tracker }) => away.has(tracker));
-  // The last whole list of a tracker stands in for the part of it that came.
-  const stoodIn = new Set(missing.map(({ tracker }) => tracker));
-  const here = board.filter(({ tracker }) => tracker === 'github' || !stoodIn.has(tracker));
+  const came = new Set(board.flatMap(({ tracker, issues }) => issues.map(({ id }) => `${tracker}:${id}`)));
+  const missing = before.filter(({ tracker }) => away.has(tracker))
+    .map((row) => ({ ...row, issues: row.issues.filter(({ id }) => !came.has(`${row.tracker}:${id}`)) }));
   if (away.has('github')) {
     const last = new Map<string, TrackerPullRequest[]>();
     for (const row of before) withPulls(row, (known, at) => { last.set(at, known); return known; });
-    return [...here.map((row) => withPulls(row, (known, at) => (known.length ? known : last.get(at) ?? []))), ...missing];
+    return joined([...board.map((row) => withPulls(row, (known, at) => (known.length ? known : last.get(at) ?? []))), ...missing]);
   }
   const open = new Map(board.flatMap(pullsOf).map((one) => [one.url, one]));
   const held = new Set(missing.flatMap(pullsOf).map(({ url }) => url));
-  return [
-    ...here.map((row) => (row.tracker === 'github' ? withPulls(row, (known) => known.filter(({ url }) => !held.has(url))) : row)),
+  return joined([
+    ...board.map((row) => ({ ...row, unmatchedPrs: row.unmatchedPrs.filter(({ url }) => !held.has(url)) })),
     ...missing.map((row) => withPulls(row, (known) => known.flatMap(({ url }) => open.get(url) ?? []))),
-  ];
+  ]);
 }
 
 /** A machine that cannot be asked now. Nobody knows whether an agent is still at work there. */

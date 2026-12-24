@@ -518,7 +518,7 @@ export async function collectLinearTrackers(
         stateName: n.state.name,
         stateGroup: n.state.type,
         priority: mapLinearPriority(n.priority),
-        assigneeName: n.assignee?.name ?? null,
+        assigneeName: n.assignee ? isText(n.assignee.name) ? n.assignee.name : UNNAMED_MEMBER : null,
         ownerBucket,
         dueDate: due,
         isOverdue,

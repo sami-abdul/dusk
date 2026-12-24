@@ -124,7 +124,7 @@ describe('the work items of Plane in Workstreams', () => {
 
   it.each<[string, unknown]>([
     ['name', item(2, { name: null })], ['number', item(2, { sequence_id: null })], ['ID', item(2, { id: null })], ['people', item(2, { assignees: 'plane-me' })],
-    ['state', item(2, { state: 5 })], ['modules', item(2, { modules: [null] })], ['whole self', null],
+    ['state', item(2, { state: 5 })], ['whole self', null],
   ])('come but for one whose %s cannot be read, which is counted', async (_what, odd) => {
     await open();
     put([item(1), odd, item(3)]);
@@ -142,6 +142,25 @@ describe('the work items of Plane in Workstreams', () => {
     expect(rest).toEqual({ shows: [1, 3, 4], unavailable: [], unreadable: undefined });
     expect(issues.find(({ title }) => title.endsWith('3'))).toMatchObject({ labels: [], dueDate: null, priority: 'none', updatedAt: null });
     expect(issues.find(({ title }) => title.endsWith('4'))).toMatchObject({ stateGroup: 'completed', stateName: 'completed', stateColor: null });
+  });
+
+  it('need no list of the states for one that is only counted', async () => {
+    await open();
+    put([item(1), item(2, { name: null, state: 'state-9' })]);
+    answers('plane', inProject(1, 'states'), { status: 500 });
+    expect(await page('plane')).toMatchObject({ shows: [1], unavailable: [], unreadable: { plane: 1 } });
+  });
+
+  it('stay when the key ends in the middle of a read, which an older Plane only shows by refusing', async () => {
+    await open();
+    put([item(1)], [item(2)], [item(3)]);
+    expect(await page('plane')).toMatchObject({ shows: [1, 2, 3], unavailable: [] });
+    let hasEnded = false;
+    bench.services.services.plane.instead = (req) => {
+      hasEnded ||= inProject(2)(req);
+      return hasEnded ? { status: 403 } : undefined;
+    };
+    expect(await page('plane')).toMatchObject({ shows: [1, 2, 3], unavailable: ['plane'] });
   });
 
   it('come for a guest, whom Plane does not show the members, and are not said to be nobody’s', async () => {
@@ -207,11 +226,17 @@ describe('the work items of Plane in Workstreams', () => {
     expect(await rowsOf('plane')).toEqual({ rows: { 1: 'Project 1', 2: 'Project 1', 3: 'Payroll', 4: 'Payroll' }, unavailable: [], unreadable: undefined });
   });
 
-  it('go to no other workspace when one does not say its modules and another one does, and stay where their project is claimed', async () => {
+  it('go to no other workspace when one does not say all its modules and another one does, and stay where their project is claimed', async () => {
+    const odd = () => put([item(1, { module_ids: [] }), item(2), item(3, { modules: [null] })], [item(4, { module_ids: [] }), item(5)]);
     await open([workspace('pay', { planeModules: ['Payroll'] }), workspace('app', { planeProjects: ['Project 2'] }), workspace('rest', { fallback: true })]);
     bench.services.plane.expands = false;
-    put([item(1, { module_ids: [] }), item(2)], [item(3, { module_ids: [] }), item(4)]);
-    expect(await rowsOf('plane')).toEqual({ rows: { 1: 'Project 1', 3: 'Project 2', 4: 'Project 2' }, unavailable: [], unreadable: { plane: 2 } });
+    odd();
+    expect(await rowsOf('plane')).toEqual({ rows: { 1: 'Project 1', 4: 'Project 2', 5: 'Project 2' }, unavailable: [], unreadable: { plane: 3 } });
+    // Where no workspace goes by modules, none is missed.
+    await bench.close();
+    await open();
+    odd();
+    expect(await page('plane')).toMatchObject({ shows: [1, 2, 3, 4, 5], unavailable: [], unreadable: undefined });
   });
 
   it('are missing when it cannot be read what is in a module that a workspace claims, and not for any other module', async () => {
@@ -280,13 +305,13 @@ describe('the issues of Linear in Workstreams', () => {
     expect(issues.map(({ assigneeName }) => assigneeName).sort()).toEqual(['Dana Reyes', 'Member']);
   });
 
-  it('come with their project when Linear only could not say what that is for, and without the day it could not say', async () => {
+  it('come with their project when Linear only could not say what that is for or whose it is, and without the day it could not say', async () => {
     await open();
-    put([issue(1, { project: { ...shop, initiatives: null } }), issue(2, { dueDate: null })]);
-    couldNotSay([0, 'project', 'initiatives'], [1, 'dueDate']);
+    put([issue(1, { project: { ...shop, initiatives: null } }), issue(2, { dueDate: null }), issue(3, { team: null, project: shop })]);
+    couldNotSay([0, 'project', 'initiatives'], [1, 'dueDate'], [2, 'team']);
     const { issues, ...rest } = await page('linear');
-    expect(rest).toEqual({ shows: [1, 2], unavailable: [], unreadable: undefined });
-    expect(issues.map(({ row, dueDate }) => [row, dueDate]).sort()).toEqual([['Northwind', null], ['Shop', '2020-01-01']]);
+    expect(rest).toEqual({ shows: [1, 2, 3], unavailable: [], unreadable: undefined });
+    expect(issues.map(({ row, dueDate }) => [row, dueDate]).sort()).toEqual([['Northwind', null], ['Shop', '2020-01-01'], ['Shop', '2020-01-01']]);
   });
 
   it('come from the pages before one that fails', async () => {
@@ -342,8 +367,10 @@ describe('the issues of Linear in Workstreams', () => {
   });
 
   it('go to no other workspace without the team that one may claim them by', async () => {
-    await open([workspace('core', { linearTeams: ['Northwind'] }), workspace('app', { linearProjects: ['App'] }), workspace('rest', { fallback: true })]);
-    put([issue(1), issue(2, { team: null, project: shop }), issue(3, { team: null, project: { id: 'project-2', name: 'App' } })]);
-    expect(await rowsOf('linear')).toEqual({ rows: { 1: 'Northwind', 3: 'App' }, unavailable: [], unreadable: { linear: 2 } });
+    await open([workspace('core', { linearTeams: ['NOR'] }), workspace('app', { linearProjects: ['App'] }), workspace('rest', { fallback: true })]);
+    const noKey = { id: 'team-1', key: null, name: 'Northwind' };
+    put([issue(1), issue(2, { team: null, project: shop }), issue(3, { team: null, project: { id: 'project-2', name: 'App' } }), issue(4, { team: noKey }), issue(5, { team: noKey, project: shop })]);
+    couldNotSay([3, 'team', 'key'], [4, 'team', 'key']);
+    expect(await rowsOf('linear')).toEqual({ rows: { 1: 'Northwind', 3: 'App' }, unavailable: [], unreadable: { linear: 4 } });
   });
 });

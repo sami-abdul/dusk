@@ -171,10 +171,10 @@ interface LinearIssue {
   labels?: Connection<Named>;
 }
 
-/** Whether an issue came with all that a row needs, and says where it belongs. */
+/** Whether an issue came with all that a row needs, and says where it belongs. Its project is enough for that. */
 const isLinearIssue = ({ identifier, title, state, team, project }: LinearIssue): boolean =>
   [identifier, title, state?.name, state?.type].every((value) => typeof value === 'string') &&
-  (team == null || isEntity(team)) && (project == null || isEntity(project)) && Boolean(team ?? project);
+  (project == null ? isEntity(team) : isEntity(project));
 
 /** Whether an error ends the whole read and not only a part of it: Linear refuses the key, or wants to be left alone, or nobody waits for it. */
 const endsLinearRead = (err: unknown) => err instanceof TrackerAccessChangedError ||
@@ -290,7 +290,8 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
       leaveOut(issue);
       continue;
     }
-    const { team, project, state } = issue;
+    const { project, state } = issue;
+    const team = isEntity(issue.team) ? issue.team : null;
     const scopes: TrackerGroup[] = team ? [{ scope: 'linearTeams', entity: team }] : [];
     /** Whether all came that a workspace may claim it by. */
     let isPlaced = Boolean(team) || !teamsDecide;
@@ -375,12 +376,12 @@ type PlaneModule = Named & { total_issues?: unknown };
 const UNKNOWN_STATE: Pick<PlaneState, 'name' | 'group' | 'color'> = { name: 'Open', group: 'started', color: undefined };
 
 /** Whether a work item came with all that a row needs. What is only shown beside that may be missing. */
-const isPlaneIssue = (row: PlaneIssue): boolean => {
-  const { name, sequence_id: number, state, assignees } = row;
-  return typeof name === 'string' && (typeof number === 'number' || isText(number)) &&
-    (state == null || typeof state === 'string' || typeof state === 'object') && (assignees == null || Array.isArray(assignees)) &&
-    (planeModuleRefs(row) ?? []).every((ref) => isText(ref) || isEntity(ref));
-};
+const isPlaneIssue = ({ name, sequence_id: number, state, assignees }: PlaneIssue): boolean =>
+  typeof name === 'string' && (typeof number === 'number' || isText(number)) &&
+  (state == null || typeof state === 'string' || typeof state === 'object') && (assignees == null || Array.isArray(assignees));
+
+/** Whether a work item says which module it is in, by its ID or whole. */
+const isModuleRef = (ref: unknown): ref is string | Named => isText(ref) || isEntity(ref);
 
 /** Whether an error ends the whole read and not only a part of it: the key is refused, or Plane wants to be left alone, or nobody waits for it. */
 const endsPlaneRead = (err: unknown) => err instanceof TrackerAccessChangedError ||
@@ -592,12 +593,13 @@ export async function readPlane(
       issues.delete(id);
     }
     const rows = [...issues.values()];
-    // A state that came whole but for its colour says enough.
-    const needsStates = [...rows, ...odd].some(row => {
+    // A state that came whole but for its colour says enough. One that is only counted can do without.
+    const lacksGroup = (row: unknown) => {
       const { state } = rec(row);
-      return typeof state === 'string' || (isText(rec(state).id) && typeof rec(state).group !== 'string');
-    });
-    const states = needsStates || rows.some(row => !rec(row.state).color)
+      return typeof state === 'string' || (isText(rec(state).id) && !isText(rec(state).group));
+    };
+    const needsStates = rows.some(lacksGroup);
+    const states = needsStates || odd.some(lacksGroup) || rows.some(row => !rec(row.state).color)
       ? await list<PlaneState>(prefix + '/states', needsStates ? {} : { short: goOn }) : new Map<string, PlaneState>();
     /** Its group says whether an item is still open, so a state without a name goes by that. */
     const stateOf = (row: unknown): typeof UNKNOWN_STATE => {
@@ -611,7 +613,7 @@ export async function readPlane(
     // Plane does not show the members to a guest.
     const assignees = rows.some(row => row.assignees?.some(m => typeof m === 'string'))
       ? await (members ??= loadMembers()) : new Map<string, PlaneMember>();
-    const modulesOf = (row: PlaneIssue) => planeModuleRefs(row) ?? [];
+    const modulesOf = (row: PlaneIssue) => (planeModuleRefs(row) ?? []).filter(isModuleRef);
     // Some v1 servers expose membership only through the per-module collection.
     const separateMembership = rows.length > 0 && rows.every(row => planeModuleRefs(row) === undefined);
     // An item of a module that did not come whole could go to another workspace than the one that claims it.
@@ -674,8 +676,8 @@ export async function readPlane(
         const entity = typeof ref === 'string' ? modules.get(ref) : ref;
         if (entity) scopes.push({ scope: 'planeModules', entity, parent: project.name });
       }
-      // One that does not say its modules, where the others do, may be missing where a workspace claims it by module.
-      if (modulesDecide && !separateMembership && planeModuleRefs(row) === undefined) {
+      // One that does not say all its modules, where the others do, may be missing where a workspace claims it by one.
+      if (modulesDecide && !separateMembership && !planeModuleRefs(row)?.every(isModuleRef)) {
         if (isOpen(state.group)) unreadable++;
         if (!resolveTrackerOwners(config.workspaces, 'plane', scopes).explicit) continue;
       }
@@ -715,5 +717,7 @@ export async function readPlane(
   }
   // When no project can be read, it is not one of them that is at fault.
   if (!hasRead && (fault ?? refused)) throw fault ?? refused;
+  // A server can refuse a key that no longer works in the same way. Then it does not give the list again either.
+  if (refused) await list('projects', { short: () => lose(refused) });
   return { rows: groups.list(), unreadable, partial: fault !== undefined, fault };
 }

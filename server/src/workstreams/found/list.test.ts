@@ -542,27 +542,38 @@ describe('what each machine and tool last said', () => {
     await vi.waitFor(() => expect(inStore('Product photos')).toBe(false));
   });
 
-  it('stands in for a tool that sent only a part since the start, as its last whole list would, until that part is all that counts', async () => {
+  it('stands beside the part that a tool sent since the start, until that part is all that counts', async () => {
     const life = busy();
     const accounts = new Map([['plane', 'linked:1']]);
     const first = start(source(life, { away: () => away({ accounts }) }));
     await look(first);
-    const { groups, workstreams } = first.answer();
     first.stop();
-    const part = [...life.board.filter(({ tracker }) => tracker !== 'plane'), row('plane:planeProjects', 'Shop', null, [['SHOP-1', 'Product photos'], ['SHOP-2', 'Gift cards']])];
-    const from = source({ ...life, board: part }, { away: () => away({ accounts, tools: new Set(['plane']) }) });
+    const part = (...tasks: string[]) => [
+      ...life.board.filter(({ tracker }) => tracker !== 'plane'),
+      { ...row('plane:planeProjects', 'Shop', null, [['SHOP-1', 'Product photos'], ...tasks.map((key) => [key, `New one, ${key}`] as [string, string])]), unmatchedPrs: [pull('contoso/shop-web', 12, 'Gift cards')] },
+    ];
+    const from = source({ ...life, board: part('SHOP-2') }, { away: () => away({ accounts, tools: new Set(['plane']) }) });
     const found = start(from);
-    // Nothing of it is there twice, also after another look.
-    for (let looks = 0; looks < 2; looks++) {
+    const shop = () => { const { tasks, pullRequests } = called(found, 'Shop').counts; return [tasks, pullRequests]; };
+    const before = called(first, 'Shop').counts;
+    await look(found);
+    expect(names(found)).toEqual(names(first));
+    expect(shop()).toEqual([before.tasks + 1, before.pullRequests + 1]);
+    // Another part comes, and then a smaller one.
+    for (const tasks of [['SHOP-2', 'SHOP-3'], []]) {
+      from.now({ board: part(...tasks) });
       await look(found);
-      expect(found.answer()).toMatchObject({ groups, workstreams });
+      expect(shop()).toEqual([before.tasks + 2, before.pullRequests + 1]);
     }
     found.stop();
     const { seen } = store.db.prepare(`SELECT seen FROM work_seen WHERE source = 'board'`).get() as { seen: string };
-    expect((JSON.parse(seen) as BoardRow[]).map(({ id }) => id).sort()).toEqual(life.board.map(({ id }) => id).sort());
-    const later = start(source({ ...life, board: part }, { away: () => away({ accounts }) }));
+    const stored = JSON.parse(seen) as BoardRow[];
+    // Nothing of it is there twice.
+    expect(stored.map(({ id }) => id).sort()).toEqual(life.board.map(({ id }) => id).sort());
+    expect(stored.find(({ title }) => title === 'Shop')).toMatchObject({ issues: [{ issueKey: 'SHOP-1' }, { issueKey: 'SHOP-2' }, { issueKey: 'SHOP-3' }], unmatchedPrs: [{ number: 12 }] });
+    const later = start(source({ ...life, board: part() }, { away: () => away({ accounts }) }));
     await look(later);
-    expect(called(later, 'Shop').counts.tasks).toBe(2);
+    expect(called(later, 'Shop').counts.tasks).toBe(1);
   });
 
   it('takes no pull request of another GitHub account back', async () => {
