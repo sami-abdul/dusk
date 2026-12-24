@@ -739,8 +739,8 @@ export function emptyEvidence(threadId?: string): ThreadEvidence {
 
 type ReadMessage = Pick<MessageMark, 'closing' | 'plain' | 'asksBeside' | 'unread' | 'text' | 'drafts'>;
 
-/** Whether these closing lines say DONE, ask for nothing, and name nothing that the agent goes on with by itself. */
-const isDone = (closing: MessageMark['closing']): boolean => closing?.state === 'DONE' && !closing.items.length && !closing.goesOn;
+/** Whether these closing lines say DONE and that nothing is needed, and no more than that. */
+const isDone = (closing: MessageMark['closing']): boolean => closing?.state === 'DONE' && !closing.items.length && !closing.saysMore;
 
 /**
  * What a message says, and what the agent asks in it. One on which a rule fails asks nothing, so it keeps no other
@@ -753,7 +753,11 @@ function asksOf({ id, role, text }: Message, writtenAt: string): ReadMessage {
     // The closing lines decide alone where a message has them. Whether its work is done is another matter.
     return {
       ...read, closing, plain: closing || role !== 'assistant' ? null : readPlainAsk(besideDrafts(read)),
-      asksBeside: isDone(closing) && besideClosing(besideDrafts(read)).map((part) => readPlainAsk(part, { isDone: true })).some((ask) => ask?.sure && !ask.offer),
+      // A question that ends the message is for the person, whatever it asks.
+      asksBeside: isDone(closing) && besideClosing(besideDrafts(read)).some((part, below) => {
+        const ask = readPlainAsk(part, { isDone: true });
+        return ask !== null && !ask.offer && (ask.sure || (below > 0 && /[?\uff1f][^\p{L}\p{N}]*$/u.test(part)));
+      }),
     };
   } catch (error) {
     tellUnread(`message ${id}`, error);
@@ -1090,7 +1094,7 @@ export function lastSaid(marks: readonly MessageMark[]): MessageMark | null {
   for (const mark of marks) if (mark.agent && !mark.streaming && mark.length && !(last && isAfter(last.writtenAt, mark.writtenAt))) last = mark;
   return last;
 }
-/** Whether a message ends with DONE, asks the person for nothing, and leaves nothing that the agent goes on with by itself. */
+/** Whether a message ends with DONE, asks the person for nothing, and says nothing that could still be open. */
 export const saysDone = ({ closing, asksBeside }: MessageMark): boolean => isDone(closing) && !asksBeside;
 
 /**

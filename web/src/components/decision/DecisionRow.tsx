@@ -241,11 +241,11 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               {row.sensitive ? 'You told the agent to wait' : 'You said “Not now”'} {whenWords(row.revision, Date.now())}.
             </p>
           )}
-          {row.context && (
-            <p className="mt-1 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
-              <InlineMarkdown text={row.context} />
+          {[row.context, row.beside].map((words, i) => words && (
+            <p key={i} className="mt-1 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
+              <InlineMarkdown text={words} />
             </p>
-          )}
+          ))}
 
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5 @2xl:max-w-[52%] @2xl:justify-end">

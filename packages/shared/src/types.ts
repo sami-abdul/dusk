@@ -71,6 +71,8 @@ export interface NeedsOperatorItem {
   itemNumber?: number;
   ask: string;
   context?: string | null;
+  /** What stands among the closing lines and belongs to none of the asks, such as a link to the work. It says nothing about this one. */
+  beside?: string | null;
   defaultAction: string;
   hasDefault?: boolean;
   /** The agent's default line when it proposes no step, such as "wait". */

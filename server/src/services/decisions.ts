@@ -10,6 +10,7 @@ import {
   type StoredAnsweredDecision,
   type StoredAnsweredDecisionsState,
 } from '@dusk/shared/decisions';
+import { ownWords } from '../collectors/closing-card.js';
 import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import {
@@ -178,9 +179,7 @@ export function remainingDecisionSummary(card: InboxCard) {
   const first = remaining[0];
   const earliest = remaining.filter((item) => item.deadlineAt && Number.isFinite(Date.parse(item.deadlineAt)))
     .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!))[0];
-  const priorities = remaining.map((item) => inferCardKindAndPriority(
-    'NEEDS YOU', [item.ask, item.context, item.defaultAction].join(' '), false
-  ).priority);
+  const priorities = ownWords(card.items).flatMap((words, i) => (answered[String(i)] ? [] : [inferCardKindAndPriority('NEEDS YOU', words, false).priority]));
   const priority: Priority = priorities.includes('urgent') || (earliest && Date.parse(earliest.deadlineAt!) <= Date.now())
     ? 'urgent' : priorities.includes('high') ? 'high' : 'normal';
   const defaults = remaining.flatMap((item) => {

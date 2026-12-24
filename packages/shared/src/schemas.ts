@@ -76,6 +76,7 @@ export const needsOperatorItemSchema = z.object({
   itemNumber: z.number().optional(),
   ask: z.string(),
   context: nullableText.optional(),
+  beside: nullableText.optional(),
   defaultAction: z.string(),
   hasDefault: z.boolean().optional(),
   defaultNote: nullableText.optional(),

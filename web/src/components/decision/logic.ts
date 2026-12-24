@@ -37,6 +37,8 @@ export interface RowModel {
   number: number;
   ask: string;
   context: string | null;
+  /** What the agent wrote near it that belongs to no ask. */
+  beside?: string;
   defaultAction: string;
   hasDefault: boolean;
   reversible: boolean;
@@ -264,6 +266,7 @@ function describeItem(
     number: item.itemNumber ?? index + 1,
     ask: item.ask,
     context: item.context?.trim() ? item.context.trim() : null,
+    ...(item.beside?.trim() && { beside: item.beside.trim() }),
     defaultAction,
     hasDefault,
     reversible,

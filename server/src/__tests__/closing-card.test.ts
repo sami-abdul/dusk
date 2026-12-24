@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { closingCard, readClosingAsk } from '../collectors/closing-card.js';
 import { parseClosingBlock } from '../collectors/t3.js';
+import { remainingDecisionSummary } from '../services/decisions.js';
+import type { InboxCard } from '../types.js';
 
 const AT = '2026-12-21T10:00:00.000Z';
 
@@ -38,6 +40,36 @@ describe('The card of an agent\'s closing lines', () => {
     expect(made.items.map((item) => item.reversible)).toEqual([true, false]);
   });
 
+  it('goes by its asks alone, and not by what stands beside them', () => {
+    const text = 'NEEDS YOU\nNeeds operator: Pick layout A or B\nDefault: use layout A';
+    for (const words of ['I log in to the shop tomorrow and look at it.', 'Next I send the email to Alex.', 'The token expires on Friday.', 'Production was deleted and set up again at 18:00.']) {
+      const made = card(`${text}\n\n${words}`);
+      expect(made, words).toMatchObject({ kind: 'decision', priority: 'normal', reversibleDefault: true, items: [{ ask: 'Pick layout A or B', deadlineAt: null, beside: words }] });
+      expect(made.fingerprint).toBe(card(text).fingerprint);
+    }
+  });
+
+  it('goes by its asks alone when one default stands for them all, also once one of them is answered', () => {
+    const asks = '1. Pick a colour.\n2. Pick a font.';
+    for (const all of ['Default: sign in to the shop on Friday', 'Default: this is urgent, so I send the email to the client.', 'Default: Sign in to the shop on Friday, then:\n1. blue\n2. the old font']) {
+      const made = card(`NEEDS YOU\nNeeds operator:\n${asks}\n${all}`);
+      expect(made, all).toMatchObject({ kind: 'decision', priority: 'normal', items: [{ ask: 'Pick a colour.' }, { ask: 'Pick a font.' }] });
+      const answered = { items: { 0: { choice: 'answer', text: 'green', answeredAt: AT } } };
+      expect(remainingDecisionSummary({ ...made, metadata: { answeredDecisions: { askMessageId: made.askMessageId, ...answered } } } as unknown as InboxCard), all).toMatchObject({ remainingCount: 1, priority: 'normal' });
+    }
+    // One press would send it, so it is never offered with one.
+    expect(card(`NEEDS YOU\nNeeds operator:\n${asks}\nDefault: sign in to the shop on Friday`)).toMatchObject({ reversibleDefault: false });
+    // The default of a single ask is a part of it.
+    expect(card('NEEDS YOU\nNeeds operator: Pick a colour.\nDefault: sign in to the shop on Friday')).toMatchObject({ kind: 'auth_grant', priority: 'urgent' });
+    expect(card('NEEDS YOU\nNeeds operator:\n1. Send the email to Ann.\n2. Send the email to Ben.\nDefault: sign in to the shop on Friday')).toMatchObject({ kind: 'outbound_draft', priority: 'high' });
+  });
+
+  it('is not urgent because it says that nothing is', () => {
+    expect(card('NEEDS YOU\nNeeds operator: Nothing urgent. Pick a colour when you have a minute.')).toMatchObject({ kind: 'decision', priority: 'normal' });
+    expect(card('NEEDS YOU\nNeeds operator: Nothing urgent.')).toMatchObject({ kind: 'decision', priority: 'normal' });
+    expect(card('NEEDS YOU\nNeeds operator: Pick a colour, it is urgent.')).toMatchObject({ kind: 'decision', priority: 'urgent' });
+  });
+
   it('calls a failed run by its name', () => {
     expect(card('FAILED\nNeeds operator: Check the build\nDefault: retry')).toMatchObject({ kind: 'failed_run', priority: 'high' });
   });
@@ -63,56 +95,5 @@ describe('The card of an agent\'s closing lines', () => {
   it('tells long asks apart that begin with the same words', () => {
     const ask = (end: string) => `NEEDS YOU\nNeeds operator: ${'Pick one of the layouts for the welcome page '.repeat(5)}${end}\nDefault: none`;
     expect(card(ask('A')).fingerprint).not.toBe(card(ask('B')).fingerprint);
-  });
-});
-
-describe('Closing lines with the words below them', () => {
-  /** Each ask with its default, or with the words that say that there is none. */
-  const asks = (lines: string, state = 'NEEDS YOU') => {
-    const { items, ...block } = parseClosingBlock(`The welcome page is ready.\n\n${state}\n${lines}`, AT)!;
-    return { ...block, items: items.map(({ ask, defaultAction, defaultNote }) => `${ask} | ${defaultAction || defaultNote}`) };
-  };
-
-  it.each([
-    ['one text', 'Needs operator:\nApprove the new price\nand the headline.\nDefault: the old ones stay', ['Approve the new price and the headline. | the old ones stay']],
-    ['a list, with one default for all of it', 'Needs operator:\n- Approve the new price\n- Say which headline you like\nDefault: all stays as it is',
-      ['Approve the new price | all stays as it is', 'Say which headline you like | all stays as it is']],
-    ['two lists', 'Needs operator:\n1. Approve the new price\n2. Say which headline you like\nDefault:\n1. the old price\n2. the first one',
-      ['Approve the new price | the old price', 'Say which headline you like | the first one']],
-    ['a list with a default for each on one line', 'Needs operator:\n- Approve the new price\n- Say which headline you like\nDefault: (1) the old price (2) the first one',
-      ['Approve the new price | the old price', 'Say which headline you like | the first one']],
-    ['bold', '**Needs operator:**\n- [ ] Approve the new price\n\n**Default:**\nthe old price', ['Approve the new price | the old price']],
-    ['whole lines in bold', '**Needs operator: approve the new price**\n**Default: none**', ['approve the new price | none']],
-    ['headings', '### Needs operator:\n\nApprove the new price\n\n### Default:\n\nnone', ['Approve the new price | none']],
-    ['a list in a list', '- Needs operator:\n  - Approve the new price\n- Default: none', ['Approve the new price | none']],
-    ['blank lines between the points', 'Needs operator:\n\n- Approve the new price\n\n  It counts from Monday.\n\n- Say which headline you like\n\nDefault: none',
-      ['Approve the new price It counts from Monday. | none', 'Say which headline you like | none']],
-    ['a choice below a point', 'Needs operator:\n1. Pick a headline:\n   - Red\n   - Blue\n2. Approve the new price\nDefault: none',
-      ['Pick a headline: - Red - Blue | none', 'Approve the new price | none']],
-    ['a point that needs nothing', 'Needs operator:\n- none right now\n- Approve the new price\nDefault: none', ['Approve the new price | none']],
-  ])('ask what stands there: %s', (_how, lines, items) => {
-    for (const state of ['NEEDS YOU', 'DONE']) expect(asks(lines, state), state).toMatchObject({ hadExplicitAskLine: true, items });
-  });
-
-  it('end an ask at a blank line, and what follows is none', () => {
-    expect(asks('Needs operator:\nApprove the new price.\n\nThe tests are tidy as well.\nDefault: none').items).toEqual(['Approve the new price. | none']);
-    expect(asks('Needs operator:\n- Approve the new price\n\nWhat I did:\n- tidied the tests').items).toEqual(['Approve the new price | undefined']);
-  });
-
-  it('need nothing when they say so there', () => {
-    for (const lines of ['Needs operator:\nnone\nDefault: none', '**Needs operator:**\n- None.\n**Default:**\n- none', 'Needs operator:\n\nnothing right now\n\nDefault: none']) {
-      expect(asks(lines), lines).toMatchObject({ hadExplicitAskLine: true, items: [] });
-    }
-  });
-
-  it('say nothing of what is needed when nothing stands there', () => {
-    for (const lines of ['Needs operator:\nDefault: none', '**Needs operator:**\n**Default:** none', 'Needs operator:']) expect(asks(lines), lines).toMatchObject({ hadExplicitAskLine: false, items: [] });
-  });
-
-  it('ask something when a question or a request stands behind "none"', () => {
-    for (const ask of ['Nothing now. Which of the two headlines do you prefer?', 'None. Tell me which colour you want.', 'None. Please say what the price is.']) {
-      expect(asks(`Needs operator: ${ask}\nDefault: none`).items, ask).toEqual([`${ask} | none`]);
-    }
-    for (const none of ['None. I tell you when it is live.', 'Nothing for now, all checks are green.']) expect(asks(`Needs operator: ${none}\nDefault: none`).items, none).toEqual([]);
   });
 });

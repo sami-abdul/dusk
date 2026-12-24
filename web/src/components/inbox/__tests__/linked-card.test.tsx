@@ -657,6 +657,11 @@ describe('an answer to the card of a paired machine', () => {
     expect(told.mock.calls).toEqual([['Reply sent to Studio', { data: { cardId: 'card-1', cardTitle: 'Which blue do you want?' } }]]);
   });
 
+  it('shows below an ask what belongs to it, and then what stands beside it in the message', () => {
+    const ask = { ask: 'Which day?', context: 'For the party.', beside: 'The tests are green.', defaultAction: 'Monday', hasDefault: true, reversible: true, deadlinePkt: null };
+    expect(markup(linkedCard({ items: [ask] })).replace(/<[^>]+>/g, ' ')).toMatch(/Which day\?.*Monday.*For the party\..*The tests are green\./s);
+  });
+
   it('is chosen in its list of decisions, and stands as given while it is on its way', async () => {
     const told = vi.spyOn(toastModule.toast, 'success').mockReturnValue('toast-1');
     let arrives!: (response: Response) => void;
