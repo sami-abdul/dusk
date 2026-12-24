@@ -1,25 +1,51 @@
-import { isValidElement, type ReactElement, type ReactNode } from 'react';
-import { describe, expect, it, vi } from 'vitest';
-import { CardGlassToaster } from '@/components/CardGlassToaster';
-import { GlassToast, GlassToastAction, GlassToastDescription, type GlassToastData } from '@/components/liquid-glass/glass-toast';
+import { act, type ReactElement, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CardGlassToaster, type CardGlassToasterProps } from '@/components/CardGlassToaster';
+import { GlassToast, GlassToastAction, GlassToastDescription, type GlassToastData, type GlassToasterProps } from '@/components/liquid-glass/glass-toast';
 import { byAttr, byType, call, findAll, type Props } from '@/components/onboarding/__tests__/harness';
 import { KeyCap } from '@/lib/key-cap';
 
 vi.mock('@/lib/card-moves', () => ({ takesBackNext: (id: string) => id === 'last' }));
+const given = vi.hoisted(() => [] as GlassToasterProps[]);
+vi.mock('@/components/liquid-glass/glass-toast', async (original) => ({
+  ...(await original<typeof import('@/components/liquid-glass/glass-toast')>()),
+  GlassToaster: (props: GlassToasterProps) => { given.push(props); return null; },
+}));
 
 const jump = vi.fn();
 const measured = () => undefined;
-const toaster = CardGlassToaster({ onJumpToCard: jump, frontRef: measured }) as ReactElement<{
-  gather?: boolean;
-  children: (notice: Partial<GlassToastData<ReactNode>>, place: { index: number; leaving: boolean }) => ReactElement<{ children: ReactElement<Props> }>;
-}>;
+const screen = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
+let root: Root;
+const show = (props: Partial<CardGlassToasterProps> = {}) =>
+  act(async () => root.render(<CardGlassToaster onJumpToCard={jump} frontRef={measured} {...props} />));
 const notice = (about: Partial<GlassToastData<ReactNode>>, place = { index: 0, leaving: false }) =>
-  toaster.props.children({ id: 'n', title: 'Marked done', ...about }, place);
+  (given.at(-1)!.children as unknown as (item: Partial<GlassToastData<ReactNode>>, at: typeof place) => ReactElement<{ children: ReactElement<Props> }>)(
+    { id: 'n', title: 'Marked done', ...about }, place);
+
+beforeEach(async () => {
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { innerHeight: 844, visualViewport: screen, HTMLIFrameElement: class {} }));
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+  await show();
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+});
 
 describe('the notices of the app', () => {
-  it('leave the page still as they arrive', () => {
-    // Bending the page shows an old picture of the list over the new one for about a second.
-    expect(isValidElement(toaster) && toaster.props.gather).toBe(false);
+  it('leave the page still as they arrive, and stay on the part an iPhone shows above its keyboard', async () => {
+    const push = (offsetTop: number) =>
+      act(async () => { screen.offsetTop = offsetTop; screen.dispatchEvent(new Event('scroll')); });
+    await show({ side: 'top', offset: 68 });
+    // Bending the page would show an old picture of the list over the new one for about a second.
+    expect(given.at(-1)).toMatchObject({ gather: false, offset: 68 });
+    await push(120);
+    expect(given.at(-1)?.offset).toBe(188);
+    // On a computer they stand at the foot of the side bar.
+    await show({ side: 'bottom', offset: 40 });
+    expect(given.at(-1)?.offset).toBe(40);
   });
 
   it('name their card, and a press on the name opens it', async () => {
@@ -32,6 +58,11 @@ describe('the notices of the app', () => {
     expect(findAll(words.children, (el) => el.props.children === 'Remembered.')).toHaveLength(1);
     await call(name.onClick, { currentTarget: { matches: () => false } });
     expect(jump).toHaveBeenCalledExactlyOnceWith('a');
+    // The card on the screen is named, and needs no way there.
+    await show({ openCardId: 'a' });
+    const here = byType(notice({ data: { cardId: 'a', cardTitle: 'Pick a colour' } }), GlassToastDescription);
+    expect(findAll(here.children, (el) => el.props.text === 'Pick a colour')).toHaveLength(1);
+    expect(findAll(here.children, (el) => el.type === 'button')).toHaveLength(0);
     // Without a card the words are the notice's own.
     expect(byType(notice({ description: 'Everything is up to date.' }), GlassToastDescription).children).toBeUndefined();
   });

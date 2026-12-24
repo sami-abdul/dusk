@@ -37,6 +37,8 @@ export function initialMode(state: OnboardingStateDto | null, preview: boolean, 
 export interface OnboardingController {
   state: OnboardingStateDto | null;
   mode: OnboardingMode | null;
+  /** Somebody opened setup in Settings, so going back from its first screen leads there. */
+  fromSettings: boolean;
   /** The sidebar's reminder of Dusk on a phone. */
   showPill: boolean;
   openPreview: () => void;
@@ -49,6 +51,7 @@ export interface OnboardingController {
 export function useOnboardingController({ enabled }: { enabled: boolean }): OnboardingController {
   const [state, setState] = useState<OnboardingStateDto | null>(null);
   const [mode, setMode] = useState<OnboardingMode | null>(null);
+  const [fromSettings, setFromSettings] = useState(false);
   const [unread, setUnread] = useState(false);
   const [reads, setReads] = useState(1);
   const [skipLost, setSkipLost] = useState(false);
@@ -86,9 +89,17 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
 
   const close = useCallback(() => {
     setMode(null);
+    setFromSettings(false);
     if (typeof window === 'undefined') return;
-    const href = withoutPreviewParam(window.location.href);
-    if (href !== null) window.history.replaceState(window.history.state, '', href);
+    const clean = () => {
+      const href = withoutPreviewParam(window.location.href);
+      if (href === null) return false;
+      window.history.replaceState(window.history.state, '', href);
+      return true;
+    };
+    // The screens of setup have entries of their own. Each one under them, such as an open card's and the
+    // inbox's, carries the flag as well and loses it when the page comes back to it.
+    if (clean()) window.addEventListener('popstate', clean);
   }, []);
 
   const skip = useCallback(() => {
@@ -124,13 +135,17 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
     [close, skip]
   );
 
-  const openPreview = useCallback(() => setMode('preview'), []);
+  const openPreview = useCallback(() => {
+    setFromSettings(true);
+    setMode('preview');
+  }, []);
 
   const restart = useCallback(async () => {
     try {
       const next = await onboardingApi.reset();
       setSkipLost(false);
       setState(next);
+      setFromSettings(true);
       setMode('first-run');
     } catch (err) {
       toast.error('Could not start setup', { description: (err as Error).message });
@@ -149,6 +164,7 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
   return {
     state,
     mode,
+    fromSettings,
     showPill: Boolean(state?.mobile.showPill) && mode === null,
     openPreview,
     restart,
