@@ -71,7 +71,8 @@ export class Finder {
   constructor(private readonly deps: FinderDependencies) {
     const stored = deps.saved.list();
     this.kept = stored?.workstreams ?? [];
-    this.rows = this.kept.filter(({ shown }) => shown).map((one) => ({ one, share: null, isPartly: true }));
+    // Nobody can look at any of it yet.
+    this.rows = this.kept.filter(({ shown }) => shown).map((one) => ({ one, share: { threads: [], tasks: [], pulls: [] }, unread: { threads: true, tasks: true, pulls: true } }));
     this.went = stored?.went ?? {};
     this.loose = new Map(Object.entries(stored?.groups ?? {}));
     if (stored) this.finding = { state: 'done', ...stored.finding };
@@ -147,11 +148,13 @@ export class Finder {
     if (asked) await this.readAgain();
     if (this.isStopped) return;
     const began = performance.now();
-    this.stamp = source.stamp();
     try {
-      const sight = await inTurns(looking(source.facts()));
+      this.stamp = source.stamp();
+      // Of the same moment as the facts. A machine that sends its list during the sorting is not in them, and its work is not gone.
+      const [facts, away] = [source.facts(), source.away()];
+      const sight = await inTurns(looking(facts));
       if (this.isStopped) return;
-      const list = listOf(sight, { kept: this.kept, groups: saved.groups(), away: source.away(), asked: asked || isFirst });
+      const list = listOf(sight, { kept: this.kept, groups: saved.groups(), away, asked: asked || isFirst });
       this.keepGroups(list, asked);
       this.take(list);
       if (!this.isAsked) {
@@ -223,7 +226,9 @@ export class Finder {
 
   /** Writes the list when it is another one, and now and then when only its numbers are others. */
   private write(isLast: boolean): void {
-    const { state: _state, ...finding } = this.finding;
+    const { state, ...last } = this.finding;
+    // After a restart the list stands as found, and no longer speaks of a look that failed before it.
+    const finding = { ...last, note: state === 'failed' ? null : last.note };
     const plain = ({ shown: _shown, seenAt: _day, ...one }: KeptWorkstream) => one;
     const said = JSON.stringify([this.rows.map(({ one }) => plain(one)), this.list?.gone.map(plain), this.went, finding]);
     if (said === this.written && !isLast && Date.now() < this.writtenAt + WRITE_MS) return;

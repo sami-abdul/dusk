@@ -5,7 +5,7 @@ import { awayOf, joinPlaces, match, newId, type KeptWorkstream } from './kept.js
 import { inside, nameKey } from './names.js';
 import { People } from './people.js';
 import { sorting, type Sorted, type SortedWorkstream } from './rules.js';
-import { shareOut, type Share } from './shares.js';
+import { shareOut, type PlaceShare, type Share } from './shares.js';
 import type { Slices } from './slices.js';
 import type { Away } from './source.js';
 import { namesIn } from './standing.js';
@@ -38,13 +38,20 @@ export interface Before {
   asked: boolean;
 }
 
+/** What of a workstream nobody can look at now, since a machine or a tool sent nothing yet. */
+export interface Unread {
+  threads: boolean;
+  tasks: boolean;
+  pulls: boolean;
+}
+
 /** A workstream of the list. */
 export interface Listed {
   one: KeptWorkstream;
-  /** What is in it. Null when the machine or the tool that knows it sent nothing yet, and it stands as it was last seen. */
-  share: Share | null;
-  /** Some of it is on a machine or in a tool that sent nothing yet. */
-  isPartly: boolean;
+  /** What is known to be in it now. */
+  share: Share;
+  /** Null when all of it can be looked at. */
+  unread: Unread | null;
 }
 
 /** The list that a look came to. Nothing in it changes any more. */
@@ -63,6 +70,8 @@ export interface FoundList extends Pick<Sight, 'facts' | 'work'> {
   homes: ReadonlyMap<string, string>;
   /** The group of each open thread of the person's that is in no workstream. */
   heads: ReadonlyMap<string, string>;
+  /** What sent nothing since the start, when Dusk looked. */
+  away: Away;
   /** On a fresh copy, the group of all that nothing places. The settings file says it otherwise. */
   rest: string | null;
   /** Where the workstreams of each group from before are now. */
@@ -135,54 +144,101 @@ function namesFor(rows: readonly SortedWorkstream[], known: ReadonlyMap<SortedWo
   return names;
 }
 
+/** One row of the new list, and the one that it was. */
+interface Holder extends Pick<SortedWorkstream, 'threads' | 'places'> {
+  one: KeptWorkstream;
+  /** What the sorting calls its group. */
+  group: string | undefined;
+}
+
+/**
+ * Each row with the one that it was. With a machine off, the rules see only a part of the work, and sort that part otherwise: a
+ * project that four threads shared out is one row when nobody can read these threads. So one that is partly away keeps the places
+ * that it had, and a row that is made of nothing else is none.
+ */
+function besideThe(away: readonly KeptWorkstream[], work: Work, rows: readonly SortedWorkstream[], found: ReadonlyMap<SortedWorkstream, KeptWorkstream>): (readonly [SortedWorkstream, KeptWorkstream | undefined])[] {
+  const held = new Set(away.flatMap(({ places }) => places.map(({ id }) => id)));
+  return rows.flatMap((row) => {
+    const before = found.get(row);
+    const isOwn = row.threads.some((ref) => work.threads.get(ref)!.own);
+    const places = row.places.flatMap((place): PlaceShare[] => {
+      if (!held.has(place.id) || (before && !away.includes(before) && before.places.some(({ id }) => id === place.id))) return [place];
+      // Several can work in one repository.
+      return isOwn && !place.part && work.places.get(place.id)!.kind === 'repository' ? [{ id: place.id, part: null, ...(place.starts ? { starts: place.starts } : {}) }] : [];
+    });
+    return before || isOwn || places.length ? [[{ ...row, places }, before] as const] : [];
+  });
+}
+
 /** Makes the new list: the rows that were there before keep their ID, their name and what nobody can look at now. */
 export function listOf({ facts, work, sorted }: Sight, { kept, groups: stored, away, asked }: Before): FoundList {
-  const rows = sorted.workstreams;
   const ids = new GroupIds(facts, sorted, stored);
-  const matched = match(work, rows, kept, ({ group }) => ids.of.get(group));
-  ids.fill(matched);
+  const found = match(work, sorted.workstreams, kept, ({ group }) => ids.of.get(group));
+  ids.fill(found);
   const parts = new Map(kept.map((one) => [one, awayOf(work, one, away)]));
-  const isAway = (one: KeptWorkstream) => parts.get(one)!.threads.length + parts.get(one)!.places.length > 0;
+  const isAway = (one: KeptWorkstream) => one.shown !== null && parts.get(one)!.threads.length + parts.get(one)!.places.length > 0;
+  const partly = kept.filter(isAway);
+  const pairs = besideThe(partly, work, sorted.workstreams, found);
+  const rows = pairs.map(([row]) => row);
+  const matched = new Map(pairs.flatMap(([row, before]) => (before ? [[row, before] as const] : [])));
   const again = new Set(matched.values());
-  const standing = kept.filter((one) => one.shown && !again.has(one) && isAway(one));
+  const standing = partly.filter((one) => !again.has(one));
 
   const known = new Map([...matched].map(([row, one]) => {
     const isSame = [row.name, ...row.others].some((name) => nameKey(name) === nameKey(one.name));
     return [row, { name: one.name, holds: isAway(one) || (isSame && !asked) }];
   }));
   const names = namesFor(rows, known, standing.map(({ name }) => name), ({ group }) => sorted.groups.find(({ key }) => key === group)!.name);
-  const keyOf = new Map([...ids.of].map(([key, id]) => [id, key]));
+  // The person can give a group of the settings file the name of a found one. Both have one ID then, and what the file says of a place goes by its own key.
+  const keyOf = new Map([...ids.of].reverse().map(([key, id]) => [id, key]));
   const isGroup = (id: string) => keyOf.has(id) || stored.some((one) => one.id === id && !one.configured);
   const today = dayOf(facts.now);
-  const holders = rows.map((row) => {
+  const placesOf = (one: KeptWorkstream) => one.places.filter((place) => work.places.has(place.id) || parts.get(one)!.places.includes(place));
+  const holders = [...rows.map((row): Holder => {
     const before = matched.get(row);
-    const part = before && isAway(before) ? parts.get(before) : undefined;
     const name = names.get(row)!;
-    const group = part && isGroup(before!.group) ? before!.group : ids.of.get(row.group)!;
+    const isHeld = before !== undefined && isAway(before);
+    const group = isHeld && isGroup(before.group) ? before.group : ids.of.get(row.group)!;
     const one: KeptWorkstream = {
       ...before, id: before?.id ?? newId(), name, namedBy: before && name === before.name && name !== row.name ? before.namedBy : row.namedBy, group,
-      threads: [...new Set([...row.threads.filter((ref) => work.threads.get(ref)!.own), ...part?.threads ?? []])],
-      places: joinPlaces(row.places, part?.places ?? []), seenAt: today, shown: before?.shown ?? null,
+      threads: [...new Set([...row.threads.filter((ref) => work.threads.get(ref)!.own), ...isHeld ? parts.get(before)!.threads : []])],
+      places: isHeld ? joinPlaces(placesOf(before), row.places) : row.places, seenAt: today, shown: before?.shown ?? null,
     };
-    return { one, group: keyOf.get(group), threads: row.threads, places: one.places, isPartly: part !== undefined };
-  });
+    return { one, group: keyOf.get(group), threads: row.threads, places: one.places };
+  }), ...standing.map((one): Holder => {
+    const places = placesOf(one);
+    return { one: { ...one, places }, group: keyOf.get(one.group), threads: one.threads, places };
+  })];
   const homes = new Map([...sorted.homes].flatMap(([place, key]) => (ids.of.has(key) ? [[place, ids.of.get(key)!] as const] : [])));
   const shares = shareOut(work, holders, homes);
+  const before = new Map(kept.map((one) => [one.id, one]));
+  const unreadIn = ({ id, places }: KeptWorkstream): Unread | null => {
+    const was = before.get(id);
+    const part = was && isAway(was) ? parts.get(was)! : { threads: [], places: [] };
+    const hasRepository = places.some((place) => place.id.startsWith('repository:'));
+    const unread = {
+      threads: part.threads.length > 0, tasks: part.places.some((place) => /^(?:linear|plane):/.test(place.id)),
+      // GitHub says what waits for the person, and the machines know the pull requests of their threads.
+      pulls: hasRepository && (part.threads.length + part.places.length > 0 || away.tools.has('github')),
+    };
+    return Object.values(unread).some(Boolean) ? unread : null;
+  };
   const moved = new Map<string, Set<string>>();
   for (const { one } of holders) {
-    const was = kept.find(({ id }) => id === one.id)?.group;
+    const was = before.get(one.id)?.group;
     if (was) moved.set(was, (moved.get(was) ?? new Set()).add(one.group));
   }
   const oldest = dayOf(facts.now - FORGOTTEN_DAYS * DAY);
-  const found = sorted.groups.filter(({ configured }) => !configured);
-  const hasFound = rows.some(({ group }) => found.some(({ key }) => key === group));
+  const others = sorted.groups.filter(({ configured }) => !configured);
+  const hasOthers = rows.some(({ group }) => others.some(({ key }) => key === group));
+  const listed = new Set(holders.map(({ one }) => one.id));
   return {
-    facts, work, homes, moved, ids: ids.of, loose: shares.loose,
+    facts, work, homes, moved, away, ids: ids.of, loose: shares.loose,
     people: new People(namesIn({ tasks: [...work.tasks.values()], pulls: [...work.pulls.values()] })),
-    rows: [...holders.map((holder) => ({ one: holder.one, share: shares.of.get(holder)!, isPartly: holder.isPartly })), ...standing.map((one) => ({ one, share: null, isPartly: true }))],
-    gone: kept.filter((one) => !again.has(one) && !standing.includes(one) && one.seenAt >= oldest).map((one) => ({ ...one, shown: null })),
-    groups: found.map(({ key, name }) => ({ id: ids.of.get(key)!, key, name })),
+    rows: holders.map((holder) => ({ one: holder.one, share: shares.of.get(holder)!, unread: unreadIn(holder.one) })),
+    gone: kept.filter(({ id, seenAt }) => !listed.has(id) && seenAt >= oldest).map((one) => ({ ...one, shown: null })),
+    groups: others.map(({ key, name }) => ({ id: ids.of.get(key)!, key, name })),
     heads: new Map(sorted.groups.flatMap(({ key, threads }) => threads.map((ref) => [ref, ids.of.get(key)!] as const))),
-    rest: facts.ownWorkspaces ? null : ids.of.get(new Groups(facts).rest(hasFound)) ?? null,
+    rest: facts.ownWorkspaces ? null : ids.of.get(new Groups(facts).rest(hasOthers)) ?? null,
   };
 }

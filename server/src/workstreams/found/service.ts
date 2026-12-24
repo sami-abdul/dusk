@@ -103,7 +103,7 @@ export class FoundWorkstreams {
 
   detail(id: string): FoundWorkstreamDetail {
     const row = this.require(id);
-    return { ...row, ...detailOf(this.finder.rows.find(({ one }) => one.id === id)?.share ?? null, this.now()) };
+    return { ...row, ...detailOf(this.finder.rows.find(({ one }) => one.id === id)!.share, this.now()) };
   }
 
   /** What belongs to a group and to none of its workstreams. */
@@ -234,7 +234,10 @@ export class FoundWorkstreams {
 
   private workstreams(): FoundWorkstream[] {
     const { rows, list } = this.finder;
-    return showRows(rows, list, this.deps.source.asks(), this.now());
+    const groups = this.groups();
+    const there = new Set(groups.map(({ id }) => id));
+    // The settings file can lose a group while the machine is off that has its work. Nothing is lost for that.
+    return showRows(rows, list, this.deps.source.asks(), this.now()).map((row) => (there.has(row.groupId) ? row : { ...row, groupId: groups[0]?.id ?? row.groupId }));
   }
 
   private dismissed(): DismissedWorkstream[] {

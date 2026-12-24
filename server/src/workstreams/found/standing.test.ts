@@ -8,6 +8,9 @@ import { namesIn, standingOf, waitsIn, type OpenAsk } from './standing.js';
 
 describe('how people are called', () => {
   const people = new People(['Theo Lindqvist', 'Dr. Omar Haddad', 'Mia Chen', 'Mia Osei', 'theolindqvist', 'Northwind Platform Team', 'anna-lena.vogt@example.com']);
+  it('spells out a login of somebody who shares the first name with another one', () => {
+    expect(['jo.berg', 'Jo Smith'].map((name) => new People(['Jo Smith', 'jo.berg']).call(name))).toEqual(['Jo Berg', 'Jo']);
+  });
   it.each([
     ['Theo Lindqvist', 'Theo'], ['theolindqvist', 'Theo'], ['@tlindqvist', 'Theo'], ['theo.lindqvist@example.com', 'Theo'], ['Dr. Omar Haddad', 'Omar'], ['ohaddad', 'Omar'],
     // Two people share the first name, and "mia" alone could be either.

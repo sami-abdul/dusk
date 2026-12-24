@@ -177,6 +177,13 @@ export class WorkList {
     else if (kind === 'thread.removed' && read.data.threadId) this.drop(this.threads, read.data.threadId);
   }
 
+  /** Goes on from what an earlier connection to the same machine heard, until T3 sends its whole list again. */
+  goOnFrom(earlier: WorkList): void {
+    for (const [id, one] of earlier.projects) this.projects.set(id, one);
+    for (const [id, one] of earlier.threads) this.threads.set(id, one);
+    this.revision = earlier.revision;
+  }
+
   /** The project that a thread is in now. */
   projectOf(thread: string): WorkProject | null {
     return this.projects.get(this.threads.get(thread)?.projectId ?? '') ?? null;

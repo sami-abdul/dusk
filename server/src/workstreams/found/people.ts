@@ -39,10 +39,12 @@ export class People {
   call(name: string): string {
     const text = plain(name);
     if (NOBODY.test(text)) return text;
-    const full = this.known.get(letters(text));
+    const words = namesIn(text);
+    const full = this.known.get(letters(text)) ?? this.known.get(letters(words.join('')));
     if (!full) {
-      const [first, second] = namesIn(text);
-      return second ? first.charAt(0).toUpperCase() + first.slice(1) : text || name;
+      if (words.length < 2) return text || name;
+      const spelled = words.map((word) => word.charAt(0).toUpperCase() + word.slice(1));
+      return this.called.has(letters(words[0])) ? spelled.join(' ') : spelled[0];
     }
     const [first] = full.split(' ');
     return this.called.get(letters(first))!.size > 1 ? full : first;

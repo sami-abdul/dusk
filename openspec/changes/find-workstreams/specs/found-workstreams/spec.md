@@ -110,7 +110,7 @@ Dusk SHALL look by itself once a machine or a tool is connected and everything t
 - **THEN** Dusk does not look
 
 ### Requirement: One Answer For Every Screen
-Whatever shows a thread, a repository, a project or a task SHALL be able to ask which group of the list it is in. An agent's thread SHALL be in the group of the thread that it works for. For a group that left the list, Dusk SHALL say which one all of its workstreams went to. A repository or project that the settings file names itself SHALL be in the group of that entry, whatever the work in it says. The owner of a repository SHALL only be a guess, and SHALL count less than the work there. As long as a machine or a tool has sent nothing, the answer SHALL be that nobody can say.
+Whatever shows a thread, a repository, a project or a task SHALL be able to ask which group of the list it is in. An agent's thread that is in no workstream SHALL be in the group of the thread that it works for. For a group that left the list, Dusk SHALL say which one all of its workstreams went to. A repository or project that the settings file names itself SHALL be in the group of that entry, whatever the work in it says. The owner of a repository SHALL only be a guess, and SHALL count less than the work there. As long as a machine or a tool has sent nothing, the answer SHALL be that nobody can say.
 
 #### Scenario: A thread that started after the last look
 - **WHEN** a card comes from a thread that the last look did not know, in a repository whose workstreams are all in one group

@@ -65,7 +65,7 @@ class Filed {
     this.rest = list?.rest ? { groupId: list.rest, workstreamId: null } : null;
     this.groupsAt = Map.groupBy(rows.flatMap(({ one }) => one.places.map(({ id }) => ({ id, group: one.group }))), ({ id }) => id);
     for (const { one, share } of rows) {
-      for (const ref of new Set([...one.threads, ...share?.threads.map((thread) => thread.ref) ?? []])) {
+      for (const ref of new Set([...one.threads, ...share.threads.map((thread) => thread.ref)])) {
         // One that works on two workstreams stays with the one that it was filed under.
         if (!this.threads.has(ref) || before.get(ref)?.workstreamId === one.id) this.threads.set(ref, { groupId: one.group, workstreamId: one.id });
       }
@@ -82,13 +82,17 @@ class Filed {
       for (const project of projects) this.projects.set(`${environmentId}:${project.id}`, projectPlace(environmentId, project));
       for (const { id } of threads) this.seen.add(`${environmentId}:${id}`);
     }
-    const isIn = (ref: string | null) => (ref !== null && this.threads.get(ref)) || undefined;
+    const isIn = (ref: string | null) => {
+      const filed = this.threads.get(ref ?? '');
+      return filed && filed !== this.rest ? filed : undefined;
+    };
     const inGroup = (groupId: Maybe<string>) => (groupId ? { groupId, workstreamId: null } : undefined);
-    for (const { ref, leader, place } of work.threads.values()) {
+    // The threads that others work for first, since those go by them.
+    for (const { ref, leader, place } of [...work.threads.values()].sort((a, b) => Number(a.leader !== null) - Number(b.leader !== null))) {
       const filed = isIn(ref) ?? isIn(leader) ?? inGroup(heads.get(ref) ?? heads.get(leader ?? '')) ?? inGroup(this.places.get(place ?? '')) ?? this.rest;
       if (!this.threads.has(ref)) this.threads.set(ref, filed);
     }
-    const holding = Map.groupBy(rows.flatMap(({ one, share }) => share?.tasks.map(({ id }) => ({ id, group: one.group })) ?? []), ({ id }) => id);
+    const holding = Map.groupBy(rows.flatMap(({ one, share }) => share.tasks.map(({ id }) => ({ id, group: one.group }))), ({ id }) => id);
     for (const { id, tracker, issue, place } of work.tasks.values()) {
       const held = onlyOne(holding.get(id)?.map((one) => one.group) ?? []);
       const group = held === undefined ? this.places.get(place) ?? null : held;
@@ -149,7 +153,8 @@ export class Filer {
     }
     const { threads, places, tasks, rest, seen } = this.filed;
     const shown = groups.map(({ id, name, hidden }) => ({ id, name, hidden }));
-    const said = createHash('sha1').update(JSON.stringify([shown, went, rest, [...threads], [...places], [...tasks], [...seen]])).digest('hex');
+    const away = list && [[...list.away.machines], [...list.away.tools]];
+    const said = createHash('sha1').update(JSON.stringify([shown, went, rest, away, [...threads], [...places], [...tasks], [...seen]])).digest('hex');
     if (said === this.said) return false;
     this.said = said;
     this.renew({ groups: shown, went });
@@ -160,21 +165,30 @@ export class Filer {
     const { threads, places, tasks, seen, projects, rest } = this.filed;
     const { list } = this.of;
     const [facts, placeOf] = [this.facts, this.placeOf];
+    // "Personal" of a fresh copy can be the group of all the rest and still have left the list, and then nobody finds anything there.
+    const there = new Set(groups.map(({ id }) => id));
+    const inList = (filed: FiledThread | null) => (filed && there.has(filed.groupId) ? filed : null);
+    /** Of what the list does not know: nobody can say as long as one of those that could know it sent nothing. */
+    const notKnown = (isAway: (list: FoundList) => boolean) => (!list || isAway(list) ? undefined : null);
+    const groupAt = (place: FiledPlace): Maybe<string> => {
+      if (place.kind === 'task') return tasks.get(`${place.tracker}:${place.key.toUpperCase()}`) ?? notKnown(({ away }) => away.tools.has(place.tracker));
+      if (place.kind === 't3_project') return places.get(projects.get(`${place.environmentId}:${place.projectId}`) ?? projectPlace(place.environmentId, { id: place.projectId, repository: null }));
+      const id = repositoryId(place.key);
+      if (places.has(id)) return places.get(id);
+      return contextNaming(facts(), { repository: place.key.split('/').slice(1).join('/') }) ?? notKnown(({ away }) => away.machines.size > 0 || away.tools.has('github'));
+    };
     this.current = {
       version: (this.current?.version ?? 0) + 1, groups, went,
       groupOf(environmentId, threadId) {
         const ref = `${environmentId}:${threadId}`;
         const known = threads.get(ref);
-        if (known !== undefined) return known;
+        if (known !== undefined) return inList(known);
         const groupId = places.get(placeOf(environmentId, threadId) ?? '');
-        return groupId ? { groupId, workstreamId: null } : seen.has(ref) ? rest : undefined;
+        return groupId && there.has(groupId) ? { groupId, workstreamId: null } : seen.has(ref) ? inList(rest) : undefined;
       },
       groupOfPlace(place) {
-        if (place.kind === 'task') return tasks.get(`${place.tracker}:${place.key.toUpperCase()}`) ?? (list ? null : undefined);
-        if (place.kind === 't3_project') return places.get(projects.get(`${place.environmentId}:${place.projectId}`) ?? projectPlace(place.environmentId, { id: place.projectId, repository: null }));
-        const id = repositoryId(place.key);
-        if (places.has(id)) return places.get(id);
-        return contextNaming(facts(), { repository: place.key.split('/').slice(1).join('/') }) ?? (list ? null : undefined);
+        const group = groupAt(place);
+        return group && !there.has(group) ? null : group;
       },
     };
   }

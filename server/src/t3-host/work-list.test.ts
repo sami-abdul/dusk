@@ -60,6 +60,17 @@ describe('what a machine says of the work on it', () => {
     expect(threads.map(({ title }) => title)).toEqual(['Returns']);
   });
 
+  it('keeps what an earlier connection heard until the machine sends its list again', () => {
+    const [earlier, list] = [new WorkList(), new WorkList()];
+    earlier.take(whole([project('p1')], [thread('t1')]));
+    list.goOnFrom(earlier);
+    expect([list.all, list.revision, list.projectOf('t1')?.id]).toEqual([earlier.all, earlier.revision, 'p1']);
+    list.take(whole([project('p1')], [thread('t2')]), true);
+    expect(list.all.threads.map(({ id }) => id)).toEqual(['t2']);
+    expect(list.revision).toBeGreaterThan(earlier.revision);
+    expect(earlier.all.threads.map(({ id }) => id)).toEqual(['t1']);
+  });
+
   it('counts only what says something new, and knows the project that a thread is in now', () => {
     const list = new WorkList();
     list.take(whole([project('p1'), project('p2')], [thread('t1')]));
