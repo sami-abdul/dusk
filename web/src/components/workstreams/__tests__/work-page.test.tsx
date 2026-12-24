@@ -50,6 +50,8 @@ describe('the list', () => {
   it('says a question once, also where the server names it as the next step', () => {
     const asked = { ...shop, next: { text: `Answer: ${shop.nextNeeded!.what}`, url: null } };
     expect(rowOf(page(answer(groups, [asked])), 'shop')).toContain('|Online shop|Two reviews wait for you.|Needs you now|:|Which day should it go live?|');
+    const typed = { ...shop, next: { text: 'Answer: • Which day should it go live?', url: null }, nextNeeded: need('• Which day should it go live?', { now: true }) };
+    expect(rowOf(page(answer(groups, [typed])), 'shop')).not.toContain('|Next|');
     // What is to be done with a pull request is more than its title
     const merge = { ...shop, next: { text: 'Merge: New checkout', url: null }, nextNeeded: need('New checkout', { now: true }) };
     expect(rowOf(page(answer(groups, [merge])), 'shop')).toContain('|Next|Merge: New checkout|Needs you now|:|New checkout|');
@@ -191,6 +193,8 @@ describe('what stands above and in place of the list', () => {
   it('has a list where a question of a thread is all there is, once the first look for work is over', () => {
     const asked = answer([group('north', 'Northwind', { nextNeeded: need('Pick a colour', { now: true }) })], []);
     expect(text(page(asked))).toContain('|Not in a workstream|Needs you now|:|Pick a colour|');
+    // There is nothing else to begin with
+    expect(page(asked)).toContain('data-work-panel="north"');
     const before = (state: 'never' | 'reading') => page({ ...asked, finding: { ...asked.finding, state, by: null, foundAt: null } });
     expect([text(before('never')).includes('|No workstreams yet|'), before('reading').includes('data-work-first')]).toEqual([true, true]);
   });

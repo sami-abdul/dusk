@@ -329,11 +329,29 @@ export function listWork({ groups, rows }: ShownWork, { tab, query, nowMs, insid
 export const rowsInOrder = (sections: readonly WorkSection[], unfolded: ReadonlySet<string>): FoundWorkstream[] =>
   sections.flatMap(({ id, rows, quiet }) => [...rows, ...(unfolded.has(id) ? quiet : [])].map(({ row }) => row));
 
-/** The one to show when nobody chose: the one that needs the person first, or else the most pressing one. */
-export function firstToShow(sections: readonly WorkSection[], nowMs: number): string | null {
-  const hits = sections.flatMap(({ rows, quiet }) => [...rows, ...quiet]).map(({ row, level }) => ({ id: row.id, level, when: whenOf(row.nextNeeded, nowMs) }));
-  if (sections[0]?.kind !== 'day') hits.sort((a, b) => a.level - b.level || compareCardWhen(a.when, b.when));
-  return hits[0]?.id ?? null;
+/** A line that the arrow keys go to: a workstream, or under a day what a group needs the person for. */
+export interface WorkStop {
+  kind: 'work' | 'group';
+  id: string;
+}
+
+export const stopsIn = (sections: readonly WorkSection[], unfolded: ReadonlySet<string>): WorkStop[] =>
+  sections.flatMap((section) => linesOf(section).flatMap((line): WorkStop[] => {
+    if ('needs' in line) return section.day ? [{ kind: 'group', id: line.needs }] : [];
+    return line.folded && !unfolded.has(section.id) ? [] : [{ kind: 'work', id: line.hit.row.id }];
+  }));
+
+/**
+ * What to show when nobody chose: by day the first line there is, and by group the one that needs the person first, or else
+ * the most pressing one. Where no workstream is listed, it is the first group that needs them.
+ */
+export function firstToShow(sections: readonly WorkSection[], nowMs: number): WorkStop | null {
+  if (sections[0]?.day) return stopsIn(sections, new Set())[0] ?? null;
+  const [first] = sections.flatMap(({ rows, quiet }) => [...rows, ...quiet]).map(({ row, level }) => ({ id: row.id, level, when: whenOf(row.nextNeeded, nowMs) }))
+    .sort((a, b) => a.level - b.level || compareCardWhen(a.when, b.when));
+  if (first) return { kind: 'work', id: first.id };
+  const group = sections.find(({ nextNeeded }) => nextNeeded);
+  return group ? { kind: 'group', id: group.id } : null;
 }
 
 // ---- What a person picks one from ----

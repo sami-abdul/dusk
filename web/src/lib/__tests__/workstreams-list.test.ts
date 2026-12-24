@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { FoundWorkstream, WorkstreamNeed } from '@/lib/types';
 import {
   contentsOf, countWork, firstToShow, groupsNamed, listWork, needAlone, needsIn, orderOf, otherPlaces, otherWork, partShown, partsOf, partWith, pillsInOrder, placesInOrder,
-  pullsWith, pullTurn, rowsInOrder, shownWork, takeIn, type ListedWork, type WorkSection,
+  pullsWith, pullTurn, rowsInOrder, shownWork, stopsIn, takeIn, type ListedWork, type WorkSection,
 } from '@/lib/workstreams-list';
 import { looseLine } from '@/lib/workstreams-words';
 import { group, need, NOW, piece, pill, place, pull, row, stands, task, waitsOn } from './work-builders';
@@ -69,7 +69,7 @@ describe('which workstreams stand on the page', () => {
 
   it('shows the first that needs the person, also when a pinned one stands above it', () => {
     const pinned = rows.map((one) => (one.id === 'archive' ? { ...one, pinned: true } : one));
-    expect(firstToShow(list({}, shownWork({ groups, workstreams: pinned })), NOW)).toBe('shop');
+    expect(firstToShow(list({}, shownWork({ groups, workstreams: pinned })), NOW)).toEqual({ kind: 'work', id: 'shop' });
     expect(firstToShow([], NOW)).toBeNull();
   });
 });
@@ -141,8 +141,19 @@ describe('when the person is needed', () => {
     expect([list({}, counted), list({ query: 'colour' }, counted)].map(([{ loose }]) => looseLine(loose!))).toEqual(['3 tasks and 1 pull request', '']);
   });
 
-  it('keeps the heading of the first one there and finds a row by what it needs the person for', () => {
-    expect([firstToShow(list({}, shown), NOW), firstToShow(list({ tab: 'needs_you' }, shown), NOW)]).toEqual(['late', 'late']);
+  it('begins with the first one there, which by day can be what is in no workstream, and the arrow keys go through all of them', () => {
+    const [late, harbor] = [{ kind: 'work', id: 'late' }, { kind: 'group', id: 'harbor' }];
+    const early = withNeeds(null, on(20));
+    expect([shown, early].flatMap((of) => [list({}, of), list({ tab: 'needs_you' }, of)]).map((of) => firstToShow(of, NOW))).toEqual([late, late, late, harbor]);
+    // With no workstream there is nothing else to begin with
+    expect(firstToShow(list({}, shownWork({ groups: early.groups, workstreams: [] })), NOW)).toEqual(harbor);
+    const stops = (tab: ListedWork['tab'], unfolded: string[] = []) => stopsIn(list({ tab }, withNeeds(null, at(24, 16))), new Set(unfolded)).map(({ kind, id }) => (kind === 'group' ? `+${id}` : id)).join(' ');
+    expect(stops('needs_you')).toBe('late noon +harbor evening friday tuesday rests undated');
+    // There the name of the group stands over its rows, so the keys go from row to row
+    expect([stops('all'), stops('all', ['harbor'])]).toEqual(['evening ready tuesday undated moves late noon friday rests', 'evening ready tuesday undated moves late noon friday rests sleeps']);
+  });
+
+  it('finds a row by what it needs the person for', () => {
     expect(byDay({ query: 'certificate' })).toEqual(['Tomorrow later 1 +harbor']);
     expect(names(list({ query: 'grant tuesday' }, shown))).toEqual(['north tuesday']);
   });

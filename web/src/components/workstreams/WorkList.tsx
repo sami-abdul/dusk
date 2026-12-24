@@ -166,10 +166,17 @@ export function WorkList({
       </FoldLine>
     </WithNeed>
   );
+  /** One list with one key for each line, so that none is drawn anew when another one comes to stand beside it. */
+  const linesOf = ({ kind, rows, groups }: WorkSection) => {
+    const needsAt = (at: number) => groups.filter(({ under }) => under === at).map(needLine);
+    // A row that stands outside its group says which one that is
+    return [...rows.flatMap((hit, at) => [...needsAt(at), row(hit, kind !== 'group')]), ...needsAt(rows.length)];
+  };
   return (
     <div ref={hoverRef} {...hover.handlers} data-work-folds={phone ? undefined : ''} className="relative">
       <FluidHoverHighlight hover={hover} hidden={moving} className="rounded-[11px]" />
-      {sections.map(({ id, name, kind, day, count, rows, quiet, loose, looseFound, found, groups, nextNeeded }) => {
+      {sections.map((section) => {
+        const { id, name, kind, day, count, quiet, loose, looseFound, found, nextNeeded } = section;
         const shown = unfolded.has(id);
         return (
           <section key={id} data-work-group={id} aria-label={name} className="pt-3.5 max-md:pt-3">
@@ -187,14 +194,7 @@ export function WorkList({
                 <b>Context</b>&ensp;{found}
               </FoldLine>
             )}
-            {/* A row that stands outside its group says which one that is */}
-            {rows.map((hit, at) => (
-              <Fragment key={hit.row.id}>
-                {groups.filter(({ under }) => under === at).map(needLine)}
-                {row(hit, kind !== 'group')}
-              </Fragment>
-            ))}
-            {groups.filter(({ under }) => under === rows.length).map(needLine)}
+            {linesOf(section)}
             {quiet.length > 0 && (
               <Fragment>
                 <FoldLine index={index++} register={hover.registerItem} aria-expanded={shown} data-work-quiet={id} onPress={() => onUnfold(id)}>

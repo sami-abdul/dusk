@@ -6,7 +6,7 @@ import { NOW, answer, fromApp, group, need, piece, question, row } from '@/lib/_
 import { finishedCard } from '@/lib/finished-card';
 import * as api from '@/lib/found-workstreams-api';
 import { arrived, askOf, noteArrival, noteShown, outgoing, send } from '@/lib/outgoing';
-import type { FinishedWork, InboxCard, WorkstreamsAnswer, WorkstreamsChanged } from '@/lib/types';
+import type { FinishedWork, InboxCard, WorkstreamNeed, WorkstreamsAnswer, WorkstreamsChanged } from '@/lib/types';
 import type { WorkSection } from '@/lib/workstreams-list';
 import { WorkList } from '../WorkList';
 import { WorkPanel } from '../WorkPanel';
@@ -51,9 +51,11 @@ beforeEach(async () => {
   const body = { closest: () => null };
   vi.stubGlobal('document', { body, activeElement: body, visibilityState: 'visible', hidden: false, querySelector: () => null, addEventListener() {}, removeEventListener() {} });
   vi.stubGlobal('cancelAnimationFrame', nothing);
+  vi.stubGlobal('Element', class {});
   forgetWorkPageForTest();
   vi.clearAllMocks();
   vi.mocked(api.readFoundWorkstream).mockReturnValue(new Promise(nothing));
+  vi.mocked(api.readWorkGroup).mockReturnValue(new Promise(nothing));
   vi.mocked(api.seenFinished).mockResolvedValue({ ...seen, undo: 'good' });
   known = done;
   cards = [];
@@ -138,4 +140,28 @@ it('shows a question that was put off once its row was pressed for it, and lets 
   expect(await now(later)).toEqual([]);
   await act(async () => (find(view.now(), (_, type) => type === WorkList) as { onNeed: (one: { kind: 'work'; id: string }) => void }).onNeed({ kind: 'work', id: 'booked' }));
   expect([await now(later), await now({}), await now(later)]).toEqual([['green'], ['green'], []]);
+});
+
+it('keeps the list after the only question in it was answered', async () => {
+  const asks = (nextNeeded: WorkstreamNeed | null) => answer([group('north', 'Northwind', { nextNeeded })], []);
+  const lines = async (nextNeeded: WorkstreamNeed | null) => {
+    known = asks(nextNeeded);
+    await view.again(page);
+    return (find(view.now(), (_, type) => type === WorkList)?.sections as WorkSection[] | undefined)?.map((one) => [one.id, one.nextNeeded?.what ?? one.nextNeeded]);
+  };
+  expect([await lines(need('Pick a colour', { now: true })), await lines(null)]).toEqual([[['north', 'Pick a colour']], [['north', null]]]);
+});
+
+it('goes with the arrow keys through the rows of a day and what stands between them', async () => {
+  await view.unmount();
+  forgetWorkPageForTest('needs_you');
+  const at = (hours: number) => need('Pick a day', { day: '2026-12-24', at: new Date(2026, 11, 24, hours).toISOString() });
+  known = answer([group('north', 'Northwind', { nextNeeded: at(16) })], [13, 20].map((hours) => row(`at-${hours}`, 'north', { standing: 'needs_you', nextNeeded: at(hours) })));
+  view = await mount(page);
+  const went = [];
+  for (const key of ['', 'ArrowDown', 'ArrowDown', 'ArrowUp', 'ArrowUp']) {
+    if (key) await act(async () => void window.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key })));
+    went.push((find(view.now(), (_, type) => type === WorkList) as { chosen: { id: string } }).chosen.id);
+  }
+  expect(went).toEqual(['at-13', 'north', 'at-20', 'north', 'at-13']);
 });

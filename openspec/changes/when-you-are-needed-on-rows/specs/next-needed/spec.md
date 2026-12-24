@@ -96,6 +96,7 @@ The tab "Needs you" SHALL list all work that needs the person under the headings
 #### Scenario: Between two rows
 - **WHEN** that question is for 16:00 today, one workstream needs the person at 13:00 and another one at 20:00
 - **THEN** its line stands between the rows of those two under Today, and names the group
+- **AND** the arrow keys go from the first of them to that line, and on to the second one
 
 #### Scenario: Midnight
 - **WHEN** the page is open at midnight, nobody is at work in the list, and a task is due on the new day

@@ -292,7 +292,7 @@ button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offs
 [data-work-folds] .work-fold:is([data-work-loose], [data-work-group-found], [data-work-group-need]) { gap: 12px; padding-left: 34px; }
 /* When it needs the person stands where a row has it, before the room of the pull requests and of the time, and with it the line is as high as a row */
 .work-fold-need { position: relative; }
-.work-fold-need > .work-need { position: absolute; z-index: 2; top: 8px; right: 104px; width: 216px; margin: 0; }
+.work-fold-need > .work-need { position: absolute; z-index: 2; top: 8px; right: 104px; width: 216px; margin: 0; padding-inline: 8px; }
 .work-fold-need > .work-fold { align-items: flex-start; height: 53px; padding-top: 8px; padding-right: 332px; line-height: 20px; }
 .work-fold-need > .work-fold > svg { margin-top: 3px; }
 .work-fold b { color: var(--ink-secondary); font-variation-settings: "wght" 500; font-weight: 400; }
@@ -330,7 +330,7 @@ button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offs
   .work-need-colon { position: static; clip-path: none; }
   .work-more > div > div { padding-left: 58px; }
   .work-fold { gap: 10px; padding: 0 10px; }
-  .work-fold-need > .work-need { position: relative; top: auto; right: auto; display: block; width: calc(100% - 46px); margin: -8px 10px 8px 36px; }
+  .work-fold-need > .work-need { position: relative; top: auto; right: auto; display: block; width: calc(100% - 46px); margin: -8px 10px 8px 36px; padding: 0; }
   .work-fold-need > .work-fold { align-items: center; height: 44px; padding-block: 0; padding-right: 10px; }
   .work-fold-need > .work-fold > svg { margin-top: 0; }
   .work-group { padding-left: 10px; }
@@ -360,6 +360,7 @@ button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offs
   .work-also { height: 44px; }
   .work-pulls > button::after { inset: -9px -8px; }
   button.work-need::after { content: ""; position: absolute; inset: -13px 0 -12px; }
+  .work-fold-need > button.work-need::after { inset-block: -4px -12px; }
   .work-nextup { min-height: 44px; }
   .work-fold { height: 44px; font-size: 13px; }
   .work-item { min-height: 44px; }

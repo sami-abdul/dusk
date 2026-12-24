@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { NOW, ago, need, question, row } from '@/lib/__tests__/work-builders';
-import { asksInOrder, countWords, isOpenAgain, needBeside, putOffIn, waitingIn, waitingOf } from '../asks';
+import { asksInOrder, countWords, needBeside, putOffIn, waitingIn, waitingOf } from '../asks';
 
 const ids = (cards: readonly { id: string }[]) => cards.map(({ id }) => id);
 
@@ -53,9 +53,8 @@ it('shows a question that was put off once it was asked for, until it is answere
   expect([shown({ status: 'snoozed', snoozedUntil: monday }), shown({ status: 'open' })]).toEqual([true, true]);
   expect([shown({ status: 'snoozed', snoozedUntil: tuesday }), shown({ status: 'done' })]).toEqual([false, false]);
   // Once it was open again, the hour that it had before means nothing any more
-  const [open, back] = [question('later', 'Three'), question('later', 'Three', { status: 'snoozed', snoozedUntil: monday })];
-  expect([isOpenAgain([open], { id: 'later', until: monday }), isOpenAgain([back], { id: 'later', until: monday }), isOpenAgain([open], { id: 'later', until: null })]).toEqual([true, false, false]);
-  expect([putOffIn([open], { id: 'later', until: null }), putOffIn([back], { id: 'later', until: null })]).toEqual([open, undefined]);
+  const again = (until: string | null, more: Parameters<typeof question>[2]) => putOffIn([question('later', 'Three', more)], { id: 'later', until, reopened: true }) !== undefined;
+  expect([again(monday, { status: 'open' }), again(monday, { status: 'snoozed', snoozedUntil: monday }), again(null, { status: 'snoozed' })]).toEqual([true, false, false]);
 });
 
 describe('which of them is open', () => {
