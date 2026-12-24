@@ -18,6 +18,8 @@ You can give a card another priority, or hide it. Dusk offers to remember that a
 
 One row for each person who writes to you, over all channels, with whose turn it is and since when. Next to the conversation a panel lists what waits on you, what you wait for, which calls took place and which work belongs to that person.
 
+Dusk reads the accounts you connect in **Settings**, such as Gmail, Outlook, Slack and Missive. On a Mac it also reads the chats that the WhatsApp app keeps there, and shows you the steps.
+
 Nothing goes to a person by itself. A reply or a draft leaves only after you slide to confirm.
 
 The number at **Comms** counts the people who wait for an answer from you. Automatic mail, a closing thank you, calls and conversations that are answered or archived do not count. The tab **Waiting on you** lists exactly the people it counts.
