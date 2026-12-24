@@ -14,6 +14,7 @@ import { workstreamsFoundEventSchema } from './contracts/found-workstreams.schem
 import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './contracts/onboarding.schema.js';
 import { pageAlertSchema } from './contracts/page-alerts.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
+import { MAX_DRAFT_WORDS } from './drafts.js';
 import type { StateChanges } from './state-changes.js';
 import {
   HOST_CAPABILITY_NAMES, LONGEST_BROUGHT, REPLY_MAX_CHARS,
@@ -217,6 +218,7 @@ export const t3CoverageSchema = z.object({
   threadsOmitted: count,
   messageWindowsTruncated: count,
   asksOmitted: count,
+  draftsUnread: count.optional(),
   threadsUnread: count.optional(),
 }) satisfies z.ZodType<T3Coverage>;
 
@@ -257,6 +259,7 @@ export const commsItemSchema = z.object({
   state: z.enum(['needs_reply', 'pending_review', 'approved', 'waiting', 'archived']),
   conversationKey: nullableText.optional(),
   sourceMessageId: nullableText.optional(),
+  askKey: z.string().optional(),
   lastInboundAt: nullableText.optional(),
   lastActivityAt: nullableText.optional(),
   keyAt: z.string().optional(),
@@ -559,7 +562,7 @@ export const cardReplyRequestSchema = z.object({
   expectedTextHash,
   expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
   expectedBodyHash: z.string().min(1).max(128).optional(),
-  expectedDraftBody: z.string().max(50_000).optional(),
+  expectedDraftBody: z.string().max(MAX_DRAFT_WORDS).optional(),
   expectedDraftId: z.string().max(256).nullable().optional(),
   expectedDraftContact: z.string().max(256).nullable().optional(),
   expectedDraftChannel: z.string().max(128).nullable().optional(),
