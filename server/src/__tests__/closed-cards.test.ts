@@ -98,17 +98,33 @@ describe('a card the person closed stays closed while its item is still open at 
     expect(statusOf(title)).toEqual(['done']);
   });
 
-  it('and keeps its place among the closed ones, whichever account lists it', async () => {
+  it.each([['github', 'Pull request 1', LEE], ['slack', 'Direct message', {}]] as const)('and keeps its place among the closed ones over a disconnect of %s', async (id, title, next) => {
     bench = await accountsBench();
     bench.services.fill();
     meetLee(() => true);
-    await read('github');
-    await close('Pull request 1');
-    const [{ updatedAt }] = cardsWith('Pull request 1');
-    await bench.disconnect('github');
+    await read(id);
+    await close(title);
+    const [{ updatedAt }] = cardsWith(title);
+    await bench.disconnect(id);
     await bench.tick();
-    await read('github', LEE);
-    expect(cardsWith('Pull request 1')).toEqual([expect.objectContaining({ status: 'done', updatedAt })]);
+    await read(id, next);
+    expect(cardsWith(title)).toEqual([expect.objectContaining({ status: 'done', updatedAt })]);
+  });
+
+  it.each([['done', 31], ['snoozed', 0]] as const)('after another connect of Slack, whose first read does not reach a card that is %s for %s days', async (status, days) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    bench.services.slack.channels.push(...Array.from({ length: 11 }, (_, n) => ({ id: `D9${n}`, is_im: true, messages: [] })));
+    bench.services.fill();
+    const rounds = async () => { for (let round = 0; round < 4; round++) await bench.sync.syncNow(true); };
+    await read('slack');
+    await rounds();
+    await change('Direct message', { status, ...(status === 'snoozed' && { snoozedUntil: inAnHour() }) });
+    later(days);
+    await rounds();
+    await read('slack');
+    await rounds();
+    expect(statusOf('Direct message')).toEqual([status]);
   });
 
   it.each([['github', 'Pull request 1'], ['missive', 'Question 1']] as const)('and one that was snoozed comes back snoozed after a disconnect of %s', async (id, title) => {

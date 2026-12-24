@@ -1497,6 +1497,10 @@ export class Store {
         }
       }
     }
+    if (existing?.metadata.linkedMissingSince) {
+      this.noteListed(existing.id);
+      existing = this.getCardById(existing.id)!;
+    }
     let isNew = !existing;
     let reopenedAt: string | null = null;
     if (existing) {
@@ -2859,15 +2863,14 @@ export class Store {
       `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'cleared_at_source', updated_at = ?,
          metadata_json = json_set(metadata_json, '$.linkedSnoozedUntil', snoozed_until) WHERE id = ?`
     );
-    // Notes on a closed card leave its time alone, by which the closed ones are listed.
+    // The notes leave a card's time alone, by which the closed ones are listed.
     const noteMissing = this.db.prepare(
       `UPDATE cards SET metadata_json = json_set(metadata_json, '$.linkedMissingSince', ?, '$.linkedGoneFor', json(?)) WHERE id = ?`
     );
-    const noteListed = this.db.prepare(`UPDATE cards SET metadata_json = json_remove(metadata_json, '$.linkedMissingSince') WHERE id = ?`);
     let closed = 0;
     for (const row of rows) {
       if (activeFingerprints.has(row.fingerprint)) {
-        if (row.missing_since) noteListed.run(row.id);
+        if (row.missing_since) this.noteListed(row.id);
         continue;
       }
       const { connectorId } = row;
@@ -2889,6 +2892,11 @@ export class Store {
       if (isGone || !row.missing_since) noteMissing.run(row.missing_since ?? now, JSON.stringify(goneFor), row.id);
     }
     return closed;
+  }
+
+  /** The item of a linked account's card is listed again. */
+  private noteListed(id: string): void {
+    this.db.prepare(`UPDATE cards SET metadata_json = json_remove(metadata_json, '$.linkedMissingSince') WHERE id = ?`).run(id);
   }
 
   /**
