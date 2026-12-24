@@ -30,12 +30,22 @@ const tying = ({ machines: [one], ...rest }: WorkFacts, open = true): WorkFacts 
   return { ...rest, machines: [{ ...one, threads: [...one.threads, { ...agent, pulls: agent.pulls.map((pull) => ({ ...pull, open })) }] }] };
 };
 
-/** Two clients with one repository each, and an agent of the one that has a pull request in the repository of the other. */
-const prices = (repository = 'contoso/shop') => facts({
+/** Two clients with one repository each, and an agent of the one that has a pull request in the repository of the other. `offer` is one for the person's own. */
+const prices = (repository = 'contoso/shop', offer: Parameters<typeof thread>[2] = {}) => facts({
   machines: [machine('Studio', [project('desk', 'desk', 'northwind/desk'), project('shop', 'shop', 'contoso/shop'), project('home', 'home', 'danareyes/home')], [
     thread('desk', 'Price list', { id: 'prices', made: 20 }), thread('desk', 'Show the prices', { by: 'agent', from: 'Studio:prices', pulls: [[repository, 5, 'Show the prices']] }), thread('shop', 'Newsletter', { made: 20 }),
-    thread('home', 'Northwind: Offer', { made: 9 }), thread('home', 'Contoso: Offer 2027', { made: 9 }),
+    thread('home', 'Northwind: Offer', { made: 9 }), thread('home', 'Contoso: Offer 2027', { made: 9, ...offer }),
   ])],
+});
+
+/** An agent works for the API of one client and for the agents of another one. Since then the latter has a website too, with a project for both. */
+const doors = (isLater = false) => facts({
+  machines: [machine('Studio', [project('api', 'api', 'fabrikam-labs/api'), ...['agents', 'website'].map((name) => project(name, name, `boiler-shop/${name}`))], [
+    thread('api', 'Fabrikam: Limits', { id: 'limits', made: 20 }), thread('agents', 'Ask the API for the keys', { id: 'keys', by: 'agent', moved: 1, pulls: [['fabrikam-labs/api', 9, 'Ask for the keys']] }),
+    thread('agents', 'Fix the queue', { id: 'queue', by: 'agent', moved: 1, pulls: [['boiler-shop/agents', 3, isLater ? 'DR-1 Fix the queue' : 'Fix the queue']] }),
+    ...(isLater ? [thread('website', 'Draw the header', { id: 'header', by: 'agent', moved: 1, pulls: [['boiler-shop/website', 4, 'DR-2 Draw the header']] })] : []),
+  ])],
+  board: [row('plane:planeProjects', 'API', null, [['API-1', 'Limit the calls']]), ...(isLater ? [row('linear:linearProjects', 'Boiler Shop', null, many(4, (letter, i) => [`DR-${i + 1}`, `Order boiler ${letter}`]))] : [])],
 });
 
 describe('the question about two clients who call their things alike', () => {
@@ -51,6 +61,18 @@ describe('the question about two clients who call their things alike', () => {
     expect(named(asked, 'repositories')).toEqual(expect.arrayContaining([...ALIKE.map((name) => `boiler-shop/${name}`), 'fabrikam-labs/api', 'fabrikam-labs/app', 'rocket']));
     expect(named(asked, 'projects')).toEqual(expect.arrayContaining(['API (Plane, fabrikam-labs)', 'Agents (Plane, fabrikam-labs)', 'Security (Plane, fabrikam-labs)', 'Website (Plane, fabrikam-labs)']));
     expect(asked.data).not.toMatch(/danareyes/i);
+  });
+
+  it('names no account of a hidden group behind a project, also when a repository of it stands in no entry', () => {
+    const given = (isMore = false) => facts({
+      machines: [machine('Studio', [project('s', 'shop-web', 'ctso-labs/shop-web'), project('home', 'home', 'danareyes/home'), project('tools', 'tools', 'ctso-labs/tools')], [
+        thread('s', 'Contoso: Newsletter', { made: 20 }), thread('s', 'Contoso: Shop', { made: 20 }), thread('home', 'Rota', { made: 20, issues: ['KI-4'] }),
+        ...['a', 'b', 'c'].map((letter, i) => thread('s', `Step ${letter}`, { by: 'agent', pulls: [['ctso-labs/shop-web', i + 1, `KI-${i + 1} Swap`]] })), ...(isMore ? [thread('tools', 'Look at the logs', { by: 'agent', moved: 1 })] : []),
+      ])],
+      board: [row('linear:linearProjects', 'Rota', null, many(4, (letter, i) => [`KI-${i + 1}`, `Swap shift ${letter}`]))],
+    });
+    expect(ask(given()).data).toMatch(/Rota \(Linear, ctso-labs\)/);
+    for (const isMore of [false, true]) expect(ask(given(isMore), { hidden: new Set(['found:contoso']) }).data).toMatch(/Rota \(Linear\)/);
   });
 
   it('says the team of a project that no repository speaks for', () => {
@@ -165,6 +187,16 @@ describe('where a thread works for two owners', () => {
     }
   });
 
+  it('what comes to a part of it later stays out, although the rules have both together', async () => {
+    const got = await askPlan(doors(), (ids) => but(ids, [{ name: 'Door locks', group: ids.sent.list[0].group, has: ids.sent.list.map(({ id }) => id) }]));
+    const all = ['Fabrikam: Limits', 'boiler-shop/agents', 'fabrikam-labs/api', 'plane: API'];
+    expect(rowsOf(got)).toEqual([{ name: 'Door locks', has: all }]);
+    expect(rowsOf(await askPlan(doors(true), () => null)).map(({ has }) => has)).toContainEqual(['boiler-shop/agents', 'boiler-shop/website', 'linear: Boiler Shop']);
+    const later = await askPlan(doors(true), () => null, { last: got.result.last, ask: silent });
+    expect(rowsOf(later).map(({ has }) => has).sort()).toEqual([all, ['boiler-shop/website', 'linear: Boiler Shop']].sort());
+    expect(locks(later)).toEqual(all);
+  });
+
   it('what is of a third client stays out later, whatever it is called', async () => {
     const { result: { last } } = await joining();
     const { machines: [one], ...rest } = tying(clients(), false);
@@ -178,6 +210,7 @@ describe('where a thread works for two owners', () => {
     ['one has a pull request of the other', true, prices(), 'Price list', 'Newsletter'],
     ['nothing of the one is in the other', false, prices('northwind/desk'), 'Price list', 'Newsletter'],
     ['both lie in one folder of the person', false, prices(), 'Northwind: Offer', 'Contoso: Offer 2027'],
+    ['one has a pull request in the folder that both lie in', false, prices('contoso/shop', { pulls: [['danareyes/home', 6, 'Write the offer']] }), 'Northwind: Offer', 'Contoso: Offer 2027'],
     ['one lies in a folder of the person', false, prices(), 'Northwind: Offer', 'Newsletter'],
   ])('threads of two clients, when %s, can be one: %s', async (_what, isOne, given, one, other) => {
     const got = await askPlan(given, (ids) => but(ids, [{ name: 'Both', group: ids.sent.list[0].group, has: [ids.thread(one), ids.thread(other)] }]));

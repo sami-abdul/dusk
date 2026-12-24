@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A Plan Joins Nothing Of Two Owners
-An answer SHALL NOT make one workstream of things that Dusk knows to be two owners', unless a thread, a branch or a pull request works for both, or the person put them together. Of an entry that does so, what there is most of SHALL be one workstream, with all that is not known to be another owner's, and the rest SHALL stay where it was. Two things of two owners SHALL be one only when the thread, the branch or the pull request works for at least half of each, so that it brings no other work of the same owner, also when a later answer adds that. That two threads run in one repository of the person's own SHALL tie nothing. What came together over a tie SHALL stay together when the pull request is merged or the thread is closed, and nothing of another owner SHALL come to it for that reason. That workstream SHALL have the name and the group of the entry only when it is at least two thirds of it. One that the person changed SHALL be the part that counts, and nothing SHALL go to it that would not go with it if they took their change back.
+An answer SHALL NOT make one workstream of things that Dusk knows to be two owners', unless a thread, a branch or a pull request works for both, or the person put them together. Of an entry that does so, what there is most of SHALL be one workstream, with all that is not known to be another owner's, and the rest SHALL stay where it was. Two things of two owners SHALL be one only when the thread, the branch or the pull request works for at least half of each, so that it brings no other work of the same owner, also when a later answer adds that. A folder or a repository of the person's own SHALL tie nothing, since anybody's work can lie there. What came together over a tie SHALL stay together when the pull request is merged or the thread is closed. What comes to a part of it later SHALL be a workstream of its own when it is not the other owner's too, also when the rules have it together with that part. That workstream SHALL have the name and the group of the entry only when it is at least two thirds of it. One that the person changed SHALL be the part that counts, and nothing SHALL go to it that would not go with it if they took their change back.
 
 What an earlier answer joined like that SHALL come apart at the next look, before any plan is asked. Where that answer is from before Dusk looked at owners, each workstream that such an entry left SHALL count as new until a plan has got it, so that one places it once more. After that it SHALL NOT cause another question.
 
@@ -16,6 +16,10 @@ What an earlier answer joined like that SHALL come apart at the next look, befor
 #### Scenario: Other work of the same two clients
 - **WHEN** the plan puts `boiler-shop/website` into that workstream at a later answer, which nothing works for together with the other client's `api`
 - **THEN** the website stays where it was, and the workstream is as it was
+
+#### Scenario: New work of one of the two
+- **WHEN** the Boiler Shop gets a website later, and the rules have it together with `boiler-shop/agents`
+- **THEN** the workstream of both clients keeps `boiler-shop/agents`, and the website is a workstream of the Boiler Shop
 
 #### Scenario: One pull request and all that a client has
 - **WHEN** the plan makes one entry of the other client's `api` and of all that the Boiler Shop has, and one pull request works for the `api` and for one of its six repositories

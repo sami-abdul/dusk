@@ -105,7 +105,7 @@ export function owning(workstreams: readonly Pick<SortedWorkstream, 'places'>[])
 }
 
 /** Each open thread of the person's and each place alone. */
-export const singly = (work: Work, { threads, places }: Pick<SortedWorkstream, 'threads' | 'places'>): Things[] => (
+export const singly = (work: Work, { threads, places }: Pick<SortedWorkstream, 'threads' | 'places'>): Pick<SortedWorkstream, 'threads' | 'places'>[] => (
   [...threads.filter((ref) => isOpen(work.threads.get(ref))).map((ref) => ({ threads: [ref], places: [] })), ...places.map((place) => ({ threads: [], places: [place] }))]);
 
 /** Tells whether a row has things of two owners in it, whatever brought them together. */
@@ -128,11 +128,12 @@ const reachOf = ({ pulls, tasks }: Work, thread: Thread): string[] => (
 
 /**
  * What of one a thread, a branch or a pull request works for together with the other, and whether that is half of it at least:
- * of its places, and of the person's threads that work in none of these. That two threads run in one repository of the
- * person's own ties nothing, since anybody's work can lie there.
+ * of its places, and of the person's threads that work in none of these. A folder or a repository of the person's own
+ * ties nothing, since anybody's work can lie there.
  */
 function tiedIn(owners: Owners, work: Work, one: Side, other: Side): { refs: string[]; isHalf: boolean } {
   const isKnown = (id: string) => owners.accountOf(id) !== null;
+  const isAnybodys = (id: string) => !isKnown(id) && work.places.get(id)?.scope === null;
   const waysOf = ({ by }: Side) => [...by].flatMap((ref) => work.threads.get(ref) ?? []).map((thread) => {
     const [place, reach] = [thread.place === null ? [] : [thread.place], reachOf(work, thread)];
     return { thread, at: [...place, ...reach], reach: [...place.filter(isKnown), ...reach] };
@@ -140,9 +141,9 @@ function tiedIn(owners: Owners, work: Work, one: Side, other: Side): { refs: str
   const singles = (side: Side, its: ReturnType<typeof waysOf>, others: ReturnType<typeof waysOf>) => {
     const [threads, places] = [new Set(side.threads), [...side.places]];
     return [
-      ...places.map(({ id, part }) => ({
-        ref: id, at: part === null || isKnown(id) ? [id] : [], serves: [...work.places.get(id)?.serves.keys() ?? []],
-        ways: [...its.filter(({ at }) => at.includes(id)), ...others.filter(({ reach }) => reach.includes(id))],
+      ...places.map(({ id }) => ({
+        ref: id, at: isAnybodys(id) ? [] : [id], serves: isAnybodys(id) ? [] : [...work.places.get(id)?.serves.keys() ?? []],
+        ways: [...its.filter(({ at }) => at.includes(id)), ...(isAnybodys(id) ? [] : others.filter(({ reach }) => reach.includes(id)))],
       })),
       ...its.filter(({ thread, at }) => threads.has(thread.ref) && isOpen(thread) && !places.some(({ id }) => at.includes(id))).map(({ thread, reach }) => ({
         ref: thread.ref, at: reach.filter(isKnown), serves: [], ways: its.filter((way) => way.thread === thread || way.thread.leader === thread.ref),
@@ -266,9 +267,14 @@ class Asking {
     this.whose = new Owners({ me }, work);
     const { sorted: { homes }, hidden } = asked;
     const repositories = places.filter(({ kind }) => kind === 'repository').map((place) => ({ ...place, host: place.id.split(/[:/]/)[1], account: place.name.toLowerCase().split('/')[0] }));
-    // A repository where nothing happens stands nowhere, and shows nothing.
-    const [away, seen] = [true, false].map((isAway) => new Set(repositories.filter(({ id, setting }) => (setting ?? homes.get(id)) !== undefined && (this.isHidden(id) || hidden.has(homes.get(id) ?? '')) === isAway).map(({ account }) => account)));
-    this.hiddenAccounts = new Set([...away].filter((account) => !seen.has(account)));
+    // Where a repository stands that no row has is a guess, so it shows nothing of whose it is.
+    const isAway = ({ id }: Pick<Place, 'id'>) => this.isHidden(id) || hidden.has(homes.get(id) ?? '');
+    const isSeen = ({ id, setting }: Pick<Place, 'id' | 'setting'>) => {
+      const all = this.holders.get(id) ?? [];
+      return !isAway({ id }) && (setting !== null || (all.some(({ main }) => main) ? all.filter(({ main }) => main) : all).some(({ row }) => !hidden.has(row.group)));
+    };
+    const seen = new Set(repositories.filter(isSeen).map(({ account }) => account));
+    this.hiddenAccounts = new Set(repositories.filter(isAway).map(({ account }) => account).filter((account) => !seen.has(account)));
     // The names that the person signs in with are those of GitHub.
     const known = new Set([...Map.groupBy(repositories, ({ host }) => host)].filter(([host, its]) => !me.isUnsure && ((host === 'github.com' && me.logins.length > 0) || its.some(({ account }) => isMe(account, me)))).flatMap(([, its]) => its.map(({ account }) => account)));
     this.numbers = new Map([...new Set(repositories.map(({ account }) => account))].filter((account) => !known.has(account)).map((account, i) => [account, i + 1]));

@@ -111,7 +111,7 @@ function linked<T>(all: Iterable<T>, isLink: (one: T, other: T) => boolean): T[]
 }
 
 /** What a thread goes along with when its row is divided: one of the person's with itself, and an agent's with the thread it works for, or else with its place. */
-const follows = ({ threads, places }: SortedWorkstream, { own, ref, leader, place }: Thread): string | null =>
+export const follows = ({ threads, places }: Pick<SortedWorkstream, 'threads' | 'places'>, { own, ref, leader, place }: Thread): string | null =>
   (own ? ref : leader !== null && threads.includes(leader) ? leader : places.some(({ id }) => id === place) ? place : null);
 
 /** The plan's name in the spelling that the row had, when both have the same words. "PX mobile" is better than "Px mobile". */

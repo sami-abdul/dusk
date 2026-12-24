@@ -1,11 +1,11 @@
-import { Answering, type PlanAnswer } from './answer.js';
+import { Answering, follows, type PlanAnswer } from './answer.js';
 import type { Thread, Work, WorkFacts } from './facts.js';
 import { likeness } from './groups.js';
-import { keysOf, placeKey } from './kept.js';
+import { keysOf, placeKey, without } from './kept.js';
 import { thingsOf } from './lay.js';
 import { areAlike, keyWords, nameKey, partsOf } from './names.js';
 import { Owners } from './owners.js';
-import { isOpen, numbering, overTwo, owning, type Asked, type AskedRow, type Numbered } from './question.js';
+import { isOpen, numbering, overTwo, owning, singly, type Asked, type AskedRow, type Numbered } from './question.js';
 import type { PlanAsked } from './plan.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
@@ -185,6 +185,28 @@ function underOneName(sorted: Sorted, last: LastList, { hidden, called }: { hidd
   };
 }
 
+/**
+ * The rules' list, with what came since then to a part of a row over two owners in a row of its own when it is not the
+ * other owner's. A tie let in only what was there, and nothing else that the rules have together with that by now.
+ */
+function besideTies(facts: Pick<WorkFacts, 'me'>, work: Work, sorted: Sorted, last: LastList, matching: Matching): Sorted {
+  if (!last.workstreams.some(({ isOver }) => isOver)) return sorted;
+  const [owners, isOwn, wasOwn] = [new Owners(facts, work), owning(sorted.workstreams), owning(last.workstreams)];
+  return {
+    ...sorted, workstreams: sorted.workstreams.flatMap((row) => {
+      const old = matching.best(row, isOwn)?.row;
+      if (!old?.isOver) return [row];
+      const [letIn, was] = [new Set(keysOf(old)), singly(work, { threads: old.threads, places: old.places.filter(wasOwn) })];
+      const came = singly(work, { threads: row.threads, places: row.places.filter(isOwn) }).filter((one) => !keysOf(one).some((key) => letIn.has(key)) && was.some((other) => owners.areOthers(one, other)));
+      const at = new Set(came.flatMap(({ threads, places }) => [...threads, ...places.map(({ id }) => id)]));
+      const gone = new Set([...came.flatMap(keysOf), ...row.threads.filter((ref) => { const thread = work.threads.get(ref); return thread && !letIn.has(ref) && at.has(follows(row, thread) ?? ''); })]);
+      if (!gone.size) return [row];
+      const left = without(row, gone);
+      return [{ ...row, ...left }, { ...row, ...without(row, new Set(keysOf(left))) }];
+    }),
+  };
+}
+
 export interface LaidOver {
   sorted: Sorted;
   /** The rows that stand like that in the last answer. */
@@ -199,9 +221,10 @@ export interface LaidOver {
  * Neither list has anything in it that the person said. That goes on top.
  */
 export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, called = new Map() }: Pick<Asked, 'sorted' | 'hidden'> & Pick<PlanAsked, 'called'>, last: LastList): Slices<LaidOver> {
-  const sorted = underOneName(found, last, { hidden, called });
+  const here = underOneName(found, last, { hidden, called });
   const given = [...called].map(([key, name]) => ({ key, name }));
-  const matching = new Matching(work, last, (group) => [...sorted.groups, ...given].flatMap(({ key, name }) => (key === group ? name : [])));
+  const matching = new Matching(work, last, (group) => [...here.groups, ...given].flatMap(({ key, name }) => (key === group ? name : [])));
+  const sorted = besideTies(facts, work, here, last, matching);
   const asked = yield* numbering(work, { sorted, settled: () => undefined, hidden: new Set() });
   const has = new Map<LastRow, string[]>();
   const give = (row: LastRow, id: string) => has.set(row, [...(has.get(row) ?? []), id]);
