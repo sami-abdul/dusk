@@ -907,11 +907,13 @@ export class Store {
 
   // The route holds its in-memory lock. Check a different worker's liveness
   // before reclaiming its reservation, then compare the owner in the same write.
-  reserveClientRequest(key: string, retry?: 'interrupted' | 'uncertain' | 'draft'): boolean {
+  // After a restart of the computer another program may have the worker's number,
+  // so 'repeatable' does not ask: its receiver does the same request only once.
+  reserveClientRequest(key: string, retry?: 'interrupted' | 'uncertain' | 'draft' | 'repeatable'): boolean {
     const owner = retry ? this.db.prepare(
       "SELECT owner_pid FROM client_request_reservations WHERE request_key = ? AND status = 'in_flight'"
     ).get(key)?.owner_pid ?? null : null;
-    if (owner !== null && owner !== process.pid) {
+    if (owner !== null && owner !== process.pid && retry !== 'repeatable') {
       if (typeof owner !== 'number' || owner <= 0) return false;
       try {
         process.kill(owner, 0); // Existence check only. No signal is sent.
@@ -927,7 +929,7 @@ export class Store {
        VALUES (@key, 'in_flight', @now, @pid) ON CONFLICT(request_key) DO UPDATE
        SET status = 'in_flight', created_at = excluded.created_at, owner_pid = excluded.owner_pid
        WHERE (@retry IS NOT NULL AND status = 'in_flight' AND owner_pid IS @owner)
-          OR (@retry IN ('uncertain', 'draft') AND status = 'uncertain')
+          OR (@retry IN ('uncertain', 'draft', 'repeatable') AND status = 'uncertain')
           OR (@retry = 'draft' AND status = 'reserved')`
     ).run({ key, now: new Date().toISOString(), pid: process.pid, owner, retry: retry ?? null });
     return result.changes === 1;
@@ -944,6 +946,11 @@ export class Store {
   isClientRequestConfirmed(key: string): boolean {
     return this.db.prepare("SELECT 1 FROM client_request_reservations WHERE request_key = ? AND status = 'confirmed'")
       .get(key) !== undefined;
+  }
+
+  /** Whether anything is on record of the request with this key: it is on its way, went out, or may have. */
+  hasClientRequest(key: string): boolean {
+    return this.db.prepare('SELECT 1 FROM client_request_reservations WHERE request_key = ?').get(key) !== undefined;
   }
 
   releaseClientRequest(key: string): void {
