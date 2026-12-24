@@ -137,6 +137,13 @@ try {
     await startsAgain(() => process.kill(pid, 'SIGKILL'));
     await startsAgain(restartFromPage);
   });
+  await step('stays off after a stop, until it is started', async () => {
+    await startsAgain(async () => {
+      expect(await type('sh scripts/keep-running.sh stop'), /is stopped, and stays off when you log in/, 'The answer');
+      expect(await build(), null, 'The build that answers');
+      await type('sh scripts/keep-running.sh start');
+    });
+  });
   await step('updates, and keeps what is in the inbox', async () => {
     await addRule('before');
     offer('second');
