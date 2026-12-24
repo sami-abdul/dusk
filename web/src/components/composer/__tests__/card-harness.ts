@@ -64,6 +64,7 @@ export function card(id: string, askMessageId: string, items: InboxCard['items']
     resolvedAt: null,
     resolutionNote: null,
     appliedRuleIds: [],
+    metadata: {},
   } as unknown as InboxCard;
 }
 

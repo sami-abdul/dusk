@@ -32,7 +32,25 @@ The server SHALL read each connected account on its own, with its own time limit
 - **THEN** no card for that day is made from its stored items until it has answered or failed
 
 ### Requirement: A Service's Waiting Time Is Kept
-When a service says how long to wait, the server SHALL NOT ask it again before that time is over, SHALL keep what it has already read, and SHALL NOT report the account as failing for the wait it was asked to make.
+When a service asks to be left alone for a while, or says when a limit that is used up starts again, the server SHALL NOT read that account before that time is over, also after a restart. It SHALL wait an hour at most, and a minute when the service does not say for how long. What was read before SHALL stay, the work of a new day SHALL show from it, and the tool's own row SHALL say why nothing new comes. Only a press of the person that is about this tool SHALL ask the service during that time. Another account that is connected there, or whose key the person puts into the settings file, SHALL be read at once. A limit SHALL be an alert only once it has lasted two hours, however long each wait was. A computer that loses its network while one tool waits SHALL raise no alert about another one.
+
+The timer SHALL leave Plane alone after a read that took many requests, for ten minutes at most and not into a new day, so that its reads stay well below the 60 requests that Plane takes in a minute. A limit that Plane reaches in the middle of a read SHALL be waited out, so a large workspace comes whole. Workstreams reads for itself while a page asks for it, and these waits do not hold it.
+
+#### Scenario: A limit that says when it starts again
+- **WHEN** GitHub refuses a read because its limit is used up, names the time it starts again, and the server restarts in between
+- **THEN** GitHub is not read before that time and is read as soon as it is over, and its row says until then that it asks to be read less often
+
+#### Scenario: The person wants to know
+- **WHEN** the person presses for a check of a tool that has asked for a wait
+- **THEN** it is asked at once, and when its limit is still used up the tool stays connected and no alert says that its key is refused
+
+#### Scenario: A limit that is reached again and again
+- **WHEN** a service answers each read for two hours with its limit
+- **THEN** there is one alert after those two hours, and none before
+
+#### Scenario: A large Plane workspace
+- **WHEN** a Plane workspace has so many projects that one read takes more requests than Plane takes in a minute
+- **THEN** the read goes on after each wait and brings all of them, and the next one starts later
 
 #### Scenario: A sign-in runs out during a read
 - **WHEN** a sign-in that the server can renew runs out while its account is read
