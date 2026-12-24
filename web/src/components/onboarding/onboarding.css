@@ -895,6 +895,9 @@ input.onb-work-field { display: block; width: calc(100% + 6px); height: 20px; ma
 .onb-work-why > p { margin: 0 0 8px; }
 
 /* Alerts and the phone */
+.onb-alerts { width: 100%; }
+/* Nothing said yet: no gap for it either. It stays in the page, so a screen reader hears the first word. */
+.onb-alerts > .onb-status:empty { margin-top: -8px; }
 .onb-quiet {
   display: flex;
   flex-wrap: wrap;

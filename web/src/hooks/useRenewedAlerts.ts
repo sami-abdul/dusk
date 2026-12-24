@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { alertsTurnedOff, giveSignUp, madeWithKey, signUp } from '@/lib/browser-push';
+import { alertsApi } from '@/lib/alerts-api';
+import { alertsTurnedOff, alertsWanted, giveSignUp, madeWithKey, rememberWanted, signUp, signUpAnew } from '@/lib/browser-push';
 
 /** The waits before each further try to give a sign-up again. */
 const TRY_AGAIN_MS = [2_000, 10_000, 60_000];
 /** Without an answer for this long a try has failed, so that it cannot hold up the others. */
 const TRY_LIMIT_MS = 15_000;
+/** How long a late yes is left to a page with the button, which says what happens. */
+const LATE_YES_MS = 1_000;
 
 /**
  * Gives the server the sign-up this browser already has, if any. Alerts go only to browsers that
@@ -60,6 +63,32 @@ function renewSignUp(vapidPublicKey: string, tried: () => void): () => void {
   return stop;
 }
 
+/**
+ * Signs this browser up when its yes to a press comes where no button stands any more: after setup, as with
+ * Edge's bell, or after the reload that Chrome offers to a person who takes a no back. Returns how to stop.
+ */
+function awaitLateYes(vapidPublicKey: string, settled: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const signUpNow = async () => {
+    if (!alertsWanted() || window.Notification?.permission !== 'granted') return;
+    rememberWanted(false);
+    settled();
+    const sub = await signUpAnew(vapidPublicKey);
+    await alertsApi.test(sub.endpoint);
+  };
+  const look = () => {
+    clearTimeout(timer);
+    // Where it fails alerts are off, as Settings says.
+    timer = setTimeout(() => void signUpNow().catch(() => undefined), LATE_YES_MS);
+  };
+  look();
+  window.addEventListener('focus', look);
+  return () => {
+    clearTimeout(timer);
+    window.removeEventListener('focus', look);
+  };
+}
+
 export interface RenewedAlerts {
   /** The first try is still on its way, so nobody can say yet whether alerts reach this browser. */
   renewing: boolean;
@@ -80,5 +109,6 @@ export function useRenewedAlerts(vapidPublicKey: string | null): RenewedAlerts {
     stop.current();
     setRenewing(false);
   }, []);
+  useEffect(() => (vapidPublicKey ? awaitLateYes(vapidPublicKey, settled) : undefined), [vapidPublicKey, settled]);
   return { renewing: renewing && vapidPublicKey !== null, settled };
 }

@@ -6,10 +6,12 @@ import { DuskLogo } from '@/components/DuskLogo';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useMachines } from '@/hooks/use-machines';
+import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
 import { useAgainWhenBack } from '@/lib/away';
 import { isConnecting, isRead } from '@/lib/machines';
 import { spring } from '@/lib/springs';
+import type { DashboardSnapshot } from '@/lib/types';
 import { agreedPlan } from '../tidying/plans';
 import type { Saver } from '../whatsapp/WhatsAppSetupRow';
 import { connectPlan, REPLAY_PLAN } from './connect-step';
@@ -97,6 +99,9 @@ export interface OnboardingFlowProps {
   fromSettings?: boolean;
   /** The saved onboarding state, or null when it could not be read (a replay still works). */
   state: OnboardingStateDto | null;
+  /** Which browsers get alerts, and how this page keeps its own among them. */
+  pushStatus: DashboardSnapshot['pushStatus'];
+  alerts?: RenewedAlerts;
   dark: boolean;
   onToggleTheme: () => void;
   onDone: (result: OnboardingFinish) => void;
@@ -123,6 +128,8 @@ export function OnboardingFlow({
   mode,
   fromSettings = false,
   state,
+  pushStatus,
+  alerts,
   dark,
   onToggleTheme,
   onDone,
@@ -637,6 +644,9 @@ export function OnboardingFlow({
     default:
       screen = (
         <QuietHoursMobileStep
+          live={firstRun}
+          pushStatus={pushStatus}
+          alerts={alerts}
           prefs={flow.prefs}
           timeZone={timeZone}
           onPrefsChange={updatePrefs}
