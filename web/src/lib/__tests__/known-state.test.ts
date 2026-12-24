@@ -256,6 +256,16 @@ describe('the live stream', () => {
     expect(sources).toHaveLength(1);
   });
 
+  it('calls the answer off that began too late once the stream has brought the state', async () => {
+    let answer!: AbortSignal;
+    load = (_, signal) => { answer = signal; return new Promise(() => {}); };
+    await open();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect([sources.length, answer.aborted]).toEqual([1, false]);
+    sources[0].emit('snapshot', state(1, ['a']));
+    expect([shown.map(titles), answer.aborted]).toEqual([[['a']], true]);
+  });
+
   it('does not open when the page left while the state loads', async () => {
     let loaded!: () => void;
     load = () => new Promise((resolve) => { loaded = resolve; });

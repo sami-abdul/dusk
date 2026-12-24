@@ -255,7 +255,10 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       }
       // Also one that the page does not take: what the server sends next leads on from there.
       latest = state as DashboardSnapshot;
-      if (opts.onState(state)) recordLiveActivity();
+      if (!opts.onState(state)) return;
+      // An answer that began too late to wait for would bring the same once more.
+      load?.abort();
+      recordLiveActivity();
     };
     source.addEventListener('snapshot', takeState);
     source.addEventListener('changes', takeState);
