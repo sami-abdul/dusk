@@ -277,7 +277,7 @@ export const PLANE_MAX_WAIT_MS = 65_000;
 export const PLANE_WAIT_BUDGET_MS = 180_000;
 
 /** Waits `ms`, or less when the signal fires first. */
-const wait = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
+export const wait = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
   const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
   const timer = setTimeout(done, signal?.aborted ? 0 : ms);
   timer.unref?.();
