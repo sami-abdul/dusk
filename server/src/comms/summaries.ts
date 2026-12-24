@@ -272,9 +272,14 @@ export class CommsSummaries {
     return !this.store.db.prepare('SELECT 1 FROM comms_summaries WHERE state = ?').get(state);
   }
 
+  /** When a call about them last failed, or -Infinity. */
+  lastFailure({ state }: Covered): number {
+    return this.failedAt.get(state) ?? -Infinity;
+  }
+
   /** Whether a call about them failed so short ago that a run by the clock leaves them alone. */
-  rests({ state }: Covered, now: number): boolean {
-    return now - (this.failedAt.get(state) ?? -Infinity) < RETRY_MS;
+  rests(covered: Covered, now: number): boolean {
+    return now - this.lastFailure(covered) < RETRY_MS;
   }
 
   failed({ state }: Covered, now: number): void {
@@ -340,8 +345,10 @@ export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, b
   const did = () => (written === 0 ? '' : `Wrote ${written} ${written === 1 ? 'summary' : 'summaries'} of who waits.`);
   const report = () => did() || 'No new summary.';
   const missing = waiting.filter(({ details: { person }, covered }) => mayRead(person) && summaries.isMissing(covered));
-  const resting = missing.filter(({ covered }) => summaries.rests(covered, start));
-  const due = missing.filter((one) => !resting.includes(one));
+  const due = missing.filter(({ covered }) => !summaries.rests(covered, start));
+  // The one that failed longest ago comes first, so one that fails each time holds up no other.
+  const resting = missing.filter(({ covered }) => summaries.rests(covered, start))
+    .sort((a, b) => summaries.lastFailure(a.covered) - summaries.lastFailure(b.covered));
   for (const { details: { person }, covered } of byHand ? [...due, ...resting] : due) {
     if (calls === CALLS_A_RUN || Date.now() - start > RUN_MS) break;
     const stop = permit();

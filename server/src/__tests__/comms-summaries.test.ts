@@ -801,6 +801,23 @@ describe('how often a plan is asked', () => {
     expect(await summarize()).toMatchObject({ did: '', unfinished: '' });
   });
 
+  it('starts a press with the one that failed longest ago, so one that fails each time holds up no other', async () => {
+    agree();
+    const [, second] = crowd(2);
+    let works = false;
+    const asked = plan((sent) => (!works || sent.conversations[0].messages[0].name!.startsWith('Guest A') ? new Error('The automation provider failed or timed out.') : {}));
+    await byClock();
+    vi.setSystemTime(NOW + MINUTE);
+    await byClock();
+    works = true;
+    vi.setSystemTime(NOW + 2 * MINUTE);
+    expect(await summarize()).toMatchObject({ did: '', unfinished: 'The automation provider failed or timed out.' });
+    vi.setSystemTime(NOW + 3 * MINUTE);
+    expect(await summarize()).toMatchObject({ did: 'Wrote 1 summary of who waits.', unfinished: 'The automation provider failed or timed out.' });
+    expect(asked.map(({ conversations }) => conversations[0].messages[0].name!.slice(0, 7))).toEqual(['Guest A', 'Guest B', 'Guest A', 'Guest B', 'Guest A']);
+    expect(about(second).summary).not.toBeNull();
+  });
+
   it('counts no call when the program would not start, and nobody waits longer for it', async () => {
     agree();
     crowd(2);
