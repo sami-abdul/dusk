@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { itemDeadline, parseClosingBlock } from '../collectors/t3.js';
+import { setPersonTimeZone } from '../person-time.js';
 
 // Wednesday 23 December 2026, 20:30 in Pakistan.
 const asked = '2026-12-23T15:30:00.000Z';
@@ -7,6 +8,7 @@ const none = { deadlinePkt: null, deadlineAt: null };
 const TONIGHT = '2026-12-23T17:00:00.000Z';
 const TOMORROW = '2026-12-24T17:00:00.000Z';
 const FRIDAY = '2026-12-25T05:00:00.000Z';
+beforeEach(() => setPersonTimeZone('Asia/Karachi'));
 const read = (ask: string, fallback: string | null = null) => itemDeadline(ask, fallback, asked);
 const block = (ask: string, fallback: string) =>
   parseClosingBlock(`NEEDS YOU\nNeeds operator: ${ask}\nDefault: ${fallback}`, asked)?.items[0];
@@ -221,5 +223,191 @@ describe('when both lines name a time, the earlier one counts', () => {
     ['Pay the hosting invoice for the shop today.', 'I pause the shop at 09:00 PKT.', '2026-12-23T18:59:00.000Z'],
   ])('%s / %s', (ask, fallback, due) => {
     expect(read(ask, fallback).deadlineAt).toBe(due);
+  });
+});
+
+describe('a time without a zone is the person\'s own', () => {
+  /** When the winter banner goes up for a person who lives in `zone`. */
+  const due = (zone: string | null, when: string, at = asked) => {
+    setPersonTimeZone(zone);
+    return itemDeadline('Which banner goes up?', `the winter one ${when}`, at).deadlineAt;
+  };
+
+  // Asked at 16:30 in Berlin, 10:30 in New York, 21:00 in Kolkata, and at 04:30 the next day in Auckland.
+  it.each([
+    ['Europe/Berlin', 'at 18:00', '2026-12-23T17:00:00.000Z'],
+    ['America/New_York', 'at 18:00', '2026-12-23T23:00:00.000Z'],
+    ['Asia/Kolkata', 'at 18:00', '2026-12-24T12:30:00.000Z'],
+    ['Pacific/Auckland', 'at 18:00', '2026-12-24T05:00:00.000Z'],
+    ['Pacific/Auckland', 'today', '2026-12-24T10:59:00.000Z'],
+    ['Pacific/Auckland', 'tomorrow at 9 am', '2026-12-24T20:00:00.000Z'],
+    ['Pacific/Auckland', 'on Friday', '2026-12-25T05:00:00.000Z'],
+    ['America/New_York', 'on 24 Dec at 08:00', '2026-12-24T13:00:00.000Z'],
+    ['America/New_York', 'by 2026-12-24T08:00', '2026-12-24T13:00:00.000Z'],
+  ])('%s: %s', (zone, when, expected) => {
+    expect(due(zone, when)).toBe(expected);
+  });
+
+  it('follows the clock of the day it is due, when the clocks change before that', () => {
+    expect(due('Europe/Berlin', 'by Monday 18:00', '2026-10-23T10:00:00.000Z')).toBe('2026-10-26T17:00:00.000Z');
+    expect(due('Europe/Berlin', 'by Monday 18:00', '2026-03-27T10:00:00.000Z')).toBe('2026-03-30T16:00:00.000Z');
+    expect(due('America/New_York', 'tomorrow at 09:00', '2026-10-31T15:00:00.000Z')).toBe('2026-11-01T14:00:00.000Z');
+  });
+
+  it('is the computer\'s own until a zone is saved, or when the saved one is unknown here', () => {
+    const own = new Date(2026, 11, 28, 18, 0).toISOString();
+    expect(due(null, 'on 28 Dec at 18:00')).toBe(own);
+    expect(due('Not/AZone', 'on 28 Dec at 18:00')).toBe(own);
+  });
+
+  it('reads the end of a span as a time, not as a zone', () => {
+    expect(due('Europe/Berlin', 'today, 17:00-19:00')).toBe('2026-12-23T16:00:00.000Z');
+    expect(due('Europe/Berlin', 'at 22:00-23:00')).toBe('2026-12-23T21:00:00.000Z');
+    expect(due('Europe/Berlin', 'on 24 Dec, 09:00-11:00')).toBe('2026-12-24T08:00:00.000Z');
+    expect(due('Europe/Berlin', 'on 24 Dec, 09:00 UTC-11:00 UTC')).toBe('2026-12-24T09:00:00.000Z');
+  });
+
+  it.each([
+    'at 18:00 est. 30 minutes', 'at 18:00 (est. 30 minutes)', 'at 18:00 +10 minutes', 'at 18:00 -10%', 'at 18:00, UTC is fine too',
+    'at 18:00 Europe/Nowhere', 'at 18:00 WAT',
+  ])('reads no zone in: %s', (when) => {
+    expect(due('Europe/Berlin', when)).toBe('2026-12-23T17:00:00.000Z');
+  });
+
+  // The person lives in Berlin, and each of these names a moment of its own.
+  it.each([
+    ['at 20:00 UTC', '20:00 UTC', '2026-12-23T20:00:00.000Z'],
+    ['at 20:00 (UTC)', '20:00 UTC', '2026-12-23T20:00:00.000Z'],
+    ['at 20:00 UTC+1', '20:00 UTC+1', '2026-12-23T19:00:00.000Z'],
+    ['at 20:00 UTC +8', '20:00 UTC +8', '2026-12-24T12:00:00.000Z'],
+    ['at 20:00 GMT-3:30', '20:00 GMT-3:30', '2026-12-23T23:30:00.000Z'],
+    ['at 20:00 -03', '20:00 -03', '2026-12-23T23:00:00.000Z'],
+    ['at 20:00 (-03:00)', '20:00 -03:00', '2026-12-23T23:00:00.000Z'],
+    ['at 20:00 UTC\u22123', '20:00 UTC\u22123', '2026-12-23T23:00:00.000Z'],
+    ['at 20:00 Etc/GMT+3', '20:00 Etc/GMT+3', '2026-12-23T23:00:00.000Z'],
+    ['at 20:00 Etc/GMT-1', '20:00 Etc/GMT-1', '2026-12-23T19:00:00.000Z'],
+    ['at 20:00 utc', '20:00 utc', '2026-12-23T20:00:00.000Z'],
+    ['at 20:00 gmt+1', '20:00 gmt+1', '2026-12-23T19:00:00.000Z'],
+    ['today, 17:00-19:00 UTC', 'today 17:00-19:00 UTC', '2026-12-23T17:00:00.000Z'],
+    ['17:00 to 19:00 UTC', '17:00-19:00 UTC', '2026-12-23T17:00:00.000Z'],
+    ['between 17:00 and 19:00 UTC', '17:00-19:00 UTC', '2026-12-23T17:00:00.000Z'],
+    ['at 5pm \u2013 6pm ET', '5 pm-6 pm ET', '2026-12-23T22:00:00.000Z'],
+    ['at **17:00**-**19:00** (UTC)', '17:00-19:00 UTC', '2026-12-23T17:00:00.000Z'],
+    ['tomorrow from 09:00 to 11:00 UTC', 'tomorrow 09:00-11:00 UTC', '2026-12-24T09:00:00.000Z'],
+    ['from 17:00 until 19:00 UTC', '19:00 UTC', '2026-12-23T19:00:00.000Z'],
+    ['at 20:00 +0100', '20:00 +0100', '2026-12-23T19:00:00.000Z'],
+    ['at 20:00+01:00', '20:00+01:00', '2026-12-23T19:00:00.000Z'],
+    ['on 2026-12-26T18:00:00-05:00', '2026-12-26 18:00:00-05:00', '2026-12-26T23:00:00.000Z'],
+    ['on 2026-12-26 18:00:00-05:00', '2026-12-26 18:00:00-05:00', '2026-12-26T23:00:00.000Z'],
+    ['on 2026-12-26 18:00-05:00', '2026-12-26 18:00 -05:00', '2026-12-26T23:00:00.000Z'],
+    ['on 2026-12-26 18:00-0500', '2026-12-26 18:00-0500', '2026-12-26T23:00:00.000Z'],
+    ['on 2026-12-26 09:00-11:00 UTC', '2026-12-26 09:00-11:00 UTC', '2026-12-26T09:00:00.000Z'],
+    ['at 5pm ET', '5pm ET', '2026-12-23T22:00:00.000Z'],
+    ['at 5 PM PT', '5 PM PT', '2026-12-24T01:00:00.000Z'],
+    ['at 20:00 America/Sao_Paulo', '20:00 America/Sao_Paulo', '2026-12-23T23:00:00.000Z'],
+    ['at 18:00 US/Eastern', '18:00 US/Eastern', '2026-12-23T23:00:00.000Z'],
+    ['at 09:00 JST', '09:00 JST', '2026-12-24T00:00:00.000Z'],
+    ['at 22:00 pkt', '22:00 pkt', TONIGHT],
+    ['at 5pm est', '5pm est', '2026-12-23T22:00:00.000Z'],
+    ['at 5 pm et', '5 pm et', '2026-12-23T22:00:00.000Z'],
+    ['at `22:00` **PKT**', '22:00 PKT', TONIGHT],
+  ])('keeps the zone it names: %s', (when, label, expected) => {
+    setPersonTimeZone('Europe/Berlin');
+    expect(itemDeadline('Which banner goes up?', `the winter one ${when}`, asked)).toEqual({ deadlinePkt: label, deadlineAt: expected });
+  });
+
+  it.each([
+    ['at 5:00 p.m.', '5:00 pm', '2026-12-23T16:00:00.000Z'],
+    ['at 5 p.m. ET', '5 pm ET', '2026-12-23T22:00:00.000Z'],
+    ['at 9 a.m. tomorrow', 'tomorrow 9 am', '2026-12-24T08:00:00.000Z'],
+    ['at 9 a.m. Friday', 'Friday 9 am', '2026-12-25T08:00:00.000Z'],
+    ['today, 5:00-7:00 pm', 'today 5:00 pm-7:00 pm', '2026-12-23T16:00:00.000Z'],
+    ['today, 5:00 p.m.-7:00 p.m. ET', 'today 5:00 pm-7:00 pm ET', '2026-12-23T22:00:00.000Z'],
+    ['at 5:00 p.m. \u2013 7:00 p.m. ET', '5:00 pm-7:00 pm ET', '2026-12-23T22:00:00.000Z'],
+    ['at 5 p.m. **ET**', '5 pm ET', '2026-12-23T22:00:00.000Z'],
+    ['tomorrow, 1-3 pm', 'tomorrow 1 pm-3 pm', '2026-12-24T12:00:00.000Z'],
+    ['at 5-6 pm ET', '5 pm-6 pm ET', '2026-12-23T22:00:00.000Z'],
+    ['between 5 and 6 pm ET', '5 pm-6 pm ET', '2026-12-23T22:00:00.000Z'],
+    ['tomorrow, 11:00-1:00 pm', 'tomorrow 11:00 am-1:00 pm', '2026-12-24T10:00:00.000Z'],
+    ['tomorrow, 9:00-12:00 pm', 'tomorrow 9:00 am-12:00 pm', '2026-12-24T08:00:00.000Z'],
+    ['tomorrow, 11:00-1:00 am', 'tomorrow 11:00 pm-1:00 am', '2026-12-24T22:00:00.000Z'],
+    ['tomorrow, 12:30-1:30 am', 'tomorrow 12:30 am-1:30 am', '2026-12-23T23:30:00.000Z'],
+    ['tomorrow, 00:30-1:00 am', 'tomorrow 00:30-1:00 am', '2026-12-23T23:30:00.000Z'],
+    ['tomorrow, 17:00-7 pm', 'tomorrow 17:00-7 pm', '2026-12-24T16:00:00.000Z'],
+    ['tomorrow, 01:00-03:00 pm', 'tomorrow 01:00 pm-03:00 pm', '2026-12-24T12:00:00.000Z'],
+    ['tomorrow, 08:00 to 9 pm', 'tomorrow 08:00-9 pm', '2026-12-24T07:00:00.000Z'],
+    ['with option 2 - 5 pm ET', '5 pm ET', '2026-12-23T22:00:00.000Z'],
+  ])('knows the half of the day: %s', (when, label, expected) => {
+    setPersonTimeZone('Europe/Berlin');
+    expect(itemDeadline('Which banner goes up?', `the winter one ${when}`, asked)).toEqual({ deadlinePkt: label, deadlineAt: expected });
+  });
+
+  // Asked on Wednesday at 16:30.
+  it.each([
+    ['by 09:00-11:00 on Friday', '2026-12-25T08:00:00.000Z'],
+    ['at 17:00-19:00 tomorrow', '2026-12-24T16:00:00.000Z'],
+    ['today 22:00-02:00 tomorrow', '2026-12-23T21:00:00.000Z'],
+    // These had begun, so what is left of them ends at 23:00 or at 02:00.
+    ['today, 09:00-23:00', '2026-12-23T22:00:00.000Z'],
+    ['on Wednesday from 09:00 to 23:00', '2026-12-23T22:00:00.000Z'],
+    ['at 09:00-23:00', '2026-12-23T22:00:00.000Z'],
+    ['at 15:00-02:00', '2026-12-24T01:00:00.000Z'],
+    ['today, 09:00-11:00', '2026-12-23T08:00:00.000Z'],
+  ])('takes the start of a span while that is ahead: %s', (when, expected) => {
+    expect(due('Europe/Berlin', when)).toBe(expected);
+  });
+
+  it.each(['at 02:00-04:00 every night', 'nightly from 02:00 to 04:00 UTC', 'that was deployed at 17:00-19:00 today'])(
+    'reads no deadline in: %s', (when) => {
+      expect(due('Europe/Berlin', when)).toBeNull();
+    }
+  );
+
+  it.each([
+    ['The shop is open from 09:00 to 17:00.', null],
+    ['The launch moved from 18:00 to 20:00 today.', '2026-12-23T19:00:00.000Z'],
+    ['The window is 09:00 until 17:00.', '2026-12-23T16:00:00.000Z'],
+    ['- The scan finished at 14:00\n- 18:00 today is the cutoff', '2026-12-23T17:00:00.000Z'],
+    ['The scan finished at 14:00 and 18:00 today is the cutoff.', '2026-12-23T17:00:00.000Z'],
+  ])('reads two times that are no span each by itself: %s', (ask, expected) => {
+    setPersonTimeZone('Europe/Berlin');
+    expect(read(ask).deadlineAt).toBe(expected);
+  });
+
+  it.each([
+    ['Should I restart it by 22:00 (UTC)?', null, '2026-12-23T22:00:00.000Z'],
+    ['Should I restart it by 20:00 - 22:00 UTC?', null, '2026-12-23T20:00:00.000Z'],
+    ['Deploy at 5 p.m. tomorrow?', 'yes', '2026-12-24T16:00:00.000Z'],
+    ['Deploy at 5 p.m. ET?', 'yes', '2026-12-23T22:00:00.000Z'],
+    ['Restart it at 17:00 until 19:00 UTC?', 'yes', '2026-12-23T17:00:00.000Z'],
+  ])('reads it whole in a question: %s Default: %s', (ask, fallback, expected) => {
+    setPersonTimeZone('Europe/Berlin');
+    expect(read(ask, fallback).deadlineAt).toBe(expected);
+  });
+
+  it('keeps the end of a sentence after "p.m."', () => {
+    setPersonTimeZone('Europe/Berlin');
+    // As one sentence with the question, it would only tell what the agent asks about.
+    expect(read('The winter one goes up at 5:00 p.m. Did Dana see it?').deadlineAt).toBe('2026-12-23T16:00:00.000Z');
+  });
+
+  it('takes the summer clock of a place in summer', () => {
+    expect(due('Europe/Berlin', 'at 5pm ET', '2026-07-01T12:00:00.000Z')).toBe('2026-07-01T21:00:00.000Z');
+    expect(due('Asia/Tokyo', 'at 18:00 Europe/Berlin', '2026-07-01T12:00:00.000Z')).toBe('2026-07-01T16:00:00.000Z');
+  });
+
+  it('takes a short name that means two zones as the person\'s own where they live', () => {
+    expect(due('Europe/Berlin', 'at 18:00 CST')).toBe('2026-12-24T00:00:00.000Z');
+    expect(due('Asia/Shanghai', 'at 18:00 CST')).toBe('2026-12-24T10:00:00.000Z');
+    expect(due('Europe/London', 'at 23:00 IST')).toBe('2026-12-23T17:30:00.000Z');
+    expect(due('Asia/Jerusalem', 'at 23:00 IST')).toBe('2026-12-23T21:00:00.000Z');
+  });
+
+  it('reads the zone of a computer once, not for every ask', () => {
+    setPersonTimeZone('Asia/Tokyo');
+    const made = vi.spyOn(Intl, 'DateTimeFormat');
+    for (let minute = 10; minute < 60; minute += 1) read('Which banner goes up?', `the winter one on Friday at 18:${minute}`);
+    expect(made.mock.calls.length).toBeLessThanOrEqual(1);
+    made.mockRestore();
   });
 });
