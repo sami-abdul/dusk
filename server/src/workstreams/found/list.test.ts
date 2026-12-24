@@ -203,7 +203,7 @@ describe('the list', () => {
     expect(called(found, 'Lisbon trip')).toMatchObject({ standing: 'moving', status: null, next: null, asks: 0, askCards: [], counts: { threads: 1 }, places: [{ name: 'Personal' }] });
   });
 
-  it('loses nothing of a machine that sends its list while Dusk sorts', async () => {
+  it('loses nothing of a machine that sends its list while the others are sorted', async () => {
     const life = busy();
     const first = start(source(life));
     await look(first);
@@ -440,7 +440,7 @@ describe('what each machine and tool last said', () => {
     expect(found.answer()).toMatchObject({ groups, workstreams });
   });
 
-  it('has no title in it that the settings file keeps out of Dusk', async () => {
+  it('has no title in it that the settings file keeps out', async () => {
     const life = busy();
     const [studio, laptop] = life.machines;
     const found = start(source({ ...life, machines: [{ ...studio, threads: [...studio.threads, thread('home', 'private diary')] }, laptop] }));
