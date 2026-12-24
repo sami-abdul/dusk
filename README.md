@@ -42,7 +42,7 @@ Dusk begins with a sample inbox to try. Then choose **Set up mine**:
 2. You pick a plan for tidying. A plan is the subscription your agents run on, such as Claude or ChatGPT. Tidying sorts your work, closes cards that no longer need you and sums up who waits for you. Without it nothing goes to a plan, Dusk sorts only by T3 project, and you close more cards yourself.
 3. You connect the tools you use: GitHub, GitLab, Linear, Jira, Plane, Slack, Missive and, on a Mac, WhatsApp.
 4. Dusk shows what you work on, sorted into groups. You rename, move or merge what is not right, and dismiss what is over.
-5. You turn on alerts in your browser and choose when they may come.
+5. You choose how Dusk alerts you in this browser, with or without a sound, and when.
 
 **Skip** leaves the rest for later. You find it again in **Settings** under **Run setup again**.
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { chooseAlerts, chosenAlerts } from '@/lib/alert-choice';
 import { alertsApi } from '@/lib/alerts-api';
 import { alertsTurnedOff, alertsWanted, giveSignUp, madeWithKey, rememberWanted, signUp, signUpAnew } from '@/lib/browser-push';
 
@@ -29,8 +30,16 @@ function renewSignUp(vapidPublicKey: string, tried: () => void): () => void {
     let done = false;
     try {
       const sub = await signUp();
-      // One made for another key gets no alert, however often it is given. Turning alerts on makes a new one.
-      if (sub && !alertsTurnedOff() && madeWithKey(sub, vapidPublicKey)) await giveSignUp(sub, own.signal);
+      if (sub && chosenAlerts() === 'off') {
+        // The browser did not name it when the person chose that, so it ends now.
+        await alertsApi.unsubscribe(sub.endpoint);
+        await sub.unsubscribe().catch(() => false);
+      } else if (sub && !alertsTurnedOff()) {
+        // Whoever had alerts before there was a choice keeps them, without a sound.
+        if (chosenAlerts() === null) chooseAlerts('notices');
+        // One made for another key gets no alert, however often it is given. Turning alerts on makes a new one.
+        if (madeWithKey(sub, vapidPublicKey)) await giveSignUp(sub, own.signal);
+      }
       done = true;
     } catch {
       // Tried again below.

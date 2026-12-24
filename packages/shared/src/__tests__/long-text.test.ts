@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asCollectedText, asWholeText } from '../long-text.js';
+import { asCollectedText, asWholeText, beforeCut, isCut } from '../long-text.js';
 
 const GAP = '\n...[truncated]...\n';
 /** So many characters, each different from the ones around it. */
@@ -27,5 +27,17 @@ describe('A very long message', () => {
     const longer = asWholeText(`${whole} Which one?`);
     expect([longer.length, longer.startsWith(words(249_000)), longer.includes(GAP), longer.endsWith(' Which one?')])
       .toEqual([500_000 + GAP.length, true, true, true]);
+  });
+
+  it('ends before the part that was left out, for whoever may not mix up the two sides of it', () => {
+    const start = 'a' + words(9_999);
+    expect(beforeCut(asCollectedText(start + words(20_000)))).toBe(start);
+    expect(beforeCut('Hi Dana,\n...[truncated]...')).toBe('Hi Dana,');
+    // Nothing stood before it.
+    expect(beforeCut('...[truncated]...')).toBe('');
+    expect(beforeCut('\n...[truncated]...\nthe end')).toBe('');
+    for (const whole of ['', 'Hi Dana,', 'They wrote ...[truncated]... in the middle of a line.']) {
+      expect([beforeCut(whole), isCut(whole)]).toEqual([null, false]);
+    }
   });
 });

@@ -10,11 +10,15 @@ import { comeBack } from '@/components/onboarding/__tests__/harness';
 import { AlertsSection, TimeField } from '@/components/settings/AlertsSection';
 import { PREPARE_DICTATION, VoiceSection } from '@/components/settings/VoiceSection';
 import { useRenewedAlerts, type RenewedAlerts } from '@/hooks/useRenewedAlerts';
-import { alertsTurnedOff, alertsWanted, giveSignUp, madeWithKey, rememberWanted } from '@/lib/browser-push';
+import { ALERT_CHOICE_KEY, ALERT_CHOICES, chooseAlerts, chosenAlerts, type AlertChoice } from '@/lib/alert-choice';
+import { playSound, soundReady } from '@/lib/alert-sound';
+import { alertsTurnedOff, alertsWanted, giveSignUp, madeWithKey, rememberWanted, TURNED_OFF_KEY } from '@/lib/browser-push';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { unreachable } from '@/lib/reach';
 import type { DashboardSnapshot } from '@/lib/types';
 import { shellFiles } from '../../../vite/brand-shell';
+
+vi.mock('@/lib/alert-sound', () => ({ playSound: vi.fn(async () => true), soundReady: vi.fn(async () => true) }));
 
 const KEY = 'BPk-7_x9';
 const keyBytes = (key: string) => Uint8Array.from(Buffer.from(key, 'base64url')).buffer;
@@ -26,6 +30,8 @@ const REFUSED: AlertRefusal = { service: 'Apple', answer: '403 BadJwtToken', at:
 let settings: AlertSettings;
 let signedUp: Set<string>;
 let refusal: AlertRefusal | null;
+/** Cards that somebody has dealt with. */
+const answered = new Set<string>();
 /** What this browser holds. */
 let browser: { sub: ReturnType<typeof signUpOf> | null; permission: string; answer: string };
 
@@ -56,6 +62,7 @@ const answer = vi.fn(async (url: string, body: Record<string, never>): Promise<R
   if (url === '/api/push/unsubscribe') signedUp.delete(body.endpoint);
   if (url === '/api/push/status') return Response.json({ known: signedUp.has(body.endpoint), refusal });
   if (url === '/api/push/test') return Response.json(refusal ? { sent: 0, failed: 1, refusal } : { sent: 1, failed: 0, refusal: null });
+  if (url.startsWith('/api/push/may-ring')) return Response.json({ ring: !answered.has(new URL(url, 'http://localhost').searchParams.get('card')!) });
   if (url.startsWith('/api/push/')) return Response.json({ ok: true });
   return Response.json(url === '/api/snapshot' ? snapshot() : { ok: true, snapshot: snapshot() });
 });
@@ -74,6 +81,7 @@ beforeEach(() => {
   };
   signedUp = new Set();
   refusal = null;
+  answered.clear();
   browser = { sub: null, permission: 'default', answer: 'granted' };
   calls.length = 0;
   const notification = {
@@ -89,6 +97,9 @@ beforeEach(() => {
     setItem: (key: string, value: string) => void kept.set(key, value),
     removeItem: (key: string) => void kept.delete(key),
   });
+  // Where a test before this one could keep nothing, its choice is still in the page.
+  chooseAlerts('off');
+  kept.clear();
   vi.stubGlobal('navigator', {
     userAgent: 'Test', platform: 'Test', maxTouchPoints: 0,
     serviceWorker: Object.assign(new EventTarget(), {
@@ -134,7 +145,7 @@ function control(key: string, value: unknown, node: ReactNode = view): Props | u
   for (const child of Children.toArray(node)) {
     if (!isValidElement<Props>(child)) continue;
     if (child.props[key] === value) return child.props;
-    const own = typeof child.type === 'function' && ['Row', 'QuietHours'].includes(child.type.name);
+    const own = typeof child.type === 'function' && ['Row', 'QuietHours', 'AlertChoices'].includes(child.type.name);
     const inside = own ? (child.type as (props: Props) => ReactNode)(child.props) : child.props.children;
     const found = inside && control(key, value, inside as ReactNode);
     if (found) return found;
@@ -148,6 +159,15 @@ const press = (label: string) => act(async () => { (control('children', label)!.
 const setTime = (dataAttr: string, time: string) =>
   act(async () => (control('dataAttr', dataAttr)!.onSave as (next: string) => void)(time));
 const isOn = (dataAttr: string) => control('dataAttr', dataAttr)?.checked;
+const pick = (choice: AlertChoice) => act(async () => (control('data-alert-choice', choice)!.onClick as () => void)());
+const picked = () => ALERT_CHOICES.find((choice) => control('data-alert-choice', choice)?.['aria-checked']);
+/** Whether alerts come to this browser while the page is closed, as far as the page says. */
+const reaches = () => text().includes('and as a notification while');
+/** The browser's own alerts are turned on here, as before there was a choice. */
+function signedUpBefore(key = KEY) {
+  browser = { ...browser, sub: signUpOf(key), permission: 'granted' };
+  signedUp.add(HERE);
+}
 /** The browser gets an alert with this tag. Runs the service worker itself, and gives what it was told to show. */
 async function alertComes(tag: string): Promise<{ title: string; options: Record<string, unknown> }> {
   const handlers: Record<string, (event: object) => void> = {};
@@ -177,13 +197,13 @@ describe('alerts in this browser', () => {
   it('turns on with one press and a test by itself, and turns off again, and tells the server each time', async () => {
     await mount();
     expect(text()).toContain('Off. Nothing appears in this browser.');
-    expect(isOn('browser-alerts')).toBe(false);
+    expect(picked()).toBe('off');
     expect(text()).not.toContain('Send a test');
 
-    await flip('browser-alerts', true);
-    expect(sent('/api/push/subscribe')).toEqual([{ endpoint: HERE, keys: { p256dh: 'p', auth: 'a' } }]);
-    expect(isOn('browser-alerts')).toBe(true);
-    expect(text()).toContain('On. An alert appears when a card needs you');
+    await pick('notices');
+    expect(sent('/api/push/subscribe')).toEqual([{ endpoint: HERE, keys: { p256dh: 'p', auth: 'a' }, sound: false }]);
+    expect(picked()).toBe('notices');
+    expect(text()).toContain(`On. A card that needs you shows here, and as a notification while ${BRAND.name} is closed or out of view.`);
     expect(sent('/api/push/test')).toEqual([{ endpoint: HERE }]);
     expect(text()).toContain('A test alert is on its way.');
     // The alert of a card is no answer to the test.
@@ -197,10 +217,10 @@ describe('alerts in this browser', () => {
     expect(text()).toContain('A test alert is on its way.');
 
     const { unsubscribe } = browser.sub!;
-    await flip('browser-alerts', false);
+    await pick('off');
     expect(sent('/api/push/unsubscribe')).toEqual([{ endpoint: HERE }]);
     expect(unsubscribe).toHaveBeenCalled();
-    expect(isOn('browser-alerts')).toBe(false);
+    expect([picked(), reaches()]).toEqual(['off', false]);
     // What becomes of that test is said no more.
     await alertComes(TEST_ALERT_TAG);
     expect(text()).not.toContain('test alert');
@@ -220,10 +240,10 @@ describe('alerts in this browser', () => {
     subscribe.mockImplementationOnce(async (options) => { await new Promise<void>((resolve) => { signedUpNow = resolve; }); return real(options); });
     vi.useFakeTimers();
     await mount();
-    await flip('browser-alerts', true);
+    await pick('notices');
     expect(text()).toContain('Your browser asks you now. Choose Allow.');
     await act(async () => questions[0]('granted'));
-    expect(text()).toContain('Your browser signs up for alerts. The first time can take half a minute.');
+    expect(text()).toContain('Your browser signs up for notifications. The first time can take half a minute.');
     expect(sent('/api/push/subscribe')).toEqual([]);
     await act(async () => signedUpNow());
     expect(text()).toContain('A test alert is on its way.');
@@ -231,7 +251,7 @@ describe('alerts in this browser', () => {
     expect(text()).toContain('A test alert is on its way.');
     await act(async () => { vi.advanceTimersByTime(1_000); });
     expect(text()).toContain('No sign of the test alert yet. If you saw none, check the internet connection');
-    expect(isOn('browser-alerts')).toBe(true);
+    expect(reaches()).toBe(true);
   });
 
   it.each([
@@ -240,18 +260,22 @@ describe('alerts in this browser', () => {
     ['Firefox', 'linuxFirefox', 'speech bubble'],
     ['Safari', 'mac', ''],
     ['Chrome on a phone', 'android', ''],
-  ] as const)('stays off when the question gets no answer, and says what to do in %s', async (_browser, agent, sign) => {
+  ] as const)('shows cards in the open page alone when the question gets no answer, and says what to do in %s', async (_browser, agent, sign) => {
     Object.assign(navigator, { userAgent: AGENTS[agent] });
     const questions = askLater();
     await mount();
-    await flip('browser-alerts', true);
+    await pick('notices');
     expect(text()).toContain(`Your browser asks you now. Choose Allow. ${sign && `If you see no question, press the ${sign} beside the address. `}`);
     expect(text().includes('beside the address')).toBe(sign !== '');
     await act(async () => questions[0]('default'));
-    expect(text()).toContain('Off. Nothing appears in this browser.');
-    expect(text()).toContain(`Your browser asked and got no answer. ${sign ? `If you see a ${sign} beside the address, press it and allow notifications there. If not, turn` : 'Turn'} alerts on again and choose Allow.`);
-    expect(isOn('browser-alerts')).toBe(false);
+    expect(text()).toContain(`On while ${BRAND.name} is open.`);
+    expect(text()).toContain(`Your browser has not allowed notifications yet, so nothing comes while ${BRAND.name} is closed.`);
+    expect(text()).toContain(`Your browser asked and got no answer. ${sign ? `If you see a ${sign} beside the address, press it and allow notifications there. If not, press` : 'Press'} “Ask again” and choose Allow.`);
+    expect([picked(), reaches()]).toEqual(['notices', false]);
     expect(subscribe).not.toHaveBeenCalled();
+    await press('Ask again');
+    await act(async () => questions[1]('granted'));
+    expect(reaches()).toBe(true);
   });
 
   it('names the card on which a Mac asks about an app of its own, since no browser asks there', async () => {
@@ -259,7 +283,7 @@ describe('alerts in this browser', () => {
     Object.assign(window, { matchMedia: () => ({ matches: true }) });
     askLater();
     await mount();
-    await flip('browser-alerts', true);
+    await pick('notices');
     expect(text()).toContain('Your Mac asks you now on a card in the top right corner of the screen. Point at it, press Options and choose Allow.');
     expect(text()).not.toContain('Your browser asks');
   });
@@ -267,19 +291,19 @@ describe('alerts in this browser', () => {
   it('goes on by itself when the person allows it after the browser gave up asking', async () => {
     browser.answer = 'default';
     await mount();
-    await flip('browser-alerts', true);
+    await pick('notices');
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     expect(text()).toContain('got no answer');
     browser.permission = 'granted';
     await act(async () => { window.dispatchEvent(new Event('focus')); });
-    expect(isOn('browser-alerts')).toBe(true);
+    expect(reaches()).toBe(true);
     expect(sent('/api/push/test')).toEqual([{ endpoint: HERE }]);
     // Once is enough, and only a press of the person's counts.
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     expect(subscribe).toHaveBeenCalledTimes(1);
-    await flip('browser-alerts', false);
+    await pick('off');
     await act(async () => { window.dispatchEvent(new Event('focus')); });
-    expect(isOn('browser-alerts')).toBe(false);
+    expect(reaches()).toBe(false);
   });
 
   describe('once the page with the button is gone', () => {
@@ -309,7 +333,7 @@ describe('alerts in this browser', () => {
     it('counts the yes that comes then, once', async () => {
       browser.answer = 'default';
       const page = await mountAround();
-      await flip('browser-alerts', true);
+      await pick('notices');
       await page.leave();
       await back();
       expect(subscribe).not.toHaveBeenCalled();
@@ -332,7 +356,7 @@ describe('alerts in this browser', () => {
     it('leaves a yes to the page with the button while that is there', async () => {
       browser.answer = 'default';
       await mountAround();
-      await flip('browser-alerts', true);
+      await pick('notices');
       browser.permission = 'granted';
       await back();
       expect(subscribe).toHaveBeenCalledTimes(1);
@@ -340,12 +364,12 @@ describe('alerts in this browser', () => {
     });
 
     it.each([
-      ['switched back first', async () => { await flip('browser-alerts', false); }],
+      ['switched back first', async () => { await pick('off'); }],
       ['turned alerts on and off in another window', async () => { rememberWanted(false); }],
     ])('takes no yes when the person %s', async (_what, first) => {
       browser.answer = 'default';
       const page = await mountAround();
-      await flip('browser-alerts', true);
+      await pick('notices');
       await first();
       await page.leave();
       browser.permission = 'granted';
@@ -357,19 +381,19 @@ describe('alerts in this browser', () => {
   it('says no longer what came of a press once another window changed it', async () => {
     subscribe.mockRejectedValueOnce(new DOMException('Registration failed - could not connect to push server', 'AbortError'));
     await mount();
-    await flip('browser-alerts', true);
-    expect(text()).toContain('Could not turn alerts on.');
+    await pick('notices');
+    expect(text()).toContain('That did not work.');
     browser.sub = signUpOf(KEY);
     signedUp.add(HERE);
     await act(async () => receive(snapshot()));
-    expect(isOn('browser-alerts')).toBe(true);
-    expect(text()).not.toContain('Could not turn alerts on.');
+    expect(reaches()).toBe(true);
+    expect(text()).not.toContain('That did not work.');
   });
 
   it('says no longer that nobody answered when the person blocks it after the browser gave up asking', async () => {
     browser.answer = 'default';
     await mount();
-    await flip('browser-alerts', true);
+    await pick('notices');
     expect(text()).toContain('got no answer');
     browser.permission = 'denied';
     await act(async () => { window.dispatchEvent(new Event('focus')); });
@@ -380,32 +404,32 @@ describe('alerts in this browser', () => {
   it('takes no yes any more once the person switched back while the browser still asked', async () => {
     const questions = askLater();
     await mount();
-    await flip('browser-alerts', true);
-    expect(isOn('browser-alerts')).toBe(true);
-    await flip('browser-alerts', false);
-    expect([isOn('browser-alerts'), text().includes('asks you now')]).toEqual([false, false]);
+    await pick('notices');
+    expect(picked()).toBe('notices');
+    await pick('off');
+    expect([picked(), text().includes('asks you now')]).toEqual(['off', false]);
     await act(async () => questions[0]('granted'));
-    expect(isOn('browser-alerts')).toBe(false);
+    expect([picked(), reaches()]).toEqual(['off', false]);
     expect(subscribe).not.toHaveBeenCalled();
   });
 
   it('says nothing of an earlier press while the browser asks again', async () => {
     const questions = askLater();
     await mount();
-    await flip('browser-alerts', true);
+    await pick('notices');
     // The browser takes its time to say what it is signed up with.
     let say!: () => void;
     const { getRegistration } = navigator.serviceWorker;
     Object.assign(navigator.serviceWorker, { getRegistration: () => new Promise((resolve) => { say = () => resolve(undefined); }) });
     await act(async () => questions[0]('default'));
     Object.assign(navigator.serviceWorker, { getRegistration });
-    await flip('browser-alerts', false);
-    await flip('browser-alerts', true);
+    await pick('off');
+    await pick('notices');
     await act(async () => say());
     expect(questions).toHaveLength(2);
     expect(text()).toContain('Your browser asks you now.');
     expect(text()).not.toContain('got no answer');
-    expect(isOn('browser-alerts')).toBe(true);
+    expect(picked()).toBe('notices');
   });
 
   it('turns off when that is pressed while the browser signs up or a test is on its way', async () => {
@@ -414,11 +438,11 @@ describe('alerts in this browser', () => {
     const real = subscribe.getMockImplementation()!;
     subscribe.mockImplementationOnce(async (options) => { await until(); return real(options); });
     await mount();
-    await flip('browser-alerts', true);
-    await flip('browser-alerts', false);
-    expect(isOn('browser-alerts')).toBe(false);
+    await pick('notices');
+    await pick('off');
+    expect(picked()).toBe('off');
     await act(async () => goAhead());
-    expect([isOn('browser-alerts'), browser.sub, [...signedUp], sent('/api/push/test')]).toEqual([false, null, [], []]);
+    expect([picked(), browser.sub, [...signedUp], sent('/api/push/test')]).toEqual(['off', null, [], []]);
 
     const server = answer.getMockImplementation()!;
     onTestFinished(() => void answer.mockImplementation(server));
@@ -426,11 +450,11 @@ describe('alerts in this browser', () => {
       if (url === '/api/push/test') await until();
       return server(url, body);
     });
-    await flip('browser-alerts', true);
-    expect(isOn('browser-alerts')).toBe(true);
-    await flip('browser-alerts', false);
+    await pick('notices');
+    expect(reaches()).toBe(true);
+    await pick('off');
     await act(async () => goAhead());
-    expect([isOn('browser-alerts'), browser.sub, [...signedUp]]).toEqual([false, null, []]);
+    expect([picked(), browser.sub, [...signedUp]]).toEqual(['off', null, []]);
     expect(text()).not.toContain('test alert');
   });
 
@@ -439,18 +463,18 @@ describe('alerts in this browser', () => {
     const real = subscribe.getMockImplementation()!;
     subscribe.mockImplementationOnce(async (options) => { await new Promise<void>((resolve) => { goAhead = resolve; }); return real(options); });
     await mount();
-    await flip('browser-alerts', true);
-    await flip('browser-alerts', false);
-    await flip('browser-alerts', true);
-    expect(isOn('browser-alerts')).toBe(true);
+    await pick('notices');
+    await pick('off');
+    await pick('notices');
+    expect(picked()).toBe('notices');
     await act(async () => goAhead());
-    expect([isOn('browser-alerts'), browser.sub !== null, [...signedUp]]).toEqual([true, true, [HERE]]);
+    expect([reaches(), browser.sub !== null, [...signedUp]]).toEqual([true, true, [HERE]]);
     expect(sent('/api/push/test')).toEqual([{ endpoint: HERE }]);
   });
 
   it('leaves the sign-up alone that another window made while the test was on its way', async () => {
     await mount();
-    await flip('browser-alerts', true);
+    await pick('notices');
     const { unsubscribe } = browser.sub!;
     answer.mockImplementationOnce(async () => {
       browser.sub = signUpOf(KEY, `${HERE}-newer`);
@@ -462,7 +486,7 @@ describe('alerts in this browser', () => {
 
   it('goes on turning off when a test before it ends late', async () => {
     await mount();
-    await flip('browser-alerts', true);
+    await pick('notices');
     const server = answer.getMockImplementation()!;
     onTestFinished(() => void answer.mockImplementation(server));
     const goAhead: Record<string, () => void> = {};
@@ -471,28 +495,30 @@ describe('alerts in this browser', () => {
       return server(url, body);
     });
     await press('Send a test');
-    await flip('browser-alerts', false);
+    await pick('off');
     await act(async () => goAhead['/api/push/status']());
-    expect(isOn('browser-alerts')).toBe(false);
+    expect(picked()).toBe('off');
     expect(text()).not.toContain('test alert');
     await act(async () => goAhead['/api/push/unsubscribe']());
-    expect([isOn('browser-alerts'), browser.sub]).toEqual([false, null]);
+    expect([picked(), browser.sub]).toEqual(['off', null]);
   });
 
   it('leaves alerts off that were turned on and off again in another window', async () => {
     browser.answer = 'default';
     await mount();
-    await flip('browser-alerts', true);
+    await pick('notices');
     browser = { ...browser, sub: signUpOf(KEY), permission: 'granted' };
     signedUp.add(HERE);
     await act(async () => receive(snapshot()));
-    expect(isOn('browser-alerts')).toBe(true);
+    expect(reaches()).toBe(true);
     expect(text()).not.toContain('got no answer');
     browser.sub = null;
     signedUp.clear();
+    localStorage.setItem(ALERT_CHOICE_KEY, 'off');
+    await act(async () => { window.dispatchEvent(Object.assign(new Event('storage'), { key: ALERT_CHOICE_KEY })); });
     await act(async () => receive(snapshot()));
     await act(async () => { window.dispatchEvent(new Event('focus')); });
-    expect(isOn('browser-alerts')).toBe(false);
+    expect(picked()).toBe('off');
     expect(subscribe).not.toHaveBeenCalled();
   });
 
@@ -503,13 +529,13 @@ describe('alerts in this browser', () => {
     expect(browser.sub).not.toBeNull();
   });
 
-  /** The words a person reads after a press that did not turn alerts on. Nothing of the try may be left. */
+  /** The words a person reads after a press that failed. Nothing of the try may be left, and the open page shows cards. */
   async function failedPress(): Promise<string> {
     await mount();
-    await flip('browser-alerts', true);
-    expect([isOn('browser-alerts'), browser.sub, sent('/api/push/test')]).toEqual([false, null, []]);
-    expect(text()).toContain('Off. Nothing appears in this browser.');
-    expect(text()).not.toContain('Alerts stopped');
+    await pick('notices');
+    expect([picked(), browser.sub, sent('/api/push/test')]).toEqual(['notices', null, []]);
+    expect(text()).toContain(`On while ${BRAND.name} is open.`);
+    expect(text()).not.toContain('stopped coming');
     return text();
   }
 
@@ -522,7 +548,7 @@ describe('alerts in this browser', () => {
   ] as const)('names the browsers that can when the server does not know the push service of one on %s', async (agent, others) => {
     Object.assign(navigator, { userAgent: AGENTS[agent] });
     answer.mockImplementationOnce(async () => Response.json({ error: 'Dusk does not know the service.' }, { status: 400 }));
-    expect(await failedPress()).toContain(`Could not turn alerts on. Dusk does not know the service. ${others}`);
+    expect(await failedPress()).toContain(`That did not work. Dusk does not know the service. ${others}`);
   });
 
   it('does not call it stopped on the next visit either, where an earlier version left a sign-up that no server takes', async () => {
@@ -535,14 +561,14 @@ describe('alerts in this browser', () => {
 
   it('names no other browser when a proxy in front of the server answers 400', async () => {
     answer.mockImplementationOnce(async () => new Response('Bad Request', { status: 400 }));
-    expect(await failedPress()).toContain(`Could not turn alerts on. ${BRAND.name} answered with an error, HTTP 400.`);
+    expect(await failedPress()).toContain(`That did not work. ${BRAND.name} answered with an error, HTTP 400.`);
   });
 
   it.each([
     ['Brave with its push service off', 'Registration failed - push service error', { brave: {} }, 'switch on “Use Google services for push messaging”, start Brave again'],
-    ['a browser that has no push service', 'Registration failed - push service not available', {}, 'This browser has no service that brings alerts. Use Chrome'],
-    ['a network that keeps it away', 'Registration failed - could not connect to push server', {}, 'could not reach the service that brings its alerts. Check your internet connection'],
-    ['Brave on such a network', 'Registration failed - could not connect to push server', { brave: {} }, 'could not reach the service that brings its alerts. Check your internet connection'],
+    ['a browser that has no push service', 'Registration failed - push service not available', {}, 'This browser has no service that brings notifications. Use Chrome'],
+    ['a network that keeps it away', 'Registration failed - could not connect to push server', {}, 'could not reach the service that brings its notifications. Check your internet connection'],
+    ['Brave on such a network', 'Registration failed - could not connect to push server', { brave: {} }, 'could not reach the service that brings its notifications. Check your internet connection'],
     ['a browser that does not trust the address', 'An SSL certificate error occurred', {}, `open ${BRAND.name} at one with a certificate that it trusts`, 'SecurityError'],
     ['a browser that keeps no data', 'Failed to register a ServiceWorker: The user denied permission to use Service Worker.', {}, "let this address keep data, in the browser's settings", 'NotSupportedError'],
   ])('says what to do in %s', async (_case, message, more, words, name = 'AbortError') => {
@@ -553,14 +579,14 @@ describe('alerts in this browser', () => {
     expect(said).not.toContain('Registration failed');
   });
 
-  it('is off, and says what to do, in a browser that keeps nothing at all, not even that the person pressed', async () => {
+  it('says what to do in a browser that keeps nothing at all, not even what the person chose', async () => {
     const no = () => { throw new DOMException('The operation is insecure.', 'SecurityError'); };
     vi.stubGlobal('localStorage', { getItem: no, setItem: no, removeItem: no });
     Object.assign(navigator.serviceWorker, { getRegistration: async () => no(), register: async () => no() });
     expect(await failedPress()).toContain("let this address keep data, in the browser's settings");
   });
 
-  it('is off, not stopped, after a try that failed in a browser that does not let go of its sign-up', async () => {
+  it('does not call it stopped after a try that failed in a browser that does not let go of its sign-up', async () => {
     const real = subscribe.getMockImplementation()!;
     subscribe.mockImplementationOnce(async (options) => {
       const sub = await real(options);
@@ -569,20 +595,20 @@ describe('alerts in this browser', () => {
     });
     answer.mockImplementationOnce(async () => new Response('Bad Request', { status: 400 }));
     await mount();
-    await flip('browser-alerts', true);
+    await pick('notices');
     expect(browser.sub).not.toBeNull();
-    expect(text()).toContain('Off. Nothing appears in this browser.');
-    expect(text()).toContain('Could not turn alerts on.');
+    expect(text()).toContain(`Nothing comes to this browser while ${BRAND.name} is closed.`);
+    expect(text()).toContain('That did not work.');
   });
 
-  it('is off again when Dusk stops in between, and the next press works', async () => {
+  it('tries again when that is pressed after Dusk had stopped in between', async () => {
     const real = answer.getMockImplementation()!;
     onTestFinished(() => void answer.mockImplementation(real));
     answer.mockRejectedValue(new TypeError('Failed to fetch'));
-    expect(await failedPress()).toContain(`Could not turn alerts on. ${unreachable()}`);
+    expect(await failedPress()).toContain(`That did not work. ${unreachable()}`);
     answer.mockImplementation(real);
-    await flip('browser-alerts', true);
-    expect(isOn('browser-alerts')).toBe(true);
+    await press('Turn on again');
+    expect(reaches()).toBe(true);
   });
 
   describe('in a browser that does not reach its push service', () => {
@@ -598,18 +624,18 @@ describe('alerts in this browser', () => {
       Object.assign(navigator, { brave: {} });
       vi.useFakeTimers();
       await mount();
-      await flip('browser-alerts', true);
+      await pick('notices');
       await pass(59_000);
-      expect(text()).toContain('Your browser signs up for alerts.');
+      expect(text()).toContain('Your browser signs up for notifications.');
       await pass(1_000);
-      expect(text()).toContain('Could not turn alerts on. Your browser could not reach the service that brings its alerts.');
-      expect(isOn('browser-alerts')).toBe(false);
+      expect(text()).toContain('That did not work. Your browser could not reach the service that brings its notifications.');
+      expect(reaches()).toBe(false);
     });
 
     it('gives up after a minute, and keeps nothing of a sign-up that comes later', async () => {
       await act(async () => signUps[0]());
       expect(browser.sub).toBeNull();
-      expect([isOn('browser-alerts'), sent('/api/push/subscribe')]).toEqual([false, []]);
+      expect([picked(), reaches(), sent('/api/push/subscribe')]).toEqual(['notices', false, []]);
     });
 
     it('keeps it when another window has turned alerts on with it by then', async () => {
@@ -619,11 +645,11 @@ describe('alerts in this browser', () => {
     });
 
     it('keeps it when the person has pressed again by then', async () => {
-      await flip('browser-alerts', true);
+      await pick('notices');
       await act(async () => signUps[0]());
       expect(browser.sub).not.toBeNull();
       await act(async () => signUps[1]());
-      expect(isOn('browser-alerts')).toBe(true);
+      expect(reaches()).toBe(true);
     });
   });
 
@@ -631,12 +657,12 @@ describe('alerts in this browser', () => {
     const real = answer.getMockImplementation()!;
     answer.mockImplementationOnce(async (url, body) => { await real(url, body); throw new TypeError('Failed to fetch'); });
     await mount();
-    await flip('browser-alerts', true);
-    expect(isOn('browser-alerts')).toBe(true);
+    await pick('notices');
+    expect(reaches()).toBe(true);
     expect(text()).not.toContain('Could not');
   });
 
-  it('is off, not stopped, when the push service does not know this browser after all', async () => {
+  it('has it turned on again when the push service does not know this browser after all', async () => {
     const real = answer.getMockImplementation()!;
     onTestFinished(() => void answer.mockImplementation(real));
     answer.mockImplementation(async (url, body) => {
@@ -645,17 +671,20 @@ describe('alerts in this browser', () => {
       return Response.json({ sent: 0, failed: 1, refusal: null });
     });
     await mount();
-    await flip('browser-alerts', true);
-    expect([isOn('browser-alerts'), browser.sub]).toEqual([false, null]);
-    expect(text()).toContain('Off. Nothing appears in this browser.');
-    expect(text()).toContain('The test did not reach this browser. Turn alerts on again.');
+    await pick('notices');
+    expect([picked(), reaches(), browser.sub]).toEqual(['notices', false, null]);
+    expect(text()).not.toContain('stopped coming');
+    expect(text()).toContain('The test did not reach this browser. Press “Turn on again”.');
+    answer.mockImplementation(real);
+    await press('Turn on again');
+    expect(reaches()).toBe(true);
   });
 
   it('counts the other browsers that get alerts', async () => {
     signedUp.add('https://fcm.googleapis.com/another');
     await mount();
     expect(text()).toContain('Off. Nothing appears in this browser. One other browser gets alerts.');
-    await flip('browser-alerts', true);
+    await pick('notices');
     signedUp.add('https://fcm.googleapis.com/third');
     await act(async () => receive(snapshot()));
     expect(text()).toContain('2 other browsers get alerts too.');
@@ -671,7 +700,7 @@ describe('alerts in this browser', () => {
     renewed = { ...renewed, renewing: false };
     answer.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await act(async () => receive(snapshot()));
-    expect(text()).toContain('Could not check whether alerts are on');
+    expect(text()).toContain('Could not check whether notifications reach');
     expect(text()).not.toContain('other browser');
     browser.permission = 'denied';
     await act(async () => { window.dispatchEvent(new Event('focus')); });
@@ -679,7 +708,7 @@ describe('alerts in this browser', () => {
     expect(text()).not.toContain('other browser');
   });
 
-  it('shows the switch where it was put, also when a live update makes it ask the server again', async () => {
+  it('says that it is on also when a live update makes it ask the server again', async () => {
     await mount();
     const real = answer.getMockImplementation()!;
     onTestFinished(() => void answer.mockImplementation(real));
@@ -693,10 +722,9 @@ describe('alerts in this browser', () => {
       await askedAgain;
       return real(url, body);
     });
-    await flip('browser-alerts', true);
+    await pick('notices');
     await act(async () => askedAgain);
-    expect([isOn('browser-alerts'), control('dataAttr', 'browser-alerts')!.busy]).toEqual([true, false]);
-    expect(text()).toContain('On. An alert appears when a card needs you');
+    expect([picked(), reaches()]).toEqual(['notices', true]);
   });
 
   it.each([
@@ -705,18 +733,20 @@ describe('alerts in this browser', () => {
   ])('says that alerts stopped for a sign-up %s, and replaces it', async (_why, key, happen) => {
     const earlier = signUpOf(key, EARLIER);
     browser = { ...browser, sub: earlier, permission: 'granted' };
+    chooseAlerts('sound');
     happen();
     await mount();
-    expect(isOn('browser-alerts')).toBe(false);
-    expect(text()).toContain('Alerts stopped coming to this browser. Turn them on again.');
+    expect([picked(), reaches()]).toEqual(['sound', false]);
+    expect(text()).toContain(`Notifications stopped coming to this browser while ${BRAND.name} is closed.`);
     // The one the server still counts is this browser itself.
     expect(text()).not.toContain('other browser');
-    await flip('browser-alerts', true);
+    await press('Turn on again');
     expect(earlier.unsubscribe).toHaveBeenCalled();
     expect(renewed.settled).toHaveBeenCalled();
-    expect(isOn('browser-alerts')).toBe(true);
-    expect(text()).not.toMatch(/Alerts stopped|other browser/);
+    expect([picked(), reaches()]).toEqual(['sound', true]);
+    expect(text()).not.toMatch(/stopped coming|other browser/);
     expect([...signedUp]).toEqual([HERE]);
+    expect(sent('/api/push/subscribe')).toEqual([expect.objectContaining({ sound: true })]);
     expect(madeWithKey(browser.sub as unknown as PushSubscription, KEY)).toBe(true);
     expect(madeWithKey(earlier as unknown as PushSubscription, KEY)).toBe(key === KEY);
     expect(madeWithKey({ options: {} } as unknown as PushSubscription, KEY)).toBe(true);
@@ -731,7 +761,7 @@ describe('alerts in this browser', () => {
     signedUp.add(HERE);
     renewed = { ...renewed, renewing: false };
     await act(async () => receive(snapshot()));
-    expect(isOn('browser-alerts')).toBe(true);
+    expect(reaches()).toBe(true);
   });
 
   it('stays on when the server does not hear that it is turned off', async () => {
@@ -739,17 +769,17 @@ describe('alerts in this browser', () => {
     signedUp.add(HERE);
     await mount();
     answer.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-    await flip('browser-alerts', false);
+    await pick('off');
     expect(browser.sub!.unsubscribe).not.toHaveBeenCalled();
-    expect([isOn('browser-alerts'), alertsTurnedOff()]).toEqual([true, false]);
-    expect(text()).toContain(`Could not turn alerts off. ${unreachable()}`);
+    expect([picked(), reaches(), alertsTurnedOff()]).toEqual(['notices', true, false]);
+    expect(text()).toContain(`Could not turn notifications off. ${unreachable()}`);
 
     // Heard, though the answer was lost.
     const real = answer.getMockImplementation()!;
     answer.mockImplementationOnce(async (url, body) => { await real(url, body); throw new TypeError('Failed to fetch'); });
-    await flip('browser-alerts', false);
-    expect([isOn('browser-alerts'), alertsTurnedOff()]).toEqual([false, true]);
-    expect(text()).not.toContain('Could not turn alerts off.');
+    await pick('off');
+    expect([picked(), alertsTurnedOff()]).toEqual(['off', true]);
+    expect(text()).not.toContain('Could not turn notifications off.');
   });
 
   it('is off, and says so, when the browser does not drop its sign-up', async () => {
@@ -757,13 +787,13 @@ describe('alerts in this browser', () => {
     browser.sub!.unsubscribe.mockRejectedValueOnce(new Error('AbortError'));
     signedUp.add(HERE);
     await mount();
-    await flip('browser-alerts', false);
+    await pick('off');
     expect(browser.sub).not.toBeNull();
-    expect(isOn('browser-alerts')).toBe(false);
+    expect(picked()).toBe('off');
     expect(text()).toContain('Off. Nothing appears in this browser.');
-    expect(text()).not.toMatch(/Alerts stopped|Could not/);
-    await flip('browser-alerts', true);
-    expect([isOn('browser-alerts'), alertsTurnedOff()]).toEqual([true, false]);
+    expect(text()).not.toMatch(/stopped coming|Could not/);
+    await pick('notices');
+    expect([reaches(), alertsTurnedOff()]).toEqual([true, false]);
   });
 
   it.each<[string, () => void, string]>([
@@ -772,25 +802,32 @@ describe('alerts in this browser', () => {
     ['an iPhone opened it in Safari', () => {
       Object.assign(navigator, { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)' });
       delete (window as { PushManager?: unknown }).PushManager;
-    }, 'Home Screen first'],
-    ['the browser has no alerts', () => { delete (window as { PushManager?: unknown }).PushManager; }, 'This browser cannot show alerts.'],
-  ])('says what to do when %s', async (_case, happen, words) => {
+    }, `add ${BRAND.name} to the Home Screen and open it from there.`],
+    ['the browser has no alerts', () => { delete (window as { PushManager?: unknown }).PushManager; }, 'This browser cannot show notifications.'],
+  ])('shows cards in the open page alone, and says what to do for more, when %s', async (_case, happen, words) => {
     happen();
     await mount();
+    expect(text()).toContain('Off. Nothing appears in this browser.');
+    expect(text()).toContain(`Only while ${BRAND.name} is open.`);
     expect(text()).toContain(words);
-    expect(control('dataAttr', 'browser-alerts')).toMatchObject({ checked: false, disabled: true });
+    await pick('sound');
+    expect([picked(), subscribe.mock.calls]).toEqual(['sound', []]);
+    expect(text()).toContain(`On while ${BRAND.name} is open.`);
+    expect(text()).toContain(words);
+    // Nothing that can be pressed here would change it.
+    expect(text()).not.toMatch(/Ask again|Turn on again|Send a test/);
   });
 
   it('says so when the person refuses, and goes on when they allow it after all and come back', async () => {
     browser.answer = 'denied';
     await mount();
-    await flip('browser-alerts', true);
+    await pick('notices');
     expect(text()).toContain('Your browser blocks notifications from');
     expect(subscribe).not.toHaveBeenCalled();
 
     browser.permission = 'granted';
     await act(async () => { window.dispatchEvent(new Event('focus')); });
-    expect(isOn('browser-alerts')).toBe(true);
+    expect(reaches()).toBe(true);
     expect(sent('/api/push/test')).toEqual([{ endpoint: HERE }]);
   });
 
@@ -799,14 +836,14 @@ describe('alerts in this browser', () => {
     await mount();
     answer.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await act(async () => { window.dispatchEvent(new Event('focus')); });
-    expect(text()).toContain('Could not check whether alerts are on in this browser.');
+    expect(text()).toContain('Could not check whether notifications reach this browser.');
     signedUp.add(HERE);
     await press('Check again');
-    expect(isOn('browser-alerts')).toBe(true);
+    expect(reaches()).toBe(true);
   });
 
   it.each([
-    ['granted', 10_000, 'Could not check whether alerts are on in this browser.'],
+    ['granted', 10_000, 'Could not check whether notifications reach this browser.'],
     ['default', 3_000, 'Off. Nothing appears in this browser.'],
   ])('says so when the browser never says what it is signed up with and its permission is "%s"', async (permission, limit, words) => {
     browser.permission = permission;
@@ -823,15 +860,15 @@ describe('alerts in this browser', () => {
     browser = { ...browser, sub: signUpOf(KEY), permission: 'default' };
     signedUp.add(HERE);
     await mount();
-    expect(isOn('browser-alerts')).toBe(true);
+    expect(reaches()).toBe(true);
     await press('Send a test');
     expect(sent('/api/push/test')).toEqual([{ endpoint: HERE }]);
-    await flip('browser-alerts', false);
-    expect([isOn('browser-alerts'), [...signedUp]]).toEqual([false, []]);
+    await pick('off');
+    expect([reaches(), [...signedUp]]).toEqual([false, []]);
     // There the yes stands in the answer alone.
     Object.assign(Notification, { requestPermission: async () => 'granted' });
-    await flip('browser-alerts', true);
-    expect([isOn('browser-alerts'), browser.permission]).toEqual([true, 'default']);
+    await pick('notices');
+    expect([reaches(), browser.permission]).toEqual([true, 'default']);
   });
 
   it('asks again by itself when the server is back', async () => {
@@ -839,9 +876,9 @@ describe('alerts in this browser', () => {
     signedUp.add(HERE);
     answer.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await mount();
-    expect(text()).toContain('Could not check whether alerts are on in this browser.');
+    expect(text()).toContain('Could not check whether notifications reach this browser.');
     await comeBack();
-    expect(isOn('browser-alerts')).toBe(true);
+    expect(reaches()).toBe(true);
   });
 
   it('says who refused an alert and why, until one gets through', async () => {
@@ -888,7 +925,7 @@ describe('alerts in this browser', () => {
     Object.assign(window, home);
     delete (window as { PushManager?: unknown }).PushManager;
     await mount();
-    expect(text()).toContain('This iPhone is too old to show alerts. It needs version 16.4 or newer of its system.');
+    expect(text()).toContain('This iPhone is too old to show notifications. It needs version 16.4 or newer of its system.');
   });
 
   it.each<[keyof typeof AGENTS, object, string]>([
@@ -901,9 +938,191 @@ describe('alerts in this browser', () => {
     Object.assign(navigator, { userAgent: AGENTS[agent] });
     Object.assign(window, more);
     await mount();
-    await flip('browser-alerts', true);
+    await pick('notices');
     await alertComes(TEST_ALERT_TAG);
     expect(text()).toContain(words);
+  });
+});
+
+describe('the choice between a notification and one with a sound', () => {
+  const rings = () => vi.mocked(playSound).mock.calls.length;
+  const asked = () => sent('/api/push/subscribe').map((body) => (body as { sound: boolean }).sound);
+
+  it('is heard at once, and the server hears of it without another question or test', async () => {
+    const ask = vi.spyOn(Notification, 'requestPermission');
+    await mount();
+    await pick('sound');
+    expect([picked(), rings(), asked()]).toEqual(['sound', 1, [true]]);
+    await pick('notices');
+    await pick('sound');
+    expect([picked(), rings(), asked()]).toEqual(['sound', 2, [true, false, true]]);
+    // The same once more changes nothing.
+    await pick('sound');
+    expect([rings(), asked()]).toEqual([2, [true, false, true]]);
+    expect([ask.mock.calls.length, sent('/api/push/test')]).toEqual([1, [{ endpoint: HERE }]]);
+    expect([subscribe.mock.calls.length, reaches()]).toEqual([1, true]);
+  });
+
+  it('goes back when the server does not hear of it, because the closed page would do as before', async () => {
+    signedUpBefore();
+    chooseAlerts('notices');
+    await mount();
+    answer.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await pick('sound');
+    expect([picked(), text().includes(`Could not change it. ${unreachable()}`)]).toEqual(['notices', true]);
+    await pick('sound');
+    expect([picked(), text().includes('Could not change it.')]).toEqual(['sound', false]);
+  });
+
+  it('is told after the change that is on its way, and the last one stands', async () => {
+    let goAhead!: () => void;
+    const real = subscribe.getMockImplementation()!;
+    subscribe.mockImplementationOnce(async (options) => { await new Promise<void>((resolve) => { goAhead = resolve; }); return real(options); });
+    await mount();
+    await pick('notices');
+    await pick('sound');
+    await pick('notices');
+    await pick('sound');
+    await act(async () => goAhead());
+    expect([picked(), reaches(), asked().at(-1)]).toEqual(['sound', true, true]);
+  });
+
+  it('is "Off" in the end when that was pressed last, whatever else is on its way', async () => {
+    let goAhead!: () => void;
+    const real = subscribe.getMockImplementation()!;
+    subscribe.mockImplementationOnce(async (options) => { await new Promise<void>((resolve) => { goAhead = resolve; }); return real(options); });
+    await mount();
+    await pick('notices');
+    await pick('sound');
+    await pick('off');
+    await act(async () => goAhead());
+    expect([picked(), [...signedUp], alertsTurnedOff()]).toEqual(['off', [], true]);
+  });
+
+  it('goes back from "Off" when the browser does not say what it is signed up with', async () => {
+    signedUpBefore();
+    await mount();
+    vi.useFakeTimers();
+    navigator.serviceWorker.getRegistration = () => new Promise(() => {});
+    await pick('off');
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect([picked(), [...signedUp], alertsTurnedOff()]).toEqual(['notices', [HERE], false]);
+    expect(text()).toContain('Could not turn notifications off.');
+  });
+
+  it('stays where the browser refuses, and a later yes there is enough', async () => {
+    const permission = new EventTarget();
+    Object.assign(navigator, { permissions: { query: async () => permission } });
+    browser.permission = 'denied';
+    await mount();
+    await pick('sound');
+    expect([picked(), reaches()]).toEqual(['sound', false]);
+    // Chrome asks beside the address, and the page keeps the focus all the while.
+    browser.permission = 'granted';
+    await act(async () => { permission.dispatchEvent(new Event('change')); });
+    expect([picked(), reaches(), asked()]).toEqual(['sound', true, [true]]);
+  });
+
+  it('rings for a test that the person sends, and not for the one that follows the choice', async () => {
+    await mount();
+    await pick('sound');
+    await alertComes(TEST_ALERT_TAG);
+    expect(rings()).toBe(1);
+    await press('Send a test');
+    await alertComes(TEST_ALERT_TAG);
+    expect(rings()).toBe(2);
+    await pick('notices');
+    await press('Send a test');
+    await alertComes(TEST_ALERT_TAG);
+    expect(rings()).toBe(2);
+  });
+
+  it('can be heard first, whatever is chosen', async () => {
+    await mount();
+    await press('Play it');
+    expect([picked(), rings(), text().includes('no sound')]).toEqual(['off', 1, false]);
+    vi.mocked(playSound).mockResolvedValueOnce(false);
+    await press('Play it');
+    expect(text()).toContain("This browser played no sound. Let this address play sounds, in the browser's settings.");
+  });
+
+  it('says that the browser holds the sound back after the page was opened again, until the next press', async () => {
+    const HELD = 'Your browser holds the sound back until you press something here.';
+    const opened = async (choice: AlertChoice, { ready = false, pressed = false } = {}) => {
+      if (root) await act(async () => root!.unmount());
+      vi.mocked(soundReady).mockResolvedValue(ready);
+      Object.assign(navigator, { userActivation: { hasBeenActive: pressed } });
+      chooseAlerts(choice);
+      await mount();
+      return text().includes(HELD);
+    };
+    expect([await opened('notices'), await opened('sound', { ready: true }), await opened('sound', { pressed: true })]).toEqual([false, false, false]);
+    expect(await opened('sound')).toBe(true);
+    await act(async () => { window.dispatchEvent(new Event('click')); });
+    expect(text()).not.toContain(HELD);
+  });
+
+  const inApp = { matchMedia: () => ({ matches: true }) };
+  const closed = (what: string, where = ' in a tab') => `With sound, ${BRAND.name} rings while it is open${where}. When it is closed, ${what}.`;
+  it.each<[string, keyof typeof AGENTS, object, string | null]>([
+    ['Chrome on a Mac', 'macChrome', {}, closed('the notification comes without a sound')],
+    ['Edge on a Mac', 'macEdge', {}, closed('the notification comes without a sound')],
+    ['an app that Chrome installed on a Mac', 'macChrome', inApp, closed('the notification comes without a sound', '')],
+    ['Chrome on Linux', 'linuxChrome', {}, closed('your desktop decides whether the notification has a sound')],
+    ['Safari on a Mac', 'mac', {}, null],
+    ['Firefox on a Mac', 'macFirefox', {}, null],
+    ['Edge on Windows', 'windowsEdge', {}, null],
+    ['an iPhone', 'iphone', inApp, null],
+    ['Chrome on Android', 'android', {}, null],
+  ])('says what %s does not do, and nothing where it does all of it', async (_browser, agent, more, words) => {
+    Object.assign(navigator, { userAgent: AGENTS[agent] });
+    Object.assign(window, more);
+    await mount();
+    const limit = () => markup().match(/data-alert-limit[^>]*>([^<]*)/)?.[1] ?? null;
+    // It stands beside the choice before anything is chosen, and stays there.
+    expect(limit()).toBe(words);
+    await pick('sound');
+    expect([reaches(), limit()]).toEqual([true, words]);
+  });
+
+  describe('for a browser that had alerts before there was a choice', () => {
+    async function openApp() {
+      vi.useFakeTimers();
+      vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
+      function Around() {
+        useRenewedAlerts(KEY);
+        return null;
+      }
+      root = emptyRoot();
+      await act(async () => root!.render(<Around />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    }
+
+    it('is a notification without a sound', async () => {
+      signedUpBefore();
+      await openApp();
+      expect([chosenAlerts(), asked()]).toEqual(['notices', [false]]);
+    });
+
+    it('ends here where "Off" was chosen and the browser did not say then what it is signed up with', async () => {
+      signedUpBefore();
+      chooseAlerts('off');
+      const { unsubscribe } = browser.sub!;
+      await openApp();
+      expect([[...signedUp], unsubscribe.mock.calls.length, asked()]).toEqual([[], 1, []]);
+    });
+
+    it('is none where the person has turned them off, and stays what they chose', async () => {
+      signedUpBefore();
+      localStorage.setItem(TURNED_OFF_KEY, '1');
+      await openApp();
+      expect([chosenAlerts(), asked()]).toEqual([null, []]);
+      localStorage.removeItem(TURNED_OFF_KEY);
+      chooseAlerts('sound');
+      await act(async () => root!.unmount());
+      await openApp();
+      expect([chosenAlerts(), asked()]).toEqual(['sound', [true]]);
+    });
   });
 });
 
@@ -914,11 +1133,11 @@ describe('alerts on the last screen of setup', () => {
   it('says that they are off until the one press that turns them on, in the words of Settings', async () => {
     await inSetup();
     expect(text()).toContain('Alerts in this browser Off. Nothing appears in this browser.');
-    expect(button()!.children).toBe('Turn on alerts');
-    await press('Turn on alerts');
+    expect([picked(), button()]).toEqual(['off', undefined]);
+    await pick('sound');
     expect(sent('/api/push/test')).toEqual([{ endpoint: HERE }]);
     await alertComes(TEST_ALERT_TAG);
-    expect(text()).toContain('On. An alert appears when a card needs you');
+    expect([picked(), reaches()]).toEqual(['sound', true]);
     expect(text()).toContain('The test alert reached this browser.');
     expect(button()!.children).toBe('Send a test');
   });
@@ -926,12 +1145,13 @@ describe('alerts on the last screen of setup', () => {
   it.each<[string, () => void]>([
     ['a private window', () => { browser.answer = 'denied'; }],
     ['plain http', () => { Object.assign(window, { isSecureContext: false }); }],
-  ])('has no button that cannot work in %s', async (_where, happen) => {
+  ])('says that it works while the page is open, and has no button that cannot work, in %s', async (_where, happen) => {
     happen();
     await inSetup();
-    if (button()) await press('Turn on alerts');
-    expect(button()).toBeUndefined();
-    expect(text()).toMatch(/Your browser blocks notifications from|Browsers allow alerts on a secure address only/);
+    await pick('notices');
+    expect([picked(), button()]).toEqual(['notices', undefined]);
+    expect(text()).toContain(`On while ${BRAND.name} is open.`);
+    expect(text()).toMatch(/Your browser blocks notifications from|Browsers allow notifications on a secure address only/);
   });
 
   it('keeps setup open when Escape takes the question away, and only then', async () => {
@@ -943,19 +1163,18 @@ describe('alerts on the last screen of setup', () => {
       return event.defaultPrevented;
     };
     expect(escape()).toBe(false);
-    await press('Turn on alerts');
+    await pick('notices');
     expect(escape()).toBe(true);
     await act(async () => questions[0]('default'));
     expect(escape()).toBe(false);
-    expect(button()!.children).toBe('Turn on alerts');
+    expect(button()!.children).toBe('Ask again');
   });
 
   it('asks again on another press, for a question that was clicked away, and signs up once', async () => {
     const questions = askLater();
     await inSetup();
-    await press('Turn on alerts');
-    expect(button()!['aria-disabled']).toBe(false);
-    await press('Turn on alerts');
+    await pick('notices');
+    await pick('notices');
     expect(questions).toHaveLength(2);
     // A browser can answer both at once.
     await act(async () => questions[1]('granted'));
@@ -964,9 +1183,10 @@ describe('alerts on the last screen of setup', () => {
     expect(subscribe).toHaveBeenCalledTimes(1);
   });
 
-  it('changes nothing in a replay, and says where alerts are turned on', async () => {
+  it('changes nothing in a replay, and says where it is chosen', async () => {
     await inSetup(false);
-    expect(text()).toContain('Off. Nothing appears in this browser. You turn them on in Settings.');
+    expect(text()).toContain('Off. Nothing appears in this browser. You choose it in Settings.');
+    expect(ALERT_CHOICES.map((choice) => control('data-alert-choice', choice)!.disabled)).toEqual([true, true, true]);
     expect(button()).toBeUndefined();
   });
 });
@@ -978,7 +1198,7 @@ describe('what alerts the person, and when', () => {
     await mount();
     expect(control('dataAttr', 'start')).toMatchObject({ value: '22:30' });
     expect(control('dataAttr', 'end')).toMatchObject({ value: '07:15' });
-    expect(text()).toContain('Only urgent cards alert you then.');
+    expect(text()).toContain('Only urgent cards alert you then, without a sound.');
     expect(markup()).not.toContain('data-quiet-zone');
 
     await flip('alert-failures', false);

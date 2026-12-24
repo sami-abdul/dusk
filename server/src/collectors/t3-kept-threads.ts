@@ -6,6 +6,8 @@ interface Kept<Row> {
   rows: Row[];
   /** How many of the thread's messages were read to find them. */
   scanned: number;
+  /** The messages that T3 says are no part of the thread any more. */
+  gone: ReadonlySet<string>;
 }
 
 /**
@@ -38,13 +40,13 @@ export class KeptThreads<Row extends object> {
   }
 
   /** Copies of the rows, so a caller that changes them changes only its own. */
-  get(threadId: string, key: string): { rows: Row[]; scanned: number } | null {
+  get(threadId: string, key: string): Omit<Kept<Row>, 'key'> | null {
     const kept = this.threads.get(threadId);
-    return kept?.key === key ? { rows: kept.rows.map((row) => ({ ...row })), scanned: kept.scanned } : null;
+    return kept?.key === key ? { ...kept, rows: kept.rows.map((row) => ({ ...row })) } : null;
   }
 
-  set(threadId: string, key: string, rows: readonly Row[], scanned: number): void {
-    this.threads.set(threadId, { key, rows: rows.map((row) => ({ ...row })), scanned });
+  set(threadId: string, key: string, rows: readonly Row[], scanned: number, gone: ReadonlySet<string>): void {
+    this.threads.set(threadId, { key, rows: rows.map((row) => ({ ...row })), scanned, gone });
   }
 
   /** Lets go of threads that are not listed any more. */
