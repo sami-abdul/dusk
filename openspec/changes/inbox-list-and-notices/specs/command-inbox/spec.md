@@ -8,7 +8,7 @@ The Inbox SHALL support selecting multiple visible cards and applying local stat
 - **THEN** `POST /api/cards/batch-status` updates all selected cards transactionally, records a single audit entry, and `POST /api/cards/batch-restore` restores every card to its exact prior status and snooze timestamp
 
 ### Requirement: Persisted Sync Metadata, Normalized Comms Channels, Shortcuts Guide, and PWA Icons
-The backend SHALL persist the last completed sync timestamp across restarts and normalize comms channel labels consistently (`Email`, `WhatsApp`, `Missive`, `Calls`), while the frontend SHALL render formatted inline markdown in queue previews, provide a `?` keyboard shortcuts guide that lists every key the app binds in the words used on the screen, and `1-5` view navigation that yields the digit keys to the decision list while the open card has two or more pending decisions, and ship installable PWA icons with theme-synchronized `theme-color` metadata.
+The backend SHALL persist the last completed sync timestamp across restarts and normalize comms channel labels consistently (`Email`, `WhatsApp`, `Missive`, `Calls`), while the frontend SHALL render formatted inline markdown in queue previews, provide a `?` keyboard shortcuts guide that lists every key the app binds in the words used on the screen, except those that do nothing on the open card, and `1-5` view navigation that yields the digit keys to the decision list while the open card has two or more pending decisions, and ship installable PWA icons with theme-synchronized `theme-color` metadata.
 
 #### Scenario: Operator opens keyboard shortcuts guide and switches views cleanly
 - **WHEN** the operator presses `?` outside text inputs
