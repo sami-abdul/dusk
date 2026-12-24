@@ -837,8 +837,11 @@ async function main() {
       await cdp.type('staging verification');
       await until(`document.querySelector('[data-palette-result]')?.innerText.includes('Closed')`, 'search finds a closed card and says so');
       await cdp.press('Enter');
-      await until(`document.querySelector('[data-card-detail]')?.innerText.includes('Completed staging verification')
-        && document.querySelector('[data-inbox-queue] [role="tab"][aria-selected="true"]')?.innerText.includes('Closed')`, 'Enter opens it in Closed');
+      await until(`(() => {
+        const row = document.querySelector('[data-queue-row][aria-current="true"]');
+        return Boolean(row?.innerText.includes('Completed staging verification')) &&
+          row.dataset.cardId === document.querySelector('[data-card-detail]')?.dataset.cardId;
+      })()`, 'Enter opens it in Closed');
       await cdp.selectTab('Open', '[data-inbox-queue]');
 
       await cdp.click('[aria-label="Recent activity"]', 'Recent activity');
