@@ -70,6 +70,12 @@ describe('queue order', () => {
     expect(getUrgencyLevel(answered, NOW)).toBe('normal');
   });
 
+  it('shows an alert as high, and one that only offers something as low', () => {
+    const alert = { kind: 'connector_alert' } as const;
+    expect([card({ ...alert }), card({ ...alert, priority: 'low' }), card({ ...alert, priority: 'low', dueAt: at(1) })]
+      .map((one) => getUrgencyLevel(one, NOW))).toEqual(['high', 'low', 'high']);
+  });
+
   it('counts answers again once the ask itself changes', () => {
     const reasked = card({
       askMessageId: 'ask-2', metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 0: {} } } },

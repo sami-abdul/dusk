@@ -1,11 +1,14 @@
-import { act, useState } from 'react';
-import { alertWords, BRAND, PICK_PLAN, type HealthCheck } from '@dusk/shared';
+import { act, useState, type ComponentProps } from 'react';
+import { alertWords, BRAND, PICK_PLAN, type HealthCheck, type MachineConnection } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AlertCard, type AlertCardProps } from '@/components/inbox/AlertCard';
+import { ConnectMachine } from '@/components/inbox/ConnectMachine';
 import * as toasts from '@/components/liquid-glass/glass-toast';
+import { linkedMachine, setupMap } from '@/components/onboarding/__tests__/fixtures';
 import {
-  byAttr, click, findAll, hasAttr, json, mount, press, settle, stubWindow, target, unmountAll, type Mounted, type Props,
+  byAttr, call, click, findAll, hasAttr, json, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted, type Props,
 } from '@/components/onboarding/__tests__/harness';
+import { MACHINES_MOVING_MS } from '@/hooks/use-machines';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
@@ -39,6 +42,13 @@ const pairAgain = () => ({
   metadata: { environment: { environmentId: 'studio', environmentName: 'Studio', signIn: true }, alert: { fix: { text: 'Connect it again', to: 'connections' }, since: null } },
 }) as unknown as InboxCard;
 
+/** The card of a machine that T3 links to and that was left out, as the server files it. */
+const canConnect = (extra: Partial<InboxCard> = {}) => ({
+  ...linear(), id: 'auto-health:connect-machine:env-studio', title: 'Studio can be connected', sender: 'Studio', priority: 'low', basePriority: 'low',
+  summary: 'Your T3 links to it.', body: 'Your T3 links to it.\n\nIf you do not want it here, press Done.',
+  metadata: { checkId: 'connect-machine', alert: { fix: { text: 'Connect', to: 'connect', machine: 'env-studio' }, since: null } }, ...extra,
+}) as unknown as InboxCard;
+
 const snapshotOf = (...cards: InboxCard[]) => ({
   ...Object.fromEntries(['workspaces', 'workstreams', 'projects', 'comms', 'health', 'subscriptions', 'trackers', 'rules', 'recentAudit'].map((list) => [list, []])),
   counts: {}, pushStatus: {}, voiceStatus: {}, syncedAt: '2026-12-16T12:00:05.000Z', cards,
@@ -70,6 +80,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await unmountAll();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -183,6 +194,73 @@ describe('the card that asks for a plan for tidying', () => {
     await press(win, 'keydown', { key: 'e', target: target('none') });
     await settle();
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe('the card of a machine that can be connected', () => {
+  const studio = (connection: Partial<MachineConnection> = {}) => reply(setupMap([linkedMachine('Studio', connection)]));
+  /** The part of the card that connects the machine, by itself, so that its button can be pressed. */
+  async function connecting() {
+    const card = await show(canConnect());
+    const part = await mount(() => ConnectMachine(fixOf(card) as unknown as ComponentProps<typeof ConnectMachine>));
+    await settle();
+    return part;
+  }
+  const button = (part: Mounted) => byAttr(part.view(), 'data-alert-fix');
+  const said = (part: Mounted) => /data-connect-result[^>]*>([^<]*)</.exec(part.markup())?.[1];
+
+  it('offers it quietly, with the press that connects it, and may be done with or put off', async () => {
+    for (const onPhone of [false, true]) {
+      phone = onPhone;
+      const html = (await show(canConnect())).markup();
+      expect(words(html)).toMatch(/^Studio\n/);
+      expect(html).toMatch(/<button[^>]*data-alert-fix[^>]*>(?:<[^>]+>)*Connect</);
+      expect(html).toContain('If you do not want it here, press Done.');
+      expect(actionsOn(html)).toEqual(onPhone ? ['done'] : ['done', 'snooze']);
+      expect(html).not.toContain('data-check-again');
+      expect(html).not.toContain('closes by itself');
+    }
+  });
+
+  it('connects it where it stands, and says how that goes', async () => {
+    vi.useFakeTimers();
+    answers = [studio(), studio({ state: 'connecting', fix: null }), studio({ state: 'connected', route: 'tailscale', fix: null })];
+    const part = await connecting();
+    expect([button(part).children, said(part)]).toEqual(['Connect', '']);
+    await click(button(part));
+    expect(button(part)).toMatchObject({ children: 'Connecting…', loading: true });
+    await settle();
+    expect(sent).toEqual([{ url: '/api/environments/setup-map', body: {} },
+      { url: '/api/environments/connect', body: { environmentIds: ['env-studio'] } }]);
+    await call(() => vi.advanceTimersByTimeAsync(MACHINES_MOVING_MS));
+    await settle();
+    expect(said(part)).toBe('Connected.');
+    expect(hasAttr(part.view(), 'data-alert-fix')).toBe(false);
+  });
+
+  it('says what keeps it away with the one button that helps, and what the server said to a press', async () => {
+    answers = [studio({ state: 'asleep', reason: 'Asleep, offline, or T3 is closed there.' })];
+    const asleep = await connecting();
+    expect([button(asleep).children, said(asleep)]).toEqual(['Try again', 'Asleep, offline, or T3 is closed there.']);
+    answers = [reply({ error: 'Needs T3 open on this device.' }, 404)];
+    await click(button(asleep));
+    await settle();
+    expect(said(asleep)).toBe('Needs T3 open on this device.');
+
+    answers = [studio({ state: 'refused', fix: 'link', reason: 'Only a link connects it.' })];
+    const html = (await connecting()).markup();
+    expect(html).toMatch(/<a[^>]*href="\?view=settings&amp;tab=connections"[^>]*>(?:<[^>]+>)*Pair with a link/);
+    expect(html).toContain('Only a link connects it.');
+  });
+
+  it('says why it closed, and has nothing left to press', async () => {
+    for (const [resolutionNote, why] of [['machine_connected', 'it is connected now'], ['no_longer_linked', 'T3 no longer links to it']]) {
+      const html = (await show(canConnect({ status: 'done', resolutionNote }))).markup();
+      expect(html).toContain(`>Done · ${why}</span>`);
+      expect(html).not.toMatch(/data-action|data-alert-fix|Reopen/);
+    }
+    // One the person was done with can come back.
+    expect((await show(canConnect({ status: 'done', resolutionNote: 'marked_done_in_inbox' }))).markup()).toContain('Reopen');
   });
 });
 
