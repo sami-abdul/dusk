@@ -16,6 +16,7 @@ import type { DecisionSelection, ExpectedReplyItem, ReplyAttachment } from '@/li
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { fileKey } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
+import { isFinishedCard } from '@/lib/finished-card';
 import { askOf, filesOf, isHeld, putBack, send as keepMessage, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
 import { useCanReach } from '@/lib/reach';
 import type { InboxCard } from '@/lib/types';
@@ -163,8 +164,9 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
       ask: askOf(card),
       text: outgoingText,
       draft: storedDraft(decision.draft, card.items),
-      request: decisions.length > 0
-        ? { to: 'decide', options: { ...about, decisions, note: text || undefined } }
+      request: isFinishedCard(card.id) && card.askMessageId
+        ? { to: 'finished', piece: card.askMessageId, message: text || FILES_ONLY_MESSAGE, options: about }
+        : decisions.length > 0 ? { to: 'decide', options: { ...about, decisions, note: text || undefined } }
         : {
             to: 'reply',
             message: text || FILES_ONLY_MESSAGE,

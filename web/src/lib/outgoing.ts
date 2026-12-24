@@ -5,7 +5,7 @@ import type { api } from './api';
 import type { InboxCard } from './types';
 
 /**
- * The messages a person sent from the Inbox that T3 is not known to have.
+ * The messages a person sent from the Inbox, or about something that an agent finished, that T3 is not known to have.
  *
  * Send writes a message here under an ID of its own, and `sending.ts` brings it to the server. It leaves the
  * browser when T3 has it, or when the person takes it back. Every window of the browser reads the same ones.
@@ -13,6 +13,7 @@ import type { InboxCard } from './types';
 
 /** What the server gets of a message, without what each try adds. */
 type Fixed<Options> = Omit<Options, 'clientRequestId' | 'confirmNotDelivered' | 'sendAnyway' | 'waitedMs' | 'signal'>;
+type ReplyOptions = Fixed<Parameters<typeof api.replyCard>[2]>;
 
 export interface Outgoing {
   /** T3 takes each ID once, so a message can go out again until T3 has it. */
@@ -31,8 +32,10 @@ export interface Outgoing {
   /** The reply box as it was, for Edit. */
   draft: string;
   request:
-    | { to: 'reply'; message: string; options: Fixed<Parameters<typeof api.replyCard>[2]> }
-    | { to: 'decide'; options: Fixed<Parameters<typeof api.decideCard>[1]> };
+    | { to: 'reply'; message: string; options: ReplyOptions }
+    | { to: 'decide'; options: Fixed<Parameters<typeof api.decideCard>[1]> }
+    /** To the agent that finished `piece`. The card is the one that `finishedCard` makes of it. */
+    | { to: 'finished'; piece: string; message: string; options: ReplyOptions };
   tries: number;
   /** When the next try is due. */
   nextAt: number;
@@ -223,7 +226,12 @@ export function take(id: string, withLater = false): Outgoing[] {
 export const putBack = keep;
 
 /** What T3 has, until the conversation shows it. */
-export interface Arrived extends Pick<Outgoing, 'id' | 'cardId' | 'at' | 'text'> { messageId: string; arrivedAt: number }
+export interface Arrived extends Pick<Outgoing, 'id' | 'cardId' | 'at' | 'text'> {
+  messageId: string;
+  arrivedAt: number;
+  /** What an agent finished, where the message was about that. */
+  piece?: string;
+}
 /** When it arrived longer ago than this, the conversation no longer waits for it. */
 const SHOWN_MS = 10 * 60_000;
 let arrivals: readonly Arrived[] = [];
@@ -236,8 +244,9 @@ export function arrived(): readonly Arrived[] {
 export const useArrived = (): readonly Arrived[] => useSyncExternalStore(subscribeOutgoing, arrived, arrived);
 
 /** T3 has it, so it leaves the browser. Without its ID there, nobody could tell when the conversation shows it. */
-export function noteArrival({ id, cardId, at, text }: Outgoing, messageId: string | null | undefined): void {
-  if (messageId) arrivals = [...arrived(), { id, cardId, at, text, messageId, arrivedAt: Date.now() }];
+export function noteArrival({ id, cardId, at, text, request }: Outgoing, messageId: string | null | undefined): void {
+  const piece = request.to === 'finished' ? request.piece : undefined;
+  if (messageId || piece) arrivals = [...arrived(), { id, cardId, at, text, messageId: messageId ?? id, arrivedAt: Date.now(), piece }];
   drop(id);
 }
 
