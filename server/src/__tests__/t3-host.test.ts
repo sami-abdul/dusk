@@ -3391,7 +3391,7 @@ describe('Rule 5: one inbox, one T3 profile', () => {
     const synced = await second.sync.syncNow(false);
     expect(synced.health.find((check) => check.id === 't3:profile')).toMatchObject({ state: 'broken', summary: T3_PROFILE_MISMATCH });
     // Health and its badge name the other profile once: not a second time as a row or as a silent machine.
-    expect(synced.t3).toMatchObject({ otherProfile: true, machines: [{ id: a.id, state: 'refused', thisDevice: true }] });
+    expect(synced.t3).toMatchObject({ otherProfile: true, machines: [{ id: a.id, state: 'asleep', thisDevice: true }] });
     expect(synced.counts.healthIssues).toBe(1);
     expect(existsSync(runs)).toBe(false);
     expect([a.state.sent, b.state.sent, b.state.sockets, tb.args()]).toEqual([[], [], 0, []]);
