@@ -616,7 +616,7 @@ function planProblem(c: MaintenanceModelCandidate): string {
   if (c.quota.note === 'Turned off in T3') return 'is turned off in T3';
   if (c.quota.note === 'T3 cannot find its program') return 'has no program that T3 can find';
   if (c.quota.note === 'T3 reports an error') return 'has an error in T3';
-  if (c.quota.exhausted) return 'is out of room';
+  if (c.quota.exhausted) return c.quota.oneModel ? 'is out of room for the model you picked' : 'is out of room';
   return 'cannot serve right now';
 }
 

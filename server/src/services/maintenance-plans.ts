@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { MaintenanceModelCandidate, MaintenanceModelConfig, TidyingModel, TidyingPlans } from '@dusk/shared/types';
-import { planWindows, type T3ProviderLimits } from '../t3-host/provider-limits.js';
+import { modelWindows, planWindows, type T3ProviderLimits, type T3UsageWindow } from '../t3-host/provider-limits.js';
 import type { SubscriptionStatus } from '../types.js';
 import { formatOptionValueLabel, type ProviderCatalogEntry } from './provider-catalog.js';
 
@@ -18,6 +19,12 @@ export const MAINTENANCE_DRIVERS = new Set(['claudeAgent', 'claude', 'codex']);
 /** Below this much room a plan still serves, but ranks after plans with more. */
 export const LOW_ROOM_PCT = 25;
 
+/** What tidying starts with on a plan, on medium effort, and the family that has another version of it. */
+const OPUS = { id: 'claude-opus-5-6', family: /opus/i };
+const FIRST_MODEL: Partial<Record<string, typeof OPUS>> = {
+  claudeAgent: OPUS, claude: OPUS, codex: { id: 'gpt-6.3-astra', family: /astra/i },
+};
+
 export interface PlanInputs {
   providers: readonly ProviderCatalogEntry[];
   /** This device's T3 providers, or null when T3 gave no answer. */
@@ -29,15 +36,21 @@ export interface PlanInputs {
   canRun: (providerInstanceId: string, driver: string) => boolean;
   /** The plan tidying runs on, which stays on the list while it is off in T3, with the model picked. */
   inUse?: MaintenanceModelConfig | null;
+  now?: number;
 }
 
-function pickModel(models: ProviderCatalogEntry['models']): ProviderCatalogEntry['models'][number] | undefined {
-  const text = (m: { id: string; label: string }) => `${m.id} ${m.label}`;
-  return (
-    models.find((m) => /haiku|mini|flash|lite|small|nano|fast/i.test(text(m))) ??
-    models.find((m) => /sonnet|medium/i.test(text(m))) ??
-    models[0]
-  );
+/**
+ * The models of a plan in the order tidying would take them: the one named above, the newest of its
+ * family, or else the plan's own default. The others follow as T3 lists them, from there down, since it
+ * lists a smaller model after a larger one.
+ */
+function inOrder(models: ProviderCatalogEntry['models'], driver: string): ProviderCatalogEntry['models'] {
+  const first = FIRST_MODEL[driver];
+  const family = models.filter((m) => first?.family.test(m.id)).sort((a, b) =>
+    Number(b.id === first!.id) - Number(a.id === first!.id) || b.id.localeCompare(a.id, 'en', { numeric: true }));
+  const start = family[0] ?? models.find((m) => m.isDefault) ?? models[0];
+  const at = models.indexOf(start);
+  return [...new Set([start, ...family, ...models.slice(at), ...models])];
 }
 
 const finite = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -46,9 +59,11 @@ const finite = (v: number | null | undefined): v is number => typeof v === 'numb
 const isOff = (entry: Pick<ProviderCatalogEntry, 'enabled'>, t3: T3ProviderLimits | undefined) =>
   !entry.enabled || t3?.enabled === false || t3?.status === 'disabled';
 
+/** `windows` are those of T3's that count here. */
 function quotaFor(
   entry: Pick<ProviderCatalogEntry, 'enabled' | 'status'>,
   t3: T3ProviderLimits | undefined,
+  windows: readonly T3UsageWindow[],
   t3Connected: boolean,
   sub: SubscriptionStatus | undefined
 ): MaintenanceModelCandidate['quota'] {
@@ -57,7 +72,6 @@ function quotaFor(
   let fiveHour: number | null = null;
   let sevenDay: number | null = null;
   let full: (string | null)[] = [];
-  const windows = t3?.limits?.windows ?? [];
   if (windows.length) {
     source = 't3';
     used = windows.map((w) => w.usedPercent);
@@ -105,22 +119,19 @@ function quotaFor(
 const effortOption = (model: ProviderCatalogEntry['models'][number]) =>
   model.options.find((o) => /effort|reasoning|thinking|thought/i.test(`${o.id} ${o.label}`)) ?? null;
 
-/**
- * A model with the thinking levels it takes. The lightest one T3 lists is the default. "Ultrathink" is
- * a word T3 writes into the prompt, not a level Claude Code takes, so a run could not start with it.
- */
+/** Levels of T3's own that no program takes: a word for the prompt, and a run with many agents. */
+const NO_LEVEL = new Set(['ultrathink', 'ultracode']);
+
+/** A model with the thinking levels it takes. Medium is the default, or else the model's own. */
 function tidyingModel(model: ProviderCatalogEntry['models'][number]): TidyingModel {
   const option = effortOption(model);
-  const values = (option?.values ?? []).filter((v) => v.value !== 'ultrathink');
+  const values = (option?.values ?? []).filter((v) => !NO_LEVEL.has(v.value));
   return {
     id: model.id,
     label: model.label,
     efforts: values.map((v) => ({ value: v.value, label: v.label })),
     recommendedEffort:
-      values.find((v) => v.value === 'low')?.value ??
-      values.find((v) => v.value === 'medium')?.value ??
-      option?.defaultValue ??
-      null,
+      (values.find((v) => v.value === 'medium') ?? values.find((v) => v.value === option?.defaultValue) ?? values[0])?.value ?? null,
   };
 }
 
@@ -138,13 +149,14 @@ function keepPicked(models: TidyingModel[], driver: string, { model, effort }: M
 }
 
 /**
- * Every subscription this device could run tidying on. The lightest model at low effort is the default.
- * One that is off in T3 is left out, as T3's own lists do, unless tidying runs on it: then it is there
- * with that reason.
+ * Every subscription this device could run tidying on. One that is off in T3 is left out, as T3's own
+ * lists do, unless tidying runs on it: then it is there with that reason. Its room is that of the model
+ * tidying would run, and a plan whose first model has none starts with the next one that has some.
  */
 export function buildMaintenanceCandidates(inputs: PlanInputs): MaintenanceModelCandidate[] {
   const subs = new Map(inputs.subscriptions.map((s) => [s.providerId, s]));
   const t3 = new Map((inputs.t3 ?? []).map((p) => [p.instanceId, p]));
+  const now = inputs.now ?? Date.now();
   const out: MaintenanceModelCandidate[] = [];
   for (const entry of inputs.providers) {
     const id = entry.providerInstanceId;
@@ -156,10 +168,15 @@ export function buildMaintenanceCandidates(inputs: PlanInputs): MaintenanceModel
     const named: ProviderCatalogEntry['models'] = entry.models.length || !kept ? entry.models : [{ id: kept.model, label: kept.model, options: [] }];
     // Nothing starts on a plan that is off, so whether its program runs here is not asked.
     if (!named.length || (isOff(entry, said) ? !picked : !inputs.canRun(id, entry.driver))) continue;
-    const lightest = pickModel(named)!;
-    const model = tidyingModel(lightest);
-    const models = named.map(tidyingModel);
-    const quota = quotaFor(entry, said, inputs.connected ?? inputs.t3 !== null, subs.get(id));
+    const quotaOf = (model: string) => {
+      const { windows, oneModel } = said ? modelWindows(said, model, now) : { windows: [], oneModel: false };
+      return { ...quotaFor(entry, said, windows, inputs.connected ?? inputs.t3 !== null, subs.get(id)), ...(oneModel ? { oneModel } : {}) };
+    };
+    const order = inOrder(named, entry.driver);
+    const first = order.find((m) => !quotaOf(m.id).exhausted) ?? order[0];
+    const model = tidyingModel(first);
+    const models = kept ? keepPicked(named.map(tidyingModel), entry.driver, kept) : named.map(tidyingModel);
+    const quota = quotaOf(models.find((m) => m.id === picked?.model)?.id ?? model.id);
     out.push({
       providerInstanceId: id,
       displayName: entry.displayName,
@@ -168,10 +185,13 @@ export function buildMaintenanceCandidates(inputs: PlanInputs): MaintenanceModel
       driver: entry.driver,
       status: quota.healthy ? 'ok' : quota.note === 'Signed out in T3' ? 'signed_out' : 'limited',
       quota,
-      models: kept ? keepPicked(models, entry.driver, kept) : models,
+      models: models.map((m) => {
+        const own = quotaOf(m.id);
+        return isDeepStrictEqual(own, quota) ? m : { ...m, quota: own };
+      }),
       recommendedModel: model.id,
       recommendedEffort: model.recommendedEffort,
-      effortOptionId: effortOption(lightest)?.id ?? null,
+      effortOptionId: effortOption(first)?.id ?? null,
       effortChoices: model.efforts,
     });
   }
@@ -358,7 +378,7 @@ export class MaintenancePlanner {
     }
     const candidates = buildMaintenanceCandidates({
       providers: catalog.providers, t3, connected, subscriptions, canRun: (id, driver) => this.canRun(id, driver),
-      inUse: options.inUse?.(),
+      inUse: options.inUse?.(), now: (this.deps.now ?? Date.now)(),
     });
     const live = catalog.live && t3 === answer;
     const listed = candidates.length > 0;
@@ -380,8 +400,7 @@ export class MaintenancePlanner {
     const now = (this.deps.now ?? Date.now)();
     return Object.fromEntries((answer ?? []).map((said) => {
       const { windows, someLess } = planWindows(said, now);
-      const quota = quotaFor({ enabled: true, status: 'unknown' }, { ...said, limits: said.limits && { ...said.limits, windows } }, true, undefined);
-      return [said.instanceId, { ...quota, someLess }];
+      return [said.instanceId, { ...quotaFor({ enabled: true, status: 'unknown' }, said, windows, true, undefined), someLess }];
     }));
   }
 }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Check } from 'lucide-react';
 import { samePlan, type MaintenanceModelCandidate, type MaintenanceModelConfig, type TidyingPlans } from '@dusk/shared';
 import { ProviderLogo } from '../ProviderLogo';
-import { cardPick, fitPick, heldOrder, pickModelText, planOnScreen, planRoom, recommendedPlan, roomAgain, waitingText } from './plans';
+import { cardPick, fitPick, heldOrder, pickModelText, planOnScreen, planRoom, recommendedPlan, roomAgain, waitingText, withRoomOf } from './plans';
 import './plan-cards.css';
 
 /**
@@ -36,10 +36,12 @@ export function PlanCards({
   const order = useRef<string[]>([]);
   /** The card the person picked here, until it is on screen as the picked one. */
   const chosen = useRef<string | null>(null);
-  const shown = heldOrder(order.current, plans.candidates);
+  const picked = planOnScreen(plans, pick)?.plan.providerInstanceId ?? null;
+  /** The model and thinking level a card stands for. The room it shows is that model's. */
+  const onCard = (plan: MaintenanceModelCandidate) => (pick && plan.providerInstanceId === picked ? pick : cardPick(plan, plans.inUse));
+  const shown = heldOrder(order.current, plans.candidates).map((plan) => withRoomOf(plan, onCard(plan).model));
   order.current = shown.map((plan) => plan.providerInstanceId);
 
-  const picked = planOnScreen(plans, pick)?.plan.providerInstanceId ?? null;
   const recommended = recommendedPlan(plans);
   const pickable = shown.filter((plan) => plan.quota.healthy || plan.providerInstanceId === picked);
   const tabStop = picked ?? pickable[0]?.providerInstanceId;
@@ -87,7 +89,7 @@ export function PlanCards({
         const id = plan.providerInstanceId;
         const checked = id === picked;
         const blocked = !plan.quota.healthy && !checked;
-        const mine = checked && pick ? pick : cardPick(plan, plans.inUse);
+        const mine = onCard(plan);
         const model = plan.models.find((m) => m.id === mine.model);
         const room = planRoom(plan);
         const again = roomAgain(plan);

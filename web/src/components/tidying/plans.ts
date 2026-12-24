@@ -46,7 +46,7 @@ export function fitPick(plan: MaintenanceModelCandidate, pick: MaintenanceModelC
   return { ...pick, effort: taken ? pick.effort : model.recommendedEffort };
 }
 
-/** What a card stands for before the person changes its model: the plan as it runs now, or its lightest model. */
+/** What a card stands for before the person changes its model: the plan as it runs now, or the model it starts with. */
 export function cardPick(plan: MaintenanceModelCandidate, inUse: MaintenanceModelConfig | null): MaintenanceModelConfig {
   return (inUse && fitPick(plan, inUse)) ?? {
     providerInstanceId: plan.providerInstanceId,
@@ -55,7 +55,13 @@ export function cardPick(plan: MaintenanceModelCandidate, inUse: MaintenanceMode
   };
 }
 
-/** The model and thinking level in words, such as "Claude Haiku 5.5 · Low effort". */
+/** The plan with the room of one of its models, which may have a week of its own. */
+export function withRoomOf(plan: MaintenanceModelCandidate, model: string): MaintenanceModelCandidate {
+  const quota = plan.models.find((m) => m.id === model)?.quota;
+  return quota ? { ...plan, quota } : plan;
+}
+
+/** The model and thinking level in words, such as "Claude Opus 5.6 · Medium effort". */
 export function pickModelText(plan: MaintenanceModelCandidate, pick: MaintenanceModelConfig): string {
   const model = plan.models.find((m) => m.id === pick.model);
   const effort = pick.effort
@@ -115,7 +121,7 @@ export interface PlanRoom {
 export function planRoom(plan: Pick<MaintenanceModelCandidate, 'quota'>): PlanRoom {
   const { quota } = plan;
   if (!quota.healthy && quota.note) return { text: quota.note, pct: null, tone: 'none' };
-  if (quota.exhausted) return { text: 'Out of room', pct: 0, tone: 'none' };
+  if (quota.exhausted) return { text: quota.oneModel ? 'This model is out of room' : 'Out of room', pct: 0, tone: 'none' };
   if (!quota.healthy) return { text: 'Cannot run now', pct: null, tone: 'none' };
   if (quota.headroomPct === null) return { text: quota.note ?? 'Room not known', pct: null, tone: 'unknown' };
   const pct = Math.round(quota.headroomPct);
@@ -135,7 +141,7 @@ export function waitingText(plan: MaintenanceModelCandidate, plans: readonly Mai
     : plan.quota.note === 'Turned off in T3' ? 'you turn it on in T3'
     : plan.quota.exhausted ? 'it has room'
     : 'T3 can use it';
-  return plans.some((other) => other.quota.healthy)
+  return plans.some((other) => other.providerInstanceId !== plan.providerInstanceId && other.quota.healthy)
     ? `Until ${until}, tidying uses another of your plans.`
     : `Tidying waits until ${until}.`;
 }
