@@ -67,7 +67,9 @@ export function ServiceRow({
   const canLeave = connected || words.state === 'sign_in_again';
   const asking = row.asking && canLeave;
   const atOnce = signsInAtOnce(service) && !tools.replay;
-  const panelOpen = (row.open || atOnce) && !connected && !asking;
+  // The ways in can go while the panel is open, as when the saved keys cannot be opened any more.
+  const noWayIn = panelMethods(service).length === 0;
+  const panelOpen = (row.open || atOnce) && !connected && !asking && !noWayIn;
   const panelId = `tool-panel-${id}`;
   const questionId = `tool-question-${id}`;
 
@@ -88,9 +90,9 @@ export function ServiceRow({
   }, [row.landed]);
   useEffect(() => {
     // The list can say that the tool is connected before the panel does, and the panel goes with its button.
-    if (hadPanel.current && connected) takeKeyboard();
+    if (hadPanel.current && (connected || noWayIn)) takeKeyboard();
     hadPanel.current = panelOpen;
-  }, [connected, panelOpen]);
+  }, [connected, noWayIn, panelOpen]);
   useEffect(() => {
     if (asking) keepRef.current?.focus();
     else if (asked.current && canLeave) leaveRef.current?.focus();

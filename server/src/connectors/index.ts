@@ -93,6 +93,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     // Through the list of tools, so its rows follow every answer.
     ghSignIn: () => setup.ghSignIn(),
     settingsFileHasKey: opts.setup?.settingsFileHasKey,
+    fileKeyWins: (connectorId) => setup.fileKeyWins(connectorId),
     checkSignIn: (connectorId, generation) => signIn.check(connectorId, generation),
   });
   const oauthManager = new OAuthPkceManager({

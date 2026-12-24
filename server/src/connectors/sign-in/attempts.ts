@@ -431,6 +431,8 @@ export class SignInAttempts {
     await this.deps.sessions.settled(id);
     // Signed out during those waits: no session is made that would only have to be ended again.
     if (this.ends !== ends) throw new SignInFailed('signed_out');
+    // The same for one that could not be saved.
+    this.deps.tokenStore.assertOpen();
     const generation = connectorStore.getGeneration(id);
     let grant: Grant;
     try {

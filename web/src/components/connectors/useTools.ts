@@ -257,8 +257,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   const shown = services ?? [];
   const soon = shown.some((s) => s.intake?.state === 'reading') || Object.keys(signIns).length > 0;
   // The list says that Dusk does not answer until an answer comes, so it goes on asking.
-  // So it does while the saved sign-ins cannot be opened, since the person may be putting the file back.
-  const failed = setup?.closed !== undefined || shown.some((s) => s.status === 'error' || s.intake?.state === 'failed');
+  // So it does while the saved sign-ins cannot be opened or are gone, since the person may be putting the file back.
+  const failed = setup?.closed !== undefined || shown.some((s) => s.status === 'error' || s.gone || s.intake?.state === 'failed');
   const pace = !setup ? null : soon ? 'soon' : loadError || failed ? 'later' : null;
   useEffect(() => {
     if (!pace) return;

@@ -37,3 +37,9 @@ export function keptInFile(state: Pick<ConnectorStateRow, 'status' | 'authMode'>
   if (!state || state.status === 'disconnected' || state.status === 'disabled') return false;
   return state.authMode === null || !TOKENLESS_AUTH_MODES.has(state.authMode);
 }
+
+/**
+ * Whether a key or sign-in saved for a tool counts. The old folder put back can bring one for a tool
+ * that was disconnected, or connected without a saved key, since.
+ */
+export const savedCounts = (state: Parameters<typeof keptInFile>[0]): boolean => !state || keptInFile(state);
