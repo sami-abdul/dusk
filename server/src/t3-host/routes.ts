@@ -19,7 +19,7 @@ import type { InboxCard, RuntimeConfig } from '../types.js';
 import { answerQuestion } from './answer-question.js';
 import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState, threadOf } from './aggregator.js';
-import { EnvironmentAskStore, lastSaid, markOf, oldAsksUntil, type MessageMark } from './asks.js';
+import { EnvironmentAskStore, markOf, oldAsksUntil, type MessageMark } from './asks.js';
 import { ConnectOffers } from './connect-offers.js';
 import { Connector, hasTailscale, onTailscale } from './connector.js';
 import type { Conversation } from './conversation.js';
@@ -1322,15 +1322,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     /**
      * Writes to a thread of a machine over the link, under IDs of ours, without an ask that it answers. It also goes into a
      * settled thread, which T3 then opens again. `look` says what keeps it back once T3 says that it does not have it, by
-     * the newest message of the agent that T3 has. It fails as an answer to a card does.
+     * the messages that T3 has. It fails as an answer to a card does.
      */
     async write({ environmentId, threadId, machine }: { environmentId: string; threadId: string; machine: string }, text: string,
-      { commandId, messageId }: ReplyIds, look: (said: MessageMark | null) => HostError | null): Promise<string> {
+      { commandId, messageId }: ReplyIds, look: (marks: readonly MessageMark[]) => HostError | null): Promise<string> {
       const adapter = hosts.get(environmentId);
       const name = adapter?.host.name ?? machine;
       try {
         if (!adapter) throw unreachable(name);
-        const lookAt = ({ messages }: Projection) => look(lastSaid(messages.map((message) => markOf(message, threadId))));
+        const lookAt = ({ messages }: Projection) => look(messages.map((message) => markOf(message, threadId)));
         return (await adapter.whole(adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, lookAt, true))).messageId;
       } catch (error) {
         throw notSent(error, name);

@@ -54,8 +54,11 @@ const known = new WeakMap<Listed, { at: string; shown: FoundWorkstream }>();
 function showRow(row: Listed, list: FoundList | null, rows: readonly Listed[], asks: readonly OpenAsk[], now: Now): FoundWorkstream {
   const { one, share } = row;
   const said = { id: one.id, groupId: one.group, name: one.name, namedBy: one.namedBy, context: one.context, pinned: one.pinned, backSince: one.backSince };
-  // Until the first look after a start it is as it was last on the screen.
-  if (!share) return { ...UNTOLD, ...(one.shown ?? unread(asks, now)), ...said };
+  // Until the first look after a start it is as it was last on the screen, but for what is asked there now.
+  if (!share) {
+    const { standing, status, next, waitsOn, asks: count, askCards } = unread(asks, now);
+    return { ...UNTOLD, ...(one.shown ?? unread(asks, now)), ...(asks.length ? { standing, status, next, waitsOn, asks: count, askCards } : {}), ...said };
+  }
   const at = JSON.stringify([now.today, Math.floor(now.now / HOUR), asks]);
   const before = known.get(row);
   if (before?.at === at) return before.shown;

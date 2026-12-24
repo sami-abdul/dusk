@@ -10,6 +10,7 @@ import type { WorkstreamsChanged } from '../../types.js';
 import { Finished } from '../finished/finished.js';
 import { registerFoundWorkstreamsRoutes } from './routes.js';
 import { FoundWorkstreams } from './service.js';
+import type { OpenAsk } from './standing.js';
 
 /*
  * A workstream whose agent has finished something: how its row stands, "Looks good" with Undo, and the number for the sidebar.
@@ -107,19 +108,32 @@ describe('a workstream with finished work', () => {
     expect(await detail()).toMatchObject({ standing: 'moving', finished: [], finishedBefore: [{ what: WHAT }] });
   });
 
-  it('is there again right after a restart, before any machine answered', async () => {
-    await start([done('shop')]);
+  /** Dusk begins anew with what it stored, before any machine answered. */
+  const restart = (asks: OpenAsk[] = []) => {
     const words: MachineWords = { environmentId: 'Studio', label: 'Studio', state: 'sending', arrived: false, threads: [] };
     const finished = new Finished({ store, here: () => 'Laptop', changed: () => {}, threads: { lastWords: () => [words], openAsks: () => [], ending: endings(() => [words]) } });
     const found = new FoundWorkstreams({
-      store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], source: source({}, { isRead: () => false }), finished,
+      store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], source: source({}, { isRead: () => false, asks: () => asks }), finished,
       tools: { held: () => ({ configured: [], unavailable: [], workstreams: [], syncedAt: null }), read: async () => undefined },
     });
     stops.push(() => found.stop());
+    return { found, finished };
+  };
+
+  it('is there again right after a restart, before any machine answered', async () => {
+    await start([done('shop')]);
+    const { found, finished } = restart();
     expect(found.look().workstreams.find(({ name }) => name === 'Shop')).toMatchObject({ standing: 'done', status: WHAT });
     finished.see(finished.standing()[0].piece.id);
     // The row was kept as it stands without that, so nothing of it is left behind.
     expect(found.answer().workstreams.find(({ name }) => name === 'Shop')).toMatchObject({ standing: 'moving', status: 'Three tasks are open.', finished: [] });
+  });
+
+  it('goes behind a question that came just before a restart', async () => {
+    await start([done('shop')]);
+    expect(restart([{ card: 'card-1', ref: 'Studio:shop', text: 'Which colour?' }]).found.look().workstreams.find(({ name }) => name === 'Shop')).toMatchObject({
+      standing: 'needs_you', status: 'One question waits for you.', asks: 1, askCards: ['card-1'], next: { text: 'Answer: Which colour?' }, counts: { tasks: 3 }, finished: [{ what: WHAT }],
+    });
   });
 });
 
