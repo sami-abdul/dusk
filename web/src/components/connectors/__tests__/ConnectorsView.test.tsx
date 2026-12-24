@@ -5,17 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutomationSettingsView, resetAutomationSettingsCoordinatorForTest } from '@/components/AutomationSettingsView';
 import { byAttr, byType, call, click, comeBack, findAll, hasAttr, mount, settle, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { FluidProvider } from '@/lib/fluid-provider';
+import type { Groups } from '@/lib/groups';
 import { NoAnswerError } from '@/lib/reach';
-import type { DashboardSnapshot, WorkspaceDefinition } from '@/lib/types';
+import type { ContextVisibilityEntry, DashboardSnapshot } from '@/lib/types';
 import { WhatsAppSetupRow } from '@/components/whatsapp/WhatsAppSetupRow';
 import { ConnectorsView, type AccountsApi, type ConnectorsViewProps } from '../ConnectorsView';
 import { ToolList } from '../ToolRow';
 import type { Tools, ToolsApi } from '../useTools';
 
-const WORKSPACES: WorkspaceDefinition[] = [
-  { id: 'northwind', label: 'Northwind', description: 'Client work' },
-  { id: 'products', label: 'Products', description: 'Our own products' },
-];
+const group = (contextId: string, label: string, patch: Partial<ContextVisibilityEntry> = {}): ContextVisibilityEntry => ({
+  contextId, label, description: null, workspaceIds: [contextId], hidden: false, backgroundSyncActive: true, activeItemCount: 0, updatedAt: null, ...patch,
+});
+const NORTHWIND = group('northwind', 'Northwind');
+const GROUPS: Groups = { contexts: [NORTHWIND, group('products', 'Products')] };
 
 const tool = (id: string, name: string, patch: Partial<ConnectorSetupService> = {}): ConnectorSetupService => ({
   id, name, blurb: `What ${name} brings`, sendPolicy: 'read_only', status: 'disconnected', authMode: null, accountLabel: null,
@@ -82,7 +84,7 @@ async function open({ services = SERVICES, accounts = {}, mac, ...props }: Parti
   const screen = await mount(() => {
     const [now, setNow] = useState<Partial<ConnectorsViewProps>>(props);
     change = setNow;
-    return ConnectorsView({ workspaces: WORKSPACES, toolsApi, accountsApi, ...now });
+    return ConnectorsView({ groups: GROUPS, toolsApi, accountsApi, ...now });
   });
   await settle();
   const list = () => byType(screen.view(), ToolList);
@@ -95,7 +97,7 @@ async function open({ services = SERVICES, accounts = {}, mac, ...props }: Parti
     slot: () => (list().slot as { node: ReactNode }).node,
     more,
     moreHtml: (id: string) => renderToStaticMarkup(<>{more(id)}</>),
-    /** The workspaces offered for one tool, with the chosen one in brackets. */
+    /** The groups offered for one tool, with the chosen one in brackets. */
     offers: (id: string) =>
       [...renderToStaticMarkup(<>{more(id)}</>).matchAll(/<option([^>]*)>([^<]*)</g)].map(([, attrs, text]) => (attrs.includes('selected') ? `[${text}]` : text)),
     choose: (id: string, workspaceId: string) => call(byAttr(more(id), 'onChoose').onChoose, workspaceId),
@@ -158,7 +160,7 @@ describe('Connectors in Settings', () => {
 
   it('is what the Connectors tab of Settings shows, and opens at that tool once, not again after another tab', async () => {
     const snapshot = {
-      syncedAt: '2026-12-24T10:00:00Z', hostName: 'local', tailscaleUrl: 'http://127.0.0.1:8470', workspaces: WORKSPACES,
+      syncedAt: '2026-12-24T10:00:00Z', hostName: 'local', tailscaleUrl: 'http://127.0.0.1:8470', workspaces: [{ id: 'northwind', label: 'Northwind' }],
       counts: { needsYou: 0, urgent: 0, buried: 0, brokenHealth: 0, healthIssues: 0, pendingDrafts: 0, dueTrackerMe: 0, waitingOnOthers: 0 },
       cards: [], workstreams: [], projects: [], comms: [], health: [], subscriptions: [], trackers: [], rules: [], recentAudit: [],
       pushStatus: { enabled: false, subscriptionCount: 0, vapidPublicKey: null, quietHoursPkt: { start: 22, end: 7 } },
@@ -180,19 +182,19 @@ describe('Connectors in Settings', () => {
   });
 });
 
-describe('which workspace shows the items of an account', () => {
-  it('offers one workspace, and says where items go while none is chosen', async () => {
+describe('which group shows the items of an account', () => {
+  it('offers one group, and says where items go while none is chosen', async () => {
     const page = await open();
-    // Each pull request goes to the workspace it belongs to.
-    expect(page.offers('github')).toEqual(['[the workspace that fits]', 'Northwind', 'Products']);
-    // All messages of an account go to one workspace, so that one is named.
+    // Each pull request goes to the group it belongs to.
+    expect(page.offers('github')).toEqual(['[the group that fits]', 'Northwind', 'Products']);
+    // All messages of an account go to one group, so that one is named.
     expect(page.offers('slack')).toEqual(['Northwind', '[Products]']);
-    // Linear issues go to the workspace that claims their team, whatever is chosen.
+    // Linear issues go to the group of their project, whatever is chosen.
     expect(page.moreHtml('linear')).toBe('');
   });
 
   it('offers no choice where there is none to make', async () => {
-    const one = { workspaces: [WORKSPACES[0]] };
+    const one = { groups: { contexts: [NORTHWIND] } };
     expect((await open(one)).moreHtml('github')).toBe('');
     // Also for an account that was given one when there were more.
     const given = overviewOf({ connectors: [account('github', chosen('removed-since'))] });
@@ -206,11 +208,11 @@ describe('which workspace shows the items of an account', () => {
     const page = await open({ accounts: { updateRouting } });
     await page.choose('github', 'northwind');
     expect(updateRouting).toHaveBeenLastCalledWith('github', { mode: 'selected', workspaceIds: ['northwind'] });
-    expect(page.offers('github')).toEqual(['the workspace that fits', '[Northwind]', 'Products']);
+    expect(page.offers('github')).toEqual(['the group that fits', '[Northwind]', 'Products']);
     updateRouting.mockRejectedValueOnce(new Error('HTTP 500'));
     await page.choose('github', '');
     expect(updateRouting).toHaveBeenLastCalledWith('github', { mode: 'all', workspaceIds: [] });
-    expect(page.offers('github')).toEqual(['the workspace that fits', '[Northwind]', 'Products']);
+    expect(page.offers('github')).toEqual(['the group that fits', '[Northwind]', 'Products']);
     expect(page.moreHtml('github')).toContain('Could not save that. Dusk answered with an error, HTTP 500.');
     await page.choose('github', 'products');
     expect(page.moreHtml('github')).not.toContain('Could not save that.');
@@ -227,7 +229,7 @@ describe('which workspace shows the items of an account', () => {
     const page = await open({ accounts: { updateRouting } });
     const pick = (id: string, workspaceId: string) => act(async () => void (byAttr(page.more(id), 'onChoose').onChoose as (to: string) => void)(workspaceId));
     const showsTheLast = () => {
-      expect(page.offers('github')).toEqual(['the workspace that fits', 'Northwind', '[Products]']);
+      expect(page.offers('github')).toEqual(['the group that fits', 'Northwind', '[Products]']);
       expect(page.moreHtml('github')).not.toContain('Could not save that.');
     };
     for (const workspaceId of ['northwind', '', 'products']) await pick('github', workspaceId);
@@ -245,20 +247,42 @@ describe('which workspace shows the items of an account', () => {
     expect(page.moreHtml('slack')).toContain('Could not save that.');
   });
 
-  it('keeps several workspaces chosen on an older version, and counts hidden ones instead of naming them', async () => {
+  it('keeps several groups chosen on an older version, and counts hidden ones instead of naming them', async () => {
+    const groups = { contexts: [...GROUPS.contexts, group('secret-client', 'Secret client', { hidden: true })] };
     const routed = async (id: string, category: ConnectorPublicItem['category'], ...ids: string[]) =>
-      open({ hiddenWorkspaceIds: ['secret-client'], accounts: { getOverview: async () => overviewOf({ connectors: [account(id, { category, ...chosen(...ids) })] }) } });
+      open({ groups, accounts: { getOverview: async () => overviewOf({ connectors: [account(id, { category, ...chosen(...ids) })] }) } });
     const github = await routed('github', 'code_and_trackers', 'northwind', 'products', 'secret-client');
-    expect(github.offers('github')).toEqual(['the workspace that fits', 'Northwind', 'Products', '[Northwind, Products and 1 hidden workspace]']);
-    expect(github.moreHtml('github')).not.toContain('secret-client');
+    expect(github.offers('github')).toEqual(['the group that fits', 'Northwind', 'Products', '[Northwind, Products and 1 hidden group]']);
+    expect(github.moreHtml('github')).not.toMatch(/secret.client/i);
     // One that was removed since counts no more, as if it had not been chosen.
-    expect((await routed('github', 'code_and_trackers', 'northwind', 'removed-since')).offers('github')).toEqual(['the workspace that fits', '[Northwind]', 'Products']);
-    expect((await routed('github', 'code_and_trackers', 'removed-since')).offers('github')).toEqual(['[the workspace that fits]', 'Northwind', 'Products']);
+    expect((await routed('github', 'code_and_trackers', 'northwind', 'removed-since')).offers('github')).toEqual(['the group that fits', '[Northwind]', 'Products']);
+    expect((await routed('github', 'code_and_trackers', 'removed-since')).offers('github')).toEqual(['[the group that fits]', 'Northwind', 'Products']);
     // Of several, messages go only to the first.
     expect((await routed('slack', 'client_and_team_comms', 'northwind', 'products')).offers('slack')).toEqual(['[Northwind]', 'Products']);
-    expect((await routed('slack', 'client_and_team_comms', 'secret-client')).offers('slack')).toEqual(['Northwind', 'Products', '[1 hidden workspace]']);
+    expect((await routed('slack', 'client_and_team_comms', 'secret-client')).offers('slack')).toEqual(['Northwind', 'Products', '[1 hidden group]']);
     expect((await routed('slack', 'client_and_team_comms', 'removed-since', 'northwind')).offers('slack')).toEqual(['[Northwind]', 'Products']);
     expect((await routed('slack', 'client_and_team_comms', 'removed-since')).offers('slack')).toEqual(['Northwind', '[Products]']);
+  });
+
+  it('reads a choice from before there were groups, and follows one that went into another group', async () => {
+    const groups = {
+      contexts: [group('Studio', 'Studio', { workspaceIds: ['services', 'launch'] }), group('group_1', 'Harbor', { workspaceIds: [] })],
+      movedGroups: { group_9: 'group_1' },
+    };
+    const routed = async (...ids: string[]) =>
+      (await open({ groups, accounts: { getOverview: async () => overviewOf({ connectors: [account('github', chosen(...ids))] }) } })).offers('github');
+    expect(await routed('launch')).toEqual(['the group that fits', '[Studio]', 'Harbor']);
+    // Two workspaces of one group are one choice.
+    expect(await routed('services', 'launch')).toEqual(['the group that fits', '[Studio]', 'Harbor']);
+    expect(await routed('group_9')).toEqual(['the group that fits', 'Studio', '[Harbor]']);
+  });
+
+  it('says that only All shows the messages of an account while they stand in no group', async () => {
+    const groups = { contexts: [NORTHWIND, group('group_1', 'Harbor', { workspaceIds: [] })], movedGroups: { products: 'group_1' } };
+    const page = await open({ groups });
+    expect(page.offers('slack')).toEqual(['[All]', 'Northwind', 'Harbor']);
+    await page.choose('slack', 'group_1');
+    expect(page.offers('slack')).toEqual(['All', 'Northwind', '[Harbor]']);
   });
 
   it('shows the list without the choice when the accounts could not be read, and asks for them until they come', async () => {

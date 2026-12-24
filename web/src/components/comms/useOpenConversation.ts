@@ -7,6 +7,7 @@ import {
   threadItemId,
   threadItemIds,
   threadToOpen,
+  threadsIn,
   threadWith,
   type ChannelFilter,
   type CommsPerson,
@@ -72,7 +73,7 @@ export interface OpenConversationOptions {
 export function useOpenConversation({
   directory, items, hits, tab, channel, selectedId, onSelectId, openFirst,
 }: OpenConversationOptions) {
-  const { everyone } = directory;
+  const { everyone, group } = directory;
   const lastView = useRef<OpenView | null>(null);
   const lastHeld = useRef<Held | null>(null);
 
@@ -80,11 +81,11 @@ export function useOpenConversation({
     (hit: PersonHit, from: PeopleTab = tab, on: ChannelFilter = channel): Held | null => {
       const threads = buildThreads(hit.person, items);
       const found = hit.found ? threadWith(threads, hit.found.itemId) : null;
-      const thread = found ?? threadToOpen(threads, from, on);
+      const thread = found ?? threadToOpen(threadsIn(group, hit.person, threads), from, on);
       if (!thread) return null;
       return heldOf(hit.person, thread, found && hit.found ? hit.found.itemId : threadItemId(thread, from));
     },
-    [items, tab, channel]
+    [items, tab, channel, group]
   );
   const heldFromItem = useCallback(
     (itemId: string): Held | null => {
@@ -176,7 +177,7 @@ export function useOpenConversation({
     [view, report]
   );
   /**
-   * After another tab, channel or workspace was picked: keeps the person when they are in the list,
+   * After another tab, channel or group was picked: keeps the person when they are in the list,
    * and turns to the conversation that puts them there.
    */
   const settleIn = useCallback(
@@ -184,7 +185,7 @@ export function useOpenConversation({
       const same = view && list.find(({ person }) => person.id === view.person.id);
       if (same) {
         const { channelGroup, drafts, next } = view.thread;
-        const fits = (on === 'all' || channelGroup === on) &&
+        const fits = (on === 'all' || channelGroup === on) && threadsIn(group, view.person, view.threads).includes(view.thread) &&
           (from === 'all' || (from === 'drafts' ? drafts.length > 0 : next === 'you'));
         const turned = fits ? null : heldFromHit(same, from, on);
         if (!turned) return;
@@ -195,7 +196,7 @@ export function useOpenConversation({
       setHeld(openFirst && list[0] ? heldFromHit(list[0], from, on) : null);
       report(null);
     },
-    [view, openFirst, heldFromHit, report]
+    [view, group, openFirst, heldFromHit, report]
   );
   const close = useCallback(() => {
     setHeld(null);

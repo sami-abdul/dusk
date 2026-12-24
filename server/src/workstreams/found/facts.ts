@@ -22,7 +22,8 @@ export interface WorkFacts {
   workspaces: WorkspaceDefinition[];
   /** The person wrote those. The ones of a fresh copy say nothing of their work. */
   ownWorkspaces: boolean;
-  me: { names: readonly string[]; logins: readonly string[] };
+  /** `isUnsure` while GitHub was never asked for the login. The owner of any repository can be the person then. */
+  me: { names: readonly string[]; logins: readonly string[]; isUnsure?: boolean };
   machines: readonly MachineWork[];
   board: readonly BoardRow[];
   /** The keys of the tasks that are the person's own in the Inbox. */
@@ -110,6 +111,9 @@ export interface Thread extends Pick<WorkThread, 'title' | 'group' | 'pinned' | 
   pulls: Set<string>;
   /** How long the person kept coming back to it. */
   spanMs: number;
+  /** When the person last wrote in it. It is 0 when T3 does not say that it was them. */
+  wroteAt: number;
+  madeAt: number;
   movedAt: number;
 }
 
@@ -342,7 +346,7 @@ class Gathering {
       ref, title: thread.title, group: thread.group, pinned: thread.pinned, settled: thread.settled, running: thread.running, place: home,
       own: this.facts.started(thread) && (thread.source === null || thread.source === 'web' || thread.source === 'mobile'),
       handed: false, leader: null, followers: 0, start: at?.kind === 'repository' ? this.keepStart(at, start, moved) : null, tasks: new Set(), pulls: new Set(),
-      spanMs: created ? Math.max(0, said - created) : 0, movedAt: moved,
+      spanMs: created ? Math.max(0, said - created) : 0, wroteAt: thread.wrote ? said : 0, madeAt: created, movedAt: moved,
     };
     for (const [i, one] of thread.pulls.entries()) {
       const place = this.repository(one.repository);

@@ -5,7 +5,7 @@ import '../onboarding/onboarding.css';
 import { SectionLabel } from '@/components/SectionLabel';
 import { useAgainWhenBack } from '@/lib/away';
 import { connectorsApi } from '@/lib/connectors-api';
-import type { WorkspaceDefinition } from '@/lib/types';
+import { groupByNow, type Groups } from '@/lib/groups';
 import { NO_PICKS } from '../whatsapp/chat-picks';
 import { stateWords } from '../whatsapp/whatsapp-words';
 import './tool-rows.css';
@@ -19,9 +19,8 @@ import { useWhatsAppSlot } from './whatsapp-slot';
 export type AccountsApi = Pick<typeof connectorsApi, 'getOverview' | 'updateRouting' | 'deleteRemoteMcp' | 'revoke'>;
 
 export interface ConnectorsViewProps {
-  workspaces: WorkspaceDefinition[];
-  /** Workspaces of hidden contexts. They are not named, but an account may still go to one. */
-  hiddenWorkspaceIds?: readonly string[];
+  /** The groups of Workstreams. A hidden one is not named, but an account may still go to it. */
+  groups: Groups;
   /** The tool that a card or Search named. Its row opens, ready to connect, and the page brings it into view. */
   openTool?: string | null;
   /** Another number each time a tool is asked for, so that an open page goes to it as well. */
@@ -30,7 +29,7 @@ export interface ConnectorsViewProps {
   accountsApi?: AccountsApi;
 }
 
-/** Linear and Plane issues go to the workspace that claims their team or project, so there is nothing to choose. */
+/** Linear and Plane issues go to the group of their project, so there is nothing to choose. */
 const BY_THEIR_PROJECT: ReadonlySet<string> = new Set(['linear', 'plane']);
 const ASK_AGAIN_MS = 10_000;
 /** WhatsApp has no row on a computer that is no Mac, so the page says where it can be connected. */
@@ -81,8 +80,8 @@ function useAccounts(api: AccountsApi) {
 
   const say = (id: string, text: string) => setErrors((prev) => ({ ...prev, [id]: text }));
 
-  const choose = async (id: string, workspaceId: string) => {
-    const route: WorkspaceRoute = { mode: workspaceId ? 'selected' : 'all', workspaceIds: workspaceId ? [workspaceId] : [], updatedAt: null };
+  const choose = async (id: string, group: string) => {
+    const route: WorkspaceRoute = { mode: group ? 'selected' : 'all', workspaceIds: group ? [group] : [], updatedAt: null };
     const saving = id in last.current;
     last.current[id] = route;
     setPicked((prev) => ({ ...prev, [id]: route }));
@@ -125,49 +124,46 @@ function useAccounts(api: AccountsApi) {
   return { overview, picked, errors, choose, leftovers, removeLeftover };
 }
 
-/** Which workspace shows what comes in from one account. */
+/** Which group shows what comes in from one account. */
 function ShowsIn({
-  id, name, route, messages, usual, workspaces, hiddenIds, onChoose,
+  id, name, route, messages, usual, groups, onChoose,
 }: {
   id: string;
   name: string;
   route: WorkspaceRoute;
-  /** All messages of an account go to one workspace. Of its other items, each goes where it fits. */
+  /** All messages of an account go to one group. Of its other items, each goes where it fits. */
   messages: boolean;
-  /** Where messages go while nothing is chosen. */
-  usual: string | null;
-  workspaces: WorkspaceDefinition[];
-  hiddenIds: readonly string[];
-  onChoose: (workspaceId: string) => void;
+  /** Where messages go while nothing is chosen. Undefined when they stand in no group, so that only All shows them. */
+  usual: Groups['contexts'][number] | undefined;
+  groups: Groups;
+  onChoose: (group: string) => void;
 }) {
-  const label = (ws: string) => workspaces.find((known) => known.id === ws)?.label;
   // One that was removed since counts no more.
-  const picks = route.mode === 'selected' ? route.workspaceIds.filter((ws) => hiddenIds.includes(ws) || label(ws) !== undefined) : [];
-  const chosen = messages ? [picks[0] ?? usual].filter((ws) => ws !== null) : picks;
-  if (messages && chosen.length === 0) return null;
-  const names = chosen.flatMap((ws) => label(ws) ?? []);
+  const picks = route.mode === 'selected' ? [...new Set(route.workspaceIds.flatMap((one) => groupByNow(groups, one) ?? []))] : [];
+  const chosen = messages ? [picks[0] ?? usual].flatMap((group) => group ?? []) : picks;
+  const names = chosen.filter((group) => !group.hidden).map(({ label }) => label);
   const hidden = chosen.length - names.length;
   // Several were chosen on an older version of this page, or one that is hidden since.
   const kept = chosen.length > 1 || hidden > 0;
-  if (hidden > 0) names.push(`${hidden} hidden workspace${hidden === 1 ? '' : 's'}`);
-  const fits = 'the workspace that fits';
+  if (hidden > 0) names.push(`${hidden} hidden group${hidden === 1 ? '' : 's'}`);
+  const unchosen = messages ? 'All' : 'the group that fits';
   return (
     <label className="tool-shows">
       Shows in
       {/* The words are drawn in the row's own size, and the list box lies over them. */}
       <span className="tool-shows-pick">
-        <span aria-hidden="true">{listWords(names) || fits}</span>
+        <span aria-hidden="true">{listWords(names) || unchosen}</span>
         <ChevronDown aria-hidden="true" />
         <select
           aria-label={`${name} shows in`}
-          value={kept ? 'kept' : (chosen[0] ?? '')}
+          value={kept ? 'kept' : (chosen[0]?.contextId ?? '')}
           data-tool-shows={id}
           onChange={(event) => onChoose(event.target.value)}
         >
-          {!messages && <option value="">{fits}</option>}
-          {workspaces.map((ws) => (
-            <option key={ws.id} value={ws.id}>
-              {ws.label}
+          {!(messages && usual) && <option value="">{unchosen}</option>}
+          {groups.contexts.filter((group) => !group.hidden).map(({ contextId, label }) => (
+            <option key={contextId} value={contextId}>
+              {label}
             </option>
           ))}
           {kept && <option value="kept">{listWords(names)}</option>}
@@ -186,9 +182,9 @@ const Problem = ({ text }: { text?: string }) =>
 
 /**
  * Settings, Connectors: the same list of tools and the same scan as in setup. A connected tool also
- * says which workspace shows its items.
+ * says which group shows its items.
  */
-export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool = null, visit = 0, toolsApi, accountsApi = connectorsApi }: ConnectorsViewProps) {
+export function ConnectorsView({ groups, openTool = null, visit = 0, toolsApi, accountsApi = connectorsApi }: ConnectorsViewProps) {
   const tools = useTools({ api: toolsApi });
   const { overview, picked, errors, choose, leftovers, removeLeftover } = useAccounts(accountsApi);
   // Its row opens itself, because what to do about it stands in its panel.
@@ -206,7 +202,7 @@ export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool =
     if (service && toolWords(service, place).main?.press.kind === 'open' && !tools.row(openTool).open) tools.toggle(openTool);
   }, [openTool, place, tools, visit]);
 
-  const choice = workspaces.length + hiddenWorkspaceIds.length > 1;
+  const choice = groups.contexts.length > 1;
   return (
     <div data-connectors-view className="tools-page">
       <div className="tools-page-parts">
@@ -236,10 +232,9 @@ export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool =
                     name={name}
                     route={picked[id] ?? account.routing}
                     messages={account.category === 'client_and_team_comms'}
-                    usual={overview!.defaultWorkspaceId}
-                    workspaces={workspaces}
-                    hiddenIds={hiddenWorkspaceIds}
-                    onChoose={(workspaceId) => void choose(id, workspaceId)}
+                    usual={groups.contexts.find(({ workspaceIds }) => workspaceIds.includes(overview!.defaultWorkspaceId ?? ''))}
+                    groups={groups}
+                    onChoose={(group) => void choose(id, group)}
                   />
                   <Problem text={errors[id]} />
                 </>

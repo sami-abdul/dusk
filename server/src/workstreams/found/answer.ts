@@ -2,6 +2,7 @@ import { WORK_NAME_MAX } from '@dusk/shared/types';
 import { z } from 'zod';
 import { mayHold, ownerOf, type Place, type Thread, type Work, type WorkFacts } from './facts.js';
 import { foundKey, Groups, type SortedGroup } from './groups.js';
+import { joinPlaces } from './kept.js';
 import { namedInSettings } from './named.js';
 import { after, inside, isFolder, isPeriod, nameKey, partsOf, shown, tidy } from './names.js';
 import { isChanged, isOpen, LATELY, owning, type AskedRow, type AskedThing, type Numbered } from './question.js';
@@ -102,25 +103,18 @@ function respell(said: string, names: readonly string[]): string {
   return old ? said.split(' ').map((word, i) => (/\p{Lu}.*\p{Lu}/u.test(word) ? word : old[i])).join(' ') : said;
 }
 
-/** What a row is made of while it is put together. Unlike a row of the rules it can hold several parts of one project. */
+/** What a row is made of while it is put together. Unlike a row of the rules it can hold several parts of one project, and all of it beside them. */
 class Making {
   readonly threads = new Set<string>();
-  private readonly held = new Map<string, PlaceShare[]>();
+  private readonly held: PlaceShare[] = [];
 
   get places(): PlaceShare[] {
-    return [...this.held.values()].flat();
+    return joinPlaces(this.held);
   }
 
-  /** Adds a place or a part of it. All of it wins over its parts. */
-  live({ id, part, tasks = [], main, starts = [] }: PlaceShare) {
-    const known = this.held.get(id) ?? [];
-    const its = known.find((one) => !one.part || (one.part.by === part?.by && one.part.text === part.text));
-    const held: PlaceShare = its && (!its.part || part) ? its : { id, part };
-    if (held !== its) this.held.set(id, part ? [...known, held] : [held]);
-    if (held.part && tasks.length) held.tasks = [...new Set([...(held.tasks ?? []), ...tasks])];
-    if (main || known.some((one) => one.main)) held.main = true;
-    const all = new Set([...known.flatMap((one) => one.starts ?? []), ...starts]);
-    if (all.size) held.starts = [...all];
+  /** Adds a place or a part of it. A part says more than all of it does: that a title names the row, or that somebody picked these tasks. */
+  live(place: PlaceShare) {
+    this.held.push(place);
   }
 }
 
@@ -187,6 +181,8 @@ interface Unnamed {
   /** What it can be called, the best first. */
   names: readonly string[];
   isPlans: boolean;
+  /** Under the name that the person gave stands one that a plan gave. */
+  isPlansUnder?: boolean;
   /** The answer speaks of it. */
   isSaid: boolean;
 }
@@ -342,7 +338,7 @@ export class Answering {
 
   /** Whether anything is open in a row without what was taken out of it. */
   private isLeft(row: AskedRow, taken: { has: (ref: string) => boolean }): boolean {
-    return row.stream.places.some(({ part }) => part !== null) || [...this.openWith.get(row)!].some((ref) => !taken.has(ref ?? ''));
+    return row.stream.places.some(({ id, part }) => part !== null && !taken.has(id)) || [...this.openWith.get(row)!].some((ref) => !taken.has(ref ?? ''));
   }
 
   /** Whether something is a piece of work by itself. A place in which nothing is open is none. */
@@ -498,10 +494,12 @@ export class Answering {
       // What the plan called so the last time keeps that name, unless it is part of something larger now.
       const still = stillOf(its, thingsIn.get(target) ?? []);
       const isPlans = !isSettled && !still && said !== null;
+      // They can take their own name back, and then the one that a plan gave stands again.
+      const under = isSettled && this.stood && said !== null ? [respell(said, names)] : [];
       return {
         stream: { name: '', namedBy: 'rule', others: names, group, threads: [...making.threads].sort((a, b) => Number(threads.get(b)!.own) - Number(threads.get(a)!.own)), places: making.places },
         at, home, rows: its.map(({ stream }) => stream), isPlans, turn: isSettled ? 0 : still || (this.stood ? isPlans : !isPlans && its.length === 1) ? 1 : isPlans ? 2 : 3,
-        names: isPlans ? [respell(said, names), ...names] : still && !isSettled ? [still.stream.name, ...names] : names, isSaid: entries.has(target),
+        names: isPlans ? [respell(said, names), ...names] : still && !isSettled ? [still.stream.name, ...names] : [...names.slice(0, 1), ...under, ...names.slice(1)], isPlansUnder: under.length > 0, isSaid: entries.has(target),
       };
     });
     const standing = kept.map(({ stream, at }): Unnamed => ({ stream: { ...stream }, at, home: null, rows: [stream], names: [stream.name, ...stream.others], isPlans: false, isSaid: false, turn: this.rowOf.get(stream)?.settled.name ? 0 : 1 }));
@@ -562,14 +560,14 @@ export class Answering {
   /** Gives every row a name of its own. */
   private name(all: readonly Unnamed[]) {
     const taken = new Set<string>();
-    for (const { stream, names, turn, rows, isPlans } of [...all].sort((a, b) => a.turn - b.turn)) {
+    for (const { stream, names, turn, rows, isPlans, isPlansUnder } of [...all].sort((a, b) => a.turn - b.turn)) {
       const free = turn === 0 ? names[0] : names.find((name) => !taken.has(nameKey(name)));
       let name = free ?? `${this.groupNames.get(stream.group)} ${inside(names[0])}`.slice(0, WORK_NAME_MAX).trim();
       for (let i = 2; free === undefined && all.some((one) => one.stream.name.toLowerCase() === name.toLowerCase()); i++) name = `${names[0].slice(0, WORK_NAME_MAX - 4)} ${i}`;
       taken.add(nameKey(name));
       stream.name = name;
       stream.others = names.filter((one) => nameKey(one) !== nameKey(name));
-      stream.namedBy = isPlans && name === names[0] ? 'plan' : rows.find((row) => row.name === name)?.namedBy ?? 'rule';
+      stream.namedBy = isPlansUnder || (isPlans && name === names[0]) ? 'plan' : rows.find((row) => row.name === name)?.namedBy ?? 'rule';
     }
   }
 

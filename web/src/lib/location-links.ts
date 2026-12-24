@@ -16,7 +16,7 @@ export const SETTINGS_PARTS = {
   setup: 'data-onb-settings',
   alerts: 'data-settings-alerts',
   'signed-in': 'data-settings-signed-in',
-  workspaces: 'data-context-visibility',
+  groups: 'data-context-visibility',
   tidying: 'data-settings-tidying',
   'tidying-plan': 'data-tidying-plan',
   rules: 'data-settings-rules',

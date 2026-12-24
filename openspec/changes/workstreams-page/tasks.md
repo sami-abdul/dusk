@@ -9,19 +9,22 @@
 
 ## 2. In order
 
-- [ ] 2.1 Menu, right-click and keys for rename, pin, hide, move and merge, with the group beside every name to pick
-- [ ] 2.2 Move a repository or project, or make it a workstream of its own
-- [ ] 2.3 Groups: rename, hide, new
-- [ ] 2.4 Shown at once, taken back when refused, Undo in the note
-- [ ] 2.5 Dragging a workstream onto a group and a repository onto a workstream
+- [x] 2.1 Menu, right-click, long press and keys for rename, pin, move, merge and dismiss, with the group beside every name to pick
+- [x] 2.2 Move a repository or project, or make it a workstream of its own
+- [x] 2.3 Groups: a panel of their own, rename, hide, new
+- [x] 2.4 Shown at once, taken back when refused, Undo in the note
+- [x] 2.5 Dragging a workstream onto a group and a repository onto a workstream
+- [x] 2.6 Context of a workstream and of a group: saved on leaving, never lost, two windows, found by the search
+- [x] 2.7 Dismiss with its three reasons, the next row chosen, and the list of dismissed ones at the foot
 
 ## 3. Every state
 
 - [ ] 3.1 Sorting, no plan, failed, a machine that is missing, a tool that waits for a sign-in, nothing yet, first look, no answer from the server
-- [ ] 3.2 Hidden workstreams and groups
+- [x] 3.2 Hidden groups at the foot, with the way back
 
 ## 4. Around it
 
-- [ ] 4.1 Shortcut guide, `docs/shortcuts.md`, `docs/features.md`, loading skeleton, smoke test, capture script, `DESIGN.md`
-- [ ] 4.2 Looked at in a browser at 1440, 1100, 768 and 390 pixels, light and dark, by keyboard and by touch, in every state
-- [ ] 4.3 The older board, its filters and its workspace menu leave, with their tests
+- [x] 4.1 Shortcut guide and `docs/shortcuts.md`
+- [ ] 4.2 `docs/features.md`, loading skeleton, smoke test, capture script, `DESIGN.md`
+- [ ] 4.3 Looked at in a browser at 1440, 1100, 768 and 390 pixels, light and dark, by keyboard and by touch, in every state
+- [ ] 4.4 The older board, its filters and its workspace menu leave, with their tests

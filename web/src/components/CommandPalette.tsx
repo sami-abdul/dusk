@@ -1,4 +1,4 @@
-import { BRAND, getActionableHealthSummary, isPutAway, OFFERED_TOOLS, sortOpenCards, THREAD_STATES } from '@dusk/shared';
+import { BRAND, getActionableHealthSummary, inGroup, isPutAway, OFFERED_TOOLS, sortOpenCards, THREAD_STATES, type Grouped } from '@dusk/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -36,6 +36,7 @@ import { formatRelativeTime } from '@/lib/api';
 import { cardHeadline, cardSource, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardText, issuesOf } from '@/lib/card-search';
 import type { Source } from '@/lib/environments-api';
+import { groupNamer } from '@/lib/groups';
 import type { SettingsPlace } from '@/lib/location-links';
 import { spring } from '@/lib/springs';
 import { themeWords } from '@/lib/theme';
@@ -66,8 +67,8 @@ interface Place<To> {
 const SCREENS: (Place<'inbox' | 'workstreams' | 'comms' | 'health'> & { icon: typeof Inbox })[] = [
   { to: 'inbox', label: 'Needs you', line: 'The cards that wait for your answer', names: ['inbox'], about: 'cards', icon: Inbox },
   {
-    to: 'workstreams', label: 'Workstreams', line: 'Browse issues from your trackers and pull request reviews', names: [],
-    about: 'plane linear issues reviews', icon: Activity,
+    to: 'workstreams', label: 'Workstreams', line: 'What you work on, and where it stands', names: [],
+    about: 'plane linear issues tasks projects pull requests reviews', icon: Activity,
   },
   { to: 'comms', label: 'Comms', line: 'The people who wrote to you, and your drafts', names: ['messages'], about: 'people mail drafts', icon: MessageSquare },
   { to: 'health', label: 'Health', line: 'How your machines, tools and plans are doing', names: [], about: 'status checks plans usage limits', icon: Server },
@@ -77,7 +78,7 @@ const SCREENS: (Place<'inbox' | 'workstreams' | 'comms' | 'health'> & { icon: ty
 const SETTINGS_PLACES: Place<SettingsPlace>[] = [
   { to: 'alerts', label: 'Alerts', line: 'Where and when you are alerted, and the quiet hours', names: ['notifications', 'quiet hours'], about: 'push' },
   { to: 'signed-in', label: 'Phones and browsers', line: 'Add a phone, or sign one out', names: ['browsers', 'devices'], about: 'signed in out' },
-  { to: 'workspaces', label: 'Workspaces', line: 'Which ones you see', names: ['contexts'], about: 'show hide' },
+  { to: 'groups', label: 'Groups', line: 'Which ones you see', names: ['workspaces', 'contexts'], about: 'show hide' },
   {
     to: 'tidying', label: 'Tidying', line: 'What clears your inbox by itself, how often and with which plan', names: ['automation'],
     about: 'plan schedule cleanup reconcile maintenance',
@@ -309,7 +310,7 @@ export function CommandPalette({
       id: 'act_settings',
       group: 'Screen',
       label: 'Settings',
-      sublabel: 'Alerts, your phone, workspaces, and the plan that tidies your inbox',
+      sublabel: 'Alerts, your phone, groups, and the plan that tidies your inbox',
       icon: Settings,
       onSelect: pick(() => onOpenSettings('general')),
     });
@@ -330,23 +331,18 @@ export function CommandPalette({
       }
     }
 
-    const wsLabels = new Map(snapshot.workspaces.map((ws) => [ws.id, ws.label]));
-    const wsName = (ws: string) => wsLabels.get(ws) ?? ws;
+    const nameOf = groupNamer(snapshot);
     const trackerById = new Map(snapshot.trackers.map((t) => [t.id, t]));
-    const inScope = (ws: string) => workspaceFilter === 'all' || ws === workspaceFilter;
-    const withWsLabel = (ws: string, sublabel: string) => {
-      if (workspaceFilter !== 'all' && ws !== workspaceFilter) {
-        return `${wsName(ws)} · ${sublabel}`;
-      }
-      return sublabel;
-    };
+    const here = (row: Grouped) => inGroup(row, workspaceFilter);
+    /** What the filter leaves out is found too, and says where it stands. */
+    const withGroup = (row: Grouped, sublabel: string) => [here(row) ? null : nameOf(row), sublabel].filter(Boolean).join(' · ');
 
     const cardsThatAre = (...states: CardStatus[]) => snapshot.cards.filter((c) =>
-      states.includes(c.status) && (!q || cardText(c, trackerById, wsName(c.workspace)).includes(q)));
+      states.includes(c.status) && (!q || cardText(c, trackerById, nameOf(c)).includes(q)));
     const hasItInItsName = (c: InboxCard) => `${cardHeadline(c)} ${c.threadTitle ?? ''}`.toLowerCase().includes(q);
     const hitsOf = (cards: InboxCard[]): PaletteResult[] => {
-      // First those of the workspace on the screen, and of these the ones that have the words in their name.
-      const rank = (c: InboxCard) => (inScope(c.workspace) ? 0 : 2) + (hasItInItsName(c) ? 0 : 1);
+      // First those of the group on the screen, and of these the ones that have the words in their name.
+      const rank = (c: InboxCard) => (here(c) ? 0 : 2) + (hasItInItsName(c) ? 0 : 1);
       return cards
         .sort((a, b) => rank(a) - rank(b))
         .map((c) => {
@@ -357,7 +353,7 @@ export function CommandPalette({
             id: c.id,
             ...CARD_PLACE[c.status],
             label: cardHeadline(c),
-            sublabel: withWsLabel(c.workspace, issue ? `${issue.issueKey} · ${issue.title}` : cardSource(c)),
+            sublabel: withGroup(c, issue ? `${issue.issueKey} · ${issue.title}` : cardSource(c)),
             urgency: c.status === 'open' ? getUrgencyLevel(c) : undefined,
             onSelect: pick(() => onSelectCard(c.id)),
           };
@@ -366,17 +362,17 @@ export function CommandPalette({
 
     const threads: PaletteResult[] = [];
     const orderedWorkstreams = [
-      ...snapshot.workstreams.filter((w) => inScope(w.workspace)),
-      ...snapshot.workstreams.filter((w) => !inScope(w.workspace)),
+      ...snapshot.workstreams.filter(here),
+      ...snapshot.workstreams.filter((w) => !here(w)),
     ];
     for (const w of orderedWorkstreams) {
       const { environmentName: machine, stale } = w as Partial<Source>;
-      if (!q || `${w.title} ${w.activeProvider} ${w.activeModel} ${machine ?? ''} ${wsName(w.workspace)}`.toLowerCase().includes(q)) {
+      if (!q || `${w.title} ${w.activeProvider} ${w.activeModel} ${machine ?? ''} ${nameOf(w) ?? ''}`.toLowerCase().includes(q)) {
         threads.push({
           id: w.id,
           group: 'Thread',
           label: w.title,
-          sublabel: withWsLabel(w.workspace, [
+          sublabel: withGroup(w, [
             machine, stale ? 'Out of date' : THREAD_STATES[w.status], w.lastActivityAt && formatRelativeTime(w.lastActivityAt),
           ].filter(Boolean).join(' · ')),
           icon: Activity,
@@ -393,17 +389,17 @@ export function CommandPalette({
       conversations.flatMap(({ archived, itemId }) => (archived ? [] : [itemId]))));
     const activeComms = snapshot.comms.filter((x) => x.state !== 'archived' || (!isPutAway(x) && (!listed || listed.has(x.id))));
     const orderedComms = [
-      ...activeComms.filter((cm) => inScope(cm.workspace)),
-      ...activeComms.filter((cm) => !inScope(cm.workspace)),
+      ...activeComms.filter(here),
+      ...activeComms.filter((cm) => !here(cm)),
     ];
     for (const cm of orderedComms) {
-      const hay = `${cm.contact} ${cm.subject ?? ''} ${cm.preview} ${cm.channel} ${wsName(cm.workspace)}`.toLowerCase();
+      const hay = `${cm.contact} ${cm.subject ?? ''} ${cm.preview} ${cm.channel} ${nameOf(cm) ?? ''}`.toLowerCase();
       if (!q || hay.includes(q)) {
         messages.push({
           id: cm.id,
           group: cm.channel,
           label: cm.contact,
-          sublabel: withWsLabel(cm.workspace, cm.preview),
+          sublabel: withGroup(cm, cm.preview),
           icon: MessageSquare,
           onSelect: pick(() => onSelectComms(cm.id)),
         });
