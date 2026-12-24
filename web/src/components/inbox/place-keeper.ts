@@ -11,6 +11,28 @@ export function fieldIn(view: Element): Element | null {
 export const footIn = (view: HTMLElement, row: Element): number =>
   row.getBoundingClientRect().bottom - view.getBoundingClientRect().top + view.scrollTop;
 
+/** The letters and digits of a text, because its marks and spaces are drawn another way than they are written. */
+const lettersOf = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+/** A headline can be cut, and this much of it still says which words it was. */
+const ENOUGH = 48;
+const BLOCKS = 'p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote';
+
+/** The last part of a message that says these words, because an agent asks at the end. Null when none does. */
+export function partThatSays<T extends { textContent: string | null }>(parts: readonly T[], words: string): T | null {
+  const sought = lettersOf(words).slice(0, ENOUGH);
+  return sought === '' ? null : parts.findLast(({ textContent }) => lettersOf(textContent ?? '').includes(sought)) ?? null;
+}
+
+/**
+ * What a person has to see of an ask before they can answer it: what can be pressed, or else the words of the question.
+ * Null when neither is found, and then the end of the ask says it best.
+ */
+export function whatIsAsked(ask: Element, answers: HTMLElement | null, words: string): Element | null {
+  if (answers && answers.offsetHeight > 0) return answers;
+  return ask.querySelector('[data-question-form], [data-sign-in], [data-runtime-request], [data-tracker-triage]')
+    ?? partThatSays([...ask.querySelectorAll(BLOCKS)], words);
+}
+
 /**
  * Keeps the field that a person types in where it stands in the view, whatever joins or grows above it:
  * the rest of the conversation, the full text of a long question, a picture.
