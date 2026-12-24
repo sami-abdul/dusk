@@ -1,19 +1,24 @@
 import { act, Children, isValidElement, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import type { MachineHealth } from '@dusk/shared';
+import type { ModelEffortPickerProps } from '@/components/composer/ModelEffortPicker';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import {
-  clearNewWorkstreamDraft, clearPendingWorkstreamLaunch, NewWorkstreamModal, resetNewWorkstreamLaunchTrackerForTest,
-} from '@/components/NewWorkstreamModal';
+import { clearDraft, forgetPendingStart, forgetRunningForTest, pendingStart, readDraft } from '@/components/new-thread/starts';
+import { NewWorkstreamModal } from '@/components/NewWorkstreamModal';
+import { planWith } from '@/components/onboarding/__tests__/fixtures';
 import { ApiError } from '@/lib/api';
+import { FluidProvider } from '@/lib/fluid-provider';
 import { pr11Api } from '@/lib/pr11-api';
+import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import type { DashboardSnapshot } from '@/lib/types';
 
-const voice = vi.hoisted(() => ({ say: (_words: string) => {} }));
+const voice = vi.hoisted(() => ({ say: (_words: string) => {}, recording: false }));
 vi.mock('@/hooks/useVoiceRecorder', () => ({
   useVoiceRecorder: (onTranscript: (words: string) => void) => {
     voice.say = onTranscript;
-    return { recording: false, transcribing: false, error: null, start: async () => {}, stop: () => {} };
+    return { recording: voice.recording, transcribing: false, error: null, start: async () => {}, stop: () => {}, clearError: () => {} };
   },
 }));
 
@@ -32,7 +37,7 @@ let root: Root;
 let tree: ReactNode;
 let setOpen: (open: boolean) => void;
 let setFilter: (workspace: string) => void;
-let send: (next: DashboardSnapshot) => void;
+let receive: (next: DashboardSnapshot) => void;
 let keys: Set<(event: { key: string; preventDefault(): void }) => void>;
 
 function find(match: (props: Props, type: unknown) => boolean, node: ReactNode = tree): Props | undefined {
@@ -47,11 +52,29 @@ function find(match: (props: Props, type: unknown) => boolean, node: ReactNode =
 const field = (id: string) => find((p) => p.id === id);
 const press = (props: Props | undefined) => act(async () => { (props!.onClick as (e: object) => void)({ stopPropagation() {} }); });
 const type = (id: string, value: string) => act(async () => { (field(id)!.onChange as (e: object) => void)({ target: { value } }); });
-const button = (label: string) => find((p, tag) => tag === 'button' && p.children === label);
+const button = (label: string) => find((p) => Boolean(p.onClick) && Children.toArray(p.children).includes(label));
+const submit = () => act(async () => { (find((_p, tag) => tag === 'form')!.onSubmit as (e: object) => void)({ preventDefault() {} }); });
+const close = () => press(button('Close'));
 const reopen = () => act(async () => setOpen(true));
+const beside = () => find((p) => String(p.className).startsWith('fixed inset-0'))!;
+
+async function show() {
+  function Harness() {
+    const [open, change] = useState(true);
+    const [workspaceFilter, filter] = useState('all');
+    const [latest, next] = useState(snapshot);
+    setOpen = change;
+    setFilter = filter;
+    receive = next;
+    tree = NewWorkstreamModal({ open, snapshot: latest, workspaceFilter, onClose: () => change(false), onSnapshot: () => {} });
+    return null;
+  }
+  root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+  await act(async () => root.render(<Harness />));
+}
 
 beforeEach(async () => {
-  const stored = new Map<string, string>();
+  const [stored, local] = [new Map<string, string>(), new Map<string, string>()];
   keys = new Set();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('window', {
@@ -63,46 +86,52 @@ beforeEach(async () => {
       setItem: (key: string, value: string) => { stored.set(key, value); },
       removeItem: (key: string) => { stored.delete(key); },
     },
+    localStorage: {
+      getItem: (key: string) => local.get(key) ?? null,
+      setItem: (key: string, value: string) => { local.set(key, value); },
+    },
+    location: { hostname: 'localhost' },
     addEventListener: (name: string, listener: never) => { if (name === 'keydown') keys.add(listener); },
     removeEventListener: (_name: string, listener: never) => { keys.delete(listener); },
   });
-  vi.spyOn(toast, 'success').mockReturnValue('ok');
-  for (const workspace of ['all', 'work', 'home']) clearNewWorkstreamDraft(workspace);
-  clearPendingWorkstreamLaunch();
-  resetNewWorkstreamLaunchTrackerForTest();
-
-  function Harness() {
-    const [open, change] = useState(true);
-    const [workspaceFilter, filter] = useState('all');
-    const [latest, receive] = useState(snapshot);
-    setOpen = change;
-    setFilter = filter;
-    send = receive;
-    tree = NewWorkstreamModal({ open, snapshot: latest, workspaceFilter, onClose: () => change(false), onSnapshot: () => {} });
-    return null;
-  }
-  root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
-  await act(async () => root.render(<Harness />));
+  for (const kind of ['success', 'info', 'warning', 'error'] as const) vi.spyOn(toast, kind).mockReturnValue('shown');
+  vi.spyOn(pr11Api, 'getPlanRooms').mockResolvedValue({});
+  for (const workspace of ['all', 'work', 'home']) clearDraft(workspace);
+  forgetPendingStart();
+  forgetRunningForTest();
+  voice.recording = false;
+  await show();
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
+/** The pointer goes down on one element and comes up on another. */
+function pointer(down: object, up: object) {
+  const itself = {};
+  const { onPointerDown, onClick } = beside() as Record<string, (e: object) => void>;
+  return act(async () => {
+    onPointerDown({ target: 'inside' in down ? {} : itself, currentTarget: itself });
+    onClick({ target: 'inside' in up ? {} : itself, currentTarget: itself });
+  });
+}
+
 describe('the new thread window', () => {
   it.each([
     ['Escape', () => act(async () => { for (const listener of keys) listener({ key: 'Escape', preventDefault() {} }); })],
-    ['Close', () => press(button('Close'))],
-    ['the cross', () => press(find((p) => p['aria-label'] === 'Close modal'))],
-    ['a press beside it', () => press(find((p) => String(p.className).startsWith('fixed inset-0')))],
-  ])('keeps what was typed and chosen when %s closes it', async (_name, close) => {
+    ['Close', close],
+    ['the cross', () => press(find((p) => p['aria-label'] === 'Close'))],
+    ['a press beside it', () => pointer({}, {})],
+  ])('keeps what was typed and chosen when %s closes it', async (_name, leave) => {
     await type('nw-project', 'p-app');
     await type('nw-title', 'Winter sale');
     await type('nw-message', 'Build the winter sale page.');
     await act(async () => { (find((p) => p.type === 'checkbox')!.onChange as (e: object) => void)({ target: { checked: true } }); });
     await type('nw-branch', 'feat/winter-sale');
-    await close();
+    await leave();
     expect(field('nw-message')).toBeUndefined();
 
     await reopen();
@@ -112,25 +141,34 @@ describe('the new thread window', () => {
     expect(field('nw-branch')?.value).toBe('feat/winter-sale');
   });
 
+  it('stays open when a drag that marks text ends beside it, and for a press inside', async () => {
+    await type('nw-message', 'Build the winter sale page.');
+    await pointer({ inside: true }, {});
+    await pointer({}, { inside: true });
+    expect(field('nw-message')?.value).toBe('Build the winter sale page.');
+  });
+
   it('keeps the form and its text while the app names no project for a moment', async () => {
     await type('nw-project', 'p-app');
     await type('nw-message', 'Build the winter sale page.');
-    await act(async () => send({ ...snapshot, projects: [] }));
+    await act(async () => receive({ ...snapshot, projects: [] }));
     expect(field('nw-message')?.value).toBe('Build the winter sale page.');
     expect(field('nw-project')?.value).toBe('p-app');
   });
 
   it('is empty again once the thread started', async () => {
     vi.spyOn(pr11Api, 'startThreadWithEffort').mockResolvedValue({ ok: true, threadId: 'th-1', threadLink: null, snapshot });
+    await type('nw-project', 'p-app');
     await type('nw-message', 'Build the winter sale page.');
-    await act(async () => { (find((_p, tag) => tag === 'form')!.onSubmit as (e: object) => void)({ preventDefault() {} }); });
+    await submit();
     expect(field('nw-message')).toBeUndefined();
     await reopen();
     expect(field('nw-message')?.value).toBe('');
+    expect(field('nw-project')?.value).toBe('p-app');
   });
 
   it('empties the text with one press and brings it back with Undo, with the text typed since', async () => {
-    const notices = vi.spyOn(toast, 'info');
+    const notices = vi.mocked(toast.info);
     expect(button('Clear text')).toBeUndefined();
     await type('nw-project', 'p-app');
     await type('nw-title', 'Winter sale');
@@ -143,7 +181,7 @@ describe('the new thread window', () => {
     expect(notices).toHaveBeenCalledWith('Text cleared', expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) }));
     const undo = (notices.mock.calls[0][1] as unknown as { action: { onAction: () => void } }).action.onAction;
 
-    await press(button('Close'));
+    await close();
     await reopen();
     expect(field('nw-message')?.value).toBe('');
     await type('nw-message', 'And a banner.');
@@ -153,7 +191,7 @@ describe('the new thread window', () => {
   });
 
   it('Undo keeps a title typed since, and leaves out text that is being sent', async () => {
-    const notices = vi.spyOn(toast, 'info');
+    const notices = vi.mocked(toast.info);
     const undo = () => act(async () => (notices.mock.lastCall![1] as unknown as { action: { onAction: () => void } }).action.onAction());
     await type('nw-message', 'Build the winter sale page.');
     await press(button('Clear text'));
@@ -171,45 +209,45 @@ describe('the new thread window', () => {
     let started = (_result: Awaited<ReturnType<typeof pr11Api.startThreadWithEffort>>) => {};
     vi.spyOn(pr11Api, 'startThreadWithEffort').mockReturnValue(new Promise((resolve) => { started = resolve; }));
     await press(button('Clear text'));
+    await type('nw-project', 'p-site');
     await type('nw-message', 'Fix the footer.');
-    await act(async () => { (find((_p, tag) => tag === 'form')!.onSubmit as (e: object) => void)({ preventDefault() {} }); });
+    await submit();
     await undo();
     await act(async () => started({ ok: true, threadId: 'th-1', threadLink: null, snapshot }));
     await reopen();
     expect(field('nw-message')?.value).toBe('Build the winter sale page.\n\nBanner');
   });
 
-  const submit = () => act(async () => { (find((_p, tag) => tag === 'form')!.onSubmit as (e: object) => void)({ preventDefault() {} }); });
   const refused = () => new ApiError('Refused', 400, true, true);
 
   it('a launch refused while another workspace is in view leaves the text kept there', async () => {
     let refuse = (_error: unknown) => {};
-    vi.spyOn(toast, 'error').mockReturnValue('no');
     vi.spyOn(pr11Api, 'startThreadWithEffort').mockReturnValue(new Promise((_resolve, reject) => { refuse = reject; }));
-    await press(button('Close'));
+    await close();
     await act(async () => setFilter('home'));
     await reopen();
     await type('nw-message', 'Paint the fence.');
-    await press(button('Close'));
+    await close();
     await act(async () => setFilter('all'));
     await reopen();
+    await type('nw-project', 'p-site');
     await type('nw-message', 'Build the winter sale page.');
     await submit();
-    await press(button('Close'));
+    await close();
     await act(async () => setFilter('home'));
     await reopen();
     await act(async () => refuse(refused()));
     expect(field('nw-message')?.value).toBe('Build the winter sale page.');
-    await press(button('Close'));
+    await close();
     await reopen();
     expect(field('nw-message')?.value).toBe('Paint the fence.');
   });
 
   it('Undo during a launch that is then refused keeps both texts', async () => {
     let refuse = (_error: unknown) => {};
-    const notices = vi.spyOn(toast, 'info');
-    vi.spyOn(toast, 'error').mockReturnValue('no');
+    const notices = vi.mocked(toast.info);
     vi.spyOn(pr11Api, 'startThreadWithEffort').mockReturnValue(new Promise((_resolve, reject) => { refuse = reject; }));
+    await type('nw-project', 'p-site');
     await type('nw-message', 'Build the winter sale page.');
     await press(button('Clear text'));
     await type('nw-message', 'Fix the footer.');
@@ -220,7 +258,7 @@ describe('the new thread window', () => {
   });
 
   it('Undo keeps the project chosen since', async () => {
-    const notices = vi.spyOn(toast, 'info');
+    const notices = vi.mocked(toast.info);
     await type('nw-message', 'Build the winter sale page.');
     await press(button('Clear text'));
     await type('nw-project', 'p-app');
@@ -230,28 +268,28 @@ describe('the new thread window', () => {
   });
 
   it('files the words of a recording where it started, with the choices made there', async () => {
-    const dictate = () => press(find((p, tag) => tag === 'button' && Children.toArray(p.children as ReactNode).includes('Dictate')));
+    const dictate = () => press(button('Dictate'));
     await type('nw-project', 'p-app');
     await dictate();
-    await press(button('Close'));
+    await close();
     await act(async () => setFilter('home'));
     await act(async () => voice.say('Use the blue banner.'));
     await reopen();
     expect(field('nw-message')?.value).toBe('');
 
-    await press(button('Close'));
+    await close();
     await act(async () => setFilter('all'));
     await reopen();
     expect(field('nw-message')?.value).toBe('Use the blue banner.');
     expect(field('nw-project')?.value).toBe('p-app');
 
     await dictate();
-    await press(button('Close'));
+    await close();
     await act(async () => setFilter('home'));
     await reopen();
     await act(async () => voice.say('And a footer.'));
     expect(field('nw-message')?.value).toBe('');
-    await press(button('Close'));
+    await close();
     await act(async () => setFilter('all'));
     await reopen();
     expect(field('nw-message')?.value).toBe('Use the blue banner. And a footer.');
@@ -259,9 +297,319 @@ describe('the new thread window', () => {
 
   it('keeps the words of a recording that the closing of the window ended', async () => {
     await type('nw-message', 'Build the winter sale page.');
-    await press(button('Close'));
+    await close();
     await act(async () => voice.say('Use the blue banner.'));
     await reopen();
     expect(field('nw-message')?.value).toBe('Build the winter sale page. Use the blue banner.');
+  });
+});
+
+const machine = (id: string, name: string, more: Partial<MachineHealth> = {}) => ({
+  id, name, kind: 'local', thisDevice: id === 'env-laptop', state: 'connected', route: 'local', reason: null, silent: false,
+  lastSuccessAt: '2026-12-24T08:00:00.000Z', ...more,
+}) as MachineHealth;
+const model = (id: string, label: string) => ({
+  id, label, options: [{ id: 'effort', label: 'Effort', defaultValue: 'high', choices: [{ value: 'high', label: 'High' }, { value: 'max', label: 'Max' }] }],
+});
+const plans: Record<string, ProviderCatalogEntry[]> = {
+  'env-laptop': [{ providerId: 'claude_laptop', label: 'Laptop Claude', provider: 'claudeAgent', status: 'ok', models: [model('claude-opus-5-5', 'Claude Opus 5.5')] }],
+  'env-studio': [
+    { providerId: 'claude_studio', label: 'Studio Claude', provider: 'claudeAgent', status: 'ok', models: [model('claude-opus-5-5', 'Claude Opus 5.5')] },
+    { providerId: 'codex_studio', label: 'Studio Codex', provider: 'codex', status: 'ok', models: [model('gpt-6-codex', 'GPT-6 Codex')] },
+  ],
+};
+const onLaptop = {
+  id: 'p-site', title: 'Northwind site', workspace: 'work', environmentId: 'env-laptop', worktree: false,
+  defaultProvider: 'claude_laptop', defaultModel: 'claude-opus-5-5', defaultOptions: { effort: 'high' },
+};
+const onStudio = {
+  id: 'p-app', title: 'Northwind app', workspace: 'work', environmentId: 'env-studio', worktree: true,
+  defaultProvider: 'claude_studio', defaultModel: 'claude-opus-5-5', defaultOptions: { effort: 'max' },
+};
+/** The app as it stands with these machines in Connections. */
+const connected = (machines: MachineHealth[], projects: object[] = [onLaptop, onStudio]) => ({
+  ...snapshot, projects, t3: { state: 'connected', otherProfile: false, machines },
+}) as unknown as DashboardSnapshot;
+const [laptop, studio] = [machine('env-laptop', 'Laptop'), machine('env-studio', 'Studio')];
+
+const picker = () => find((p) => 't3Default' in p) as unknown as ModelEffortPickerProps;
+const startButton = () => find((p) => p.type === 'submit')!;
+const mark = (name: string) => find((p) => p[name] !== undefined);
+/** What a person reads in the window. */
+const words = () => renderToStaticMarkup(<FluidProvider>{tree}</FluidProvider>)
+  .replace(/<[^>]+>/g, ' ').replaceAll('&#x27;', "'").replace(/\s+/g, ' ');
+
+type Answer = Awaited<ReturnType<typeof pr11Api.startThreadWithEffort>>;
+const started: Answer = { ok: true, threadId: 'th-1', threadLink: 't3-thread://v2/env-studio/th-1', linkOut: 'web', snapshot };
+/** Dusk's own answer to a start that went wrong. */
+function failed(status: number, message: string, more: { mayHaveArrived?: boolean; before?: boolean } = {}) {
+  const error = new ApiError(message, status, true, more.before);
+  error.outcome = { repeat: status === 503, mayHaveArrived: more.mayHaveArrived ?? false };
+  return error;
+}
+
+describe('a new thread on a machine', () => {
+  let starts: MockInstance<typeof pr11Api.startThreadWithEffort>;
+  const sent = (index: number) => starts.mock.calls[index][0];
+  const writeFor = async (project: string, message = 'Build the winter sale page.') => {
+    if (field('nw-project')?.value !== project) await type('nw-project', project);
+    await type('nw-message', message);
+  };
+  /** Opens the page again: what it held in its own memory is gone. */
+  const loadAgain = async () => {
+    await act(async () => root.unmount());
+    forgetRunningForTest();
+    await show();
+    await act(async () => receive(connected([laptop, studio])));
+  };
+
+  beforeEach(async () => {
+    starts = vi.spyOn(pr11Api, 'startThreadWithEffort').mockResolvedValue(started);
+    vi.spyOn(pr11Api, 'getProviderCatalog').mockImplementation(async (id) => plans[id!] ?? []);
+    await act(async () => receive(connected([laptop, studio])));
+  });
+
+  it('starts where, and with the plan, that is picked', async () => {
+    expect(field('nw-project')?.value).toBe('');
+    await type('nw-machine', 'env-studio');
+    expect(field('nw-project')?.value).toBe('p-app');
+    expect(picker().entries.map(({ label }) => label)).toEqual(['Studio Claude', 'Studio Codex']);
+    await act(async () => picker().onSelect({ providerId: 'codex_studio', model: 'gpt-6-codex', effort: 'high', effortOptionId: 'effort' }));
+    await type('nw-message', '  Build the winter sale page.  ');
+    await submit();
+    expect(starts).toHaveBeenCalledTimes(1);
+    expect(sent(0)).toEqual({
+      environmentId: 'env-studio', projectId: 'p-app', message: 'Build the winter sale page.', title: undefined,
+      clientRequestId: expect.stringMatching(/^ws-/), provider: 'codex_studio', model: 'gpt-6-codex', effort: 'high', effortOptionId: 'effort',
+      worktree: 'HEAD', branch: undefined,
+    });
+    expect(field('nw-message')).toBeUndefined();
+    expect(toast.success).toHaveBeenCalledWith('Thread started', expect.objectContaining({ description: 'Northwind app on Studio' }));
+  });
+
+  it('leaves the plan to T3 until one is picked, and shows which one T3 takes', async () => {
+    await writeFor('p-site');
+    expect(picker()).toMatchObject({ providerId: 'claude_laptop', model: 'claude-opus-5-5', effort: 'high', t3Default: { picked: true } });
+    await act(async () => picker().onSelect({ providerId: 'claude_laptop', model: 'claude-opus-5-5', effort: 'max', effortOptionId: 'effort' }));
+    expect(picker()).toMatchObject({ effort: 'max', t3Default: { picked: false } });
+    await act(async () => picker().t3Default!.onPick());
+    await submit();
+    expect(sent(0)).toMatchObject({ environmentId: 'env-laptop', projectId: 'p-site' });
+    expect(sent(0)).not.toHaveProperty('provider');
+    expect(sent(0)).not.toHaveProperty('worktree');
+  });
+
+  it('follows T3 on whether the agent works in a new worktree, until the person says otherwise', async () => {
+    await type('nw-machine', 'env-studio');
+    expect(field('nw-in-worktree')?.checked).toBe(true);
+    await type('nw-machine', 'env-laptop');
+    expect(field('nw-in-worktree')?.checked).toBe(false);
+    await act(async () => { (field('nw-in-worktree')!.onChange as (e: object) => void)({ target: { checked: true } }); });
+    await type('nw-worktree', 'release');
+    await type('nw-branch', 'feat/winter-sale');
+    await writeFor('p-site');
+    await submit();
+    expect(sent(0)).toMatchObject({ worktree: 'release', branch: 'feat/winter-sale' });
+  });
+
+  it('begins the next one where the last one started', async () => {
+    await type('nw-machine', 'env-studio');
+    await writeFor('p-app');
+    await submit();
+    await reopen();
+    expect(field('nw-machine')?.value).toBe('env-studio');
+    expect(field('nw-project')?.value).toBe('p-app');
+    expect(field('nw-message')?.value).toBe('');
+  });
+
+  it('makes one thread of two presses, and of a new try after the answer got lost', async () => {
+    let lose = (_error: unknown) => {};
+    starts.mockReturnValueOnce(new Promise((_resolve, reject) => { lose = reject; }));
+    await writeFor('p-site');
+    const form = find((_p, tag) => tag === 'form')!.onSubmit as (e: object) => void;
+    await act(async () => {
+      form({ preventDefault() {} });
+      form({ preventDefault() {} });
+    });
+    expect(starts).toHaveBeenCalledTimes(1);
+    expect(startButton()).toMatchObject({ loading: true, disabled: true });
+
+    await act(async () => lose(failed(503, 'T3 did not answer.', { mayHaveArrived: true })));
+    expect(words()).toContain('It is not known whether the thread started T3 did not answer. Trying again never starts a second thread.');
+    expect(startButton()).toMatchObject({ loading: false, disabled: true });
+    expect(field('nw-message')?.value).toBe('Build the winter sale page.');
+
+    await press(mark('data-retry-launch'));
+    expect(sent(1)).toEqual(sent(0));
+    expect(field('nw-message')).toBeUndefined();
+    await reopen();
+    expect(field('nw-message')?.value).toBe('');
+  });
+
+  it('knows of a start also after the page was loaded again, and tries it with the same ID', async () => {
+    starts.mockReturnValueOnce(new Promise(() => {}));
+    await writeFor('p-site');
+    await submit();
+    await loadAgain();
+    expect(words()).toContain('This page was loaded again before the answer came. Trying again never starts a second thread.');
+    expect(field('nw-project')?.value).toBe('p-site');
+    await press(mark('data-retry-launch'));
+    expect(sent(1)).toEqual(sent(0));
+  });
+
+  it('gives the message back to be changed, and only an unchanged one goes out as the same start', async () => {
+    starts.mockRejectedValue(failed(503, 'T3 did not answer.', { mayHaveArrived: true }));
+    await writeFor('p-site');
+    await submit();
+    await press(mark('data-discard-uncertain-launch'));
+    expect(mark('data-uncertain-launch')).toBeUndefined();
+    expect(field('nw-message')?.value).toBe('Build the winter sale page.');
+    await submit();
+    expect(sent(1).clientRequestId).toBe(sent(0).clientRequestId);
+
+    await press(mark('data-discard-uncertain-launch'));
+    await type('nw-message', 'Build the spring sale page.');
+    await submit();
+    expect(sent(2)).toMatchObject({ message: 'Build the spring sale page.' });
+    expect(sent(2).clientRequestId).not.toBe(sent(0).clientRequestId);
+  });
+
+  it('says why T3 refused a start, keeps the text, and tries anew with another ID', async () => {
+    starts.mockRejectedValueOnce(failed(409, 'T3 has no branch “release”.', { before: true }));
+    await writeFor('p-site');
+    await submit();
+    expect(find((p) => p['data-start-refused'] !== undefined)?.children).toBe('T3 has no branch “release”.');
+    expect(field('nw-message')?.value).toBe('Build the winter sale page.');
+    expect(pendingStart()).toBeNull();
+    await submit();
+    expect(sent(1).clientRequestId).not.toBe(sent(0).clientRequestId);
+
+    await reopen();
+    expect(mark('data-start-refused')).toBeUndefined();
+  });
+
+  it('says it is starting only when that takes a while, and tells in a notice how it ended once it is closed', async () => {
+    let answer = (_answer: Answer) => {};
+    starts.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    await type('nw-machine', 'env-studio');
+    await writeFor('p-app');
+    vi.useFakeTimers();
+    await submit();
+    await act(async () => vi.advanceTimersByTime(900));
+    expect(mark('data-pending-launch')).toBeUndefined();
+    await act(async () => vi.advanceTimersByTime(100));
+    expect(words()).toContain('Starting it on Studio. You can close this window, a notice tells you when it runs.');
+    await close();
+    await act(async () => answer(started));
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(pendingStart()).toBeNull();
+    expect(readDraft('all')).toBeNull();
+  });
+
+  it('shows a machine that goes away meanwhile, and starts once it is back', async () => {
+    await type('nw-machine', 'env-studio');
+    await writeFor('p-app');
+    await act(async () => receive(connected([laptop, machine('env-studio', 'Studio', { state: 'asleep', silent: true, lastSuccessAt: null })], [onLaptop])));
+    expect(words()).toContain('Studio is offline. Your text stays here until it is back.');
+    expect(startButton().disabled).toBe(true);
+    await submit();
+    expect(starts).not.toHaveBeenCalled();
+    expect([field('nw-machine')?.value, field('nw-project')?.value, field('nw-message')?.value]).toEqual(['env-studio', 'p-app', 'Build the winter sale page.']);
+
+    await act(async () => receive(connected([laptop, studio])));
+    expect(startButton().disabled).toBe(false);
+    await submit();
+    expect(sent(0).environmentId).toBe('env-studio');
+  });
+
+  it('says so while the app itself cannot be reached, and starts nothing then', async () => {
+    await writeFor('p-site');
+    vi.stubGlobal('navigator', { onLine: false });
+    vi.stubGlobal('window', Object.assign(window, { location: { hostname: 'dusk.example.ts.net' } }));
+    await act(async () => receive(connected([laptop, studio])));
+    expect(words()).toContain('This device is offline. Your text stays here until Dusk answers again.');
+    expect(startButton().disabled).toBe(true);
+    await submit();
+    expect(starts).not.toHaveBeenCalled();
+  });
+
+  it('never puts words into another project when theirs is gone from T3', async () => {
+    await writeFor('p-site');
+    await act(async () => receive(connected([laptop, studio], [{ ...onLaptop, id: 'p-shop', title: 'Northwind shop' }, onStudio])));
+    expect(field('nw-project')?.value).toBe('');
+    expect(mark('data-start-problem')).toMatchObject({ 'data-start-problem': 'gone', children: 'That project is gone from T3. Pick another one.' });
+    expect(startButton().disabled).toBe(true);
+    await type('nw-project', 'p-shop');
+    await submit();
+    expect(sent(0).projectId).toBe('p-shop');
+  });
+
+  it('says of the plan in use that it cannot run now', async () => {
+    vi.mocked(pr11Api.getPlanRooms).mockResolvedValue({
+      claude_studio: planWith({ headroomPct: 0, exhausted: true, healthy: false, resetsAt: null }).quota, codex_studio: planWith({ headroomPct: 60 }).quota,
+    });
+    await type('nw-machine', 'env-studio');
+    expect(pr11Api.getPlanRooms).toHaveBeenLastCalledWith('env-studio');
+    expect(words()).toContain('Out of room. Pick another plan.');
+    await act(async () => picker().onSelect({ providerId: 'codex_studio', model: 'gpt-6-codex', effort: 'high', effortOptionId: 'effort' }));
+    expect(mark('data-plan-cannot')).toBeUndefined();
+    await type('nw-machine', 'env-laptop');
+    expect(picker()).toMatchObject({ providerId: 'claude_laptop', t3Default: { picked: true } });
+  });
+
+  it.each([
+    ['a branch name that git does not take', 'nw-branch', 'winter sale', 'A branch cannot be named “winter sale”. Use letters, digits and . _ / - only.'],
+    ['a message that is too long', 'nw-message', 'a'.repeat(12_001), 'The message is 1 character too long. Shorten it before you start.'],
+  ])('starts nothing with %s', async (_name, id, value, line) => {
+    await type('nw-machine', 'env-studio');
+    await writeFor('p-app');
+    await type(id, value);
+    expect(words()).toContain(line);
+    expect(startButton().disabled).toBe(true);
+    await submit();
+    expect(starts).not.toHaveBeenCalled();
+  });
+
+  it('asks for the project where there are several', async () => {
+    await act(async () => receive(connected([laptop], [onLaptop, { ...onLaptop, id: 'p-shop', title: 'Northwind shop' }])));
+    expect(field('nw-machine')).toBeUndefined();
+    expect(field('nw-project')?.value).toBe('');
+    expect(mark('data-start-problem')).toBeUndefined();
+    await type('nw-message', 'Build the winter sale page.');
+    expect(mark('data-start-problem')?.children).toBe('Pick a project.');
+    await submit();
+    expect(starts).not.toHaveBeenCalled();
+    await type('nw-project', 'p-shop');
+    await submit();
+    expect(sent(0)).toMatchObject({ environmentId: 'env-laptop', projectId: 'p-shop' });
+  });
+
+  it('starts nothing while it records what is said', async () => {
+    voice.recording = true;
+    await writeFor('p-site');
+    expect(startButton().disabled).toBe(true);
+    await submit();
+    expect(starts).not.toHaveBeenCalled();
+  });
+});
+
+describe('a new thread through the t3 command of this computer', () => {
+  it('is not sent twice, and is done with once the person found it in T3', async () => {
+    const starts = vi.spyOn(pr11Api, 'startThreadWithEffort').mockRejectedValueOnce(new ApiError('HTTP 504', 504, false));
+    await type('nw-project', 'p-site');
+    await type('nw-message', 'Build the winter sale page.');
+    await submit();
+    expect(words()).toContain('Look in T3 first. If the thread is not there, try again.');
+    starts.mockRejectedValueOnce(new ApiError('This start went out already.', 409));
+    await press(mark('data-retry-launch'));
+    expect(starts.mock.calls[1][0]).toEqual({ ...starts.mock.calls[0][0], confirmNotDelivered: true });
+    expect(words()).toContain('This start went out already. Look in T3 whether the thread is there.');
+    expect(mark('data-retry-launch')).toBeUndefined();
+
+    await press(mark('data-start-is-there'));
+    expect(field('nw-message')).toBeUndefined();
+    await reopen();
+    expect(field('nw-message')?.value).toBe('');
+    expect(pendingStart()).toBeNull();
   });
 });

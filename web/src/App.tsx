@@ -1334,7 +1334,7 @@ export function App() {
             )}
             {(newWorkstreamEverOpened || newWorkstreamOpen) && (
               <ChunkErrorBoundary
-                label="New Workstream dialog"
+                label="the new thread window"
                 inline
                 resetKey={String(newWorkstreamOpen)}
                 onDismiss={() => {
@@ -1347,7 +1347,7 @@ export function App() {
                     newWorkstreamOpen ? (
                       <ViewSkeleton
                         view="modal"
-                        label="New Workstream"
+                        label="Start a new thread"
                         onCancel={() => {
                           setNewWorkstreamOpen(false);
                           setNewWorkstreamEverOpened(false);

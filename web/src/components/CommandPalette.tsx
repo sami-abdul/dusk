@@ -195,7 +195,7 @@ export function CommandPalette({
       });
     }
 
-    // A new thread needs a project, and only T3's history reader names them. Most computers have none.
+    // A new thread needs a project. Without one the command would lead nowhere.
     const projects = snapshot.projects?.length ?? 0;
     if (onNewWorkstream && projects > 0) {
       command('new start create launch threads workstream', {

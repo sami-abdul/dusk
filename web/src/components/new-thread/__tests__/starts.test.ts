@@ -1,0 +1,174 @@
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { ApiError } from '@/lib/api';
+import { pr11Api } from '@/lib/pr11-api';
+import { NoAnswerError } from '@/lib/reach';
+import { lastStart } from '../places';
+import {
+  EMPTY_FORM, finishStart, forgetRunningForTest, joined, pendingStart, PENDING_START_KEY, readDraft, readFailure, readOutcomes, send, startRequest,
+  takeBack, writeDraft, type PendingStart, type ThreadForm,
+} from '../starts';
+
+const form = (more: Partial<ThreadForm> = {}): ThreadForm => ({
+  ...EMPTY_FORM, machineId: 'env-studio', projectId: 'p-app', message: 'Build the winter sale page.', ...more,
+});
+const start = (more: Partial<PendingStart> = {}): PendingStart => ({
+  id: 'ws-1', scope: 'work', environmentId: 'env-studio', form: form(), project: 'Northwind app', machine: 'Studio', running: true, ...more,
+});
+const answer = { ok: true as const, threadId: 'th-1', threadLink: 't3-thread://v2/env-studio/th-1', snapshot: {} as never };
+const refusal = (status: number, message: string, before = false) => new ApiError(message, status, true, before);
+
+let request: MockInstance<typeof pr11Api.startThreadWithEffort>;
+const open = vi.fn();
+const kept = new Map<string, string>();
+
+beforeEach(() => {
+  kept.clear();
+  const storage = {
+    get length() { return kept.size; },
+    key: (index: number) => [...kept.keys()][index] ?? null,
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => void kept.set(key, value),
+    removeItem: (key: string) => void kept.delete(key),
+  };
+  vi.stubGlobal('window', { sessionStorage: storage, localStorage: storage, open: open.mockReset(), location: { hostname: 'localhost' } });
+  for (const kind of ['success', 'warning', 'error'] as const) vi.spyOn(toast, kind).mockReturnValue('shown');
+  request = vi.spyOn(pr11Api, 'startThreadWithEffort').mockResolvedValue(answer);
+  forgetRunningForTest();
+});
+afterEach(() => {
+  for (const scope of ['all', 'work']) writeDraft(scope, EMPTY_FORM);
+  finishStart(start());
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('what a start asks of the server', () => {
+  it('leaves out what T3 decides', () => {
+    expect(startRequest(start())).toEqual({
+      environmentId: 'env-studio', projectId: 'p-app', message: 'Build the winter sale page.', title: undefined, clientRequestId: 'ws-1',
+    });
+  });
+
+  it('names the plan, the worktree and the title that were picked', () => {
+    const plan = { providerId: 'codex_studio', model: 'gpt-6-codex', effort: 'high', effortOptionId: 'effort' };
+    expect(startRequest(start({ form: form({ title: 'Winter sale', plan, useWorktree: true }) }))).toMatchObject({
+      title: 'Winter sale', provider: 'codex_studio', model: 'gpt-6-codex', effort: 'high', effortOptionId: 'effort', worktree: 'HEAD', branch: undefined,
+    });
+    expect(startRequest(start({ form: form({ useWorktree: true, worktreeRef: 'release', branchName: 'feat/sale' }) }))).toMatchObject({ worktree: 'release', branch: 'feat/sale' });
+    expect(startRequest(start({ form: form({ worktreeRef: 'release', branchName: 'feat/sale' }) }))).not.toHaveProperty('worktree');
+  });
+
+  it('says of a further try that the thread is not in T3 only where the server cannot see that itself', () => {
+    expect(startRequest(start(), true)).toEqual(startRequest(start()));
+    const throughCommand = start({ environmentId: undefined, machine: null });
+    expect(startRequest(throughCommand)).not.toHaveProperty('confirmNotDelivered');
+    expect(startRequest(throughCommand, true)).toMatchObject({ clientRequestId: 'ws-1', confirmNotDelivered: true });
+  });
+});
+
+describe('what a failure says', () => {
+  const mayHaveArrived = Object.assign(refusal(502, 'T3 did not answer.'), { outcome: { repeat: false, mayHaveArrived: true } });
+  it.each<[string, unknown, boolean, boolean]>([
+    ['nothing was sent', refusal(503, 'Studio is offline.', true), true, false],
+    ['the project is gone', refusal(404, 'That project is gone from T3.'), true, false],
+    ['the server said no in a good answer', refusal(200, 'The thread did not start.'), true, false],
+    ['T3 may have taken it', mayHaveArrived, false, false],
+    ['it went out before', refusal(409, 'This start went out already.'), false, true],
+    ['the server broke', refusal(500, 'Something went wrong.'), false, false],
+    ['a proxy gave up', new ApiError('HTTP 504', 504, false), false, false],
+    ['the answer names no thread', new ApiError('Dusk did not say which thread it started.', 200, false), false, false],
+    ['nobody answered', new NoAnswerError(new TypeError('Failed to fetch')), false, false],
+    ['the browser gave up', new TypeError('Failed to fetch'), false, false],
+  ])('when %s', (_name, error, refused, twice) => {
+    expect(readFailure(error)).toMatchObject({ refused, twice });
+    expect(readFailure(error).why).toMatch(/^[A-Z].*\.$/);
+  });
+});
+
+describe('the text of a start', () => {
+  it('is one text with another that was kept meanwhile, the older one first', () => {
+    const older = form({ message: 'Build the page.' });
+    expect(joined(older, null)).toEqual({ title: '', message: 'Build the page.' });
+    expect(joined(older, form({ title: 'Banner', message: ' And a banner. ' }))).toEqual({ title: 'Banner', message: 'Build the page.\n\nAnd a banner.' });
+    expect(joined({ ...older, title: 'Winter' }, form({ title: 'Banner', message: '' }))).toEqual({ title: 'Winter', message: 'Build the page.\n\nBanner' });
+  });
+
+  it('goes back to the window with the same ID when it may run, and stands below a text kept meanwhile', () => {
+    expect(takeBack(start(), true)).toEqual(form({ startId: 'ws-1' }));
+    expect(takeBack(start(), false)).toEqual(form());
+    expect(takeBack(start({ environmentId: undefined }), true)).toEqual(form());
+    writeDraft('work', form({ message: 'Fix the footer.' }));
+    expect(takeBack(start(), true)).toEqual(form({ message: 'Fix the footer.\n\nBuild the winter sale page.' }));
+    expect(readDraft('work')?.message).toBe('Fix the footer.\n\nBuild the winter sale page.');
+  });
+
+  it('is forgotten once the thread runs, but not another one kept meanwhile', () => {
+    writeDraft('work', form());
+    finishStart(start());
+    expect(readDraft('work')).toBeNull();
+    writeDraft('work', form({ message: 'Fix the footer.' }));
+    finishStart(start());
+    expect(readDraft('work')?.message).toBe('Fix the footer.');
+  });
+
+  it('survives in the shape an older version kept it', () => {
+    writeDraft('work', { projectId: 'p-app', title: 'Winter sale', message: 'Build it.', selectedSub: 'codex_studio', model: 'gpt-6', branchName: 'feat/sale' } as unknown as ThreadForm);
+    expect(readDraft('work')).toMatchObject({ projectId: 'p-app', title: 'Winter sale', message: 'Build it.', branchName: 'feat/sale', plan: null, useWorktree: null });
+  });
+});
+
+describe('a start whose window is closed', () => {
+  it('is known before the request goes out, and only one goes at a time', async () => {
+    let finish = (_answer: typeof answer) => {};
+    request.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const running = send(start(), () => {});
+    expect(pendingStart()).toMatchObject({ id: 'ws-1', running: true });
+    expect(kept.has(PENDING_START_KEY)).toBe(true);
+    expect(readDraft('work')).toEqual(form());
+    await send(start({ id: 'ws-2' }), () => {});
+    expect(request).toHaveBeenCalledTimes(1);
+    finish(answer);
+    await running;
+    expect(pendingStart()).toBeNull();
+    expect(readDraft('work')).toBeNull();
+    expect(lastStart()).toEqual({ machineId: 'env-studio', projectId: 'p-app' });
+  });
+
+  it.each([
+    ['web', 'https://app.t3.codes/threads/env-studio/th-1'],
+    ['app', 't3-thread://v2/env-studio/th-1'],
+  ] as const)('says in a notice that it runs, with a link that opens in T3 (%s)', async (linkOut, url) => {
+    request.mockResolvedValue({ ...answer, linkOut });
+    await send(start(), () => {});
+    const [title, options] = vi.mocked(toast.success).mock.calls[0] as unknown as [string, { description: string; action: { label: string; onAction: () => void } }];
+    expect([title, options.description, options.action.label]).toEqual(['Thread started', 'Northwind app on Studio', 'Open in T3']);
+    options.action.onAction();
+    expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer');
+  });
+
+  it('says why T3 refused it, and keeps the text', async () => {
+    request.mockRejectedValue(refusal(409, 'T3 has no branch “release”.', true));
+    await send(start(), () => {});
+    expect(toast.error).toHaveBeenCalledWith('The thread did not start', { description: 'T3 has no branch “release”. Your text is kept.' });
+    expect(readDraft('work')).toEqual(form());
+    expect(pendingStart()).toBeNull();
+  });
+
+  it('stays open while nobody knows how it ended', async () => {
+    request.mockRejectedValue(new NoAnswerError(new TypeError('Failed to fetch')));
+    await send(start(), () => {});
+    expect(toast.warning).toHaveBeenCalledWith('It is not known whether the thread started', { description: expect.stringMatching(/Open the new thread window to go on\.$/) });
+    expect(pendingStart()).toMatchObject({ id: 'ws-1', running: false, twice: false, why: expect.any(String) });
+  });
+
+  it('tells an open window in place of a notice', async () => {
+    const seen = vi.fn(() => true);
+    const leave = readOutcomes(seen);
+    request.mockRejectedValue(refusal(409, 'T3 has no branch “release”.', true));
+    await send(start(), () => {});
+    leave();
+    expect(seen).toHaveBeenCalledWith({ kind: 'refused', why: 'T3 has no branch “release”.', form: form() });
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+});

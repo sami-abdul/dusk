@@ -1,1246 +1,275 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { BRAND, isGitName } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
-import { AlertTriangle, GitBranch, Loader2, Mic, MicOff, Plus, RefreshCw, Send, X } from 'lucide-react';
+import { ChevronRight, Mic, MicOff, X } from 'lucide-react';
 import {
-  buildFallbackProviderCatalog,
-  ModelEffortPicker,
-  reconcileSelectionWithCatalog,
+  buildFallbackProviderCatalog, ModelEffortPicker, planWords, reconcileSelectionWithCatalog,
 } from '@/components/composer/ModelEffortPicker';
+import { usePlanRooms } from '@/components/composer/usePlanRooms';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { findTarget, HERE, projectOn, shownTarget, startPlaces, t3Plan, type StartPlace } from '@/components/new-thread/places';
+import {
+  EMPTY_FORM, finishStart, hasText, joined, newStartId, pendingStart, readDraft, readOutcomes, send, takeBack, writeDraft,
+  type PendingStart, type ThreadForm,
+} from '@/components/new-thread/starts';
+import { useMachinePlans } from '@/components/new-thread/useMachinePlans';
+import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
+import { Button } from '@/components/ui/button';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
-import { ApiError, api, isValidDashboardSnapshot } from '@/lib/api';
-import { registerUnsentWorkGuard, subscribeBlockedChunkReload } from '@/lib/chunk-recovery';
-import { clearScopedDraft, readScopedDraft, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
-import { pr11Api } from '@/lib/pr11-api';
-import type { ProviderCatalogEntry } from '@/lib/pr11-types';
+import { subscribeBlockedChunkReload } from '@/lib/chunk-recovery';
+import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
+import { unreachable, useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
+import { fieldTouchClass } from '@/lib/type-scale';
 import type { DashboardSnapshot } from '@/lib/types';
+import { cn } from '@/lib/utils';
 
-export const NEW_WORKSTREAM_DRAFT_KEY = scopedDraftKey('global', 'new-workstream', 'modal');
-export function newWorkstreamDraftKey(workspaceFilter?: string): string {
-  const scope = workspaceFilter && workspaceFilter !== 'all' ? workspaceFilter : 'global';
-  return scopedDraftKey(scope, 'new-workstream', 'modal');
-}
-export const NEW_WORKSTREAM_PENDING_LAUNCH_KEY = scopedDraftKey(
-  'global',
-  'new-workstream',
-  'pending-launch'
+/** The server takes no longer message. */
+const MAX_MESSAGE = 12_000;
+
+const LABEL = 'mb-1 block text-[12px] leading-[16px] font-medium text-[var(--ink-secondary)]';
+const HINT = 'text-[12px] leading-[16px]';
+const FIELD = cn(
+  'h-9 w-full min-w-0 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-2.5 text-[13px] text-[var(--ink)] outline-none',
+  'placeholder:text-[var(--ink-muted)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:opacity-60 pointer-coarse:h-11',
+  fieldTouchClass
 );
-const NEW_WORKSTREAM_DRAFT_VERSION = 'v1';
-const NEW_WORKSTREAM_PENDING_LAUNCH_VERSION = 'v1';
-const RELOAD_UNCERTAIN_DETAIL =
-  'A previous launch was interrupted before confirmation (for example, by a page reload). Check T3 before retrying to avoid starting a duplicate.';
 
-interface PersistedNewWorkstreamDraft {
-  workspace?: string;
-  projectId: string;
-  title: string;
-  message: string;
-  selectedSub?: string;
-  model?: string;
-  effort?: string | null;
-  effortOptionId?: string | null;
-  useWorktree: boolean;
-  worktreeRef: string;
-  branchName: string;
-  uncertainLaunch: {
-    clientRequestId: string;
-    detail: string;
-    duplicateConflict: boolean;
-  } | null;
+interface Shown {
+  /** The workspace the window was opened for. Its text is kept under it. */
+  scope: string;
+  form: ThreadForm;
+  pending: PendingStart | null;
+  /** Why the last start made no thread. */
+  refusal: string | null;
 }
 
-export interface PendingWorkstreamLaunchPayload {
-  workspace?: string;
-  projectId: string;
-  title: string;
-  prompt: string;
-  provider: string;
-  model: string;
-  effort: string | null;
-  effortOptionId: string | null;
-  useWorktree: boolean;
-  worktree: string;
-  branch: string;
+/** What an opening shows. A start that is not settled comes first, whatever workspace is in view, and never the text kept for that one. */
+function opening(workspaceFilter: string): Shown {
+  const pending = pendingStart();
+  const scope = pending?.scope ?? workspaceFilter;
+  return { scope, form: pending?.form ?? readDraft(scope) ?? EMPTY_FORM, pending, refusal: null };
 }
 
-export interface PersistedPendingWorkstreamLaunch {
-  clientRequestId: string;
-  payload: PendingWorkstreamLaunchPayload;
-  status: 'pending' | 'uncertain';
-  startedAt: string;
-  detail?: string;
-  duplicateConflict?: boolean;
+/** A picked plan as the list has it now. T3 has the choice again when it is gone. */
+function stillListed(picked: ModelEffortSelection | null, plans: ProviderCatalogEntry[]): ModelEffortSelection | null {
+  if (!picked) return null;
+  const { providerRemoved, providerId, model, effort, effortOptionId } = reconcileSelectionWithCatalog(plans, picked);
+  return providerRemoved || !model ? null : { providerId, model, effort, effortOptionId };
 }
 
-type WorkstreamLaunchEvent =
-  | {
-      type: 'settled_success';
-      clientRequestId: string;
-      snapshot: DashboardSnapshot | null;
-      title: string;
-      prompt: string;
-    }
-  | {
-      type: 'settled_pre_delivery_failure';
-      clientRequestId: string;
-      message: string;
-    }
-  | {
-      type: 'settled_uncertain';
-      clientRequestId: string;
-      record: PersistedPendingWorkstreamLaunch;
+/** Whether something has been going on for a second. A start takes a tenth of one, and words that flash past say nothing. */
+function useLasts(going: boolean): boolean {
+  const [lasts, setLasts] = useState(false);
+  useEffect(() => {
+    if (!going) return;
+    const timer = setTimeout(() => setLasts(true), 1_000);
+    return () => {
+      clearTimeout(timer);
+      setLasts(false);
     };
-
-type WorkstreamLaunchSubscriber = (event: WorkstreamLaunchEvent) => void;
-
-const inFlightLaunchesByRequestId = new Map<string, Promise<void>>();
-const launchSubscribers = new Set<WorkstreamLaunchSubscriber>();
-let latestLaunchSnapshotHandler: ((snap: DashboardSnapshot) => void) | null = null;
-
-function notifyLaunchSubscribers(event: WorkstreamLaunchEvent): void {
-  for (const subscriber of launchSubscribers) {
-    try {
-      subscriber(event);
-    } catch {
-      // Ignore individual subscriber errors so other mounted listeners still settle cleanly.
-    }
-  }
+  }, [going]);
+  return lasts;
 }
 
-export function isWorkstreamLaunchInFlight(clientRequestId?: string): boolean {
-  if (clientRequestId) return inFlightLaunchesByRequestId.has(clientRequestId);
-  return inFlightLaunchesByRequestId.size > 0;
-}
-
-export function readPendingWorkstreamLaunch(): PersistedPendingWorkstreamLaunch | null {
-  const saved = readScopedDraft(
-    NEW_WORKSTREAM_PENDING_LAUNCH_KEY,
-    NEW_WORKSTREAM_PENDING_LAUNCH_VERSION
-  );
-  if (!saved) return null;
-  try {
-    const parsed = JSON.parse(saved.value) as Partial<PersistedPendingWorkstreamLaunch>;
-    if (!parsed || typeof parsed !== 'object') return null;
-    if (typeof parsed.clientRequestId !== 'string' || !parsed.clientRequestId.trim()) return null;
-    if (parsed.status !== 'pending' && parsed.status !== 'uncertain') return null;
-    const rawPayload = parsed.payload as Partial<PendingWorkstreamLaunchPayload> | undefined;
-    if (!rawPayload || typeof rawPayload !== 'object') return null;
-    const prompt = typeof rawPayload.prompt === 'string' ? rawPayload.prompt : '';
-    const projectId = typeof rawPayload.projectId === 'string' ? rawPayload.projectId : '';
-    if (!prompt.trim() && !projectId.trim()) return null;
-    return {
-      clientRequestId: parsed.clientRequestId,
-      status: parsed.status,
-      startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : new Date().toISOString(),
-      ...(typeof parsed.detail === 'string' ? { detail: parsed.detail } : {}),
-      ...(parsed.duplicateConflict !== undefined
-        ? { duplicateConflict: Boolean(parsed.duplicateConflict) }
-        : {}),
-      payload: {
-        ...(typeof rawPayload.workspace === 'string' && rawPayload.workspace
-          ? { workspace: rawPayload.workspace }
-          : {}),
-        projectId,
-        title: typeof rawPayload.title === 'string' ? rawPayload.title : '',
-        prompt,
-        provider:
-          typeof rawPayload.provider === 'string' && rawPayload.provider ? rawPayload.provider : 'default',
-        model: typeof rawPayload.model === 'string' ? rawPayload.model : '',
-        effort: typeof rawPayload.effort === 'string' ? rawPayload.effort : null,
-        effortOptionId:
-          typeof rawPayload.effortOptionId === 'string' ? rawPayload.effortOptionId : null,
-        useWorktree: Boolean(rawPayload.useWorktree),
-        worktree:
-          typeof rawPayload.worktree === 'string' && rawPayload.worktree ? rawPayload.worktree : 'main',
-        branch: typeof rawPayload.branch === 'string' ? rawPayload.branch : '',
-      },
-    };
-  } catch {
-    return null;
-  }
-}
-
-export function writePendingWorkstreamLaunch(record: PersistedPendingWorkstreamLaunch): void {
-  writeScopedDraft(
-    NEW_WORKSTREAM_PENDING_LAUNCH_KEY,
-    JSON.stringify(record),
-    NEW_WORKSTREAM_PENDING_LAUNCH_VERSION,
-    ''
-  );
-}
-
-export function clearPendingWorkstreamLaunch(): void {
-  clearScopedDraft(NEW_WORKSTREAM_PENDING_LAUNCH_KEY);
-}
-
-export function resetNewWorkstreamLaunchTrackerForTest(): void {
-  inFlightLaunchesByRequestId.clear();
-  launchSubscribers.clear();
-  latestLaunchSnapshotHandler = null;
-}
-
-export function readNewWorkstreamDraft(workspaceFilter?: string): PersistedNewWorkstreamDraft | null {
-  const saved = readScopedDraft(newWorkstreamDraftKey(workspaceFilter), NEW_WORKSTREAM_DRAFT_VERSION);
-  if (!saved) return null;
-  try {
-    const parsed = JSON.parse(saved.value) as Partial<PersistedNewWorkstreamDraft>;
-    if (!parsed || typeof parsed !== 'object') return null;
-    const title = typeof parsed.title === 'string' ? parsed.title : '';
-    const message = typeof parsed.message === 'string' ? parsed.message : '';
-    const rawUncertain = parsed.uncertainLaunch;
-    const uncertainLaunch =
-      rawUncertain &&
-      typeof rawUncertain === 'object' &&
-      typeof rawUncertain.clientRequestId === 'string' &&
-      typeof rawUncertain.detail === 'string'
-        ? {
-            clientRequestId: rawUncertain.clientRequestId,
-            detail: rawUncertain.detail,
-            duplicateConflict: Boolean(rawUncertain.duplicateConflict),
-          }
-        : null;
-    if (!title.trim() && !message.trim() && !uncertainLaunch) return null;
-    return {
-      ...(typeof parsed.workspace === 'string' && parsed.workspace
-        ? { workspace: parsed.workspace }
-        : {}),
-      projectId: typeof parsed.projectId === 'string' ? parsed.projectId : '',
-      title,
-      message,
-      ...(typeof parsed.selectedSub === 'string' ? { selectedSub: parsed.selectedSub } : {}),
-      ...(typeof parsed.model === 'string' ? { model: parsed.model } : {}),
-      ...(parsed.effort !== undefined ? { effort: typeof parsed.effort === 'string' ? parsed.effort : null } : {}),
-      ...(parsed.effortOptionId !== undefined
-        ? { effortOptionId: typeof parsed.effortOptionId === 'string' ? parsed.effortOptionId : null }
-        : {}),
-      useWorktree: Boolean(parsed.useWorktree),
-      worktreeRef: typeof parsed.worktreeRef === 'string' && parsed.worktreeRef ? parsed.worktreeRef : 'main',
-      branchName: typeof parsed.branchName === 'string' ? parsed.branchName : '',
-      uncertainLaunch,
-    };
-  } catch {
-    return null;
-  }
-}
-
-export function writeNewWorkstreamDraft(
-  draft: PersistedNewWorkstreamDraft,
-  workspaceFilter?: string
-): void {
-  const key = newWorkstreamDraftKey(workspaceFilter ?? draft.workspace);
-  const hasUnsent =
-    draft.message.trim().length > 0 ||
-    draft.title.trim().length > 0 ||
-    draft.uncertainLaunch !== null;
-  if (!hasUnsent) {
-    clearScopedDraft(key);
-    return;
-  }
-  writeScopedDraft(key, JSON.stringify(draft), NEW_WORKSTREAM_DRAFT_VERSION, '');
-}
-
-export function clearNewWorkstreamDraft(workspaceFilter?: string): void {
-  clearScopedDraft(newWorkstreamDraftKey(workspaceFilter));
-}
-
-function clearMatchingNewWorkstreamDraft(
-  workspaceFilter: string | undefined,
-  match: {
-    clientRequestId?: string | null;
-    projectId: string;
-    title: string;
-    prompt: string;
-  }
-): void {
-  const saved = readNewWorkstreamDraft(workspaceFilter);
-  if (!saved) return;
-  const matchesRequestId = Boolean(
-    match.clientRequestId && saved.uncertainLaunch?.clientRequestId === match.clientRequestId
-  );
-  const matchesPayload =
-    saved.projectId === match.projectId &&
-    saved.title.trim() === match.title.trim() &&
-    saved.message.trim() === match.prompt.trim();
-  if (matchesRequestId || matchesPayload) {
-    clearNewWorkstreamDraft(workspaceFilter);
-  }
-}
-
-export function createWorkstreamClientRequestId(): string {
-  const uuid = globalThis.crypto?.randomUUID?.();
-  if (uuid) return `ws-${uuid}`;
-  return `ws-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-/**
- * Classifies a `/api/threads/start` failure into a definitive pre-launch rejection vs an uncertain
- * outcome (network drop, timeout, 409 duplicate reservation, non-JSON/malformed response, or 5xx
- * without `dispatchFailedBeforeDelivery`).
- */
-export function classifyWorkstreamLaunchError(err: unknown): {
-  uncertain: boolean;
-  duplicateConflict: boolean;
-  message: string;
-} {
-  const isApiErr = err instanceof ApiError;
-  const status = isApiErr ? err.status : 0;
-  const rawMessage = err instanceof Error && err.message.trim() ? err.message.trim() : 'Request failed';
-  if (status === 409) {
-    return {
-      uncertain: true,
-      duplicateConflict: true,
-      message: rawMessage,
-    };
-  }
-  const preLaunchRejection =
-    isApiErr &&
-    (err.dispatchFailedBeforeDelivery ||
-      (status >= 400 && status < 500) ||
-      (status === 200 && err.isServerJsonError));
-  return {
-    uncertain: !preLaunchRejection,
-    duplicateConflict: false,
-    message: rawMessage,
-  };
-}
-
-export function buildWorkstreamLaunchPayload(args: {
-  projectId: string;
-  message: string;
-  title?: string;
-  selectedSub: string;
-  model: string;
-  effort: string | null;
-  effortOptionId: string | null;
-  useWorktree: boolean;
-  worktreeRef: string;
-  branchName: string;
-  clientRequestId: string;
-  confirmNotDelivered?: boolean;
-}) {
-  const trimmedTitle = (args.title ?? '').trim();
-  return {
-    projectId: args.projectId,
-    message: args.message.trim(),
-    title: trimmedTitle || undefined,
-    provider: args.selectedSub !== 'default' ? args.selectedSub : undefined,
-    model: args.selectedSub !== 'default' ? args.model.trim() : undefined,
-    effort: args.selectedSub !== 'default' ? args.effort : undefined,
-    effortOptionId: args.selectedSub !== 'default' ? args.effortOptionId : undefined,
-    worktree: args.useWorktree ? args.worktreeRef.trim() : undefined,
-    branch: args.useWorktree && args.branchName.trim() ? args.branchName.trim() : undefined,
-    clientRequestId: args.clientRequestId,
-    ...(args.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
-  };
-}
-
-export function shouldApplyWorkstreamModalOutcome(args: {
-  mounted: boolean;
-  currentSession: number;
-  launchSession: number;
-  currentPrompt: string;
-  launchedPrompt: string;
-}): { updateModalState: boolean; closeModal: boolean } {
-  const sameSession = args.mounted && args.currentSession === args.launchSession;
-  return {
-    updateModalState: sameSession,
-    closeModal: sameSession && args.currentPrompt.trim() === args.launchedPrompt.trim(),
-  };
-}
-
-function startTrackedWorkstreamLaunch(
-  record: PersistedPendingWorkstreamLaunch,
-  opts?: { confirmNotDelivered?: boolean }
-): Promise<void> {
-  const existing = inFlightLaunchesByRequestId.get(record.clientRequestId);
-  if (existing) return existing;
-
-  const pendingRecord: PersistedPendingWorkstreamLaunch = {
-    clientRequestId: record.clientRequestId,
-    payload: { ...record.payload },
-    status: 'pending',
-    startedAt: record.startedAt,
-  };
-
-  // Persist BEFORE dispatching POST /api/threads/start so a page reload or Escape+reopen
-  // before the response returns never loses the in-flight request identity or payload.
-  const draftScope = pendingRecord.payload.workspace;
-  writePendingWorkstreamLaunch(pendingRecord);
-  writeNewWorkstreamDraft(
-    {
-      workspace: draftScope,
-      projectId: pendingRecord.payload.projectId,
-      title: pendingRecord.payload.title,
-      message: pendingRecord.payload.prompt,
-      selectedSub: pendingRecord.payload.provider,
-      model: pendingRecord.payload.model,
-      effort: pendingRecord.payload.effort,
-      effortOptionId: pendingRecord.payload.effortOptionId,
-      useWorktree: pendingRecord.payload.useWorktree,
-      worktreeRef: pendingRecord.payload.worktree,
-      branchName: pendingRecord.payload.branch,
-      uncertainLaunch: null,
-    },
-    draftScope
-  );
-
-  const requestPayload = buildWorkstreamLaunchPayload({
-    projectId: pendingRecord.payload.projectId,
-    message: pendingRecord.payload.prompt,
-    title: pendingRecord.payload.title,
-    selectedSub: pendingRecord.payload.provider,
-    model: pendingRecord.payload.model,
-    effort: pendingRecord.payload.effort,
-    effortOptionId: pendingRecord.payload.effortOptionId,
-    useWorktree: pendingRecord.payload.useWorktree,
-    worktreeRef: pendingRecord.payload.worktree,
-    branchName: pendingRecord.payload.branch,
-    clientRequestId: pendingRecord.clientRequestId,
-    confirmNotDelivered: Boolean(opts?.confirmNotDelivered),
-  });
-
-  const promise = pr11Api
-    .startThreadWithEffort(requestPayload)
-    .then((res) => {
-      inFlightLaunchesByRequestId.delete(pendingRecord.clientRequestId);
-      clearPendingWorkstreamLaunch();
-      clearMatchingNewWorkstreamDraft(draftScope, {
-        clientRequestId: pendingRecord.clientRequestId,
-        projectId: pendingRecord.payload.projectId,
-        title: pendingRecord.payload.title,
-        prompt: pendingRecord.payload.prompt,
-      });
-      const validSnap = isValidDashboardSnapshot(res.snapshot) ? res.snapshot : null;
-      if (validSnap) {
-        latestLaunchSnapshotHandler?.(validSnap);
-      } else {
-        void api
-          .getSnapshot()
-          .then((snap) => latestLaunchSnapshotHandler?.(snap))
-          .catch(() => undefined);
-      }
-      toast.success('Workstream launched in T3', {
-        description: pendingRecord.payload.title || pendingRecord.payload.prompt.slice(0, 80),
-      });
-      notifyLaunchSubscribers({
-        type: 'settled_success',
-        clientRequestId: pendingRecord.clientRequestId,
-        snapshot: validSnap,
-        title: pendingRecord.payload.title,
-        prompt: pendingRecord.payload.prompt,
-      });
-    })
-    .catch((err) => {
-      inFlightLaunchesByRequestId.delete(pendingRecord.clientRequestId);
-      const classified = classifyWorkstreamLaunchError(err);
-      if (classified.uncertain) {
-        const uncertainRecord: PersistedPendingWorkstreamLaunch = {
-          ...pendingRecord,
-          status: 'uncertain',
-          detail: classified.message,
-          duplicateConflict: classified.duplicateConflict,
-        };
-        writePendingWorkstreamLaunch(uncertainRecord);
-        writeNewWorkstreamDraft(
-          {
-            workspace: draftScope,
-            projectId: pendingRecord.payload.projectId,
-            title: pendingRecord.payload.title,
-            message: pendingRecord.payload.prompt,
-            selectedSub: pendingRecord.payload.provider,
-            model: pendingRecord.payload.model,
-            effort: pendingRecord.payload.effort,
-            effortOptionId: pendingRecord.payload.effortOptionId,
-            useWorktree: pendingRecord.payload.useWorktree,
-            worktreeRef: pendingRecord.payload.worktree,
-            branchName: pendingRecord.payload.branch,
-            uncertainLaunch: {
-              clientRequestId: pendingRecord.clientRequestId,
-              detail: classified.message,
-              duplicateConflict: classified.duplicateConflict,
-            },
-          },
-          draftScope
-        );
-        toast.warning('Workstream launch could not be confirmed', {
-          description: classified.duplicateConflict
-            ? classified.message
-            : 'Your prompt was kept. Check T3 before retrying to avoid starting a duplicate.',
-        });
-        notifyLaunchSubscribers({
-          type: 'settled_uncertain',
-          clientRequestId: pendingRecord.clientRequestId,
-          record: uncertainRecord,
-        });
-      } else {
-        // Definite pre-delivery rejection (4xx or dispatchFailedBeforeDelivery): clear pending launch,
-        // keep the draft intact so the operator can edit and retry cleanly.
-        clearPendingWorkstreamLaunch();
-        writeNewWorkstreamDraft(
-          {
-            workspace: draftScope,
-            projectId: pendingRecord.payload.projectId,
-            title: pendingRecord.payload.title,
-            message: pendingRecord.payload.prompt,
-            selectedSub: pendingRecord.payload.provider,
-            model: pendingRecord.payload.model,
-            effort: pendingRecord.payload.effort,
-            effortOptionId: pendingRecord.payload.effortOptionId,
-            useWorktree: pendingRecord.payload.useWorktree,
-            worktreeRef: pendingRecord.payload.worktree,
-            branchName: pendingRecord.payload.branch,
-            uncertainLaunch: null,
-          },
-          draftScope
-        );
-        toast.error('Could not start workstream', {
-          description: classified.message,
-        });
-        notifyLaunchSubscribers({
-          type: 'settled_pre_delivery_failure',
-          clientRequestId: pendingRecord.clientRequestId,
-          message: classified.message,
-        });
-      }
-    });
-
-  inFlightLaunchesByRequestId.set(pendingRecord.clientRequestId, promise);
-  return promise;
-}
-
-interface HydratedModalState {
-  projectId: string | undefined;
-  title: string;
-  selectedSub: string;
-  model: string;
-  effort: string | null;
-  effortOptionId: string | null;
-  useWorktree: boolean;
-  worktreeRef: string;
-  branchName: string;
-  message: string;
-  submitting: boolean;
-  activePendingRequestId: string | null;
-  uncertainLaunch: {
-    clientRequestId: string;
-    detail: string;
-    duplicateConflict: boolean;
-  } | null;
-  orphanedPendingToPromote: PersistedPendingWorkstreamLaunch | null;
-}
-
-function readHydratedModalState(workspaceFilter: string): HydratedModalState {
-  const pending = readPendingWorkstreamLaunch();
-  if (pending) {
-    const isLiveInFlight =
-      pending.status === 'pending' && inFlightLaunchesByRequestId.has(pending.clientRequestId);
-    if (isLiveInFlight) {
-      return {
-        projectId: pending.payload.projectId,
-        title: pending.payload.title,
-        selectedSub: pending.payload.provider,
-        model: pending.payload.model,
-        effort: pending.payload.effort,
-        effortOptionId: pending.payload.effortOptionId,
-        useWorktree: pending.payload.useWorktree,
-        worktreeRef: pending.payload.worktree,
-        branchName: pending.payload.branch,
-        message: pending.payload.prompt,
-        submitting: true,
-        activePendingRequestId: pending.clientRequestId,
-        uncertainLaunch: null,
-        orphanedPendingToPromote: null,
-      };
-    }
-    const detail = pending.detail || RELOAD_UNCERTAIN_DETAIL;
-    const duplicateConflict = Boolean(pending.duplicateConflict);
-    return {
-      projectId: pending.payload.projectId,
-      title: pending.payload.title,
-      selectedSub: pending.payload.provider,
-      model: pending.payload.model,
-      effort: pending.payload.effort,
-      effortOptionId: pending.payload.effortOptionId,
-      useWorktree: pending.payload.useWorktree,
-      worktreeRef: pending.payload.worktree,
-      branchName: pending.payload.branch,
-      message: pending.payload.prompt,
-      submitting: false,
-      activePendingRequestId: null,
-      uncertainLaunch: {
-        clientRequestId: pending.clientRequestId,
-        detail,
-        duplicateConflict,
-      },
-      orphanedPendingToPromote:
-        pending.status === 'pending'
-          ? {
-              ...pending,
-              status: 'uncertain',
-              detail,
-              duplicateConflict,
-            }
-          : null,
-    };
-  }
-
-  const saved = readNewWorkstreamDraft(workspaceFilter);
-  return {
-    projectId: saved?.projectId,
-    title: saved?.title ?? '',
-    selectedSub: saved?.selectedSub ?? 'default',
-    model: saved?.model ?? '',
-    effort: saved?.effort ?? null,
-    effortOptionId: saved?.effortOptionId ?? null,
-    useWorktree: saved?.useWorktree ?? false,
-    worktreeRef: saved?.worktreeRef ?? 'main',
-    branchName: saved?.branchName ?? '',
-    message: saved?.message ?? '',
-    submitting: false,
-    activePendingRequestId: null,
-    uncertainLaunch: saved?.uncertainLaunch ?? null,
-    orphanedPendingToPromote: null,
-  };
-}
-
-function holdsWork(state: HydratedModalState): boolean {
+function Labelled({ htmlFor, label, children }: { htmlFor: string; label: string; children: ReactNode }) {
   return (
-    state.submitting ||
-    state.uncertainLaunch !== null ||
-    state.title.trim().length > 0 ||
-    state.message.trim().length > 0
+    <div className="min-w-0">
+      <label htmlFor={htmlFor} className={LABEL}>{label}</label>
+      {children}
+    </div>
   );
-}
-
-/**
- * The workspace an opening belongs to. A launch that is not settled is shown under every filter, so
- * its text is filed where it was launched and never over the text kept for the filter in use.
- */
-function openingScope(workspaceFilter: string): string {
-  return readPendingWorkstreamLaunch()?.payload.workspace ?? workspaceFilter;
-}
-
-function hasTrackedPendingOrInFlightLaunch(): boolean {
-  return inFlightLaunchesByRequestId.size > 0 || readPendingWorkstreamLaunch() !== null;
 }
 
 export function NewWorkstreamModal({
-  open,
-  onClose,
-  snapshot,
-  workspaceFilter,
-  providerCatalog = [],
-  onRefreshCatalog,
-  onSnapshot,
-  onStarted,
+  open, onClose, snapshot, workspaceFilter, providerCatalog, onRefreshCatalog, onSnapshot,
 }: {
   open: boolean;
   onClose: () => void;
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
+  /** The plans of this computer, for a thread that starts through its `t3` command. */
   providerCatalog?: ProviderCatalogEntry[];
   onRefreshCatalog?: (force?: boolean) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
-  onStarted?: () => void;
 }) {
-  // The form, and the text in it, stays while the app names no project for a moment.
-  const projectsRef = useRef<NonNullable<DashboardSnapshot['projects']>>([]);
-  if (snapshot.projects?.length) projectsRef.current = snapshot.projects;
-  const projects = projectsRef.current;
+  const [shown, setShown] = useState(() => opening(workspaceFilter));
+  // The same for several changes in one go, and for an answer that comes later.
+  const now = useRef(shown);
+  const show = (next: Shown) => {
+    now.current = next;
+    setShown(next);
+  };
+  const latest = useRef({ open, onClose });
+  latest.current = { open, onClose };
+  const { scope, form, pending, refusal } = shown;
+  const locked = pending !== null;
+
+  const [more, setMore] = useState(false);
+  const [updated, setUpdated] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const messageRef = useRef<HTMLTextAreaElement>(null);
+  const pressedBeside = useRef(false);
   useFocusTrap(open, dialogRef, { autoFocus: false });
-  const wsLabelMap = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const w of snapshot.workspaces) m.set(w.id, w.label);
-    return m;
-  }, [snapshot.workspaces]);
 
-  const catalogEntries = useMemo(
-    () =>
-      providerCatalog.length > 0
-        ? providerCatalog
-        : buildFallbackProviderCatalog(snapshot.subscriptions),
-    [providerCatalog, snapshot.subscriptions]
-  );
+  const listed = useRef<StartPlace[]>([]);
+  const { projects, t3 } = snapshot;
+  const places = useMemo(() => (listed.current = startPlaces({ projects, t3 }, listed.current)), [projects, t3]);
+  const target = shownTarget(places, form, scope, locked || hasText(form));
+  const { place: found, project } = findTarget(places, target);
+  const place = found ?? places.find(({ closed }) => !closed) ?? places[0] ?? null;
 
-  // Latch the workspace scope when the dialog opens so a background workspace switch
-  // (e.g. from clicking a push notification while this dialog is open) never overwrites or
-  // clears an unrelated workspace's saved draft.
-  const [draftScope, setDraftScope] = useState(() => (open ? openingScope(workspaceFilter) : workspaceFilter));
-  const draftScopeRef = useRef(draftScope);
-  draftScopeRef.current = draftScope;
-  const activeWorkspaceScope = open ? draftScope : workspaceFilter;
+  // Without a connection to it, a thread on this computer starts through the `t3` command, with the plans that one knows.
+  const environmentId = place?.projects.find((one) => one.environmentId)?.environmentId;
+  const onMachine = useMachinePlans(open, environmentId);
+  const live = environmentId ? onMachine.plans : providerCatalog?.length ? providerCatalog : null;
+  const { subscriptions } = snapshot;
+  const plans = useMemo(() => live ?? (environmentId ? [] : buildFallbackProviderCatalog(subscriptions)), [live, environmentId, subscriptions]);
+  const picked = live ? stillListed(form.plan, live) : form.plan;
+  const plan = picked ?? t3Plan(project, plans);
+  const rooms = usePlanRooms(open, environmentId);
+  const entry = plans.find(({ providerId }) => providerId === plan?.providerId);
+  const room = entry ? planWords(entry, rooms) : null;
 
-  // Never silently preselect a different workspace's project when a specific workspace is filtered.
-  const defaultProjectId = useMemo(() => {
-    if (projects.length === 0) return '';
-    if (activeWorkspaceScope !== 'all') {
-      const wsMatch = projects.find((p) => p.workspace === activeWorkspaceScope);
-      return wsMatch?.id ?? '';
+  const change = (part: Partial<ThreadForm>) => {
+    const { scope, form } = now.current;
+    // The project on the screen stays with the words typed for it, whatever T3 lists later.
+    const next: ThreadForm = { ...form, ...shownTarget(places, form, scope, hasText(form)), ...part, startId: undefined };
+    writeDraft(scope, next);
+    show({ ...now.current, form: next, refusal: null });
+  };
+
+  function focusForm() {
+    // On a phone the keyboard would cover the machine and the project before anybody saw them.
+    const finger = window.matchMedia?.('(pointer: coarse)').matches;
+    if (finger || now.current.pending) return dialogRef.current?.focus();
+    const field = messageRef.current;
+    field?.focus();
+    field?.setSelectionRange(field.value.length, field.value.length);
+  }
+
+  // The workspace a recording began in, with what was picked there. Its words belong there, wherever the
+  // person has gone by the time they are written down.
+  const recorded = useRef<Pick<Shown, 'scope' | 'form'> | null>(null);
+  const voice = useVoiceRecorder((words) => {
+    const from = recorded.current ?? now.current;
+    recorded.current = null;
+    const withWords = ({ message }: ThreadForm) => (message.trim() ? `${message} ${words}` : words);
+    if (latest.current.open && now.current.scope === from.scope && !now.current.pending) {
+      change({ message: withWords(now.current.form) });
+      setTimeout(focusForm, 30);
+      return;
     }
-    const nonEmpty = projects.find((p) => p.title.toLowerCase() !== 'no project');
-    return nonEmpty?.id ?? projects[0].id;
-  }, [projects, activeWorkspaceScope]);
+    const kept = readDraft(from.scope) ?? { ...from.form, title: '', message: '' };
+    writeDraft(from.scope, { ...kept, message: withWords(kept), startId: undefined });
+    toast.info('What you said is kept for the new thread', { description: words.slice(0, 90) });
+  });
+  const speaking = voice.recording || voice.transcribing;
 
-  const initialHydration = useMemo(() => (open ? readHydratedModalState(workspaceFilter) : null), []);
-  const resolveRestoredProject = useCallback(
-    (savedProjectId: string | undefined, hasResumableDraft = false): {
-      projectId: string;
-      missingSavedProjectId: string | null;
-    } => {
-      if (hasResumableDraft) {
-        if (savedProjectId) {
-          if (projects.length === 0 || projects.some((p) => p.id === savedProjectId)) {
-            return { projectId: savedProjectId, missingSavedProjectId: null };
-          }
-          // Saved target project disappeared (e.g. archived): NEVER silently pair an existing
-          // unsent brief with defaultProjectId; require an explicit project selection.
-          return { projectId: '', missingSavedProjectId: savedProjectId };
-        }
-        return { projectId: '', missingSavedProjectId: null };
-      }
-      return { projectId: defaultProjectId, missingSavedProjectId: null };
-    },
-    [projects, defaultProjectId]
-  );
-
-  const initialProjectResolution = resolveRestoredProject(
-    initialHydration?.projectId,
-    initialHydration !== null && holdsWork(initialHydration)
-  );
-  const [projectId, setProjectId] = useState(() => initialProjectResolution.projectId);
-  const [missingSavedProjectId, setMissingSavedProjectId] = useState<string | null>(
-    () => initialProjectResolution.missingSavedProjectId
-  );
-  const [title, setTitle] = useState(() => initialHydration?.title ?? '');
-  const [selectedSub, setSelectedSub] = useState<string>(
-    () => initialHydration?.selectedSub ?? 'default'
-  );
-  const [model, setModel] = useState(() => initialHydration?.model ?? '');
-  const [effort, setEffort] = useState<string | null>(() => initialHydration?.effort ?? null);
-  const [effortOptionId, setEffortOptionId] = useState<string | null>(
-    () => initialHydration?.effortOptionId ?? null
-  );
-  const [useWorktree, setUseWorktree] = useState(() => initialHydration?.useWorktree ?? false);
-  const [worktreeRef, setWorktreeRef] = useState(() => initialHydration?.worktreeRef ?? 'main');
-  const [branchName, setBranchName] = useState(() => initialHydration?.branchName ?? '');
-  const [message, setMessage] = useState(() => initialHydration?.message ?? '');
-  const [submitting, setSubmitting] = useState(() => initialHydration?.submitting ?? false);
-  const [rechecking, setRechecking] = useState(false);
-  const [chunkReloadBlocked, setChunkReloadBlocked] = useState(false);
-  const [uncertainLaunch, setUncertainLaunch] = useState<{
-    clientRequestId: string;
-    detail: string;
-    duplicateConflict: boolean;
-  } | null>(() => initialHydration?.uncertainLaunch ?? null);
-  const promptRef = useRef<HTMLTextAreaElement>(null);
-
-  const mountedRef = useRef(true);
-  const openRef = useRef(open);
-  openRef.current = open;
-  const openSessionRef = useRef(0);
-  const hydratedForOpenRef = useRef(open);
-  const skipDefaultSyncOnOpenRef = useRef(false);
-  const activePendingRequestIdRef = useRef<string | null>(
-    initialHydration?.activePendingRequestId ?? null
-  );
-  const attemptClientRequestIdRef = useRef<string | null>(
-    initialHydration?.activePendingRequestId ??
-      initialHydration?.uncertainLaunch?.clientRequestId ??
-      null
-  );
-  const messageRef = useRef(message);
-  messageRef.current = message;
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  const onStartedRef = useRef(onStarted);
-  onStartedRef.current = onStarted;
-  const hasUnsentWorkRef = useRef(false);
-  hasUnsentWorkRef.current =
-    open &&
-    (submitting ||
-      message.trim().length > 0 ||
-      title.trim().length > 0 ||
-      uncertainLaunch !== null);
-
-  // Keep the module-level snapshot sink up to date so even launches completing after unmount
-  // deliver their fresh snapshot back to the application.
-  latestLaunchSnapshotHandler = onSnapshot;
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  // Promote any orphaned pre-reload 'pending' launch record to persisted 'uncertain' on initial mount.
-  useEffect(() => {
-    if (!open || !initialHydration?.orphanedPendingToPromote) return;
-    writePendingWorkstreamLaunch(initialHydration.orphanedPendingToPromote);
-  }, [open, initialHydration]);
-
-  // Register live unsent-work guard so `vite:preloadError` never auto-reloads and wipes a typed prompt.
-  useEffect(() => {
+  // Only an opening reads what is kept. The workspace in view may change behind an open window, such as by a notice.
+  useLayoutEffect(() => {
     if (!open) return;
-    const unregisterGuard = registerUnsentWorkGuard(() => hasUnsentWorkRef.current);
-    const unsubscribeBlocked = subscribeBlockedChunkReload(() => {
-      if (hasUnsentWorkRef.current && mountedRef.current) {
-        setChunkReloadBlocked(true);
-      }
-    });
+    const next = opening(workspaceFilter);
+    show(next);
+    const { title, useWorktree, worktreeRef, branchName } = next.form;
+    setMore(Boolean(title || useWorktree || worktreeRef || branchName));
+    setUpdated(false);
     return () => {
-      unregisterGuard();
-      unsubscribeBlocked();
+      // The words so far are written down, for the project that was picked last.
+      if (recorded.current) recorded.current.form = now.current.form;
+      voice.stop();
+      voice.clearError();
     };
   }, [open]);
 
-  // Closing keeps the text: the draft was saved as it was typed, and the next opening shows it.
-  const handleClose = useCallback(() => {
-    setChunkReloadBlocked(false);
-    onClose();
-  }, [onClose]);
+  useLayoutEffect(() => {
+    if (open) focusForm();
+  }, [open, locked]);
 
-  /** Puts a stored state into the form. */
-  const showState = useCallback(
-    (stored: HydratedModalState) => {
-      const target = resolveRestoredProject(stored.projectId, holdsWork(stored));
-      hasUnsentWorkRef.current = holdsWork(stored);
-      setUncertainLaunch(stored.uncertainLaunch);
-      setSubmitting(stored.submitting);
-      setProjectId(target.projectId);
-      setMissingSavedProjectId(target.missingSavedProjectId);
-      setTitle(stored.title);
-      setSelectedSub(stored.selectedSub);
-      setModel(stored.model);
-      setEffort(stored.effort);
-      setEffortOptionId(stored.effortOptionId);
-      setUseWorktree(stored.useWorktree);
-      setWorktreeRef(stored.worktreeRef);
-      setBranchName(stored.branchName);
-      setMessage(stored.message);
-      messageRef.current = stored.message;
-    },
-    [resolveRestoredProject]
-  );
+  useEffect(() => readOutcomes((outcome) => {
+    if (!latest.current.open) return false;
+    if (outcome.kind === 'started') latest.current.onClose();
+    else if (outcome.kind === 'refused') show({ ...now.current, form: outcome.form, pending: null, refusal: outcome.why });
+    else show({ ...now.current, pending: outcome.start });
+    return true;
+  }), []);
 
-  // The choices in the form now, for an Undo pressed long after its notice was made.
-  const choicesRef = useRef<Omit<PersistedNewWorkstreamDraft, 'title' | 'message' | 'uncertainLaunch'> | null>(null);
-  choicesRef.current = {
-    projectId, selectedSub, model, effort, effortOptionId, useWorktree, worktreeRef, branchName,
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      latest.current.onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    const leave = subscribeBlockedChunkReload(() => setUpdated(hasText(now.current.form)));
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      leave();
+    };
+  }, [open]);
+
+  const inWorktree = form.useWorktree ?? project?.worktree ?? false;
+  const badName = inWorktree && [form.worktreeRef, form.branchName].map((name) => name.trim()).find((name) => name && !isGitName(name));
+  const over = form.message.trim().length - MAX_MESSAGE;
+  const gone = Boolean(target.projectId) && !project;
+  const canReach = useCanReach();
+  const problem = !canReach ? `${unreachable()} Your text stays here until ${BRAND.name} answers again.`
+    : !place ? 'No machine is connected. Connect one in Settings, Connections.'
+    : place.closed ? place.closed.line
+    : gone ? 'That project is gone from T3. Pick another one.'
+    : !project && hasText(form) ? 'Pick a project.'
+    : over > 0 ? `The message is ${over.toLocaleString()} ${over === 1 ? 'character' : 'characters'} too long. Shorten it before you start.`
+    : badName ? `A branch cannot be named “${badName}”. Use letters, digits and . _ / - only.`
+    : null;
+  const canStart = Boolean(!locked && project && !problem && form.message.trim() && !speaking);
+  const waitsLong = useLasts(Boolean(pending?.running));
+
+  const start = () => {
+    if (!canStart || !place || !project || now.current.pending) return;
+    const { startId, ...asked } = form;
+    const sent: PendingStart = {
+      id: startId ?? newStartId(), scope, environmentId: project.environmentId, running: true,
+      project: project.title, machine: place.id === HERE ? null : place.name,
+      form: {
+        ...asked, machineId: place.id, projectId: project.id, title: form.title.trim(), message: form.message.trim(), plan: picked,
+        useWorktree: inWorktree, worktreeRef: form.worktreeRef.trim(), branchName: form.branchName.trim(),
+      },
+    };
+    show({ ...now.current, form: sent.form, pending: sent, refusal: null });
+    void send(sent, onSnapshot);
   };
 
-  /** Empties the title and the brief. The project, plan and branch stay as chosen. */
-  const handleClearText = () => {
-    const scope = draftScopeRef.current;
-    const cleared = readNewWorkstreamDraft(scope);
-    setTitle('');
-    setMessage('');
-    messageRef.current = '';
-    setMissingSavedProjectId(null);
-    promptRef.current?.focus();
-    if (!cleared) return;
-    // A brief whose project is gone comes back without one, never with the default filled in since.
-    const projectWasThere = projects.some((p) => p.id === cleared.projectId);
-    const restore = () => {
-      // Text typed since then stays: a title where none comes back, the rest below the brief.
-      // Text already on its way to T3 is not unsent, so it is left out.
-      const launching = readPendingWorkstreamLaunch()?.payload.workspace === scope;
-      const since = launching ? null : readNewWorkstreamDraft(scope);
-      const shown = openRef.current && draftScopeRef.current === scope;
-      const choices = projectWasThere && !launching ? (shown ? choicesRef.current : since) : null;
-      const hadTitle = Boolean(cleared.title.trim());
-      writeNewWorkstreamDraft(
-        {
-          ...cleared,
-          ...choices,
-          uncertainLaunch: null,
-          title: hadTitle ? cleared.title : since?.title ?? '',
-          message: [cleared.message, hadTitle && since?.title.trim(), since?.message.trim()]
-            .filter(Boolean)
-            .join('\n\n'),
-        },
-        scope
-      );
-      if (shown) showState(readHydratedModalState(scope));
-    };
+  const tryAgain = () => {
+    if (!now.current.pending || now.current.pending.running) return;
+    const sent: PendingStart = { ...now.current.pending, running: true };
+    show({ ...now.current, pending: sent });
+    void send(sent, onSnapshot, true);
+  };
+
+  /** Empties the title and the message. The project, the plan and the branch stay as picked. */
+  const clearText = () => {
+    const { scope, form: cleared } = now.current;
+    change({ title: '', message: '' });
+    focusForm();
     toast.info('Text cleared', {
       action: {
         label: 'Undo',
         onAction: () => {
-          const pending = readPendingWorkstreamLaunch();
-          if (pending?.payload.workspace !== scope || !isWorkstreamLaunchInFlight(pending.clientRequestId)) {
-            restore();
-            return;
-          }
-          // A launch that fails puts its own text back in this draft, so the restore waits for it.
-          const settled: WorkstreamLaunchSubscriber = (event) => {
-            if (event.clientRequestId !== pending.clientRequestId) return;
-            launchSubscribers.delete(settled);
-            restore();
-          };
-          launchSubscribers.add(settled);
+          // What was typed since stays below it. Text that is on its way to T3 is not unsent, so it is left out.
+          const onScreen = latest.current.open && now.current.scope === scope && !now.current.pending;
+          const since = onScreen ? now.current.form : pendingStart()?.scope === scope ? null : readDraft(scope);
+          const both: ThreadForm = { ...(since ?? cleared), ...joined(cleared, since), startId: undefined };
+          writeDraft(scope, both);
+          if (onScreen) show({ ...now.current, form: both, refusal: null });
         },
       },
     });
   };
 
-  const clearUncertainAttempt = () => {
-    if (uncertainLaunch) {
-      setUncertainLaunch(null);
-      clearPendingWorkstreamLaunch();
-    }
-    attemptClientRequestIdRef.current = null;
-  };
-
-  const handleDiscardUncertainLaunch = () => {
-    const pending = readPendingWorkstreamLaunch();
-    clearPendingWorkstreamLaunch();
-    const matchIdentity = {
-      clientRequestId: pending?.clientRequestId ?? uncertainLaunch?.clientRequestId ?? null,
-      projectId: pending?.payload.projectId ?? (projectId || missingSavedProjectId || ''),
-      title: pending?.payload.title ?? title,
-      prompt: pending?.payload.prompt ?? message,
-    };
-    if (pending?.payload.workspace) {
-      clearMatchingNewWorkstreamDraft(pending.payload.workspace, matchIdentity);
-    }
-    const scopeToRestore = workspaceFilter;
-    draftScopeRef.current = scopeToRestore;
-    setDraftScope(scopeToRestore);
-    if (!pending?.payload.workspace || scopeToRestore !== pending.payload.workspace) {
-      clearMatchingNewWorkstreamDraft(scopeToRestore, matchIdentity);
-    }
-    activePendingRequestIdRef.current = null;
-    attemptClientRequestIdRef.current = null;
-    hydratedForOpenRef.current = false;
-    skipDefaultSyncOnOpenRef.current = true;
-    showState(readHydratedModalState(scopeToRestore));
-  };
-
-  // The workspace and the opening a recording started in. Its words belong there, wherever the
-  // person has gone by the time they are transcribed.
-  const voiceStartRef = useRef<{ scope: string; session: number } | null>(null);
-  const voice = useVoiceRecorder((transcript) => {
-    const { scope, session } = voiceStartRef.current ?? {
-      scope: draftScopeRef.current,
-      session: openSessionRef.current,
-    };
-    // Only a launch in the same workspace shuts the words out: its text can no longer change.
-    if ((submitting || uncertainLaunch) && openingScope(draftScopeRef.current) === scope) return;
-    if (openRef.current && draftScopeRef.current === scope) {
-      hasUnsentWorkRef.current = true;
-      setMessage((prev) => (prev ? `${prev} ${transcript}` : transcript));
-      setTimeout(() => promptRef.current?.focus(), 30);
-    } else {
-      // The window was closed while it listened: the words join the text kept for the next opening.
-      // With no text kept, the form still holds the choices made there until the window opens again.
-      const formIsTheirs = openSessionRef.current <= session + 1;
-      const kept = readNewWorkstreamDraft(scope) ?? {
-        workspace: scope, title: '', message: '', uncertainLaunch: null,
-        ...(formIsTheirs
-          ? {
-              projectId: projectId || (draftScopeRef.current === scope ? defaultProjectId : ''),
-              selectedSub, model, effort, effortOptionId, useWorktree, worktreeRef, branchName,
-            }
-          : { projectId: '', useWorktree: false, worktreeRef: 'main', branchName: '' }),
-      };
-      writeNewWorkstreamDraft({ ...kept, message: kept.message ? `${kept.message} ${transcript}` : transcript }, scope);
-    }
-    toast.success('Voice transcribed locally', { description: transcript.slice(0, 90) });
-  });
-
-  const wasOpenRef = useRef(open);
-  const voiceStopRef = useRef(voice.stop);
-  voiceStopRef.current = voice.stop;
-
-  // Subscribe to module-level launch settlements so Escape+reopen (or unmount/remount) reflects
-  // live in-flight completions, uncertain outcomes, and definite pre-delivery rejections cleanly.
-  useEffect(() => {
-    const subscriber: WorkstreamLaunchSubscriber = (event) => {
-      if (!mountedRef.current) return;
-      if (event.type === 'settled_success') {
-        const matchesActive =
-          activePendingRequestIdRef.current === event.clientRequestId ||
-          attemptClientRequestIdRef.current === event.clientRequestId;
-        if (!matchesActive) return;
-        activePendingRequestIdRef.current = null;
-        attemptClientRequestIdRef.current = null;
-        hasUnsentWorkRef.current = false;
-        setSubmitting(false);
-        setUncertainLaunch(null);
-        setProjectId('');
-        setTitle('');
-        setSelectedSub('default');
-        setModel('');
-        setEffort(null);
-        setEffortOptionId(null);
-        setUseWorktree(false);
-        setWorktreeRef('main');
-        setBranchName('');
-        setMessage('');
-        messageRef.current = '';
-        if (openRef.current) {
-          onCloseRef.current();
-          onStartedRef.current?.();
-        }
-        return;
-      }
-      if (event.type === 'settled_pre_delivery_failure') {
-        if (activePendingRequestIdRef.current !== event.clientRequestId) return;
-        activePendingRequestIdRef.current = null;
-        attemptClientRequestIdRef.current = null;
-        setSubmitting(false);
-        setUncertainLaunch(null);
-        return;
-      }
-      if (event.type === 'settled_uncertain') {
-        if (activePendingRequestIdRef.current !== event.clientRequestId) return;
-        activePendingRequestIdRef.current = null;
-        attemptClientRequestIdRef.current = event.clientRequestId;
-        setSubmitting(false);
-        setUncertainLaunch({
-          clientRequestId: event.clientRequestId,
-          detail: event.record.detail ?? 'Request failed',
-          duplicateConflict: Boolean(event.record.duplicateConflict),
-        });
-      }
-    };
-    launchSubscribers.add(subscriber);
-    return () => {
-      launchSubscribers.delete(subscriber);
-    };
-  }, []);
-
-  // Reset/hydrate form ONLY when modal transitions closed -> open so SSE refreshes never wipe a draft.
-  // Restore any live in-flight launch, orphaned pre-reload pending launch (promoted to uncertain),
-  // or persisted unsent draft. Never clear a pending/in-flight/uncertain launch on Escape/close!
-  useEffect(() => {
-    if (open && !wasOpenRef.current) {
-      openSessionRef.current += 1;
-      hydratedForOpenRef.current = false;
-      skipDefaultSyncOnOpenRef.current = true;
-      const scope = openingScope(workspaceFilter);
-      draftScopeRef.current = scope;
-      setDraftScope(scope);
-      const hydrated = readHydratedModalState(workspaceFilter);
-      if (hydrated.orphanedPendingToPromote) {
-        writePendingWorkstreamLaunch(hydrated.orphanedPendingToPromote);
-      }
-      activePendingRequestIdRef.current = hydrated.activePendingRequestId;
-      attemptClientRequestIdRef.current =
-        hydrated.activePendingRequestId ?? hydrated.uncertainLaunch?.clientRequestId ?? null;
-      showState(hydrated);
-      setRechecking(false);
-      setChunkReloadBlocked(false);
-    } else if (!open && wasOpenRef.current) {
-      openSessionRef.current += 1;
-      hydratedForOpenRef.current = false;
-      if (!hasTrackedPendingOrInFlightLaunch()) {
-        activePendingRequestIdRef.current = null;
-        attemptClientRequestIdRef.current = null;
-      }
-      setRechecking(false);
-      setChunkReloadBlocked(false);
-      voiceStopRef.current();
-    } else if (!open && !wasOpenRef.current && draftScopeRef.current !== workspaceFilter) {
-      draftScopeRef.current = workspaceFilter;
-      setDraftScope(workspaceFilter);
-    }
-    wasOpenRef.current = open;
-  }, [open, workspaceFilter, showState]);
-
-  // Persist unsent modal prompt scoped to the latched workspace at dialog open so even a reload
-  // preserves it, and a background workspaceFilter change (e.g. notification click) never clobbers
-  // another workspace's saved draft.
-  useEffect(() => {
-    if (!open) return;
-    if (!hydratedForOpenRef.current) {
-      hydratedForOpenRef.current = true;
-      return;
-    }
-    if (submitting || uncertainLaunch) return;
-    const scope = draftScopeRef.current;
-    writeNewWorkstreamDraft(
-      {
-        workspace: scope,
-        projectId: projectId || missingSavedProjectId || '',
-        title,
-        message,
-        selectedSub,
-        model,
-        effort,
-        effortOptionId,
-        useWorktree,
-        worktreeRef,
-        branchName,
-        uncertainLaunch: null,
-      },
-      scope
-    );
-  }, [
-    open,
-    draftScope,
-    submitting,
-    uncertainLaunch,
-    projectId,
-    missingSavedProjectId,
-    title,
-    message,
-    selectedSub,
-    model,
-    effort,
-    effortOptionId,
-    useWorktree,
-    worktreeRef,
-    branchName,
-  ]);
-
-  // Focus the prompt synchronously on open so no keystroke gap exists after lazy chunk mount.
-  const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
-  useIsoLayoutEffect(() => {
-    if (open && !submitting && !uncertainLaunch) {
-      promptRef.current?.focus();
-    }
-  }, [open, submitting, uncertainLaunch]);
-
-  // If projects finish syncing while modal is open and no project was selected yet, pre-fill default
-  // ONLY for a fresh blank form (never silently pair an existing unsent brief whose saved project vanished).
-  useEffect(() => {
-    if (!open) return;
-    if (skipDefaultSyncOnOpenRef.current) {
-      skipDefaultSyncOnOpenRef.current = false;
-      return;
-    }
-    if (projectId && projects.length > 0 && !projects.some((p) => p.id === projectId)) {
-      if (message.trim() || title.trim() || submitting || uncertainLaunch) {
-        setMissingSavedProjectId(projectId);
-        setProjectId('');
-      } else {
-        setProjectId(defaultProjectId);
-      }
-      return;
-    }
-    const hasDraftText = message.trim().length > 0 || title.trim().length > 0;
-    if (!projectId && defaultProjectId && !missingSavedProjectId && !hasDraftText && !submitting && !uncertainLaunch) {
-      setProjectId(defaultProjectId);
-    }
-  }, [open, projectId, projects, defaultProjectId, missingSavedProjectId, message, title, submitting, uncertainLaunch]);
-
-  // Immediately clear or replace retired models/providers from in-memory launcher state on catalog update.
-  useEffect(() => {
-    if (submitting || uncertainLaunch) return;
-    if (providerCatalog.length === 0 || selectedSub === 'default') return;
-    const reconciled = reconcileSelectionWithCatalog(providerCatalog, {
-      providerId: selectedSub,
-      model,
-      effort,
-      effortOptionId,
-    });
-    if (!reconciled.changed) return;
-    if (reconciled.providerRemoved || !reconciled.model) {
-      setSelectedSub('default');
-      setModel('');
-      setEffort(null);
-      setEffortOptionId(null);
-      return;
-    }
-    setSelectedSub(reconciled.providerId);
-    setModel(reconciled.model);
-    setEffort(reconciled.effort);
-    setEffortOptionId(reconciled.effortOptionId);
-  }, [providerCatalog, selectedSub, model, effort, effortOptionId, submitting, uncertainLaunch]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        handleClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, handleClose]);
-
-  const hasValidFields =
-    Boolean(projectId) &&
-    message.trim().length > 0 &&
-    (selectedSub === 'default' || model.trim().length > 0) &&
-    (!useWorktree || worktreeRef.trim().length > 0);
-
-  const canSubmit = !submitting && !uncertainLaunch && hasValidFields;
-
-  const executeLaunch = async (
-    reuseClientRequestId?: string,
-    opts?: { confirmNotDelivered?: boolean }
-  ) => {
-    if (submitting || inFlightLaunchesByRequestId.size > 0 || !hasValidFields) return;
-    const trimmedMessage = message.trim();
-    const trimmedTitle = title.trim();
-    const clientRequestId =
-      reuseClientRequestId ??
-      attemptClientRequestIdRef.current ??
-      createWorkstreamClientRequestId();
-    attemptClientRequestIdRef.current = clientRequestId;
-    activePendingRequestIdRef.current = clientRequestId;
-    const isExplicitPostCheckRetry = Boolean(reuseClientRequestId && opts?.confirmNotDelivered);
-    setSubmitting(true);
-    setUncertainLaunch(null);
-
-    await startTrackedWorkstreamLaunch(
-      {
-        clientRequestId,
-        status: 'pending',
-        startedAt: new Date().toISOString(),
-        payload: {
-          workspace: draftScopeRef.current,
-          projectId,
-          title: trimmedTitle,
-          prompt: trimmedMessage,
-          provider: selectedSub,
-          model: model.trim(),
-          effort,
-          effortOptionId,
-          useWorktree,
-          worktree: worktreeRef.trim() || 'main',
-          branch: branchName.trim(),
-        },
-      },
-      { confirmNotDelivered: isExplicitPostCheckRetry }
-    );
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canSubmit) return;
-    await executeLaunch();
-  };
-
-  const handleRefreshThreads = async () => {
-    if (rechecking) return;
-    const launchSession = openSessionRef.current;
-    setRechecking(true);
-    try {
-      const next = await api.syncNow().catch(() => api.getSnapshot());
-      if (isValidDashboardSnapshot(next)) {
-        onSnapshot(next);
-      }
-      toast.info('Threads refreshed', {
-        description: 'Search for the title, or check T3, to see whether the thread started before retrying.',
-      });
-    } catch (err) {
-      toast.error('Could not refresh threads', {
-        description: err instanceof Error ? err.message : 'Try again in a moment.',
-      });
-    } finally {
-      if (mountedRef.current && openSessionRef.current === launchSession) {
-        setRechecking(false);
-      }
-    }
-  };
+  const several = snapshot.workspaces.length > 1;
+  const labelOf = (id: string) => snapshot.workspaces.find((workspace) => workspace.id === id)?.label ?? id;
 
   return (
     <AnimatePresence>
@@ -1250,413 +279,279 @@ export function NewWorkstreamModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0, transition: spring.fast.exit }}
           transition={spring.fast}
-          onClick={handleClose}
+          // A drag that marks text may end beside the window. That is no press beside it.
+          onPointerDown={(e) => { pressedBeside.current = e.target === e.currentTarget; }}
+          onClick={(e) => { if (pressedBeside.current && e.target === e.currentTarget) onClose(); }}
           className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/30 p-3 backdrop-blur-[2px] sm:p-4"
         >
           <motion.div
             ref={dialogRef}
             role="dialog"
             aria-modal="true"
-            aria-label="Start new workstream"
+            aria-labelledby="nw-heading"
             tabIndex={-1}
             initial={{ opacity: 0, scale: 0.98, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.98, y: 4, transition: spring.fast.exit }}
             transition={spring.moderate}
-            onClick={(e) => e.stopPropagation()}
-            className="my-auto w-full max-w-xl overflow-visible rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl"
+            className="my-auto w-full max-w-xl rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl outline-none"
           >
-            <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
-              <div className="flex items-center gap-2">
-                <Plus className="size-4 text-[var(--brand)]" />
-                <h2 className="font-display text-xl text-[var(--ink)]">Start new workstream</h2>
-              </div>
-              <button
-                type="button"
-                aria-label="Close modal"
-                onClick={handleClose}
-                className="rounded-lg p-1.5 text-[var(--ink-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
-              >
-                <X className="size-4" />
-              </button>
+            <div className="flex items-center justify-between border-b border-[var(--hairline)] py-3 pr-3 pl-5">
+              <h2 id="nw-heading" className="text-[15px] leading-[20px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
+                Start a new thread
+              </h2>
+              <Button type="button" variant="ghost" size="icon-compact" aria-label="Close" onClick={onClose} className="pointer-coarse:size-11">
+                <X />
+              </Button>
             </div>
 
-            <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 p-5">
-              {projects.length === 0 ? (
-                <div className="rounded-lg border border-[var(--warn)]/30 bg-[var(--warn-soft)] px-3.5 py-2.5 text-xs text-[var(--warn)]">
-                  No T3 projects are known here yet. Once T3 has one, press “Check everything now”.
-                </div>
-              ) : (
-                <>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label
-                        htmlFor="nw-project"
-                        className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]"
-                      >
-                        T3 Project
-                      </label>
+            <form
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault();
+                start();
+              }}
+            >
+              <fieldset disabled={locked} className="min-w-0 space-y-4 px-5 py-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {places.length > 1 && (
+                    <Labelled htmlFor="nw-machine" label="Machine">
                       <select
-                        id="nw-project"
-                        value={projectId}
-                        disabled={submitting || Boolean(uncertainLaunch)}
+                        id="nw-machine"
+                        value={place?.id}
                         onChange={(e) => {
-                          clearUncertainAttempt();
-                          setProjectId(e.target.value);
-                          if (e.target.value) setMissingSavedProjectId(null);
+                          const next = places.find(({ id }) => id === e.target.value);
+                          // Another machine has other plans.
+                          if (next) change({ machineId: next.id, projectId: projectOn(next, project?.title), plan: null });
                         }}
-                        className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
+                        className={FIELD}
                       >
-                        {!projectId && (
-                          <option value="">
-                            {missingSavedProjectId
-                              ? 'Saved project unavailable — select a target project...'
-                              : activeWorkspaceScope !== 'all'
-                                ? `Select a project (none in ${wsLabelMap.get(activeWorkspaceScope) ?? activeWorkspaceScope})`
-                                : 'Select a T3 project...'}
-                          </option>
-                        )}
-                        {projects.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.title} ({wsLabelMap.get(p.workspace) ?? p.workspace})
-                          </option>
+                        {places.map(({ id, name, closed }) => (
+                          <option key={id} value={id} disabled={closed !== null}>{closed ? `${name} · ${closed.state}` : name}</option>
                         ))}
                       </select>
-                      {missingSavedProjectId && !projectId && (
-                        <p
-                          data-missing-project-warning="true"
-                          className="mt-1 text-[11px] text-[var(--u-high-ink)]"
+                    </Labelled>
+                  )}
+                  <Labelled htmlFor="nw-project" label="Project">
+                    <select
+                      id="nw-project"
+                      value={project || pending ? target.projectId : ''}
+                      onChange={(e) => change({ machineId: place?.id ?? '', projectId: e.target.value })}
+                      className={FIELD}
+                    >
+                      {!project && (pending
+                        ? <option value={target.projectId}>{pending.project}</option>
+                        : <option value="" disabled>Pick a project</option>)}
+                      {place?.projects.map(({ id, title, workspace }) => (
+                        <option key={id} value={id}>{several ? `${title} (${labelOf(workspace)})` : title}</option>
+                      ))}
+                    </select>
+                  </Labelled>
+                  <div className={cn('min-w-0', places.length > 1 && 'sm:col-span-2')}>
+                    <span className={LABEL}>Plan</span>
+                    <ModelEffortPicker
+                      entries={plans}
+                      providerId={plan?.providerId ?? ''}
+                      model={plan?.model ?? ''}
+                      effort={plan?.effort ?? null}
+                      triggerVariant="field"
+                      side="bottom"
+                      align="end"
+                      disabled={locked}
+                      rooms={rooms}
+                      reading={Boolean(environmentId) && !live}
+                      onRefreshCatalog={() => (environmentId ? onMachine.read() : onRefreshCatalog?.(false))}
+                      t3Default={{ picked: !picked, onPick: () => change({ plan: null }) }}
+                      onSelect={(next) => change({ plan: next })}
+                    />
+                    {room?.tone === 'none' && !locked && (
+                      <p data-plan-cannot className={cn(HINT, 'mt-1.5 text-[var(--u-high-ink)]')}>{room.full}. Pick another plan.</p>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1 flex min-h-7 items-center justify-between gap-2">
+                    <label htmlFor="nw-message" className={cn(LABEL, 'mb-0')}>First message</label>
+                    <div className="flex items-center gap-1">
+                      {hasText(form) && !locked && (
+                        <Button type="button" variant="ghost" size="compact" data-clear-text onClick={clearText} className="pointer-coarse:h-11">
+                          Clear text
+                        </Button>
+                      )}
+                      {snapshot.voiceStatus.available && (
+                        <Button
+                          type="button"
+                          variant={voice.recording ? 'destructive' : 'ghost'}
+                          size="compact"
+                          leadingIcon={voice.recording ? MicOff : Mic}
+                          disabled={voice.transcribing}
+                          className="pointer-coarse:h-11"
+                          onClick={() => {
+                            if (voice.recording) return voice.stop();
+                            // The words belong to the project on the screen, as typed ones do.
+                            change({});
+                            recorded.current = { scope, form: now.current.form };
+                            void voice.start();
+                          }}
                         >
-                          The saved project is no longer available. Choose a target project before launching.
-                        </p>
+                          {voice.transcribing ? 'Writing it down…' : voice.recording ? 'Stop' : 'Dictate'}
+                        </Button>
                       )}
                     </div>
-
-                    <div>
-                      <span className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
-                        Provider, model &amp; effort
-                      </span>
-                      <ModelEffortPicker
-                        entries={catalogEntries}
-                        providerId={selectedSub === 'default' ? '' : selectedSub}
-                        model={model}
-                        effort={effort}
-                        mode="popover"
-                        triggerVariant="field"
-                        side="bottom"
-                        align="end"
-                        disabled={submitting || Boolean(uncertainLaunch)}
-                        onRefreshCatalog={() => onRefreshCatalog?.(false)}
-                        allowProjectDefault
-                        projectDefaultSelected={selectedSub === 'default'}
-                        onSelectProjectDefault={() => {
-                          clearUncertainAttempt();
-                          setSelectedSub('default');
-                          setModel('');
-                          setEffort(null);
-                          setEffortOptionId(null);
-                        }}
-                        onSelect={(sel) => {
-                          clearUncertainAttempt();
-                          setSelectedSub(sel.providerId);
-                          setModel(sel.model);
-                          setEffort(sel.effort);
-                          setEffortOptionId(sel.effortOptionId ?? null);
-                        }}
-                      />
-                    </div>
                   </div>
+                  <textarea
+                    id="nw-message"
+                    ref={messageRef}
+                    rows={6}
+                    value={form.message}
+                    aria-invalid={over > 0 || undefined}
+                    onChange={(e) => change({ message: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.nativeEvent.isComposing) return;
+                      e.preventDefault();
+                      start();
+                    }}
+                    placeholder="Say what the agent should do."
+                    className={cn(FIELD, 'h-auto min-h-28 resize-y py-2.5 text-[14px] leading-[21px] pointer-coarse:h-auto')}
+                  />
+                  {voice.error && <p role="alert" className={cn(HINT, 'mt-1 text-[var(--u-urgent-ink)]')}>{voice.error}</p>}
+                </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label
-                        htmlFor="nw-title"
-                        className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]"
-                      >
-                        Title (optional)
-                      </label>
+                <details className="group" open={more} onToggle={(e) => setMore(e.currentTarget.open)}>
+                  <summary className="flex min-h-9 cursor-pointer list-none items-center gap-1.5 rounded-lg text-[13px] text-[var(--ink)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--brand)] pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+                    <ChevronRight size={14} aria-hidden className="shrink-0 text-[var(--ink-tertiary)] group-open:rotate-90 motion-safe:transition-transform" />
+                    More options
+                    <span className="text-[12px] text-[var(--ink-tertiary)] group-open:hidden">
+                      {inWorktree ? 'In a new worktree' : "In the project's folder"}
+                    </span>
+                  </summary>
+                  <div className="space-y-3 pt-2">
+                    <Labelled htmlFor="nw-title" label="Title">
                       <input
                         id="nw-title"
                         type="text"
                         maxLength={160}
-                        value={title}
-                        disabled={submitting}
-                        readOnly={Boolean(uncertainLaunch)}
-                        onChange={(e) => {
-                          if (uncertainLaunch) return;
-                          const nextTitle = e.target.value;
-                          hasUnsentWorkRef.current =
-                            nextTitle.trim().length > 0 || messageRef.current.trim().length > 0;
-                          setTitle(nextTitle);
-                        }}
-                        placeholder="Auto-generated if left blank"
-                        className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
+                        value={form.title}
+                        onChange={(e) => change({ title: e.target.value })}
+                        placeholder="T3 picks one from your message"
+                        className={FIELD}
                       />
-                    </div>
-
-                    <div className="flex items-end">
-                      <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 text-xs text-[var(--ink)]">
-                        <input
-                          type="checkbox"
-                          checked={useWorktree}
-                          disabled={submitting || Boolean(uncertainLaunch)}
-                          onChange={(e) => {
-                            clearUncertainAttempt();
-                            setUseWorktree(e.target.checked);
-                          }}
-                          className="rounded border-[var(--hairline-strong)]"
-                        />
-                        <GitBranch className="size-3.5 text-[var(--ink-tertiary)]" />
-                        Isolate in git worktree
-                      </label>
-                    </div>
-                  </div>
-
-                  {useWorktree && (
-                    <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] p-3 sm:grid-cols-2">
-                      <div>
-                        <label
-                          htmlFor="nw-worktree"
-                          className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]"
-                        >
-                          Base branch or commit
-                        </label>
-                        <input
-                          id="nw-worktree"
-                          type="text"
-                          value={worktreeRef}
-                          disabled={submitting}
-                          readOnly={Boolean(uncertainLaunch)}
-                          onChange={(e) => {
-                            if (uncertainLaunch) return;
-                            setWorktreeRef(e.target.value);
-                          }}
-                          placeholder="main"
-                          className="h-8 w-full rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 font-mono text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
-                        />
+                    </Labelled>
+                    <label className="flex cursor-pointer items-start gap-2.5 py-1 pointer-coarse:py-2.5">
+                      <input
+                        id="nw-in-worktree"
+                        type="checkbox"
+                        checked={inWorktree}
+                        onChange={(e) => change({ useWorktree: e.target.checked })}
+                        className="mt-0.5 size-4 shrink-0 accent-[var(--brand)]"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-[13px] leading-[20px] text-[var(--ink)]">Work in a new worktree</span>
+                        <span className={cn(HINT, 'block text-[var(--ink-tertiary)]')}>
+                          The agent gets its own copy of the project, so it does not touch your files.
+                        </span>
+                      </span>
+                    </label>
+                    {inWorktree && (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <Labelled htmlFor="nw-worktree" label="Start from">
+                          <input
+                            id="nw-worktree"
+                            type="text"
+                            autoCapitalize="off"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            value={form.worktreeRef}
+                            onChange={(e) => change({ worktreeRef: e.target.value })}
+                            placeholder="The branch the project is on"
+                            className={FIELD}
+                          />
+                        </Labelled>
+                        <Labelled htmlFor="nw-branch" label="Name of the new branch">
+                          <input
+                            id="nw-branch"
+                            type="text"
+                            autoCapitalize="off"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            value={form.branchName}
+                            onChange={(e) => change({ branchName: e.target.value })}
+                            placeholder="T3 picks one"
+                            className={FIELD}
+                          />
+                        </Labelled>
                       </div>
-                      <div>
-                        <label
-                          htmlFor="nw-branch"
-                          className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]"
-                        >
-                          New branch name (optional)
-                        </label>
-                        <input
-                          id="nw-branch"
-                          type="text"
-                          value={branchName}
-                          disabled={submitting}
-                          readOnly={Boolean(uncertainLaunch)}
-                          onChange={(e) => {
-                            if (uncertainLaunch) return;
-                            setBranchName(e.target.value);
-                          }}
-                          placeholder="feat/my-task"
-                          className="h-8 w-full rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 font-mono text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  <div>
-                    <div className="mb-1 flex min-h-7 items-center justify-between">
-                      <label
-                        htmlFor="nw-message"
-                        className="text-xs font-medium text-[var(--ink-secondary)]"
-                      >
-                        Opening brief
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        {(title.trim() || message.trim()) && !submitting && !uncertainLaunch && (
-                          <button
-                            type="button"
-                            data-clear-text
-                            onClick={handleClearText}
-                            className="rounded-md px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
-                          >
-                            Clear text
-                          </button>
-                        )}
-                        {snapshot.voiceStatus.available && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (voice.recording) return voice.stop();
-                              voiceStartRef.current = { scope: draftScopeRef.current, session: openSessionRef.current };
-                              void voice.start();
-                            }}
-                            disabled={voice.transcribing || submitting || Boolean(uncertainLaunch)}
-                            className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                              voice.recording
-                                ? 'bg-[var(--u-urgent-strong)] text-[var(--on-urgent)]'
-                                : 'border border-[var(--hairline)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
-                            }`}
-                          >
-                            {voice.transcribing ? (
-                              <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
-                            ) : voice.recording ? (
-                              <MicOff className="size-3" />
-                            ) : (
-                              <Mic className="size-3" />
-                            )}
-                            {voice.transcribing
-                              ? 'Transcribing...'
-                              : voice.recording
-                                ? 'Stop recording'
-                                : 'Dictate'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    <textarea
-                      id="nw-message"
-                      ref={promptRef}
-                      rows={5}
-                      value={message}
-                      disabled={submitting}
-                      readOnly={Boolean(uncertainLaunch)}
-                      onChange={(e) => {
-                        if (uncertainLaunch) return;
-                        const nextMessage = e.target.value;
-                        messageRef.current = nextMessage;
-                        hasUnsentWorkRef.current =
-                          nextMessage.trim().length > 0 || title.trim().length > 0;
-                        setMessage(nextMessage);
-                      }}
-                      placeholder="Describe the goal, constraints, or first task for this agent..."
-                      className="w-full resize-y rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] p-3 text-sm leading-relaxed text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
-                    />
-                    {voice.error && (
-                      <p className="mt-1 text-xs text-[var(--danger)]">{voice.error}</p>
                     )}
                   </div>
+                </details>
+              </fieldset>
 
-                  {chunkReloadBlocked && (
-                    <div
-                      role="alert"
-                      data-chunk-reload-notice
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3.5 py-2.5 text-xs text-[var(--u-high-ink)]"
-                    >
-                      <span className="min-w-0 flex-1">
-                        An app update interrupted loading in the background. Your unsent prompt was
-                        kept — finish or reload when ready.
-                      </span>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <button
-                          type="button"
-                          data-chunk-reload
-                          onClick={() => window.location.reload()}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-current/25 bg-[var(--surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)]"
+              <div className="space-y-3 px-5 pb-4 empty:hidden">
+                {problem && !(locked && canReach) && (
+                  <p role="status" data-start-problem={gone ? 'gone' : 'other'} className={cn(HINT, 'text-[var(--u-high-ink)]')}>{problem}</p>
+                )}
+                {!locked && !problem && refusal && (
+                  <p role="alert" data-start-refused className={cn(HINT, 'text-[var(--u-urgent-ink)]')}>{refusal}</p>
+                )}
+                {pending?.running && waitsLong && (
+                  <p role="status" data-pending-launch className={cn(HINT, 'text-[var(--ink-secondary)]')}>
+                    {pending.machine ? `Starting it on ${pending.machine}.` : 'Starting it.'} You can close this window, a notice tells you when it runs.
+                  </p>
+                )}
+                {pending && !pending.running && (
+                  <Banner status="warning" size="compact" data-uncertain-launch>
+                    <BannerTitle>It is not known whether the thread started</BannerTitle>
+                    <BannerDescription>
+                      {pending.why ?? 'This page was loaded again before the answer came.'}{' '}
+                      {pending.environmentId
+                        ? 'Trying again never starts a second thread. If you change the message, the first one may run too.'
+                        : pending.twice ? 'Look in T3 whether the thread is there.'
+                        : 'Look in T3 first. If the thread is not there, try again.'}
+                    </BannerDescription>
+                    <BannerActions>
+                      {!pending.twice && (
+                        <BannerAction variant="primary" data-retry-launch disabled={!canReach} onClick={tryAgain} className="pointer-coarse:h-11">
+                          Try again
+                        </BannerAction>
+                      )}
+                      {!pending.environmentId && (
+                        <BannerAction
+                          data-start-is-there
+                          className="pointer-coarse:h-11"
+                          onClick={() => {
+                            finishStart(pending);
+                            onClose();
+                          }}
                         >
-                          <RefreshCw className="size-3" aria-hidden />
-                          Reload
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setChunkReloadBlocked(false)}
-                          className="rounded-lg px-2 py-1 text-[11px] opacity-80 hover:opacity-100"
-                        >
-                          Dismiss
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                          It is there
+                        </BannerAction>
+                      )}
+                      <BannerAction
+                        variant="ghost"
+                        data-discard-uncertain-launch
+                        className="pointer-coarse:h-11"
+                        onClick={() => show({ ...now.current, form: takeBack(pending, true), pending: null })}
+                      >
+                        Change the message
+                      </BannerAction>
+                    </BannerActions>
+                  </Banner>
+                )}
+                {updated && (
+                  <Banner status="info" size="compact" data-chunk-reload-notice>
+                    <BannerTitle>{BRAND.name} was updated</BannerTitle>
+                    <BannerDescription>Your text stays when you reload.</BannerDescription>
+                    <BannerActions>
+                      <BannerAction data-chunk-reload onClick={() => window.location.reload()} className="pointer-coarse:h-11">Reload</BannerAction>
+                      <BannerAction variant="ghost" onClick={() => setUpdated(false)} className="pointer-coarse:h-11">Later</BannerAction>
+                    </BannerActions>
+                  </Banner>
+                )}
+              </div>
 
-                  {submitting && (
-                    <div
-                      role="status"
-                      aria-live="polite"
-                      data-pending-launch
-                      className="flex items-center gap-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-secondary)]"
-                    >
-                      <Loader2 className="size-3.5 shrink-0 motion-safe:animate-spin" aria-hidden />
-                      <span>
-                        Launching workstream in T3… Waiting for confirmation before allowing another
-                        launch.
-                      </span>
-                    </div>
-                  )}
-
-                  {uncertainLaunch && (
-                    <div
-                      role="alert"
-                      data-uncertain-launch
-                      className="space-y-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3.5 py-3 text-xs text-[var(--u-high-ink)]"
-                    >
-                      <div className="flex items-start gap-2">
-                        <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <p className="font-medium">
-                            Launch outcome is uncertain. Check T3 before launching again to avoid
-                            starting a duplicate.
-                          </p>
-                          <p className="opacity-85">{uncertainLaunch.detail}</p>
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 pl-6">
-                        <button
-                          type="button"
-                          disabled={rechecking || submitting}
-                          onClick={() => void handleRefreshThreads()}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-current/25 bg-[var(--surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                        >
-                          <RefreshCw
-                            className={`size-3 ${rechecking ? 'motion-safe:animate-spin' : ''}`}
-                            aria-hidden
-                          />
-                          {rechecking ? 'Refreshing...' : 'Refresh threads'}
-                        </button>
-                        {!uncertainLaunch.duplicateConflict && (
-                          <button
-                            type="button"
-                            data-retry-launch
-                            disabled={submitting}
-                            onClick={() =>
-                              void executeLaunch(uncertainLaunch.clientRequestId, {
-                                confirmNotDelivered: true,
-                              })
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-current/25 px-2.5 py-1 text-[11px] font-medium hover:bg-black/5 disabled:opacity-50"
-                          >
-                            Retry launch
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          data-discard-uncertain-launch
-                          disabled={submitting}
-                          onClick={handleDiscardUncertainLaunch}
-                          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium opacity-80 hover:opacity-100 disabled:opacity-50"
-                        >
-                          Discard &amp; start fresh
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
-
-              <div className="flex items-center justify-end gap-2 border-t border-[var(--hairline)] pt-3">
-                <button
-                  type="button"
-                  onClick={handleClose}
-                  className="rounded-lg border border-[var(--hairline)] px-3.5 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
-                >
-                  Close
-                </button>
-                <button
-                  type="submit"
-                  disabled={!canSubmit}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink)] px-4 py-2 text-xs font-medium text-[var(--surface)] hover:opacity-90 disabled:opacity-40"
-                >
-                  {submitting ? (
-                    <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden />
-                  ) : (
-                    <Send className="size-3.5" />
-                  )}
-                  {submitting ? 'Launching...' : 'Launch workstream'}
-                </button>
+              <div className="flex items-center justify-end gap-2 border-t border-[var(--hairline)] px-5 py-3">
+                <Button type="button" variant="ghost" onClick={onClose} className="pointer-coarse:h-11">Close</Button>
+                <Button type="submit" loading={Boolean(pending?.running)} disabled={!canStart} className="pointer-coarse:h-11">Start thread</Button>
               </div>
             </form>
           </motion.div>

@@ -233,9 +233,21 @@ describe('the button that opens the list', () => {
     expect(shortPlanName(name, others)).toBe(short);
   });
 
-  it('shows no plan while a new thread uses the choice of its project', () => {
-    const html = show({ providerId: '', model: '', effort: null, projectDefaultSelected: true });
+  it('names no plan while T3 has the choice and nobody knows what it takes', () => {
+    const nothingKnown = { providerId: '', model: '', effort: null, t3Default: { picked: true, onPick: () => undefined } };
+    const html = show(nothingKnown);
     expect(html).not.toContain('data-logo');
-    expect(html).toContain('title="Project default"');
+    expect(html).toContain('title="T3&#x27;s default"');
+    expect(show({ ...nothingKnown, reading: true })).toContain('title="Reading the plans…"');
+    expect(show({ ...nothingKnown, mode: 'inline' })).not.toContain('lucide-check');
+  });
+
+  it('names the plan that T3 takes, and marks both it and that the choice is T3\'s', () => {
+    const t3Default = { picked: true, onPick: () => undefined };
+    expect(show({ t3Default })).toContain('title="Studio Claude · Studio Claude Model · High"');
+    const html = show({ t3Default, mode: 'inline' });
+    expect(row('claude_work', html).html).toContain('lucide-check');
+    expect(html).toMatch(/<button type="button" aria-pressed="true"[^>]*>T3&#x27;s default/);
+    expect(show({ t3Default: { ...t3Default, picked: false }, mode: 'inline' })).toMatch(/aria-pressed="false"[^>]*>T3&#x27;s default/);
   });
 });
