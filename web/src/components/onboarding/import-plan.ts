@@ -1,3 +1,4 @@
+import type { ScanMachine, ScanMachineState } from '@dusk/shared';
 import {
   normalizeClusterLabel,
   type ScanPreviewResult,
@@ -5,7 +6,7 @@ import {
   type WorkspaceClusterOverride,
 } from './onboarding-types';
 
-/** The import screen's rules: the scan it shows, and workspace renames and merges. */
+/** The import screen's rules: the scan it shows, its machines, and workspace renames and merges. */
 
 export interface ScanState {
   status: 'idle' | 'loading' | 'ready' | 'error';
@@ -13,9 +14,60 @@ export interface ScanState {
   error: string | null;
   /** The last read failed, so `result` is what the one before it found, if there was one. */
   stale?: boolean;
+  /** Setup read again for a minute and threads are still missing. Only the person scans again now. */
+  waited?: boolean;
 }
 
 export const idleScan: ScanState = { status: 'idle', result: null, error: null };
+
+/**
+ * Whether threads may come any moment, so the open screen reads T3 again by itself: a machine is sending
+ * them, or it is offline, where the connection is tried again and again. With `ownOnly` another machine
+ * does not count while there are threads to show.
+ */
+export function waitsForThreads({ status, result, waited }: ScanState, ownOnly = false): boolean {
+  if (status !== 'ready' || waited || !result) return false;
+  return Boolean(result.connecting) || result.machines.some(({ state, thisDevice }) => (state === 'sending' || state === 'offline') && (!ownOnly || thisDevice));
+}
+
+/** One machine that was read needs no list: every thread on the screen is its own. */
+export function showsMachines(machines: readonly ScanMachine[]): boolean {
+  return machines.length > 1 || machines.some((machine) => machine.state !== 'read');
+}
+
+/**
+ * What stands beside a machine's name: how many threads came from it, and why there are none or may be
+ * more. Once setup no longer waits for its threads (`waited`), it does not say that they are coming.
+ */
+export function machineText({ state, threads }: ScanMachine, waited = false): string {
+  const none: Record<ScanMachineState, string> = {
+    read: 'No threads yet', sending: waited ? 'Threads not here yet' : 'Still sending its threads', offline: 'Offline',
+    signed_out: 'Needs connecting again', off: 'Turned off',
+  };
+  if (threads === 0) return none[state];
+  const some: Record<ScanMachineState, string> = {
+    read: '', sending: waited ? ', not all here yet' : ' so far', offline: ', offline now', signed_out: ', needs connecting again', off: ', turned off now',
+  };
+  return `${threads} ${threads === 1 ? 'thread' : 'threads'}${some[state]}`;
+}
+
+/**
+ * What brings in the threads of the machines that sent none, one line for each reason. Once setup no
+ * longer waits, a machine that sent only a part has its line too.
+ */
+export function machineHints(machines: readonly ScanMachine[], waited = false): string[] {
+  const hint = (state: ScanMachineState, words: (names: string, one: boolean) => string): string[] => {
+    const names = machines.filter((machine) => machine.state === state && (state === 'sending' || machine.threads === 0)).map((machine) => machine.name);
+    if (!names.length) return [];
+    return [words(names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`, names.length === 1)];
+  };
+  return [
+    ...(waited ? hint('sending', (names) => `You can go on. The threads of ${names} come in by themselves.`) : []),
+    ...hint('offline', (names, one) => `The threads of ${names} come in once ${one ? 'it is' : 'they are'} back online.`),
+    ...hint('signed_out', (names, one) => `Connect ${names} again in Settings, Connections, to bring in ${one ? 'its' : 'their'} threads.`),
+    ...hint('off', (names, one) => `Turn on ${names} in Settings, Connections, to bring in ${one ? 'its' : 'their'} threads.`),
+  ];
+}
 
 export const CLUSTER_LABEL_MAX = 40;
 export const MAX_OVERRIDES = 100;

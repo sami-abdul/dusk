@@ -112,10 +112,9 @@ import {
   t3SettingsUnread,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
-import { isValidPushEndpoint } from './services/push.js';
 import { readEnvValue } from './collectors/tracker-credentials.js';
 import {
-  applyQuietHours,
+  applyPersonZone,
   maintenanceToAutomationPatch,
   OnboardingAwarePushService,
   OnboardingScanner,
@@ -141,6 +140,7 @@ import type { AboutResponse } from '@dusk/shared';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem,
 } from './types.js';
+import { registerAlertRoutes } from './alert-routes.js';
 import { folderOf, quote, readBuildId, readVersion } from './build-info.js';
 import { LinkedWork } from './comms/linked-work.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
@@ -649,7 +649,7 @@ export async function createApp(opts?: {
   applyStartingWorkspaces(config, store, databaseExisted);
   // Before any sync writes, so a database that already held live usage is recognised as existing.
   const onboarding = new OnboardingStore(store, { autoStartFreshInstall: opts?.onboardingAutoStart ?? true });
-  applyQuietHours(config, onboarding.committedPreferences());
+  applyPersonZone(onboarding.committedPreferences());
   const ownDevices = new OwnDevices(config.tailscaleUsers ?? []);
   /** What everybody is let in as who brings the access token. It is stored, so the hash is a slow one, no help in guessing. */
   const withToken: LetInAs | null = config.apiToken
@@ -2098,7 +2098,8 @@ export async function createApp(opts?: {
     }),
     config,
     onCommit: async (preferences) => {
-      applyQuietHours(config, preferences);
+      applyPersonZone(preferences);
+      push.choicesChanged();
       // Finishing setup is the operator's consent to add this device. It runs in the background:
       // T3 may still be starting, and the next tries wait for it.
       const registering = environments.registerLocal();
@@ -3462,6 +3463,12 @@ export async function createApp(opts?: {
       .parse(req.body);
 
     const project = await lookupActiveT3Project(config, body.projectId);
+    if (!project) {
+      return reply.code(503).send({
+        error: 'T3\'s projects cannot be read right now. Nothing was sent to T3; try again shortly.',
+        dispatchFailedBeforeDelivery: true,
+      });
+    }
     if (project.excluded) {
       return reply.code(403).send({ error: 'Project is excluded by policy' });
     }
@@ -4674,34 +4681,7 @@ export async function createApp(opts?: {
     return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
-  // ---- Push Notifications (Tier-1 VAPID) ----
-
-  app.post('/api/push/subscribe', async (req, reply) => {
-    const body = z
-      .object({
-        endpoint: z.string().url(),
-        keys: z.object({ p256dh: z.string().min(1), auth: z.string().min(1) }),
-      })
-      .parse(req.body);
-    if (!isValidPushEndpoint(body.endpoint)) {
-      return reply
-        .code(400)
-        .send({ error: 'Push subscription endpoint must be a standard HTTPS browser push service' });
-    }
-    const changed = store.savePushSubscription({
-      endpoint: body.endpoint,
-      p256dh: body.keys.p256dh,
-      auth: body.keys.auth,
-      userAgent: req.headers['user-agent'] ?? null,
-      letInAs: await letInAs(req),
-    });
-    if (changed) sync.announce();
-    return { ok: true };
-  });
-
-  app.post('/api/push/test', async () => {
-    return push.sendTest();
-  });
+  registerAlertRoutes(app, { store, config, onboarding, push, letInAs, sync });
 
   // ---- Authenticated Uploads & Safe Local Media / Artifacts ----
 
@@ -5009,7 +4989,7 @@ export async function createApp(opts?: {
     store.close();
   });
 
-  return { app, store, sync, config, environments };
+  return { app, store, sync, push, config, environments };
 }
 
 /** How long the process may live on after an orderly close before it ends itself. */

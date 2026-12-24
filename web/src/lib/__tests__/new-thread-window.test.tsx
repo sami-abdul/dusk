@@ -32,6 +32,7 @@ let root: Root;
 let tree: ReactNode;
 let setOpen: (open: boolean) => void;
 let setFilter: (workspace: string) => void;
+let send: (next: DashboardSnapshot) => void;
 let keys: Set<(event: { key: string; preventDefault(): void }) => void>;
 
 function find(match: (props: Props, type: unknown) => boolean, node: ReactNode = tree): Props | undefined {
@@ -73,9 +74,11 @@ beforeEach(async () => {
   function Harness() {
     const [open, change] = useState(true);
     const [workspaceFilter, filter] = useState('all');
+    const [latest, receive] = useState(snapshot);
     setOpen = change;
     setFilter = filter;
-    tree = NewWorkstreamModal({ open, snapshot, workspaceFilter, onClose: () => change(false), onSnapshot: () => {} });
+    send = receive;
+    tree = NewWorkstreamModal({ open, snapshot: latest, workspaceFilter, onClose: () => change(false), onSnapshot: () => {} });
     return null;
   }
   root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
@@ -107,6 +110,14 @@ describe('the new thread window', () => {
     expect(field('nw-title')?.value).toBe('Winter sale');
     expect(field('nw-project')?.value).toBe('p-app');
     expect(field('nw-branch')?.value).toBe('feat/winter-sale');
+  });
+
+  it('keeps the form and its text while the app names no project for a moment', async () => {
+    await type('nw-project', 'p-app');
+    await type('nw-message', 'Build the winter sale page.');
+    await act(async () => send({ ...snapshot, projects: [] }));
+    expect(field('nw-message')?.value).toBe('Build the winter sale page.');
+    expect(field('nw-project')?.value).toBe('p-app');
   });
 
   it('is empty again once the thread started', async () => {
