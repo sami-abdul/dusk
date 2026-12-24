@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useUnsentWork } from '@/lib/chunk-recovery';
-import { microphoneWords, useWriting, writeDown } from '@/lib/dictation';
+import { microphoneWords, noteSpeaking, useWriting, writeDown } from '@/lib/dictation';
 import { emptyLevels, pushLevel, rmsLevel } from '@/lib/voice-levels';
 
 const METER_INTERVAL_MS = 60;
@@ -211,6 +211,7 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) take.chunks.push(ev.data);
       };
+      let spoken = () => {};
       recorder.onstop = async () => {
         // Release ONLY this take's own stream and meter; never disturb a newer take's stream.
         if (activeTakeRef.current?.id === take.id) {
@@ -222,12 +223,14 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
         const chunks = take.chunks;
         take.chunks = [];
         // One that was stopped goes on also when the field is gone by now. Leaving in the middle of one throws it away.
-        if (take.discard) return;
+        if (take.discard) return spoken();
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         let outcome: Outcome;
         try {
           // So few bytes hold no word.
-          const words = blob.size < 256 ? '' : await writeDown(blob, take.place);
+          const written = blob.size < 256 ? '' : writeDown(blob, take.place);
+          spoken();
+          const words = await written;
           // The person threw it away.
           if (words === null) return;
           outcome = { targetKey: take.targetKey, ...(words ? { words } : { error: 'No speech detected.' }) };
@@ -240,6 +243,7 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
         else onBackgroundTranscriptRef.current?.(outcome.words, outcome.targetKey);
       };
       recorder.start();
+      spoken = noteSpeaking(place);
       activeTakeRef.current = take;
       startMeter(stream);
       setRecording(true);

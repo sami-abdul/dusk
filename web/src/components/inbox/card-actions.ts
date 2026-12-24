@@ -1,3 +1,4 @@
+import { isHostAlert } from '@dusk/shared';
 import { asksInT3 } from '@/components/inbox/T3Question';
 import { tomorrowMorningIso } from '@/lib/api';
 import type { Source } from '@/lib/environments-api';
@@ -40,3 +41,25 @@ export function answeredElsewhere({ metadata }: InboxCard, typed: boolean): Sour
 export const listsDecisions = (card: InboxCard, trackers: TrackerItem[]): boolean =>
   card.status === 'open' && card.items.length > 0 && card.kind !== 'outbound_draft' && card.kind !== 'linked_item' &&
   !asksInT3(card) && trackersOf(card, trackers).length === 0;
+
+/** A card closes with one of these when a newer one of its thread took its place. */
+const GAVE_WAY = ['superseded_in_t3', 'superseded_duplicate'];
+/** The clocks of two computers can differ by this much. */
+const CLOCKS_MS = 60_000;
+
+/**
+ * The open card that took the place of a closed one, which is where words for the closed one go. Null when the agent
+ * went on without another question, when somebody answered, and when the newer card takes no words.
+ */
+export function nextAskOf(card: InboxCard, cards: readonly InboxCard[]): InboxCard | null {
+  if (card.status !== 'done' || !card.threadId || !GAVE_WAY.includes(card.resolutionNote ?? '')) return null;
+  const askedAt = (one: InboxCard) => Date.parse(one.askCreatedAt);
+  // What the agent asked only later has nothing to do with this one any more.
+  const until = Date.parse(card.resolvedAt ?? '') + CLOCKS_MS;
+  const [next] = cards
+    .filter((one) => one.threadId === card.threadId && askedAt(one) > askedAt(card) && askedAt(one) <= until)
+    .sort((a, b) => askedAt(a) - askedAt(b));
+  if (!next) return null;
+  if (next.status !== 'open') return nextAskOf(next, cards);
+  return isHostAlert(next) || asksInT3(next) ? null : next;
+}

@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { askTextHash } from '@dusk/shared';
 import { draftStorageKey, readCardDraft, subscribeCardDrafts, writeCardDraft } from '@/lib/draft-store';
 import type { DecisionChoice } from '@/lib/api';
+import { cardSource } from '@/lib/card-kinds';
 import type { InboxCard } from '@/lib/types';
 import {
   applyReviewLatestToDraft,
@@ -20,6 +21,7 @@ import {
   selectSafeDefaults,
   storedDraft,
   type DecisionDraft,
+  typedIn,
   withNote,
   withoutAgain,
   type RowDraft,
@@ -33,11 +35,25 @@ import {
 export const wordsAsked = (card: InboxCard | null): string | null =>
   card?.status === 'open' && card.metadata?.environment ? askTextHash(card) : null;
 
+/** What stands in the box of a card. One that is not open shows no questions, so there everything typed is one text. */
+const inBox = (raw: string | null, askMessageId: string | null, question: string | null, open: boolean): DecisionDraft =>
+  open ? parseStoredDraft(raw, askMessageId, question) : { ...emptyDraft(askMessageId), ...typedIn(raw) };
+
 const readStored = (card: InboxCard, question: string | null): DecisionDraft =>
-  parseStoredDraft(readCardDraft(draftStorageKey(card.id)), card.askMessageId ?? null, question);
+  inBox(readCardDraft(draftStorageKey(card.id)), card.askMessageId ?? null, question, card.status === 'open');
 
 /** Whether something is typed or chosen for a card, open or not, that was not sent. */
 export const hasDraft = (card: InboxCard): boolean => !isDraftEmpty(readStored(card, wordsAsked(card)));
+
+/** Changes what stands in the box of a card, starting from what is there now: another window or spoken words can have changed it. */
+export function changeDraft(card: InboxCard, to: (current: DecisionDraft) => DecisionDraft, question = wordsAsked(card)): void {
+  const current = readStored(card, question);
+  const next = to(current);
+  if (next === current) return;
+  // A blank alone counts as nothing, but it stays, or nobody could begin with one.
+  const isEmpty = next.note === '' && isDraftEmpty(next);
+  writeCardDraft(draftStorageKey(card.id), isEmpty ? null : storedDraft(question ? { ...next, question } : next, card.items, cardSource(card)));
+}
 
 /**
  * The operator's work in progress on one card: a choice and an override text per item, the
@@ -52,26 +68,20 @@ export const hasDraft = (card: InboxCard): boolean => !isDraftEmpty(readStored(c
 export function useDecisionDraft(card: InboxCard | null) {
   const askMessageId = card?.askMessageId ?? null;
   const question = useMemo(() => wordsAsked(card), [card]);
+  const open = card?.status === 'open';
   const key = card ? draftStorageKey(card.id) : null;
   const read = () => (key === null ? null : readCardDraft(key));
   const stored = useSyncExternalStore(subscribeCardDrafts, read, read);
-  const draft = useMemo(() => parseStoredDraft(stored, askMessageId, question), [stored, askMessageId, question]);
+  const draft = useMemo(() => inBox(stored, askMessageId, question, open), [stored, askMessageId, question, open]);
 
   const rows: RowModel[] = useMemo(() => (card ? buildRowModels(card) : []), [card]);
   const rowsRef = useRef<RowModel[]>(rows);
   rowsRef.current = rows;
   const shown = useRef({ card, question });
   shown.current = { card, question };
-  /** Each change starts from what stands there now, which another window or spoken words can have changed. */
   const setDraft = useCallback((to: (current: DecisionDraft) => DecisionDraft) => {
     const { card, question } = shown.current;
-    if (!card) return;
-    const current = readStored(card, question);
-    const next = to(current);
-    if (next === current) return;
-    // A blank alone counts as nothing, but it stays, or nobody could begin with one.
-    const isEmpty = next.note === '' && isDraftEmpty(next);
-    writeCardDraft(draftStorageKey(card.id), isEmpty ? null : storedDraft(question ? { ...next, question } : next, card.items));
+    if (card) changeDraft(card, to, question);
   }, []);
   const pending = useMemo(() => pendingRows(rows, draft), [rows, draft]);
   const built = useMemo(() => buildSelections(rows, draft), [rows, draft]);

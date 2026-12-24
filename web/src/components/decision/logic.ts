@@ -894,9 +894,12 @@ export function sendSummary(answers: number, hasNote: boolean, files: number): s
   return parts.length === 0 ? 'Send' : `Send ${parts.join(' + ')}`;
 }
 
-/** A draft for storage, with the numbers of its questions: once the ask has changed, the card no longer has them. */
-export const storedDraft = (draft: DecisionDraft, items: InboxCard['items']): string =>
-  JSON.stringify({ ...draft, ...(items.length > 1 && { numbers: items.map((item, index) => item.itemNumber ?? index + 1) }) });
+/**
+ * A draft for storage, with the numbers of its questions: once the ask has changed, the card no longer has them. With
+ * a `title` too, for the day when the card itself is gone.
+ */
+export const storedDraft = (draft: DecisionDraft, items: InboxCard['items'], title?: string): string =>
+  JSON.stringify({ ...draft, ...(items.length > 1 && { numbers: items.map((item, index) => item.itemNumber ?? index + 1) }), title });
 
 /** The questions a stored draft was written for, as far as `typedText` needs them. */
 export const questionsOf = ({ numbers }: { numbers?: unknown }): { itemNumber?: number }[] =>
@@ -956,6 +959,14 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
     return emptyDraft(askMessageId);
   }
 }
+
+/** An ID that no ask has. */
+const NO_ASK = '';
+/** Everything typed in a stored box as one text, whatever its card asks now. */
+export const typedIn = (raw: string | null): Pick<DecisionDraft, 'note' | 'askChanged'> => {
+  const { note, askChanged } = parseStoredDraft(raw, NO_ASK);
+  return { note, askChanged };
+};
 
 /** Nothing chosen, nothing typed, nothing reopened: not worth keeping in storage. */
 export function isDraftEmpty(draft: DecisionDraft): boolean {

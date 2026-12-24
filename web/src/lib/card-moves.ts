@@ -31,8 +31,11 @@ interface Step {
   id: string;
   /** The card, when it was only one. Undo opens it. */
   card?: InboxCard;
-  /** Where the cards came from. */
+  /** All of them, where they came from, and how the press leaves them. */
+  ids: string[];
   from: CardStatus;
+  to: CardStatus;
+  note?: string;
   /** How many stay because a reply is on its way to them. */
   staying: number;
   /** What still has to go back: every card as it was, and how the move left it. */
@@ -66,6 +69,12 @@ const forget = (step: Step) => {
 };
 /** The step that Z takes back. */
 const next = () => steps.findLast((step) => !step.going);
+/** Whether a press in this window put the card where it is, so that Undo still brings it back. */
+export function isPutAway({ id, status, resolutionNote }: Pick<InboxCard, 'id' | 'status' | 'resolutionNote'>): boolean {
+  const step = steps.findLast(({ ids }) => ids.includes(id));
+  // One that came back since and was answered elsewhere has another note.
+  return status !== 'open' && step?.to === status && (status !== 'done' || step.note === resolutionNote);
+}
 let earlier: Promise<void> = Promise.resolve();
 /**
  * The cards whose priority is on its way, each with how it stands after that. What comes next for the card waits
@@ -237,8 +246,8 @@ export function moveCards(chosen: InboxCard[], to: CardStatus, move: Move, id = 
     return Promise.resolve();
   }
   const step: Step = {
-    id, card: cards.length === 1 ? cards[0] : undefined, from: cards[0].status, staying: chosen.length - cards.length, left: [], total: 0, back: 0,
-    show: move.show,
+    id, card: cards.length === 1 ? cards[0] : undefined, ids: cards.map((card) => card.id), from: cards[0].status, to,
+    note: noteFor(cards, to, move.note), staying: chosen.length - cards.length, left: [], total: 0, back: 0, show: move.show,
   };
   // It counts from now on: Z right after Done means this one, also while the answer is still on its way.
   steps = [...steps, step].slice(-KEPT);

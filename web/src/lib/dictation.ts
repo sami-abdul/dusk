@@ -43,14 +43,24 @@ export interface Writing {
 }
 
 const writings = new Map<string, Writing>();
+/** The places that are spoken in right now. */
+const speaking = new Set<string>();
 const readers = new Set<() => void>();
+const tell = () => { for (const reader of readers) reader(); };
 // They are nowhere else, and a page that loads itself anew would lose them.
 registerUnsentWorkGuard(() => writings.size > 0);
 
 function put(place: string, writing: Writing | null): void {
   if (writing) writings.set(place, writing);
   else writings.delete(place);
-  for (const reader of readers) reader();
+  tell();
+}
+
+/** Says that a person speaks in a place, until the function it returns is called. */
+export function noteSpeaking(place: string): () => void {
+  speaking.add(place);
+  tell();
+  return () => { if (speaking.delete(place)) tell(); };
 }
 
 const subscribe = (reader: () => void) => {
@@ -61,6 +71,13 @@ const subscribe = (reader: () => void) => {
 /** What is being written down for a place, such as a card. */
 export function useWriting(place: string): Writing | null {
   const read = () => writings.get(place) ?? null;
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+/** Whether words for a place are still to come, because somebody speaks there or it is being written down. */
+export const awaitsWords = (place: string): boolean => speaking.has(place) || writings.has(place);
+export function useAwaitsWords(place: string): boolean {
+  const read = () => awaitsWords(place);
   return useSyncExternalStore(subscribe, read, read);
 }
 
