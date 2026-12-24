@@ -18,7 +18,7 @@ The web app SHALL take the name of a card's kind, who asks, the name of its link
 
 #### Scenario: A default that reaches somebody or cannot be taken back
 - **WHEN** the default of a question sends something to a person, spends money, gives an access or deletes something, at once or later by itself
-- **THEN** the question offers "Approve default" as well, it is not among those that one button approves together, and the words that go out stand on the card before they are sent
+- **THEN** the question offers "Approve default" as well, it is not among those that one button approves together, and the words that go out stand on the card before they are sent with a second press
 
 #### Scenario: The agent changed its default
 - **WHEN** the person approves "Default: wait", and the agent has asked the same with another default meanwhile

@@ -69,6 +69,8 @@ export interface DecisionRowProps {
   going?: string | null;
   /** Where the answer stands: "Sent", "Not sent" or "Waiting" after a press, and what became of the person's own words. */
   stands?: string | null;
+  /** What the reply box holds for this question, in a line with its number. It is the answer then, and no button is. */
+  line?: string;
   /** The plan still reads what the message asks. The place of the buttons waits for it. */
   reads?: boolean;
   /** What else goes out with an answer, as in "your note, 2 files". */
@@ -118,7 +120,7 @@ const STALE: Partial<Record<NonNullable<RowStaleReason>, string>> = {
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
   {
     row, draft, pending, waiting = false, settled = false, openAgain = false, moves = false, staleReason = null, multi, roomy = false, active, disabled, busy = false, atOnce = false,
-    going = null, stands = null, reads = false, rides = '', second, asksUntil = null, onAsksUntil,
+    going = null, stands = null, line, reads = false, rides = '', second, asksUntil = null, onAsksUntil,
     onAnswer, onTakeBack, onText, onChanged, onReopen, onKeepAnswer, onReviewLatest, onUndoMove, movingBack = false, onActivate, onOpenComms, registerInput,
   },
   ref
@@ -210,6 +212,8 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   const proposal = proposalLine(row);
   const chosen = chosenPress(row, draft);
   const mayWait = choicesFor(row).includes('hold');
+  /** No press answers it now. */
+  const shut = disabled || busy || line !== undefined;
   const answers = row.presses.filter(({ offered }) => offered !== 'missing');
   const asksForMissing = row.presses.find(({ offered }) => offered === 'missing');
   const sent = answers.find((press) => press.sent);
@@ -236,7 +240,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
         aria-pressed={sendsNow ? undefined : picked}
         title={answer !== 'override' && isDone(answer) ? DONE_TELLS : undefined}
         loading={going === key}
-        disabled={disabled || busy || (isSent && text.trim() === '')}
+        disabled={shut || (isSent && text.trim() === '')}
         onClick={() => onAnswer(answer)}
         ref={takesFocus(key)}
       >
@@ -409,7 +413,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                     buttonRef={takesFocus('hold')}
                     roomy={roomy}
                     loading={going === 'hold'}
-                    disabled={disabled || busy}
+                    disabled={shut}
                     onPick={(until) => onAnswer({ choice: 'hold', until })}
                     onOtherDay={() => {
                       wantsDay();
@@ -434,7 +438,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               {mayWait && asksUntil === 'day' && (
                 <DayField
                   roomy={roomy}
-                  disabled={disabled || busy}
+                  disabled={shut}
                   day={draft.until}
                   inputRef={dayField}
                   onPick={(until) => {
@@ -451,6 +455,12 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                 <p key={answerKey(press)} data-answer-says className={cn('mt-1.5', note)}>“{press.label}” tells the agent: “{press.says}”</p>
               ))}
             </>
+          )}
+
+          {line !== undefined && (
+            <p data-in-message className={cn('mt-1.5 line-clamp-2 text-[var(--ink)] [overflow-wrap:anywhere]', small)}>
+              <span className="text-[var(--ink-tertiary)]">In your message:</span> “{line}”
+            </p>
           )}
 
           {chosen?.once && staleReason === null && (

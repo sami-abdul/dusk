@@ -10,6 +10,7 @@ import {
   isPlainQuestion,
   itemPrefix,
   movesAway,
+  NUMBERED_LINE,
   offeredPress,
   offeredWords,
   ownDefault,
@@ -657,6 +658,34 @@ export function askedNow<Row extends Pick<RowModel, 'askedBefore'>>(pending: Row
   return newest.length > 0 ? newest : pending;
 }
 
+/**
+ * What stands in the reply box for the open questions of a card with several: a line that begins with the number of one is for
+ * that one, as the server takes it. Where two questions have the same number, it says too little.
+ */
+export function linesFor(rows: RowModel[], draft: DecisionDraft): ReadonlyMap<number, string> {
+  const lines = new Map<number, string>();
+  if (rows.length < 2) return lines;
+  for (const line of draft.note.split('\n')) {
+    const [, number, words] = NUMBERED_LINE.exec(line.trim()) ?? [];
+    const [row, another] = number ? rows.filter((one) => one.numbered && one.number === Number(number)) : [];
+    if (row && !another && isPending(row, draft)) lines.set(row.index, words);
+  }
+  return lines;
+}
+
+/** The draft where a button lets go of each question that has a line in the reply box. Without the line it stays that way. */
+export function withLinesFirst(rows: RowModel[], draft: DecisionDraft): DecisionDraft {
+  const chosen = [...linesFor(rows, draft).keys()].filter((index) => draft.rows[index]?.choice);
+  if (chosen.length === 0) return draft;
+  const next = { ...draft.rows };
+  for (const index of chosen) {
+    const { offered: _, says: __, until: ___, ...rest } = next[index];
+    if (holdsWork({ ...rest, choice: null })) next[index] = { ...rest, choice: null };
+    else delete next[index];
+  }
+  return { ...draft, rows: next };
+}
+
 /** Pending rows whose default is safe to accept in one click. */
 export function safeDefaultRows(rows: RowModel[], draft: DecisionDraft): RowModel[] {
   return pendingRows(rows, draft).filter((row) => row.safe);
@@ -1110,7 +1139,7 @@ export function remainingAfter(rows: RowModel[], selections: DecisionSelection[]
   return rows.filter((row) => holding.has(row.index) || (!closing.has(row.index) && row.answered === null)).length;
 }
 
-/** What Send does to the card, or what has to be done before it. */
+/** What Send does to the card, or what has to be done before it. What the lines in the reply box settle, nobody knows before they are read. */
 export function outcomeWords(
   rows: RowModel[],
   draft: DecisionDraft,
@@ -1130,9 +1159,11 @@ export function outcomeWords(
     return `${multi ? name : 'This question'} changed meanwhile. Review it first.`;
   }
   if (problems.length > 0) return problems[0].message;
-  if (willResolve(rows, selections)) return 'Closes the card';
+  const lines = linesFor(rows, draft);
+  const others = rows.filter(({ index }) => !lines.has(index));
+  if (willResolve(others, selections)) return lines.size > 0 ? '' : 'Closes the card';
   if (!multi) return 'The card stays open';
-  const left = remainingAfter(rows, selections);
+  const left = remainingAfter(others, selections);
   return left === 1 ? '1 question stays open' : `${left} questions stay open`;
 }
 

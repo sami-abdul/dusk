@@ -30,6 +30,7 @@ import {
   goesAtOnce,
   holdsWork,
   isPending,
+  linesFor,
   outcomeWords,
   ridesWords,
   rowDraftStaleReason,
@@ -185,9 +186,11 @@ export function DecisionPanel({
   const written = inView.some((row) => holdsWork(draft.rows[String(row.index)]));
   // What stands in the composer would go out with any answer, so nothing goes at one press then: Send shows all of it first.
   const composerDirty = hasNote || fileCount > 0 || lane !== null;
+  /** What the reply box holds for a question. It is the answer to it, so no button there counts beside it. */
+  const lines = useMemo(() => linesFor(rows, draft), [rows, draft]);
   const safeUnset = useMemo(
-    () => (reads ? [] : safeDefaultRows(inView, draft).filter((row) => !(draft.rows[String(row.index)] ?? EMPTY_ROW).choice)),
-    [inView, draft, reads]
+    () => (reads ? [] : safeDefaultRows(inView, draft).filter(({ index }) => !(draft.rows[String(index)] ?? EMPTY_ROW).choice && !lines.has(index))),
+    [inView, draft, reads, lines]
   );
   const sendsAll = allSafe && !hasChoices && !written && !composerDirty && inView.length > 1;
   if (!waits) stable.current = { all: sendsAll ? 'sends' : safeUnset.length > 1 ? 'chooses' : null, alone: lone?.index ?? null, earlierLeft };
@@ -276,7 +279,7 @@ export function DecisionPanel({
         return;
       }
       // A folded list takes no blind choices: its letter keys wait until it is open again.
-      if (event.shiftKey || !activeRow || folded || reads) return;
+      if (event.shiftKey || !activeRow || folded || reads || lines.has(activeRow.index)) return;
       const [first] = activeRow.presses;
       if (letter === 'd' && first) {
         event.preventDefault();
@@ -293,7 +296,7 @@ export function DecisionPanel({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [keysEnabled, disabled, busy, inView, activeRow, safeUnset, selectSafe, choose, folded, reads, list]);
+  }, [keysEnabled, disabled, busy, inView, activeRow, safeUnset, selectSafe, choose, folded, reads, lines, list]);
 
   // The preview closes on Escape and on a click anywhere outside the footer.
   useEffect(() => {
@@ -399,6 +402,7 @@ export function DecisionPanel({
         going={mine(atOnce ?? undefined)}
         stands={mine(stood?.key) ? stood!.stands : became}
         reads={reads}
+        line={lines.get(row.index)}
         rides={asksOnce ? ridesWords({ hasNote, files: fileCount, lane }) : ''}
         second={asksOnce && row === alone ? { canSend, onSend } : undefined}
         asksUntil={asksUntil?.index === row.index ? asksUntil.how : null}

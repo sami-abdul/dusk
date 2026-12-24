@@ -210,6 +210,56 @@ describe('"Not now"', () => {
   });
 });
 
+describe('a line in the reply box with the number of a question', () => {
+  const plain = (ask: string) => ({ ask, defaultAction: 'Use three', hasDefault: true, reversible: true, deadlinePkt: null });
+  const three = () => questions(asked(['Pick the retry count', 'Which blue?', 'Pick the region'].map(plain)), { hasNote: true });
+
+  it('is the answer to that one at once, and lets go of the button that was chosen there', async () => {
+    const { panel, row, part, press, selections, state } = await three();
+    await press(1, 'default');
+    await press(2, 'default');
+    const note = (text: string) => act(async () => state().setNote(text));
+    await note('One more thing. 2. is fine');
+    expect(selections().map(({ index }) => index)).toEqual([1, 2]);
+    await note('2. the matt one');
+    expect(selections().map(({ index }) => index)).toEqual([2]);
+    const second = await row(1);
+    expect(second.markup()).toMatch(/data-in-message[^>]*>.*In your message:<\/span> “the matt one”/);
+    expect([byAttr(second.view(), 'data-choice-button', 'default').disabled, (await part(1, NotNowMenu)).disabled]).toEqual([true, true]);
+    expect((await row(0)).markup()).not.toContain('data-in-message');
+    // Only the first one is sure to stay open. What the line settles is known once it is read.
+    expect(panel.markup()).toMatch(/data-decision-outcome[^>]*>1 question stays open</);
+    await press(0, 'default');
+    expect(panel.markup()).toMatch(/data-decision-outcome[^>]*><\/span>/);
+    // Nothing brings the button back but the person.
+    await note('');
+    expect(selections().map(({ index }) => index)).toEqual([0, 2]);
+    expect((await row(1)).markup()).not.toContain('data-in-message');
+  });
+
+  it('leaves what was typed on the question in its field, and "Approve all defaults" leaves the question out', async () => {
+    const { row, part, state, selections, panel } = await three();
+    await act(async () => state().setChoice(0, 'override'));
+    await act(async () => state().setText(0, 'Four'));
+    await act(async () => state().setNote('1. five'));
+    expect([selections(), state().draft.rows[0]]).toMatchObject([[], { choice: null, text: 'Four' }]);
+    await click(byAttr(panel.view(), 'data-safe-defaults'));
+    expect(selections().map(({ index }) => index)).toEqual([1, 2]);
+    await act(async () => state().setNote(''));
+    expect([(await part(0, NotNowMenu)).disabled, (await row(0)).markup().includes('data-in-message')]).toEqual([false, false]);
+  });
+
+  it('is only text where the card asks one thing, or gives two questions the same number', async () => {
+    const one = await questions(asked([plain('Pick the retry count')]), { hasNote: true });
+    await act(async () => one.state().setNote('1. five'));
+    expect((await one.row(0)).markup()).not.toContain('data-in-message');
+    await unmountAll();
+    const same = await questions(asked([plain('Pick the retry count'), plain('Which blue?')].map((item) => ({ ...item, itemNumber: 3 }))), { hasNote: true });
+    await act(async () => same.state().setNote('3. five'));
+    for (const index of [0, 1]) expect((await same.row(index)).markup()).not.toContain('data-in-message');
+  });
+});
+
 describe('several questions', () => {
   it('chooses an answer in each, and sends them in one message', async () => {
     const { press, sent, panel, selections, row } = await questions(asked([REVIEW, LIVE, SEND]));

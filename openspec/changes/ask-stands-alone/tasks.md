@@ -1,0 +1,37 @@
+## 1. The box of a question
+
+- [x] 1.1 One list of answers, from the reading or from the rules, with the words that go out
+- [x] 1.2 What it is about, the time on the reader's clock with the agent's own beside it, and what it points at word for word
+- [x] 1.3 A text for somebody with Copy, the way to the conversation, and a change that the agent is told of
+- [x] 1.4 What the agent did not give is named, and one press asks for it
+- [x] 1.5 "Asked before" as one folded line
+
+## 2. What a press does
+
+- [x] 2.1 One press sends the answer to the only question, and nothing goes at one press while the reply box holds something
+- [x] 2.2 Several questions: a press chooses, and one Send takes all of them along
+- [x] 2.3 A strip with a second press for what reaches somebody or cannot be taken back
+- [x] 2.4 A yes to a question that no plan has read keeps two presses
+- [x] 2.5 Enter with chosen answers and an empty reply box sends them
+
+## 3. Nothing moves
+
+- [x] 3.1 A quiet line holds the place of the answers while the plan reads
+- [x] 3.2 A late reading waits until the person has left the questions, also with a menu open
+- [x] 3.3 No press turns from choosing into sending while somebody is there
+
+## 4. "Not now" asks until when
+
+- [x] 4.1 A menu with tomorrow, Monday, a day to pick and "Without a day", and what it does before the press
+- [x] 4.2 The day stands on the question with Undo, and in Needs you under that day
+- [x] 4.3 The agent gets the day in words, and Dusk on another computer finds it there
+- [x] 4.4 The agent's DONE does not close a question that has such a day
+
+## 5. The reply box
+
+- [x] 5.1 A line with the number of a question shows there and lets go of its button
+
+## 6. Proof
+
+- [ ] 6.1 Pictures of the card at three sizes, light and dark, with made-up data
+- [ ] 6.2 The app's own walk in a browser presses the new buttons

@@ -1,0 +1,99 @@
+## ADDED Requirements
+
+### Requirement: A Question Needs Nothing Else
+A card SHALL show each thing that an agent asks in a box of its own: what is asked, what it is about, until when, what happens without an answer, what it points at, and its own answers. The number that the agent gave it SHALL stand there, and none where the agent gave none. A time SHALL be on the clock of the person, with the agent's own time and place beside it where the two differ. A text for somebody SHALL stand there whole and word for word, with who gets it and where, with Copy, and with a way to that conversation where Dusk has it. Where the sentence of the plan shares no word with what the agent wrote, the agent's words SHALL stand beside it.
+
+#### Scenario: Two things in one message
+- **WHEN** an agent asks where the reviews go, with "browser" or "email" to say, and asks the person to send Nora a text by 18:30 in Istanbul
+- **THEN** the card has two boxes
+- **AND** the first one offers "Browser" and "Email", and the second one shows the text for Nora with Copy, and 20:30 with "18:30 in Istanbul" beside it for a person in Karachi
+
+#### Scenario: The agent did not give the text
+- **WHEN** an agent asks the person to send Nora the text, and no message holds one
+- **THEN** the box says that the agent did not give it, and one press asks the agent for it. The question stays open
+
+#### Scenario: A changed text
+- **WHEN** the person changes the text for Nora, sends it by hand and presses "Done"
+- **THEN** the agent reads the text that went out
+- **AND** the change is still in its place when that answer could not go out
+
+### Requirement: One Press for the Only Question
+With one question in view a press on an answer SHALL send it, and its button SHALL say where the answer stands when it did not go out. It SHALL only choose the answer when the reply box holds text, a file or a lane, and when it is a yes to a question that no plan has read. With several questions a press SHALL choose, and one Send SHALL take all chosen answers along in one message. The words for the agent SHALL stand on the card before they go out, unless the button says all of them. While a pointer, a finger or the focus is at the questions, no press SHALL turn from choosing into sending.
+
+#### Scenario: One question
+- **WHEN** a card asks one thing and the person presses "Browser"
+- **THEN** the answer goes out at that press
+
+#### Scenario: Something stands in the reply box
+- **WHEN** the person has written a note and presses "Browser"
+- **THEN** the answer is chosen, and Send shows what goes out with it
+
+#### Scenario: Several questions
+- **WHEN** a card asks three things and the person presses an answer in two of them
+- **THEN** nothing goes out before Send, and the line beside it says that one question stays open
+- **AND** Enter in the empty reply box sends them as well
+
+#### Scenario: A question is answered while somebody is there
+- **WHEN** the person's own words settle one of two questions while the pointer is at the other one
+- **THEN** a press on that one still chooses, until the pointer has left the questions
+
+### Requirement: A Second Press Where It Cannot Be Taken Back
+An answer that reaches a person, money or an access, that cannot be taken back, or that nobody could judge SHALL open a strip under its question with the agent's own words and the words that go out, and SHALL go out only with the press there. Where a plan has read the question, its word on what an answer sets off SHALL count. The strip SHALL say why it asks.
+
+#### Scenario: Texts go live
+- **WHEN** the person presses "Accept all" for texts that customers will see
+- **THEN** a strip says that this reaches people outside, with the words of the agent and "accept all", and nothing went out yet
+
+#### Scenario: Back
+- **WHEN** the person presses Back in the strip
+- **THEN** nothing is chosen, and the keyboard is on the button that opened it
+
+### Requirement: Not Now Asks Until When
+"Not now" SHALL ask until when, in a menu with tomorrow, Monday, a day to pick and "Without a day", and SHALL say there what it does. On a Sunday the menu SHALL name that Monday once, as tomorrow. A day SHALL be one after today and within a year. The question SHALL stay open, stand under that day in Needs you, and show the day with Undo, which gives it its old day back. The agent SHALL get the day in words, and that it is not to act on this yet. No DONE of the agent SHALL close such a question before the person has answered it or the agent asks the same anew. "Without a day" SHALL take an earlier day off. An offer that nothing waits for has nothing to put off.
+
+#### Scenario: Until Tuesday
+- **WHEN** the person presses "Not now" on Friday, picks 29 December, and one question is in view
+- **THEN** the agent reads "Not now, I come back to this on Tuesday 29 December. Do not act on this yet."
+- **AND** the question says "Moved to Tue 29 Dec" with Undo, and its card stands under that day
+
+#### Scenario: Chosen among several
+- **WHEN** a card asks three things and the person puts one of them off to Monday
+- **THEN** its button says "Not now · Mon 28 Dec", nothing went out, and the menu has a line that takes the answer back
+
+#### Scenario: Undo
+- **WHEN** the person presses Undo on that day
+- **THEN** the question has the day that the agent gave it, and says when the person said "Not now"
+
+#### Scenario: Dusk on another computer
+- **WHEN** another Dusk reads that thread
+- **THEN** the question stands under the same day there
+
+#### Scenario: Chosen some days ago
+- **WHEN** a day was chosen and not sent, and it is over
+- **THEN** nothing goes out before the person has picked a later one
+
+### Requirement: The Place of the Answers Is Quiet While a Plan Reads
+While a plan reads what a message asks, one quiet line SHALL stand where the answers will be, for as long as the server says at most. After that the card SHALL offer what the rules know. A person who is answering already SHALL NOT wait. A reading that comes later SHALL show only once the pointer, the focus and an open menu have left the questions.
+
+#### Scenario: A message that just came
+- **WHEN** the person opens a card two seconds after the agent asked
+- **THEN** the question is there with "Reading what it asks. The answers come in a moment.", and the answers come into that place
+
+#### Scenario: A late reading
+- **WHEN** the reading comes while the pointer is on "Approve default"
+- **THEN** that button stays as it is, and the new answers show once the pointer has left the questions
+
+### Requirement: What Was Asked Before Is One Line
+What only an earlier message of the conversation asks for SHALL fold into one line, "Asked before", with how many are open. It SHALL NOT count for the only question, for the count in the head or for "Approve all defaults". It SHALL stand open when nothing else is left, and while the person works on something in it.
+
+#### Scenario: One new question and two old ones
+- **WHEN** the newest message asks one thing, and two from before are still open
+- **THEN** the card shows that one, a press on its answer sends it, and "Asked before" says "2 open"
+
+### Requirement: A Numbered Line in the Reply Box Is an Answer
+On a card with several questions a line in the reply box that begins with the number of an open question SHALL show on that question at once, and SHALL let go of a button that was chosen there. The buttons of that question SHALL take no press while the line stands. Without the line the button SHALL NOT come back by itself. A number elsewhere in a line, a number that two questions share, and any number on a card with one question SHALL be plain text.
+
+#### Scenario: Typed instead of pressed
+- **WHEN** "Approve default" is chosen on question 2 and the person writes "2. the matt one"
+- **THEN** question 2 says "In your message: “the matt one”", and nothing is chosen there
+- **AND** after the person deletes the line, nothing is chosen there either

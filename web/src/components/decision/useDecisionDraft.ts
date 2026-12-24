@@ -26,6 +26,7 @@ import {
   type DecisionDraft,
   type NotNow,
   type Press,
+  withLinesFirst,
   withNote,
   withoutAgain,
   withoutSent,
@@ -99,6 +100,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     rowsBefore.current = rows;
     setDraft((current) => openedByWords(current, before, rows));
   }, [rows]);
+  useLayoutEffect(() => setDraft((current) => withLinesFirst(rows, current)), [rows, draft]);
   const shown = useRef(card);
   shown.current = card;
   // Words spoken at an earlier look at this card can arrive now. The next letter would write over them.
