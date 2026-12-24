@@ -31,7 +31,8 @@ const about = ({ cardId, title }: Outgoing, words?: string) => (isFinishedCard(c
 /** What stays to do on a card after an answer. Without anything it closes, and the next one opens. */
 function leftOn(cardId: string, { cards }: DashboardSnapshot): string | undefined {
   const card = cards.find(({ id }) => id === cardId);
-  if (card?.status !== 'open') return undefined;
+  // While the plan reads the answer nobody knows how many it leaves.
+  if (card?.status !== 'open' || card.reading) return undefined;
   const left = getRemainingDecisionItems(card).length;
   return left === 0 ? 'This card stays open.' : `${left} ${left === 1 ? 'question is' : 'questions are'} still open on this card.`;
 }
@@ -53,14 +54,14 @@ function sayStopped(message: Outgoing, status: number): void {
 
 /** One try. The card closes with the last message that waits for its ask, because a closed card takes no more. */
 async function bring(message: Outgoing): Promise<CardReplyResult | CardDecideResult> {
-  const { id, cardId, ask, at, request, sentAnyway, knows } = message;
+  const { id, cardId, ask, at, againAt = at, request, sentAnyway, knows } = message;
   const any = { clientRequestId: id, signal: AbortSignal.timeout(LIMIT_MS), ...(sentAnyway && { confirmNotDelivered: true }) };
   if (request.to === 'finished') {
     const { lane, attachments } = request.options;
     return replyToFinished(request.piece, request.message, { ...any, lane, attachments });
   }
   const more = outgoing().some((other) => other.cardId === cardId && other.ask === ask && other.at > at);
-  const each = { ...any, markDone: request.options.markDone !== false && !more };
+  const each = { ...any, waitedMs: Math.max(0, Date.now() - againAt), markDone: request.options.markDone !== false && !more };
   return request.to === 'reply'
     ? api.replyCard(cardId, request.message, { ...request.options, ...each, ...(knows && { sendAnyway: knows }) })
     : api.decideCard(cardId, { ...request.options, ...each });

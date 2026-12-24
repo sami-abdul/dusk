@@ -1,37 +1,43 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import { askedWaitMs } from '../connectors/sign-in/http.js';
 import type { GhApi, LinkedHttpResponse } from '../linked-accounts/types.js';
 import { commandPath } from './files.js';
 
-const READ_TIMEOUT_MS = 20_000;
+export const READ_TIMEOUT_MS = 20_000;
 
 /**
  * `gh api <path>` with the GitHub CLI's own sign-in. The token never leaves `gh`. It answers only
  * once the program has ended, also when it is stopped, so two never run at once for one reader.
  */
-export const runGhApi: GhApi = (path, signal, query) =>
-  new Promise((resolve, reject) => {
+export function ghApiCall(path: string, signal?: AbortSignal, query?: string, timeoutMs = READ_TIMEOUT_MS): Promise<LinkedHttpResponse | null> {
+  return new Promise((resolve, reject) => {
     const child = execFile(
       'gh',
       ['api', '--include', path, ...(query ? ['-f', `query=${query}`] : [])],
       {
-        timeout: READ_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024,
+        timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024,
         env: { ...process.env, PATH: commandPath(), GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },
       },
       (error, stdout, stderr) => {
         signal?.removeEventListener('abort', stop);
-        const err = error as (NodeJS.ErrnoException & { code?: number | string }) | null;
+        const err = error as (ExecFileException & { code?: number | string }) | null;
         if (err && err.code === 'ENOENT') return resolve(null);
+        if (signal?.aborted) return reject(signal.reason);
+        if ((err?.killed || child.killed) && err?.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+          return reject(new DOMException('gh took too long', 'TimeoutError'));
+        }
         const answer = parseGhApiOutput(String(stdout), String(stderr), err ? (typeof err.code === 'number' ? err.code : 1) : 0);
         if (answer) resolve(answer);
-        else if (signal?.aborted) reject(signal.reason);
-        else reject(child.killed ? new DOMException('gh took too long', 'TimeoutError') : new TypeError('gh got no answer'));
+        else reject(new TypeError('gh got no answer'));
       }
     );
     const stop = () => child.kill('SIGKILL');
     if (signal?.aborted) stop();
     else signal?.addEventListener('abort', stop, { once: true });
   });
+}
+
+export const runGhApi: GhApi = (path, signal, query) => ghApiCall(path, signal, query);
 
 /**
  * Reads what `gh api --include` printed. A CLI that is installed but signed out prints no answer,

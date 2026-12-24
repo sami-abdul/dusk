@@ -31,7 +31,7 @@ import {
 } from '@/lib/workstreams-list';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
-import { waitingIn, waitingOf } from './asks';
+import { waitingIn, waitingOf, withKept } from './asks';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
 import { LeftWordsNote } from './LeftWordsNote';
@@ -232,10 +232,16 @@ export function WorkstreamsPage({
   const part = asked && asked.of === (group ?? panelRow)?.id ? asked.part : null;
   /** The questions that wait where the panel is, from the cards that the app holds. One that was answered is gone at once. */
   const held = asks?.snapshot.cards;
+  const place = group?.id ?? panelRow?.id;
+  const before = useRef({ place, ids: new Set<string>() });
   const waiting = useMemo(() => {
     if (!held) return [];
-    return group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
-  }, [held, group, panelRow, answer.workstreams]);
+    const now = group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
+    return before.current.place === place ? withKept(now, before.current.ids, held) : now;
+  }, [held, place, group, panelRow, answer.workstreams]);
+  useEffect(() => {
+    before.current = { place, ids: new Set(waiting.map(({ id }) => id)) };
+  }, [place, waiting]);
   const { left: unsent, drop: dropUnsent } = useWordsBack({ rows: answer.workstreams, round, again: work.again, spare: looked?.card });
   const parts = panelRow ? partsOf({ ...panelRow, asks: waiting.length }, details.work(panelRow.id)) : [];
   /** Its pull requests are what the panel shows just now. */

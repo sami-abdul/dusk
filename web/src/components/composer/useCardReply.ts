@@ -20,6 +20,7 @@ import {
 } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
 import { isFinishedCard } from '@/lib/finished-card';
+import { omit } from '@/lib/omit';
 import { askOf } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
 import { FILES_ONLY_MESSAGE } from './reply-matching';
@@ -268,7 +269,11 @@ export function useCardReply({
 
   // The agent can ask something else on this card in the moment before a press. That press was for what stood here before.
   const words = (card.metadata?.environment as Partial<Source> | undefined)?.textHash ?? card.body;
-  const asks = useMemo(() => JSON.stringify([askId, words, card.items]), [askId, words, card.items]);
+  // The day of an item is no question. The person's own words can move it, and Undo moves it back.
+  const asks = useMemo(
+    () => JSON.stringify([askId, words, card.items.map((item) => omit(item, ['needed', 'deadlineAt', 'deadlinePkt']))]),
+    [askId, words, card.items]
+  );
   // A closed card has its text cut short, so only an open one is compared.
   const onScreen = useRef({ cardId: open ? card.id : null, asks, since: -Infinity });
   useLayoutEffect(() => {
