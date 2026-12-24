@@ -6,7 +6,7 @@ The first stranger left setup sure that alerts were on. They were off.
 - In Chromium the switch in Settings fails with "Push subscription endpoint must be a standard HTTPS browser push service". Above it stands that alerts "stopped coming", though none ever came. Chromium of the Linux systems, Chrome Beta and Vivaldi take their alerts from `jmt17.google.com`, which Dusk does not know.
 - Runs with real browsers showed one more fault. Google answers 410, "unsubscribed or expired", for the first seconds after a sign-up, also in plain Chrome. Dusk then forgets the browser, so an alert right after the press ends alerts for good.
 - Edge asked with a crossed-out bell beside the address and nothing else, and told the page after ten seconds that nobody had answered.
-- Firefox on a Mac did not say for a minute what it was signed up with. The page stood at "Checking this browser" with no button.
+- Firefox on a Mac gave no answer for three minutes when the page asked, right after Firefox had started, what it was signed up with. The page stood at "Checking this browser" with no button.
 - A second alert with the tag of one that still stands replaces it in silence on a Mac and on Windows. A person who missed the first test sees nothing of the second.
 
 ## What Changes
@@ -18,7 +18,8 @@ The first stranger left setup sure that alerts were on. They were off.
 - The server's list of push services gets `jmt17.google.com`, that one name and no other of Google's. Nobody can make the server send to any address that is not on the list.
 - A push service that does not know a browser yet is asked again, and the browser is not forgotten for it.
 - An alert rings again when one with the same tag still stands.
-- The page waits ten seconds at most for what the browser is signed up with, and does not ask before the person allowed alerts. A sign-up may take a minute.
+- The page waits ten seconds at most for what the browser is signed up with, and three where it says that nobody allowed alerts. A sign-up may take a minute.
+- The browser's own sign-up counts more than the permission it reports. An iPhone reports none on a page that an alert opened, though alerts are on.
 - A sign-up that failed leaves nothing behind, so the page says "Off" and not that alerts stopped.
 
 ## Capabilities

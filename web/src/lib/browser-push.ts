@@ -6,6 +6,8 @@ import { ApiError } from './api';
 
 /** How long the browser may take to say what it is signed up with. */
 const ANSWER_LIMIT_MS = 10_000;
+/** The same where it says that nobody allowed alerts, since it hardly ever is signed up then. */
+const NOT_ALLOWED_LIMIT_MS = 3_000;
 /** How long it may take to sign up. The first time with Google took up to half a minute, and with no way there it never ends. */
 const SIGN_UP_LIMIT_MS = 60_000;
 
@@ -58,14 +60,17 @@ export function rememberTurnedOff(off: boolean): void {
   }
 }
 
-/** What this browser is signed up with. Before the person allows alerts that is nothing, so nobody waits for its answer. */
+/**
+ * What this browser is signed up with. It is asked also when it reports that nobody allowed alerts: an
+ * iPhone reports that on a page that an alert opened, though alerts are on. No answer means nothing then.
+ */
 export async function signUp(): Promise<PushSubscription | null> {
-  if (window.Notification?.permission !== 'granted') return null;
   const ask = async () => {
     const registration = await navigator.serviceWorker?.getRegistration();
     return (await registration?.pushManager?.getSubscription()) ?? null;
   };
-  return inTime(ask(), ANSWER_LIMIT_MS);
+  if (window.Notification?.permission === 'granted') return inTime(ask(), ANSWER_LIMIT_MS);
+  return inTime(ask(), NOT_ALLOWED_LIMIT_MS).catch(() => null);
 }
 
 const drop = (sub: PushSubscription) => sub.unsubscribe().catch(() => false);

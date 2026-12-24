@@ -145,9 +145,9 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
    * the address alone. It tells the page after some seconds that nobody answered, and the person can still
    * allow it there.
    */
-  const goOn = useRef((): boolean => false);
-  goOn.current = () => {
-    if (!wanted.current || Notification.permission !== 'granted') return false;
+  const goOn = useRef((_answer?: NotificationPermission): boolean => false);
+  goOn.current = (answer) => {
+    if (!wanted.current || ![answer, Notification.permission].includes('granted')) return false;
     void signUpHere();
     return true;
   };
@@ -160,7 +160,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     setMessage(Notification.permission === 'default' ? asks() : null);
     const answer = await Notification.requestPermission();
     // The person may have pressed something else since.
-    if (press !== presses.current || goOn.current()) return;
+    if (press !== presses.current || goOn.current(answer)) return;
     await check();
     // The state says what to do about a no.
     setMessage(answer === 'default' ? noAnswer() : null);

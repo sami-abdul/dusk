@@ -548,14 +548,33 @@ describe('alerts in this browser', () => {
     expect(isOn('browser-alerts')).toBe(true);
   });
 
-  it('says so when the browser never says what it is signed up with', async () => {
-    browser.permission = 'granted';
+  it.each([
+    ['granted', 10_000, 'Could not check whether alerts are on in this browser.'],
+    ['default', 3_000, 'Off. Nothing appears in this browser.'],
+  ])('says so when the browser never says what it is signed up with and its permission is "%s"', async (permission, limit, words) => {
+    browser.permission = permission;
     Object.assign(navigator.serviceWorker, { getRegistration: () => new Promise(() => {}) });
     vi.useFakeTimers();
     await mount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(limit - 1); });
     expect(text()).toContain('Checking this browser');
-    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-    expect(text()).toContain('Could not check whether alerts are on in this browser.');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(text()).toContain(words);
+  });
+
+  it('believes the browser more than its permission, which an iPhone gets wrong on a page that an alert opened', async () => {
+    browser = { ...browser, sub: signUpOf(KEY), permission: 'default' };
+    signedUp.add(HERE);
+    await mount();
+    expect(isOn('browser-alerts')).toBe(true);
+    await press('Send a test');
+    expect(sent('/api/push/test')).toEqual([{ endpoint: HERE }]);
+    await flip('browser-alerts', false);
+    expect([isOn('browser-alerts'), [...signedUp]]).toEqual([false, []]);
+    // There the yes stands in the answer alone.
+    Object.assign(Notification, { requestPermission: async () => 'granted' });
+    await flip('browser-alerts', true);
+    expect([isOn('browser-alerts'), browser.permission]).toEqual([true, 'default']);
   });
 
   it('asks again by itself when the server is back', async () => {

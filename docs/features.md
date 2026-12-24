@@ -42,7 +42,7 @@ They are off in a browser until you turn them on there, on the last screen of se
 
 In **Settings** you also choose between these two kinds and set your quiet hours. In those only urgent cards alert you, and the others wait until the quiet hours end.
 
-Alerts work in Chrome, Chromium, Edge, Firefox and Safari, and in Brave once you switch on its service for them. An iPhone gets them only from a page that is on its Home Screen. On Android, use Chrome, Firefox or Samsung Internet. A private window gets none.
+Alerts work in Chrome, Chromium, Edge, Firefox and Safari, and in Brave once you switch on its service for them. An iPhone gets them only from a page that is on its Home Screen. On Android, use Chrome, Firefox or Samsung Internet. Most private windows allow none, and Firefox forgets them when you close its private window.
 
 ## Dictation
 

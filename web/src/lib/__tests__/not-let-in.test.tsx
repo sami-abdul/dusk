@@ -221,19 +221,18 @@ describe('A browser with alerts that opens the page', () => {
     expect(http).not.toHaveBeenCalled();
   });
 
-  it('waits for a browser that never says what it is signed up with ten seconds, and not at all before the person allowed alerts', async () => {
+  it.each([
+    ['granted', 10_000],
+    ['default', 3_000],
+  ])('waits only so long for a browser that never says what it is signed up with and its permission is "%s"', async (permission, limit) => {
+    Object.assign(window.Notification, { permission });
     vi.stubGlobal('navigator', { serviceWorker: { getRegistration: () => new Promise(() => {}) } });
-    const allowed = open();
-    await allowed(KEY);
-    await wait(9_000);
-    expect(allowed.alerts().renewing).toBe(true);
-    await wait(1_000);
-    expect(allowed.alerts().renewing).toBe(false);
-
-    Object.assign(window.Notification, { permission: 'default' });
-    const newcomer = open();
-    await newcomer(KEY);
-    expect(newcomer.alerts().renewing).toBe(false);
+    const page = open();
+    await page(KEY);
+    await wait(limit - 1);
+    expect(page.alerts().renewing).toBe(true);
+    await wait(1);
+    expect(page.alerts().renewing).toBe(false);
   });
 
   it('asks the server nothing in a browser without alerts', async () => {

@@ -89,8 +89,12 @@ Where alerts cannot work, the page SHALL say why in plain words and what to do, 
 
 #### Scenario: The browser does not say what it is signed up with
 - **WHEN** the browser gives no answer to that question
-- **THEN** a person who never allowed alerts reads that they are off, beside the button that turns them on
-- **AND** any other person reads after some seconds that the page could not check, beside a button to check again
+- **THEN** a person who never allowed alerts reads after three seconds at most that they are off, beside the button that turns them on
+- **AND** any other person reads after ten seconds at most that the page could not check, beside a button to check again
+
+#### Scenario: A page that an alert opened on an iPhone
+- **WHEN** the browser is signed up and reports a permission as if nobody had allowed alerts, as an iPhone does on a page that an alert opened
+- **THEN** the page says that alerts are on
 
 #### Scenario: Dusk stops in between
 - **WHEN** the browser signed up and Dusk gives no answer
