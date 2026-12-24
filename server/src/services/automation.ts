@@ -15,11 +15,13 @@ import {
   type AutomationSuggestedPlan, type MaintenanceModelCandidate, type MaintenanceModelConfig, type PlanProblem,
 } from '@dusk/shared/types';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
-import { summarizeWhoWaits, type CommsAccess } from '../comms/summaries.js';
+import type { AboutDeps } from '../comms/about.js';
+import { summarizeWhoWaits } from '../comms/summaries.js';
+import { isHidden } from '../contexts/service.js';
 import { alertCard, resolveRecoveredHealth, type AlertCard } from './alert-cards.js';
 import {
-  arrayOf, EFFORT_PATTERN, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, stringSchema, UNREADABLE,
-  withoutLinksAndKeys, type LlmResult, type SendCheck,
+  arrayOf, EFFORT_PATTERN, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, questionSize, runStructuredLlm, stringSchema,
+  UNREADABLE, withoutLinksAndKeys, type LlmResult, type SendCheck,
 } from './automation-llm.js';
 import { canSafelySupersede, eligibleCard, groupedCards, reconcileCards } from './card-dedup.js';
 import { candidateChoice, rankPlans, type MaintenancePlanner } from './maintenance-plans.js';
@@ -149,9 +151,12 @@ interface TaskContext {
   signal: AbortSignal;
   /** Why no model call may go out now, or null. Checked before each batch and right before it starts. */
   permit: SendCheck;
-  comms?: CommsAccess;
-  /** The workspaces a plan may read of: those in the person's settings that they did not hide. The fixed rules read all. */
-  shown: () => ReadonlySet<string>;
+  comms?: AboutDeps;
+  /**
+   * Which rows a plan may read now: those of a workspace in the person's settings that stand in no group they hid.
+   * The fixed rules read all. Ask before a row is read, because that brings its group up to date.
+   */
+  mayRead: () => (row: { workspace: string; groupId?: string | null }) => boolean;
 }
 
 type TaskResult = { summary: string; error?: string };
@@ -328,7 +333,7 @@ export class AutomationService {
     /** Picks the subscription each run uses. Without it, runs use the saved one as it is. */
     private readonly planner?: MaintenancePlanner,
     /** The people in Comms and their summaries. Without it, none are written. */
-    private readonly comms?: CommsAccess
+    private readonly comms?: AboutDeps
   ) {
     ({ state: this.state, picks: this.picks } = initialSettings(store));
     // Reworded in place: a card the person closed stays closed when the next pass writes it again.
@@ -711,9 +716,9 @@ export class AutomationService {
           store: this.store, config: this.config, settings, signal: controller.signal,
           planName: this.planNames.get(settings.provider) ?? settings.provider,
           permit: () => this.permit(basis, controller.signal), comms: this.comms,
-          shown: () => {
-            const hidden = this.comms?.hiddenWorkspaces() ?? [];
-            return new Set(this.config.workspaces.map(({ id }) => id).filter((id) => !hidden.includes(id)));
+          mayRead: () => {
+            const hidden = this.comms?.hiddenGroups() ?? new Set<string>();
+            return (row) => this.config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, hidden);
           },
         });
         record.status = result.error ? 'error' : 'ok';
@@ -797,7 +802,7 @@ function afterCall<T>(result: LlmResult<T>, signal: AbortSignal, summary: string
   return { summary, error: result.ok ? INTERRUPTED : result.error };
 }
 
-async function reconcileOpenCards({ store, config, settings, signal, permit, shown }: TaskContext): Promise<TaskResult> {
+async function reconcileOpenCards({ store, config, settings, signal, permit, mayRead }: TaskContext): Promise<TaskResult> {
   let count = reconcileCards(store);
   const summary = () => asksCleared(count);
   const soFar = () => (count ? summary() : '');
@@ -806,14 +811,16 @@ async function reconcileOpenCards({ store, config, settings, signal, permit, sho
   const groups = groupedCards(store.listCards('open').filter((card) =>
     card.kind !== 'auth_grant' && !card.metadata.answeredDecisions)).filter((group) => group.length > 1);
   for (const group of groups) {
-    const { workspace } = group[0];
-    if (!shown().has(workspace)) continue;
+    if (!group.every(mayRead())) continue;
     const byId = new Map(group.map((card) => [card.id, card]));
     const id = z.string().refine((value) => byId.has(value));
     const validator = z.object({
       duplicates: z.array(z.object({ olderId: id, newerId: id }).strict()).max(group.length),
     }).strict();
-    const allow = () => permit() ?? (shown().has(workspace) && group.every((card) => currentCard(store, card)) ? null : STOPPED_GONE);
+    const allow = () => {
+      const may = mayRead();
+      return permit() ?? (group.every((card) => currentCard(store, card) && may(store.getCardById(card.id)!)) ? null : STOPPED_GONE);
+    };
     const before = allow();
     if (before) return { summary: joined(soFar(), before) };
     const result = await runStructuredLlm(config, settings,
@@ -821,6 +828,7 @@ async function reconcileOpenCards({ store, config, settings, signal, permit, sho
         group.map((card) => ({ id: card.id, at: card.askCreatedAt, kind: card.kind,
           asks: card.items.length ? card.items.map((item) => excerpt(item.ask)) : [excerpt(card.summary)] }))),
       objectSchema({ duplicates: arrayOf(objectSchema({ olderId: stringSchema, newerId: stringSchema })) }), validator, signal, allow);
+    if (!result.ok && result.tooLong) continue;
     const stop = afterCall(result, signal, soFar());
     if (stop || !result.ok) return stop!;
     for (const pair of result.data.duplicates) {
@@ -906,6 +914,30 @@ interface ReconcileCommsEvidence {
     | string;
 }
 
+interface Pending {
+  item: CommsItem;
+  evidence: ReconcileCommsEvidence;
+}
+
+/**
+ * The conversations of one workspace in as many questions as they need: 12 in one, or fewer when they are long, since
+ * a plan may cut a long question. One that is too long by itself goes alone, so it holds up no other.
+ */
+export function inQuestions(entries: readonly Pending[]): Pending[][] {
+  const questions: Pending[][] = [];
+  let room = 0;
+  for (const entry of entries) {
+    const size = questionSize(JSON.stringify(entry.evidence.messages));
+    if (size > room || questions.at(-1)?.length === 12) {
+      questions.push([]);
+      room = 150_000;
+    }
+    questions.at(-1)!.push(entry);
+    room -= size;
+  }
+  return questions;
+}
+
 export function buildReconcileCommsEvidence(item: CommsItem): ReconcileCommsEvidence {
   const msgs = item.messages ?? [];
   if (msgs.length === 0) {
@@ -963,21 +995,21 @@ export function buildReconcileCommsEvidence(item: CommsItem): ReconcileCommsEvid
   };
 }
 
-/** Whether each conversation is still stored, inbound, waiting for a reply, and as it was read. */
-function stillWaiting(store: Store, batch: readonly CommsItem[]): boolean {
+/** Whether each conversation is still stored, inbound, waiting for a reply, as it was read, and one a plan may read. */
+function stillWaiting(store: Store, batch: readonly CommsItem[], may: (item: CommsItem) => boolean): boolean {
   const stored = new Map(store.listComms().map((item) => [item.id, item]));
   return batch.every((sent) => {
     const now = stored.get(sent.id);
-    return now?.state === 'needs_reply' && now.direction === 'inbound' && now.fullText === sent.fullText &&
+    return now?.state === 'needs_reply' && now.direction === 'inbound' && may(now) && now.fullText === sent.fullText &&
       JSON.stringify(now.messages ?? []) === JSON.stringify(sent.messages ?? []);
   });
 }
 
-async function reconcileComms({ store, config, settings, signal, permit, shown }: TaskContext): Promise<TaskResult> {
+async function reconcileComms({ store, config, settings, signal, permit, mayRead }: TaskContext): Promise<TaskResult> {
   let count = 0;
   const summary = () => conversationsCleared(count);
   const soFar = () => (count ? summary() : '');
-  const pending = new Map<string, Array<{ item: CommsItem; evidence: ReconcileCommsEvidence }>>();
+  const pending = new Map<string, Pending[]>();
   for (const item of store.listComms()) {
     if (item.state !== 'needs_reply' || item.direction !== 'inbound') continue;
     const team = config.workspaces.find((ws) => ws.id === item.workspace)?.teamMemberNames;
@@ -995,15 +1027,18 @@ async function reconcileComms({ store, config, settings, signal, permit, shown }
     pending.set(item.workspace, batch);
   }
   if (!configured(settings)) return { summary: summary() };
-  for (const [workspace, entries] of pending) {
-    if (!shown().has(workspace)) continue;
+  for (const [workspace, all] of pending) {
+    const may = mayRead();
+    const entries = all.filter(({ item }) => may(item));
     const team = config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [];
-    for (let i = 0; i < entries.length; i += 12) {
-      const batch = entries.slice(i, i + 12);
+    for (const batch of inQuestions(entries)) {
       const byId = new Map(batch.map((entry) => [entry.item.id, entry]));
       // Checked before each batch and again right before it starts: a chat removed, answered or
       // disconnected since the run began is never sent.
-      const allow = () => permit() ?? (shown().has(workspace) && stillWaiting(store, batch.map((entry) => entry.item)) ? null : STOPPED_GONE);
+      const allow = () => {
+        const mayNow = mayRead();
+        return permit() ?? (stillWaiting(store, batch.map((entry) => entry.item), mayNow) ? null : STOPPED_GONE);
+      };
       const before = allow();
       if (before) return { summary: joined(soFar(), before) };
       // Of the colleagues in the settings, only those who are part of these conversations go along.
@@ -1019,6 +1054,7 @@ async function reconcileComms({ store, config, settings, signal, permit, shown }
         }),
         objectSchema({ resolvedIds: arrayOf(stringSchema) }),
         z.object({ resolvedIds: z.array(z.string().refine((id) => byId.has(id))).max(batch.length) }).strict(), signal, allow);
+      if (!result.ok && result.tooLong) continue;
       const stop = afterCall(result, signal, soFar());
       if (stop || !result.ok) return stop!;
       for (const id of result.data.resolvedIds) {
@@ -1032,10 +1068,10 @@ async function reconcileComms({ store, config, settings, signal, permit, shown }
 }
 
 /** Writes nothing without a plan. The panel then shows what is found without one. */
-async function summarizeComms({ config, settings, planName, signal, permit, shown, comms }: TaskContext): Promise<TaskResult> {
+async function summarizeComms({ config, settings, planName, signal, permit, mayRead, comms }: TaskContext): Promise<TaskResult> {
   if (!comms) return { summary: '' };
   return summarizeWhoWaits(comms, {
-    name: planName, permit, shown, signal,
+    name: planName, permit, mayRead: (person) => mayRead()(person), signal,
     ask: (question, schema, validator, allow) => runStructuredLlm(config, settings, question, schema, validator, signal, allow),
   });
 }

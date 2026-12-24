@@ -32,7 +32,7 @@ export function rememberList(part: { workspace?: string; tab?: string }): void {
   try {
     window.sessionStorage.setItem(LIST_KEY, JSON.stringify({ ...recallList(), ...part }));
   } catch {
-    // Storage can be blocked: a reload then starts with Open in every workspace.
+    // Storage can be blocked: a reload then starts with Open in All.
   }
 }
 

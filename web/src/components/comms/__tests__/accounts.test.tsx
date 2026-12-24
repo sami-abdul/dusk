@@ -35,7 +35,7 @@ function answers(tools: Tools | null, whatsapp: WhatsApp | null, computer = { na
 }
 
 const open = () => mount(() => Nobody({
-  tab: 'all', counts: { waiting_on_you: 0, drafts: 0, all: 0 }, anyone: false, workspaceLabel: null, inNeedsYou: 0, syncing: false,
+  tab: 'all', counts: { waiting_on_you: 0, drafts: 0, all: 0 }, anyone: false, groupLabel: null, inNeedsYou: 0, syncing: false,
   onTab: () => {}, onSync: () => {}, onOpenConnectors: () => {},
 }));
 

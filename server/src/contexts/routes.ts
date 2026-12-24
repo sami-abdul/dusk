@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import type { SyncEngine } from '../sync.js';
 import type { ContextService } from './service.js';
 
-export const BACKGROUND_SYNC_NOTE = 'Hidden workspaces stay up to date.';
+export const BACKGROUND_SYNC_NOTE = 'Hidden groups stay up to date.';
 
 export interface ContextRouteDeps {
   contexts: ContextService;
