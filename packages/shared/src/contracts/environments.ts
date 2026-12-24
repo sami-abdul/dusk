@@ -1,3 +1,5 @@
+import type { T3InstallState } from './onboarding.js';
+
 /**
  * T3 environments and the routes that reach them. Phase 2 owns this file.
  *
@@ -121,9 +123,10 @@ export type HostStatus = (typeof HOST_STATUSES)[number];
  *   from T3's own history, and none can be answered;
  * - `asleep`: nothing answers at any of its addresses;
  * - `refused`: T3, here or there, said no;
- * - `off`: the person turned it off in Connections.
+ * - `off`: the person turned it off in Connections;
+ * - `absent`: this device alone, which has no T3 and was never connected to one. That is no fault.
  */
-export const MACHINE_STATES = ['ready', 'connecting', 'connected', 'read_only', 'history', 'asleep', 'refused', 'off'] as const;
+export const MACHINE_STATES = ['ready', 'connecting', 'connected', 'read_only', 'history', 'asleep', 'refused', 'off', 'absent'] as const;
 export type MachineState = (typeof MACHINE_STATES)[number];
 
 /** A machine's state, with what the person needs to know and can do about it. */
@@ -196,11 +199,13 @@ export interface MachineHealth extends Pick<MachineConnection, 'state' | 'route'
   lastSuccessAt: string | null;
 }
 
-export const T3_LINK_STATES = ['connected', 'connecting', 'offline', 'missing'] as const;
+export const T3_LINK_STATES = ['connected', 'connecting', 'offline', 'missing', 'absent'] as const;
 export type T3LinkState = (typeof T3_LINK_STATES)[number];
 
 /** T3's page on the web. It leads on to T3's app, and shows a thread itself where the browser is connected to its machine there. */
 export const T3_ON_THE_WEB = 'https://app.t3.codes';
+/** Where a person gets T3 Code. The page picks the file for the computer it is opened on. README and `docs/t3.md` name it too. */
+export const T3_DOWNLOAD = 'https://t3.codes/download';
 
 /** Where the threads of one machine open in a browser. */
 export interface ThreadPages {
@@ -227,7 +232,8 @@ export interface T3Health {
   /**
    * `connected` while a machine answers, or while this computer's T3 is read through its history.
    * `connecting` while the server still looks for T3 after a start, or a machine is on its way back.
-   * `offline` when there are machines and none answers. `missing` when no T3 is connected.
+   * `offline` when there are machines and none answers. `missing` when no T3 is connected, and `absent` when
+   * this computer never had one either. That is no fault, so nothing asks for it.
    */
   state: T3LinkState;
   /** The T3 on this computer is another profile than this inbox's, so nothing is read from it. */
@@ -353,4 +359,6 @@ export interface SetupMap {
   looking: boolean;
   /** Tailscale is on here, so a look through it can find more. */
   tailscale: boolean;
+  /** How far T3 is set up on the computer this app runs on, as of this answer. */
+  t3: T3InstallState;
 }

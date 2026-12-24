@@ -19,7 +19,7 @@ The threads of a build SHALL be those that work on it, its own first: the one th
 - **THEN** the thread stands on the upper one and not on the lower one
 
 ### Requirement: Where A Build Stands
-A build SHALL have one stage, the first of these that fits. `landed`: it is merged. `held`: its agent waits for an answer, its tests fail, it has a conflict or changes are asked for, and no thread of its own runs. `running`: a thread of its own runs. `review`: somebody is asked for a review, or the repository wants one. `ready`: it is approved or needs no review, its tests pass or it is known to have none, and it is no draft. `idle`: everything else. Whatever its stage, a build SHALL name all that holds it back, each with whom it waits on, since when, and where that opens. The one to deal with first SHALL stand first.
+A build SHALL have one stage, the first of these that fits. `landed`: it is merged. `held`: its agent waits for an answer, its tests fail, it has a conflict or changes are asked for, and no thread of its own runs. `running`: a thread of its own runs. `review`: somebody is asked for a review, or the repository wants one. `ready`: it is approved or needs no review, its tests pass or it is known to have none, and it is no draft. `idle`: everything else. Whatever its stage, a build SHALL name all that holds it back, each with whom it waits on, since when, and where that opens. The one to deal with first SHALL stand first. That a pull request has no tests SHALL be known only from a look at least five minutes after its last commit, because GitHub starts them a moment after it, only from an account that may see them, and only when no other look at that commit saw tests. A conflict of an earlier commit SHALL NOT count for a later one. Changes SHALL count as asked for until everybody who wanted them was asked to look again.
 
 #### Scenario: An agent repairs the tests
 - **WHEN** the tests of a pull request fail and its own thread runs
@@ -28,6 +28,21 @@ A build SHALL have one stage, the first of these that fits. `landed`: it is merg
 #### Scenario: Two things at once
 - **WHEN** a pull request has a conflict and waits for a review by Dana, and nothing runs
 - **THEN** the build is held, and names the conflict and the review by Dana, each with its day
+
+#### Scenario: A commit a moment ago
+- **WHEN** an approved pull request got a new commit a minute ago, and GitHub has no tests for it yet
+- **THEN** the build is not ready, until its tests pass or a look five minutes after the commit finds none
+
+### Requirement: Who Reviewed It
+A build SHALL name who is asked for a review and since when, and who said what about it and when, an agent apart from a person. Somebody whom the account may not see SHALL count as a team without a name. Where an agent wrote its rounds of review into the text of the pull request, the build SHALL say how many there were, and how much of what they found was repaired. Where nothing of that kind stands, it SHALL say nothing of rounds.
+
+#### Scenario: An agent that reviews in rounds
+- **WHEN** the text of a pull request says "Round 1: 8 found, 7 fixed" and "Round 2: clean"
+- **THEN** the build has two rounds, with 8 found and 7 repaired
+
+#### Scenario: Asked again
+- **WHEN** Dana asked for changes, and was asked to look again after a new commit
+- **THEN** the build waits for a review by Dana, since the day of the second question, also after somebody comments
 
 ### Requirement: Progress That Adds Up
 Progress SHALL count the tasks of a tracker and nothing else, and never a cancelled one. A task that has steps SHALL count through its steps. The numbers of a workstream SHALL be the sum of those of its modules and of its tasks without one. When there is no tracker, when one was read only in part, or when it came without its done tasks, there SHALL be no progress, and never a wrong number.
@@ -59,14 +74,18 @@ The task of a build SHALL be the first of these: the one whose key stands in the
 - **THEN** it stands under the task of that client and never under the other one
 
 ### Requirement: Live With Few Requests
-A run that begins or ends, a merge and a new ask SHALL be on an open panel within five seconds, without a look at all the work. No answer SHALL wait for GitHub. GitHub SHALL be asked once about a pull request that is over, and again about an open one only when T3 or GitHub gives a later time for it, about up to 50 in one request. What GitHub said SHALL carry its age.
+A run that begins or ends, a merge and a new ask SHALL be on an open panel within five seconds, without a look at all the work. No answer SHALL wait for GitHub. GitHub SHALL be asked only while a page is open, about up to 50 pull requests in one request: once about one that is over, and again about an open one when T3 or GitHub gives a later time for it. An open one that nobody else looks at SHALL be asked about again after 15 minutes, and after two while its tests run. One that T3 or the list of open pull requests looks at SHALL be asked about again after an hour, and after 15 minutes while its tests run, because T3 does not say when its own sign-in to GitHub has ended. What GitHub said SHALL carry its age.
 
 #### Scenario: Nothing moved
-- **WHEN** the panel is opened twice, and no pull request moved in between
+- **WHEN** the panel is opened twice within a few minutes, and no pull request moved in between
 - **THEN** the second time GitHub gets no question about any of them
 
+#### Scenario: GitHub does not answer
+- **WHEN** GitHub does not answer, or has few requests left for the account
+- **THEN** the builds stand as they were last known, and GitHub is asked again later, each time after a longer wait
+
 ### Requirement: What Is Away Changes No Number
-While a machine or a tool is away, its builds, tasks and messages SHALL stay as they were last known, with their dates, and no number SHALL change because of it. No thread of a machine that is away SHALL be shown as running. T3 leaves out threads that were put away, so what Dusk knew of a build that landed SHALL stay when its thread leaves T3's list.
+While a machine or a tool is away, its builds, tasks and messages SHALL stay as they were last known, with their dates, and no number SHALL change because of it. No thread of a machine that is away SHALL be shown as running. T3 leaves out threads that were put away, so what Dusk knew of a build that landed SHALL stay when its thread leaves T3's list. What a GitHub account said SHALL go when the person disconnects that account, and what a machine said SHALL go when the person takes that machine out of Connections.
 
 #### Scenario: A laptop that sleeps
 - **WHEN** the machine "Laptop" goes to sleep with three open builds

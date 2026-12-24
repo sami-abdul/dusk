@@ -1247,10 +1247,14 @@ export class Store {
     this.db.prepare('UPDATE dispatched_replies SET written_at = ? WHERE message_id = ?').run(writtenAt, messageId);
   }
 
-  /** How many answers in a person's own words or choices an ask had. A default and a confirmed draft name their own request. */
+  /**
+   * How many answers in a person's own words or choices an ask had. A default and a confirmed draft name their own request, by the ID of
+   * the reply as it was before it named its ask. Both begin alike.
+   */
   repliesInOwnWords(cardId: string, askMessageId: string | null): number {
     const row = this.db.prepare(
-      'SELECT COUNT(*) AS n FROM dispatched_replies WHERE card_id = ? AND ask_message_id IS ? AND client_request_id IS NOT reply_id'
+      `SELECT COUNT(*) AS n FROM dispatched_replies
+       WHERE card_id = ? AND ask_message_id IS ? AND substr(client_request_id, 1, 19) IS NOT substr(reply_id, 1, 19)`
     ).get(cardId, askMessageId) as { n: number };
     return row.n;
   }
