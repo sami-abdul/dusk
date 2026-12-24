@@ -88,10 +88,12 @@ describe('the list', () => {
     expect(found.answer().workstreams.map(({ name }) => name).slice(0, 2)).toEqual(['Billing', 'Website relaunch']);
     expect(found.answer().workstreams.at(-1)).toMatchObject({ name: 'Data cleanup', standing: 'quiet' });
     const { tasks, pullRequests } = found.detail(billing.id);
-    expect([tasks.map(({ issueKey, mine }) => [issueKey, mine]), pullRequests.map(({ number }) => number)]).toEqual([[['NW-31', true], ['NW-32', false]], [88]]);
+    expect(tasks.map(({ issueKey, mine }) => [issueKey, mine])).toEqual([['NW-31', true], ['NW-32', false]]);
+    expect(pullRequests.map(({ number, movedAt }) => [number, movedAt])).toEqual([[88, '2026-12-24T09:00:00.000Z']]);
     const [group] = found.answer().groups;
     const under = found.groupDetail(group.id);
-    expect([under.tasks.map(({ issueKey }) => issueKey), under.pullRequests.map(({ number }) => number)]).toEqual([['NW-37'], [90]]);
+    // No thread worked on that one, and GitHub's own list has no time.
+    expect([under.tasks.map(({ issueKey }) => issueKey), under.pullRequests.map(({ number, movedAt }) => [number, movedAt])]).toEqual([['NW-37'], [[90, null]]]);
   });
 
   it('keeps every ID, and the name that the person knows until it is said nowhere any more or they look again', async () => {

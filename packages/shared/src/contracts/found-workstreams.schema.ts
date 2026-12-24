@@ -4,8 +4,9 @@ import { z } from 'zod';
 import {
   WORK_BUILD_STAGES, WORK_CONTEXT_MAX, WORK_HOLD_KINDS, WORK_NAME_MAX, WORK_PLACE_KINDS, WORKSTREAM_DISMISSALS, WORKSTREAM_STANDINGS,
   WORKSTREAM_WAIT_KINDS, WORKSTREAMS_WITHOUT_PLAN, pullBuild,
-  type DismissedWorkstream, type FinishedReport, type FinishedWork, type FoundTask, type FoundWorkstream, type FoundWorkstreamDetail, type WorkAgent,
-  type WorkBuild, type WorkBuildChange, type WorkBuildCounts, type WorkBuildsAnswer, type WorkGroup, type WorkGroupChange, type WorkGroupDetail, type WorkGroupMake, type WorkHold,
+  type DismissedWorkstream, type FinishedReport, type FinishedWork, type FoundPullRequest, type FoundTask, type FoundWorkstream, type FoundWorkstreamDetail,
+  type WorkAgent, type WorkBuild, type WorkBuildChange, type WorkBuildCounts, type WorkBuildsAnswer, type WorkGroup, type WorkGroupChange, type WorkGroupDetail,
+  type WorkGroupMake, type WorkHold,
   type WorkMessage, type WorkMessageChange, type WorkMessagesAnswer, type WorkModule, type WorkPlace, type WorkPlaceMove, type WorkProgress,
   type WorkReminderMade, type WorkReminderMake, type WorkReview, type WorkstreamChange, type WorkstreamDismiss, type WorkstreamMerge,
   type WorkstreamsAnswer, type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamsUndo, type WorkstreamWait,
@@ -106,6 +107,8 @@ export const foundTaskSchema = trackerIssueSchema.extend({
   doneAt: z.string().nullable(),
 }) satisfies z.ZodType<FoundTask>;
 
+export const foundPullRequestSchema = trackerPullRequestSchema.extend({ movedAt: z.string().nullable() }) satisfies z.ZodType<FoundPullRequest>;
+
 export const workHoldSchema = z.object({
   kind: z.enum(WORK_HOLD_KINDS),
   on: z.string().nullable(),
@@ -174,7 +177,7 @@ export const foundWorkstreamDetailSchema = foundWorkstreamSchema.merge(workBuild
   finishedBefore: z.array(finishedWorkSchema),
   waits: z.array(workstreamWaitSchema),
   tasks: z.array(foundTaskSchema),
-  pullRequests: z.array(trackerPullRequestSchema),
+  pullRequests: z.array(foundPullRequestSchema),
   modules: z.array(workModuleSchema),
 }) satisfies z.ZodType<FoundWorkstreamDetail>;
 
@@ -199,7 +202,7 @@ export const workReminderMadeSchema = z.object({ conversation: z.string() }) sat
 export const workGroupDetailSchema = workGroupSchema.extend({
   waits: z.array(workstreamWaitSchema),
   tasks: z.array(foundTaskSchema),
-  pullRequests: z.array(trackerPullRequestSchema),
+  pullRequests: z.array(foundPullRequestSchema),
 }) satisfies z.ZodType<WorkGroupDetail>;
 
 const state = z.enum(['never', 'reading', 'asking', 'done', 'failed']);
