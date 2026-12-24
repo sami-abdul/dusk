@@ -1206,6 +1206,9 @@ export class EnvironmentAggregator {
     // The store counted every open card, also those of machines that are off and of threads snoozed in T3.
     const away = this.store.listCards('open').filter((c) => !this.shows(c));
     const off = new Set(away.map((c) => c.id));
+    // That a run failed and why is known over the link alone, also of an ask that the history reader filed.
+    const failures = new Map(this.asks.open(localId).filter(({ content }) => content.runFailed || content.failure)
+      .map(({ nativeThreadId, askId, content: { runFailed, failure } }) => [nativeThreadId + '/' + askId, { runFailed, failure }]));
     const cards = base.cards.flatMap((c) => {
       if (off.has(c.id) || (c.status === 'snoozed' && !this.shows(c))) return [];
       const source = linkedSource(c);
@@ -1215,7 +1218,8 @@ export class EnvironmentAggregator {
       }
       if (c.source === 'health') return [this.withPlansPage(c)];
       if (!c.threadId) return [c];
-      return active && this.ownCard(c, localId) ? [{ ...c, ...localMeta(c.threadId) }] : [];
+      return active && this.ownCard(c, localId) ? [{ ...c, ...localMeta(c.threadId),
+        metadata: { ...c.metadata, ...failures.get(c.threadId + '/' + c.askMessageId) } }] : [];
     });
     const feed = this.feed();
     const added = filterCardsForView(feed.cards.filter(isHostAlert), hiddenWorkspaceIds, base.workspaces[0]?.id);

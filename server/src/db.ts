@@ -1478,10 +1478,11 @@ export class Store {
         )
         .get(input.threadId, input.askCreatedAt, input.summary) as Record<string, unknown> | undefined;
       if (migratedRow) existing = this.rowToCard(migratedRow);
-      if (!existing && input.askMessageId && input.items.length > 0) {
+      if (!existing && input.askMessageId) {
         // Seamless item-list migration (e.g. removing an informational FYI row on upgrade):
         // match an existing card for the exact same (thread_id, ask_message_id) ONLY when
-        // at least one item has an identical (ask, defaultAction) hash.
+        // at least one item has an identical (ask, defaultAction) hash, or when neither lists any:
+        // such a card is named by the first words of its message, or by the state of its thread.
         const inputHashes = new Set(input.items.map((item) => hashDecisionItem(item)));
         const candidateRows = this.db
           .prepare(
@@ -1493,7 +1494,8 @@ export class Store {
           .all(input.threadId, input.askMessageId) as Record<string, unknown>[];
         for (const row of candidateRows) {
           const cand = this.rowToCard(row);
-          if (cand.items.some((item) => inputHashes.has(hashDecisionItem(item)))) {
+          const listsNone = !input.items.length && !cand.items.length;
+          if (listsNone || cand.items.some((item) => inputHashes.has(hashDecisionItem(item)))) {
             existing = cand;
             break;
           }
@@ -1550,7 +1552,12 @@ export class Store {
         : undefined;
       const restored = (before?.status === 'hidden' && before.note !== 'suppressed_by_rule') ||
         (before?.status === 'snoozed' && !(Date.parse(before.snoozedUntil ?? '') <= nowMs)) ? before : undefined;
-      const isFreshT3AskEpisode = link ? link.askedAgain :
+      // A later run that fails in the same words as an open card is news too, as it is over the link.
+      const { runId } = input.metadata;
+      const isFailedAnew = existing.status === 'open' && input.status === 'open' && input.kind === 'failed_run' &&
+        Boolean(input.askMessageId) && input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs &&
+        (!runId || runId !== (existing.metadata.runId ?? linkedSource(existing)?.runId));
+      const isFreshT3AskEpisode = link ? link.askedAgain : isFailedAnew || (
         !input.metadata.t3RuntimeRequest &&
         input.status === 'open' &&
         existing.status === 'done' &&
@@ -1561,7 +1568,7 @@ export class Store {
         (existing.resolutionNote === 'pr_closed' || (input.metadata.draftId && !this.isDraftClosed(input.metadata.draftId))
           ? Boolean(input.askMessageId) && input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs
           : Number.isFinite(resolvedMs) && inputAskMs > resolvedMs &&
-            (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
+            (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs)));
 
       const isFreshTrackerEpisode =
         input.kind === 'tracker_triage' &&

@@ -8,7 +8,7 @@ const AT = '2026-12-21T10:00:00.000Z';
 function card(text: string, threadId = 'thread-1') {
   const block = parseClosingBlock(text, AT);
   if (!block) throw new Error('This text has no closing lines');
-  return closingCard(readClosingAsk(threadId, 'Welcome page', text, block), {
+  return closingCard(readClosingAsk(threadId, text, block), {
     threadId, threadTitle: 'Welcome page', threadLink: null, workspace: 'studio', text,
     messageId: 'message-1', createdAt: AT, buriedTurns: 0,
   });
@@ -40,6 +40,15 @@ describe('The card of an agent\'s closing lines', () => {
 
   it('calls a failed run by its name', () => {
     expect(card('FAILED\nNeeds operator: Check the build\nDefault: retry')).toMatchObject({ kind: 'failed_run', priority: 'high' });
+  });
+
+  it('heads one that asks nothing with the first words above it, or with how the agent ended', () => {
+    const none = 'Needs operator: none\nDefault: none';
+    expect([
+      `Oh no.\nThe disk is full, so nothing was built.\n\nFAILED\n${none}`, `FAILED\n${none}`, `Oh no.\n\n**FAILED**\n**Needs operator:** none`, 'NEEDS YOU',
+    ].map((text) => card(text).summary)).toEqual([
+      'The disk is full, so nothing was built.', 'The run stopped', 'The run stopped', 'Reply requested',
+    ]);
   });
 
   it('never offers a sign-in or a message with one tap when the run failed', () => {

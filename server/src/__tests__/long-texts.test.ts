@@ -146,7 +146,7 @@ describe('a rule reads a hard text in little time', () => {
   it.each(Object.entries(ASKS))('%s', (_, rule) => expect(slowText((text) => rule(readableText(text)), [1_000, 10_000])).toBeNull());
 
   const answered = (question: string, reply: string) => evaluateT3ThreadAsks({
-    threadId: 'thread-1', threadTitle: 'Studio', dispatches: new Map(),
+    threadId: 'thread-1', dispatches: new Map(),
     messages: [[question, 'assistant'], [reply, 'user']].map(([text, role], i) =>
       ({ message_id: `m${i}`, thread_id: 'thread-1', role, created_by: role, created_at: `2026-12-20T1${i}:00:00.000Z`, run_id: null, is_streaming: 0, text })),
   });

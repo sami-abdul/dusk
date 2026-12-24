@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
+import { READER_BOUNDS } from '../adapters/t3-history.js';
+import { linkedSource } from '../t3-host/linked-source.js';
 import type { InboxCard } from '../types.js';
-import { anotherMachine, at, cleanUp, dusk, FAILED, later, listed, NEEDS, said, type Listed, type Machine } from './fixtures/linked-machine.js';
+import {
+  anotherMachine, at, cleanUp, database, dusk, FAILED, later, listed, NEEDS, ownHistory, pair, said, type Listed, type Machine, type Said,
+} from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
 
@@ -305,5 +309,87 @@ describe('The card of a run that failed', () => {
     await later();
     expect([(await cardOf(last)).id, next.alerts, last.alerts]).toEqual([id, [], []]);
     expect(last.store.getCardById(site)).toMatchObject({ status: 'done', resolutionNote: 'marked_done_in_inbox' });
+  });
+});
+
+describe('The card of a run that failed on this computer, whose history Dusk reads too', () => {
+  const usual = { ...READER_BOUNDS };
+  afterEach(() => { Object.assign(READER_BOUNDS, usual); });
+  const reports = (number: number, minute: number, runId = `run:build:${number}`): Said =>
+    ({ ...said(`build-end-${number}`, 'assistant', FAILED('Free some space on the disk'), minute), runId });
+  /** This computer: what T3 says over the link, and what the history reader finds. */
+  async function here(row: Listed, messages: Said[]) {
+    const [t3, history, dbPath] = [await anotherMachine(), ownHistory(), database()];
+    t3.hold(row, messages);
+    history.hold(row, messages);
+    pair(dbPath, { local: t3 });
+    const d = await dusk(null, dbPath, history.config);
+    const read = async () => { await d.sync.syncNow(true); await d.environments.checkLocal(); };
+    await read();
+    return { t3, history, d, read };
+  }
+  const stored = (d: Dusk) => d.store.listCards().filter((card) => card.threadId);
+
+  it('says why, with one alert, when its agent left no word that the reader could find', async () => {
+    Object.assign(READER_BOUNDS, { askWaitMs: 300 });
+    const { d, read } = await here(failed(CERTIFICATE), [TASK]);
+    await opens(d, `The run stopped: ${CERTIFICATE}`);
+    await read();
+    expect(stored(d)).toHaveLength(1);
+    expect(alerted()).toEqual([`The run stopped: ${CERTIFICATE}`]);
+  });
+
+  it.each([
+    ['a question', NEEDS('Choose the header'), { kind: 'decision', summary: 'Choose the header' }],
+    ['a report', FAILED('Check the build'), { kind: 'failed_run', summary: 'Check the build' }],
+  ])('says why beside the words of its agent, as long as T3 calls it failed, on the card that the reader made of %s', async (_what, text, card) => {
+    const messages = [TASK, said('build-end', 'assistant', text, 1)];
+    const { t3, d } = await here(failed(CERTIFICATE), messages);
+    await vi.waitFor(async () => expect((await cardOf(d)).metadata.failure).toEqual({ reason: CERTIFICATE }), { timeout: 5000 });
+    expect(await cardOf(d)).toMatchObject({ ...card, askMessageId: 'build-end' });
+    expect(stored(d).map(linkedSource)).toEqual([null]);
+    // T3 tried the run again, and it went well.
+    t3.hold(listed('build', TITLE), messages);
+    t3.drop();
+    await vi.waitFor(async () => expect((await cardOf(d)).metadata).not.toMatchObject({ failure: expect.anything() }), { timeout: 5000 });
+    expect((await cardOf(d)).metadata.runFailed).toBeUndefined();
+  });
+
+  it('has the time and an alert of each later run that fails in the same words, as long as it is open', async () => {
+    const { history, d, read } = await here(failed(DISK), [TASK, reports(1, 1)]);
+    const { id } = await cardOf(d);
+    const now = async () => { await read(); const card = await cardOf(d); return [card.id, card.status, card.askMessageId, card.askCreatedAt, d.alerts.length]; };
+    expect(await now()).toEqual([id, 'open', 'build-end-1', at(1), 1]);
+    // Another agent has it go on, so nobody has dealt with the first failure.
+    const goOn = (minute: number) => ({ ...said(`build-go-${minute}`, 'user', 'Try again.', minute), createdBy: 'agent' });
+    const messages = [TASK, reports(1, 1), goOn(3), reports(2, 4)];
+    history.hold(failed(DISK, { updatedAt: at(4) }), messages);
+    expect(await now()).toEqual([id, 'open', 'build-end-2', at(4), 2]);
+    // The same run says it once more.
+    history.hold(failed(DISK, { updatedAt: at(5) }), [...messages, reports(3, 5, 'run:build:2')]);
+    expect(await now()).toEqual([id, 'open', 'build-end-3', at(4), 2]);
+    await d.call('POST', `/cards/${id}/status`, { status: 'snoozed', snoozedUntil: new Date(Date.now() + 86_400_000).toISOString() });
+    history.hold(failed(DISK, { updatedAt: at(7) }), [...messages, goOn(6), reports(4, 7)]);
+    expect(await now()).toEqual([id, 'snoozed', 'build-end-3', at(4), 2]);
+  });
+
+  it.each([
+    ['failed', 'FAILED\nNeeds operator: none\nDefault: none', 'The run stopped'],
+    ['ended with a question', 'NEEDS YOU', 'Reply requested'],
+  ])('is one card, with what the person did, when a run %s without words and its thread gets another name', async (_how, text, words) => {
+    const history = ownHistory();
+    const messages = [TASK, said('build-end', 'assistant', text, 1)];
+    history.hold(listed('build', TITLE), messages);
+    const d = await dusk(null, database(), history.config);
+    const now = async (title: string) => { await d.sync.syncNow(true); return stored(d).map((card) => [card.id, card.title, card.status]); };
+    const [[id]] = await now(TITLE);
+    expect(await now(TITLE)).toEqual([[id, `${TITLE}: ${words}`, 'open']]);
+    // An earlier version took the name of the thread, or the closing lines themselves.
+    d.store.db.exec(`UPDATE cards SET fingerprint = 'of-an-earlier-version', summary = '${TITLE} needs your input'`);
+    history.hold(listed('build', 'Publish the app'), messages);
+    expect(await now('Publish the app')).toEqual([[id, `Publish the app: ${words}`, 'open']]);
+    await d.call('POST', `/cards/${id}/status`, { status: 'done' });
+    history.hold(listed('build', 'Publish it'), messages);
+    expect(await now('Publish it')).toMatchObject([[id, expect.any(String), 'done']]);
   });
 });

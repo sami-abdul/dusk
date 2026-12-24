@@ -377,7 +377,7 @@ export class LinkedCards {
     const writtenAt = content.writtenAt ?? ask.askAt;
     const block = messageId ? parseClosingBlock(text, writtenAt) : null;
     const said = block?.state === 'NEEDS YOU' || block?.state === 'FAILED'
-      ? readClosingAsk(threadId, content.threadTitle, text, block)
+      ? readClosingAsk(threadId, text, block)
       : unread(ask, summary);
     return {
       ...closingCard(said, {

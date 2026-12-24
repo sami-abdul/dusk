@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { RUN_STOPPED } from '@dusk/shared/types';
 import { normalizeCommsChannel } from '../db.js';
 import type { CardKind, InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import {
@@ -49,17 +50,17 @@ export interface ClosingAsk {
   drafts: ReturnType<typeof extractDraftBlocks>;
 }
 
-export function readClosingAsk(
-  threadId: string,
-  threadTitle: string,
-  text: string,
-  block: ParsedClosingBlock
-): ClosingAsk {
+/** The first words above a message's closing lines. The lines themselves, such as "Needs operator: none", say nothing. */
+function firstWords(text: string, state: ParsedClosingBlock['state']): string | undefined {
+  const lines = text.split(/\r?\n/).map((line) => line.trim());
+  const block = lines.findLastIndex((line) => line.replaceAll('*', '') === state);
+  return lines.slice(0, block < 0 ? undefined : block).find((line) => line.length > 12)?.slice(0, 160);
+}
+
+export function readClosingAsk(threadId: string, text: string, block: ParsedClosingBlock): ClosingAsk {
   const state = block.state as 'NEEDS YOU' | 'FAILED';
-  const summary =
-    block.items[0]?.ask ??
-    text.split(/\r?\n/).find((line) => line.trim().length > 12)?.trim().slice(0, 160) ??
-    `${threadTitle} needs your input`;
+  // The name of the thread is no part of it: a person can change that, and the ask stays the same.
+  const summary = block.items[0]?.ask ?? firstWords(text, state) ?? (state === 'FAILED' ? RUN_STOPPED : 'Reply requested');
   const drafts = extractDraftBlocks(text);
   let { kind, priority } = inferCardKindAndPriority(state, summary, drafts.length > 0);
 

@@ -32,10 +32,10 @@
 
 - [x] 4.1 Say that the run failed and why
 - [x] 4.2 Give one card for a run that failed and ended with an ask, with the failure said on it
-- [ ] 4.3 File a card for a failed run on this computer with the history reader
+- [x] 4.3 File a card for a failed run on this computer with the history reader, and say on the reader's own cards why the run failed
 - [x] 4.4 Never offer a sign-in with one tap when the run failed
-- [ ] 4.5 Keep one card for a failure without words when its thread is renamed
-- [ ] 4.6 Give an open card the time and the alert of a newer run that fails in the same words with the history reader too, as the link does
+- [x] 4.5 Keep one card for a failure without words when its thread is renamed
+- [x] 4.6 Give an open card the time and the alert of a newer run that fails in the same words with the history reader too, as the link does
 - [x] 4.7 File the card of a report that says FAILED on a run that ended well, over the link too
 
 ## 5. Proof

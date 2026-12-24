@@ -181,6 +181,18 @@ A run that failed SHALL make one card that says that the run stopped and the rea
 - **AND** when T3 has the agent go on by itself then, the card says so and is not urgent
 - **AND** the card needs the person again when the agent did not go on soon after that time
 
+#### Scenario: This computer with the history reader
+- **WHEN** a run fails on this computer while the history reader reads its threads
+- **THEN** its card says why too, whether the reader filed that card for a report or a question of the agent, or the link did because the agent left no word
+
+#### Scenario: Later failure in the same words
+- **WHEN** a later run fails with a report in the same words as an open card, over the link or with the history reader
+- **THEN** that card gets the time of the later one and alerts again, and one that is snoozed or hidden stays as the person left it
+
+#### Scenario: Failure without words in a renamed thread
+- **WHEN** an agent ends with a closing block that says FAILED and nothing else, and its thread gets another name
+- **THEN** its card stays the one card, with what the person did to it
+
 #### Scenario: Failed closing block
 - **WHEN** an agent on a paired machine ends with a closing block whose state is FAILED, whether T3 calls its run failed or says that it ended well
 - **THEN** the thread has one card that says what failed, the same as on a computer with the history reader, and it alerts once

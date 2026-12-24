@@ -1019,7 +1019,6 @@ export class SyncEngine {
         } else {
           const evalResult = await evaluateT3ThreadAsksAsync({
             threadId: tid,
-            threadTitle: cards[0]?.threadTitle ?? tid,
             messages: evalInput.messages,
             dispatches: mergedDispatches,
             storedCards: cards,

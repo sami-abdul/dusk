@@ -5144,7 +5144,6 @@ const topicsOfMessage = keeping((text): readonly string[] => [...tokenizeTopicTe
 
 interface EvaluateT3ThreadAsksArgs extends ThreadReadingRules {
   threadId: string;
-  threadTitle?: string;
   messages: readonly ThreadEvalMessage[];
   dispatches: ReadonlyMap<number, DispatchedReplyRecord>;
   storedCards?: readonly StoredCardForEval[];
@@ -5152,7 +5151,6 @@ interface EvaluateT3ThreadAsksArgs extends ThreadReadingRules {
 
 function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<void, ThreadAskEvalResult, void> {
   const { threadId, messages, dispatches, storedCards, doneRuleFrom = Infinity } = args;
-  const threadTitle = args.threadTitle ?? threadId;
 
   const operatorTurn = (i: number) =>
     messages[i].role === 'user' &&
@@ -5278,7 +5276,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       parsed.state === 'FAILED' ||
       (parsed.state === 'NEEDS YOU' && !(parsed.hadExplicitAskLine && parsed.items.length === 0))
     ) {
-      const classified = readClosingAsk(threadId, threadTitle, msg.text, parsed);
+      const classified = readClosingAsk(threadId, msg.text, parsed);
       const createdAtMs = Date.parse(msg.created_at);
       const ask: EvaluatedThreadAsk = {
         msgIdx: i,
@@ -6649,7 +6647,6 @@ export async function checkLiveT3ThreadAskState(
   const dispatches = matchDispatchedReplies(activeMessages, storedDispatches, true);
   const evalRes = await evaluateT3ThreadAsksAsync({
     threadId,
-    threadTitle: shortTitle(thread.title ?? threadId),
     messages: activeMessages,
     dispatches,
     ...reading,
@@ -7954,7 +7951,6 @@ async function readT3History(
     };
     const evalResult = await evaluateT3ThreadAsksAsync({
       threadId: th.thread_id,
-      threadTitle: th.title,
       messages: threadMsgs,
       dispatches,
       ...reading,
@@ -8083,7 +8079,7 @@ async function readT3History(
         if (threadMsgs[j].role === 'assistant') buriedTurns++;
       }
 
-      const ask = readClosingAsk(th.thread_id, th.title, askMsg.text ?? '', entry.block);
+      const ask = readClosingAsk(th.thread_id, askMsg.text ?? '', entry.block);
       const primaryDraft = ask.drafts[0] ?? null;
       if (seenFingerprints.has(ask.fingerprint)) continue;
       seenFingerprints.add(ask.fingerprint);
@@ -8104,6 +8100,8 @@ async function readT3History(
           activeModel,
           lane,
           closingState: entry.block.state,
+          // Tells a report that a run repeats from the same words of a later run.
+          ...(entry.block.state === 'FAILED' && askMsg.run_id && { runId: askMsg.run_id }),
           openPrCount: openPrs.length,
           pullRequests: tracked,
           ...(primaryDraft && { draftId: draftIdFor(th.thread_id, askMsg.message_id, primaryDraft) }),

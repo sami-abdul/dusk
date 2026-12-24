@@ -46,6 +46,7 @@ Rejected: a copy of the conversation in Dusk's database, because it would put th
 - An answered card counts as finished since its answer went out, by this computer's clock, and for a repeated try since the first one. The agent may ask the same again before Dusk has written the answer down.
 - A failed run without words is named by the run, so a later failure is a new card. A later run that fails in the same words as an open card is news too: that card gets the new time and alerts again. A snoozed or hidden one stays as the person left it.
 - One turn is one card. A run that failed and still ended with an ask gives the ask, and that card says that the run stopped and why.
+- An ask that lists nothing is headed by the first words above its closing lines, or else by how its agent ended, such as "The run stopped". The name of its thread is no part of it, since a person can change that. The history reader finds the card of such an ask by its message.
 - A report that says FAILED asks like any other closing block, by the history reader's rule, also when T3 says that its run ended well. It waits for the end of its run, since T3 may still call that run failed. Then the report is that failure's card, and it closes when a later run goes well.
 
 ## Why a run failed
@@ -58,6 +59,7 @@ T3 says it twice: the thread itself has an entry right before its run ends, and 
 - A reason belongs to one run, and is gone once T3 tries that run again. T3 calls the entry of the earlier try cancelled, so one that it calls failed is always of the latest. A row that T3 sent before the run ended does not bring back the earlier reason.
 - An older T3 whose list never says why says it in the thread alone. The stored card keeps that reason after a restart, as long as the run has the same end.
 - When the agent ended with a report or a question, those words stay the card's, and the reason stands below them.
+- On this computer the history reader files that report or question, and it does not know the reason. The link says it on the reader's card while it is open. A run without a word of its agent is no ask that the reader could find, so the link files its card, after the time that every ask waits for the reader.
 - A plan that is used up names the time its limit ends. When T3 has the agent go on by itself then, nobody has to do anything, so that card has a normal priority and says "Goes on by itself" in place of "Needs you". When the agent has not gone on two minutes after that time, the card needs the person after all.
 
 Rejected: showing the class or the code that T3 gives with a reason, because "provider_error" tells a person nothing that the reason does not.
