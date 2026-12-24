@@ -221,9 +221,10 @@ function InlineImage({ src, alt }: ComponentProps<'img'> & ExtraProps) {
   );
 }
 
-/** A local file named where a card cannot go: the path, as code. */
+/** A local file named where a card cannot go: the words of its link, and the path as code. */
 function InlineLocalFile({ node }: ExtraProps) {
-  return <code>{String(node?.properties?.dataPath ?? '')}</code>;
+  const { dataPath, dataLabel } = node?.properties ?? {};
+  return <>{dataLabel && `${dataLabel} `}<code>{String(dataPath ?? '')}</code></>;
 }
 
 /** Links leave the app in a new tab. Anything that is not a web or mail address is plain text. */

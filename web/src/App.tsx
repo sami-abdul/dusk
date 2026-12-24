@@ -1259,7 +1259,7 @@ export function App() {
             ) : view !== 'health' && view !== 'settings' && areAllContextsHidden(snapshot) ? (
               <AllContextsHidden onOpenSettings={() => setView('settings')} />
             ) : view === 'inbox' ? (
-              <ChunkErrorBoundary key="inbox" label="Inbox">
+              <ChunkErrorBoundary key="inbox" label="Inbox" resetKey={`${selectedCardId} ${jumpRequest?.nonce}`}>
                 <InboxView
                   snapshot={snapshot}
                   workspaceFilter={workspaceFilter}

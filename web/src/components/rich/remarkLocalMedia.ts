@@ -49,7 +49,7 @@ function mediaNode(path: string, kind: LocalMediaKind, label?: string): MdNode {
   if (kind === 'image') return { type: 'image', url: pathToUrl(path), alt: label || fileNameOf(path) };
   return {
     type: 'localFile',
-    data: { hName: 'local-file', hProperties: { dataPath: path, dataKind: kind } },
+    data: { hName: 'local-file', hProperties: { dataPath: path, dataKind: kind, dataLabel: label } },
   };
 }
 

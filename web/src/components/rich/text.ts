@@ -67,17 +67,15 @@ export function stripDraftBlock(body: string, draft: string): string {
   return body;
 }
 
-/** The lines of a text, and whether each stands in a fenced block. The marks of the block count as in it. */
+/** The lines of a text, and whether each stands in a fenced block, also one in a list or a quote. The marks of the block count as in it. */
 function linesOf(body: string): { line: string; fenced: boolean }[] {
-  let fence: { char: string; len: number } | null = null;
+  let fence: string | null = null;
   return body.split('\n').map((line) => {
     const trimmed = line.trim();
-    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
-    if (!fenceMatch) return { line, fenced: fence !== null };
-    const char = fenceMatch[1][0];
-    const len = fenceMatch[1].length;
-    if (!fence) fence = { char, len };
-    else if (char === fence.char && len >= fence.len && trimmed.slice(len).trim() === '') fence = null;
+    const marks = trimmed.match(/^(?:(?:[-+*>]|\d{1,9}[.)])[ \t]*)*(`{3,}(?!.*`)|~{3,})/)?.[1];
+    if (!marks) return { line, fenced: fence !== null };
+    if (fence === null) fence = marks;
+    else if (marks.startsWith(fence) && trimmed.endsWith(marks)) fence = null;
     return { line, fenced: true };
   });
 }
@@ -111,16 +109,18 @@ const MAX_FENCES = 600;
  */
 export function isTooMuchMarkdown(text: string): boolean {
   if (text.length > MAX_MARKDOWN_CHARS) return true;
-  if (linesOf(text).some(({ line, fenced }) => !fenced && DEEP_LINE.test(line) && !RULE.test(line))) return true;
   if ((text.match(FENCES)?.length ?? 0) > MAX_FENCES) return true;
   let open = 0;
   let loose = 0;
-  for (let i = 0; i < text.length; i++) {
-    const mark = text[i];
-    if (mark === '[') open++;
-    else if (mark === ']') {
-      if (open > 0) open--;
-      else if (++loose > MAX_LOOSE_BRACKETS) return true;
+  for (const { line, fenced } of linesOf(text)) {
+    if (fenced) continue;
+    if (DEEP_LINE.test(line) && !RULE.test(line)) return true;
+    for (const mark of line) {
+      if (mark === '[') open++;
+      else if (mark === ']') {
+        if (open > 0) open--;
+        else if (++loose > MAX_LOOSE_BRACKETS) return true;
+      }
     }
   }
   return false;

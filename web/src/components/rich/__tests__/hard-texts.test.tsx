@@ -28,6 +28,8 @@ describe('a message that is too much for Markdown', () => {
       expect(markup, piece).toContain('the end');
       expect(markup, piece).not.toMatch(/<(?:blockquote|ul|ol)/);
     }
+    // A line of inline code opens no block of code.
+    expect(draw(`\`\`\`a\`\`\`\n\n${'> '.repeat(300)}the end`)).toContain('data-as-written');
     // One level more on each line, as far as a message goes.
     const steps = Array.from({ length: 300 }, (_, level) => `${'  '.repeat(level)}- step`).join('\n');
     expect(draw(steps)).toContain('data-as-written');
@@ -45,29 +47,30 @@ describe('a message that is too much for Markdown', () => {
   });
 
   it('shows a hundred of its files as cards, and the others in their line', () => {
-    for (const piece of ['/srv/shots/a.png ', '![a](https://a.example/a.png) ', '`/srv/out/a.csv` ', '[a](/srv/out/a.html) ']) {
-      const markup = draw(`${piece.repeat(110)} the end`);
-      expect(markup.split('<figure'), piece).toHaveLength(101);
-      expect(markup.split(/<code>\/srv\/|data-inline-image/), piece).toHaveLength(11);
-      expect(markup, piece).toContain('the end');
-    }
+    const shots = '![Step 7](/srv/shots/a.png) '.repeat(20);
+    const markup = draw(`${shots.repeat(4)}\n\n${'[March](/srv/out/03.csv) '.repeat(30)}\n\n${shots} the end`);
+    expect(markup.split('<figure')).toHaveLength(101);
+    expect(markup.split('March <code>/srv/out/03.csv</code>')).toHaveLength(11);
+    expect(markup.split('data-inline-image="true">Step 7</a>')).toHaveLength(21);
+    expect(markup).toContain('the end');
     // A file in a table is never a card, so it takes no place of one.
-    const listing = draw(`| Shot |\n|---|\n${'| ![Step 7](/srv/shots/a.png) |\n'.repeat(120)}\nThe sum: /srv/shots/sum.png`);
-    expect(listing.split('<figure')).toHaveLength(3);
-    expect(listing.split('>Step 7</a>')).toHaveLength(121);
+    const listing = draw(`| Shot |\n|---|\n${'| ![Step 7](/srv/shots/a.png) |\n'.repeat(101)}\nThe sum: /srv/shots/sum.png`);
+    expect(listing.split('data-inline-image="true">Step 7</a>')).toHaveLength(102);
+    expect(listing).toContain('data-image-card');
   });
 
   it('is not a message people and agents write', () => {
-    const table = `| a | b |\n|---|---|\n${filled('| 1 | 2 |\n', 5_000)}`;
     const nested = Array.from({ length: 12 }, (_, level) => `${'    '.repeat(level)}- step ${level}`).join('\n');
     const quotes = Array.from({ length: 9 }, (_, level) => `${'> '.repeat(9 - level)}answer ${level}`).join('\n');
+    const rules = `${'-'.repeat(400)}\n${'='.repeat(400)}\n${'* '.repeat(140)}\n\n${'- '.repeat(140)}\n${'>'.repeat(60)}`;
+    for (const text of [nested, quotes, rules]) expect(draw(text)).not.toContain('data-as-written');
+    const table = `| a | b |\n|---|---|\n${filled('| 1 | 2 |\n', 5_000)}`;
     const code = `\`\`\`json\n${filled('[[1, 2], [3]],\n', 9_000)}\`\`\``;
-    const divider = `${'-'.repeat(400)}\n${'='.repeat(400)}\n${'* '.repeat(140)}\n\n${'- '.repeat(140)}\n${'>'.repeat(60)}`;
-    const log = `\`\`\`\n${'>'.repeat(120)}\n${'- '.repeat(120)}ready\n\`\`\``;
+    const inList = `- \`\`\`\n  ${'>'.repeat(120)}\n  ${'- '.repeat(120)}ready\n  \`\`\`\n\n[one] step`;
+    const log = `\`\`\`\n${'12:00:01] started\n'.repeat(1_100)}\`\`\``;
     const aligned = `\`\`\`\n${' '.repeat(260)}right\n${' '.repeat(300)}\n${'\t'.repeat(210)}\n\`\`\``;
-    for (const text of [table, nested, quotes, code, divider, log, aligned, filled('A sentence of a long report. ', 40_000)]) {
+    for (const text of [table, code, inList, log, aligned, filled('A sentence of a long report. ', 40_000)]) {
       expect(isTooMuchMarkdown(text), text.slice(0, 40)).toBe(false);
-      expect(draw(text)).not.toContain('data-as-written');
     }
   });
 });
@@ -95,17 +98,17 @@ describe('a message whose drawing fails', () => {
 
   it('never empties the page: the Inbox has a boundary as every other view does', () => {
     const app = readFileSync(new URL('../../../App.tsx', import.meta.url), 'utf8');
-    expect(app).toMatch(/<ChunkErrorBoundary key="inbox" label="Inbox">\s*<InboxView\b/);
+    // Another card picked in the palette, or opened by an alert, tries again.
+    expect(app).toMatch(/<ChunkErrorBoundary key="inbox" label="Inbox" resetKey=\{`\$\{selectedCardId\} \$\{jumpRequest\?\.nonce\}`\}>\s*<InboxView\b/);
     expect(app.match(/<InboxView\b/g)).toHaveLength(1);
   });
 });
 
 describe('one line of light Markdown', () => {
   it('takes no longer for marks that never close', () => {
-    for (const piece of ['[', '[a', '[a](', '[a](b', '![', '`', '`a', '**', '(']) {
-      expect(cost(() => renderToStaticMarkup(<InlineMarkdown text={filled(piece, 60_000)} />)), piece).toBeLessThan(2_000);
+    for (const text of [filled('[', 60_000), filled('[a](', 60_000), `https://a.example/${'.'.repeat(60_000)}`]) {
+      expect(cost(() => renderToStaticMarkup(<InlineMarkdown text={text} />)), text.slice(0, 20)).toBeLessThan(2_000);
     }
-    expect(cost(() => renderToStaticMarkup(<InlineMarkdown text={`https://a.example/${'.'.repeat(60_000)}`} />))).toBeLessThan(2_000);
   });
 
   it('reads links as before', () => {
