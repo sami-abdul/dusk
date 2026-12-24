@@ -68,9 +68,21 @@ describe.skipIf(!isCheckout)('NOTICES.md', () => {
     const pieces = entries.filter((entry, i) => /^- (Files|Part of|Packages?): /m.test(entry) && !without.includes(titles[i]!));
     expect(pieces.length).toBeGreaterThan(0);
     for (const piece of pieces) {
-      expect(titles, piece).toContain(/^- Licence: (.+?)\. Copyright .+$/m.exec(piece)?.[1]);
+      // What is in the public domain has no copyright line and asks for no text.
+      if (!/^- Licence: CC0 1\.0 Universal$/m.test(piece)) expect(titles, piece).toContain(/^- Licence: (.+?)\. Copyright .+$/m.exec(piece)?.[1]);
       expect(piece).toMatch(/^- Source: <https:\/\/\S+>$/m);
     }
+  });
+
+  it('leaves the rest to the MIT License, which LICENSE holds word for word and every package of ours names', () => {
+    const words = /^### MIT License\n[^]*?^```text\n([^]*?)^```$/m.exec(notices)![1];
+    // The name of a product, in one or two words, and no person next to it as in "Dana Reyes and contributors".
+    expect(/^MIT License\n\nCopyright \(c\) \d{4} [^\s,]+(?: [^\s,]+)? contributors\n\n([^]+)$/.exec(read('LICENSE'))?.[1]).toBe(words);
+    // This one stands in for a package by others.
+    const packages = files.filter((file) => /(^|\/)package\.json$/.test(file) && file !== 'scripts/t3-rig/machine/node-pty/package.json');
+    expect(packages.length).toBeGreaterThan(3);
+    expect(packages.filter((file) => JSON.parse(read(file)).license !== 'MIT')).toEqual([]);
+    expect(read('voice/pyproject.toml')).toMatch(/^license = "MIT"$/m);
   });
 
   it('gives the copyright of a fetched package in the words of the one that is installed', () => {
