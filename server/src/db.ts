@@ -504,6 +504,13 @@ export class Store {
         PRIMARY KEY (thread_id, message_id)
       );
 
+      -- Threads of this device's T3 in which a person answered T3's own question from here, and when first.
+      -- T3 notes an answer that its tool or its command brings as an agent's, so only this says whose it was.
+      CREATE TABLE IF NOT EXISTS answered_t3_threads (
+        thread_id TEXT PRIMARY KEY,
+        answered_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS client_request_reservations (
         request_key TEXT PRIMARY KEY,
         status TEXT NOT NULL DEFAULT 'reserved',
@@ -1072,6 +1079,18 @@ export class Store {
     if (!messageId) return;
     this.db.prepare('INSERT OR IGNORE INTO own_t3_messages (thread_id, message_id, created_at) VALUES (?, ?, ?)')
       .run(threadId, messageId, new Date().toISOString());
+  }
+
+  /** A person answered T3's own question in this thread from here. */
+  noteAnsweredThread(threadId: string, answeredAt: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO answered_t3_threads (thread_id, answered_at) VALUES (?, ?)').run(threadId, answeredAt);
+  }
+
+  /** The threads of this device's T3 in which a person did that, newest first, each with the first time. */
+  answeredThreads(): Map<string, string> {
+    const rows = this.db.prepare('SELECT thread_id, answered_at FROM answered_t3_threads ORDER BY answered_at DESC')
+      .all() as { thread_id: string; answered_at: string }[];
+    return new Map(rows.map((row) => [row.thread_id, row.answered_at]));
   }
 
   /** The IDs of every message this server is known to have written into a thread, newest first. */

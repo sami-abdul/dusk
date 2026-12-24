@@ -323,7 +323,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
   const asks: AskInput[] = [...state.requests.values()].map((request) => {
     const summary = request.kind === 'user_input' ? 'Input requested in T3' : 'Review ' + request.kind.replaceAll('_', ' ') + ' in T3';
     return make('request', request.id, request.createdAt, {
-      cardKind: 'decision', summary, body: summary, items: [], priority: 'high',
+      cardKind: 'decision', summary, body: summary, items: [], priority: 'high', ...(row.isAgents ? { inAgents: true } : {}),
     });
   });
   if (asks.length || row.isAgents) return asks;
@@ -419,8 +419,8 @@ function askOf(card: InboxCard): string | null {
   return card.askMessageId ?? (typeof request?.requestId === 'string' ? request.requestId : null);
 }
 
-/** Why an ask closes with a thread that is no longer here. An agent's thread is here only while T3 itself asks in it. */
-const goneWith = ({ kind }: StoredAsk) => (kind === 'request' ? NOT_PENDING : LEFT_LIST);
+/** Why an ask closes with a thread that is no longer here. An agent's goes once T3 waits for nobody in it. */
+const goneWith = ({ content }: StoredAsk) => (content.inAgents ? NOT_PENDING : LEFT_LIST);
 
 /** Whether a snooze that T3 ends then still lasts. */
 const lasts = (snoozedUntil: string | null | undefined) => time(snoozedUntil) > Date.now();
@@ -940,9 +940,9 @@ export class EnvironmentAggregator {
   }
 
   /**
-   * Each paired machine's live thread list, read from memory. The wire filter has already kept only the
-   * person's threads that are not archived, settled or deleted, and an agent's while T3 waits for a person in
-   * it. A machine turned off in Connections is listed with none, so setup can say it is off.
+   * The person's threads on each paired machine, read from memory. The wire filter has already kept only
+   * those that are not archived, settled or deleted. A machine turned off in Connections is listed with none,
+   * so setup can say it is off.
    */
   threadLists(): MachineThreadList[] {
     return [...this.hosts.values()].map(({ adapter, threads, listed }) => ({
@@ -951,7 +951,8 @@ export class EnvironmentAggregator {
       ...(listed ? { arrived: true } : {}),
       label: adapter.host.name,
       state: listState(adapter),
-      threads: adapter.host.enabled ? [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })) : [],
+      threads: adapter.host.enabled
+        ? [...threads.values()].filter(({ row }) => !row.isAgents).map(({ row }) => ({ id: row.id, title: row.title })) : [],
     }));
   }
 

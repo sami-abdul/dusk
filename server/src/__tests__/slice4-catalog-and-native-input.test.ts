@@ -683,6 +683,8 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
         status: 'done',
         resolutionNote: 't3_request_completed',
       });
+      // T3 notes the answer as an agent's, so Dusk remembers in which thread a person gave one.
+      expect([...server.store.answeredThreads().keys()]).toEqual(['thread-native-1']);
     });
 
     async function pendingFixture(onToolCall: Parameters<typeof createMockMcpTransport>[0]['onToolCall']) {
@@ -751,6 +753,7 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
         expect((await post('client')).statusCode).toBe(502);
         expect(toolCalls.map((c) => c.args.action)).toEqual(['read', 'respond']);
         expect(store.getCardById(card.id)?.status).toBe('open');
+        expect(store.answeredThreads().size).toBe(0);
       }
     );
 

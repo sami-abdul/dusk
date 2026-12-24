@@ -728,6 +728,7 @@ describe('free-text replies while T3 is waiting for input', () => {
       .run(turnItemId, threadId, now, JSON.stringify({ requestId, questions }));
     expect((await reply('native', expectedQuestionsHash)).json()).toMatchObject({ keptOpen: true, dispatchedMessage: 'Blue' });
     expect(send.mock.calls[0].slice(1)).toEqual([threadId, 'Blue']);
+    expect([...store.answeredThreads().keys()]).toEqual([threadId]);
     store.updateCardStatus('native', 'done');
     db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
     expect((await reply('card-one')).statusCode).toBe(200);

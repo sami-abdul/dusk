@@ -98,7 +98,7 @@ The system SHALL include every unsettled thread that is the person's, subject to
 - **THEN** until T3 has the answer, Needs you has a card for it and the command palette lists the thread
 
 #### Scenario: The person writes in a thread that an agent opened
-- **WHEN** a person writes there, or answers a question of T3 there with words
+- **WHEN** a person writes there, or answers a question of T3 there with words, in T3 or in Dusk
 - **THEN** its asks and failed runs count from then on as in a thread of their own, and an ask from before that comes up neither as a card nor as an alert
 
 #### Scenario: A thread that T3's command opened

@@ -89,6 +89,7 @@ A row of the list says `createdBy: 'user'` and `creationSource: 'web'` of a thre
 | a fork | `mcp:<uuid>:fork` | has a parent of the kind `fork` |
 
 - `latestUserAuthoredMessageAt` in a row is the newest message that a person wrote themselves, in T3 or in Dusk. It counts neither the prompt of a scheduled task nor T3's own command. An answer to a question of T3 counts, and allowing a command does not.
+- T3 notes such an answer as a person's when it came from its page or over a connection. One that its command or its tool `t3_pending_request` brought is an agent's to it, and Dusk answers the T3 of its own computer that way. So Dusk itself notes in which of those threads a person answered from it, and since when.
 - A message has no item before its turn begins, so while a turn is `queued` or `preparing` the answer is `null`, as for a thread that is not there.
 - A thread that a person moved to another machine stays in the list of the first one, with `handoff.state: 'departed'`. The new one is `thread:import:<hash>`, opened by `agent`, with the person's old messages.
 

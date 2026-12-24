@@ -765,6 +765,15 @@ export async function createApp(opts?: {
     }
   }
 
+  /** Notes that a person's answer to T3's own question went into a thread. From then on the thread is theirs. */
+  function noteAnswered(threadId: string, answeredAt: string): void {
+    try {
+      store.noteAnsweredThread(threadId, answeredAt);
+    } catch (err) {
+      console.warn('[t3] could not note an answered thread:', err);
+    }
+  }
+
   type ThreadDraft = {
     /** Null for a card of an older version, which does not name its draft. */
     id: string | null; threadId: string; sourceMessageId: string | null; contact: string; channel: string; fullText: string;
@@ -2945,6 +2954,7 @@ export async function createApp(opts?: {
             });
         }
         recordOutcome(requestKey, 'confirmed');
+        if (isNativeRuntimeReq) noteAnswered(card.threadId, sentAt);
         if (nativePromptLock) {
           try {
             store.recordT3ConfirmReceipts(nativePromptLock.uncertainKeys, 'confirmed');
@@ -4495,6 +4505,7 @@ export async function createApp(opts?: {
           console.warn('[requests/respond] Kept the broader answer reservation');
         }
       };
+      const answeredAt = new Date().toISOString();
       const respondRes = await mcpClient.callTool<Record<string, unknown>>(
         't3_pending_request',
         { action: 'respond', threadId, requestId, answers: normalizedAnswers },
@@ -4573,6 +4584,7 @@ export async function createApp(opts?: {
         });
       }
 
+      noteAnswered(threadId, answeredAt);
       // Persist the client receipt immediately; keep the broader scope key until we confirm
       // whether T3 resolved the request or explicitly still lists it pending.
       const idempRecorded = store.recordT3ConfirmReceipts([idempKey], 'confirmed');

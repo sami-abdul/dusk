@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findInactiveThreadIds } from '../collectors/t3.js';
 import { threadOwner, type ThreadOrigin } from '../config.js';
+import type { PushService } from '../services/push.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
-import type { StreamEvent } from '../t3-host/types.js';
 import type { RuntimeConfig } from '../types.js';
 import { createHarness, minsAgo } from './fixtures/inbox-harness.js';
 import { cleanUp, cleanup, database, DONE, dusk, FAILED, later, pair } from './fixtures/linked-machine.js';
-import { row, standInT3 } from './stand-in-t3.js';
+import { row, standInT3, type StandIn } from './stand-in-t3.js';
 import { SHELL, STEP, WATCH, type AgentStep } from './t3-contract.js';
 
 /*
@@ -24,15 +24,25 @@ type Fields = Record<string, unknown>;
 function thisComputer() {
   const inbox = createHarness();
   cleanup.push(inbox.cleanup);
+  /** The threads whose cards alerted. */
+  const alerted = new Set<string | null>();
+  vi.spyOn((inbox.syncEngine as unknown as { push: PushService }).push, 'notifyForCard')
+    .mockImplementation(async ({ threadId }) => Boolean(alerted.add(threadId)));
   let messages = 0;
   return {
     ...inbox,
+    alerted,
     /** A thread with this in T3's record of it. A person opened it unless that says otherwise. */
     open: (id: string, record: Fields = {}) => inbox.seedThread(id, 60, id, { extraPayload: record }),
-    /** A message to the agent, from the person unless T3 noted somebody else. Its name is the thread's for the one it began with. */
+    /**
+     * A message to the agent, from the person unless T3 noted somebody else. It answers nothing that the agent asked. Its
+     * name is the thread's for the one it began with.
+     */
     write: (thread: string, minutesAgo: number, record: Fields = {}, id = `written-${++messages}`) =>
-      inbox.seedMessage(id, thread, 'user', 'Go on, please.', minsAgo(minutesAgo), record),
-    say: (thread: string, minutesAgo: number, text: string) => inbox.seedMessage(`said-${++messages}`, thread, 'assistant', text, minsAgo(minutesAgo)),
+      inbox.seedMessage(id, thread, 'user', 'How is it going?', minsAgo(minutesAgo), record),
+    /** The agent's words. It took until `whole` to write them, or no time at all. */
+    say: (thread: string, minutesAgo: number, text: string, whole = minutesAgo) =>
+      inbox.seedMessage(`said-${++messages}`, thread, 'assistant', text, minsAgo(minutesAgo), { updatedAt: minsAgo(whole) }),
     /** T3 waits for a person in the thread: for an answer, or for a yes. */
     waits: (thread: string, what: 'answer' | 'approval', status = 'waiting') => inbox.seedTurnItem(
       `${what}:${thread}`, thread, what === 'answer' ? 'user_input_request' : 'approval_request', status, minsAgo(5), what === 'answer'
@@ -93,7 +103,7 @@ describe('Whose a thread is', () => {
     const inbox = thisComputer();
     inbox.open(id, thread);
     messages.forEach((one, at) => inbox.write(id, 50 - at, one, one.id as string | undefined));
-    const { nonUser, agents, settled } = await findInactiveThreadIds(inbox.config, [id]);
+    const { nonUser, agents, settled } = await findInactiveThreadIds(inbox.config, [id], new Map());
     expect([threadOwner(inbox.config, overTheLink(id, thread, messages)), nonUser.has(id) ? null : agents.has(id) ? 'agent' : 'person', settled.size])
       .toEqual([owner, owner, 0]);
   });
@@ -158,6 +168,43 @@ describe("This computer's own T3", () => {
     expect(inbox.store.listCards('done')).toEqual([]);
   });
 
+  it('has a card for an ask that the agent was still writing when the person first wrote there', async () => {
+    const inbox = thisComputer();
+    byAgent(inbox, 'mcp:worker');
+    inbox.say('mcp:worker', 55, NEEDS('Say how many'), 45);
+    inbox.write('mcp:worker', 50);
+    expect(await inbox.shows()).toEqual({ cards: { 'mcp:worker': 'Say how many' }, threads: ['mcp:worker'] });
+  });
+
+  it('has none for an ask from before the person wrote where T3 does not say who opened the thread', async () => {
+    const inbox = thisComputer();
+    inbox.open('unsaid', { createdBy: undefined });
+    inbox.say('unsaid', 55, NEEDS('Say how many'));
+    inbox.write('unsaid', 50);
+    expect(await inbox.shows()).toEqual({ cards: {}, threads: ['unsaid'] });
+  });
+
+  it("counts an answer from here as the person's own word, which T3 notes as an agent's", async () => {
+    const inbox = thisComputer();
+    byAgent(inbox, 'mcp:worker');
+    inbox.say('mcp:worker', 50, NEEDS('Say how many'));
+    inbox.waits('mcp:worker', 'answer', 'completed');
+    inbox.write('mcp:worker', 30, command, 'async-answer:answer:mcp:worker');
+    expect(await inbox.shows()).toEqual({ cards: {}, threads: [] });
+    inbox.store.noteAnsweredThread('mcp:worker', minsAgo(30));
+    expect(await inbox.shows()).toEqual({ cards: {}, threads: ['mcp:worker'] });
+
+    inbox.say('mcp:worker', 20, NEEDS('Say which size'));
+    const asked = { cards: { 'mcp:worker': 'Say which size' }, threads: ['mcp:worker'] };
+    expect(await inbox.shows()).toEqual(asked);
+    // It alerts, and nothing takes it back at the next look, also when T3's list is not a new one.
+    await inbox.syncEngine.syncNow();
+    await vi.waitFor(() => expect([...inbox.alerted]).toEqual(['mcp:worker']));
+    expect(await inbox.shows()).toEqual(asked);
+    const { agents } = await findInactiveThreadIds(inbox.config, ['mcp:worker'], inbox.store.answeredThreads());
+    expect([...agents]).toEqual([]);
+  });
+
   it("shows all of a thread that was opened with T3's command", async () => {
     const inbox = thisComputer();
     for (const id of ['mcp:asks', 'mcp:fails', 'mcp:waits', 'mcp:done']) {
@@ -193,7 +240,7 @@ describe('A linked T3', () => {
     // This T3 begins at the first of January. It was connected before that, and a phone signed up, so each new ask alerts.
     const before = '2025-12-31T00:00:00.000Z';
     pair(dbPath, { local: { id: t3.id, name: 'Studio', origin: t3.origin, session: t3.auth } }, before);
-    const { feed, answer, store, alerts } = await dusk(null, dbPath);
+    const { feed, answer, store, alerts, asks, environments } = await dusk(null, dbPath);
     store.db.prepare('UPDATE push_subscriptions SET created_at = ?').run(before);
     const shows = async () => {
       const { cards, threads } = await feed();
@@ -211,6 +258,10 @@ describe('A linked T3', () => {
     await shown({ cards: {}, threads: ['Plan the shop'] });
     return {
       t3, answer, store, shown,
+      /** Every ask of T3's, open or with why it closed. */
+      closed: asks,
+      /** The threads that setup counts. */
+      counted: () => environments.threadLists().flatMap(({ threads }) => threads.map(({ title }) => title)).sort(),
       /** The threads whose asks alerted the phone, in order. */
       alerted: () => alerts.map((card) => card.split('/')[1]),
       asked: () => t3.state.calls.filter((tag) => tag === STEP).length,
@@ -221,7 +272,7 @@ describe('A linked T3', () => {
   const IN_T3 = 'Input requested in T3';
 
   it("shows all of the threads its command opened, and of an agent's only what T3 itself waits for", async () => {
-    const { t3, shown, asked } = await linked();
+    const { t3, shown, asked, counted } = await linked();
     for (const [whose, from] of [['My', undefined], ['Their', row.id]] as const) {
       t3.open(`${whose} chairs`, asks('Say how many'), from);
       t3.open(`${whose} tables`, [{ say: 'I have begun.' }, { fail: 'The tool stopped.' }], from);
@@ -233,6 +284,7 @@ describe('A linked T3', () => {
       threads: ['My chairs', 'My lamps', 'My stools', 'My tables', 'Plan the shop', 'Their lamps'],
     };
     await shown(all);
+    expect(counted()).toEqual(['My chairs', 'My lamps', 'My stools', 'My tables', 'Plan the shop']);
     // T3 is asked once who opened a thread. That never changes, so a new connection asks for none of them again.
     expect(asked()).toBe(8);
     t3.drop();
@@ -286,6 +338,16 @@ describe('A linked T3', () => {
     expect(alerted()).toEqual([threadId]);
   }, 20_000);
 
+  it("closes a question of T3's own with its thread, and says why", async () => {
+    const { t3, shown, closed } = await linked();
+    const mine = t3.open('My lamps', question([]));
+    const theirs = t3.open('Their lamps', question([]), row.id);
+    await shown({ cards: { 'My lamps': IN_T3, 'Their lamps': IN_T3 }, threads: ['My lamps', 'Plan the shop', 'Their lamps'] });
+    for (const threadId of [mine, theirs]) t3.update(SHELL, { kind: 'thread.removed', threadId });
+    await shown({ cards: {}, threads: ['Plan the shop'] });
+    expect(closed()).toEqual({ [`${mine}/question:run:${mine}`]: 'archived_or_deleted', [`${theirs}/question:run:${theirs}`]: 't3_request_completed' });
+  }, 20_000);
+
   it("sends an answer to a thread its command opened, and to an agent's that the person wrote in", async () => {
     const { t3, shown, answer } = await linked();
     const mine = t3.open('Count the chairs', asks('Say how many'));
@@ -317,19 +379,88 @@ describe('A linked T3', () => {
     expect(asked()).toBe(2);
   }, 20_000);
 
+  /** A connection to this T3 by itself, and the threads it brought. `take` gets each of them first. */
+  function connect(t3: StandIn, take: (threadId: string) => void = () => undefined) {
+    const seen = new Set<string>();
+    const config = { excludeThreadTitlePatterns: [], metaThreadTitlePatterns: [] } as unknown as RuntimeConfig;
+    const client = new RpcClient({ environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.auth, heartbeatMs: 100,
+      owner: (thread) => threadOwner(config, thread), openers: new Map(), onChange: vi.fn(),
+      onEvent: (event) => {
+        const threads = event.type === 'snapshot' ? event.threads : event.type === 'thread.updated' ? [event.thread] : [];
+        for (const { id } of threads) { take(id); seen.add(id); }
+      } });
+    cleanup.push(() => client.stop());
+    client.start();
+    return { seen, asked: () => t3.state.calls.filter((tag) => tag === STEP).length };
+  }
+
   it('asks again who opened a thread when T3 could not look, and holds up none of the others', async () => {
     const t3 = await standInT3('studio', cleanup);
     const opened = ['One', 'Two', 'Three', 'Four', 'Five', 'Six'].map((title, i) => t3.open(title, asks('Say how many'), i % 2 ? row.id : undefined));
     t3.state.failSteps = 4;
-    const seen: string[] = [];
-    const config = { excludeThreadTitlePatterns: [], metaThreadTitlePatterns: [] } as unknown as RuntimeConfig;
-    const client = new RpcClient({ environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.auth, heartbeatMs: 100,
-      owner: (thread) => threadOwner(config, thread), openers: new Map(), onChange: vi.fn(),
-      onEvent: (event: StreamEvent) => { if (event.type === 'thread.updated') seen.push(event.thread.id); } });
-    cleanup.push(() => client.stop());
-    client.start();
-    await vi.waitFor(() => expect(seen.sort()).toEqual([opened[0], opened[2], opened[4]].sort()), { timeout: 5000 });
+    const { seen, asked } = connect(t3);
+    await vi.waitFor(() => expect([...seen].sort()).toEqual([row.id, opened[0], opened[2], opened[4]].sort()), { timeout: 5000 });
     await later();
-    expect(t3.state.calls.filter((tag) => tag === STEP)).toHaveLength(4 + opened.length);
+    expect(asked()).toBe(4 + opened.length);
+  }, 20_000);
+
+  it('leaves a thread alone when T3 refuses three times to say who opened it, until something happens there', async () => {
+    const t3 = await standInT3('studio', cleanup);
+    const opened = t3.open('Count the chairs', asks('Say how many'));
+    t3.state.failSteps = Infinity;
+    const { seen, asked } = connect(t3);
+    // Its other threads go on all the while. That is no reason to ask again before the next heartbeat.
+    for (let i = 0; t3.state.pings < 6; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(asked()).toBeLessThanOrEqual(t3.state.pings + 1);
+      if (t3.state.pings) t3.update(SHELL, { kind: 'thread.updated', thread: { ...row, title: `Plan shop ${i}` } });
+    }
+    expect([[...seen], asked()]).toEqual([[row.id], 3]);
+    t3.state.failSteps = 0;
+    t3.send(opened, 'All of them.', row.id);
+    await vi.waitFor(() => expect([...seen]).toEqual([row.id, opened]), { timeout: 5000 });
+    expect(asked()).toBe(4);
+  }, 20_000);
+
+  it('goes on asking who opened a thread as long as T3 does not answer', async () => {
+    const t3 = await standInT3('studio', cleanup);
+    const opened = t3.open('Count the chairs', asks('Say how many'));
+    t3.state.afterStep = () => false;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    cleanup.push(() => void vi.useRealTimers());
+    const { seen, asked } = connect(t3);
+    await vi.waitFor(() => {
+      vi.advanceTimersByTime(8000);
+      expect(asked()).toBeGreaterThan(4);
+    }, { timeout: 5000 });
+    t3.state.afterStep = null;
+    await vi.waitFor(() => expect([...seen]).toEqual([row.id, opened]), { timeout: 5000 });
+  }, 20_000);
+
+  it('takes a thread that went on while T3 still said that nobody had written there', async () => {
+    const t3 = await standInT3('studio', cleanup);
+    const thread = { ...row, id: 'mcp:early', title: 'Count the chairs', createdBy: 'agent', creationSource: 'mcp', latestRunId: 'run-1' };
+    t3.add({ ...thread, status: 'preparing' });
+    t3.state.afterStep = () => {
+      t3.state.afterStep = null;
+      t3.update(SHELL, { kind: 'thread.updated', thread: { ...thread, latestVisibleMessage:
+        { id: 'mcp:early', role: 'user', text: 'Count the chairs', createdBy: 'agent', creationSource: 'mcp', updatedAt: row.updatedAt } } });
+    };
+    const { seen, asked } = connect(t3);
+    await vi.waitFor(() => expect([...seen]).toEqual([row.id, 'mcp:early']), { timeout: 5000 });
+    expect(asked()).toBe(2);
+  }, 20_000);
+
+  it('connects again when the inbox cannot take a thread that T3 has just said the opener of', async () => {
+    const t3 = await standInT3('studio', cleanup);
+    const opened = t3.open('Count the chairs', asks('Say how many'));
+    let full = true;
+    const { seen, asked } = connect(t3, (threadId) => {
+      if (threadId !== opened || !full) return;
+      full = false;
+      throw new Error('database or disk is full');
+    });
+    await vi.waitFor(() => expect([...seen]).toEqual([row.id, opened]), { timeout: 5000 });
+    expect([t3.state.sockets, asked()]).toEqual([2, 1]);
   }, 20_000);
 });

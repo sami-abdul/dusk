@@ -200,11 +200,11 @@ export class OnboardingScanner {
   private async scanThreads(): Promise<ThreadScan> {
     // A reader that fails its check may still answer, with no rows or wrong ones: it is not read.
     if (!(await this.readerReads())) return this.withoutReader();
-    const buckets = await this.runSql<BucketRow>(
+    const sort = (own: string) => this.runSql<BucketRow>(
       `SELECT bucket, COUNT(*) AS n FROM (
         SELECT CASE
           WHEN t.archived_at IS NOT NULL THEN 'archived'
-          WHEN NOT ${OWN_THREAD_SQL} THEN 'agent'
+          WHEN NOT ${own} THEN 'agent'
           WHEN ${SETTLED_THREAD_SQL} THEN 'settled'
           ELSE 'active'
         END AS bucket
@@ -213,6 +213,11 @@ export class OnboardingScanner {
       ) GROUP BY bucket`,
       10
     );
+    let buckets = await sort(OWN_THREAD_SQL);
+    // Messages that cannot be read say neither what waits nor where else the person wrote. The threads they opened still count.
+    const opened = `(${TOP_THREAD_SQL} AND ${OPENED_IN_T3_SQL})`;
+    let estimated = !buckets.error;
+    if (!estimated) buckets = await sort(opened);
     if (buckets.error) return this.withoutReader();
 
     const count = (bucket: string) => Number(buckets.rows.find((r) => r.bucket === bucket)?.n ?? 0);
@@ -223,29 +228,21 @@ export class OnboardingScanner {
     const lastMessage = (role: string, extra = '') =>
       `(SELECT MAX(m.created_at) FROM orchestration_v2_projection_messages m
           WHERE m.thread_id = t.thread_id AND m.role = '${role}' AND m.created_at >= '${since}'${extra})`;
-    let rows = await this.runSql<ThreadRow>(
-      `SELECT t.thread_id, t.title,
-        ${lastMessage('assistant', " AND (m.payload_json LIKE '%NEEDS YOU%' OR m.payload_json LIKE '%FAILED%')")} AS last_ask_at,
-        ${lastMessage('assistant')} AS last_assistant_at,
-        ${lastMessage('user')} AS last_user_at
+    const list = (own: string, times = '') => this.runSql<ThreadRow>(
+      `SELECT t.thread_id, t.title${times}
       FROM orchestration_v2_projection_threads t
-      WHERE ${eligible} AND ${OWN_THREAD_SQL}
+      WHERE ${eligible} AND ${own}
       ORDER BY t.updated_at DESC
       LIMIT ${MAX_ROWS}`,
       MAX_ROWS
     );
-    let estimated = true;
-    if (rows.error) {
-      // Messages that cannot be read say neither what waits nor where else the person wrote. The threads still count.
+    let rows = !estimated ? null : await list(OWN_THREAD_SQL, `,
+        ${lastMessage('assistant', " AND (m.payload_json LIKE '%NEEDS YOU%' OR m.payload_json LIKE '%FAILED%')")} AS last_ask_at,
+        ${lastMessage('assistant')} AS last_assistant_at,
+        ${lastMessage('user')} AS last_user_at`);
+    if (!rows || rows.error) {
       estimated = false;
-      rows = await this.runSql<ThreadRow>(
-        `SELECT t.thread_id, t.title
-        FROM orchestration_v2_projection_threads t
-        WHERE ${eligible} AND ${TOP_THREAD_SQL} AND ${OPENED_IN_T3_SQL}
-        ORDER BY t.updated_at DESC
-        LIMIT ${MAX_ROWS}`,
-        MAX_ROWS
-      );
+      rows = await list(opened);
       if (rows.error) return this.withoutReader();
     }
 
@@ -308,7 +305,7 @@ export class OnboardingScanner {
 
   /**
    * The paired machines' live thread lists, when T3's database cannot be read here. They hold only
-   * threads a person started that are not archived or settled, so those counts stay at zero, and asks
+   * the person's threads that are not archived or settled, so those counts stay at zero, and asks
    * are not counted. Once any machine is paired the sample never shows. With no list yet and a machine
    * that is connecting or offline, however long it takes, its threads are on the way: the scan says so
    * and is read again. A list that arrived is the live result, and `machines` says which are still to

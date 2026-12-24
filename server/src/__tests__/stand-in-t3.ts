@@ -234,6 +234,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     beforeRead: null as (() => void) | null,
     /** How many of the next reads of a single step fail. */
     failSteps: 0,
+    /** Runs once T3 has looked up a single step, before the answer goes out. With false none does. */
+    afterStep: null as (() => boolean | void) | null,
     /** How long T3 gets a folder ready for the turn of a new message, before its agent starts. */
     preparesMs: 0,
     /** What T3 says it can do. Before 0.1.12 it only lists linked machines, which is `peerLinks` alone. An older T3 knows none. */
@@ -763,7 +765,10 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         state.failSteps--;
         return exit(fail('OrchestrationV2GetThreadProjectionError', { threadId: payload.threadId, message: 'Failed to load turn item' }));
       }
-      if (tag === STEP) return exit(success(step(payload)));
+      if (tag === STEP) {
+        const found = success(step(payload));
+        return state.afterStep?.() === false ? undefined : exit(found);
+      }
       const { threadId } = payload;
       if (threadId && !['list', 'archived'].includes(threads.get(threadId)?.place ?? '')) {
         return exit(fail('OrchestrationV2GetThreadProjectionError', { threadId }));

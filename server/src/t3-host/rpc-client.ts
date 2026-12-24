@@ -72,6 +72,8 @@ const SHORT_LIST = { omitIdleSubagents: true, omitOlderSettled: true };
 const QUIET_BEATS = 5;
 /** Answers to heartbeats, and what a relay sends of its own to keep a line open, bring less than this in one beat. */
 const PONG_BYTES = 100;
+/** How often T3 may refuse to say who opened a thread before it is left alone, until the next row of the thread. */
+const OPENER_TRIES = 3;
 /** How long a request waits for an answer. */
 const ANSWER_MS = 8_000;
 /** The same for a question that T3 starts another program for. */
@@ -130,6 +132,8 @@ const leavesOpen = ({ id, creationSource, latestRunId }: ShellThread) =>
 
 /** What a row of T3's list says: which thread it is, and `thread` when it belongs in the inbox or `left` when it does not. */
 interface Row { id?: string; thread?: ShellThread; left?: boolean }
+/** A row that leaves open who opened its thread, and how often T3 refused to say so since. */
+interface UnopenedRow { raw: unknown; sequence?: number; refused: number }
 
 let connections = 0;
 
@@ -164,9 +168,11 @@ export class RpcClient {
   private outdated = new Set<string>();
   /** Threads whose last read failed: how many tries that makes, and the timer of the next one. */
   private failed = new Map<string, { tries: number; timer: NodeJS.Timeout }>();
-  /** The newest row of each thread of which T3 has yet to say who opened it, and those of them that it is asked about now. */
-  private unopened = new Map<string, { raw: unknown; sequence?: number }>();
+  /** The newest row of each thread of which T3 has yet to say who opened it. */
+  private unopened = new Map<string, UnopenedRow>();
+  /** Those of them that T3 is asked about now, and those it is asked about again at the next heartbeat. */
   private asking = new Set<string>();
+  private resting = new Set<string>();
   private requests = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
   /** Each provider's health and quota as T3 sent them last. It sends them again with each change. */
   sentLimits: readonly T3ProviderLimits[] = [];
@@ -221,6 +227,7 @@ export class RpcClient {
     this.following.clear();
     this.forgetReads();
     this.unopened.clear();
+    this.resting.clear();
     this.linkListRefused = false;
     for (const pending of this.requests.values()) pending.reject(offline());
     this.requests.clear();
@@ -267,6 +274,7 @@ export class RpcClient {
           if (this.ready ? !this.pong && !this.moving : this.quiet >= QUIET_BEATS) return lost();
           this.pong = false;
           this.send({ _tag: 'Ping' });
+          this.resting.clear();
           this.askOpeners();
         }, heartbeatMs).unref();
         this.subscribe('orchestration.subscribeShell', SHORT_LIST, (data) => {
@@ -389,10 +397,11 @@ export class RpcClient {
     const thread = { ...read, byCommand: this.options.openers?.get(read.id) };
     const owner = this.options.owner(thread);
     if (owner === 'person') return { id, thread };
+    const open = owner === 'agent' && thread.byCommand === undefined && leavesOpen(thread);
+    if (open) this.unopened.set(read.id, { raw, sequence, refused: 0 });
+    // What T3 itself waits for is for the person, whoever opened the thread.
     if (owner === 'agent' && thread.pendingRuntimeRequest) return { id, thread: { ...thread, isAgents: true } };
-    if (owner !== 'agent' || thread.byCommand === false || !leavesOpen(thread)) return { id, left: true };
-    this.unopened.set(read.id, { raw, sequence });
-    return { id };
+    return open ? { id } : { id, left: true };
   }
 
   /** Takes a single row of T3's list. */
@@ -404,28 +413,40 @@ export class RpcClient {
     this.track(thread);
   }
 
-  /** Asks T3 who opened the threads whose rows leave it open, a few at a time, and then takes the row each has by now. */
+  /** Asks T3 who opened the threads whose rows leave it open, a few at a time. */
   private askOpeners() {
     if (!this.ready) return;
-    for (const id of this.unopened.keys()) {
+    for (const [id, row] of this.unopened) {
       if (this.asking.size >= 4) return;
-      if (this.asking.has(id)) continue;
+      if (this.asking.has(id) || this.resting.has(id)) continue;
       this.asking.add(id);
-      void this.openedByCommand(id).then((byCommand) => {
+      void this.askOpener(id, row).finally(() => {
         this.asking.delete(id);
-        const row = this.unopened.get(id);
-        this.unopened.delete(id);
-        // Without an answer T3 has not written the first message yet, and the next row of the thread asks again.
-        if (byCommand !== null) this.options.openers?.set(id, byCommand);
-        if (row && byCommand !== null) this.take(this.row(row.raw, row.sequence), row.sequence);
         this.askOpeners();
         this.readIdleThreads();
-      }, () => {
-        // Asked again at the next heartbeat, behind the others, so that it holds up none of them.
-        this.asking.delete(id);
-        const row = this.unopened.get(id);
-        if (row && this.unopened.delete(id)) this.unopened.set(id, row);
       });
+    }
+  }
+
+  /** Asks T3 who opened one thread, and then takes the row that it has by now. */
+  private async askOpener(id: string, asked: UnopenedRow) {
+    const answer = await this.openedByCommand(id).catch((error: Error) => error);
+    if (typeof answer === 'boolean') this.options.openers?.set(id, answer);
+    const row = this.unopened.get(id);
+    // It has left, or a newer row says by itself whose it is.
+    if (!row) return;
+    if (typeof answer === 'boolean') {
+      try { this.take(this.row(row.raw, row.sequence), row.sequence); }
+      // As with any news that cannot be taken in, a new connection brings it again.
+      catch { this.disconnected(); }
+    } else if (answer === null) {
+      // T3 has not written the first message yet. The next row of the thread asks again, also one that came meanwhile.
+      if (row === asked) this.unopened.delete(id);
+    } else {
+      // Asked again at the next heartbeat, as long as T3 gives no answer. One that refuses each time never will.
+      this.resting.add(id);
+      const refused = !(answer instanceof HostError && answer.status === 503);
+      if (row === asked && refused && ++row.refused >= OPENER_TRIES) this.unopened.delete(id);
     }
   }
 

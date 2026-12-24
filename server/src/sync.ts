@@ -390,7 +390,8 @@ export class SyncEngine {
       // First, because Tailscale can take seconds to answer, and the read below is the last word on the card.
       await this.push.recheck?.();
       const requestId = card.metadata?.t3RuntimeRequest ? String((card.metadata.t3RuntimeRequest as { turnItemId?: unknown }).turnItemId ?? '') : null;
-      const now = await t3AlertStillDue(this.config, { threadId: card.threadId!, requestId }).catch(() => 'unreadable' as const);
+      const answered = this.store.answeredThreads().has(card.threadId!);
+      const now = await t3AlertStillDue(this.config, { threadId: card.threadId!, requestId, answered }).catch(() => 'unreadable' as const);
       if (now !== 'due') return false;
     }
     return this.push.notifyForCard(card);
@@ -1293,6 +1294,7 @@ export class SyncEngine {
         storedOpenCardsByFingerprint: this.collectStoredOpenCardsForCap(),
         doneRuleFrom: this.store.doneRuleFrom(),
         readUntil,
+        answeredThreads: this.store.answeredThreads(),
       }
     );
     return { runtime: await requests, t3Res, autoReconcileEnabled };
@@ -1306,7 +1308,7 @@ export class SyncEngine {
     const isNew = performance.now() - this.t3ListedAt < T3_LIST_PROVES_MS;
     const listed = new Set(isNew ? t3Res.workstreams.map((workstream) => workstream.threadId) : []);
     const { settled, nonUser, agents, settledAt = new Map() } =
-      await findInactiveThreadIds(this.config, threadIds.filter((id) => !listed.has(id)));
+      await findInactiveThreadIds(this.config, threadIds.filter((id) => !listed.has(id)), this.store.answeredThreads());
     for (const threadId of settled) this.settledDuringSync.add(threadId);
     this.store.pruneCardsForThreadIds(settled, 'settled_in_t3', settledAt);
     if (t3Res.t3Error) return;

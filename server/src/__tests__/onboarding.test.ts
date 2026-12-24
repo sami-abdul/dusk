@@ -704,8 +704,8 @@ describe('onboarding scan preview', () => {
       getCatalog: async () => [],
       runSql: async <T>(query: string) => {
         seen.push(query);
-        if (query.includes('GROUP BY bucket')) return { rows: [] as T[], error: null };
         if (query.includes('orchestration_v2_projection_messages')) return { rows: [] as T[], error: 'no such table' };
+        if (query.includes('GROUP BY bucket')) return { rows: [{ bucket: 'active', n: 1 }] as T[], error: null };
         return { rows: [{ thread_id: 'a', title: 'A' }] as T[], error: null };
       },
     });

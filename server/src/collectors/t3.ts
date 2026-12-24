@@ -2995,12 +2995,13 @@ export async function t3DraftCheck(
  * Whether an alert for a card from this device's T3 may go out now, read by ID right before the
  * push: its thread is there, not archived, deleted or settled, the person's under an allowed title,
  * as the sync's check of open threads requires before it keeps a card open. For a request card the
- * thread may be an agent's, and the request is still active. A read that fails is 'unreadable', and
- * the alert waits for a later check.
+ * thread may be an agent's, and the request is still active. With `answered` it is the person's by
+ * what they answered there from here. A read that fails is 'unreadable', and the alert waits for a
+ * later check.
  */
 export async function t3AlertStillDue(
   config: RuntimeConfig,
-  card: { threadId: string; requestId: string | null }
+  card: { threadId: string; requestId: string | null; answered: boolean }
 ): Promise<'due' | 'gone' | 'unreadable'> {
   const requestId = card.requestId === null ? null : sqlId(card.requestId);
   if (!isValidThreadId(card.threadId) || (card.requestId !== null && !requestId)) return 'unreadable';
@@ -3016,7 +3017,7 @@ export async function t3AlertStillDue(
   }>(
     config,
     `SELECT t.title, t.deleted_at IS NOT NULL AS deleted, t.archived_at IS NOT NULL AS archived,
-      ${SETTLED_THREAD_SQL} AS settled, ${requestId ? TOP_THREAD_SQL : OWN_THREAD_SQL} AS asks,
+      ${SETTLED_THREAD_SQL} AS settled, ${requestId || card.answered ? TOP_THREAD_SQL : OWN_THREAD_SQL} AS asks,
       ${request} AS request_status
       FROM (SELECT 1) LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = '${thread}'`,
     1
@@ -3313,7 +3314,7 @@ export const TOP_THREAD_SQL = `(
 )`;
 
 /** The person opened it in T3. A scheduled task of theirs opens a thread in their name each time, and nobody was there. */
-export const OPENED_IN_T3_SQL = `(json_extract(t.payload_json, '$.createdBy') = 'user' AND t.thread_id NOT LIKE 'thread:project:%')`;
+export const OPENED_IN_T3_SQL = `(json_extract(t.payload_json, '$.createdBy') IS 'user' AND t.thread_id NOT LIKE 'thread:project:%')`;
 /** Or they opened it with T3's command. Then the first message has the thread's own name, and says of nobody that they sent it. */
 const OPENED_SQL = `(${OPENED_IN_T3_SQL} OR EXISTS (SELECT 1 FROM orchestration_v2_projection_messages own
   WHERE own.message_id = t.thread_id AND own.thread_id = t.thread_id AND own.role = 'user'
@@ -3349,7 +3350,7 @@ interface RawThreadRow {
   deleted_at?: string | null;
   msg_count: number;
   total_threads: number;
-  /** When the person first wrote in a thread that they did not open. What it asked before that was not for them. */
+  /** When the person first wrote in a thread that they did not open, or empty when T3 has nothing of theirs there. */
   own_since?: string | null;
   /** The number of the newest event T3 recorded for the thread. Null on a T3 without its event log. */
   last_event?: number | null;
@@ -4117,11 +4118,12 @@ export async function getThreadSingleMessage(
 /**
  * Validate cached IDs against T3. Only explicit settlement or an excluded origin
  * closes an ask. An absent row can also mean a partial history read. In the threads of `agents`
- * only T3 itself asks a person.
+ * only T3 itself asks a person. Those of `answered` are the person's by what they answered there from here.
  */
 export async function findInactiveThreadIds(
   config: RuntimeConfig,
-  threadIds: string[]
+  threadIds: string[],
+  answered: ReadonlyMap<string, string>
 ): Promise<{ nonUser: Set<string>; agents: Set<string>; settled: Set<string>; settledAt?: Map<string, string> }> {
   const nonUser = new Set<string>();
   const agents = new Set<string>();
@@ -4167,7 +4169,7 @@ export async function findInactiveThreadIds(
         if (Number.isFinite(latest)) settledAt.set(r.thread_id, new Date(latest).toISOString());
       } else if (r.top !== 1 || isExcludedThreadTitle(config, title) || isMetaThreadTitle(config, title)) {
         nonUser.add(r.thread_id);
-      } else if (r.own !== 1) {
+      } else if (r.own !== 1 && !answered.has(r.thread_id)) {
         agents.add(r.thread_id);
       }
     }
@@ -4333,6 +4335,11 @@ export interface CollectFromT3Options {
   cardMarksByThread?: ReadonlyMap<string, readonly CardMark[]>;
   /** Up to when a long thread needs no second look, for each of them: it was read whole then, and no question from before that waits. */
   readUntil?: ReadonlyMap<string, number>;
+  /**
+   * Since when the person has written in a thread, where they answered T3's own question from here. T3 can note such an
+   * answer as an agent's, so its record does not say that the thread is theirs.
+   */
+  answeredThreads?: ReadonlyMap<string, string>;
 }
 
 export interface DispatchedReplyRecord {
@@ -7272,6 +7279,15 @@ const T3_NUMBERS = `(SELECT MAX(e.sequence) FROM orchestration_events e WHERE e.
       (SELECT MAX(migration_id) FROM effect_sql_migrations) AS tables_version`;
 const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS tables_version';
 
+/**
+ * What counts in a thread that the person did not open: all from their first word there on, whichever of these times that
+ * is, and what the agent was still writing then. What was asked before that was not for them.
+ */
+function forThePerson(messages: RawCollectedMsgRow[], ...firstWords: (string | undefined)[]): RawCollectedMsgRow[] {
+  const since = Math.min(...firstWords.map((at) => Date.parse(at ?? '')).filter(Number.isFinite));
+  return messages.filter((m) => !(Date.parse((m.role === 'assistant' && m.msg_updated_at) || m.created_at) < since));
+}
+
 async function readT3History(
   config: RuntimeConfig,
   dispatchedRepliesByThread: DispatchedRepliesByThread = new Map(),
@@ -7289,9 +7305,10 @@ async function readT3History(
   };
   const pullRequestsByThread = new Map<string, PullRequestState[]>();
   const openThreadSet = new Set(openThreadIds.filter(isValidThreadId));
-  const priorityIds = [...openThreadSet]
-    // Sorted after the cut, so the same threads make the same query and a kept answer is reused.
-    .slice(0, 200).sort().map((id) => "'" + id + "'").join(',') || 'NULL';
+  // Sorted after the cut, so the same threads make the same query and a kept answer is reused.
+  const quoted = (ids: Iterable<string>) => [...ids].filter(isValidThreadId).slice(0, 200).sort().map((id) => "'" + id + "'").join(',') || 'NULL';
+  const priorityIds = quoted(openThreadSet);
+  const { answeredThreads = new Map<string, string>() } = options ?? {};
 
   // Page all eligible metadata for Workstreams. Only recent threads need a message scan.
   const pageSize = 200;
@@ -7325,13 +7342,13 @@ async function readT3History(
         OR COALESCE(json_extract(t.payload_json, '$.pendingRequestCount'), 0) > 0
       ) AS has_unread,
       (SELECT COUNT(*) FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id) AS msg_count,
-      CASE WHEN NOT ${OPENED_SQL} THEN (SELECT MIN(own.created_at) ${OWN_MESSAGES_SQL}) END AS own_since,
+      CASE WHEN NOT ${OPENED_SQL} THEN COALESCE((SELECT MIN(own.created_at) ${OWN_MESSAGES_SQL}), '') END AS own_since,
       ${numbers}
     FROM orchestration_v2_projection_threads t
     WHERE t.deleted_at IS NULL
       AND t.archived_at IS NULL
       AND NOT ${SETTLED_THREAD_SQL}
-      AND ${OWN_THREAD_SQL}
+      AND (${OWN_THREAD_SQL} OR (${TOP_THREAD_SQL} AND t.thread_id IN (${quoted(answeredThreads.keys())})))
       ${titleExclSql}
     ORDER BY CASE
       WHEN t.updated_at < '${since14d}' THEN 4
@@ -7838,7 +7855,9 @@ async function readT3History(
     }
     const workspace = classifyWorkspace(config, th.title, 'thread');
     const threadLink = `t3-thread://v2/${config.t3EnvironmentId}/${th.thread_id}`;
-    const threadMsgs = (msgsByThread.get(th.thread_id) ?? []).filter((m) => !th.own_since || m.created_at >= th.own_since);
+    const messages = msgsByThread.get(th.thread_id) ?? [];
+    const threadMsgs = typeof th.own_since === 'string'
+      ? forThePerson(messages, th.own_since, answeredThreads.get(th.thread_id)) : messages;
 
     const modelSelection = (payload.modelSelection ?? {}) as Record<string, unknown>;
     const activeProvider = String(

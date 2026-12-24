@@ -46,6 +46,8 @@ export interface AskContent {
   buriedTurns?: number;
   /** For a closing block: the run that ended with it failed, so this one card says both. */
   runFailed?: boolean;
+  /** For a request: it came in an agent's thread, which is here only while T3 waits for a person in it. */
+  inAgents?: boolean;
 }
 
 /**
