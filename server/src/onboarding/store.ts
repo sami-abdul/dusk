@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { consentFor, mergePreferences as mergeDraft } from '@dusk/shared/types';
+import { consentFor, mergePreferences as mergeDraft, type MaintenanceConsent } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import type { CardKind } from '../types.js';
 import { EARLIER_QUIET_ZONE, quietHoursChosen } from './quiet-hours.js';
@@ -447,6 +447,19 @@ export class OnboardingStore {
         committedPreferences: committed,
       });
       return committed;
+    });
+  }
+
+  /**
+   * Settings put a plan to use, or took it away. A setup that is under way takes that too, as it takes one
+   * picked in another setup window, so the plan agreed to there before does not come back over it.
+   */
+  planPicked(consent: MaintenanceConsent | null): void {
+    this.store.transaction(() => {
+      const current = this.read();
+      if (current.status !== 'in_progress') return;
+      const preferences = { ...current.preferences, maintenanceModel: consent?.plan ?? null, maintenanceConsent: consent };
+      this.write({ ...current, preferences });
     });
   }
 

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The Agreement Says What Sorting Sends
-Wherever a plan is picked or offered, the sentence beside the button SHALL also say what sorting the person's work sends to it: the titles of threads, tasks and pull requests and the names of projects and repositories. An agreement SHALL keep that this was said. Nothing SHALL go to a plan for sorting without such an agreement to that very plan, under the T3 profile on disk, and nothing while tidying is off or paused. An agreement made in setup SHALL count from the moment the person presses the button, not only once setup is finished, and SHALL end when the person changes the plan, goes on without one or skips setup.
+Wherever a plan is picked or offered, the sentence beside the button SHALL also say what sorting the person's work sends to it: the titles of threads, tasks and pull requests and the names of projects and repositories. An agreement SHALL keep that this was said. Nothing SHALL go to a plan for sorting without such an agreement to that very plan, under the T3 profile on disk, and nothing while tidying is off or paused. No other plan SHALL sort when that one cannot run, and the sentence SHALL NOT say that one does. An agreement made in setup SHALL count from the moment the person presses the button, not only once setup is finished, and SHALL end when the person changes the plan, there or in Settings, goes on without one or skips setup.
 
 An agreement from an earlier build, which did not say it, SHALL go on for tidying and SHALL NOT count for sorting. Settings SHALL then show the button beside the sentence for the plan in use, so that one press lets it sort too.
 
@@ -17,6 +17,11 @@ An agreement from an earlier build, which did not say it, SHALL go on for tidyin
 #### Scenario: Another plan picked in an old window
 - **WHEN** the person let "Studio Max" sort, and a window that an earlier build left open saves "Dana Plus" as the plan
 - **THEN** Dana Plus tidies, and nothing goes to it for sorting until the person agrees to that
+
+#### Scenario: Another plan picked in Settings while setup is open
+- **WHEN** the person presses "Tidy with Studio Max" in setup, leaves setup open and picks "Dana Plus" in Settings on another screen
+- **THEN** Dana Plus tidies and may sort from then on, and Studio Max may not
+- **AND** setup says that Dana Plus was picked in another window, and finishing it keeps that plan
 
 #### Scenario: Tidying turned off
 - **WHEN** the person turns tidying off in Settings

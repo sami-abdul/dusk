@@ -2340,6 +2340,10 @@ export async function createApp(opts?: {
     }
     try {
       const settings = automation.update(patch, { profile, sorting });
+      if (touchesPlan(patch)) {
+        const plan = automation.planInUse();
+        onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }) });
+      }
       configureAutomationTimer();
       sortIfAgreed();
       sync.announce();

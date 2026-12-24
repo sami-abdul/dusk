@@ -43,7 +43,11 @@ export function sortingPlan({ config, onboarding, automation }: SortingPlanDeps)
  * that could not before, `sort` runs, so the work is sorted by the time the person comes to it.
  */
 export function sortOnceAgreed(deps: SortingPlanDeps, sort: () => void): () => void {
-  const mayNow = () => sortingPlan(deps).plan?.providerInstanceId ?? null;
+  // With its profile, since two T3 profiles can each have a plan of the same ID.
+  const mayNow = () => {
+    const may = sortingPlan(deps);
+    return may.plan && `${may.profile} ${may.plan.providerInstanceId}`;
+  };
   let before = mayNow();
   return () => {
     const now = mayNow();

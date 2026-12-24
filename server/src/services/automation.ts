@@ -439,9 +439,11 @@ export class AutomationService {
     if (unnamed && disk !== 'local' && (!bound || bound === disk)) {
       byProfile.delete('local');
       byProfile.set(disk, unnamed);
+      // The mark moves along, and so does its absence: the pick that was here before is gone.
       const sorter = sorting.get('local');
       sorting.delete('local');
       if (sorter) sorting.set(disk, sorter);
+      else sorting.delete(disk);
       if (newest === 'local') this.picks.newest = disk;
       this.savePicks();
     }
