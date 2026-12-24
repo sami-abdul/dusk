@@ -6,7 +6,7 @@ import { createApp } from '../index.js';
 import { describe, expect, it, vi } from 'vitest';
 import { attachReviews, describePr, MERGE_STATE_MS, readGitHub, type GitHubPr, type OpenPulls } from './github.js';
 import { registerTrackerWorkstreamsRoutes } from './routes.js';
-import { CACHE_MS, COLD_RETRY_MS, createTrackerWorkstreamsService, MAX_COLD_RETRY_MS } from './service.js';
+import { CACHE_MS, COLD_RETRY_MS, createTrackerWorkstreamsService, MAX_COLD_RETRY_MS, MOMENT_MS } from './service.js';
 import {
   LINEAR_RECENT_PAGES, PAGE_LIMIT, PLANE_MAX_WAIT_MS, PLANE_PACE_MS, PLANE_RATE_RETRIES, PLANE_WAIT_BUDGET_MS,
   readLinear as readLinearSource, readPlane as readPlaneSource,
@@ -584,6 +584,33 @@ describe('a connected GitHub account', () => {
     access.github = null;
     await get(true);
     expect(onPulls.mock.calls.at(-1)).toEqual([[]]);
+  });
+
+  it('hands on a slow GitHub account once it answers, and tells on Disconnect while another tool stays', async () => {
+    vi.useFakeTimers({ now: Date.parse(timestamp) });
+    try {
+      const gate = Promise.withResolvers<Awaited<ReturnType<typeof answers>>>();
+      const onPulls = vi.fn<(open: OpenPulls[]) => void>();
+      const linearFetch: typeof fetch = async () => Response.json({ data: { issues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } });
+      const { get, reload, access } = connected(() => gate.promise as never, {
+        ...besideTrackers, readKey: () => null, request: linearFetch, onPulls, runGh: async () => githubPages(),
+      });
+      access.linear = { authorization: 'made-up', generation: 1 } as never;
+      const first = get();
+      await vi.advanceTimersByTimeAsync(MOMENT_MS);
+      await first;
+      // Only the CLI answered before the wait ended.
+      expect(onPulls.mock.calls.map(([batch]) => batch.map(({ by }) => by))).toEqual([['cli']]);
+      gate.resolve(await answers([found(1)])() as never);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onPulls.mock.calls.map(([batch]) => batch.map(({ by }) => by))).toEqual([['cli'], ['account']]);
+      // Disconnecting GitHub while Linear stays fresh still tells whoever tracks open pull requests.
+      access.github = null;
+      await reload();
+      expect(onPulls.mock.calls.at(-1)).toEqual([[]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('gives GitHub time to work out what can be merged, and keeps what it said last', async () => {
