@@ -18,7 +18,8 @@ async function begin({ onTestFinished }: TestContext, system?: 'Linux' | 'Darwin
 }
 
 const read = (...parts: string[]) => fs.readFileSync(path.join(...parts), 'utf8');
-const versions = (folder: string) => fs.readdirSync(path.join(folder, '.versions'), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map(({ name }) => name);
+const versions = (folder: string) => fs.readdirSync(path.join(folder, '.versions'), { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && entry.name !== 'packages').map(({ name }) => name);
 const copies = (folder: string) => (fs.existsSync(path.join(folder, 'backups')) ? fs.readdirSync(path.join(folder, 'backups')) : []);
 const git = (folder: string, ...args: string[]) => execFileSync('git', ['-C', folder, ...args], { encoding: 'utf8' }).trim();
 
@@ -123,7 +124,7 @@ describe('Installing', () => {
     process.kill(product.running(folder)!.pid, 'SIGSTOP');
     // From where the service is stopped for the trial, Ctrl+C waits for the end.
     const install = product.open(folder, 'install', '--yes');
-    await install.says('it tells you where to delete them.');
+    await install.says('Outside this folder it adds one file, which starts it at login.');
     install.child.kill('SIGINT');
     expect(await install.ended).toBe(0);
     expect(install.out()).toMatch(/One moment\. This has to finish first\.[^]*Small runs at \S+ and starts by itself/);
@@ -321,6 +322,7 @@ describe('Updating under a login service', () => {
     fs.writeFileSync(path.join(folder, 'server/dist/index.js'), old);
     fs.mkdirSync(path.join(folder, 'data'));
     fs.writeFileSync(path.join(folder, 'my notes.txt'), 'mine');
+    fs.writeFileSync(path.join(folder, 'LICENSE'), 'The words it came with.\n');
     fs.mkdirSync(path.join(product.home, '.config/systemd/user'), { recursive: true });
     const service = path.join(product.home, '.config/systemd/user/inbox-by-hand.service');
     fs.writeFileSync(service, `[Service]\nExecStart=node "%h/my copy/server/dist/index.js"\n`.replace('%h', product.home));
@@ -337,6 +339,8 @@ describe('Updating under a login service', () => {
     expect(product.running(folder)?.url).toBe(`http://127.0.0.1:${product.port}`);
     expect(read(folder, 'README.md')).toBe('Version 2.\n');
     expect(read(folder, 'my notes.txt')).toBe('mine');
+    const kept = versions(folder).find((name) => name.endsWith('-built-here'))!;
+    expect(read(folder, '.versions', kept, 'LICENSE')).toBe('The words it came with.\n');
 
     const back = await product.run(folder, 'update', '--back', '--yes');
     expect(back.code).toBe(0);

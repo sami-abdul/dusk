@@ -8,7 +8,7 @@ import {
 } from '../config.js';
 import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
-import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
+import { isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
@@ -115,9 +115,12 @@ export function classifyDefaultAction(
   };
 }
 
-/** The default line as the agent wrote it, when it proposes no action but says more than "wait". */
+/** The default line as the agent wrote it, when it proposes no step and says more than that there is none. */
 function defaultNote(rawDef: string | null | undefined): Pick<NeedsOperatorItem, 'defaultNote'> {
-  return readDefaultNote(rawDef) ? { defaultNote: rawDef!.trim().slice(0, 500) } : {};
+  const text = rawDef?.trim() ?? '';
+  if (proposedDefaultAction(text) || !(ownDefault({ defaultAction: '', defaultNote: text }) ?? readDefaultNote(text))) return {};
+  // The mark tells `ownDefault` that a part is missing, which can hold a step.
+  return { defaultNote: text.length > 500 ? `${text.slice(0, 499)}…` : text };
 }
 
 function splitInlineNumbered(text: string): string[] | null {
@@ -291,7 +294,7 @@ function extractBodyNumberedDecisions(
       const own = itemDeadline(wording, rawDefault, anchorIso);
       // A question that names no time takes the closing lines' one, when they speak for it: with the
       // default it takes or the note it takes over, or with a deadline for every answer.
-      const takesClosing = defInfo.hasDefault || (rawDefault === null && Boolean(closingNote));
+      const takesClosing = defInfo.hasDefault || (rawDefault === null && readDefaultNote(closingNote) !== null);
       const closing = takesClosing ? { deadlinePkt: closingDeadlinePkt, deadlineAt: closingDeadlineAt } : answersBy;
 
       parsed.push({
@@ -540,8 +543,12 @@ const EXPLICIT_AUTH_COMPLETION_BODY_RE =
 const EXPLICIT_AUTH_BODY_PREFILTER_RE =
   /\b(?:signed|logged|re-?auth|carry\s+on|approved|granted|completed|finished|renewed|did|filed|requested|submitted|added|updated|set|rotated|saved|aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth|access|done|all\s+set)\b/i;
 
+/** What the person says in a reply that agrees with a default to wait. The agent's own words in it, such as "leave it open", are not theirs. */
+const personsWords = (message: string): string =>
+  normalizeSpaces(message).replace(/\bdefault is fine: .{1,4000}? Leave it so and ask again only when something changes\./gi, 'default is fine.');
+
 export function isExplicitAuthCompletion(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (!text || (text.length <= 32 && /^see the attached files\.?$/i.test(text))) return false;
   const matched =
     (text.length <= 160 && EXPLICIT_AUTH_COMPLETION_FULL_RE.test(text)) ||
@@ -662,7 +669,7 @@ const STATUS_OR_PROGRESS_PROMPT_RE =
  * "Use PostgreSQL. What else do you need?", or "Use PostgreSQL. Any update on the rest?".
  */
 export function isGeneralFollowUp(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (text.length <= 20 && /^(?:status|updates?)[.!]*$/i.test(text)) return true;
   if (
     /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark)\b/i.test(
@@ -687,7 +694,7 @@ export function isGeneralFollowUp(message: string): boolean {
 }
 
 export function isAuthFollowUp(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (isGeneralFollowUp(text)) return true;
   if (NEGATIVE_OR_UNRESOLVED_AUTH_RE.test(text)) return true;
   if (/\b(?:expir(?:ed|ing)|timed? out|no longer works?|does(?:n't| not) work)\b/i.test(text)) return true;
@@ -851,9 +858,11 @@ function isPureStatusOrLaneHousekeeping(txt: string): boolean {
   );
 }
 
+const HOLDS_BACK_RE = /\b(?:without\s+approval|(?:do\s+not|don['’]?t)\s+mark)\b/i;
+
 function isHousekeepingText(txt: string): boolean {
   if (isPureStatusOrLaneHousekeeping(txt)) return true;
-  return /\b(?:without\s+approval|(?:do\s+not|don['’]?t)\s+mark)\b/i.test(txt);
+  return HOLDS_BACK_RE.test(txt) && HOLDS_BACK_RE.test(personsWords(txt));
 }
 
 function stripReplyEnvelope(txt: string): string {
@@ -4337,12 +4346,12 @@ export interface T3CollectionResult {
   /** Human reply timestamp on threads where the agent already moved past the reply into a later closing block (e.g. RUNNING). */
   latestProgressAfterReplyByThread: Map<string, string>;
   latestDoneAtByThread: Map<string, string>;
-  finishedDraftIds?: ReadonlySet<string>;
+  finishedDraftIds?: Set<string>;
   threadEvalInputsByThread?: Map<string, ThreadEvalInput>;
   recoveredReplyIds?: string[];
   omittedAskFingerprintsByThread?: Map<string, string[]>;
   /** The threads longer than one read whose every open ask this read saw, in this pass or one before it. */
-  readWhole?: ReadonlySet<string>;
+  readWhole?: Set<string>;
   metadataUnavailable?: boolean;
   t3Error: string | null;
   /** The reader ran out of time. Nothing is here then, except from a pass that insists. */
@@ -5557,7 +5566,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             isHousekeepingText(strippedReplyBody) ||
             isGeneralFollowUp(strippedReplyBody) ||
             /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now)\b/i.test(
-              strippedReplyBody
+              personsWords(strippedReplyBody)
             );
         }
         scopedReply = Boolean((dispatchRec?.cardId || cycleAsks.length >= 2) && !isKeepOpenScopedReply);
@@ -6611,7 +6620,7 @@ export async function checkLiveT3ThreadAskState(
       (ti?.turn_id ? runById.get(ti.turn_id) : undefined) ??
       runsByUserMsgId.get(m.message_id)?.find((r) => !INACTIVE_TURN_STATUSES.has(r.status.trim().toLowerCase())) ??
       runsByUserMsgId.get(m.message_id)?.[0];
-    const msgStatus = (m.msg_status ?? '').trim().toLowerCase();
+    const msgStatus = String(m.msg_status ?? '').trim().toLowerCase();
     const tiStatus = (ti?.status ?? '').trim().toLowerCase();
     const runStatus = (run?.status ?? '').trim().toLowerCase();
     if (
@@ -7190,7 +7199,7 @@ async function filterInactiveAndQueuedT3Messages(
         }
       }
 
-      const msgStatus = (m.msg_status ?? '').trim().toLowerCase();
+      const msgStatus = String(m.msg_status ?? '').trim().toLowerCase();
       const tiStatus = (ti?.status ?? '').trim().toLowerCase();
       const runStatus = (run?.status ?? '').trim().toLowerCase();
 
@@ -7348,6 +7357,18 @@ const T3_NUMBERS = `(SELECT MAX(e.sequence) FROM orchestration_events e WHERE e.
         AND e.aggregate_kind = 'thread' AND e.stream_id = t.thread_id) AS last_event,
       (SELECT MAX(migration_id) FROM effect_sql_migrations) AS tables_version`;
 const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS tables_version';
+
+/** What the log said that it could not be read. The same is read again every few seconds. */
+const toldUnread = new Set<string>();
+/** So many things are named at most. A rule can fail on every message, and a linked machine names those itself. */
+export const MOST_TOLD = 1000;
+/** Says once in the log that a rule failed on something of T3's: which one it is and how it failed, and no word of it. */
+export function tellUnread(what: string, error: unknown): void {
+  if (toldUnread.has(what) || toldUnread.size >= MOST_TOLD) return;
+  toldUnread.add(what);
+  console.warn(`[t3] ${what} could not be read:`, (error as Error).name);
+  if (toldUnread.size === MOST_TOLD) console.warn('[t3] Whatever else could not be read is not named here before the next start.');
+}
 
 async function readT3History(
   config: RuntimeConfig,
@@ -7745,7 +7766,13 @@ async function readT3History(
     const bounding = Date.parse(existing[0].created_at) <= (readUntil?.get(th.thread_id) ?? -Infinity)
       ? existing
       : existing.filter((m) => !(Date.parse(m.created_at) >= doneRuleFrom));
-    if (hasUnscopedDoneBoundary(bounding, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id))) {
+    let endsWithDone = false;
+    try {
+      endsWithDone = hasUnscopedDoneBoundary(bounding, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id));
+    } catch {
+      // Something in it cannot be read. The pass over all threads below says so.
+    }
+    if (endsWithDone) {
       deepThreadScanCache.delete(getDeepScanCacheKey(config, th.thread_id));
       readWhole.add(th.thread_id);
       return false;
@@ -7910,11 +7937,7 @@ async function readT3History(
     rawScannedCountByThread.set(id, scanned);
   }
 
-  for (let threadIdx = 0; threadIdx < activeThreads.length; threadIdx++) {
-    if (threadIdx > 0) {
-      await yieldToEventLoop();
-    }
-    const th = activeThreads[threadIdx];
+  const readThread = async (th: RawThreadRow, threadMsgs: RawCollectedMsgRow[]): Promise<void> => {
     let payload: Record<string, unknown> = {};
     try {
       payload = JSON.parse(th.payload_json) as Record<string, unknown>;
@@ -7923,7 +7946,6 @@ async function readT3History(
     }
     const workspace = classifyWorkspace(config, th.title, 'thread');
     const threadLink = `t3-thread://v2/${config.t3EnvironmentId}/${th.thread_id}`;
-    const threadMsgs = msgsByThread.get(th.thread_id) ?? [];
 
     const modelSelection = (payload.modelSelection ?? {}) as Record<string, unknown>;
     const activeProvider = String(
@@ -7933,9 +7955,8 @@ async function readT3History(
     const activeOptions = readT3Options(modelSelection.options);
 
     // Open PRs from thread payload (T3 stores state and CI/review details under pr.snapshot)
-    const rawPrs = Array.isArray(payload.pullRequests)
-      ? (payload.pullRequests as Record<string, unknown>[])
-      : [];
+    const rawPrs = (Array.isArray(payload.pullRequests) ? payload.pullRequests : [])
+      .filter((pr): pr is Record<string, unknown> => Boolean(pr) && typeof pr === 'object');
     const openPrs: OpenPullRequest[] = normalizeOpenPullRequests(rawPrs, config);
     const tracked = trackedPullRequests(rawPrs);
     pullRequestsByThread.set(th.thread_id, tracked);
@@ -8012,7 +8033,6 @@ async function readT3History(
 
     // Only flag a truncated message window when older messages were cut off WITHOUT a closing DONE
     // boundary inside the scanned window, so finished long threads do not cause false warnings.
-    for (const id of evalResult.finishedDraftIds) finishedDraftIds.add(id);
     if (hasOlderUnscanned && !latestDoneAtByThread.has(th.thread_id) && !evalResult.hadDoneToNote) {
       coverage.messageWindowsTruncated++;
     }
@@ -8296,6 +8316,8 @@ async function readT3History(
             ? 'waiting_others'
             : 'idle';
 
+    // Only now that the whole thread was read: these drafts close, with their cards.
+    for (const id of evalResult.finishedDraftIds) finishedDraftIds.add(id);
     workstreams.push({
       id: `ws_${th.thread_id}`,
       workspace,
@@ -8318,15 +8340,40 @@ async function readT3History(
       blockedOnMeSummary,
       waitingOnOthersSummary,
       runningSummary,
-      lastActivityAt: th.updated_at,
+      lastActivityAt: th.updated_at ?? new Date(0).toISOString(),
     });
+  };
+
+  for (const [index, th] of activeThreads.entries()) {
+    if (index > 0) await yieldToEventLoop();
+    const id = th.thread_id;
+    const before = { cards: cards.length, drafts: draftComms.length, replies: recoveredReplyIds.length, coverage: { ...coverage } };
+    try {
+      await readThread(th, msgsByThread.get(id) ?? []);
+    } catch (error) {
+      // Something in this thread cannot be read, which must not keep the others away. Nothing is said about its asks,
+      // so their cards stay as they are, and its row shows what T3's list says.
+      tellUnread(`thread ${id}`, error);
+      cards.length = before.cards;
+      draftComms.length = before.drafts;
+      recoveredReplyIds.length = before.replies;
+      Object.assign(coverage, before.coverage, { threadsUnread: (coverage.threadsUnread ?? 0) + 1 });
+      for (const found of [
+        threadEvalInputsByThread, latestHumanReplyByThread, latestHumanMessageByThread, latestAuthConfirmByThread, latestDoneAtByThread,
+        latestProgressAfterReplyByThread, omittedAskFingerprintsByThread,
+      ]) found.delete(id);
+      scannedIds.delete(id);
+      readWhole.delete(id);
+      await readThread(th, []).catch(() => {});
+    }
   }
 
   coverage.incomplete =
     filterMeta.metadataUnavailable ||
     coverage.threadsOmitted > 0 ||
     coverage.messageWindowsTruncated > 0 ||
-    coverage.asksOmitted > 0;
+    coverage.asksOmitted > 0 ||
+    Boolean(coverage.threadsUnread);
   return {
     cards,
     workstreams,

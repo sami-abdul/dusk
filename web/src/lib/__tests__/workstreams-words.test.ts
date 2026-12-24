@@ -79,7 +79,7 @@ describe('the words of a task and a pull request', () => {
   });
 
   it('says what waits, on whom, and since when it stands still', () => {
-    const wait = { text: 'Gift cards', ref: '#209', url: null };
+    const wait = { text: 'Gift cards', ref: '#209', url: null, about: null };
     expect(waitWords({ ...wait, on: 'you', kind: 'review', since: ago(2) }, NOW)).toEqual({ title: 'Review: Gift cards', meta: '#209 · last moved 2 hours ago', late: false });
     expect(waitWords({ ...wait, on: 'Theo', kind: 'review', since: null }, NOW)).toEqual({ title: 'Theo reviews: Gift cards', meta: '#209', late: false });
     expect(waitWords({ ...wait, on: 'you', kind: 'late', ref: null, since: '2026-12-22' }, NOW)).toEqual({ title: 'Gift cards', meta: 'Was due on Tuesday', late: true });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { branchStart, isFolder, isHead, isName, isPeriod, nameKey, partsOf, saysTime, shown, slugWords, spell, withoutMoment, withoutVerb } from './names.js';
+import { areAlike, branchStart, isFolder, isHead, isName, isPeriod, nameKey, partsOf, saysTime, shown, slugWords, spell, withoutMoment, withoutVerb } from './names.js';
 
 describe('names of work', () => {
   it.each([
@@ -59,6 +59,10 @@ describe('names of work', () => {
     expect(nameKey('Rückgaben')).toBe(nameKey('ruckgaben'));
     expect(nameKey('Phase 2')).not.toBe(nameKey('Phase 1'));
     expect(nameKey('プラン')).not.toBe(nameKey('フラン'));
+  });
+
+  it('tells two names apart by the number at their end, also with a mark after it', () => {
+    expect([['Shops', 'Shop'], ['Acme (2)', 'Acme 2'], ['Acme (2)', 'Acme'], ['Acme 2', 'Acme 3'], ['Acme 2.', 'acme']].map(([one, other]) => areAlike(one, other))).toEqual([true, true, false, false, false]);
   });
 
   it('knows a folder that holds everything', () => {

@@ -9,7 +9,24 @@ The web app SHALL take the name of a card's kind, who asks, the name of its link
 
 #### Scenario: The agent waits
 - **WHEN** an agent asks "Merge pull request 214?" with "Default: wait" or "Default: none"
-- **THEN** the card offers "Approve", "Answer" and "Not now", says that the agent waits for the answer, and nothing on it sends the word "wait"
+- **THEN** the card shows that default and offers "Approve default" first, then "Approve", "Answer" and "Not now"
+- **AND** "Approve default" tells the agent that its default is fine, in the agent's own words, and to ask again only when something changes, and the question counts as answered
+
+#### Scenario: Several questions, some with a default to wait
+- **WHEN** a card holds five questions with a default, and three of them say to wait
+- **THEN** each of the five offers "Approve default", and one button approves all five
+
+#### Scenario: A default that reaches somebody or cannot be taken back
+- **WHEN** the default of a question sends something to a person, spends money, gives an access or deletes something, at once or later by itself
+- **THEN** the question offers "Approve default" as well, it is not among those that one button approves together, and the words that go out stand on the card before they are sent
+
+#### Scenario: The agent changed its default
+- **WHEN** the person approves "Default: wait", and the agent has asked the same with another default meanwhile
+- **THEN** nothing goes out, and the card shows the new default
+
+#### Scenario: A sign-in whose default is to wait
+- **WHEN** an agent asks for a sign-in with "Default: wait" and the person approves the default
+- **THEN** the agent reads that its default is fine, and nothing says that the sign-in was done
 
 #### Scenario: One question with a default
 - **WHEN** a card holds one question whose default can be undone
@@ -140,11 +157,11 @@ The time of a message in a chat log or a mail SHALL be read the same way: as it 
 - **THEN** the message moves to its new time and the chat stays archived
 
 ### Requirement: The Reason To Wait Is Kept
-When an agent gives a reason for having no default, the card SHALL show it.
+When an agent's default is to wait, the card SHALL show it in the agent's own words, with the reason it gave.
 
 #### Scenario: Wait, because
 - **WHEN** an agent's default line reads "wait, because the old prices stay in search results for days"
-- **THEN** the question says that the agent waits, and why
+- **THEN** the question shows that default as the agent wrote it, with the reason
 
 ### Requirement: Alerts Stay Until Their Cause Is Gone
 An alert about a plan, an account, a machine or a reader SHALL say what stopped, since when and what that means for the person. When the repair is made in Dusk, one button SHALL lead to it, and else the card SHALL say where it is made. When looking again can find that it works, the alert SHALL offer Check again, which SHALL say what it found. An alert SHALL close when its cause is gone or was taken away, and only then, and the page SHALL say so when that happens while the person looks at it. It SHALL offer Snooze and SHALL NOT offer Done, Hide, Priority or an answer, and Dusk SHALL refuse Done, Hide and an answer from a page that still offers them. Its words SHALL NOT change while its cause stays the same, and Health SHALL use the same ones. A card that asks for a plan for tidying is about a choice and SHALL keep Done. So SHALL an alert that says only that nothing new came, because the person may no longer use what it is about.
@@ -216,9 +233,9 @@ Close and Tomorrow on a tracker item SHALL wait a few seconds with an Undo befor
 ### Requirement: Hiding Once Is The Normal Choice
 Hide SHALL hide the one card. A rule that hides later cards SHALL be made only in a second step that names what it hides. The same SHALL hold for a priority that applies to later cards.
 
-#### Scenario: Hide with two keys
-- **WHEN** the person presses X and then Enter
-- **THEN** that card is hidden and no rule exists
+#### Scenario: Hide with one key
+- **WHEN** the person presses X
+- **THEN** that card is hidden, no rule exists, and the notice offers one for its thread
 
 ### Requirement: Rules Are Named And Can Be Overruled
 A card hidden by a rule SHALL name the rule in words and SHALL offer to remove it. A card the person reopened SHALL stay open, whatever rules match it.

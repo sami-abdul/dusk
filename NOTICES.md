@@ -1,6 +1,6 @@
 # Notices
 
-This project contains code and artwork by others. This page names each piece, where it comes from and its licence. The licences cover the pieces named here and nothing else. Their texts are at the end.
+This project contains code and artwork by others. This page names each piece, where it comes from and its licence. Each of these licences covers its own piece and nothing else. Their texts are at the end. What was made for this project is under the MIT License, in the file LICENSE.
 
 ## In this repository
 
@@ -107,11 +107,20 @@ T3 Code draws them. Here the same shapes and colours are files.
 
 ### QR Code generator
 
-The code that a phone scans follows the construction of this generator.
+The code that a phone scans follows the construction of this generator. The reader in its test walks the squares the same way.
 
 - Licence: MIT License. Copyright (c) 2026 Project Nayuki
 - Source: <https://www.nayuki.io/page/qr-code-generator-library>
 - Files: `server/src/access/qr.ts`
+- Part of: `server/src/__tests__/qr-reader.ts`
+
+### mulberry32
+
+The source of random numbers in the script that measures a very large inbox. Tommy Ettinger wrote it and gave it to the public domain, so no text comes with it.
+
+- Licence: CC0 1.0 Universal
+- Source: <https://gist.github.com/tommyettinger/46a874533244883189143505d203312c>
+- Part of: `scripts/lib/large-inbox.mjs`
 
 ## Fetched by an install
 

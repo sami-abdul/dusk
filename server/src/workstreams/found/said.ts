@@ -1,15 +1,14 @@
 import { listContexts } from '../../contexts/service.js';
 import type { WorkFacts } from './facts.js';
-import { foundKey } from './groups.js';
 import { isTracker, joinPlaces, type KeptWorkstream, type Things } from './kept.js';
-import { endsOf, lay, thingsOf, type Laid, type Overlay } from './lay.js';
+import { endsOf, lay, thingsOf, type Laid, type Overlay, type Part } from './lay.js';
 import type { Sight } from './look.js';
 import { mentions, type Mentions } from './mentions.js';
 import { groupNamed } from './named.js';
-import { nameKey, plainKey } from './names.js';
+import { areAlike, nameKey, plainKey } from './names.js';
 import { isChanged, type Settled } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
-import type { PlaceShare } from './shares.js';
+import { picks, type PlaceShare } from './shares.js';
 import { newGroupId, type StoredGroup } from './store.js';
 
 /*
@@ -36,15 +35,21 @@ class GroupIds {
     const rank = ({ configured, givenName }: StoredGroup) => (configured ? 2 : Number(givenName !== null));
     this.stored = stored.filter(({ id, configured }) => !configured || this.contexts.has(id)).sort((a, b) => rank(b) - rank(a));
     for (const { key, configured } of sorted.groups) if (configured) this.of.set(key, configured);
+    // One that the person made can be there by its ID and by what a look finds of it, and only one of them is kept.
+    const isKeyOf = ({ id, key: known }: StoredGroup, key: string) => known === key || id === key;
     // While one was not in the list, the person can have given its name to another one. "Acme 2" beside "Acme" is not that name.
     this.giveAll(({ key, name }) => {
-      const its = this.stored.find((one) => one.key === key && !one.configured);
+      const its = this.stored.find((one) => isKeyOf(one, key) && !one.configured);
       const call = plainKey(its?.givenName ?? its?.foundName ?? name);
-      return this.stored.find((one) => (one.configured || one.key === null) && one.givenName !== null && plainKey(one.givenName) === call && this.isFree(one));
+      return this.stored.find((one) => one.givenName !== null && plainKey(one.givenName) === call);
     });
-    this.giveAll(({ key }) => this.stored.find((one) => one.key === key && this.isFree(one)));
+    this.giveAll(({ key }) => this.stored.find((one) => isKeyOf(one, key)));
     // The person can make a group before Dusk finds it, or give its name to one of the settings file.
-    this.giveAll(({ name }) => this.stored.find((one) => this.isFree(one) && [one.givenName, one.foundName].some((known) => known !== null && nameKey(known) === nameKey(name))));
+    for (const isIts of [(known: string, name: string) => plainKey(known) === plainKey(name), areAlike]) {
+      this.giveAll(({ name }) => this.stored.find((one) => this.isFree(one) && [one.givenName, one.foundName].some((known) => known !== null && isIts(known, name))));
+    }
+    // What titles put under the name that they gave, or still under the one from before, is in that group too, also while others have the other one.
+    this.giveAll(({ name }) => this.stored.find(({ givenName, foundName }) => givenName !== null && [givenName, foundName].some((known) => known !== null && areAlike(known, name))));
   }
 
   /** One that has another name now is where most of its workstreams were. The others are new. */
@@ -59,19 +64,38 @@ class GroupIds {
     for (const { key } of this.sorted.groups.filter(({ key: one }) => !this.of.has(one)).sort((a, b) => size(b.key) - size(a.key))) this.of.set(key, newGroupId());
   }
 
+  /**
+   * The groups that this look found, each by what is best known of it. One that the person named can be there by both names.
+   * Then it keeps the key that it had, whichever the look found first, or its old name would be another group at the next one.
+   */
+  get found(): { id: string; key: string; name: string }[] {
+    const groups = this.sorted.groups.filter(({ configured }) => !configured);
+    const best = new Map<string, string>();
+    for (const [key, id] of this.of) {
+      if (!groups.some((one) => one.key === key)) continue;
+      if (!best.has(id) || this.stored.some((one) => one.id === id && one.key === key)) best.set(id, key);
+    }
+    return groups.flatMap(({ key, name }) => { const id = this.of.get(key)!; return best.get(id) === key ? [{ id, key, name }] : []; });
+  }
+
   /** Whether there is a group with this ID, in this look or by the person's word. */
   isThere(id: string): boolean {
     return this.contexts.has(id) || this.stored.some((one) => one.id === id && !one.configured) || [...this.of.values()].includes(id);
   }
 
-  /** The groups by their IDs, as a look would name them: also one that this look has nothing in, and with the name that the person gave. */
+  /**
+   * The groups by their IDs, as a look would name them: also one that this look has nothing in, and with the name that the
+   * person gave. One that they made has its ID for a key, also once a look finds it: that would find "Acme 2" by the key of
+   * "Acme", and an answer from before knows it by its ID.
+   */
   sayings(): Map<string, { key: string; name: string; configured: string | null }> {
-    const given = new Map(this.stored.map(({ id, givenName }) => [id, givenName]));
+    const [given, keys] = [new Map(this.stored.map(({ id, givenName }) => [id, givenName])), new Set(this.sorted.groups.map(({ key }) => key))];
+    const made = new Set(this.stored.filter(({ id, key, configured }) => !configured && (key === null || key === id)).map(({ id }) => id));
     const all = new Map(this.stored.flatMap(({ id, key, givenName, foundName, configured }) => {
       const name = givenName ?? foundName;
-      return configured || name === null ? [] : [[id, { key: key ?? foundKey(name), name, configured: null as string | null }] as const];
+      return configured || name === null ? [] : [[id, { key: made.has(id) || keys.has(key!) ? id : key!, name, configured: null as string | null }] as const];
     }));
-    for (const { key, name } of this.sorted.groups) all.set(this.of.get(key)!, { key, name: given.get(this.of.get(key)!) ?? name, configured: null });
+    for (const { id, key, name } of this.found) all.set(id, { key: made.has(id) ? id : key, name: given.get(id) ?? name, configured: null });
     for (const [id, label] of this.contexts) all.set(id, { key: id, name: given.get(id) ?? label, configured: id });
     return all;
   }
@@ -162,6 +186,15 @@ export function placing(sight: Sight, known: Known): Placed {
   return { ids, overlay, things, groups, homes, heads };
 }
 
+/** What the person calls the groups that they named, by the key that each has in a look. */
+export function callsOf({ facts, sorted }: Pick<Sight, 'facts' | 'sorted'>, { groups }: Pick<Known, 'groups'>): Map<string, string> {
+  const sayings = new GroupIds(facts, sorted, groups).sayings();
+  return new Map(groups.flatMap(({ id, givenName }) => {
+    const key = sayings.get(id)?.key;
+    return key === undefined || givenName === null ? [] : [[key, givenName] as const];
+  }));
+}
+
 /** One that the person took out of the list, for a plan that must not build it again. */
 export interface DismissedRow extends Things {
   name: string;
@@ -175,15 +208,13 @@ export interface Said {
   sorted: Sorted;
   /** What of a row the person changed. Two rows whose parts they chose are two things to them. */
   settled: (row: SortedWorkstream) => Settled | undefined;
-  /** The groups that they named, by their keys: what they call each, and what it was called before that. */
-  called: ReadonlyMap<string, { name: string; found: string }>;
+  /** The row of the look that it stands for. None for one that only their word holds together. */
+  was: (row: SortedWorkstream) => SortedWorkstream | null;
   /** What they wrote about a row, and about a group by its key. */
   context: (row: SortedWorkstream) => string | null;
   groupContext: (key: string) => string | null;
   /** The newest first. What is out of date is not in `sorted` any more, and what was wrong is loose there. */
   dismissed: readonly DismissedRow[];
-  /** Makes of a list that came from `sorted` one for `listOf`: with what is out of date, which that leaves out again, and with the groups as they were found. */
-  whole: (made: Sorted) => Sorted;
 }
 
 export function asSaid(sight: Sight, known: Known): Said {
@@ -194,6 +225,14 @@ export function asSaid(sight: Sight, known: Known): Said {
   // The settings file can lack a group by now that one was in.
   const keyOf = (id: string) => sayings.get(id)?.key ?? sorted.groups[0].key;
   const isOwn = (ref: string) => Number(work.threads.get(ref)!.own);
+  /** The groups that a part is of. What the person put into one is of those that the settings file or they say, and so is a pull request that comes with it. */
+  const groupsOf = ({ group, foundIn = [], threads, places }: Part) => {
+    if (group !== null) return [group, ...foundIn];
+    const refs = new Set(threads);
+    const isTheirs = (id: string) => { const task = work.tasks.get(id)!; return places.some((place) => place.id === task.place && picks(place, task)); };
+    const pulls = [...work.pulls.values()].filter((pull) => [...pull.threads].some((ref) => refs.has(ref)) || [...pull.tasks].some(isTheirs));
+    return [...places.map(({ id }) => id), ...threads.map((ref) => work.threads.get(ref)!.place ?? ''), ...pulls.map(({ place }) => place)].flatMap((id) => work.places.get(id)?.setting ?? []);
+  };
   const rowOf = (laid: Laid): SortedWorkstream => {
     const { one, row } = laid;
     const names = [one?.given?.name, row?.name ?? one!.name, ...row?.others ?? []].filter((name) => name !== undefined);
@@ -201,11 +240,16 @@ export function asSaid(sight: Sight, known: Known): Said {
     const { threads } = things.get(laid)!;
     // A title that names it speaks for it also where it has all of the project by now.
     const places = joinPlaces(laid.parts.flatMap((part) => part.places));
-    return { name, namedBy: row?.namedBy ?? one!.namedBy, others, group: keyOf(groups.get(laid)!), threads: [...threads].sort((a, b) => isOwn(b) - isOwn(a)), places };
+    const group = keyOf(groups.get(laid)!);
+    // One that the look has no row for was found somewhere too. A group that the person named can be there by two keys, and is one.
+    const last = row ? undefined : sayings.get(one!.group)?.key;
+    const foundIn = [...new Set([...laid.parts.flatMap(groupsOf), ...(last === undefined ? [] : [last])])].filter((other) => other !== group && ids.of.get(other) !== groups.get(laid));
+    return { name, namedBy: row?.namedBy ?? one!.namedBy, others, group, ...(foundIn.length ? { foundIn } : {}), threads: [...threads].sort((a, b) => isOwn(b) - isOwn(a)), places };
   };
   const isBare = ({ threads, places }: Things) => threads.length + places.length === 0;
   // One without anything in it says nothing, unless the person wrote about it.
-  const rows = new Map(listed.filter((laid) => !isBare(things.get(laid)!) || laid.one?.given?.context).map((laid) => [rowOf(laid), laid.one]));
+  const laidOf = new Map(listed.filter((laid) => !isBare(things.get(laid)!) || laid.one?.given?.context).map((laid) => [rowOf(laid), laid]));
+  const rows = new Map([...laidOf].map(([row, { one }]) => [row, one]));
 
   const loose = Map.groupBy([...heads].filter(([ref]) => !work.threads.get(ref)!.settled), ([, id]) => keyOf(id));
   const homesNow = new Map([...homes].map(([place, id]) => [place, keyOf(id)]));
@@ -226,10 +270,7 @@ export function asSaid(sight: Sight, known: Known): Said {
       const all = one && { name: one.given?.name !== undefined || isBare(row), group: one.given?.group !== undefined || isBare(row), parts: made.has(one) };
       return all && isChanged(all) ? all : undefined;
     },
-    called: new Map(known.groups.flatMap(({ id, givenName, foundName }) => {
-      const key = sayings.get(id)?.key;
-      return key === undefined || givenName === null ? [] : [[key, { name: givenName, found: sorted.groups.find((group) => group.key === key)?.name ?? foundName ?? givenName }] as const];
-    })),
+    was: (row) => laidOf.get(row)!.row,
     context: (row) => rows.get(row)?.given?.context ?? null,
     groupContext: (key) => known.groups.find(({ id }) => sayings.get(id)?.key === key)?.context ?? null,
     dismissed: known.kept.flatMap((one) => {
@@ -238,13 +279,5 @@ export function asSaid(sight: Sight, known: Known): Said {
       const its = known.kept.filter((other) => endOf(other) === one).flatMap((other) => [other, ...(other.given?.own ? [other.given.own] : [])]);
       return [{ at: at!, name: one.given!.name ?? one.name, why, group: keyOf(group!), threads: [...new Set(its.flatMap(({ threads }) => threads))], places: joinPlaces(its.flatMap(({ places }) => places)) }];
     }).sort((a, b) => b.at.localeCompare(a.at)).map(({ at: _at, ...one }) => one),
-    whole(made) {
-      const out = hidden.map(rowOf);
-      const there = new Set(made.groups.map(({ key }) => key));
-      const missing = [...new Set(out.map(({ group }) => group))].filter((key) => !there.has(key)).map((key) => ({ ...byKey.get(key)!, threads: [] }));
-      const found = new Map(sorted.groups.map(({ key, name }) => [key, name]));
-      const groups = [...made.groups, ...missing].map((group) => (group.name === byKey.get(group.key)?.name ? { ...group, name: found.get(group.key) ?? group.name } : group));
-      return { ...made, workstreams: [...made.workstreams, ...out], groups };
-    },
   };
 }
