@@ -9,6 +9,8 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/types` | API types, live events, host capabilities, and the contracts for access, asks, environments, onboarding, alerts in open pages, connectors, contexts, tracker workstreams, found workstreams, the maintenance agent and the people in Comms |
 | `@dusk/shared/schemas` | A Zod schema for each type, and the request bodies the server accepts |
 | `@dusk/shared/groups` | Under which groups of Workstreams a card, a thread or a message shows |
+| `@dusk/shared/hide-target` | What a rule goes by that hides later cards like one |
+| `@dusk/shared/maintenance-examples` | What an empty chat with the maintenance agent offers to say |
 | `@dusk/shared/comms-people` | Which conversations in Comms are one person, and who has the next move |
 | `@dusk/shared/sorting` | Queue order, deadlines and urgency |
 | `@dusk/shared/when-needed` | When the person is needed next: day headings, time-zone clocks, date-only chips, Today vs No date, and midnight rollover |

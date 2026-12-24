@@ -12,7 +12,7 @@ import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host
 import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
-import { PlanAtOnce } from './services/ask-at-once.js';
+import { PlanAtOnce, type NotAsked } from './services/ask-at-once.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import type { ThreadRead } from './t3-host/thread-read.js';
 import fs from 'node:fs';
@@ -43,6 +43,7 @@ import {
   undoMoveRequestSchema,
   type CardExpectations,
 } from '@dusk/shared/schemas';
+import { maintenanceExamples } from '@dusk/shared/maintenance-examples';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
@@ -114,7 +115,7 @@ import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
 import { readableText } from './long-texts.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
-import { askVersions, tidyingProblem } from './services/automation-llm.js';
+import { askVersions, carryAlong, tidyingProblem } from './services/automation-llm.js';
 import { isImplicitReferenceApproval, ownDefault } from './services/decision-policy.js';
 import { effortChoice, listTidyingPlans, MaintenancePlanner, roomsIn } from './services/maintenance-plans.js';
 import {
@@ -146,6 +147,15 @@ import { OwnDevices, type LetInAs } from './own-devices.js';
 import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './services/reply-context.js';
 import { PRIORITY_RANK, ruleTargets } from './services/preferences.js';
 import { cardOrderPrompt, cardOrderSchema, cardOrderValidator, type ReadCardWords } from './requests/card-order.js';
+import { MaintenanceAgent } from './maintenance/agent.js';
+import { CardsHand } from './maintenance/cards.js';
+import type { Hand } from './maintenance/hand.js';
+import { ItselfHand } from './maintenance/itself.js';
+import { maintenancePlan } from './maintenance/plan.js';
+import { readingSchema, readingValidator, type Reading } from './maintenance/question.js';
+import { Remembered } from './maintenance/remembered.js';
+import { registerMaintenanceRoutes } from './maintenance/routes.js';
+import { ToolAgents } from './maintenance/tool-agents.js';
 import { CardOrders, type KeptOrder } from './requests/orders.js';
 import { CardRequests, TASKS_CHANGED } from './requests/service.js';
 import type { KeptRequest } from './requests/store.js';
@@ -184,7 +194,8 @@ import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProbl
 import { SyncEngine } from './sync.js';
 import { askedWords, isGitName, type AboutResponse } from '@dusk/shared';
 import type {
-  CardStatus, CommsItem, HealthResponse, InboxCard, NeedsOperatorItem, PlanChoice, Priority, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
+  CardStateSnapshot, CardStatus, CommsItem, HealthResponse, InboxCard, NeedsOperatorItem, PlanChoice, PreferenceRule, Priority, RuntimeConfig,
+  ThreadMessageItem, WorkstreamSource,
 } from './types.js';
 import { registerAlertRoutes } from './alert-routes.js';
 import { commandOf, folderOf, isBeingUpdated, readBuildId, readVersion } from './build-info.js';
@@ -697,6 +708,8 @@ export async function createApp(opts?: {
   readAnswer?: ReadAnswer;
   /** Says what words on a card want done with the card itself, in place of the picked plan, for tests. */
   readCardWords?: ReadCardWords;
+  /** Answers the maintenance agent's questions in place of a plan. */
+  readMaintenance?: (prompt: string, signal: AbortSignal) => Promise<{ data: Reading } | NotAsked>;
 }) {
   const config = opts?.config ?? loadConfig(undefined, undefined, undefined, opts?.configOverride);
   // Off this machine the Host and Origin checks prove nothing, so a token is the only gate.
@@ -2618,6 +2631,18 @@ export async function createApp(opts?: {
   const withKnownLane = <T extends { lane?: 'min' | 'max' | null }>(body: T): T =>
     hostAdapters.lanes.isAvailable() ? body : { ...body, lane: null };
 
+  /** Starts the agent of a request, which its card shows from then on. */
+  async function startFor(request: KeptRequest): Promise<StartAnswer> {
+    const { environmentId, projectId, plan, worktree, text } = request;
+    const got = await startOnMachine(environmentId, request.press, {
+      projectId, message: text, ...(plan && { plan }), ...(worktree && { worktree: 'HEAD' }),
+    }, request.words);
+    if (got.code === 200) cardRequests.kept.started(request);
+    // T3 made no thread of it, so the card is as before. While nobody knows, it stays with this request.
+    else if (!(got.answer as ReplyFailure).mayHaveArrived) cardRequests.kept.drop(request);
+    return got;
+  }
+
   /**
    * Words on a card that no thread waits behind. What they want done with the card itself, such as to put it off, the app
    * does. For the rest the first ones start an agent, and later ones go to its thread. Each try of a press is the same to the
@@ -2635,16 +2660,8 @@ export async function createApp(opts?: {
     });
     /** Null once `reply` says why no agent starts. */
     const begin = async (request: KeptRequest) => {
-      const { environmentId, projectId, plan, worktree, text } = request;
-      const { code, answer } = await startOnMachine(environmentId, request.press, {
-        projectId, message: text, ...(plan && { plan }), ...(worktree && { worktree: 'HEAD' }),
-      }, request.words);
-      if (code === 200) {
-        cardRequests.kept.started(request);
-        return sent(request.messageId);
-      }
-      // T3 made no thread of it, so the card is as before. While nobody knows, it stays with this request.
-      if (!(answer as ReplyFailure).mayHaveArrived) cardRequests.kept.drop(request);
+      const { code, answer } = await startFor(request);
+      if (code === 200) return sent(request.messageId);
       reply.code(code).send(answer);
       return null;
     };
@@ -3963,6 +3980,22 @@ export async function createApp(opts?: {
     return updated;
   }
 
+  /** Brings cards back as they were before a move. One that changed since stays as it is. */
+  function putBack(entries: CardStateSnapshot[]) {
+    const closedCards = () => new Map(entries.flatMap(({ id }) => {
+      const card = store.getCardById(id);
+      return card !== null && isClosed(card.status) ? [[id, card] as const] : [];
+    }));
+    const closedBefore = closedCards();
+    const counts = store.restoreCardStates(entries);
+    // Undoing a snooze neither closes nor opens a card, so its draft stays as it is.
+    const closedNow = closedCards();
+    store.movedByHand(entries.map(({ id }) => id).filter((id) => closedBefore.has(id) !== closedNow.has(id)));
+    for (const [id, card] of closedBefore) if (!closedNow.has(id)) answers.takenBack(card);
+    environments.cardsMoved();
+    return counts;
+  }
+
   /** Gives one card a priority that no rule changes any more. */
   function prioritize(card: InboxCard, priority: Priority) {
     store.updateCardPriorityAndScore(card.id, priority, { urgent: 110, high: 85, normal: 55, low: 25 }[priority], card.appliedRuleIds, true);
@@ -4031,29 +4064,17 @@ export async function createApp(opts?: {
   app.post('/api/cards/batch-restore', async (req, reply) => {
     const body = batchCardRestoreRequestSchema.parse(req.body);
 
-    const closedCards = () => new Map(body.entries.flatMap(({ id }) => {
-      const card = store.getCardById(id);
-      return card !== null && isClosed(card.status) ? [[id, card] as const] : [];
-    }));
-    const closedBefore = closedCards();
-    const { restoredCount, skippedCount } = store.restoreCardStates(
-      body.entries.map((e) => ({
-        id: e.id,
-        status: e.status,
-        snoozedUntil: e.snoozedUntil ?? null,
-        resolvedAt: e.resolvedAt ?? null,
-        resolutionNote: e.resolutionNote ?? null,
-        expectedStatus: e.expectedStatus,
-        expectedSnoozedUntil: e.expectedSnoozedUntil,
-        expectedResolutionNote: e.expectedResolutionNote,
-        expectedAskMessageId: e.expectedAskMessageId,
-      }))
-    );
-    // Undoing a snooze neither closes nor opens a card, so its draft stays as it is.
-    const closedNow = closedCards();
-    store.movedByHand(body.entries.map((e) => e.id).filter((id) => closedBefore.has(id) !== closedNow.has(id)));
-    for (const [id, card] of closedBefore) if (!closedNow.has(id)) answers.takenBack(card);
-    environments.cardsMoved();
+    const { restoredCount, skippedCount } = putBack(body.entries.map((e) => ({
+      id: e.id,
+      status: e.status,
+      snoozedUntil: e.snoozedUntil ?? null,
+      resolvedAt: e.resolvedAt ?? null,
+      resolutionNote: e.resolutionNote ?? null,
+      expectedStatus: e.expectedStatus,
+      expectedSnoozedUntil: e.expectedSnoozedUntil,
+      expectedResolutionNote: e.expectedResolutionNote,
+      expectedAskMessageId: e.expectedAskMessageId,
+    })));
 
     if (restoredCount === 0 && skippedCount === 0) {
       return reply.code(404).send({ error: 'No matching cards found to restore' });
@@ -5625,6 +5646,27 @@ export async function createApp(opts?: {
 
   // ---- Preference Rules ----
 
+  /** Keeps a rule and applies it. `same` is the one that there was already. */
+  function keepRule(body: Omit<PreferenceRule, 'id' | 'createdAt'> & { createdAt?: string }) {
+    // The same request sent again, because the first answer got lost, makes no second rule. One by a part of a
+    // sender's name, from an earlier version, hides more than one by the whole name, so it is another rule.
+    const same = store.listRules().find((rule) =>
+      rule.ruleType === body.ruleType && rule.matchField === body.matchField &&
+      rule.matchValue.toLowerCase() === body.matchValue.toLowerCase() &&
+      (body.matchField !== 'sender' || Boolean(rule.matchName) === Boolean(body.matchName)) &&
+      (body.matchField === 'thread_id' || (rule.workspace ?? null) === body.workspace) && rule.priorityOverride === body.priorityOverride);
+    // It may turn that rule on, and never off.
+    const rule = !same ? store.addRule(body) : body.active ? store.toggleRule(same.id, true) : same;
+    sync.reapplyRules();
+    if (rule?.active && rule.ruleType === 'suppress' && !same?.active) {
+      store.recordAudit({
+        action: 'rule_hidden', targetType: 'rule', targetId: rule.id, summary: alwaysHides(rule),
+        detail: 'Cards like it are hidden from now on. The rule is in Settings.',
+      });
+    }
+    return { rule, same };
+  }
+
   app.post('/api/rules', async (req) => {
     const body = z
       .object({
@@ -5643,22 +5685,7 @@ export async function createApp(opts?: {
         createdAt: z.string().datetime().optional(),
       })
       .parse(req.body);
-    // The same request sent again, because the first answer got lost, makes no second rule. One by a part of a
-    // sender's name, from an earlier version, hides more than one by the whole name, so it is another rule.
-    const same = store.listRules().find((rule) =>
-      rule.ruleType === body.ruleType && rule.matchField === body.matchField &&
-      rule.matchValue.toLowerCase() === body.matchValue.toLowerCase() &&
-      (body.matchField !== 'sender' || Boolean(rule.matchName) === Boolean(body.matchName)) &&
-      (body.matchField === 'thread_id' || (rule.workspace ?? null) === body.workspace) && rule.priorityOverride === body.priorityOverride);
-    // It may turn that rule on, and never off.
-    const rule = !same ? store.addRule(body) : body.active ? store.toggleRule(same.id, true) : same;
-    sync.reapplyRules();
-    if (rule?.active && rule.ruleType === 'suppress' && !same?.active) {
-      store.recordAudit({
-        action: 'rule_hidden', targetType: 'rule', targetId: rule.id, summary: alwaysHides(rule),
-        detail: 'Cards like it are hidden from now on. The rule is in Settings.',
-      });
-    }
+    const { rule } = keepRule(body);
     return { ok: true, rule, snapshot: sync.emitSnapshot() };
   });
 
@@ -5678,6 +5705,126 @@ export async function createApp(opts?: {
   });
 
   registerAlertRoutes(app, { store, config, onboarding, push, letInAs, sync });
+
+  // ---- The maintenance agent ----
+
+  const toldMaintenance = (revision: number) => pages.send('maintenance', { revision });
+  const remembered = new Remembered(store, () => maintenance.shownChanged());
+  carryAlong(config, () => remembered.all().map(({ text }) => text));
+  const noteAsked = (action: string, summary: string, detail: string | null, targetType = 'maintenance', targetId = 'maintenance') =>
+    store.recordAudit({ action, targetType, targetId, summary, detail });
+  const cardsHand = new CardsHand({
+    cards: () => sync.buildSnapshot().cards,
+    places: () => {
+      const { threads, tasks } = foundWorkstreams.names();
+      const groups = new Map(contexts.getState().contexts.map(({ contextId, label }) => [contextId, label]));
+      return (card) => ({
+        group: groups.get(contexts.groupSeen(card) ?? card.workspace) ?? null,
+        workstream: threads.get(card.threadId?.startsWith('@') ? card.threadId.slice(1).replace('/', ':') : `${config.t3EnvironmentId}:${card.threadId}`)
+          ?? cardRequests.tasksOn(card).map(({ issueKey }) => tasks.get(issueKey)).find(Boolean) ?? null,
+      });
+    },
+    move: (cardId, to, until) => {
+      const before = store.getCardById(cardId)!;
+      const { previousStates: [back] } = moveCards([cardId], to, until, to === 'hidden' ? 'hidden_by_operator' : 'marked_done_in_inbox');
+      if (to === 'open' && isClosed(before.status)) answers.takenBack(before);
+      environments.cardsMoved();
+      const now = store.getCardById(cardId)!;
+      return { ...back, expectedStatus: now.status, expectedSnoozedUntil: now.snoozedUntil, expectedResolutionNote: now.resolutionNote };
+    },
+    putBack: (state) => putBack([state]).restoredCount > 0,
+    prioritize: (card, priority) => {
+      prioritize(card, priority);
+      if (PRIORITY_RANK[priority] > PRIORITY_RANK[card.priority]) push.markTold(card);
+    },
+    unprioritize: ({ id, priority, score, appliedRuleIds, manual, to }) => {
+      if (store.getCardById(id)?.priority !== to) return false;
+      store.updateCardPriorityAndScore(id, priority, score, appliedRuleIds, manual);
+      return true;
+    },
+    hideAlways: (target) => {
+      const { rule, same } = keepRule({ ruleType: 'suppress', priorityOverride: null, reason: '', active: true, ...target });
+      return { id: rule!.id, was: !same ? 'new' : same.active ? 'on' : 'off' };
+    },
+    dropRule: ({ id, was }) => {
+      if (was === 'new') store.deleteRule(id);
+      else if (was === 'off') store.toggleRule(id, false);
+      sync.reapplyRules();
+    },
+    note: (action, card, summary, detail) => noteAsked(action, summary, detail, 'card', card.id),
+  });
+  const toolAgents = new ToolAgents({
+    store,
+    placeFor: (about) => cardRequests.placeFor(sync.buildSnapshot(), about ? foundWorkstreams.threadsOf(about.kind === 'workstream' ? about.id : about.within ?? '') : []),
+    planOn: (environmentId) => tidyingPlans([environmentId])[environmentId],
+    start: async (environmentId, press, asked, words) => {
+      const { code, answer } = await startOnMachine(environmentId, press, asked, words);
+      const { error, mayHaveArrived } = answer as Partial<ReplyFailure>;
+      return { code, error, unclear: mayHaveArrived };
+    },
+    onCard: ({ id }, press, words, order) => {
+      const card = store.getCardById(id);
+      if (!card || !takesRequest(card)) return null;
+      return (async () => {
+        const agent = cardRequests.agentOf(card);
+        if (agent && agent.press !== press) return { code: 409, refused: 'An agent works on this card already. Write to it there.' };
+        const place = cardRequests.placeFor(sync.buildSnapshot(), [], card);
+        if (!place?.projectId) return { code: 409, refused: 'Pick the computer and the project for it on the card.' };
+        const next = agent ?? cardRequests.begin(card, press, { words, all: order, appDoes: true },
+          { environmentId: place.environmentId, projectId: place.projectId, plan: tidyingPlans([place.environmentId])[place.environmentId] });
+        if ('refused' in next) return { code: 409, refused: next.refused };
+        const { code, answer } = await startFor(next);
+        const { error, mayHaveArrived } = answer as Partial<ReplyFailure>;
+        return { code, error, unclear: mayHaveArrived };
+      })();
+    },
+    thread: (environmentId, threadId) => environments.startedThread(environmentId, threadId),
+    cardOf: (environmentId, threadId) => cardRequests.asksOf({ environmentId, threadId })[0],
+    card: (cardId) => sync.buildSnapshot().cards.find(({ id }) => id === cardId),
+    shown: (about) => maintenanceHands.map((hand) => hand.more({ ...about, name: '' }, () => '')).find((more) => more !== null && more !== undefined),
+  });
+  const maintenanceHands: Hand[] = [
+    cardsHand,
+    new ItselfHand({
+      remembered,
+      tidy: () => {
+        if (automation.busy) return 'It tidies already.';
+        void automation.run().catch((err) => console.warn('[maintenance] Could not tidy:', err));
+        return null;
+      },
+      find: () => { foundWorkstreams.find(); },
+      note: (action, summary, detail) => noteAsked(action, summary, detail),
+    }),
+  ];
+  const maintenance: MaintenanceAgent = new MaintenanceAgent({
+    store, hands: maintenanceHands,
+    ask: ({ key, prompt, signal, isRight }) => (opts?.readMaintenance ? opts.readMaintenance(prompt, signal) : planAtOnce!.ask({
+      key, workspace: null, prompt, schema: readingSchema, validator: readingValidator, first: true, signal, stillWanted: isRight,
+    })),
+    plan: () => maintenancePlan({
+      settings: automation.settings, mayAsk: Boolean(opts?.readMaintenance) || automation.mayAskAtOnce, refused: t3ProfileProblem(config),
+      fault: maintenancePlanner.fault(automation, store.listSubscriptions()), plans: catalogService.getCachedCatalog(store),
+    }),
+    mayRead: () => [...contexts.hiddenGroups()].sort().join('\n'),
+    examples: () => {
+      const { groups, workstreams } = foundWorkstreams.answer();
+      const cards = sync.buildSnapshot().cards.filter(({ status }) => status === 'open').map(({ title }) => title);
+      const shown = groups.filter(({ hidden }) => !hidden);
+      return maintenanceExamples({ cards, groups: shown, workstreams: workstreams.filter(({ groupId }) => shown.some(({ id }) => id === groupId)) });
+    },
+    start: (request) => toolAgents.start(request),
+    started: (answerId) => toolAgents.of(answerId),
+    changed: () => {
+      sync.emitSnapshot();
+      foundWorkstreams.announce();
+    },
+    told: toldMaintenance,
+    log: (error) => console.warn('[maintenance] Something went wrong:', error),
+  });
+  registerMaintenanceRoutes(app, { agent: maintenance, remembered });
+  // A stop of the server in the middle of a message left the rest of it for now.
+  app.addHook('onReady', async () => maintenance.start());
+  sync.subscribe(() => maintenance.noticed());
 
   // ---- Authenticated Uploads & Safe Local Media / Artifacts ----
 
@@ -6003,6 +6150,7 @@ export async function createApp(opts?: {
     sync.halt();
     foundWorkstreams.stop();
     cardRequests.stop();
+    maintenance.close();
     stopReaders(config);
     pages.close({ updating: isBeingUpdated(folderOf(REPO_ROOT)) });
     // A press that waits for Tailscale holds its connection open.

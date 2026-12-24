@@ -1,11 +1,10 @@
-import { groupsOf } from '@dusk/shared/groups';
+import { cameFrom, type HideTarget } from '@dusk/shared/hide-target';
 import { KIND_WORDS } from './card-kinds';
 import { groupNamer } from './groups';
 import type { DashboardSnapshot, InboxCard, PreferenceRule } from './types';
 
-/** What a rule that hides cards goes by. */
-export type HideTarget = Pick<PreferenceRule, 'matchField' | 'matchValue'> &
-  { matchName: string | null; workspace: string | null; groupId: string | null };
+export { cameFrom, hideTarget, ruleThatHides, type HideTarget } from '@dusk/shared/hide-target';
+
 type Page = Pick<DashboardSnapshot, 'workspaces' | 'contextVisibility'>;
 
 /**
@@ -17,31 +16,9 @@ function inItsGroup({ workspace, groupId }: Pick<PreferenceRule, 'workspace' | '
   return name ? ` in ${name}` : '';
 }
 
-/** The thread that a card came from. One of due tasks came from a tool, also while an agent works on it in a thread. */
-export const cameFrom = ({ threadId, request }: InboxCard): string | null => (request ? null : threadId);
-
-/**
- * What hides later cards like this one: their thread, or else who they are from. Null for what a rule never
- * hides, so that nobody misses that something stopped.
- */
-export function hideTarget(card: InboxCard): HideTarget | null {
-  const { kind, threadTitle, sender, workspace } = card;
-  const threadId = cameFrom(card);
-  if (kind === 'auth_grant' || kind === 'connector_alert') return null;
-  // A card of due tasks can show under several groups. The rule goes away with the first of them.
-  const where = { workspace, groupId: groupsOf(card)[0] ?? null };
-  if (threadId) return { matchField: 'thread_id', matchValue: threadId, matchName: threadTitle, ...where };
-  return sender ? { matchField: 'sender', matchValue: sender, matchName: sender, ...where } : null;
-}
-
 /** Whether a card is one of those that a rule for this target goes by. */
 export const isOneOf = (card: InboxCard, { matchField, matchValue, workspace }: HideTarget): boolean =>
   matchField === 'thread_id' ? cameFrom(card) === matchValue : card.sender === matchValue && card.workspace === workspace;
-
-/** The rule that hides these, once there is one. */
-export const ruleThatHides = (rules: PreferenceRule[], { matchField, matchValue, workspace }: HideTarget): PreferenceRule | undefined =>
-  rules.find((rule) => rule.active && rule.ruleType === 'suppress' && rule.matchField === matchField &&
-    rule.matchValue === matchValue && (matchField === 'thread_id' || rule.workspace == null || rule.workspace === workspace));
 
 /** "from GitHub in Northwind", for a target that goes by the sender. */
 export const fromWhom = (target: HideTarget, page: Page): string => `from ${target.matchValue}${inItsGroup(target, page)}`;

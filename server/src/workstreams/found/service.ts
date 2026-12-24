@@ -153,6 +153,24 @@ export class FoundWorkstreams {
     return this.finder.now.rows.flatMap(({ share }) => (share?.tasks.some(({ issue }) => taskKeys.has(issue.issueKey)) ? share.threads.map(({ ref }) => ref) : []));
   }
 
+  /** The threads of one workstream, as `machine:thread`. */
+  threadsOf(id: string): string[] {
+    return this.finder.now.rows.find(({ one }) => one.id === id)?.share?.threads.map(({ ref }) => ref) ?? [];
+  }
+
+  /** The name of the workstream that a thread or a task stands in: threads by `machine:thread`, tasks by their key. */
+  names(): { threads: ReadonlyMap<string, string>; tasks: ReadonlyMap<string, string> } {
+    const names = new Map(this.workstreams().map(({ id, name }) => [id, name]));
+    const rows = this.finder.now.rows.flatMap(({ one, share }) => {
+      const name = names.get(one.id);
+      return name && share ? [{ name, share }] : [];
+    });
+    return {
+      threads: new Map(rows.flatMap(({ name, share }) => share.threads.map(({ ref }) => [ref, name] as const))),
+      tasks: new Map(rows.flatMap(({ name, share }) => share.tasks.map(({ issue }) => [issue.issueKey, name] as const))),
+    };
+  }
+
   /** What belongs to a group and to none of its workstreams. */
   groupDetail(id: string): WorkGroupDetail {
     const group = this.groups().find((one) => one.id === id);

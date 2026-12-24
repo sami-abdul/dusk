@@ -190,7 +190,7 @@ export class CardRequests {
   }
 
   /** What the thread of a request asks and words answer, the newest first. */
-  asksOf(request: KeptRequest, cards: readonly InboxCard[] = this.deps.store.listCards('open')): InboxCard[] {
+  asksOf(request: Pick<KeptRequest, 'environmentId' | 'threadId'>, cards: readonly InboxCard[] = this.deps.store.listCards('open')): InboxCard[] {
     const here = request.environmentId === this.deps.config.t3EnvironmentId;
     return cards.filter((card) => {
       if (card.status !== 'open' || isHostAlert(card) || !isAnsweredInWords(card)) return false;
@@ -259,15 +259,21 @@ export class CardRequests {
     };
   }
 
+  /** Where an agent starts for work that these threads did before, or for a card. Null while no machine starts threads. */
+  placeFor(state: DashboardSnapshot, threads: readonly string[], card?: InboxCard): RequestPlace | null {
+    if (card) return this.places(state)(card);
+    return this.places(state)({ threadLink: null }, threads);
+  }
+
   /** Where words on each card start an agent. What the machines say of their work is looked up once for all. */
-  private places(state: DashboardSnapshot): (card: InboxCard) => RequestPlace | null {
+  private places(state: DashboardSnapshot): (card: InboxCard | { threadLink: null }, of?: readonly string[]) => RequestPlace | null {
     const { machines, threadsFor } = this.deps;
     const environmentId = machines.starters().find((id) => state.projects.some((project) => project.environmentId === id));
     if (!environmentId) return () => null;
     const projects = state.projects.filter((project) => project.environmentId === environmentId);
     const work = machines.workLists();
-    return (card) => {
-      const threads = card.kind === 'tracker_triage' ? threadsFor(new Set(this.tasksOn(card).map(({ issueKey }) => issueKey))) : [];
+    return (card, of = []) => {
+      const threads = 'kind' in card && card.kind === 'tracker_triage' ? threadsFor(new Set(this.tasksOn(card).map(({ issueKey }) => issueKey))) : of;
       return { environmentId, projectId: projectFor(card, threads, environmentId, projects, work) };
     };
   }
