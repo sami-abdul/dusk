@@ -29,7 +29,7 @@ Show them [a code](#sign-in-with-a-code), or name their Tailscale login in [the 
 Then start Dusk again:
 
 ```bash
-sh ~/dusk/scripts/keep-running.sh install
+sh ~/dusk/scripts/keep-running.sh start
 ```
 
 If you installed Dusk with `--no-service`, press `Ctrl+C` in its terminal and run `sh ~/dusk/scripts/start.sh` instead.

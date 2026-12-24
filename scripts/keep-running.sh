@@ -2,9 +2,9 @@
 # Keeps the app running after the terminal or agent that started it closes, and starts it at login.
 # It installs a per-user service: a launchd agent on macOS, a systemd user unit on Linux. No sudo.
 #
-#   scripts/keep-running.sh install [--name <name>]   write the service and start it
-#   scripts/keep-running.sh uninstall [--name <name>] stop the service and remove its file
-#   scripts/keep-running.sh status [--name <name>]    say whether it is installed and running
+#   scripts/keep-running.sh start [--name <name>]   write the service and start it, the same as install
+#   scripts/keep-running.sh stop [--name <name>]    stop it until the next start, the same as uninstall
+#   scripts/keep-running.sh status [--name <name>]  say whether it is installed and running
 #
 # `scripts/install.sh` builds the app and then runs this. The service runs `server/dist/start.js` from
 # this folder with the `node` found now, and keeps the PATH of this shell so the app finds the same
@@ -65,10 +65,12 @@ typed() {
   echo "sh $file${2:+ $2}"
 }
 
-# What a person types to install this service again, and to do once more what was asked for now.
+# What a person types to install this service again, to start it after a stop, and to do once more what
+# was asked for now.
 NAMED=""
 [ "$NAME" = "command-inbox" ] || NAMED=" --name $NAME"
 INSTALL="$(typed keep-running.sh "install$NAMED")"
+START="$(typed keep-running.sh "start$NAMED")"
 AGAIN="$(typed keep-running.sh "$ACTION$NAMED")"
 
 # The product name, from the brand file, so a rename reaches this script too.
@@ -235,6 +237,16 @@ say_installed() {
   fi
 }
 
+say_removed() {
+  if [ "$ACTION" = stop ]; then
+    echo "$APP is stopped, and stays off when you log in. Your inbox stays as it is. To start it again, run: $START"
+  else
+    echo "Removed the $NAME service. $APP no longer starts on its own."
+  fi
+}
+
+say_none() { echo "No $NAME service is installed. If $APP runs in a terminal, press Ctrl+C there to stop it."; }
+
 xml_escape() {
   printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
 }
@@ -289,14 +301,14 @@ uninstall_linux() {
   local unit
   unit="$(linux_unit)"
   if [ ! -e "$unit" ]; then
-    echo "No $NAME service is installed."
+    say_none
     return 0
   fi
   check_ours "$unit"
   "$SYSTEMCTL" --user disable --now "$NAME.service" || true
   rm -f "$unit"
   "$SYSTEMCTL" --user daemon-reload
-  echo "Removed the $NAME service. $APP no longer starts on its own."
+  say_removed
 }
 
 # The other way round from systemd_quote, for what is between the quotes.
@@ -377,7 +389,7 @@ uninstall_mac() {
   check_ours "$plist"
   mac_must_say_loaded_from
   if [ ! -e "$plist" ] && [ -z "$LOADED_FROM" ]; then
-    echo "No $NAME service is installed."
+    say_none
     return 0
   fi
   if [ ! -e "$plist" ] && [ "$(canonical "$LOADED_FROM")" != "$(canonical "$plist")" ]; then
@@ -387,7 +399,7 @@ uninstall_mac() {
   check_loaded_ours "$plist"
   stop_mac
   rm -f "$plist"
-  echo "Removed the $NAME service. $APP no longer starts on its own."
+  say_removed
 }
 
 # The other way round from xml_escape.
@@ -442,8 +454,8 @@ case "$OS" in
 esac
 
 case "$ACTION" in
-  install) "install_$PLATFORM" ;;
-  uninstall) "uninstall_$PLATFORM" ;;
+  install | start) "install_$PLATFORM" ;;
+  uninstall | stop) "uninstall_$PLATFORM" ;;
   status) "status_$PLATFORM" ;;
   -h | --help | help) usage ;;
   *)

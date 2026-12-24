@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -141,6 +141,20 @@ describe('Keeping Dusk running', () => {
     expect(s.calls().at(-1)).toMatch(/^launchctl bootstrap gui\/\d+ .*dusk-test\.plist$/);
     expect(s.run('Darwin', 'uninstall', '--name', 'dusk-test').code).toBe(0);
     expect(existsSync(plist)).toBe(false);
+  });
+
+  it.each([['Linux', '.config/systemd/user'], ['Darwin', 'Library/LaunchAgents']] as const)('stops until it is started again on %s', (os, folder) => {
+    const s = scratch();
+    const services = () => readdirSync(path.join(s.home, folder));
+    expect(s.run(os, 'start')).toMatchObject({ code: 0, out: expect.stringContaining(' and starts when you log in.') });
+    expect(services()).toHaveLength(1);
+    expect(s.run(os, 'stop')).toEqual({
+      code: 0,
+      out: `${BRAND.name} is stopped, and stays off when you log in. Your inbox stays as it is. To start it again, run: sh "${realpathSync(s.checkout)}/scripts/keep-running.sh" start\n`,
+    });
+    // Without its file no login starts it.
+    expect(services()).toEqual([]);
+    expect(s.run(os, 'stop').out).toBe(`No command-inbox service is installed. If ${BRAND.name} runs in a terminal, press Ctrl+C there to stop it.\n`);
   });
 
   it('says on macOS when the Node.js the service starts with is gone', () => {
