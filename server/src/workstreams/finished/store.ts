@@ -117,9 +117,10 @@ export class FinishedStore {
     return (this.db.prepare('SELECT id FROM work_finished WHERE seen_at IS NOT NULL ORDER BY id').all() as { id: string }[]).map(({ id }) => id);
   }
 
-  /** The person says that a piece looks good, or with null takes that back. */
+  /** The person says that a piece looks good, or with null takes that back. One without words by now is found anew. */
   see(id: string, at: string | null): void {
     this.db.prepare('UPDATE work_finished SET seen_at = ? WHERE id = ?').run(at, id);
+    if (!at) this.db.prepare("DELETE FROM work_finished WHERE id = ? AND what = ''").run(id);
   }
 
   /** A machine that is disconnected takes its words with it. What the person looked at stays looked at, in case it comes back. */

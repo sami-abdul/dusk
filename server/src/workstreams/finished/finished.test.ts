@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closing, FILES, finishedRun, minute, ORDER, REPORT, RUN, wrote } from '../../__tests__/finished-run.js';
 import type { LastWords, MachineWords } from '../../t3-host/aggregator.js';
+import { markOf } from '../../t3-host/asks.js';
 import type { Ending } from '../../t3-host/types.js';
 import type { InboxCard } from '../../types.js';
 import { Finished, type PlanWord } from './finished.js';
@@ -15,7 +16,7 @@ afterEach(() => { vi.useRealTimers(); });
 /** A thread whose agent said in `report` that it is done, ten minutes after the person ordered it. */
 const done = (id = 'app', more: Partial<LastWords> = {}): LastWords => ({
   id, title: 'Faster start page', said: { id: 'report', at: minute(10), isDone: true }, wroteAt: Date.parse(minute(0)),
-  undone: { after: Infinity, until: -Infinity }, isSnoozed: false, ...more,
+  undone: { after: Infinity, until: -Infinity }, isSnoozed: false, isRunning: false, ...more,
 });
 /** The next piece of the same thread. The person ordered it at minute 20, and it was done at minute 30. */
 const NEXT = { said: { id: 'report-2', at: minute(30), isDone: true }, wroteAt: Date.parse(minute(20)) };
@@ -182,7 +183,8 @@ describe('what ends it', () => {
     await look();
     expect(standing()).toEqual([TIDY]);
     expect(finished.detail(['studio:app'])).toMatchObject({ finished: [{ at: minute(30) }], finishedBefore: [{ at: minute(10) }] });
-    expect([finished.find(first.id)?.isNewest, finished.find(finished.standing()[0].piece.id)?.isNewest]).toEqual([false, true]);
+    const [older, newer] = [first.id, finished.standing()[0].piece.id].map((id) => finished.find(id)!.piece);
+    expect([finished.hasNewer(older, null), finished.hasNewer(newer, null)]).toEqual([true, false]);
   });
 
   it('goes by itself after two weeks, and the detail still says when it was done', async () => {
@@ -207,6 +209,39 @@ describe('what ends it', () => {
     studio.threads = [done()];
     await look();
     expect(standing()).toEqual([FASTER]);
+  });
+});
+
+describe('what the person writes about a piece while the agent goes on', () => {
+  /** The newest message of the agent, as T3 has it right before something goes out there. */
+  const said = (text: string, at = 30) => markOf(finishedRun({ messages: [wrote('report-2', 'assistant', text, at, { runId: 'run-2' })] }).messages[0], 'app');
+  const newest = ({ finished }: ReturnType<typeof start>, mark: ReturnType<typeof said> | null) => finished.hasNewer(finished.find(finished.standing()[0].piece.id)!.piece, mark);
+
+  it('waits for a report that nobody has judged yet, and goes out once nothing came of that', async () => {
+    const all = start();
+    await all.look();
+    const more = said(`Nothing to do.\n\n${closing('DONE')}`);
+    expect(newest(all, more)).toBe(true);
+    all.studio.threads = [done('app', THANKED)];
+    // T3 has yet to look at the files.
+    all.t3.endings.set('app', finishedRun({ ...thanked(), runs: [RUN, { ...RUN_2, completedAt: minute(60) }], checkpoints: [FILES] }));
+    await all.look();
+    expect([all.standing(), newest(all, more)]).toEqual([[FASTER], true]);
+    all.t3.endings.set('app', thanked());
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect([all.standing(), newest(all, more)]).toEqual([[FASTER], false]);
+  });
+
+  it('goes out when the agent only wrote how far it is, and when the plan has read the newer report', async () => {
+    const all = start();
+    await all.look();
+    expect([newest(all, said('Looking at the menu.')), newest(all, said(closing('DONE'), 5))]).toEqual([false, false]);
+    // The report of the piece itself is nothing newer, also when T3 touched it since. After a restart nobody was asked about it.
+    const again = start([done()], { db: all.db });
+    await again.look();
+    expect(newest(again, { ...said(REPORT, 40), id: 'report' })).toBe(false);
+    all.t3.plan.set('app', { upTo: 'report-2', finished: null });
+    expect(newest(all, said(closing('DONE')))).toBe(false);
   });
 });
 
@@ -279,6 +314,23 @@ describe('T3 that is slow, away or gone', () => {
     expect([standing(), t3.asked.length]).toEqual([[FASTER], 6]);
   });
 
+  it('is asked at once when the run ends, however long the agent was already done', async () => {
+    const { look, standing, studio, t3 } = start([done('app', { isRunning: true })]);
+    t3.endings.set('app', finishedRun({ runs: [{ ...RUN, status: 'running', completedAt: null }], checkpoints: [] }));
+    await look();
+    await vi.advanceTimersByTimeAsync(100_000);
+    const asked = t3.asked.length;
+    t3.endings.set('app', finishedRun({ checkpoints: [] }));
+    studio.threads = [done('app')];
+    vi.setSystemTime(Date.parse(minute(11)));
+    await look();
+    expect([t3.asked.length, standing()]).toEqual([asked + 1, []]);
+    // And soon again for the files, which T3 looks at right after.
+    t3.endings.delete('app');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(standing()).toEqual([FASTER]);
+  });
+
   it('is not asked while the machine is away, and what is known stands meanwhile', async () => {
     const { look, standing, studio, t3 } = start();
     await look();
@@ -327,6 +379,11 @@ describe('T3 that is slow, away or gone', () => {
     t3.machines = [studio];
     await look();
     expect(standing()).toEqual(['studio:other The start page loads twice as fast now.']);
+    // Undo was pressed late, and the words are found anew.
+    finished.unsee(app);
+    expect(standing()).toEqual(['studio:other The start page loads twice as fast now.']);
+    await look();
+    expect(standing().sort()).toEqual([FASTER, 'studio:other The start page loads twice as fast now.']);
   });
 
   it('is asked no more after the end', async () => {
@@ -355,6 +412,13 @@ describe('the word of the plan', () => {
     t3.plan.set('app', word({ what: 'The start page is faster' }));
     await look();
     expect([finished.standing(), t3.asked]).toEqual([[], ['app']]);
+  });
+
+  it('names no address that is too long to send', async () => {
+    const { finished, look, t3 } = start();
+    t3.plan.set('app', word({ url: `https://example.com/${'a'.repeat(2_000)}` }));
+    await look();
+    expect(finished.standing()).toMatchObject([{ piece: { url: null } }]);
   });
 
   it('counts before the first look, and T3 is asked for the report alone', async () => {

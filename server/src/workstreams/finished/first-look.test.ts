@@ -8,7 +8,7 @@ const look = (more: Ending = {}, { now = 60, ...known }: Partial<Known> & { now?
   firstLook(finishedRun(more), { threadId: 'thread-1', wroteAt: Date.parse(minute(0)), pieceAt: -Infinity, ...known }, Date.parse(minute(now)));
 const report = (text: string, more: object = {}) => wrote('report', 'assistant', text, 10, more);
 const PULL = 'https://github.com/northwind/app/pull/7';
-const pull = (source: string, linkedAt: number) => ({ url: PULL, source, linkedAt: minute(linkedAt) });
+const pull = (source: string, linkedAt: number, url = PULL) => ({ url, source, linkedAt: minute(linkedAt) });
 /** T3 looked at the folder of the thread after the run, and nothing had changed there. */
 const NO_FILES = { ...FILES, files: [] };
 
@@ -65,6 +65,12 @@ describe('what the first look finds without a plan', () => {
     expect(look({ checkpoints: [], pullRequests: [pull('manual', 6), pull(source, 5)] })).toMatchObject({ url: PULL });
   });
 
+  it('leads to none of two pull requests, unless the report names one of them', () => {
+    const pullRequests = [pull('created', 5), pull('created', 6, `${PULL}8`)];
+    expect(look({ checkpoints: [], pullRequests })).toMatchObject({ messageId: 'report', url: null });
+    expect(look({ checkpoints: [], pullRequests, messages: [ORDER, report(`Look at ${PULL} first.\n\n${closing('DONE')}`)] })).toMatchObject({ url: PULL });
+  });
+
   it('goes by how many files there are when T3 sends only a part of them', () => {
     expect(look({ checkpoints: [{ ...NO_FILES, filesTotal: { count: 400 } }] })).toMatchObject({ messageId: 'report' });
   });
@@ -84,7 +90,6 @@ describe('the default in the closing block', () => {
   it.each([
     'Needs operator: none\nDefault: none', 'Needs operator: Nothing.\nDefault: Nothing', 'Needs operator: none', '', '**Needs operator:** none\n**Default:** -',
     'Needs operator: none\nDefault: none, all of it is merged.', 'Needs operator: none\nDefault: wait',
-    `Needs operator: none\nDefault: none\nPR ${PULL}, checks green`,
   ])('leaves the work done when it names nothing that the agent does next: %j', (lines) => {
     expect(block(lines)).toMatchObject({ messageId: 'report' });
   });
@@ -92,6 +97,7 @@ describe('the default in the closing block', () => {
   it.each([
     'Needs operator: Nothing\nDefault: I look at the live page at 12:00 tomorrow, and open the next part if Dana agrees.', 'Needs operator: none\nDefault: merge it tonight',
     'Needs operator: none\nDefault: none until noon, then I look again', 'Default: I go on with the menu.', 'Needs operator: none\nDefault: I go on\nwith the menu.',
+    'Needs operator: none\nDefault: wait for the tests\nand merge it then.', 'Needs operator: none\nDefault: stop the old preview', 'Needs operator: none\nDefault: merge it once the tests stay green',
   ])('says that the agent goes on: %j', (lines) => {
     expect(block(lines)).toBeNull();
   });

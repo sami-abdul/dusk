@@ -5,6 +5,8 @@ import { wordsOf } from '../found/standing.js';
 /** How long what is finished may be, and how to look at it. */
 export const WHAT_CHARS = 120;
 export const LOOK_CHARS = 200;
+/** A longer address, such as one with a long token in it, opens from the report alone. */
+export const URL_CHARS = 2_000;
 /** A shorter line only repeats that it is done, such as "All done!". */
 const LEAST = 12;
 

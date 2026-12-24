@@ -8,9 +8,9 @@ import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js
 import { socketOptions } from './address.js';
 import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, UnknownOutcome, dispatchPayload, ending, message, messageStep, newThreadSettings, notGiven, project, projection,
-  provider, questionItem, run, runtimeRequest, sequence, shellThread, signInItem, threadId, threadPart, type AuthSession,
-  type Dispatch, type Ending, type NewThreadSettings, type ShellThread, type SignIn, type StreamEvent,
+  AuthError, HostError, UnknownOutcome, dispatchPayload, ending, failure, followed, message, messageStep, newThreadSettings, notGiven, project, projection,
+  provider, questionItem, run, runtimeRequest, sequence, shellThread, signInItem, threadId, threadPart, type AuthSession, type Dispatch,
+  type Ending, type NewThreadSettings, type ShellThread, type SignIn, type StreamEvent,
 } from './types.js';
 
 interface Options {
@@ -60,7 +60,7 @@ const config = z.object({
 }).catch({});
 const endpoint = z.object({ kind: z.enum(['lan', 'tailnet']), httpBaseUrl: z.string() });
 const detail = z.object({
-  kind: z.string(), projection: projection.optional(), snapshotSequence: sequence,
+  kind: z.string(), projection: followed.optional(), snapshotSequence: sequence,
   event: z.object({ type: z.string(), payload: z.unknown() }).optional(), sequence,
 });
 /** What a thread at work tells of itself that its conversation never shows. */
@@ -697,6 +697,8 @@ export class RpcClient {
       if (update) return { type: update.status === 'queued' ? 'queue.updated' : 'run.updated', threadId: id, run: update, sequence };
     }
     if (type === 'turn-item.updated') {
+      const wrong = failure.safeParse(payload).data;
+      if (wrong) return { type: 'failure.updated', threadId: id, failure: wrong };
       const item = questionItem.safeParse(payload).data;
       if (item) return { type: 'question.updated', threadId: id, item };
       const signIn = signInItem.safeParse(payload).data;

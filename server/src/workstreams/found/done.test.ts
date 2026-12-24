@@ -31,7 +31,7 @@ afterEach(async () => {
 
 /** A thread whose agent said that it is done, ten minutes after it was asked to. */
 const done = (id: string, at = 10): LastWords => ({
-  id, title: 'Whatever it is called', said: { id: 'report', at: minute(at), isDone: true }, wroteAt: Date.parse(minute(0)), undone: { after: Infinity, until: -Infinity }, isSnoozed: false,
+  id, title: 'Whatever it is called', said: { id: 'report', at: minute(at), isDone: true }, wroteAt: Date.parse(minute(0)), undone: { after: Infinity, until: -Infinity }, isSnoozed: false, isRunning: false,
 });
 const WHAT = 'The start page loads twice as fast now.';
 /** What T3 answers for each of them. */
