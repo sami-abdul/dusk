@@ -4,6 +4,7 @@ import {
   type ConnectorSetupResponse, type ConnectorSetupService, type ConnectRequest, type ConnectResponse,
   type OAuthStartResponse, type ToolState,
 } from '@dusk/shared';
+import { useAgainWhenBack } from '@/lib/away';
 import { connectorsApi } from '@/lib/connectors-api';
 import type { ConnectValues } from './ConnectPanel';
 
@@ -78,9 +79,8 @@ export interface Tools {
   type: (id: string, values: ConnectValues) => void;
 }
 
-/** Why a call failed, as a sentence. A call that got no answer has only the browser's words for it. */
+/** Why a call failed, as a sentence. */
 function words(err: unknown): string {
-  if (err instanceof TypeError) return `${BRAND.name} did not answer. Check that it is running.`;
   const message = err instanceof Error ? err.message : '';
   if (/^HTTP \d+$/.test(message)) return `${BRAND.name} answered with an error, ${message}.`;
   return message || 'Something went wrong. Try again.';
@@ -123,6 +123,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   const changes = useRef(0);
   const working = useRef(new Set<string>());
   const scanRunning = useRef(false);
+  /** The person pressed the button, and no scan came back since. The next one carries that yes. */
+  const saidYes = useRef(false);
   const misses = useRef(0);
 
   const take = useCallback((next: ConnectorSetupResponse) => {
@@ -167,10 +169,12 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     async (pressed: boolean) => {
       if (scanRunning.current) return;
       scanRunning.current = true;
+      saidYes.current ||= pressed;
       setScanning(true);
       setScanError(null);
       try {
-        const next = await latest(() => api.runMachineCheck(pressed));
+        const next = await latest(() => api.runMachineCheck(saidYes.current));
+        saidYes.current = false;
         if (!alive.current) return;
         take(next);
         setPlaces((prev) => (pressed || !prev || !listInUse() ? placesOf(next) : prev));
@@ -202,6 +206,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     clearTimeout(wait);
     show();
   }, [api, latest, look, take]);
+
+  useAgainWhenBack(scanError ? ['scan'] : loadError ? ['list'] : [], () => void (scanError ? look(false) : setup ? refresh() : start()));
 
   useEffect(() => {
     alive.current = true;

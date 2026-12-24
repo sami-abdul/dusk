@@ -1,4 +1,5 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
+import { untilDuskAnswers } from './away';
 import { hasUnsentComposerInput } from './draft-store';
 
 export const CHUNK_RELOAD_STORAGE_KEY = 'ci-chunk-reload-at';
@@ -163,23 +164,31 @@ function notifyBlockedChunkReload(): void {
   }
 }
 
+/** True while a reload waits for Dusk to answer. Until then the page keeps what it shows. */
+let reloadWaits = false;
+
+function reloadWhenDuskAnswers(): void {
+  reloadWaits = true;
+  void untilDuskAnswers().then(() => {
+    reloadWaits = false;
+    if (canAutoReloadOnChunkError()) window.location.reload();
+    else notifyBlockedChunkReload();
+  });
+}
+
 /**
  * Triggers a one-shot browser reload guarded by a timestamp in `sessionStorage`
  * so stale-chunk deploy recovery can never enter a reload loop.
- * Returns `true` if a reload was initiated, `false` if suppressed by unsent work, cooldown, or unavailable storage.
+ * Returns `true` if a reload was initiated or waits for Dusk to answer, `false` if suppressed by
+ * unsent work, cooldown, or unavailable storage.
  */
 export function tryGuardedChunkReload(options: GuardedReloadOptions = {}): boolean {
   const nowMs = options.nowMs ?? Date.now();
   const cooldownMs = options.cooldownMs ?? CHUNK_RELOAD_COOLDOWN_MS;
   const storage = options.storage === undefined ? defaultSessionStorage() : options.storage;
-  const reload =
-    options.reload ??
-    (() => {
-      if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
-        window.location.reload();
-      }
-    });
+  const reload = options.reload ?? reloadWhenDuskAnswers;
 
+  if (reloadWaits) return true;
   if (!canAutoReloadOnChunkError()) {
     notifyBlockedChunkReload();
     return false;
@@ -222,8 +231,11 @@ export function installChunkPreloadRecovery(
   if (!target) return () => undefined;
 
   const onPreloadError: EventListener = (event) => {
+    // Nobody opened the parts that are loaded ahead, so nothing is broken yet.
+    if (loadingAhead && opening === 0) return;
     const reloaded = tryGuardedChunkReload(reloadOptions);
-    if (reloaded && typeof event.preventDefault === 'function') {
+    // While the reload waits, the part that failed says so in its place.
+    if (reloaded && !reloadWaits && typeof event.preventDefault === 'function') {
       event.preventDefault();
     }
   };
@@ -232,6 +244,44 @@ export function installChunkPreloadRecovery(
   return () => {
     target.removeEventListener('vite:preloadError', onPreloadError);
   };
+}
+
+const parts: (() => Promise<unknown>)[] = [];
+let loadingAhead = false;
+/** `loadAhead` was called while it ran, so it tries what got lost once more. */
+let onceMore = false;
+/** How many parts are on their way because somebody opened them. */
+let opening = 0;
+
+function open<T>(load: () => Promise<T>): Promise<T> {
+  opening += 1;
+  return load().finally(() => { opening -= 1; });
+}
+
+/** `React.lazy` for a part of the page that `loadAhead` loads too. */
+export function lazyPart<T extends ComponentType<any>>(load: () => Promise<{ default: T }>): LazyExoticComponent<T> {
+  parts.push(load);
+  return lazy(() => open(load));
+}
+
+/**
+ * Loads every part nobody opened yet, so that each still opens when Dusk stops later. What does not
+ * come is loaded with the next call.
+ */
+export async function loadAhead(): Promise<void> {
+  onceMore = true;
+  if (loadingAhead) return;
+  loadingAhead = true;
+  while (onceMore) {
+    onceMore = false;
+    const lost: typeof parts = [];
+    // A part can bring parts of its own.
+    while (parts.length) {
+      await Promise.all(parts.splice(0).map((load) => load().catch(() => void lost.push(load))));
+    }
+    parts.push(...lost);
+  }
+  loadingAhead = false;
 }
 
 export interface ResolveRetryModuleUrlOptions {
@@ -387,7 +437,7 @@ export interface RetryableLazyHandle<T extends ComponentType<any>> {
  * Attempt 0 uses the original static-analyzable `loader` so Vite code-splits and preloads normally;
  * subsequent retries create a new `React.lazy` that imports the resolved chunk URL with a fresh
  * `?retry=<attempt>` query parameter (bypassing the browser ESM rejected-module cache) or re-invokes
- * `loader()` cleanly in non-browser/Vitest environments.
+ * `loader()` cleanly in non-browser/Vitest environments. `loadAhead` loads it too.
  */
 export function createRetryableLazy<T extends ComponentType<any>>(
   loader: () => Promise<RetryableLazyModule<T>>,
@@ -419,7 +469,7 @@ export function createRetryableLazy<T extends ComponentType<any>>(
           : null;
       const run = retryUrl
         ? Promise.resolve().then(() => importUrl(retryUrl))
-        : Promise.resolve().then(() => loader());
+        : Promise.resolve().then(() => open(loader));
       return run.then(
         (mod) => {
           resolvedModule = mod;
@@ -436,6 +486,7 @@ export function createRetryableLazy<T extends ComponentType<any>>(
     });
 
   let currentLazy: LazyExoticComponent<T> = buildLazy(0);
+  parts.push(loader);
 
   return {
     getComponent: () => currentLazy,
