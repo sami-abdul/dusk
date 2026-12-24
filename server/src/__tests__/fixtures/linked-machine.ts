@@ -14,7 +14,7 @@ import { THIS_COMPUTER } from '../../own-devices.js';
 import { linkedSource } from '../../t3-host/linked-source.js';
 import { EnvironmentStore } from '../../t3-host/store.js';
 import * as transport from '../../t3-host/transport.js';
-import type { Environment } from '../../t3-host/types.js';
+import type { AuthSession, Environment } from '../../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../../types.js';
 
 /** What a test opened, closed again by `cleanUp`, the last first. Each test file calls that after every test. */
@@ -153,6 +153,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     if (req.url === '/.well-known/t3/environment') {
       return respond({ environmentId: id, label: name, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2 });
     }
+    // It takes any pairing code.
+    if (req.url === '/oauth/token') return respond({ access_token: token, token_type: 'Bearer', expires_in: 3600, scope: session.scopes.join(' ') });
     if (state.signedOut || req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
     if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: session.scopes });
     if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() - state.behindMs + 60_000).toISOString() });
@@ -512,13 +514,16 @@ export function ownHistory(id = 'studio') {
       WHERE thread_id = ? AND status = 'waiting'`).all(threadId) as { id: string }[]).map(({ id }) => id),
     /** Adds or changes a thread as T3 stores it. */
     hold(row: Listed, messages: readonly Said[]) {
+      db.exec('BEGIN');
       db.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_threads VALUES (?, 'project-1', ?, 'claudeAgent', 'claude', ?, ?, NULL, NULL)`)
-        .run(row.id, row.title, String(row.updatedAt), JSON.stringify({ createdBy: 'user', settledAt: row.settledAt, pullRequests: row.pullRequests }));
+        .run(row.id, row.title, String(row.updatedAt), JSON.stringify({ createdBy: row.createdBy, settledAt: row.settledAt, pullRequests: row.pullRequests }));
       db.prepare('DELETE FROM orchestration_v2_projection_messages WHERE thread_id = ?').run(row.id);
       for (const m of messages) {
         db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, ?, 0, ?, ?, ?)')
-          .run(m.id, row.id, m.role, m.createdAt, m.updatedAt, JSON.stringify({ createdBy: m.createdBy, text: m.text }));
+          .run(m.id, row.id, m.role, m.createdAt, m.updatedAt,
+            JSON.stringify({ createdBy: m.createdBy, senderThreadId: m.senderThreadId, text: m.text, updatedAt: m.updatedAt, streaming: m.streaming }));
       }
+      db.exec('COMMIT');
     },
     /** Changes T3's database itself, as another version of T3 does. */
     change: (sql: string) => db.exec(sql),
@@ -539,7 +544,8 @@ export function ownHistory(id = 'studio') {
  * network, or both. A network address of a test's machine is on this computer too, which Dusk itself refuses.
  * `firstAddedAt` is when a machine that was connected again was so for the first time.
  */
-export function pair(dbPath: string, by: { local?: Machine; lan?: Machine }, addedAt = at(0), firstAddedAt?: string) {
+export function pair(dbPath: string, by: Partial<Record<'local' | 'lan', Pick<Machine, 'id' | 'name' | 'origin'> & { session: AuthSession }>>,
+  addedAt = at(0), firstAddedAt?: string) {
   const t3 = (by.local ?? by.lan)!;
   const routes = (['local', 'lan'] as const).flatMap((kind) => (by[kind] ? [{ kind, origin: by[kind].origin, latencyMs: null,
     mode: 'rpc' as const, health: 'unknown' as const, successes: 0, checkedAt: null, lastSuccessAt: null }] : []));

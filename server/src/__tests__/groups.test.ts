@@ -283,6 +283,26 @@ describe('another list', () => {
     expect([contexts.groupOf()('services', { machine: HERE, id: 't-1' }), contexts.groupOf()('services', { machine: LAPTOP, id: 't-2' })]).toEqual(['group_n', 'Studio']);
   });
 
+  it('brings the drafts of a machine that was turned off back where they stood, while nobody can say', () => {
+    listed({ threads: { [`${LAPTOP}/t-1`]: 'group_n' } });
+    look();
+    const waits = { ...onLaptop('t-1'), direction: 'outbound_draft', state: 'pending_review' } as const;
+    addComms('draft', waits);
+    store.takeDraftsAway(LAPTOP);
+    listed({ away: [LAPTOP] });
+    look();
+    store.bringDraftsBack(LAPTOP);
+    // The next draft of a thread stands with its others, and so does the thread itself.
+    addComms('next', waits);
+    expect([commsGroup('draft'), commsGroup('next'), contexts.groupOf()('services', { machine: LAPTOP, id: 't-1' })]).toEqual(['group_n', 'group_n', 'group_n']);
+
+    store.takeDraftsAway(LAPTOP);
+    listed({ threads: { [`${LAPTOP}/t-1`]: 'group_h' } });
+    look();
+    store.bringDraftsBack(LAPTOP);
+    expect([commsGroup('draft'), commsGroup('next')]).toEqual(['group_h', 'group_h']);
+  });
+
   it('leaves nothing behind that only its workspace had put somewhere, while nobody can say', () => {
     listed({ threads: { [`${HERE}/t-9`]: 'group_n' } });
     look();

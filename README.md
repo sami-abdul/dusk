@@ -42,9 +42,11 @@ Dusk begins with a sample inbox to try. Then choose **Set up mine**:
 2. You pick a plan for tidying. A plan is the subscription your agents run on, such as Claude or ChatGPT. Tidying sorts your work, closes cards that no longer need you and sums up who waits for you. Without it nothing goes to a plan, Dusk sorts only by T3 project, and you close more cards yourself.
 3. You connect the tools you use: GitHub, GitLab, Linear, Jira, Plane, Slack, Missive and, on a Mac, WhatsApp.
 4. Dusk shows what you work on, sorted into groups. You rename, move or merge what is not right, and dismiss what is over.
-5. You turn on alerts in your browser and choose when they may come.
+5. You choose how Dusk alerts you in this browser, with or without a sound, and when.
 
 **Skip** leaves the rest for later. You find it again in **Settings** under **Run setup again**.
+
+Dusk shows your own threads and not those that agents open for each other. To T3, a script or an agent that types `t3 thread start` looks like you, so what it asks shows up too. [Which threads show up](docs/t3.md#which-threads-show-up) has the whole rule.
 
 [What Dusk can do](docs/features.md) goes through the screens.
 
@@ -86,7 +88,7 @@ Dusk has no server of its own and counts nothing about you. Something leaves you
 | T3 Code links other computers | Their threads come to Dusk and your replies go to them, directly or through T3 Connect. |
 | You connect a tool such as GitHub, Slack or Missive | Dusk asks that tool once or twice a minute what waits on you, and marks nothing as read. A message to a person leaves only after you confirm it. |
 | You open a thread on `app.t3.codes`, T3's page on the web | Its address holds the IDs of the computer and the thread, nothing from inside it. Dusk uses that page on a phone, where T3's app takes the thread from it, on a computer that does not reach your T3, or when you choose it. |
-| You pick a plan for tidying | Open questions, failed checks and conversations that wait on you go to that plan, with sender, channel, subject and day. When it cannot run, they go to another of your plans. To sort your work, the plan you picked also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, how much is open in each, and any context you add. |
+| You pick a plan for tidying | Open questions, failed checks and conversations that wait on you go to that plan, with sender, channel, subject and day. When it cannot run, they go to another of your plans. To sort your work, the plan you picked also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, the account, team or initiative behind them, how much is open in each, and any context you add. |
 | You turn on alerts | The title and the first words go to your phone or browser, encrypted, through the service its maker runs for alerts. |
 | You set dictation up | It fetches packages from PyPI and a speech model from Hugging Face. What you say stays here. |
 

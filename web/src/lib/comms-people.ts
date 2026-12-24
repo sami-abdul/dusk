@@ -1,4 +1,6 @@
 import {
+  commsDisplayName,
+  commsFullName,
   conversationsIn,
   countCommsPeople,
   findCommsPerson,
@@ -7,16 +9,18 @@ import {
   isPendingDraft,
   isPutAway,
   isWaitingOnOperator,
+  namesNobody,
   normalizeChannelGroup,
   type CommsChannelGroup,
   type CommsPerson,
   type CommsPersonConversation,
   type Grouped,
 } from '@dusk/shared';
+import { draftIdsOf } from '@dusk/shared/drafts';
 import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { typedSlotOf } from './draft-store';
-import type { CommsItem, CommsMessage, DashboardSnapshot } from './types';
+import type { CommsItem, CommsMessage, DashboardSnapshot, InboxCard } from './types';
 
 /**
  * What the Comms screen shows, worked out from the snapshot and nothing else: who is listed, in
@@ -46,33 +50,42 @@ export interface PeopleDirectory {
 }
 
 const flat = (value: string) => value.trim().replace(/\s+/g, ' ');
+const text = (value: unknown) => (typeof value === 'string' ? value : null);
 
 /**
- * Drafts with an open card in Needs you. A card names its draft by ID, or else by thread, contact,
- * channel and body, so two asks in one thread stay apart.
+ * Whether a card is about this draft. A card names its drafts by ID, or else one by thread, contact,
+ * channel and body, so two asks in one thread stay apart. With the ID the two may name the thread
+ * differently, as they do for a thread of a linked machine.
  */
+function isAbout(card: InboxCard, item: CommsItem): boolean {
+  const named = draftIdsOf(card.metadata);
+  if (named.length > 0) return named.includes(item.id);
+  if (card.threadId !== item.threadId) return false;
+  const contact = text(card.metadata?.draftContact) ?? card.sender ?? '';
+  if (flat(contact).toLowerCase() !== flat(item.contact).toLowerCase()) return false;
+  const channel = text(card.metadata?.draftChannel)?.trim().toLowerCase();
+  if (channel && channel !== item.channel.trim().toLowerCase()) return false;
+  const body = text(card.metadata?.draftBody) ?? text(card.metadata?.draftText);
+  if (body && flat(body) !== flat(item.fullText)) return false;
+  return !(item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId);
+}
+
+/** The drafts in Comms that a card asks a person to send, while they wait, in the order they were written. */
+export function draftsOfCard(card: InboxCard, comms: readonly CommsItem[]): CommsItem[] {
+  if (card.kind !== 'outbound_draft' || !card.threadId) return [];
+  const waiting = comms.filter((item) => isPendingDraft(item) && item.threadId && isAbout(card, item));
+  const named = draftIdsOf(card.metadata);
+  // Without an ID the first one that fits is meant
+  return named.length > 0 ? waiting.sort((a, b) => named.indexOf(a.id) - named.indexOf(b.id)) : waiting.slice(0, 1);
+}
+
+/** Drafts with an open card in Needs you. */
 export function draftsInNeedsYou(snapshot: Pick<DashboardSnapshot, 'cards' | 'comms'>): ReadonlySet<string> {
   const cards = snapshot.cards.filter((card) => card.status === 'open' && card.kind === 'outbound_draft' && card.threadId);
-  const found = new Set<string>();
-  if (cards.length === 0) return found;
-  const text = (value: unknown) => (typeof value === 'string' ? value : null);
-  for (const item of snapshot.comms) {
-    if (!isPendingDraft(item) || !item.threadId) continue;
-    const handled = cards.some((card) => {
-      if (card.threadId !== item.threadId) return false;
-      const linkedId = text(card.metadata?.commsId) ?? text(card.metadata?.draftId);
-      if (linkedId) return linkedId === item.id;
-      const contact = text(card.metadata?.draftContact) ?? card.sender ?? '';
-      if (flat(contact).toLowerCase() !== flat(item.contact).toLowerCase()) return false;
-      const channel = text(card.metadata?.draftChannel)?.trim().toLowerCase();
-      if (channel && channel !== item.channel.trim().toLowerCase()) return false;
-      const body = text(card.metadata?.draftBody) ?? text(card.metadata?.draftText);
-      if (body && flat(body) !== flat(item.fullText)) return false;
-      return !(item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId);
-    });
-    if (handled) found.add(item.id);
-  }
-  return found;
+  if (cards.length === 0) return new Set();
+  return new Set(snapshot.comms
+    .filter((item) => isPendingDraft(item) && item.threadId && cards.some((card) => isAbout(card, item)))
+    .map((item) => item.id));
 }
 
 /**
@@ -519,7 +532,8 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
     return {
       id: m.id,
       side: m.isOperator ? 'out' : 'in',
-      sender: m.isOperator ? 'You' : m.sender,
+      sender: m.isOperator ? 'You' : commsDisplayName(m.sender),
+      ...(m.knownBy === 'name' ? { signed: commsDisplayName(m.sender) } : {}),
       sentAt: m.sentAt,
       text: m.text,
       variant: comment ? 'note' : undefined,
@@ -587,6 +601,33 @@ export function threadMessages(thread: CommsThread): ChatMessage[] {
     if (body) placeByTime(messages, body);
   }
   return messages;
+}
+
+/** "Lee Park (Studio)" is Lee Park. Of a name with one word only the same word is one. */
+function isSameName(a: string, b: string): boolean {
+  const [one, other] = [commsFullName(a), commsFullName(b)];
+  return one || other ? one === other : a.toLowerCase() === b.toLowerCase();
+}
+
+/**
+ * Whether the messages on the left need a name: several people write there, or another one than the page names above.
+ * The record of a call is no message of somebody.
+ */
+export function needsNames(person: Pick<CommsPerson, 'kind' | 'name'>, { channelGroup }: Pick<CommsThread, 'channelGroup'>, messages: readonly ChatMessage[]): boolean {
+  if (channelGroup === 'Calls') return false;
+  const senders = [...new Set(messages.filter(({ side }) => side === 'in').map(({ sender }) => sender))];
+  return person.kind === 'group' || senders.length > 1 || senders.some((sender) => !namesNobody(sender) && !isSameName(sender, person.name));
+}
+
+/**
+ * The one name in a conversation that nobody answered, when no message shows it. The operator may
+ * have written there under a name that no tool knows as theirs.
+ */
+export function onlyWriter(person: Pick<CommsPerson, 'kind' | 'name'>, thread: CommsThread): string | null {
+  if (thread.channelGroup === 'Calls' || !thread.entries.some(({ item }) => item?.messages?.length)) return null;
+  const messages = threadMessages(thread);
+  if (messages.some(({ side }) => side !== 'in') || needsNames(person, thread, messages)) return null;
+  return namesNobody(messages[0].sender) ? null : messages[0].sender;
 }
 
 /** A reply that went out from this page. */

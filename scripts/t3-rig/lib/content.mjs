@@ -7,7 +7,8 @@ export const PROJECTS = { laptop: ['Website', 'Mobile app', 'Invoices'], studio:
 
 /**
  * What a rig starts with. `key` names a thread for the guide and the tests. `shows` is what Dusk has to
- * show of it: a `card`, the `thread` without one, or `nothing`.
+ * show of it: a `card`, the `thread` without one, or `nothing`. A person starts it, unless `by` names
+ * T3's `command` or another `agent`.
  */
 export const CONTENT = [
   {
@@ -66,14 +67,9 @@ export const CONTENT = [
     steps: [{ say: `The reminder is ready to send.${block('NEEDS YOU', 'Read the reminder and say if it can go out', 'it waits')}` }],
   },
   {
-    // The agent starts a thread and hands work to a subagent with T3's own tools.
+    // The agent hands work to a subagent with T3's own tool.
     key: 'parent', shows: 'thread', machine: 'studio', project: 'Data pipeline', title: 'Speed up the search', text: 'Speed up the search. Get help if you need it.',
     steps: [
-      {
-        tool: 't3_thread_launch',
-        input: { title: 'Measure the search on real pages', message: 'Measure the search on 200 pages and write down the times.' },
-        script: [{ say: `Half of the searches take over a second.${block('NEEDS YOU', 'Say if one second is fast enough', 'I aim for half a second')}` }],
-      },
       {
         tool: 'delegate_task',
         input: { task: 'Read the search code and list its slow parts.' },
@@ -81,6 +77,33 @@ export const CONTENT = [
       },
       { say: `The search reads its index once now. It takes a third of the time.${block('DONE', 'none', 'none')}` },
     ],
+  },
+  {
+    key: 'command-ask', by: 'command', shows: 'card', machine: 'laptop', project: 'Website', title: 'Check the words on the start page',
+    text: 'Check the words on the start page.',
+    steps: [{ say: `One word is used in two ways.${block('NEEDS YOU', 'Choose the word for the button: "Sign in" or "Log in"', '"Sign in"')}` }],
+  },
+  {
+    key: 'command-failed', by: 'command', shows: 'card', machine: 'studio', project: 'Data pipeline', title: 'Copy the orders to the archive',
+    text: 'Copy the orders of last year to the archive.',
+    steps: [{ say: 'Copying now.' }, { fail: 'The archive did not answer.' }],
+  },
+  {
+    // This one speaks to the agent that started it.
+    key: 'agent-ask', by: 'agent', shows: 'nothing', machine: 'studio', project: 'Data pipeline', title: 'Measure the search on real pages',
+    text: 'Measure the search on 200 pages and write down the times.',
+    steps: [{ say: `Half of the searches take over a second.${block('NEEDS YOU', 'Say if one second is fast enough', 'I aim for half a second')}` }],
+  },
+  {
+    // For these two T3 itself waits, and only a person can answer.
+    key: 'agent-question', by: 'agent', shows: 'card', machine: 'laptop', project: 'Mobile app', title: 'Try the app on an old phone',
+    text: 'Try the app on an old phone and note what is slow.',
+    steps: [{ ask: { question: 'Which phone should I try first?', options: ['The small one', 'The large one'] } }],
+  },
+  {
+    key: 'agent-approval', by: 'agent', shows: 'card', machine: 'studio', project: 'Docs', title: 'Delete the pages nobody reads', approvals: true,
+    text: 'Delete the pages nobody reads.',
+    steps: [{ say: 'Nobody opened these 14 pages this year.' }, { approve: { command: 'rm -r pages/unread' } }],
   },
   {
     key: 'office-ask', shows: 'card', machine: 'office', project: 'Backups', title: 'Sort the backups by date',

@@ -1,11 +1,12 @@
+import { asCut, CUT_MARK } from '@dusk/shared';
 import { act, useState, type ComponentProps, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatBubble, type ChatBubbleProps } from '@/components/chat/ChatBubble';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { OutgoingRows, type OutgoingRowsProps } from '@/components/chat/OutgoingRows';
+import { CardDrafts } from '@/components/comms/CardDrafts';
 import { PromptComposer, type PromptComposerProps } from '@/components/composer/PromptComposer';
-import { clearAllCardOutboxes, createQueuedMessageItem, markQueueItemFailed, setCardOutboxItems } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { AlertCard } from '@/components/inbox/AlertCard';
@@ -16,13 +17,16 @@ import * as toastModule from '@/components/liquid-glass/glass-toast';
 import { byAttr, byType, call, click, findAll, json, mount, press, stubWindow, target, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { InputMessage } from '@/components/ui/input-message';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
+import { draft as draftItem } from '@/lib/__tests__/comms-builders';
+import { groupCommsPeople } from '@/lib/comms';
+import { endDraft, heldDrafts, holdDraft, readHolds } from '@/lib/comms-held-drafts';
 import { clearAllScopedDrafts, sha256Hex } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { Source } from '@/lib/environments-api';
 import { T3State } from '@/lib/open-in-t3';
 import { arrived, noteShown, outgoing, take } from '@/lib/outgoing';
 import { startSending } from '@/lib/sending';
-import type { DashboardSnapshot, InboxCard, ThreadMessageItem } from '@/lib/types';
+import type { CommsItem, DashboardSnapshot, InboxCard, ThreadMessageItem } from '@/lib/types';
 import { t3State } from '@/lib/__tests__/t3-state';
 
 const ASK = 'The shop has two shades of blue.\n\nNEEDS YOU\nNeeds operator: Which blue do you want?\nDefault: the light one';
@@ -69,7 +73,6 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await unmountAll();
-  clearAllCardOutboxes();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -196,7 +199,7 @@ describe('the card of a paired machine', () => {
     expect(nowhere).not.toContain('Open in T3');
   });
 
-  it('leaves a draft in the words of its agent, with the box to answer it', () => {
+  it('leaves a draft that does not wait in Comms in the words of its agent, with the box to answer it', () => {
     const body = 'The answer is ready.\n\n**Draft for Dana Reyes, email**\nThursday works.\n\nNEEDS YOU\nNeeds operator: Send it to Dana Reyes.\nDefault: wait';
     const draft = { draftBody: 'Thursday works.', draftContact: 'Dana Reyes', draftChannel: 'email' };
     const html = markup(linkedCard({ kind: 'outbound_draft', body }, {}, draft));
@@ -204,6 +207,84 @@ describe('the card of a paired machine', () => {
     expect(html).not.toMatch(/data-draft-editor|data-draft-confirm|data-decision-panel/);
     expect(html).toContain('placeholder="Reply to Studio"');
     expect(markup({ ...linkedCard({ kind: 'outbound_draft', body }), metadata: draft })).toMatch(/data-draft-editor.*data-draft-confirm/s);
+  });
+
+  describe('that asks for a draft', () => {
+    const first = draftItem({ id: 'dana-draft', contact: 'Dana Reyes', threadId: '@studio/colours', text: 'Hi Dana, the shop is ready.' });
+    const second = { ...first, id: 'dana-second', fullText: 'Hi Dana, want to see the shop?' };
+    const drafted = (...drafts: CommsItem[]) => linkedCard({ kind: 'outbound_draft', askMessageId: 'message-draft', body: ['I wrote to Dana.',
+      ...drafts.map((one) => `**Draft for Dana Reyes, WhatsApp**\n\n${one.fullText}`), 'NEEDS YOU\nNeeds operator: Shall I send it?'].join('\n\n'),
+    }, {}, { draftId: drafts[0].id, draftBody: drafts[0].fullText, ...(drafts.length > 1 ? { draftIds: drafts.map(({ id }) => id) } : {}) });
+    const page = (card: InboxCard, comms: CommsItem[], t3?: ReturnType<typeof t3State>) =>
+      markup(card, { snapshot: { ...snapshotOf([card]), comms, people: groupCommsPeople(comms) } }, t3);
+    const fields = (html: string) => [...html.matchAll(/<textarea[^>]*data-draft-editor[^>]*>([^<]*)</g)].map((match) => match[1]);
+
+    it('has what Comms has for it, beside the box for an answer', () => {
+      const card = drafted(first);
+      const html = page(card, [first]);
+      expect(fields(html)).toEqual([first.fullText]);
+      for (const part of ['For Dana Reyes · WhatsApp', 'data-copy-draft', 'data-ask-changes', 'data-confirm-slider',
+        'placeholder="Ask the agent to revise the draft"']) expect(html).toContain(part);
+      expect(askOf(html)[0]).toContain('I wrote to Dana. NEEDS YOU Needs operator: Shall I send it?');
+      // Confirmed in another window, the draft of another card, or a card that is dealt with. The agent's words stay.
+      for (const [shown, comms] of [[card, [{ ...first, state: 'approved' }]], [card, [{ ...first, id: 'other-draft' }]], [{ ...card, status: 'done' }, [first]]]) {
+        const without = page(shown as InboxCard, comms as CommsItem[]);
+        expect(without).not.toContain('data-draft-composer');
+        expect(askOf(without)[0]).toContain(first.fullText);
+      }
+    });
+
+    it('has every draft of its message, as they were written, until each is dealt with, as the card of this computer has them', () => {
+      const card = drafted(first, second);
+      for (const shown of [card, { ...card, metadata: { ...card.metadata, environment: undefined } }]) {
+        const both = page(shown, [second, first]);
+        expect(fields(both)).toEqual([first.fullText, second.fullText]);
+        expect(both.match(/data-confirm-slider/g)).toHaveLength(2);
+        expect(both).toContain('aria-label="Draft 2 of 2"');
+        // The question stands above them once, without their words.
+        expect(both.split(first.fullText)).toHaveLength(2);
+        expect(askOf(both)[0]).toContain('I wrote to Dana.');
+        const last = page(shown, [second, { ...first, state: 'approved' }]);
+        expect(fields(last)).toEqual([second.fullText]);
+        expect(last).not.toContain('aria-label="Draft 1 of');
+      }
+    });
+
+    it('only shows what is known of a draft that is cut off, and leads to the rest, as the card of this computer does', () => {
+      const cut = { ...first, threadLink: 't3-thread://v2/studio/colours', fullText: asCut(first.fullText) };
+      const card = drafted(cut);
+      for (const shown of [card, { ...card, metadata: { ...card.metadata, environment: undefined } }]) {
+        const html = page(shown, [cut]);
+        const draft = html.slice(html.indexOf('data-draft-cut'));
+        expect(draft).toMatch(/Draft, cut off.*Open the thread in T3 to read and copy all of it\./s);
+        expect(draft).toMatch(new RegExp(`<p[^>]*>${first.fullText}</p>`));
+        expect(draft).toMatch(/href="https:\/\/app\.t3\.codes\/threads\/studio\/colours"[^>]*>.*Open thread/s);
+        expect(html).not.toContain(CUT_MARK);
+        expect(html).not.toMatch(/data-draft-editor|data-copy-draft|data-ask-changes|data-confirm-slider|data-draft-confirm/);
+        expect(html).toContain('<textarea');
+      }
+      // Beside a whole one, which can be sent.
+      const both = page(drafted(cut, second), [cut, second]);
+      expect([fields(both), both.match(/data-draft-cut/g), both.match(/data-confirm-slider/g)]).toMatchObject([[second.fullText], { length: 1 }, { length: 1 }]);
+      // None of its words are known: it is still there.
+      expect(page(drafted({ ...cut, fullText: CUT_MARK }), [{ ...cut, fullText: CUT_MARK }])).toContain('Draft, cut off');
+      // Where nothing opens the thread, it says on which computer the rest is.
+      stubWindow({ location: { search: '', hostname: '127.0.0.1' } });
+      const nowhere = page(card, [cut], t3State({ machines: {} }));
+      expect(words(nowhere.slice(nowhere.indexOf('data-draft-cut')))).toContain('It is in T3 on Studio.');
+      expect(nowhere).not.toContain('Open thread');
+    });
+
+    it('leaves a draft that was copied here to Comms, which asks whether it was sent once the card closed', async () => {
+      const card = drafted(first);
+      const { view } = await open(card, { snapshot: { ...snapshotOf([card]), comms: [first], people: groupCommsPeople([first]) } });
+      const drafts = findAll(view(), (el) => el.type === CardDrafts)[0].props as unknown as ComponentProps<typeof CardDrafts>;
+      await mount(() => CardDrafts(drafts));
+      expect(heldDrafts(readHolds())).toEqual([]);
+      holdDraft(first.id, { mayBeOut: true });
+      expect(heldDrafts(readHolds())).toMatchObject([{ item: first, person: { name: 'Dana Reyes' } }]);
+      endDraft(first.id);
+    });
   });
 
   it('says that its machine is out of reach, keeps what was read, and reads on once it is back', async () => {
@@ -345,20 +426,6 @@ describe('the card of a paired machine', () => {
     await page.show(linkedCard());
     expect(words(page.markup())).toContain('This conversation is too long to show from its beginning.');
     expect(page.markup()).toContain('Shade 16.');
-  });
-
-  it('sends a reply again that failed before the link brought the card, and leaves its words out of the box', async () => {
-    const reply = createQueuedMessageItem('card-1', {
-      text: 'The dark one.', outgoingText: 'The dark one.', expectedAskMessageId: 'message-ask' } as Parameters<typeof createQueuedMessageItem>[1]);
-    setCardOutboxItems('card-1', () => markQueueItemFailed([reply], reply.id, { message: 'T3 did not answer.', status: 503, timedOut: false }));
-    const buttons = async (card: InboxCard) => {
-      const html = (await open(card)).markup();
-      expect(words(html)).toContain('The dark one.');
-      return [...html.matchAll(/data-(retry|edit)-message/g)].map((match) => match[1]);
-    };
-    // The box of a linked card sends by itself. With the words in both, they could arrive twice.
-    expect(await buttons(linkedCard())).toEqual(['retry']);
-    expect(await buttons({ ...linkedCard(), metadata: {} })).toEqual(['retry', 'edit']);
   });
 
   it('says where replies are allowed when its machine can only be read', () => {
@@ -509,10 +576,10 @@ describe('an answer to the card of a paired machine', () => {
 
   type Page = Awaited<ReturnType<typeof open>>;
   /** Opens the card on a page that sends. */
-  const openPage = async (card: InboxCard) => {
+  const openPage = async (card: InboxCard, comms: CommsItem[] = []) => {
     now = card;
     stop = startSending(shown);
-    return open(card);
+    return open(card, { snapshot: { ...snapshotOf([card]), comms } });
   };
   const box = (page: Page) => byType(page.view(), PromptComposer) as unknown as PromptComposerProps;
   const write = (page: Page, text: string) => act(async () => box(page).reply.setNote(text));
@@ -573,6 +640,27 @@ describe('an answer to the card of a paired machine', () => {
     await page.show(half);
     expect(list().rows.map(({ answered }) => answered?.onItsWay)).toEqual([undefined, undefined]);
     expect(told.mock.calls).toEqual([['Answer sent to Studio', expect.objectContaining({ description: '1 item is still open on this card.' })]]);
+  });
+
+  it('lets nobody confirm a draft of its card until the agent has it, because that can close the card', async () => {
+    vi.spyOn(toastModule.toast, 'success').mockReturnValue('toast-1');
+    let arrives!: (response: Response) => void;
+    answer = () => new Promise((done) => { arrives = done; });
+    const draft = draftItem({ id: 'dana-draft', contact: 'Dana Reyes', threadId: '@studio/colours', text: 'Hi Dana, the shop is ready.' });
+    const card = linkedCard({ kind: 'outbound_draft' }, {}, { draftId: draft.id, draftBody: draft.fullText });
+    const page = await openPage(card, [draft]);
+    /** Whether the slider is off, and whether the draft says why. */
+    const held = () => {
+      const [, composer] = page.markup().split('data-draft-composer');
+      return [/data-confirm-slider[^>]*><[^>]* data-disabled/.test(composer), composer.includes('Your reply is on its way.')];
+    };
+    expect(held()).toEqual([false, false]);
+    await write(page, 'Say Friday.');
+    await press(page);
+    expect(held()).toEqual([true, true]);
+    await act(async () => arrives(taken(card)));
+    await settle();
+    expect(held()).toEqual([false, false]);
   });
 
   it('waits while its machine is away, and can be changed until it goes', async () => {

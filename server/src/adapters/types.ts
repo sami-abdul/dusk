@@ -64,10 +64,19 @@ export interface QuotaAdapter extends HostAdapter {
 
 // ---- Watch bridge ----
 
+/** The bridge's own status line, whether it says that the bridge runs, and when it said so. */
+export interface WatchStatus {
+  line: string;
+  running: boolean;
+  at: string;
+}
+
 export interface WatchAdapter extends HostAdapter {
   readonly capability: 'watch';
-  /** The bridge's own status line. `null` when the bridge is not installed. */
-  readStatus(): Promise<string | null>;
+  /** A line of a bridge that runs counts for five minutes. `null` when the bridge is not installed. */
+  readStatus(): Promise<WatchStatus | null>;
+  /** Somebody waits for what is so now, so the next line is a new one. */
+  forgetStatus(): void;
 }
 
 // ---- Local vault ----

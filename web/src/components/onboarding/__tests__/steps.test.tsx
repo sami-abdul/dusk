@@ -5,6 +5,7 @@ import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared
 import { OnThisPhone } from '@/components/access/HomeScreenSteps';
 import { PhoneCode } from '@/components/access/PhoneCode';
 import { onDevice } from '@/components/access/__tests__/browser';
+import { chooseAlerts } from '@/lib/alert-choice';
 import { ToolList } from '../../connectors/ToolRow';
 import { ToolScan } from '../../connectors/ToolScan';
 import type { Tools, ToolsApi } from '../../connectors/useTools';
@@ -485,13 +486,17 @@ describe('the last screen: alerts, quiet hours and mobile', () => {
     expect(screen.markup()).toContain('Alerts can arrive at any hour.');
   });
 
-  it('does not read as if alerts were on until a browser gets them', async () => {
+  it('does not read as if alerts were on until a browser gets them or was chosen for them', async () => {
     const waits = 'These choices count once alerts are on.';
     const none = await mountAlerts();
     expect(none.screen.markup()).toContain(waits);
     expect(byType(none.screen.view(), BrowserAlertsRow)).toMatchObject({ live: true, pushStatus: pushStatus() });
     const some = await mountAlerts({ pushStatus: pushStatus(1) });
     expect(some.screen.markup()).not.toContain(waits);
+    await act(async () => chooseAlerts('notices'));
+    expect(none.screen.markup()).not.toContain(waits);
+    await act(async () => chooseAlerts('off'));
+    expect(none.screen.markup()).toContain(waits);
   });
 
   it('opens the app, and shows saving and errors', async () => {

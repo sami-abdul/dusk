@@ -9,6 +9,7 @@ import { parseT3Approval } from '@/components/inbox/ApprovalRequestBanner';
 import { asksInT3 } from '@/components/inbox/T3Question';
 import { SectionLabel } from '@/components/SectionLabel';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { keysHere } from '@/lib/keys';
 import { spring } from '@/lib/springs';
 import type { InboxCard, TrackerItem } from '@/lib/types';
 
@@ -25,7 +26,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Anywhere',
     items: [
-      { keys: ['⌘K'], label: 'Search and commands' },
+      { keys: ['⌘K'], label: 'Search, and go to any place' },
       { keys: ['1', '2', '3', '4', '5'], label: 'Needs you, Workstreams, Comms, Health, Settings' },
       { keys: ['?'], label: 'Show or hide this list' },
       { keys: ['Esc'], label: 'Close a dialog, or leave Select mode' },
@@ -47,7 +48,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ['J', '↓'], label: 'Next workstream' },
       { keys: ['K', '↑'], label: 'Previous workstream' },
-      { keys: ['↵'], label: 'Show its tasks and pull requests' },
+      { keys: ['↵'], label: 'Show what needs you there' },
+      { keys: ['→', '←'], label: 'Show its tasks, or fold them' },
       { keys: ['C'], label: 'Write what it is about' },
       { keys: ['R'], label: 'Rename it' },
       { keys: ['P'], label: 'Pin it to the top' },
@@ -69,9 +71,9 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: 'Decisions',
     items: [
       { keys: ['1', '…', '9'], label: 'Pick a decision, on a card with two or more', needs: 'decide' },
-      { keys: ['D'], label: 'Stage approval', needs: 'decide' },
+      { keys: ['D'], label: 'Choose the first answer, such as the default', needs: 'decide' },
       { keys: ['O'], label: 'Override with your own answer', needs: 'decide' },
-      { keys: ['H'], label: 'Defer and keep the ask open', needs: 'decide' },
+      { keys: ['H'], label: 'Defer it, so the card stays open', needs: 'decide' },
       { keys: ['⇧D'], label: 'Use every safe default', needs: 'decide' },
       { keys: ['⌘↵'], label: 'Send the answers', needs: 'decide' },
     ],
@@ -79,7 +81,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Reply',
     items: [
-      { keys: ['R', '/'], label: 'Put the caret in the reply', needs: 'reply' },
+      { keys: ['R', '/'], label: 'Write a reply', needs: 'reply' },
       { keys: ['↵'], label: 'Send', needs: 'compose' },
       { keys: ['⇧↵'], label: 'New line', needs: 'compose' },
       { keys: ['↑'], label: 'Bring back your last reply', needs: 'compose' },
@@ -209,7 +211,7 @@ export function ShortcutsModal({ open, card, trackers, onClose }: {
                             <span className="text-[var(--ink-secondary)]">{item.label}</span>
                             <span className="flex shrink-0 items-center gap-1">
                               {item.keys.map((k) => (
-                                <Kbd key={k}>{k}</Kbd>
+                                <Kbd key={k}>{keysHere(k)}</Kbd>
                               ))}
                             </span>
                           </div>
