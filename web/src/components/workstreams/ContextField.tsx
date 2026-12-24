@@ -17,6 +17,8 @@ const NEARLY_FULL = WORK_CONTEXT_MAX - 200;
 const SAVED_MS = 2_500;
 /** The texts on their way to the server, also of a field that was closed since. One that opens meanwhile waits for its own. */
 const underWay = new Map<string, Promise<Sent>>();
+/** Tells the field that stands on the page of such a text, by the same key. */
+const joins = new Map<string, () => void>();
 
 interface Sent {
   /** Null when it was saved. */
@@ -157,18 +159,33 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
     underWay.set(own, turn);
     const sent = await turn;
     if (alive.current) settled(sent);
-    else if (sent.error) toast.error(`The context of “${name}” is not saved`, { description: 'Open it again. What you typed is still there.' });
+    // The field that took its place says so itself
+    else if (sent.error && !joins.has(own)) toast.error(`The context of “${name}” is not saved`, { description: 'Open it again. What you typed is still there.' });
   };
   // Closed and opened again while its text was on its way. What another one sent as it went is on its way only now.
   useEffect(() => {
-    const turn = underWay.get(own);
-    if (!turn) return;
     let here = true;
-    setState('saving');
-    void turn.then((sent) => {
-      if (here) settled(sent);
-    });
-    return () => { here = false; };
+    const join = () => {
+      const turn = underWay.get(own);
+      if (!turn) return;
+      // The one before it may have been typed in after this one was drawn
+      const typed = typedContext(kind, id);
+      if (typed) {
+        setText(typed.text);
+        setWas(typed.was);
+        setWriting(true);
+      }
+      setState('saving');
+      void turn.then((sent) => {
+        if (here) settled(sent);
+      });
+    };
+    join();
+    joins.set(own, join);
+    return () => {
+      here = false;
+      if (joins.get(own) === join) joins.delete(own);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -178,7 +195,11 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
   unsent.current = writing && state === 'typing' && (text.trim() || null) !== was;
   // A press on Undo in a note takes the field away while the person is still in it
   useEffect(() => () => {
-    if (unsent.current) void latest.current();
+    if (!unsent.current) return;
+    void latest.current();
+    // As a window gets wide, the next one stands beside the list before this one has slid away
+    joins.get(own)?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
     if (!writing) return;
@@ -222,7 +243,9 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
           onChange={(event) => {
             setText(event.target.value);
             setState('typing');
-            keepTypedContext(kind, id, { text: event.target.value, was });
+            // Typed back to what stands there, nothing is left to save. While a text is on its way, that is an answer to it.
+            if ((event.target.value.trim() || null) === was && !underWay.has(own)) forgetTypedContext(kind, id);
+            else keepTypedContext(kind, id, { text: event.target.value, was });
           }}
           onBlur={() => {
             // Leaving it a second time does not answer the question that stands under it

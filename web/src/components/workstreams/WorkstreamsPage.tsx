@@ -6,17 +6,18 @@ import { flushSync } from 'react-dom';
 import { ChevronLeft, ListChecks, Plug, RefreshCw, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CenterState } from '@/components/center-state';
-import { Button } from '@/components/comms/controls';
+import { Button, useFingers } from '@/components/comms/controls';
 import { useCommsLayout } from '@/components/comms/useCommsLayout';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import type { Point } from '@/hooks/useHold';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
+import { isTypingTarget } from '@/lib/key-scope';
 import { spring } from '@/lib/springs';
-import type { ContextVisibilityEntry, DismissedWorkstream, FoundWorkstream, WorkGroup, WorkstreamsAnswer } from '@/lib/types';
+import type { ContextVisibilityEntry, DismissedWorkstream, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamsAnswer } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import {
-  describeWork, dismissWork, hideGroup, mergeWork, moveWork, moveWorkToNewGroup, pinWork, renameWork, restoreWork, type WorkChange,
+  describeWork, dismissWork, hideGroup, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import { WORK_TABS, countWork, firstToShow, listWork, pickedGroup, rowsInOrder, shownWork, type WorkTab } from '@/lib/workstreams-list';
 import { counted, lookingWords } from '@/lib/workstreams-words';
@@ -34,6 +35,7 @@ import type { Commit, FoundWork } from './useFoundWork';
 import { useWorkBack } from './useWorkBack';
 import { useWorkChanges } from './useWorkChanges';
 import { useWorkDetails, type Chosen } from './useWorkDetails';
+import { useWorkDrag } from './useWorkDrag';
 import { useWorkKeys, type WorkLetter } from './useWorkKeys';
 import './work.css';
 
@@ -197,12 +199,14 @@ export function WorkstreamsPage({
   // ---- Nothing moves under the mouse ----
   const holding = useRef(0);
   const letGo = useRef(() => {});
+  /** The line under what is dragged. */
+  const underDrag = useRef<HTMLElement | null>(null);
   useIsoLayoutEffect(() => {
     commit.current = (change) => {
       const list = listRef.current;
       const edge = list?.getBoundingClientRect().top ?? 0;
       // The line under the mouse, or else the first one in sight once somebody has scrolled
-      const line = list && (list.querySelector<HTMLElement>(UNDER_MOUSE)
+      const line = list && (underDrag.current ?? list.querySelector<HTMLElement>(UNDER_MOUSE)
         ?? (list.scrollTop > 0 ? [...list.querySelectorAll<HTMLElement>(LINES)].find((el) => el.getBoundingClientRect().bottom > edge) : null));
       const before = line?.getBoundingClientRect().top;
       const focused = document.activeElement;
@@ -370,7 +374,7 @@ export function WorkstreamsPage({
   /** Gives the focus back to where the menu came from. */
   const focusBack = useRef<(() => void) | null>(null);
   const panelDots = () => document.querySelector<HTMLElement>('[data-work-dots="panel"]');
-  const openMenu = (one: Chosen, at: HTMLElement | Point, more: Partial<Pick<OpenMenu, 'page' | 'from' | 'end'>> = {}) => {
+  const openMenu = (one: Chosen, at: HTMLElement | Point, more: Partial<Pick<OpenMenu, 'page' | 'from' | 'end' | 'place'>> = {}) => {
     const button = at instanceof HTMLElement ? at : null;
     const { left: x, top, width, height } = button?.getBoundingClientRect() ?? new DOMRect((at as Point).x, (at as Point).y);
     focusBack.current = () => (more.from === 'panel' && button ? button.focus({ preventScroll: true }) : focusLine(listRef.current, one));
@@ -455,7 +459,39 @@ export function WorkstreamsPage({
     });
   };
 
-  const act = ({ kind, id, from }: OpenMenu, what: WorkAct) => {
+  const bring = (place: WorkPlace, into: FoundWorkstream) => {
+    void changes.make(movePlaceInto(place, into));
+    // Its line has left the panel, and the focus with it
+    if (document.activeElement === document.body) panelDots()?.focus({ preventScroll: true });
+  };
+  /** A repository or project becomes a workstream, under a name that can be typed at once. */
+  const apart = (own: FoundWorkstream, place: WorkPlace) => {
+    const into = groupOf(own.groupId);
+    if (!into) return;
+    const { undone } = goingTo(null, null);
+    /** Until the new one is there the page goes nowhere, so one that is refused has nowhere to come back from. */
+    let there = false;
+    const change = placeAlone(place, into, answer.workstreams.filter(({ groupId }) => groupId === into.id), (id) => {
+      // Whoever went on meanwhile, or types something, stays where they are
+      if (!same(latest.current.current, { kind: 'work', id: own.id }) || isTypingTarget(document.activeElement)) return;
+      const made: Chosen = { kind: 'work', id };
+      there = true;
+      setChosen(made);
+      requestAnimationFrame(() => startNaming(made, 'row'));
+    });
+    void changes.make({
+      ...change,
+      arrived: (changed) => {
+        change.arrived?.(changed);
+        // Among the quiet ones it would stand behind their line
+        if (there && changed.workstreams.some(({ id, standing }) => id === changed.made && standing === 'quiet')) setQuiet((now) => new Set(now).add(into.id));
+      },
+      undone: () => {
+        if (there) undone?.();
+      },
+    });
+  };
+  const act = ({ kind, id, from }: Pick<OpenMenu, 'kind' | 'id' | 'from'>, what: WorkAct) => {
     const one: Chosen = { kind, id };
     if (what.do === 'rename') return startNaming(one, from);
     if (what.do === 'context') return write(one);
@@ -482,7 +518,10 @@ export function WorkstreamsPage({
     } else if (what.do === 'dismiss') {
       const into = what.how.why === 'duplicate' ? workOf(what.how.of) : undefined;
       leave(own, dismissWork(own, what.how, into, new Date(nowMs).toISOString()));
-    }
+    } else if (what.do === 'place') {
+      const into = workOf(what.into);
+      if (into) bring(what.place, into);
+    } else if (what.do === 'alone') apart(own, what.place);
   };
   /** A letter for the chosen one. The menus that it opens hang from its line. */
   const letter = (what: WorkLetter): boolean => {
@@ -519,6 +558,18 @@ export function WorkstreamsPage({
     change: letter,
     undo: changes.undo,
   });
+  const drags = !useFingers();
+  const placeOf = (id: string) => panelRow?.places.find((place) => place.id === id);
+  const onDragStart = useWorkDrag({
+    nameOf: ({ kind, id }) => (kind === 'work' ? workOf(id) : placeOf(id))?.name,
+    // A pinned one keeps its group, so nothing can be put among the pinned ones
+    takes: ({ kind, id }, target) => (kind === 'place' ? target !== panelRow?.id : target !== workOf(id)?.groupId && groupOf(target) !== undefined),
+    onDrop: ({ kind, id }, target) => {
+      const place = kind === 'place' ? placeOf(id) : undefined;
+      if (kind === 'work') act({ kind, id, from: 'row' }, { do: 'move', groupId: target });
+      else if (place && panelRow) act({ kind: 'work', id: panelRow.id, from: 'panel' }, { do: 'place', place, into: target });
+    },
+  }, underDrag);
   // One in a hidden group is not in the list
   const everyRow = useMemo(() => shownWork(answer).rows, [answer]);
   useWorkBack(everyRow, nowMs);
@@ -566,6 +617,9 @@ export function WorkstreamsPage({
       onRetry={() => ask({ kind: 'work', id: panelRow.id })}
       nowMs={nowMs}
       onOpenCard={onOpenCard}
+      onPlaceMenu={(button, place) => openMenu({ kind: 'work', id: panelRow.id }, button, { from: 'panel', place, page: place ? 'place' : 'add', end: place !== undefined })}
+      heldPlace={menu?.from === 'panel' ? menu.place : null}
+      drags={drags}
       page={phone}
     />
   );
@@ -646,7 +700,7 @@ export function WorkstreamsPage({
   );
 
   return (
-    <div data-work-page className="relative flex h-full min-h-0 flex-col overflow-clip">
+    <div data-work-page className="relative flex h-full min-h-0 flex-col overflow-clip" onDragStart={onDragStart}>
       <WorkTitleBar
         tab={tab}
         counts={counts}
@@ -718,6 +772,7 @@ export function WorkstreamsPage({
               hoverRef={hoverRef}
               held={menu?.from === 'row' ? menu : null}
               naming={naming?.from === 'row' ? naming : null}
+              drags={drags}
               onMenu={onMenu}
               onNamed={onNamed}
               typedName={typedName}
@@ -788,7 +843,7 @@ export function WorkstreamsPage({
                   {title}
                 </header>
               ) : (
-                <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" className="absolute top-2.5 right-2.5 z-10" onClick={() => closeSide()}><X /></Button>
+                <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" className="absolute top-2.5 right-2.5 z-20 bg-[var(--surface)]" onClick={() => closeSide()}><X /></Button>
               )}
               <div key={current ? `${current.kind}:${current.id}` : 'none'} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5 max-md:pt-1">{panel}</div>
             </motion.aside>

@@ -186,8 +186,47 @@ it('saves what the person was still typing when the field goes away', async () =
   await view.again(field({ value: 'Half a sent' }), 'over the page');
   expect([shown(), typedContext('work', 'shop')]).toEqual(['written', null]);
 
-  // A field that nothing was typed in sends nothing
+  // A field that says what it said before sends nothing, and keeps nothing as unsaved
   await press(button('Edit context'));
+  await type('Half a sentence');
+  await type('Half a sent');
+  expect(typedContext('work', 'shop')).toBeNull();
   await view.unmount();
   expect(onSave).toHaveBeenCalledTimes(1);
+});
+
+it('says that it is saved when the field before it leaves the page only later', async () => {
+  const answers: ((error: unknown) => void)[] = [];
+  onSave.mockImplementation(() => new Promise((done) => { answers.push(done); }));
+  await press(button('Add context'));
+  await type('Half a sent');
+  // As a window gets wide, the panel slides away while the one beside the list is there already
+  const before = view;
+  view = await mount(field());
+  expect(find(view.now(), (props) => props.role === 'alert')).toBeTruthy();
+  await before.unmount();
+  expect(onSave.mock.calls).toEqual([['Half a sent', null]]);
+  expect(find(view.now(), (props) => props.role === 'alert')).toBeNull();
+  await act(async () => answers[0](null));
+  await view.again(field({ value: 'Half a sent' }));
+  expect([shown(), typedContext('work', 'shop')]).toEqual(['written', null]);
+});
+
+it('shows the last words of the field before it when these could not be saved', async () => {
+  const answers: ((error: unknown) => void)[] = [];
+  onSave.mockImplementation(() => new Promise((done) => { answers.push(done); }));
+  await press(button('Add context'));
+  await type('Half');
+  const before = view;
+  view = await mount(field());
+  // Typed while the panel slides away, after the one beside the list was drawn
+  await press(withData(before.now(), 'data-work-context-field'), 'onChange', { target: { value: 'Half a sentence' } });
+  expect(textarea()?.value).toBe('Half');
+  await before.unmount();
+  expect(onSave.mock.calls).toEqual([['Half a sentence', null]]);
+  await act(async () => answers[0](new ApiError('The server does not answer.', 502)));
+  expect([textarea()?.value, find(view.now(), (props) => props.role === 'alert') !== null]).toEqual(['Half a sentence', true]);
+  onSave.mockResolvedValue(null);
+  await press(button('Save it'));
+  expect(onSave.mock.calls.at(-1)).toEqual(['Half a sentence', null]);
 });

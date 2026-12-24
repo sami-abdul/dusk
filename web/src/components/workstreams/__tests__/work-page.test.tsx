@@ -206,6 +206,7 @@ describe('the panel', () => {
   it('shows no place where there is none, and says the last move once', () => {
     const html = text(panelOf({ row: some.workstreams[4] }));
     expect(html).not.toContain('Where it lives');
+    expect(html).not.toContain('Add a repository');
     expect(html.match(/Last moved/g)).toHaveLength(1);
   });
 
@@ -216,6 +217,14 @@ describe('the panel', () => {
     expect(html.indexOf('northwind/shop-web')).toBeLessThan(html.indexOf('Project 0'));
     expect(text(html)).toContain('|Show all 16|');
     expect(text(html)).toContain('|Project 0|Tasks that start with “Shop:”|');
+  });
+
+  it('has a menu for each place, and one to add another also where there is none', () => {
+    const html = panelOf({ row: shop, onPlaceMenu: nothing, heldPlace: 'shop-place', drags: true });
+    expect(html).toMatch(/data-work-place-line="shop-place" data-work-held="" draggable="true"/);
+    expect(html).toContain('aria-label="Change northwind/shop"');
+    expect(text(html)).toContain('|Add a repository or project|');
+    expect(text(panelOf({ row: some.workstreams[4], onPlaceMenu: nothing }))).toContain('|Add a repository or project|');
   });
 
   it('opens no link that is not one to a web page', () => {

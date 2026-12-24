@@ -1,6 +1,7 @@
-import { BRAND, WORKSTREAM_STANDINGS } from '@dusk/shared';
-import { changeWorkGroup, changeWorkstream, dismissWorkstream, mergeWorkstream, restoreWorkstream } from './found-workstreams-api';
-import type { DismissedWorkstream, FoundWorkstream, WorkGroup, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged } from './types';
+import { BRAND, WORK_NAME_MAX, WORKSTREAM_STANDINGS } from '@dusk/shared';
+import { capital } from './comms-words';
+import { changeWorkGroup, changeWorkstream, dismissWorkstream, mergeWorkstream, movePlace, restoreWorkstream } from './found-workstreams-api';
+import type { DismissedWorkstream, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged } from './types';
 import { GOES_ON } from './workstreams-words';
 
 /** What a person changes in their work. No screen. */
@@ -47,7 +48,7 @@ function joined(row: FoundWorkstream, gone: FoundWorkstream): FoundWorkstream {
       tasks: row.counts.tasks + gone.counts.tasks,
       pullRequests: row.counts.pullRequests + gone.counts.pullRequests,
     },
-    places: [...row.places, ...gone.places],
+    places: [...row.places, ...gone.places.filter(({ id }) => !row.places.some((one) => one.id === id))],
     movedAt: later(row.movedAt, gone.movedAt),
   };
 }
@@ -70,6 +71,20 @@ export const dismissed = (id: string, how: WorkstreamDismiss, at: string): WorkE
 };
 
 export const restored = (id: string): WorkEdit => (answer) => ({ ...answer, dismissed: answer.dismissed.filter((one) => one.id !== id) });
+
+/** A place that several workstreams share then belongs to this one alone. A part of a project stays a part of it. */
+export const placedIn = (place: WorkPlace, into: string): WorkEdit => (answer) => {
+  if (!answer.workstreams.some(({ id }) => id === into)) return answer;
+  const alone = { ...place, shared: place.part !== null && place.shared };
+  return {
+    ...answer,
+    workstreams: answer.workstreams.map((row) => {
+      const has = row.places.some(({ id }) => id === place.id);
+      if (row.id !== into) return has ? { ...row, places: row.places.filter(({ id }) => id !== place.id) } : row;
+      return { ...row, places: has ? row.places.map((one) => (one.id === place.id ? alone : one)) : [...row.places, alone] };
+    }),
+  };
+};
 
 // ---- What goes to the server, and what the page says about it ----
 
@@ -131,6 +146,44 @@ export const moveWork = (own: FoundWorkstream, to: Pick<WorkGroup, 'id' | 'name'
   said: { title: `“${own.name}” moved to ${to.name}` },
   refused: `“${own.name}” could not be moved`,
 });
+
+/** What the panel calls a place: the name, or the part of a project that belongs here. */
+export const placeName = ({ name, part }: WorkPlace) => (part?.text ? `“${part.text}” in ${name}` : name);
+
+export const movePlaceInto = (place: WorkPlace, into: Pick<FoundWorkstream, 'id' | 'name'>): WorkChange => ({
+  send: () => movePlace(place.id, { workstreamId: into.id }),
+  edit: placedIn(place, into.id),
+  said: { title: `${placeName(place)} belongs to “${into.name}” now` },
+  refused: `${placeName(place)} could not be moved`,
+});
+
+/** What a person might call the work in a place: "Shop web" for "northwind/shop-web". They can type another name at once. */
+export const nameOfPlace = ({ kind, name, part }: WorkPlace): string =>
+  // Only a repository has its owner before the stroke. A project can be called "Web/Android app".
+  capital((part?.text ?? (kind === 'repository' ? name.split('/').at(-1)! : name)).replace(/[-_.\s]+/g, ' ').trim() || name).slice(0, WORK_NAME_MAX);
+
+/** No two in a group have the same name, so that one gets a number. */
+function freeName(name: string, others: readonly Pick<FoundWorkstream, 'name'>[]): string {
+  const taken = new Set(others.map((one) => one.name.trim().toLowerCase()));
+  let free = name;
+  for (let count = 2; taken.has(free.toLowerCase()); count++) free = `${name.slice(0, WORK_NAME_MAX - `${count}`.length - 1)} ${count}`;
+  return free;
+}
+
+/** `others` are those of the group that it goes to. The ID of the new one comes with the server's answer, so nothing shows before it. */
+export const placeAlone = (
+  place: WorkPlace, { id, name }: Pick<WorkGroup, 'id' | 'name'>, others: readonly Pick<FoundWorkstream, 'name'>[], onMade: (id: string) => void,
+): WorkChange => {
+  const newName = freeName(nameOfPlace(place), others);
+  return {
+    send: () => movePlace(place.id, isNewGroup(id) ? { newName, newGroup: name } : { newName, groupId: id }),
+    said: { title: `“${newName}” is a workstream of its own now` },
+    refused: `${placeName(place)} could not become a workstream of its own`,
+    arrived: ({ made }) => {
+      if (made) onMade(made);
+    },
+  };
+};
 
 const partOf = (own: string, into: string) => ({ title: `“${own}” is part of “${into}” now` });
 
