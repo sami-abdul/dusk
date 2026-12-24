@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { BRAND } from '@dusk/shared';
 import { CUT_SHORT_WORDS, missingWords } from '../connectors/sign-in/words.js';
+import { list, rec } from '../linked-accounts/ask.js';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
 import { readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard, trackerDisconnected } from './tracker-credentials.js';
 import {
@@ -113,6 +114,8 @@ export interface TrackerReadResult {
   incomplete?: boolean;
   /** The same for a list that did not come whole, as when it changed while it was read. */
   cutShort?: boolean;
+  /** Stored rows this read did settle, whatever else is missing: filed, finished at the service, or of no workspace. */
+  settled?: ReadonlySet<string>;
   /** Which account the read used, stored with its items so a later change goes out only for it. */
   account?: string;
   /** What to do about `error`, when it is not a key to check. */
@@ -136,9 +139,12 @@ class BadAnswer extends Error {
 const endsRead = (err: unknown) =>
   err instanceof TrackerAccessChangedError || (err instanceof BadAnswer && (err.status === 401 || err.status === 403));
 
-/** Why one part could not be read. A service's or the network's own words could read as an alert in Health. */
+/**
+ * Why one part could not be read. A service's or the network's own words could read as an alert in
+ * Health. An alert waits while no tool answers, and knows that by "did not answer".
+ */
 const whyUnread = (err: unknown): string =>
-  err instanceof BadAnswer || err instanceof SyntaxError ? (err instanceof BadAnswer && err.status ? `HTTP ${err.status}` : 'malformed') : 'no answer';
+  err instanceof BadAnswer || err instanceof SyntaxError ? (err instanceof BadAnswer && err.status ? `HTTP ${err.status}` : 'malformed') : 'did not answer';
 
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
 /** A team, a project or the like, as the workspace rule reads it. */
@@ -246,6 +252,19 @@ interface LinearNode {
   project: (TrackerEntity & { initiatives?: LinearConnection<TrackerEntity> }) | null;
 }
 
+/**
+ * Linear can send its lists and an error beside them, whose path says what it is about. When that is
+ * one issue, all but its ID goes, so it counts as odd and never as an issue without a project. False
+ * for an error about anything else.
+ */
+function dropOddIssue(data: unknown, path: unknown): boolean {
+  const [name, key, index] = list(path);
+  const nodes = rec(rec(data)[String(name)]).nodes;
+  if (key !== 'nodes' || typeof index !== 'number' || !Array.isArray(nodes) || !(index in nodes)) return false;
+  nodes[index] = { id: rec(nodes[index]).id };
+  return true;
+}
+
 /** Whether an issue came with all that a stored row needs, and says whose it is and where it belongs. */
 const isLinearIssue = ({ identifier, title, dueDate, updatedAt, state, assignee, team, project }: LinearNode): boolean =>
   [identifier, title, updatedAt, state?.name, state?.type].every((value) => typeof value === 'string') &&
@@ -332,8 +351,9 @@ export async function collectLinearTrackers(
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) throw new BadAnswer(`Linear HTTP ${res.status}`, res.status);
-    const json = (await res.json()) as { data?: T; errors?: { message?: unknown }[] } | null;
-    if (json?.errors?.length) throw new BadAnswer(String(json.errors[0]?.message ?? 'Linear refused the query'));
+    const json = (await res.json()) as { data?: T; errors?: unknown } | null;
+    const error = list(json?.errors).map(rec).find(({ path }) => !dropOddIssue(json?.data, path));
+    if (error) throw new BadAnswer(String(error.message ?? 'Linear refused the query'));
     if (!json?.data) throw new BadAnswer('Linear response malformed');
     return json.data;
   }
@@ -487,8 +507,8 @@ export async function collectLinearTrackers(
       items, error: null, keepIds, account,
       incomplete: unnamed > 0,
       cutShort: cutShort || failed !== null,
-      // What did not come stays as it was for as long as it does not come.
-      keeps: failed === null ? undefined : (row) => row.account === account,
+      // What did not come stays as it was for as long as it does not come, also right after a new key.
+      keeps: failed === null ? undefined : () => true,
       note: missingWords(keepIds.length + unnamed, 'open issue') ?? undefined,
       unread: failed ?? undefined,
     };
@@ -548,7 +568,7 @@ export async function collectPlaneTrackers(
   const guard = trackerAccessGuard(config, 'plane', { fromFile: Boolean(access.fileKey), key: access.fileKey, generation: access.fileKey ? undefined : linked?.generation });
   const account = planeAccount(config, access, linked);
   try {
-    const result = await readPlane(config, access, stoppable(guard.fetch, signal), account);
+    const result = await readPlane(config, access, stoppable(guard.fetch, signal));
     guard.check();
     return { ...result, account };
   } catch (err) {
@@ -557,7 +577,8 @@ export async function collectPlaneTrackers(
   }
 }
 
-type PlaneProject = TrackerEntity & { identifier: string };
+/** `is_member` is missing on older servers. */
+type PlaneProject = TrackerEntity & { identifier: string; is_member?: unknown };
 interface PlaneState { id: string; name: string; group: string }
 type PlaneModuleRef = string | TrackerEntity;
 interface PlaneIssue {
@@ -587,16 +608,15 @@ const isPlaneIssue = ({ name, sequence_id: number, target_date: day, assignees, 
   typeof name === 'string' && (typeof number === 'number' || isText(number)) && (day == null || typeof day === 'string') &&
   (assignees == null || (Array.isArray(assignees) && assignees.every(planeRef))) && (state == null || planeRef(state) !== null);
 
-/** One paged list of Plane: the rows that came, and why the rest did not. */
-interface PlaneList<T> { rows: T[]; error: string | null; status: number | null }
+/** One paged list of Plane: the rows that came, and why the rest did not. `longer`: it goes on after the last page that is read. */
+interface PlaneList<T> { rows: T[]; error: string | null; status: number | null; longer?: boolean }
 
 const listNames = new Intl.ListFormat('en-GB', { type: 'conjunction' });
 
 async function readPlane(
   config: RuntimeConfig,
   access: { baseUrl: string; workspace: string; headers: Record<string, string>; linkedKey: boolean },
-  fetch: typeof globalThis.fetch,
-  account: string
+  fetch: typeof globalThis.fetch
 ): Promise<TrackerReadResult> {
   const { baseUrl: planeBaseUrl, workspace: planeWorkspace, headers: accessHeaders, linkedKey } = access;
 
@@ -652,7 +672,7 @@ async function readPlane(
       }
       if (!next) return { rows, error: null, status: null };
     }
-    return { rows, error: 'pagination incomplete', status: null };
+    return { rows, error: 'pagination incomplete', status: null, longer: true };
   }
 
   /** Why a part of a project did not come. A project may refuse what the key may read elsewhere, which is no refused key. */
@@ -711,7 +731,7 @@ async function readPlane(
   }
 
   try {
-    const listed = await readAll<(Partial<PlaneProject> & { is_member?: unknown }) | null>('projects');
+    const listed = await readAll<Partial<PlaneProject> | null>('projects');
     if (listed.error && listed.rows.length === 0) throw new BadAnswer(`Plane projects ${listed.error}`);
     const projects = new Map<string, PlaneProject>();
     /** Projects of others. Plane lists public ones to everyone, and what is in them to their members only. */
@@ -781,11 +801,12 @@ async function readPlane(
           redirect: 'error',
           signal: AbortSignal.timeout(8000),
         });
+        // Plane does not show the members to a guest. A guest's own key still says whose it is.
         if (memRes.status === 403 && keyOwnerId) {
-          // Plane does not show the members to a guest. A guest's own key still says whose it is.
           membersMap.set(keyOwnerId, keyOwnerName);
           break;
         }
+        if (memRes.status === 403 && keyOwnerError) return { items: [], error: `Plane users/me unavailable (${keyOwnerError})` };
         if (!memRes.ok) {
           return { items: [], error: `Plane members HTTP ${memRes.status}` };
         }
@@ -874,9 +895,10 @@ async function readPlane(
     const items: OwnedTrackerItem[] = [];
     const keepIds: string[] = [];
     let unnamed = 0;
-    /** Stored IDs this read settled: filed, closed at Plane, or of no workspace. */
+    /** A project holds more than is read of it. As with every such list, what is missing stays for a while only. */
+    let cutShort = false;
     const settled = new Set<string>();
-    /** Projects that refuse the key. The person is not in them, as long as the key works elsewhere. */
+    /** Projects that refuse the key and do not say whether the person is in them. */
     const refusing: PlaneProject[] = [];
 
     // A project no workspace could own is not read, as in the Workstreams view.
@@ -890,7 +912,8 @@ async function readPlane(
       }
       const states = await readAll<unknown>(`${route}/states`);
       if (states.status === 403) {
-        refusing.push(proj);
+        if (proj.is_member === true) miss('refused');
+        else refusing.push(proj);
         continue;
       }
       // Without every state, a closed item could pass for an open one.
@@ -903,7 +926,8 @@ async function readPlane(
 
       // The items on the pages that came count, also when a later page (of up to 10 x 100) does not.
       const issues = await readAll<PlaneIssue | null>(`${route}/issues`);
-      if (issues.error) miss(`issues ${reason(issues)}`);
+      if (issues.longer) cutShort = true;
+      else if (issues.error) miss(`issues ${reason(issues)}`);
       const openIssues: PlaneIssue[] = [];
       for (const iss of issues.rows) {
         if (!isText(iss?.id)) unnamed++;
@@ -967,8 +991,10 @@ async function readPlane(
         });
       }
     }
-    // Some servers refuse a key that no longer works in the same way, and then every row has to stay.
-    if (refusing.length > 0 && (await readAll('projects')).error) {
+    // The person is not in those, as long as the key reads another project and still the list. A server
+    // can refuse a key that no longer works in the same way, and then every row has to stay.
+    const readOne = wanted.some((proj) => !lost.has(proj.id) && !refusing.includes(proj));
+    if (refusing.length > 0 && (!readOne || (await readAll('projects')).error)) {
       for (const proj of refusing) lost.set(proj.id, `${proj.identifier} refused`);
     }
 
@@ -983,15 +1009,15 @@ async function readPlane(
       missingWords(keepIds.length + unnamed, 'open issue'),
       names.length > 0 ? `${BRAND.name} could not read all of ${listNames.format(shown)}.` : null,
       missingWords(oddProjects, 'project'),
-      listed.error ? CUT_SHORT_WORDS : null,
+      listed.error && !cutShort ? CUT_SHORT_WORDS : null,
     ].filter((words) => words !== null).join(' ');
     return {
-      items, error: null, keepIds, unread,
+      items, error: null, keepIds, unread, cutShort, settled,
       incomplete: unnamed > 0,
-      keeps: ({ id, account: readWith }) => {
+      // Also right after a new key: a part that did not come says nothing about the rows it had before.
+      keeps: ({ id }) => {
         const project = id.split(':')[1];
-        return readWith === account && !settled.has(id) &&
-          (lost.has(project) || (!allKnown && !projects.has(project) && !foreign.has(project)));
+        return !settled.has(id) && (lost.has(project) || (!allKnown && !projects.has(project) && !foreign.has(project)));
       },
       note: note || undefined,
     };

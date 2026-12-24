@@ -190,14 +190,14 @@ describe('a connected tool that does not answer', () => {
 
   it('is no alert while no tool answers, because then the computer has no network', async () => {
     bench = await accountsBench();
-    const tools = ['github', 'linear', 'gitlab'] as const;
+    const tools = ['github', 'linear', 'gitlab', 'plane'] as const;
     for (const id of tools) await bench.connect(id);
     await readsFor(0);
     answers(tools);
     await readsFor(40);
     expect(bench.openCards()).toEqual([]);
     // The network is back, and one of them stays away.
-    for (const id of ['linear', 'gitlab'] as const) bench.services.services[id].instead = undefined;
+    for (const id of tools.slice(1)) bench.services.services[id].instead = undefined;
     await readsFor(24);
     expect(bench.openCards()).toEqual(['Nothing new from GitHub for a while']);
   });

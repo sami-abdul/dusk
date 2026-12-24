@@ -131,7 +131,8 @@ export class FakeServices {
     scopes: new Set(['channels:read', 'channels:history', 'im:read', 'im:history', 'users:read', 'mpim:read', 'mpim:history']),
     channels: [] as SlackChannel[],
   };
-  missive = { conversations: [] as (Row & { message: Row })[] };
+  /** Each with its newest message, and with those before it when a test needs them. */
+  missive = { conversations: [] as (Row & { message: Row; earlier?: Row[] })[] };
   outlook = { messages: [] as Row[] };
 
   readonly services = Object.fromEntries(
@@ -337,13 +338,16 @@ export class FakeServices {
   private answerMissive({ url }: FakeRequest): FakeReply {
     const route = url.pathname.replace('/v1/', '');
     const all = this.missive.conversations;
-    const plain = ({ message: _message, ...c }: Row & { message: Row }) => ({ users: [{ id: 'missive-me', archived: false, closed: false, trashed: false, junked: false }], ...c });
+    const limit = Number(url.searchParams.get('limit') ?? 25);
+    const plain = ({ message: _message, earlier: _earlier, ...c }: (typeof all)[number]) =>
+      ({ users: [{ id: 'missive-me', archived: false, closed: false, trashed: false, junked: false, snoozed: false }], ...c });
+    const inInbox = ({ users }: Row) => !(users as Row[]).some((user) => Object.values(user).includes(true));
     if (route === 'users') return { body: { users: [{ id: 'missive-me', me: true, name: 'Dana Reyes' }] } };
-    if (route === 'conversations') return { body: { conversations: all.slice(0, Number(url.searchParams.get('limit') ?? 25)).map(plain) } };
+    if (route === 'conversations') return { body: { conversations: all.map(plain).filter(inInbox).slice(0, limit) } };
     const [, id, messages] = /^conversations\/([^/]+)(\/messages)?$/.exec(route) ?? [];
     const found = all.find((c) => c.id === id);
     if (!found) return { status: 404, body: { error: 'Not found' } };
-    return { body: messages ? { messages: [found.message] } : { conversations: [plain(found)] } };
+    return { body: messages ? { messages: [found.message, ...(found.earlier ?? [])].slice(0, limit) } : { conversations: [plain(found)] } };
   }
 
   private answerOutlook({ url }: FakeRequest): FakeReply {

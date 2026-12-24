@@ -12,6 +12,7 @@ type Row = Record<string, unknown>;
 let bench: AccountsBench;
 afterEach(async () => {
   await bench?.close();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -34,6 +35,13 @@ function answers(id: ServiceId, when: (req: FakeRequest) => boolean, reply: Fake
   bench.services.services[id].instead = (req) => (when(req) ? reply : undefined);
 }
 const asBefore = (id: ServiceId) => { bench.services.services[id].instead = undefined; };
+/** Reads every tool again each eight minutes, until `minutes` have passed. */
+async function readsFor(minutes: number) {
+  for (let gone = 8; gone <= minutes; gone += 8) {
+    vi.setSystemTime(Date.now() + 8 * 60_000);
+    await bench.tick();
+  }
+}
 async function connected(id: ServiceId) {
   await bench.connect(id);
   await bench.tick();
@@ -76,7 +84,8 @@ describe.each(LISTS)('the cards of $id', ({ id, word, item, odd, nameless, put }
     expect(bench.health(`linked:${id}`)).toMatchObject({ state: 'ok', summary: '2 items need you.' });
   });
 
-  it('all stay while an item does not say which one it is', async () => {
+  it('all stay while an item does not say which one it is, for fifteen minutes at most', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     bench = await accountsBench();
     put([item(1), item(2)]);
     await connected(id);
@@ -87,6 +96,14 @@ describe.each(LISTS)('the cards of $id', ({ id, word, item, odd, nameless, put }
     put([item(1)]);
     await bench.tick();
     expect(cards()).toEqual([1]);
+    // Another one is done meanwhile, and the odd one never leaves the list.
+    put([item(2), item(3)]);
+    await bench.tick();
+    put([item(3), item(1, nameless)]);
+    await readsFor(8);
+    expect(cards()).toEqual([2, 3]);
+    await readsFor(16);
+    expect(cards()).toEqual([3]);
   });
 
   it('come from the pages that were read when a later one fails, and none closes', async () => {
@@ -142,6 +159,25 @@ describe('a list that is read in parts', () => {
     expect(cards()).toContain(101);
   });
 
+  it('longer than what is read holds the card of a finished to-do for fifteen minutes, and opens none the person closed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    const todos = numbered(1, 350, (n) => make.gitlabTodo(n));
+    bench.services.gitlab.todos = todos;
+    await connected('gitlab');
+    const closed = bench.store.listCards('open').find(({ title }) => title.endsWith(' 2'))!;
+    bench.store.updateCardStatus(closed.id, 'done', { resolutionNote: null });
+    bench.services.gitlab.todos = todos.slice(2);
+    await bench.tick();
+    expect(cards()).toContain(1);
+    await readsFor(16);
+    expect(cards()).toEqual(numbered(3, 32, (n) => n));
+    bench.services.gitlab.todos = todos;
+    await bench.tick();
+    expect(cards()).toContain(1);
+    expect(cards()).not.toContain(2);
+  });
+
   it('hands over what it has when its time is up', async () => {
     bench = await accountsBench({ linkedAccounts: { limitMs: 400 } });
     bench.services.gitlab.todos = numbered(1, 150, (n) => make.gitlabTodo(n));
@@ -189,6 +225,40 @@ describe('the issues of Linear', () => {
     await bench.tick();
     expect(stored()).toEqual(numbered(2, 151, (n) => n));
     expect(bench.health('connector:linear')).toMatchObject({ state: 'ok' });
+  });
+
+  it('stay in a part that cannot be read right after the key was replaced', async () => {
+    bench = await accountsBench();
+    put(numbered(1, 150, issue));
+    await connected('linear');
+    answers('linear', nextPage, { status: 500 });
+    await bench.connect('linear', { apiKey: 'key-linear-2' });
+    await bench.tick();
+    expect(stored()).toHaveLength(150);
+  });
+
+  it('come also when Linear itself could not say all of one, which keeps its row', async () => {
+    bench = await accountsBench();
+    put([issue(1), issue(2)]);
+    await connected('linear');
+    // Without its project the issue could go to a workspace it does not belong to.
+    put([issue(3), issue(2, { title: 'Moved 9', project: null })]);
+    const gap = (path: unknown[]) => {
+      bench.services.services.linear.instead = (req) => {
+        const { body } = bench.services.answer(req) as { body: Row };
+        return { body: { ...body, errors: [{ message: 'Entity not found: Project', path }] } };
+      };
+    };
+    gap(['myIssues', 'nodes', 1, 'project']);
+    await bench.tick();
+    expect(stored()).toEqual([2, 3]);
+    expect(await line('linear')).toBe('2 open issues are assigned to you, 2 are due. 1 open issue could not be read.');
+    // An error about the whole answer leaves nothing to count on.
+    put([issue(4)]);
+    gap(['myIssues']);
+    await bench.tick();
+    expect(stored()).toEqual([2, 3]);
+    expect(await line('linear')).toBe('Dusk could not read Linear just now. It tries again by itself.');
   });
 
   it('are the first thousand of a longer list', async () => {
@@ -292,6 +362,28 @@ describe('the work items of Plane', () => {
     expect(signIns()).toEqual([]);
   });
 
+  it('stay as they were in a project of the person that refuses, and its row says which', async () => {
+    bench = await accountsBench();
+    put([issue(1)], [issue(2)]);
+    await connected('plane');
+    bench.services.plane.projects[1].is_member = true;
+    answers('plane', inProject(2, 'states'), { status: 403 });
+    await bench.tick();
+    expect(stored()).toEqual([1, 2]);
+    expect(await line('plane')).toContain('Dusk could not read all of Project 2.');
+    expect(signIns()).toEqual([]);
+  });
+
+  it('stay in a project that cannot be read right after the key was replaced', async () => {
+    bench = await accountsBench();
+    put([issue(1)], [issue(2)]);
+    await connected('plane');
+    answers('plane', inProject(2), { status: 500 });
+    await bench.connect('plane', { apiKey: 'key-plane-2' });
+    await bench.tick();
+    expect(stored()).toEqual([1, 2]);
+  });
+
   it('wait for a new sign-in when the key is refused in the middle', async () => {
     bench = await accountsBench();
     put([issue(1)], [issue(2)]);
@@ -316,11 +408,38 @@ describe('the work items of Plane', () => {
   it('come also for a guest, who may not see the members', async () => {
     bench = await accountsBench();
     put([issue(1), issue(2, { assignees: ['plane-2'] })]);
-    answers('plane', ({ url }) => url.pathname.endsWith('/members/'), { status: 403 });
+    const members = ({ url }: FakeRequest) => url.pathname.endsWith('/members/');
+    answers('plane', members, { status: 403 });
     await connected('plane');
     expect(stored()).toEqual([1, 2]);
     expect(await line('plane')).toBe('1 open issue is assigned to you, 1 is due');
+    // Once Plane does not say whose key it is, a guest cannot be told from a refused key.
+    bench.services.services.plane.instead = (req) =>
+      (members(req) ? { status: 403 } : req.url.pathname.endsWith('/users/me/') ? { status: 500 } : undefined);
+    await bench.tick();
+    expect(stored()).toEqual([1, 2]);
+    expect(await line('plane')).toBe('Dusk could not read Plane just now. It tries again by itself.');
     expect(signIns()).toEqual([]);
+  });
+
+  it('beyond the first thousand of a project stay for fifteen minutes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    const done = numbered(2, 1000, (n) => issue(n, { state: 'state-done' }));
+    // Plane lists the newest first, and the finished ones too.
+    put([...done, issue(1)]);
+    await connected('plane');
+    expect(stored()).toEqual([1]);
+    put([issue(1002), issue(1001), ...done, issue(1)]);
+    await bench.tick();
+    expect(stored()).toEqual([1, 1001, 1002]);
+    expect(await line('plane')).toBe(`3 open issues are assigned to you, 3 are due. ${WHOLE}`);
+    // One that Plane still lists, and as finished, needs no time.
+    put([issue(1002, { state: 'state-done' }), issue(1001), ...done, issue(1)]);
+    await bench.tick();
+    expect(stored()).toEqual([1, 1001]);
+    await readsFor(16);
+    expect(stored()).toEqual([1001]);
   });
 
   it('come also when one project or one member in a list cannot be read', async () => {
@@ -337,11 +456,11 @@ describe('the work items of Plane', () => {
     expect(bench.health('connector:plane')).toMatchObject({ state: 'degraded' });
   });
 
-  it('count as not read when no project could be read, which is no reason to ask for a new sign-in', async () => {
+  it.each(['states', 'issues'])('count as not read when every project refuses its %s, which is no reason to ask for a new sign-in', async (list) => {
     bench = await accountsBench();
     put([issue(1)], [issue(2)]);
     await connected('plane');
-    answers('plane', ({ url }) => url.pathname.endsWith('/issues/'), { status: 403 });
+    answers('plane', ({ url }) => url.pathname.endsWith(`/${list}/`), { status: 403 });
     await bench.tick();
     expect(stored()).toEqual([1, 2]);
     expect(await line('plane')).toBe('Dusk could not read Plane just now. It tries again by itself.');
@@ -375,6 +494,33 @@ describe('the mail', () => {
     expect(cards()).toEqual([5]);
   });
 
+  it('is no fault of Missive when the one conversation there came in an odd shape', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    const talk = make.missiveConversation(1);
+    bench.services.missive.conversations = [{ ...talk, message: { ...talk.message, reply_to_fields: [{ address: 'the shop' }] } }];
+    await connected('missive');
+    await readsFor(24);
+    expect(bench.openCards()).toEqual([]);
+    expect(bench.health('linked:missive')).toMatchObject({ state: 'degraded', summary: '0 items need you. 1 conversation could not be read.' });
+  });
+
+  it('is asked for no more once Missive asks for a pause', async () => {
+    bench = await accountsBench();
+    const talk = make.missiveConversation;
+    bench.services.missive.conversations = [talk(1), talk(2)];
+    await connected('missive');
+    bench.services.missive.conversations = [talk(2), ...numbered(3, 9, (n) => talk(n))];
+    const { requests } = bench.services.services.missive;
+    const before = requests.length;
+    answers('missive', ({ url }) => url.pathname.includes('/conv-5/'), { status: 429, headers: { 'retry-after': '30' } });
+    await bench.tick();
+    expect(cards()).toEqual(expect.arrayContaining([1, 2, 3, 4]));
+    const asked = requests.slice(before).map(({ url }) => url.pathname.replace('/v1/', ''));
+    expect(asked).not.toContain('users');
+    expect(asked).not.toContain('conversations/conv-9/messages');
+  });
+
   it('that a teammate answered in Missive counts as answered, not as odd', async () => {
     bench = await accountsBench();
     const talk = make.missiveConversation(1);
@@ -394,6 +540,89 @@ describe('the mail', () => {
     await connected('outlook-zoho');
     expect(cards()).toEqual([1, 2]);
     expect(summary('linked:outlook-zoho')).toBe('2 items need you. 1 email could not be read.');
+  });
+
+  it('that names an address for the answer nobody can write to is counted, and never answered to its sender', async () => {
+    bench = await accountsBench();
+    const { message } = make.missiveConversation(1);
+    const from = { address: 'website@shop.example' };
+    bench.services.missive.conversations = [
+      make.missiveConversation(1, { message: { ...message, from_field: from, reply_to_fields: [{ address: 'the shop' }] } }),
+      make.missiveConversation(2, { message: { ...message, id: 'msg-2', subject: 'Question 2', from_field: from, reply_to_fields: [{ address: 'tom&ann@shop.example' }] } }),
+    ];
+    bench.services.outlook.messages = [
+      make.outlookMessage(3, { from: { emailAddress: from }, replyTo: [{ emailAddress: { address: 'the shop' } }] }),
+      make.outlookMessage(4, { from: { emailAddress: from }, replyTo: [{ emailAddress: { address: 'lee@shop.xn--p1ai' } }] }),
+      make.outlookMessage(5, { from: { emailAddress: { address: 'm&s@shop.example' } }, replyTo: [{ emailAddress: { name: 'Shop' } }] }),
+    ];
+    await connected('missive');
+    await connected('outlook-zoho');
+    const answersTo = (id: string) => bench.store.listWaitingLinkedComms(id).map((item) => item.linkedReply?.recipient).sort();
+    expect(answersTo('missive')).toEqual(['tom&ann@shop.example']);
+    expect(answersTo('outlook-zoho')).toEqual(['lee@shop.xn--p1ai', 'm&s@shop.example']);
+    expect(summary('linked:missive')).toBe('1 item needs you. 1 conversation could not be read.');
+    expect(summary('linked:outlook-zoho')).toBe('2 items need you. 1 email could not be read.');
+  });
+
+  it('that comes without its text keeps its card, and one that has none asks nothing', async () => {
+    bench = await accountsBench();
+    const mail = make.outlookMessage;
+    bench.services.outlook.messages = [mail(1)];
+    await connected('outlook-zoho');
+    bench.services.outlook.messages = [mail(1, { bodyPreview: null }), mail(2, { subject: 'Accepted: Lunch 2', bodyPreview: '' })];
+    await bench.tick();
+    expect(cards()).toEqual([1]);
+    expect(summary('linked:outlook-zoho')).toBe('0 items need you. 1 email could not be read.');
+  });
+
+  it('that left the inbox closes its card, also while another conversation cannot be read', async () => {
+    bench = await accountsBench();
+    const talk = make.missiveConversation;
+    bench.services.missive.conversations = [talk(1), talk(2)];
+    await connected('missive');
+    const later = { id: 'missive-me', archived: false, closed: false, trashed: false, junked: false, snoozed: true };
+    bench.services.missive.conversations = [talk(1, { users: [later] }), talk(2, { message: { ...talk(2).message, delivered_at: 1e20 } })];
+    await bench.tick();
+    expect(cards()).toEqual([2]);
+  });
+
+  it('that says nothing, as a picture alone, leaves what was asked before it', async () => {
+    bench = await accountsBench();
+    const talk = make.missiveConversation(1);
+    const picture = { ...talk.message, id: 'msg-9', preview: null };
+    const mail = make.outlookMessage;
+    bench.services.missive.conversations = [talk];
+    bench.services.outlook.messages = [mail(2)];
+    await connected('missive');
+    await connected('outlook-zoho');
+    expect(cards()).toEqual([1, 2]);
+    bench.services.missive.conversations = [{ ...talk, messages_count: 2, message: picture, earlier: [talk.message] }];
+    bench.services.outlook.messages = [mail(9, { conversationId: 'thread-2', bodyPreview: '' }), mail(2)];
+    await bench.tick();
+    expect(cards()).toEqual([1, 2]);
+    expect(['missive', 'outlook-zoho'].map((id) => bench.health(`linked:${id}`)?.state)).toEqual(['ok', 'ok']);
+    // Answered or read at its service before the picture came, it waits no longer.
+    const answer = { ...talk.message, id: 'msg-8', author: { id: 'missive-me', name: 'Dana Reyes' } };
+    bench.services.missive.conversations = [{ ...talk, messages_count: 3, message: picture, earlier: [answer, talk.message] }];
+    bench.services.outlook.messages = [bench.services.outlook.messages[0], mail(2, { isRead: true })];
+    await bench.tick();
+    expect(cards()).toEqual([]);
+  });
+
+  it('that is the newest of its conversation and came in an odd shape keeps the card of that conversation', async () => {
+    bench = await accountsBench();
+    const older = make.outlookMessage(1, { conversationId: 'thread-2' });
+    bench.services.outlook.messages = [make.outlookMessage(2), older];
+    await connected('outlook-zoho');
+    expect(cards()).toEqual([2]);
+    bench.services.outlook.messages = [make.outlookMessage(2, { receivedDateTime: null }), older];
+    await bench.tick();
+    expect(cards()).toEqual([2]);
+    expect(summary('linked:outlook-zoho')).toBe('0 items need you. 1 email could not be read.');
+    bench.services.outlook.messages = [make.outlookMessage(2, { isRead: true, receivedDateTime: null }), older];
+    await bench.tick();
+    expect(cards()).toEqual([]);
+    expect(bench.health('linked:outlook-zoho')).toMatchObject({ state: 'ok' });
   });
 
   it('that nobody can answer waits for nobody, and a subject in two lines is no reason to leave one out', async () => {
