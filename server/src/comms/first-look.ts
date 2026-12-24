@@ -24,15 +24,24 @@ export function lastOwnReactionIndex(messages: readonly CommsMessage[]): number 
 
 /**
  * Messages still open after applying the operator's own reactions:
- * an own emoji answers its own message and earlier inbound messages that ask nothing (no question mark),
- * while any earlier open inbound message with a question mark (without its own reaction) stays open.
- * Messages after the last own reaction, and operator messages, stay in place.
+ * an own emoji answers its own message and earlier open inbound messages that ask nothing
+ * (no question mark), while any earlier open inbound message since the last operator reply
+ * that contains a question mark (without its own reaction) stays open, along with everything
+ * written after the last own reaction.
  */
 export function unsettledByOwnReaction(messages: readonly CommsMessage[]): CommsMessage[] {
   const lastReacted = lastOwnReactionIndex(messages);
   if (lastReacted < 0) return [...messages];
+  let lastOpBefore = -1;
+  for (let i = lastReacted - 1; i >= 0; i -= 1) {
+    if (messages[i].isOperator) {
+      lastOpBefore = i;
+      break;
+    }
+  }
   return messages.filter((message, index) => {
-    if (index > lastReacted || message.isOperator) return true;
+    if (index > lastReacted) return true;
+    if (index <= lastOpBefore) return false;
     if (hasOwnReaction(message)) return false;
     return hasQuestionMark(message.text);
   });
