@@ -268,6 +268,10 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     program: {} as Fields,
     /** How long the thread list's first snapshot waits before it goes out. */
     shellDelayMs: 0,
+    /** Holds that snapshot until it settles, when a test sets it. */
+    shellGate: null as Promise<void> | null,
+    /** Holds the answers to every request of a kind until it settles, when a test sets it. */
+    gates: {} as Record<string, Promise<void> | undefined>,
     /** Ends each new connection at once and answers everything else, as behind a proxy that passes no sockets. */
     hangsUp: false,
     /** The machines this T3 links to. */
@@ -812,7 +816,11 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     client.on('message', (raw) => {
       let frame: Fields;
       try { frame = JSON.parse(raw.toString()); } catch { return client.send(JSON.stringify({ _tag: 'Defect', defect: 'Not JSON' })); }
-      const exit = (exit: object, requestId = frame.id) => client.send(JSON.stringify({ _tag: 'Exit', requestId, exit }));
+      const exit = (exit: object, requestId = frame.id) => {
+        const send = () => client.send(JSON.stringify({ _tag: 'Exit', requestId, exit }));
+        const gate = state.gates[frame.tag];
+        return gate ? void gate.then(send) : send();
+      };
       if (frame._tag === 'Ack') {
         state.acks++;
         const stream = streams.get(frame.requestId);
@@ -911,7 +919,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       }
       socket = client;
       const send = () => { first(forList(stream, list(payload))); readRepositories(); };
-      if (state.shellDelayMs) setTimeout(send, state.shellDelayMs);
+      if (state.shellGate) void state.shellGate.then(send);
+      else if (state.shellDelayMs) setTimeout(send, state.shellDelayMs);
       else send();
     });
   }

@@ -24,6 +24,7 @@ import {
   matchDispatchedReplies,
   PER_THREAD_OPEN_ASK_CAP,
   readT3ChangeMark,
+  forgetKeptThreads,
   t3AlertStillDue,
   t3FilesAtRest,
   resolveStoredCardsFromThreadEval,
@@ -122,7 +123,10 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
 
 /** How long a sync that has read T3 still waits for accounts, so its answer holds the quick ones. */
 const ACCOUNTS_GRACE_MS = 2000;
-/** How long a thread on T3's list counts as open. A sync that waited longer for something else asks T3 again. */
+/**
+ * How long the threads on T3's list count as open once all of that read is done. A sync that waited longer for something else asks
+ * T3 again. What is settled while Dusk reads changes T3's files, so the next look finds it.
+ */
 const T3_LIST_PROVES_MS = 2000;
 /** So many reads of T3 in a row may run out of time and change nothing. The next one brings what it can get, and says what it could not. */
 const T3_LATE_READS = 5;
@@ -220,8 +224,8 @@ export class SyncEngine {
   private lastT3DbSignature: string | null = null;
   /** The last one that pages with an open conversation were told of. */
   private toldT3DbSignature: string | null = null;
-  /** When T3's thread list was last asked for. */
-  private t3ListedAt = -Infinity;
+  /** When the last read of T3 ended, which has the list of its threads. */
+  private t3ReadAt = -Infinity;
   /** When the last read of T3 began. */
   private t3ReadFrom = '';
   /** How many reads of T3 in a row ran out of time. */
@@ -1387,7 +1391,6 @@ export class SyncEngine {
 
   /** What T3's threads wait for and say. The first questions of both go to the history reader in one start. */
   private async readT3(dispatchedReplies: ReturnType<Store['getRecentDispatchedReplies']>) {
-    this.t3ListedAt = performance.now();
     this.t3ReadFrom = new Date().toISOString();
     const requests = collectT3RuntimeRequests(this.config);
     // What was typed since a question that still waits, and what led to a DONE since, can lie before the newest messages.
@@ -1417,6 +1420,7 @@ export class SyncEngine {
       }
     );
     const runtime = await requests;
+    this.t3ReadAt = performance.now();
     this.t3LateReads = t3Res.late || runtime.late ? this.t3LateReads + 1 : 0;
     // A part that is still missing now counts as one that cannot be read.
     if (insists) t3Res.late = runtime.late = false;
@@ -1428,7 +1432,7 @@ export class SyncEngine {
    * itself waits for stays. A list read a moment ago proves its threads open.
    */
   private async closeInactive(t3Res: T3CollectionResult, threadIds: readonly string[]): Promise<void> {
-    const isNew = performance.now() - this.t3ListedAt < T3_LIST_PROVES_MS;
+    const isNew = performance.now() - this.t3ReadAt < T3_LIST_PROVES_MS;
     const listed = new Set(isNew ? t3Res.workstreams.map((workstream) => workstream.threadId) : []);
     const { settled, nonUser, agents, settledAt = new Map() } =
       await findInactiveThreadIds(this.config, threadIds.filter((id) => !listed.has(id)), this.store.answeredThreads());
@@ -1635,11 +1639,11 @@ export class SyncEngine {
    * Only the 30-second timer passes `cached`: its T3 reads reuse the answers kept against an unchanged
    * fingerprint, and it has no use for the state. A sync a person or an event asks for reads T3 again
    * and returns the state after it. `accounts: false` is for what happened in T3 and says nothing about
-   * an account.
+   * an account. `everything` is for the person who presses Sync: nothing that is kept counts for them.
    */
   syncNow(notifyPush: boolean, opts: { cached: true }): Promise<void>;
-  syncNow(notifyPush?: boolean, opts?: { cached?: false; accounts?: boolean }): Promise<DashboardSnapshot>;
-  async syncNow(notifyPush = true, opts?: { cached?: boolean; accounts?: boolean }): Promise<DashboardSnapshot | void> {
+  syncNow(notifyPush?: boolean, opts?: { cached?: false; accounts?: boolean; everything?: boolean }): Promise<DashboardSnapshot>;
+  async syncNow(notifyPush = true, opts?: { cached?: boolean; accounts?: boolean; everything?: boolean }): Promise<DashboardSnapshot | void> {
     await this.syncAll(notifyPush, opts);
     if (!opts?.cached) return this.buildSnapshot();
   }
@@ -1666,8 +1670,12 @@ export class SyncEngine {
     void this.syncAll(false).catch((err) => console.warn(`[sync] sync ${when} failed:`, err));
   }
 
-  private async syncAll(notifyPush: boolean, { cached = false, accounts = true } = {}): Promise<void> {
+  private async syncAll(notifyPush: boolean, { cached = false, accounts = true, everything = false } = {}): Promise<void> {
     const startedAt = performance.now();
+    if (everything) {
+      forgetKeptThreads(this.config);
+      this.adapters.watch.forgetStatus();
+    }
     const reads = accounts ? this.accountReads.start({ notify: notifyPush, timed: cached }) : null;
     await this.runOrJoinPass(notifyPush, cached);
     if (!reads || this.closing) return;
