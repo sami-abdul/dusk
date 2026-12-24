@@ -21,7 +21,7 @@ import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
 import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
 import { HideCardForm, type HideCardFormProps } from '@/components/inbox/HideCardForm';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
-import { placeKeeper } from '@/components/inbox/place-keeper';
+import { fieldIn, placeKeeper } from '@/components/inbox/place-keeper';
 import {
   hasMultipleDecisionAsksInPlay,
   reconcileDecisionDraftAfterConflict,
@@ -155,10 +155,13 @@ export function buildCardChat(
     });
   }
 
+  // The ask stands on the page before the conversation is there, and a person may already type in its bubble.
+  const bubble = card.askMessageId ?? `ask:${card.id}`;
   if (askIndex !== -1) {
     const source = out[askIndex];
     out[askIndex] = {
       ...source,
+      bubble,
       variant: 'ask',
       text: askText(opts.askFullText ?? ((opts.linked && card.body?.trim()) || source.text)),
       truncated: opts.askFullText ? false : source.truncated,
@@ -166,6 +169,7 @@ export function buildCardChat(
   } else {
     const ask: ChatMessage = {
       id: `ask:${card.id}`,
+      bubble,
       side: 'in',
       sender: 'Agent',
       sentAt: card.askCreatedAt,
@@ -685,6 +689,15 @@ export function CardDetail({
   // While the thread is still settling (history, images and tables arrive after the first
   // paint), the view is put back on the ask. The reader's first touch ends that.
   const settleUntil = useRef(0);
+  // Where the field of a person who answers already stands on the screen, right before history joins above it.
+  const joined = useRef(timeline.epoch);
+  const inUse = useRef<{ field: Element; top: number } | null>(null);
+  if (joined.current !== timeline.epoch) {
+    joined.current = timeline.epoch;
+    const viewport = askRef.current?.closest('[role="region"]');
+    const field = viewport ? fieldIn(viewport) : null;
+    inUse.current = field && { field, top: field.getBoundingClientRect().top };
+  }
 
   /** Show the end of the conversation, unless that would push the top of the ask out of view. */
   const alignAsk = useCallback(() => {
@@ -706,6 +719,8 @@ export function CardDetail({
   }, []);
 
   useLayoutEffect(() => {
+    const writing = inUse.current;
+    inUse.current = null;
     const row = askRef.current;
     const viewport = row?.closest<HTMLElement>('[role="region"]');
     if (!row || !viewport) return;
@@ -715,6 +730,12 @@ export function CardDetail({
       prepend.current = null;
       settleUntil.current = 0;
       viewport.scrollTop = top + (viewport.scrollHeight - height);
+      return;
+    }
+    if (writing && fieldIn(viewport) === writing.field) {
+      // The field stays under the finger, and the keyboard with it.
+      settleUntil.current = 0;
+      viewport.scrollTop += writing.field.getBoundingClientRect().top - writing.top;
       return;
     }
     alignAsk();
@@ -758,7 +779,7 @@ export function CardDetail({
       viewport.removeEventListener('pointerdown', release);
       viewport.removeEventListener('keydown', release);
     };
-  }, [card.id, timeline.epoch, alignAsk, phone]);
+  }, [card.id, alignAsk, phone]);
 
   const loadEarlier = () => {
     const viewport = askRef.current?.closest<HTMLElement>('[role="region"]');
@@ -1340,7 +1361,7 @@ export function CardDetail({
           )}
           <FilesOn value={source && !source.thisDevice ? source.environmentName : null}>
           <ChatThread
-            key={timeline.epoch}
+            epoch={timeline.epoch}
             messages={chat}
             nowMs={nowMs}
             askRef={askRef}

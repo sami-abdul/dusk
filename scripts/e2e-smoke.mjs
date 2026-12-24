@@ -125,6 +125,33 @@ async function main() {
   };
   const focusOn = (selector) =>
     js(`(() => { const el = document.querySelector(${q(selector)}); if (!el) return false; el.focus(); return document.activeElement === el; })()`);
+  /** From the next page on, the conversation of a card comes once the test lets it, as over a slow network. */
+  const holdConversations = () => cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `{
+    const { fetch } = window;
+    const asked = new Promise((resolve) => { window.letConversationIn = resolve; });
+    window.fetch = async (...request) => {
+      if (String(request[0]).startsWith('/api/threads/')) await asked;
+      return fetch(...request);
+    };
+  }` });
+  /** A person types on a phone, with the keyboard open, and the conversation of the card comes in the middle of it. */
+  const typeWhileItComes = async (field, before, after) => {
+    const loading = `Boolean(document.querySelector('[data-card-body] [aria-busy="true"]'))`;
+    await cdp.pointerClick(field);
+    await cdp.setViewport({ width: 390, height: 480, scale: 2, mobile: true });
+    await until(`document.querySelector('[data-card-detail]').clientHeight <= 480`, 'the card above the keyboard');
+    await cdp.type(before);
+    equal(await js(loading), true, 'the conversation is not there yet');
+    await js(`(window.askBefore = document.querySelector('[data-card-detail] [data-chat-variant="ask"]'), window.letConversationIn(), true)`);
+    await until(`!${loading}`, 'the conversation');
+    equal(await js(`(() => {
+      const field = document.querySelector(${q(field)});
+      const box = field.getBoundingClientRect();
+      return [document.activeElement === field, document.elementFromPoint(box.left + box.width / 2, box.top + 12) === field, window.askBefore.isConnected];
+    })()`), [true, true, true], `the caret stays in the field, the field on the screen, and the question is still the same one: ${field}`);
+    await cdp.type(after);
+    await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+  };
   /** Presses Escape. A window that has just opened listens for it only once the page has come to rest. */
   const closeWindow = async () => {
     await js(`new Promise((rest) => requestIdleCallback(rest, { timeout: 2000 }))`);
@@ -1365,13 +1392,13 @@ async function main() {
 
       // On a phone the same choices are there, and a finger reaches the button at the end.
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await holdConversations();
       await browser.navigate(synthetic.baseUrl);
       if (!(await count(FORM))) await openCard(card.id);
       await until(`Boolean(${button})`, 'the form on a phone');
       equal(await js(`Array.from(document.querySelectorAll(${q(`${FORM} input:checked`)})).length`), 2, 'what was picked is still picked');
       await pick('Help');
-      await focusOn(`${FORM} textarea[aria-label^="Your answer"]`);
-      await cdp.type('Closed on Friday');
+      await typeWhileItComes(`${FORM} textarea[aria-label^="Your answer"]`, 'Closed', ' on Friday');
       await until(`!${button}.disabled`, 'the button is on once all is answered');
       await blurActive();
       const place = await js(`(() => {
@@ -1389,6 +1416,16 @@ async function main() {
       } }], 'one press sends the places of the picks and the own words, for the question that was shown');
       await until(`!document.querySelector('[data-queue-row][data-card-id="${card.id}"]')`, 'the card is answered');
       equal(synthetic.store.getCardById(card.id).metadata.t3Question.told.map(({ answer }) => answer), [['Large'], ['Home', 'Help'], ['Closed on Friday']], 'and keeps what the agent got');
+    });
+
+    // ── 17. The other fields of a card keep the caret too: the draft in the conversation, and the reply box below it ──
+    await section('a conversation that comes late: a draft and a reply that a person types meanwhile', async () => {
+      for (const field of ['[data-draft-editor]', '[data-prompt-composer] textarea']) {
+        await browser.navigate(synthetic.baseUrl);
+        await openCard(CARD.draft);
+        await typeWhileItComes(field, 'Until', ' then');
+        check((await js(`document.querySelector(${q(field)}).value`)).includes('Until then'), `all that was typed is there: ${field}`);
+      }
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');

@@ -1,6 +1,12 @@
 /** How long a press counts as the reason for a change of the dock. */
 const PRESS_MS = 800;
 
+/** The field inside the conversation that a person is in, or null. */
+export function fieldIn(view: Element): Element | null {
+  const active = document.activeElement;
+  return active && view.contains(active) && active.matches('input, textarea') ? active : null;
+}
+
 /**
  * Keeps a person's place in the conversation when the room for it changes on a phone.
  *
@@ -30,8 +36,7 @@ export function placeKeeper(view: HTMLElement, cardHeight: () => number) {
       if (keyboard && !writingInside) view.scrollTop = Math.max(0, foot - next);
       return;
     }
-    const active = document.activeElement;
-    const field = active && view.contains(active) && active.matches('input, textarea') ? active : null;
+    const field = fieldIn(view);
     if (keyboard) writingInside = field !== null;
     if (field) return field.scrollIntoView({ block: 'center' });
     if (keyboard || foot > end - 8) view.scrollTop = Math.max(0, foot - next);
