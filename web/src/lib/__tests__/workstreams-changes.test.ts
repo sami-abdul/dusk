@@ -154,8 +154,14 @@ describe('what goes out, and what the page says', () => {
     expect(describeWork('work', 'shop', 'Mine', null).refused).toBeNull();
   });
 
+  const said = (change: WorkChange) => [change.said?.title, change.said?.description];
+
+  it('says what else goes with a hidden group', () => {
+    expect(said(hideGroup(lumen, true))).toEqual(['Lumen is hidden', 'So are its cards and conversations. The work in it goes on.']);
+    expect(said(hideGroup(lumen, false))).toEqual(['Lumen shows again', undefined]);
+  });
+
   it('says that nothing of a dismissed one is lost, and where a duplicate went', () => {
-    const said = (change: WorkChange) => [change.said?.title, change.said?.description];
     expect(said(dismissWork(shop, { why: 'out_of_date' }, undefined, at))).toEqual(['“Online shop” is dismissed', GOES_ON]);
     expect(said(dismissWork(shop, { why: 'wrong' }, undefined, at))).toEqual(['“Online shop” is taken apart', GOES_ON]);
     expect(said(dismissWork(shop, { why: 'duplicate', of: 'billing' }, billing, at))).toEqual(['“Online shop” is part of “Billing” now', undefined]);
