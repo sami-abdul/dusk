@@ -1104,7 +1104,10 @@ export async function createApp(opts?: {
     historySeen ||= hasHistorySource();
     if (!historySeen) return false;
     const storedDispatches = store.getRecentDispatchedReplies(14).get(card.threadId);
-    const live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches);
+    const live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches, {
+      doneRuleFrom: store.doneRuleFrom(),
+      cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
+    });
     if (live.status === 'unavailable') {
       reply.code(503).send({
         error:
@@ -1660,6 +1663,12 @@ export async function createApp(opts?: {
     return cardAskStillMatches(fresh, ask, items) || Boolean(fresh && linkedSource(fresh) && closedByThread(fresh) &&
       (fresh.askMessageId ?? null) === ask && cardItemsMatch(fresh, items));
   }
+
+  /** The agent knows about the draft of this card now, also when a sync closed the card meanwhile or gave it another draft. */
+  const draftAnswered = (card: InboxCard, sentAt: string | undefined) => {
+    const { id } = cardDraft(card);
+    if (card.kind === 'outbound_draft' && id && sentAt) store.answerDraft(id, card.id, sentAt);
+  };
 
   /** Why the card of a paired link takes no answer from here, whatever its machine is doing, or null. */
   function refuseLinked(card: InboxCard, source: LinkedSource, { attachments, expectedTextHash }: {
@@ -2977,10 +2986,8 @@ export async function createApp(opts?: {
                 resolutionNote: card.kind === 'auth_grant' ? 'operator_confirmed' : unquotedMessage.slice(0, 140),
                 resolvedAt: sentAt,
               });
-            } else if (draft?.id && sentAt) {
-              // The agent knows about the draft now, also when a sync closed the card in the meantime or
-              // gave it another draft.
-              store.answerDraft(draft.id, card.id, sentAt);
+            } else {
+              draftAnswered(card, sentAt);
             }
             // Only approve the exact matching draft when explicitly confirmed via slide-to-confirm
             if (body.confirmSent && card.kind === 'outbound_draft' && card.threadId) {
@@ -3248,6 +3255,8 @@ export async function createApp(opts?: {
           resolvedNow = true;
         }
         store.reconcileWorkstreamsFromOpenCards();
+      } else if (composed.allResolved) {
+        draftAnswered(card, sentAt);
       }
       if (source && composed.allResolved) environments.answered(source);
 
@@ -3610,7 +3619,10 @@ export async function createApp(opts?: {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
       resolutionNote,
     });
-    if (isClosed(card.status) !== isClosed(body.status)) store.moveDraftsWithCards([card.id]);
+    if (isClosed(card.status) !== isClosed(body.status)) {
+      store.movedByHand([card.id]);
+      environments.cardsMoved();
+    }
     store.reconcileWorkstreamsFromOpenCards();
 
     if (createdRuleId) {
@@ -3687,12 +3699,13 @@ export async function createApp(opts?: {
         snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
         resolutionNote: body.note ?? `batch_${body.status}_in_inbox`,
       });
-      store.moveDraftsWithCards(updated.previousStates.filter((p) => isClosed(p.status) !== isClosed(body.status)).map((p) => p.id));
+      store.movedByHand(updated.previousStates.filter((p) => isClosed(p.status) !== isClosed(body.status)).map((p) => p.id));
       return updated;
     });
     if (!res) {
       return reply.code(409).send({ error: 'One or more cards changed. Refresh before updating the batch.' });
     }
+    environments.cardsMoved();
 
     if (res.updatedIds.length === 0) {
       return reply.code(404).send({ error: 'No matching cards found' });
@@ -3737,7 +3750,8 @@ export async function createApp(opts?: {
     );
     // Undoing a snooze neither closes nor opens a card, so its draft stays as it is.
     const closedNow = closedCards();
-    store.moveDraftsWithCards(body.entries.map((e) => e.id).filter((id) => closedBefore.has(id) !== closedNow.has(id)));
+    store.movedByHand(body.entries.map((e) => e.id).filter((id) => closedBefore.has(id) !== closedNow.has(id)));
+    environments.cardsMoved();
 
     if (restoredCount === 0 && skippedCount === 0) {
       return reply.code(404).send({ error: 'No matching cards found to restore' });

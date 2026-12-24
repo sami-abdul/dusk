@@ -1063,6 +1063,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         throw error.status === 503 ? unreachable(name) : error;
       }
     },
+    /** A person closed or opened cards by hand, so the asks of linked ones follow. */
+    cardsMoved: () => aggregate.check(),
     /** An answer to the ask of a linked card is through, so its thread waits on it no longer. */
     answered: (source: LinkedSource) => aggregate.answered(shownAsk(source)),
     /**

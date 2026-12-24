@@ -116,6 +116,7 @@ export const inboxCardSchema = z.object({
   appliedRuleIds: z.array(z.string()),
   metadata: z.record(z.unknown()),
   updatedAt: z.string(),
+  reopenedAt: z.string().optional(),
 }) satisfies z.ZodType<InboxCard>;
 
 // ---- Workstreams ----
