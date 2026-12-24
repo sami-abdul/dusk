@@ -3,6 +3,7 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { CircleAlert, Moon, Sun, X } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useMachines } from '@/hooks/use-machines';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
@@ -106,6 +107,12 @@ const STAGE_VARIANTS = {
   center: { opacity: 1, x: 0 },
   exit: (direction: number) => ({ opacity: 0, x: direction * -28 }),
 };
+
+/** A screen's own place in the browser's history, so that the back gesture does what the Back button does. */
+function ScreenInHistory({ onBack }: { onBack: () => void }) {
+  useBackLayer(BACK.setup, true, onBack);
+  return null;
+}
 
 /**
  * Dusk's six-screen setup over a twilight backdrop. In a first run every choice saves as a draft
@@ -658,6 +665,8 @@ export function OnboardingFlow({
         data-onboarding={mode}
         style={SCENIC_SKY_STYLE}
       >
+        {!firstRun && <ScreenInHistory onBack={skip} />}
+        {ONBOARDING_STEPS.slice(1, flow.step).map((s, i) => <ScreenInHistory key={s.id} onBack={() => back(i + 2)} />)}
         <div className="onb-window">
           <header className="onb-chrome">
             <div className="onb-brand">

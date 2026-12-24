@@ -8,10 +8,10 @@ import {
   ModelEffortPicker,
   resolveWorkstreamEffort,
 } from '@/components/composer/ModelEffortPicker';
+import { Menu, MenuContent } from '@/components/Menu';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { MenuContent } from '@/components/Menu';
-import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { InputMessage } from '@/components/ui/input-message';
 import { MenuItem } from '@/components/ui/menu-item';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
@@ -677,7 +677,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
               )}
 
               {snapshot.lanes && workstream && (
-                <DropdownMenu size="compact">
+                <Menu size="compact">
                   <DropdownTrigger
                     render={
                       <button
@@ -707,7 +707,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                     <MenuItem index={0} label="min lane" checked={shownLane === 'min'} onSelect={() => pickLane('min')} />
                     <MenuItem index={1} label="max lane" checked={shownLane === 'max'} onSelect={() => pickLane('max')} />
                   </MenuContent>
-                </DropdownMenu>
+                </Menu>
               )}
             </span>
           </TooltipGroup>

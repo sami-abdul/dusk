@@ -17,6 +17,7 @@ import {
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
@@ -489,6 +490,14 @@ export function InboxView({
   const touch = useFinger();
   const covering = phone && mobileDetailOpen;
   const area = useVisualViewport(covering);
+  useBackLayer(BACK.detail, mobileDetailOpen && !isLargeViewport, () => {
+    setMissingJumpCardId(null);
+    setMobileDetailOpen(false);
+  });
+  useBackLayer(BACK.detail, selectMode, () => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  });
   const cardRef = useRef<HTMLElement>(null);
   useEffect(() => onCover?.(covering), [covering, onCover]);
   useEffect(() => () => onCover?.(false), [onCover]);

@@ -18,7 +18,7 @@ import { useShownAbout } from '@/components/comms/useShownAbout';
 import { useStoredItems } from '@/components/comms/useStoredItems';
 import { useWholePeople } from '@/components/comms/useWholePeople';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { useBackLayer } from '@/hooks/useBackLayer';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { useAgainWhenBack } from '@/lib/away';
 import { isPendingDraft } from '@/lib/comms';
@@ -363,9 +363,8 @@ export function CommsView({
     },
   }), []);
   const aboutLayerOpen = aboutOpen && layout !== 'wide' && view !== null && !lost && (twoColumns || detailShown);
-  useBackLayer(0, !twoColumns && Boolean(onLeave), () => onLeave?.());
-  useBackLayer(1, detailShown, closeDetail);
-  useBackLayer(2, aboutLayerOpen, closeAbout);
+  useBackLayer(BACK.detail, detailShown, closeDetail);
+  useBackLayer(BACK.about, aboutLayerOpen, closeAbout);
   const covered = phone && detailShown;
   useEffect(() => onCover?.(covered), [covered, onCover]);
   useEffect(() => () => onCover?.(false), [onCover]);

@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { BRAND, type SetupMapMachine } from '@dusk/shared';
 import { Button } from '@/components/ui/button';
 import type { Machines } from '@/hooks/use-machines';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { pairingSteps } from '@/lib/machines';
 
 export interface PairOptions {
@@ -25,6 +26,7 @@ export function AddEnvironmentModal({ machine, several, pair, onClose }: PairOpt
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  useBackLayer(BACK.window, true, () => onClose());
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;

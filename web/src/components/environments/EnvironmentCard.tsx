@@ -7,10 +7,10 @@ import { typedText, withTypedText } from '@/components/decision/logic';
 import { keptText, useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
 import { buildCardStatusGuard, buildUndoCardStatusGuard } from '@/components/inbox/CardDetail';
+import { Menu, MenuContent } from '@/components/Menu';
 import { Banner, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { MenuContent } from '@/components/Menu';
-import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { api, ApiError, formatLocalTime, replyFailure } from '@/lib/api';
@@ -116,22 +116,22 @@ function LinkedCardActions({ card, onSnapshot }: { card: InboxCard; onSnapshot(s
   return <div data-card-actions className="flex flex-wrap items-center gap-1.5">
     <Button type="button" size="compact" variant="secondary" data-action="done" leadingIcon={CheckCheck} disabled={busy}
       onClick={() => void move('done', 'Marked done', { note: 'marked_done_in_inbox' })}>Done</Button>
-    <DropdownMenu size="compact">
+    <Menu size="compact">
       <DropdownTrigger render={<Button type="button" size="compact" variant="tertiary" data-action="snooze" leadingIcon={Clock} disabled={busy}>Snooze</Button>} />
       <MenuContent align="start">
         <DropdownLabel>Snooze until</DropdownLabel>
         {SNOOZE_CHOICES.map(({ label, until }, index) => <MenuItem key={label} index={index} label={label}
           onSelect={() => void move('snoozed', 'Card snoozed', { snoozedUntil: until() })} />)}
       </MenuContent>
-    </DropdownMenu>
-    <DropdownMenu size="compact">
+    </Menu>
+    <Menu size="compact">
       <DropdownTrigger render={<Button type="button" size="compact" variant="tertiary" data-action="priority" leadingIcon={SlidersHorizontal} disabled={busy}>Priority</Button>} />
       <MenuContent align="start" checkedIndex={PRIORITIES.indexOf(card.priority)}>
         <DropdownLabel>Priority, remembered for this thread</DropdownLabel>
         {PRIORITIES.map((priority, index) => <MenuItem key={priority} index={index} label={PRIORITY_LABELS[priority]}
           checked={card.priority === priority} onSelect={() => void rank(priority)} />)}
       </MenuContent>
-    </DropdownMenu>
+    </Menu>
     <Button type="button" size="compact" variant="tertiary" data-action="hide" leadingIcon={EyeOff} disabled={busy}
       onClick={() => void move('hidden', 'Card hidden', { note: 'hidden_by_operator' })}>Hide</Button>
   </div>;

@@ -6,6 +6,9 @@ import { useEffect, useRef } from 'react';
  * The number survives a reload, so entries left over from before one are found and taken away.
  */
 
+/** What lies on what, from below. The back gesture closes the highest first. */
+export const BACK = { view: 0, detail: 1, about: 2, setup: 3, window: 4, menu: 5, picture: 6 } as const;
+
 /** What the layers need of the browser's history. */
 export interface HistoryPort {
   /** The number on the current entry, 0 when it has none. */

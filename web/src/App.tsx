@@ -45,6 +45,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
@@ -464,15 +465,22 @@ export function App() {
     });
   }, []);
 
-  // Clear any pending overlays and toasts whenever authentication lock activates.
-  useEffect(() => {
-    if (!authRequired) return;
+  const closeWindows = useCallback(() => {
     setPaletteOpen(false);
     setActivityOpen(false);
     setShortcutsOpen(false);
     setNewWorkstreamOpen(false);
+  }, []);
+  // The back gesture, and the browser's back button, close what is open, then go to the inbox, and leave only from there.
+  useBackLayer(BACK.window, paletteOpen || activityOpen || shortcutsOpen || newWorkstreamOpen, closeWindows);
+  useBackLayer(BACK.view, view !== 'inbox' && !authRequired, () => setView('inbox'));
+
+  // Clear any pending overlays and toasts whenever authentication lock activates.
+  useEffect(() => {
+    if (!authRequired) return;
+    closeWindows();
     toast.dismiss();
-  }, [authRequired]);
+  }, [authRequired, closeWindows]);
 
   // Fetch dynamic T3 provider + model + effort catalog and refresh on SSE updates, sync, or picker open.
   const catalogReqSeqRef = useRef(0);
