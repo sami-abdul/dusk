@@ -9,7 +9,7 @@ None of that is a fault, and nothing they can press helps. They only want to loo
 - While there is no T3 on this computer, setup leaves out the screen for the plan. The count of steps, the marks, Back and the place where setup goes on after a reload go by the screens that are left.
 - The yellow bar stays away then. A T3 that is there and closed is another matter: its plans are known, so the screen and the bar are there as before.
 - As soon as T3 is on this computer the screen for the plan is back, also while setup is open.
-- The Workstreams step says nothing of a plan or of T3 to somebody who has no T3. The page Workstreams says nothing of a plan either.
+- The Workstreams step says nothing of a plan or of T3 to somebody who has no T3. The page Workstreams and the notice after "Tidy now" say nothing of a plan either.
 - Settings says why there is no plan: plans come from T3 on this computer, and a plan on another computer cannot tidy here.
 
 A linked computer has plans too, but tidying starts the program of a plan on the computer that Dusk runs on, with the sign-in of T3 there. So its plans do not help, and the screen is left out with a linked computer as well.
