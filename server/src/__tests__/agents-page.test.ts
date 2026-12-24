@@ -1,0 +1,38 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { readPlainAsk } from '../collectors/plain-ask.js';
+import { parseClosingBlock } from '../collectors/t3.js';
+import { markOf } from '../t3-host/asks.js';
+
+const page = readFileSync(new URL('../../../docs/agents.md', import.meta.url), 'utf8');
+/** What a person puts into the instructions of their agents. */
+const [, paste = ''] = /```markdown\n([\s\S]+?)\n```/.exec(page) ?? [];
+const [example = ''] = /^NEEDS YOU\n.+\n.+$/m.exec(paste) ?? [];
+const region = { ask: 'Which region should the server run in, Frankfurt or Dublin?', defaultAction: 'Frankfurt', hasDefault: true, reversible: true };
+
+describe('docs/agents.md', () => {
+  it('shows closing lines that Dusk reads, one after another, and not out of a code block', () => {
+    expect(parseClosingBlock(`I compared both.\n\n${example}`)).toMatchObject({ state: 'NEEDS YOU', items: [region] });
+    expect(parseClosingBlock(`I compared both.\n\n${example}\nNeeds operator: Who may sign in?\nDefault: The whole team`)?.items)
+      .toMatchObject([region, { ask: 'Who may sign in?', defaultAction: 'The whole team' }]);
+    expect(parseClosingBlock(`I compared both.\n\n\`\`\`\n${example}\n\`\`\``)).toBeNull();
+  });
+
+  it('names every word that can stand first, and what to write when nothing is needed', () => {
+    const words = [...paste.matchAll(/^- ([A-Z ]+) when /gm)].map(([, word]) => word);
+    expect(words).toEqual(['NEEDS YOU', 'DONE', 'RUNNING', 'FAILED']);
+    expect(words.map((word) => parseClosingBlock(`It is built.\n\n${word}\nNeeds operator: none\nDefault: none`)))
+      .toMatchObject(words.map((state) => ({ state, items: [] })));
+  });
+
+  it('is right that the lines alone count in a message that has them', () => {
+    const text = `Should I order it today?\n\n${example}`;
+    expect(markOf({ id: 'ask', role: 'assistant', text, updatedAt: '2026-12-24T09:00:00.000Z' })).toMatchObject({ closing: { items: [region] }, plain: null });
+  });
+
+  it('gives an example of a request and one of an offer', () => {
+    const [request, offer] = [...page.matchAll(/such as "([^"]+)"/g)].map(([, words]) => words);
+    expect(readPlainAsk(`The mail to the printer is written, and I have not sent it yet. ${request}`)).toMatchObject({ offer: false });
+    expect(readPlainAsk(`The page is built and all tests pass. ${offer}`)).toMatchObject({ offer: true });
+  });
+});

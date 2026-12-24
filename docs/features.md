@@ -4,7 +4,7 @@ Dusk has four screens, **Needs you**, **Workstreams**, **Comms** and **Health**,
 
 ## Needs you
 
-This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one.
+This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one. Your agents need no setup for this. [What your agents write](agents.md) says what becomes a card, and has a few lines for their instructions that make the cards exact.
 
 Open a card and you see the whole question with the conversation it comes from. When a card asks several things, you answer each on its own: take the answer the agent proposes, approve, write your own, or leave it open. One key takes every safe proposal at once, and your answers go back to the agent as one message.
 

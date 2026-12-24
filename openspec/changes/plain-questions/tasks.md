@@ -17,7 +17,7 @@
 ## 3. Around it
 
 - [x] 3.1 How many cards wait on each machine, for the import step
-- [ ] 3.2 `docs/agents.md` with the closing lines, held to what Dusk reads by a test, and the pages that link to it
+- [x] 3.2 `docs/agents.md` with the closing lines, held to what Dusk reads by a test, and the pages that link to it
 
 ## 4. Checks
 

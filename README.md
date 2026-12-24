@@ -138,6 +138,7 @@ If none of this helps, [open an issue](https://github.com/sami-abdul/dusk/issues
 ## More
 
 - [What Dusk can do](docs/features.md)
+- [What your agents write, and the lines that make their cards exact](docs/agents.md)
 - [Keyboard shortcuts](docs/shortcuts.md)
 - [T3 Code and your computers](docs/t3.md)
 - [Access from another machine, with and without Tailscale](docs/access.md)
