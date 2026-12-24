@@ -67,6 +67,8 @@ describe('the person\'s own messages', () => {
     expect(drawn([mail], 'mail').names).toEqual([['theirs', 'Robin Hale Moreno']]);
     const lee = chat({ id: 'lee', contact: 'Lee Park', lines: [[30, 'Lee Park (Studio)', 'Hi']] });
     expect(drawn([lee], 'lee').names).toEqual([]);
+    const call = chat({ id: 'call', contact: 'Weekly with Lee Park', channel: 'Calls', lines: [[30, 'Call summary', 'We begin in March.']] });
+    expect(drawn([call], 'call')).toMatchObject({ names: [], sides: ['in'] });
   });
 });
 

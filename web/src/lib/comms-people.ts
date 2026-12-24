@@ -592,8 +592,12 @@ export function threadMessages(thread: CommsThread): ChatMessage[] {
   return messages;
 }
 
-/** Whether the messages on the left need a name: several people write there, or another one than the page names above. */
-export function needsNames(person: Pick<CommsPerson, 'kind' | 'name'>, messages: readonly ChatMessage[]): boolean {
+/**
+ * Whether the messages on the left need a name: several people write there, or another one than the page names above.
+ * The record of a call is no message of somebody.
+ */
+export function needsNames(person: Pick<CommsPerson, 'kind' | 'name'>, { channelGroup }: Pick<CommsThread, 'channelGroup'>, messages: readonly ChatMessage[]): boolean {
+  if (channelGroup === 'Calls') return false;
   const senders = [...new Set(messages.filter(({ side }) => side === 'in').map(({ sender }) => sender))];
   return person.kind === 'group' || senders.length > 1 || senders.some((sender) => commsFullName(sender) !== commsFullName(person.name));
 }
@@ -605,7 +609,7 @@ export function needsNames(person: Pick<CommsPerson, 'kind' | 'name'>, messages:
 export function onlyWriter(person: Pick<CommsPerson, 'kind' | 'name'>, thread: CommsThread): string | null {
   if (thread.channelGroup === 'Calls' || !thread.entries.some(({ item }) => item?.messages?.length)) return null;
   const messages = threadMessages(thread);
-  return messages.every(({ side }) => side === 'in') && !needsNames(person, messages) ? messages[0].sender : null;
+  return messages.every(({ side }) => side === 'in') && !needsNames(person, thread, messages) ? messages[0].sender : null;
 }
 
 /** A reply that went out from this page. */

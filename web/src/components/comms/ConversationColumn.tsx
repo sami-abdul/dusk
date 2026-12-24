@@ -78,7 +78,7 @@ export function ConversationColumn({
   const name = shortName(person);
   const stored = useMemo(() => threadMessages(thread), [thread]);
   const messages = useMemo(() => withSentReplies(stored, replies), [stored, replies]);
-  const named = useMemo(() => needsNames(person, stored), [person, stored]);
+  const named = useMemo(() => needsNames(person, thread, stored), [person, thread, stored]);
   const { shortened, olderElsewhere } = useMemo(() => {
     const own = thread.entries.flatMap(({ item }) => item?.messages ?? []);
     const cut = own.filter((message) => message.truncated).map((message) => message.id);
