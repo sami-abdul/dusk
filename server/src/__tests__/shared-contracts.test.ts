@@ -17,9 +17,12 @@ let running: Awaited<ReturnType<typeof createApp>>;
 beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-contracts-'));
   vi.stubEnv('COMMAND_INBOX_CONFIG', path.join(dir, 'none.json'));
+  // Projects are sent only on a computer with T3's history reader.
+  const reader = path.join(dir, 't3-history');
+  fs.writeFileSync(reader, '');
   running = await createApp({
     dbPath: ':memory:', disableTimer: true, webDistDir: path.join(dir, 'no-web-build'),
-    configOverride: { t3EnvironmentId: 'env-test', t3DataDir: dir, t3HistoryBin: '', wattsonDir: '', vaultDir: '', t3WatchEntry: '' },
+    configOverride: { t3EnvironmentId: 'env-test', t3DataDir: dir, t3HistoryBin: reader, wattsonDir: '', vaultDir: '', t3WatchEntry: '' },
   });
 });
 

@@ -3279,6 +3279,12 @@ export async function createApp(opts?: {
       .parse(req.body);
 
     const project = await lookupActiveT3Project(config, body.projectId);
+    if (!project) {
+      return reply.code(503).send({
+        error: 'T3\'s projects cannot be read right now. Nothing was sent to T3; try again shortly.',
+        dispatchFailedBeforeDelivery: true,
+      });
+    }
     if (project.excluded) {
       return reply.code(403).send({ error: 'Project is excluded by policy' });
     }

@@ -1569,13 +1569,14 @@ Summary intro paragraph for the weekly call.
     });
     expect(branchWithoutWorktree.statusCode).toBe(400);
 
-    // Fail closed with 403 when T3 SQL cannot verify project exclusion
+    // Start nothing when T3's history cannot say whether the project is excluded
     const failClosedProj = await app.inject({
       method: 'POST',
       url: '/api/threads/start',
       payload: { projectId: 'proj_123', message: 'hello' },
     });
-    expect(failClosedProj.statusCode).toBe(403);
+    expect(failClosedProj.statusCode).toBe(503);
+    expect(failClosedProj.json()).toMatchObject({ dispatchFailedBeforeDelivery: true });
 
     await app.close();
   });
