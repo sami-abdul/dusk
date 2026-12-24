@@ -34,6 +34,8 @@ const SETTINGS_KEY = 'automation_settings';
 const CHOSEN_KEY = 'automation_plan_chosen';
 /** The plan picked under each T3 profile. A pick counts only on the profile it was made under, bound or not. */
 const PICKS_KEY = 'automation_plan_picks';
+/** The plan the person let sort their work, by T3 profile. It is a record of its own, since an earlier build rewrites the picks. */
+const SORTING_KEY = 'automation_plan_sorting';
 
 const profileOnDisk = t3ProfileOnDisk;
 
@@ -184,6 +186,8 @@ export const automationSettingsPatch = z.object({
 interface Picks {
   /** The plan picked under each T3 profile, by the profile's ID. */
   byProfile: Map<string, Plan>;
+  /** The ID of the plan that may sort the work, by profile. It counts only while it is the plan picked there. */
+  sorting: Map<string, string>;
   /** The profile of the newest pick, or null when that pick was cleared. */
   newest: string | null;
 }
@@ -203,6 +207,15 @@ function storedPicks(store: Store): Map<string, Plan> {
     }
   }
   return picks;
+}
+
+function storedSorting(store: Store): Map<string, string> {
+  try {
+    const raw = JSON.parse(store.getMeta(SORTING_KEY) ?? '{}') as unknown;
+    return new Map(Object.entries(raw && typeof raw === 'object' ? raw : {}).filter(([, plan]) => typeof plan === 'string'));
+  } catch {
+    return new Map();
+  }
 }
 
 function initialSettings(store: Store): { state: AutomationSettingsState; picks: Picks } {
@@ -241,7 +254,7 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     (chosen.provider !== options.provider || chosen.model !== options.model);
   if (autoPicked) Object.assign(options, NO_PLAN);
   const plan: Plan = { provider: options.provider ?? '', model: options.model ?? '', effort: options.effort || null };
-  const picks: Picks = { byProfile: storedPicks(store), newest: null };
+  const picks: Picks = { byProfile: storedPicks(store), sorting: storedSorting(store), newest: null };
   if (typeof chosen.profile === 'string') {
     // An earlier build knows the newest pick only, and may have changed or cleared it since. It also
     // moves a pick made before T3 named its profile, so the copy here must not come back over that one.
@@ -263,8 +276,8 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     updatedAt: saved.updatedAt ?? null,
     providerNote: autoPicked ? WAITING_NOTE : storedWords(saved.providerNote)?.slice(0, 400) ?? null,
     suggestedPlan: suggestedFrom(saved.suggestedPlan),
-    // Filled in from the folder each time the settings are read.
-    profile: '',
+    // Both are filled in each time the settings are read.
+    profile: '', sorting: false,
   };
   return { state, picks };
 }
@@ -308,18 +321,19 @@ export class AutomationService {
   }
 
   private save() {
-    // The profile is read from the folder each time the settings are read, so it is not stored.
-    const { profile: _readEachTime, ...stored } = this.state;
+    // Read anew each time the settings are read, so neither is stored here.
+    const { profile: _profile, sorting: _sorting, ...stored } = this.state;
     this.store.setMeta(SETTINGS_KEY, JSON.stringify(stored));
   }
 
   private savePicks() {
-    const { byProfile, newest } = this.picks;
+    const { byProfile, sorting, newest } = this.picks;
     const plan = newest === null ? undefined : byProfile.get(newest);
     Object.assign(this.state, plan ?? NO_PLAN);
     // Together, because a record that does not match the settings loads as no pick.
     this.store.transaction(() => {
       this.store.setMeta(PICKS_KEY, JSON.stringify(Object.fromEntries(byProfile)));
+      this.store.setMeta(SORTING_KEY, JSON.stringify(Object.fromEntries(sorting)));
       if (plan) this.store.setMeta(CHOSEN_KEY, JSON.stringify({ provider: plan.provider, model: plan.model, profile: newest }));
       else this.store.deleteMeta(CHOSEN_KEY);
       this.save();
@@ -334,6 +348,7 @@ export class AutomationService {
     // A pick made under another T3 profile does not count here, so Settings shows this one's or none.
     const pick = this.currentPick();
     Object.assign(settings, pick ?? NO_PLAN);
+    settings.sorting = pick !== null && this.picks.sorting.get(settings.profile) === pick.provider;
     // The note that tidying waits for a pick was written under a profile that had none.
     if (pick && settings.providerNote === WAITING_NOTE) settings.providerNote = null;
     // Settings shows the pause as soon as the T3 folder changes profile, not only after a pass.
@@ -358,9 +373,9 @@ export class AutomationService {
    * `opts.profile`, the T3 profile the plan was listed under, and is applied only while that is the
    * profile on disk. Nothing falls back to the disk, so a plan listed under one profile is never saved
    * under another, and a refused change leaves the saved pick as it was. The picks of other profiles
-   * are never touched.
+   * are never touched. `opts.sorting` says that the page also named what sorting the work sends.
    */
-  update(patch: z.infer<typeof automationSettingsPatch>, opts: { profile?: string } = {}) {
+  update(patch: z.infer<typeof automationSettingsPatch>, opts: { profile?: string; sorting?: boolean } = {}) {
     const { tasks: enabled, provider, model, effort, ...options } = patch;
     let plan: Plan | null = null;
     let changedProvider = false;
@@ -384,6 +399,9 @@ export class AutomationService {
     if (plan?.provider && plan.model) {
       this.picks.byProfile.set(opts.profile!, plan);
       this.picks.newest = opts.profile!;
+      // A plan that takes another one's place on a page without those words may not sort.
+      if (opts.sorting) this.picks.sorting.set(opts.profile!, plan.provider);
+      else if (this.picks.sorting.get(opts.profile!) !== plan.provider) this.picks.sorting.delete(opts.profile!);
       if (provider !== undefined || model !== undefined) {
         this.state.suggestedPlan = null;
         this.closeCard(PICK_CARD_ID);
@@ -391,6 +409,7 @@ export class AutomationService {
     } else if (plan) {
       // Cleared, or only half a plan, which is none.
       this.picks.byProfile.delete(opts.profile!);
+      this.picks.sorting.delete(opts.profile!);
       if (this.picks.newest === opts.profile) this.picks.newest = null;
     }
     for (const task of this.state.tasks) {
@@ -408,7 +427,7 @@ export class AutomationService {
 
   /** The person's current pick: the plan they picked under the T3 profile on disk now. */
   private currentPick(): Plan | null {
-    const { byProfile, newest } = this.picks;
+    const { byProfile, sorting, newest } = this.picks;
     const disk = profileOnDisk(this.config);
     // A pick made before T3 first named its profile, such as at the end of a first setup while T3
     // was still starting, belongs to the first profile the folder names, unless this inbox is
@@ -418,6 +437,9 @@ export class AutomationService {
     if (unnamed && disk !== 'local' && (!bound || bound === disk)) {
       byProfile.delete('local');
       byProfile.set(disk, unnamed);
+      const sorter = sorting.get('local');
+      sorting.delete('local');
+      if (sorter) sorting.set(disk, sorter);
       if (newest === 'local') this.picks.newest = disk;
       this.savePicks();
     }

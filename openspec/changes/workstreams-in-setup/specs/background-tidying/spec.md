@@ -1,0 +1,27 @@
+## ADDED Requirements
+
+### Requirement: The Agreement Says What Sorting Sends
+Wherever a plan is picked or offered, the sentence beside the button SHALL also say what sorting the person's work sends to it: the titles of threads, tasks and pull requests and the names of projects and repositories. An agreement SHALL keep that this was said. Nothing SHALL go to a plan for sorting without such an agreement to that very plan, under the T3 profile on disk, and nothing while tidying is off or paused. An agreement made in setup SHALL count from the moment the person presses the button, not only once setup is finished, and SHALL end when the person changes the plan, goes on without one or skips setup.
+
+An agreement from an earlier build, which did not say it, SHALL go on for tidying and SHALL NOT count for sorting. Settings SHALL then show the button beside the sentence for the plan in use, so that one press lets it sort too.
+
+#### Scenario: Agreed in setup
+- **WHEN** the person presses "Tidy with Studio Max" in setup and goes on to their tools
+- **THEN** Studio Max may sort their work from then on, while setup is still open, and after it
+- **AND** Dusk starts to sort at once, so that the list is there when the person comes to it
+
+#### Scenario: Agreed before an update
+- **WHEN** a person picked "Studio Max" in an earlier build and updates Dusk
+- **THEN** tidying goes on with it, no title and no name goes out for sorting, and Settings offers "Let Studio Max sort your work too"
+
+#### Scenario: Another plan picked in an old window
+- **WHEN** the person let "Studio Max" sort, and a window that an earlier build left open saves "Dana Plus" as the plan
+- **THEN** Dana Plus tidies, and nothing goes to it for sorting until the person agrees to that
+
+#### Scenario: Tidying turned off
+- **WHEN** the person turns tidying off in Settings
+- **THEN** no plan sorts their work until they turn it on again
+
+#### Scenario: Setup skipped after the button
+- **WHEN** the person presses "Tidy with Studio Max" and then skips the rest of setup
+- **THEN** no plan is recorded, and none may sort their work

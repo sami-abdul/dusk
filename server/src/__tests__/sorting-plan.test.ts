@@ -1,0 +1,225 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import type { MaintenanceModelConfig } from '@dusk/shared';
+import { createApp } from '../index.js';
+import type { Store } from '../db.js';
+import { OnboardingStore } from '../onboarding/store.js';
+import { AutomationService } from '../services/automation.js';
+import { sortingPlan } from '../services/sorting-plan.js';
+import type { RuntimeConfig } from '../types.js';
+import { FoundWorkstreams } from '../workstreams/found/service.js';
+
+// Names of the person's work go to a plan only when the page said so beside the button that picked it.
+// Each case goes through the routes setup and Settings use. Nothing real is read: the T3 folder and the
+// database are throwaway, and the program of the plans only exits.
+let root: string;
+const file = (...parts: string[]) => path.join(root, ...parts);
+const t3Names = (profile: string) => fs.writeFileSync(file('t3', 'environment-id'), profile);
+
+const studio: MaintenanceModelConfig = { providerInstanceId: 'studio', model: 'm', effort: null };
+const dana: MaintenanceModelConfig = { providerInstanceId: 'dana', model: 'm', effort: null };
+/** What a page of this build saves with a plan, and what one of an earlier build saves. */
+const agreed = (plan: MaintenanceModelConfig) => ({ maintenanceModel: plan, maintenanceConsent: { plan, profile: 'A', sorting: true } });
+const agreedEarlier = (plan: MaintenanceModelConfig) => ({ maintenanceModel: plan, maintenanceConsent: { plan, profile: 'A' } });
+
+let server: FastifyInstance;
+let store: Store;
+let config: RuntimeConfig;
+
+beforeEach(async () => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-sorting-'));
+  vi.stubEnv('COMMAND_INBOX_CONFIG', file('missing.json'));
+  vi.stubGlobal('fetch', async () => { throw new Error('offline'); });
+  fs.mkdirSync(file('t3'));
+  fs.writeFileSync(file('plan-cli'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  const plan = (name: string) => {
+    fs.mkdirSync(file('homes', name), { recursive: true });
+    return { driver: 'claudeAgent', config: { homePath: file('homes', name), binaryPath: file('plan-cli') } };
+  };
+  fs.writeFileSync(file('t3', 'settings.json'), JSON.stringify({ providerInstances: { studio: plan('studio'), dana: plan('dana') } }));
+  t3Names('A');
+  const built = await createApp({
+    dbPath: ':memory:', uploadsDir: file('uploads'), disableTimer: true, webDistDir: file('not-built'),
+    configOverride: {
+      host: '127.0.0.1', apiToken: null, t3DataDir: file('t3'), t3CliBin: file('no-cli'), t3HistoryBin: file('no-history'),
+      vaultDir: '', wattsonDir: '', t3WatchEntry: '', linearEnvFile: '', planeEnvFile: '',
+    },
+    connectors: { vaultDir: null, masterKey: crypto.randomBytes(32), env: {} },
+  });
+  vi.spyOn(built.environments, 'registerLocal').mockResolvedValue(undefined);
+  ({ app: server, store, config } = built);
+});
+
+afterEach(async () => {
+  await server.close();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+/** Read by services made anew, as after a restart, so only what was saved can answer. */
+const mayPlanSort = (runtime = config) => sortingPlan({
+  config: runtime, onboarding: new OnboardingStore(store), automation: new AutomationService(store, runtime, () => ({}) as never),
+});
+
+async function send(method: 'PATCH' | 'POST', url: string, payload: object) {
+  const answer = await server.inject({ method, url, payload });
+  expect(answer.statusCode, answer.body).toBe(200);
+  return answer.json();
+}
+
+async function setup(patch: object) {
+  const { version } = new OnboardingStore(store).read();
+  return (await send('PATCH', '/api/onboarding/state', { ...patch, ...(version > 0 ? { expectedVersion: version } : {}) })).state;
+}
+
+const finish = (body: object = {}) =>
+  send('POST', '/api/onboarding/complete', { expectedVersion: new OnboardingStore(store).read().version, ...body });
+const settings = async (patch: object) => (await send('PATCH', '/api/automation/settings', patch)).settings;
+const pickInSettings = ({ providerInstanceId, model, effort }: MaintenanceModelConfig, extra: object = {}) =>
+  settings({ provider: providerInstanceId, model, effort, profile: 'A', ...extra });
+
+describe('the plan that may sort the work', () => {
+  it('is the one agreed to in setup, from the press on, and after setup', async () => {
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'no_plan' });
+    const state = await setup({ ...agreed(studio), currentStep: 5 });
+    expect(state.preferences.maintenanceConsent).toEqual({ plan: studio, profile: 'A', sorting: true });
+    expect(mayPlanSort()).toEqual({ plan: studio, profile: 'A' });
+    // Back to the plan's step, where the person picks another one.
+    await setup(agreed(dana));
+    expect(mayPlanSort()).toEqual({ plan: dana, profile: 'A' });
+    await finish();
+    expect(mayPlanSort()).toEqual({ plan: dana, profile: 'A' });
+  });
+
+  it('is none once the person goes on without a plan in setup', async () => {
+    await setup(agreed(studio));
+    await setup({ maintenanceModel: null, maintenanceConsent: null });
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'no_plan' });
+  });
+
+  it('is none once the person skips the rest of setup', async () => {
+    await setup(agreed(studio));
+    await finish({ skipped: true });
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'no_plan' });
+  });
+
+  it('is none on an agreement that did not say it, until one press in Settings', async () => {
+    await setup(agreedEarlier(studio));
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
+    await finish();
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
+    // Tidying itself goes on with the plan as before.
+    const inUse = (await server.inject({ method: 'GET', url: '/api/automation/settings' })).json().settings;
+    expect(inUse).toMatchObject({ provider: 'studio', model: 'm', sorting: false });
+
+    expect(await pickInSettings(studio, { sorting: true })).toMatchObject({ provider: 'studio', sorting: true });
+    expect(mayPlanSort()).toEqual({ plan: studio, profile: 'A' });
+  });
+
+  it('stays through a change of its level and of anything that is no plan', async () => {
+    await pickInSettings(studio, { sorting: true });
+    await settings({ intervalMinutes: 60 });
+    expect(await settings({ effort: 'high', profile: 'A' })).toMatchObject({ effort: 'high', sorting: true });
+    expect(mayPlanSort()).toEqual({ plan: { ...studio, effort: 'high' }, profile: 'A' });
+  });
+
+  it('is none after a window of an earlier build saved another plan, also when that one saves the first again', async () => {
+    await pickInSettings(studio, { sorting: true });
+    expect(await pickInSettings(dana)).toMatchObject({ provider: 'dana', sorting: false });
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
+    expect(await pickInSettings(studio)).toMatchObject({ provider: 'studio', sorting: false });
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
+  });
+
+  it('is none when an earlier build, which knows nothing of the mark, picked another plan since', async () => {
+    await pickInSettings(studio, { sorting: true });
+    store.setMeta('automation_settings', JSON.stringify({ provider: 'dana', model: 'm', effort: null }));
+    store.setMeta('automation_plan_chosen', JSON.stringify({ provider: 'dana', model: 'm', profile: 'A' }));
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
+  });
+
+  it('is none after the plan was cleared', async () => {
+    await pickInSettings(studio, { sorting: true });
+    await settings({ provider: '', model: '', effort: null, profile: 'A' });
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'no_plan' });
+    await pickInSettings(studio);
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'not_agreed' });
+  });
+
+  it('is none while tidying is off or paused', async () => {
+    await pickInSettings(studio, { sorting: true });
+    await settings({ enabled: false });
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'off' });
+    await settings({ enabled: true });
+    expect(mayPlanSort()).toEqual({ plan: studio, profile: 'A' });
+    // This inbox belongs to another T3 profile than the one in the folder.
+    expect(mayPlanSort({ ...config, t3BoundEnvironmentId: 'B' })).toEqual({ plan: null, why: 'off' });
+  });
+
+  it('is asked for anew under another T3 profile', async () => {
+    await setup(agreed(studio));
+    t3Names('B');
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'no_plan' });
+    t3Names('A');
+    await finish();
+    t3Names('B');
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'no_plan' });
+    t3Names('A');
+    expect(mayPlanSort()).toEqual({ plan: studio, profile: 'A' });
+  });
+
+  it('goes with a pick made before T3 named its profile', async () => {
+    fs.rmSync(file('t3', 'environment-id'));
+    const local = { plan: studio, profile: 'local', sorting: true };
+    await setup({ maintenanceModel: studio, maintenanceConsent: local });
+    expect(mayPlanSort()).toEqual({ plan: studio, profile: 'local' });
+    await finish();
+    t3Names('A');
+    expect(mayPlanSort()).toEqual({ plan: studio, profile: 'A' });
+    expect(mayPlanSort()).toEqual({ plan: studio, profile: 'A' });
+  });
+});
+
+describe('the first sorting', () => {
+  let find: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => { find = vi.spyOn(FoundWorkstreams.prototype, 'find'); });
+
+  it('starts with the agreement in setup, once for each plan', async () => {
+    await setup({ currentStep: 4 });
+    expect(find).not.toHaveBeenCalled();
+    await setup({ ...agreed(studio), currentStep: 5 });
+    expect(find).toHaveBeenCalledTimes(1);
+    // Nothing that follows asks again: another choice, a change of the level, the end of setup.
+    await setup({ currentStep: 7 });
+    await setup(agreed({ ...studio, effort: 'high' }));
+    await finish();
+    expect(find).toHaveBeenCalledTimes(1);
+    await setup(agreed(dana));
+    await finish();
+    expect(find).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts with the press in Settings, and when tidying is turned on again', async () => {
+    await pickInSettings(studio);
+    expect(find).not.toHaveBeenCalled();
+    await pickInSettings(studio, { sorting: true });
+    expect(find).toHaveBeenCalledTimes(1);
+    await settings({ enabled: false });
+    expect(find).toHaveBeenCalledTimes(1);
+    await settings({ enabled: true });
+    expect(find).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not start on an agreement that did not say it, or without a plan', async () => {
+    await setup(agreedEarlier(studio));
+    await setup({ maintenanceModel: null, maintenanceConsent: null });
+    await finish();
+    expect(find).not.toHaveBeenCalled();
+  });
+});

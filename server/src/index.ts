@@ -139,6 +139,7 @@ import {
   registerOnboardingRoutes,
 } from './onboarding/index.js';
 import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTransport } from './services/t3-mcp.js';
+import { sortOnceAgreed } from './services/sorting-plan.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import { LivePages } from './live-pages.js';
 import {
@@ -2277,6 +2278,7 @@ export async function createApp(opts?: {
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
+  const sortIfAgreed = sortOnceAgreed({ config, onboarding, automation }, () => foundWorkstreams.find());
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
@@ -2327,14 +2329,16 @@ export async function createApp(opts?: {
 
   app.patch('/api/automation/settings', async (req, reply) => {
     // Any change to the plan names the T3 profile the page listed it under, and is saved only while
-    // that is still the profile on disk.
-    const { profile, ...patch } = automationSettingsPatch.extend({ profile: z.string().min(1).max(200).optional() }).parse(req.body);
+    // that is still the profile on disk. `sorting` says that the page named what sorting the work sends.
+    const { profile, sorting, ...patch } = automationSettingsPatch
+      .extend({ profile: z.string().min(1).max(200).optional(), sorting: z.literal(true).optional() }).parse(req.body);
     if (touchesPlan(patch) && !profile) {
       return reply.code(400).send({ ok: false, error: 'Reload Settings and pick the plan again: this request did not say which T3 profile its plans came from.' });
     }
     try {
-      const settings = automation.update(patch, { profile });
+      const settings = automation.update(patch, { profile, sorting });
       configureAutomationTimer();
+      sortIfAgreed();
       sync.announce();
       return { ok: true, settings };
     } catch (error) {
@@ -2383,7 +2387,7 @@ export async function createApp(opts?: {
       const maintenance = consent && consent.profile === t3ProfileOnDisk(config) ? maintenanceToAutomationPatch(consent.plan) : null;
       if (maintenance) {
         // Recorded under the profile just checked, not one read from disk a moment later.
-        automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile });
+        automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting });
         configureAutomationTimer();
       } else if (!automation.settings.provider) {
         // No pick: ask in Needs You once this device's first pairing try is over, so the card can
@@ -2393,6 +2397,7 @@ export async function createApp(opts?: {
       }
       sync.announce();
     },
+    onSaved: sortIfAgreed,
   });
 
   // Manual sync trigger
