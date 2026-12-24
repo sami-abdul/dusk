@@ -12,7 +12,7 @@
 - [ ] 3.1 The message with the ask and what was written before it go out as data, bounded, without keys, with numbers in place of links
 - [ ] 3.2 Each quote, number, address and name is checked against the thread, and what does not hold is thrown away
 - [ ] 3.3 What an item points at is cut out of the thread, or named as missing
-- [x] 3.4 An answer counts as soon as the plan has written it
+- [x] 3.4 An answer counts as soon as the program of the plan took it, not when the program is gone
 
 ## 4. When it is read
 

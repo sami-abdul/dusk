@@ -322,8 +322,8 @@ interface Ended {
   ending?: Promise<void>;
 }
 
-/** How long a program whose answer is there may take to end by itself. */
-const ENDS_MS = 5_000;
+/** How long a program whose answer is there may take to end by itself. The server waits a little longer when it stops. */
+const ENDS_MS = 2_500;
 
 /** The only place that starts the program of a plan. A test looks for others. */
 function execute(
@@ -336,7 +336,7 @@ function execute(
     let stopped = false;
     let late: NodeJS.Timeout | undefined;
     const child = execFile(binary, args, {
-      ...run, shell: false, timeout: ms, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8',
+      ...run, shell: false, timeout: ms, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024, encoding: 'utf8',
     }, (error, stdout, stderr) => {
       clearTimeout(late);
       gone();
@@ -441,13 +441,25 @@ function readJson(text: string) {
 }
 
 /**
- * What Claude Code hands over in a line of its stream: its model answers by the one tool it has. After that the program
- * lets the model write the whole answer a second time, and only then it ends.
+ * Reads the stream of Claude Code, one line for each step. Its model answers by calling a tool, and the program then says
+ * whether the call has the form asked for. Gives back what was handed over in a call that the program took.
  */
-function handedOver(line: string): unknown[] {
-  const said = readJson(line);
-  const parts = said?.type === 'assistant' ? said.message?.content : null;
-  return Array.isArray(parts) ? parts.flatMap((part) => (part?.type === 'tool_use' ? [part.input] : [])) : [];
+function claudeSteps(): (line: string) => unknown[] {
+  const calls = new Map<unknown, unknown>();
+  return (line) => {
+    const said = readJson(line);
+    const parts = said?.message?.content;
+    return !Array.isArray(parts) ? [] : parts.flatMap((part) => {
+      if (said.type === 'assistant' && part?.type === 'tool_use') calls.set(part.id, part.input);
+      return said.type === 'user' && part?.type === 'tool_result' && !part.is_error && calls.has(part.tool_use_id) ? [calls.get(part.tool_use_id)] : [];
+    });
+  };
+}
+
+/** What the program says at its end, in the last line that tells what came of it. */
+function claudeEnd(output: string) {
+  const steps = output.trimEnd().split('\n').map(readJson);
+  return steps.findLast((step) => step?.type === 'result') ?? steps.at(-1);
 }
 
 // The caller supplies both the CLI's JSON schema and a validator bound to this batch of IDs.
@@ -538,9 +550,10 @@ export async function runStructuredLlm<T>(
       program = start.program;
       args = ['--print', '--output-format', 'stream-json', '--verbose', '--json-schema', schemaJson,
         ...CLAUDE_ANSWER_ONLY, '--model', model, ...(effort ? ['--effort', effort] : [])];
+      const taken = claudeSteps();
       talk = {
         hear: (line) => {
-          for (const value of handedOver(line)) answer ??= accepted(value);
+          for (const value of taken(line)) answer ??= accepted(value);
           return answer ? 'enough' : null;
         },
       };
@@ -561,13 +574,11 @@ export async function runStructuredLlm<T>(
       const error = signal?.aborted ? INTERRUPTED : why ?? (run.asked ? NO_ANSWER : notStarted(run.code));
       return { ok: false, error, ...(run.asked && !why ? { sent: true } : {}) };
     }
-    // Claude Code writes a line for each step, and what came of it in the last one.
-    const said = start.agent === 'claude' ? run.stdout.trimEnd().split('\n').at(-1)! : run.stdout;
-    const envelope = start.agent === 'antigravity' ? antigravityAnswer(said) : readJson(said);
+    const envelope = { claude: claudeEnd, codex: readJson, antigravity: antigravityAnswer }[start.agent](run.stdout);
     if (envelope?.is_error) return { ok: false, error: NO_ANSWER, sent: true };
     const value = envelope?.structured_output ?? envelope?.result ?? envelope;
     return accepted(typeof value === 'string' ? readJson(value) : value) ??
-      { ok: false, error: UNREADABLE, sent: true, ...(envelope !== said ? { unusable: true } : {}) };
+      { ok: false, error: UNREADABLE, sent: true, ...(envelope && typeof envelope === 'object' ? { unusable: true } : {}) };
   } catch {
     // Only what comes before the start can throw to here.
     return { ok: false, error: signal?.aborted ? INTERRUPTED : NO_ROOM };

@@ -76,7 +76,7 @@ afterEach(() => {
 });
 
 describe('An answer of Claude Code', () => {
-  /** Says these lines one after the other. After \`pause\` it waits, and says the rest only when nobody asks it to end. */
+  /** Says these lines one after the other. After `pause` it waits, and says the rest only when nobody asks it to end. */
   const speaks = (lines: unknown[], { ends = "setTimeout(() => { fs.writeFileSync(__dirname + '/ended', ''); process.exit(143); }, 100);" } = {}) => {
     profile('claudeAgent');
     fs.writeFileSync(at('program.cjs'), `#!/usr/bin/env node
@@ -95,12 +95,17 @@ const say = () => {
 say();
 `, { mode: 0o700 });
   };
-  const handsOver = (input: unknown) => ({ type: 'assistant', message: { content: [{ type: 'text', text: 'Here it is.' }, { type: 'tool_use', name: 'StructuredOutput', input }] } });
+  const handsOver = (id: string, input: unknown) => ({ type: 'assistant', message: { content: [
+    { type: 'text', text: 'Here it is.' }, { type: 'tool_use', id, name: 'StructuredOutput', input },
+  ] } });
+  /** What the program says to it. */
+  const takes = (tool_use_id: string) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id, content: 'Structured output provided successfully' }] } });
+  const refuses = (tool_use_id: string) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id, content: 'Output does not match required schema', is_error: true }] } });
   const isThere = (file: string) => vi.waitFor(() => expect(fs.existsSync(file)).toBe(true), 5_000);
   const isGone = (file: string) => vi.waitFor(() => expect(fs.existsSync(file)).toBe(false), 5_000);
 
-  it('counts as soon as it is written, and the program is asked to end before it writes it once more', async () => {
-    speaks([{ type: 'system', subtype: 'init' }, handsOver({ ids: ['first'] }), 'pause', handsOver({ ids: ['again'] })]);
+  it('counts as soon as the program took it, and nobody waits for its end', async () => {
+    speaks([{ type: 'system', subtype: 'init' }, handsOver('one', { ids: ['first'] }), takes('one'), 'pause', { type: 'result', structured_output: { ids: ['late'] } }]);
     expect(await run()).toEqual({ ok: true, data: { ids: ['first'] } });
     // It can still finish what it does in its folder, which goes only after it.
     const { cwd } = started();
@@ -109,27 +114,33 @@ say();
     await isGone(cwd);
   });
 
-  it('is waited for while what the program hands over breaks the rules', async () => {
-    speaks([handsOver({ ids: 'none' }), { type: 'user', message: { content: [{ type: 'tool_result', content: 'ids must be a list' }] } }, handsOver({ ids: ['right'] }), 'pause']);
+  // The rules of a caller can be wider than the form asked for, so that it reads what it can of a wrong answer.
+  it.each([
+    ['the program refuses it', [handsOver('one', { ids: ['wrong form'] }), refuses('one')]],
+    ['it breaks the rules of the caller', [handsOver('one', { ids: 'none' }), takes('one')]],
+    ['no call of the model belongs to it', [takes('none')]],
+  ])('is waited for when %s', async (_, first) => {
+    speaks([...first, handsOver('two', { ids: ['right'] }), takes('two'), 'pause']);
     expect(await run()).toEqual({ ok: true, data: { ids: ['right'] } });
     await isThere(at('ended'));
   });
 
-  it('is found in the last line as well', async () => {
-    speaks([{ type: 'system', subtype: 'init' }, { type: 'assistant', message: { content: 'Nothing by hand.' } }, { type: 'result', structured_output: { ids: ['last'] } }]);
+  it('is found in what the program says at its end as well', async () => {
+    const after = { type: 'system', subtype: 'notice' };
+    speaks([{ type: 'system', subtype: 'init' }, { type: 'assistant', message: { content: 'No call.' } }, { type: 'result', structured_output: { ids: ['last'] } }, after]);
     expect(await run()).toEqual({ ok: true, data: { ids: ['last'] } });
-    speaks([{ type: 'system', subtype: 'init' }, { type: 'result', is_error: true, result: 'You have hit your limit.' }]);
+    speaks([{ type: 'system', subtype: 'init' }, { type: 'result', is_error: true, result: 'You have hit your limit.' }, after]);
     expect(await run()).toEqual({ ok: false, error: 'The plan gave no answer in time, or its program stopped with an error.', sent: true });
   });
 
   it('does not leave a program behind that will not end', async () => {
-    speaks([handsOver({ ids: [] }), 'pause'], { ends: '' });
+    speaks([handsOver('one', { ids: [] }), takes('one'), 'pause'], { ends: '' });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       expect((await run()).ok).toBe(true);
       const { pid, cwd } = started() as unknown as { pid: number; cwd: string };
       expect(process.kill(pid, 0)).toBe(true);
-      vi.advanceTimersByTime(5_000);
+      vi.advanceTimersByTime(2_500);
       vi.useRealTimers();
       await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), 5_000);
       await isGone(cwd);
