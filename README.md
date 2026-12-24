@@ -145,6 +145,7 @@ If none of this helps, [open an issue](https://github.com/sami-abdul/dusk/issues
 
 ## More
 
+- [What your agents write, and the lines that make their cards exact](docs/agents.md)
 - [Keyboard shortcuts](docs/shortcuts.md)
 - [T3 Code and your computers](docs/t3.md)
 - [Settings](docs/settings.md)
