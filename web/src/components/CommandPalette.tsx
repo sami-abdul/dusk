@@ -224,11 +224,11 @@ export function CommandPalette({
       });
     }
 
-    command('settings automation cleanup reconcile schedule', {
+    command('settings automation cleanup reconcile schedule tidying plan', {
       id: 'act_settings',
       group: 'Navigation',
       label: 'Automation & cleanup settings',
-      sublabel: 'Configure subscription, model, effort, schedule, and background maintenance tasks',
+      sublabel: 'Pick the plan that tidies your inbox, and how often it runs',
       icon: Settings,
       onSelect: () => {
         onNavigate('settings');

@@ -13,6 +13,7 @@ The plan that runs tidying is picked at the bottom of the import screen, under t
 - A setup that an earlier build left half done past the import step resumes at the new step, once. A finished or skipped setup stays as it is.
 - A plan and the agreement to it are saved, and merged between two windows, as one.
 - Settings, Automation & Rules shows the same sentence, cards and button.
+- A setup card that holds text for screen readers no longer scrolls on into empty space.
 - The scan answer says which plan is in use instead of suggesting one, and "Check again" reads T3 again instead of an answer up to a minute old.
 
 ## Capabilities
