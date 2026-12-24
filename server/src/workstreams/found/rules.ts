@@ -1,6 +1,7 @@
 import type { WorkPlacePart } from '../../types.js';
 import { DAY, gather, GONE_MS, mayHold, ownerOf, type Place, type Pull, type Task, type Thread, type Work, type WorkFacts } from './facts.js';
 import { Groups, type SortedGroup, type Speaker, type Votes } from './groups.js';
+import { groupNamed } from './named.js';
 import { after, headOf, inside, isFolder, isHead, isKind, isName, isPeriod, keyWords, nameKey, partsOf, says, shown, slugWords, spell, telling, withoutVerb } from './names.js';
 import { NAMED_BY, oneWork, PARTS, Piece, PLAIN, withoutPart, type About } from './piece.js';
 import { holdTasks, sharing, type PlaceShare } from './shares.js';
@@ -51,6 +52,9 @@ const BIG_FAMILY = 10;
 const OWN_TASKS = 3;
 /** An area that several titles of the person's begin with is a group with this many rows, and one that only a tool names with one more. */
 const GROUP_SIZE = 2;
+
+/** What the person says of a thread's group themself. All else is known from its place, or from nothing. */
+const SAID: ReadonlySet<Speaker> = new Set(['area', 'filed', 't3Group', 'title']);
 
 /** What the title of one of the person's threads says. */
 interface Saying extends About {
@@ -154,7 +158,10 @@ class Sorter {
   private knowGroups() {
     for (const { group } of this.own) if (group) this.groups.add(group, { firm: true, made: true });
     const hold = (key: string | null, name: string) => key && this.holding.set(key, (this.holding.get(key) ?? new Set()).add(name));
-    for (const place of this.repositories) if (!place.setting && this.isUsed(place)) hold(this.groupOfOwner(place, true), nameKey(place.name.split('/').at(-1)!));
+    const takeOwners = () => {
+      for (const place of this.repositories) if (!place.setting && this.isUsed(place)) hold(this.groupOfOwner(place, true), nameKey(place.name.split('/').at(-1)!));
+    };
+    if (!this.facts.me.isUnsure) takeOwners();
     const over = new Map<string, Set<string>>();
     // "Acme - Website" beside "Globex - Website" says two clients. "Shop - Checkout" and "Shop - Returns" say one shop.
     const starts = new Map<string, Set<string>>();
@@ -178,6 +185,8 @@ class Sorter {
       if (area && !isKind(area) && isName(area) && !this.known.has(nameKey(area))) shared.set(area, (shared.get(area) ?? new Set()).add(nameKey(name)));
     }
     for (const [area, names] of shared) if (names.size > 1) for (const name of names) hold(this.groups.add(area, { firm: true, said: true }), name);
+    // One that can be the person only counts for a group that something else speaks of.
+    if (this.facts.me.isUnsure) takeOwners();
     this.aboutPlace.clear();
     this.groupAt.clear();
     for (const { area } of this.work.tasks.values()) if (area) this.known.add(area);
@@ -185,8 +194,9 @@ class Sorter {
 
   /** The group of a repository's owner. One that is called like a project is no group: its repositories are that project's. */
   private groupOfOwner(place: Place, firm = false): string | null {
-    const owner = ownerOf(place, this.facts.me);
-    return !owner || (this.called.has(nameKey(owner)) && !this.groups.named(owner)) ? null : this.groups.add(owner, { firm });
+    const { me } = this.facts;
+    const owner = ownerOf(place, me);
+    return !owner || ((me.isUnsure || this.called.has(nameKey(owner))) && !this.groups.named(owner)) ? null : this.groups.add(owner, { firm });
   }
 
   /** Whether the name over a project says an area of work. "Engineering" says none, and neither does its own name. */
@@ -720,9 +730,9 @@ class Sorter {
   private *placeThreads(): Slices<void> {
     const placed = this.byThread();
     const heads = new Set([...this.heads.values()].flat());
-    /** The groups of the settings file that the person put before a title, or filed the thread in. Those outweigh the place. */
+    /** The groups of the settings file that a title names, or that the person filed the thread in. Those outweigh the place. */
     const said = new Map(this.unsure.flatMap(({ thread, group, by }) =>
-      (group && (by === 'area' || by === 'filed') && this.groups.all.get(group)!.configured !== null ? [[thread.ref, group] as const] : [])));
+      (group && ['area', 'filed', 'title'].includes(by) && this.groups.all.get(group)!.configured !== null ? [[thread.ref, group] as const] : [])));
     const late = new Map<string, Piece>();
     const at = new Map<string, Piece[]>();
     for (const piece of this.pieces) for (const { id } of piece.places) at.set(id, [...(at.get(id) ?? []), piece]);
@@ -767,6 +777,12 @@ class Sorter {
     this.join((piece) => (isShown(piece.group) ? piece.group! : this.settingOf(piece.places.map(({ id }) => id)) ?? rest),
       // Two owners can each have a "Website". They stay two rows, also when neither is a group of the list.
       (piece, group) => (group === rest ? piece.group ?? rest : group));
+  }
+
+  /** Whether the person picked the group of a place, or the settings file names this very one. */
+  private isNamed(id: string | null) {
+    const place = this.work.places.get(id ?? '');
+    return place !== undefined && groupNamed(this.facts, place) !== null;
   }
 
   /** The group that the settings file, or the person, gives the first of these places that has one. */
@@ -865,9 +881,13 @@ class Sorter {
       }
     }
     // No open thread of the person's is lost. What nothing places stands under its group, also when the person made that in T3.
-    for (const { thread: { ref, place }, group } of this.unsure) {
+    const groupsAt = Map.groupBy(workstreams.flatMap(({ piece, group }) => piece.places.map(({ id }) => ({ id, key: group.key }))), ({ id }) => id);
+    for (const { thread: { ref, place }, group, by } of this.unsure) {
       const known = this.groups.all.get(group ?? '');
-      const key = known && (known.configured !== null || holds(known.key)) ? known.key : this.settingOf([place]) ?? (known?.made ? known.key : rest);
+      // Whose the place is, is a guess. When all work there is in one group, the thread is too.
+      const isSaid = SAID.has(by) || (by === 'pattern' && !this.facts.ownWorkspaces) || this.isNamed(place);
+      const [worked, another] = isSaid ? [] : new Set(groupsAt.get(place ?? '')?.map(({ key }) => key));
+      const key = worked && !another ? worked : known && (known.configured !== null || holds(known.key)) ? known.key : this.settingOf([place]) ?? (known?.made ? known.key : rest);
       if (!placed.has(ref) && !this.heads.get(key)?.includes(ref)) this.heads.set(key, [...(this.heads.get(key) ?? []), ref]);
     }
     const used = new Set([...workstreams.map(({ group }) => group.key), ...homes.values(), ...this.heads.keys()]);

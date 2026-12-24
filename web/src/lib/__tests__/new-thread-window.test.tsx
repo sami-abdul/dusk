@@ -220,7 +220,7 @@ describe('the new thread window', () => {
 
   const refused = () => new ApiError('Refused', 400, true, true);
 
-  it('a launch refused while another workspace is in view leaves the text kept there', async () => {
+  it('a launch refused while another group is in view leaves the text kept there', async () => {
     let refuse = (_error: unknown) => {};
     vi.spyOn(pr11Api, 'startThreadWithEffort').mockReturnValue(new Promise((_resolve, reject) => { refuse = reject; }));
     await close();
@@ -241,6 +241,26 @@ describe('the new thread window', () => {
     await close();
     await reopen();
     expect(field('nw-message')?.value).toBe('Paint the fence.');
+  });
+
+  it('a launch refused after its group went into another one leaves the text there', async () => {
+    let refuse = (_error: unknown) => {};
+    vi.spyOn(pr11Api, 'startThreadWithEffort').mockReturnValue(new Promise((_resolve, reject) => { refuse = reject; }));
+    const groups = (names: Record<string, string>, movedGroups = {}) => ({ ...snapshot, contextVisibility: {
+      contexts: Object.entries(names).map(([contextId, label]) => ({ contextId, label, workspaceIds: [], hidden: false })),
+      hiddenContextIds: [], hiddenWorkspaceIds: [], movedGroups,
+    } }) as unknown as DashboardSnapshot;
+    await close();
+    await act(async () => { receive(groups({ group_a: 'Acme', group_h: 'Harbor', group_n: 'Northwind' })); setFilter('group_h'); });
+    await reopen();
+    await type('nw-project', 'p-site');
+    await type('nw-message', 'Build the winter sale page.');
+    await submit();
+    await close();
+    await act(async () => { receive(groups({ group_a: 'Acme', group_n: 'Northwind' }, { group_h: 'group_n' })); setFilter('group_n'); });
+    await act(async () => refuse(refused()));
+    await reopen();
+    expect(field('nw-message')?.value).toBe('Build the winter sale page.');
   });
 
   it('Undo during a launch that is then refused keeps both texts', async () => {
@@ -400,6 +420,18 @@ describe('a new thread on a machine', () => {
     });
     expect(field('nw-message')).toBeUndefined();
     expect(toast.success).toHaveBeenCalledWith('Thread started', expect.objectContaining({ description: 'Northwind app on Studio' }));
+  });
+
+  it('names the group that each project stands in, and begins with the project of the group in view', async () => {
+    const contexts = [['group_n', 'Northwind'], ['group_h', 'Harbor']].map(([contextId, label]) => ({ contextId, label, workspaceIds: [], hidden: false }));
+    const state = connected([laptop, studio], [{ ...onLaptop, groupId: 'group_n' }, { ...onStudio, groupId: 'group_h' }]);
+    await act(async () => receive({ ...state, contextVisibility: { contexts, hiddenContextIds: [], hiddenWorkspaceIds: [] } } as unknown as DashboardSnapshot));
+    expect(words()).toContain('Northwind site (Northwind)');
+    await close();
+    await act(async () => setFilter('group_h'));
+    await reopen();
+    expect(field('nw-project')?.value).toBe('p-app');
+    expect(words()).toContain('Northwind app (Harbor)');
   });
 
   it('leaves the plan to T3 until one is picked, and shows which one T3 takes', async () => {
@@ -598,7 +630,7 @@ describe('a new thread on a machine', () => {
     await writeFor('p-site');
     await act(async () => receive(connected([laptop, studio], [{ ...onLaptop, id: 'p-shop', title: 'Northwind shop' }, onStudio])));
     expect(field('nw-project')?.value).toBe('');
-    expect(mark('data-start-problem')).toMatchObject({ 'data-start-problem': 'gone', children: 'That project is gone from T3. Pick another one.' });
+    expect(mark('data-start-problem')).toMatchObject({ 'data-start-problem': 'gone', children: 'That project is not in the list any more. Pick another one.' });
     expect(startButton().disabled).toBe(true);
     await type('nw-project', 'p-shop');
     await submit();
