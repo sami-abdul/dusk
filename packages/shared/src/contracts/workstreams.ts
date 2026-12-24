@@ -34,6 +34,8 @@ export interface TrackerIssue {
   assigneeName: string | null;
   labels: string[];
   updatedAt: string | null;
+  /** The day it is due, as `2026-12-24`, or null when it has none. */
+  dueDate: string | null;
   pullRequests: TrackerPullRequest[];
 }
 
@@ -51,16 +53,20 @@ export interface TrackerWorkstream {
   unmatchedPrs: TrackerPullRequest[];
 }
 
-/** `GET /api/workstreams/tracker` */
-export interface TrackerSnapshot {
+/** What the tools said at their last read. */
+export interface TrackerReading {
   /** What is connected. GitHub is here as an account of the person, not when it only adds reviews to issues. */
   configured: WorkstreamSource[];
   syncedAt: string | null;
   unavailable: WorkstreamSource[];
   /** Those of `unavailable` that stay so until the person connects them again. Left out when there are none. */
-  signedOut?: Tracker[];
+  signedOut?: WorkstreamSource[];
   /** How many open issues of a tracker came without something the tab needs and are missing here. Left out when there are none. */
   unreadable?: Partial<Record<Tracker, number>>;
+}
+
+/** `GET /api/workstreams/tracker` */
+export interface TrackerSnapshot extends TrackerReading {
   /** Those of hidden contexts too. The tab leaves them out, so they are ready when shown again. */
   workstreams: TrackerWorkstream[];
 }

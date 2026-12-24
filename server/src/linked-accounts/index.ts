@@ -66,14 +66,13 @@ export function createLinkedAccountsProvider(
     ...messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages),
     ...opts.readers,
   };
+  const waits = (connectorId: string) => runtime.connectorStore.getConnector(connectorId)?.status === 'expired';
   /** A tracker with no key to send: a browser sign-in, or an account that waits for a new one. */
   const withoutKey = (tracker: 'linear' | 'plane', cred: LinkedCredential | undefined): LinkedTrackerAccess | null => {
     if (signIn && cred?.via === 'sign_in' && cred.generation !== undefined) {
       return { generation: cred.generation, signedIn: signedInTracker(signIn, tracker, cred.generation) };
     }
-    return runtime.connectorStore.getConnector(tracker)?.status === 'expired'
-      ? { waiting: true, generation: runtime.connectorStore.getGeneration(tracker) }
-      : null;
+    return waits(tracker) ? { waiting: true, generation: runtime.connectorStore.getGeneration(tracker) } : null;
   };
   const { http = fetchLinkedHttp, ghApi = runGhApi } = opts;
   const attempted = new Map<string, string>();
@@ -108,6 +107,7 @@ export function createLinkedAccountsProvider(
       const linear = all.find((c) => c.connectorId === 'linear');
       const plane = all.find((c) => c.connectorId === 'plane');
       const github = all.find((c) => c.connectorId === 'github');
+      const githubRoute = () => runtime.connectorStore.getWorkspaceRoute('github');
       const linearAuth = linearAuthorization(linear);
       return {
         linear: linearAuth ? { authorization: linearAuth, generation: linear?.generation } : withoutKey('linear', linear),
@@ -124,7 +124,7 @@ export function createLinkedAccountsProvider(
         github: github
           ? {
               generation: github.generation,
-              route: runtime.connectorStore.getWorkspaceRoute('github'),
+              route: githubRoute(),
               async ask(query) {
                 if (runtime.connectorStore.getGeneration('github') !== github.generation) throw new Error('GitHub was disconnected');
                 return github.via === 'gh_cli'
@@ -132,7 +132,7 @@ export function createLinkedAccountsProvider(
                   : http({ url: 'https://api.github.com/graphql', method: 'POST', headers: githubHeaders(github), body: JSON.stringify({ query }) });
               },
             }
-          : null,
+          : waits('github') ? { generation: runtime.connectorStore.getGeneration('github'), route: githubRoute() } : null,
       };
     },
     reportRefused(connectorId, generation) {

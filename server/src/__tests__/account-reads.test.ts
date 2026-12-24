@@ -516,9 +516,34 @@ describe('Workstreams with only GitHub connected', () => {
     expect(await board()).toMatchObject({ configured: [], workstreams: [] });
     // Also a read that began before the Disconnect asks no more.
     const asked = requests.length;
-    await expect(github!.ask('query { viewer { login } }')).rejects.toThrow('GitHub was disconnected');
+    await expect(github!.ask!('query { viewer { login } }')).rejects.toThrow('GitHub was disconnected');
     expect(requests).toHaveLength(asked);
     expect(bench.services.strangers).toEqual([]);
+  });
+
+  it('says that the account waits for a new sign-in, and keeps what it brought', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    await bench.connect('github');
+    const rows = [{ title: 'northwind/shop', unmatchedPrs: [{ number: 1 }] }];
+    expect(await board()).toMatchObject({ configured: ['github'], unavailable: [], workstreams: rows });
+    const { github } = bench.services.services;
+    github.instead = () => ({ status: 401, body: { message: 'Bad credentials' } });
+    await bench.tick();
+    const refresh = async () => (await bench.app.inject({ method: 'POST', url: '/api/workstreams/tracker/refresh', payload: {} })).json();
+    const asked = github.requests.length;
+    const waiting = { configured: ['github'], unavailable: ['github'], signedOut: ['github'] };
+    expect(await refresh()).toMatchObject({ ...waiting, workstreams: rows });
+    expect(github.requests).toHaveLength(asked);
+    expect((await bench.app.inject('/api/workstreams')).json().tools).toMatchObject(waiting);
+
+    github.instead = undefined;
+    await bench.connect('github');
+    const back = await refresh();
+    expect(back).toMatchObject({ configured: ['github'], unavailable: [], workstreams: rows });
+    expect(back.signedOut).toBeUndefined();
+    await bench.disconnect('github');
+    expect((await bench.app.inject('/api/workstreams')).json().tools).toMatchObject({ configured: [], unavailable: [] });
   });
 
   it('asks through the GitHub CLI when the account is that program’s', async () => {
