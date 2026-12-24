@@ -114,6 +114,8 @@ export interface TrackerReadResult {
   incomplete?: boolean;
   /** The same for a list that did not come whole, as when it changed while it was read. */
   cutShort?: boolean;
+  /** Stored rows this read did settle, whatever else is missing: filed, finished at the service, or of no workspace. */
+  settled?: ReadonlySet<string>;
   /** Which account the read used, stored with its items so a later change goes out only for it. */
   account?: string;
   /** What to do about `error`, when it is not a key to check. */
@@ -566,7 +568,7 @@ export async function collectPlaneTrackers(
   const guard = trackerAccessGuard(config, 'plane', { fromFile: Boolean(access.fileKey), key: access.fileKey, generation: access.fileKey ? undefined : linked?.generation });
   const account = planeAccount(config, access, linked);
   try {
-    const result = await readPlane(config, access, stoppable(guard.fetch, signal), account);
+    const result = await readPlane(config, access, stoppable(guard.fetch, signal));
     guard.check();
     return { ...result, account };
   } catch (err) {
@@ -614,8 +616,7 @@ const listNames = new Intl.ListFormat('en-GB', { type: 'conjunction' });
 async function readPlane(
   config: RuntimeConfig,
   access: { baseUrl: string; workspace: string; headers: Record<string, string>; linkedKey: boolean },
-  fetch: typeof globalThis.fetch,
-  account: string
+  fetch: typeof globalThis.fetch
 ): Promise<TrackerReadResult> {
   const { baseUrl: planeBaseUrl, workspace: planeWorkspace, headers: accessHeaders, linkedKey } = access;
 
@@ -896,7 +897,6 @@ async function readPlane(
     let unnamed = 0;
     /** A project holds more than is read of it. As with every such list, what is missing stays for a while only. */
     let cutShort = false;
-    /** Stored IDs this read settled: filed, closed at Plane, or of no workspace. */
     const settled = new Set<string>();
     /** Projects that refuse the key and do not say whether the person is in them. */
     const refusing: PlaneProject[] = [];
@@ -1012,7 +1012,7 @@ async function readPlane(
       listed.error && !cutShort ? CUT_SHORT_WORDS : null,
     ].filter((words) => words !== null).join(' ');
     return {
-      items, error: null, keepIds, unread, cutShort,
+      items, error: null, keepIds, unread, cutShort, settled,
       incomplete: unnamed > 0,
       // Also right after a new key: a part that did not come says nothing about the rows it had before.
       keeps: ({ id }) => {

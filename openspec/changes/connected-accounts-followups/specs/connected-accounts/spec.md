@@ -59,14 +59,14 @@ The server SHALL check every item on its own. An item it cannot use SHALL be ski
 
 #### Scenario: A mail without a text
 - **WHEN** a question waits and a mail without a text follows it in the same conversation
-- **THEN** the card of the question stays
+- **THEN** the card of the question stays, unless the person answered in between
 
 #### Scenario: A mail whose answer has nowhere to go
 - **WHEN** a mail names an address for the answer that is no address
 - **THEN** it counts as not read, and no answer to its sender is offered instead
 
 ### Requirement: An Incomplete Read Is Never Taken As Complete
-A read that stopped early or could not name one of its items SHALL show everything it did read, SHALL close no card of what it could not read, and SHALL be shown as incomplete in Health and in the tool's own row. Cards in a part that cannot be read SHALL stay for as long as that lasts, also right after the key was replaced. Items without a name, and a list longer than the server reads, SHALL hold the cards of missing items open for 15 minutes and no longer. A GitHub, GitLab or Jira list that is only longer than that is no fault, and its row SHALL say how many wait at least. A read that brought something SHALL raise no alert, as there is nothing the person could press. An account whose reads fail as a whole SHALL raise one once that has lasted 15 minutes. Both times SHALL go on over a restart, and SHALL start again for another account or after a gap of 15 minutes in which nobody read.
+A read that stopped early or could not name one of its items SHALL show everything it did read, SHALL close no card of what it could not read, and SHALL be shown as incomplete in Health and in the tool's own row. Cards in a part that cannot be read SHALL stay for as long as that lasts, also right after the key was replaced. While reads keep coming back with items without a name, or with a list longer than the server reads, the cards of missing items SHALL stay for the first 15 minutes of that and no longer, and a card SHALL close at once when the read says that its item is finished. A GitHub, GitLab or Jira list that is only longer than that is no fault, and its row SHALL say how many wait at least. A read that brought something SHALL raise no alert, as there is nothing the person could press. An account whose reads fail as a whole SHALL raise one once that has lasted 15 minutes. Both times SHALL go on over a restart, and SHALL start again for another account or after a gap of 15 minutes in which nobody read.
 
 #### Scenario: First read is incomplete
 - **WHEN** the first read of Linear misses items

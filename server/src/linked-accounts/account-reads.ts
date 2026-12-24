@@ -564,7 +564,9 @@ export class AccountReads {
         const nowMs = Date.parse(nowIso);
         clocks.incomplete = tick(clocks.incomplete, account, nowMs);
         if (!lasts(clocks.incomplete, nowMs)) {
-          for (const row of stored) if (row.account === account && !read.has(row.id)) keep.add(row.id);
+          for (const row of stored) {
+            if (row.account === account && !read.has(row.id) && !res.settled?.has(row.id)) keep.add(row.id);
+          }
         }
       }
       const storedIds = new Set(stored.map((row) => row.id));

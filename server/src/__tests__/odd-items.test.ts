@@ -430,10 +430,14 @@ describe('the work items of Plane', () => {
     put([...done, issue(1)]);
     await connected('plane');
     expect(stored()).toEqual([1]);
-    put([issue(1001), ...done, issue(1)]);
+    put([issue(1002), issue(1001), ...done, issue(1)]);
+    await bench.tick();
+    expect(stored()).toEqual([1, 1001, 1002]);
+    expect(await line('plane')).toBe(`3 open issues are assigned to you, 3 are due. ${WHOLE}`);
+    // One that Plane still lists, and as finished, needs no time.
+    put([issue(1002, { state: 'state-done' }), issue(1001), ...done, issue(1)]);
     await bench.tick();
     expect(stored()).toEqual([1, 1001]);
-    expect(await line('plane')).toBe(`2 open issues are assigned to you, 2 are due. ${WHOLE}`);
     await readsFor(16);
     expect(stored()).toEqual([1001]);
   });
@@ -571,23 +575,36 @@ describe('the mail', () => {
     expect(summary('linked:outlook-zoho')).toBe('0 items need you. 1 email could not be read.');
   });
 
+  it('that left the inbox closes its card, also while another conversation cannot be read', async () => {
+    bench = await accountsBench();
+    const talk = make.missiveConversation;
+    bench.services.missive.conversations = [talk(1), talk(2)];
+    await connected('missive');
+    const later = { id: 'missive-me', archived: false, closed: false, trashed: false, junked: false, snoozed: true };
+    bench.services.missive.conversations = [talk(1, { users: [later] }), talk(2, { message: { ...talk(2).message, delivered_at: 1e20 } })];
+    await bench.tick();
+    expect(cards()).toEqual([2]);
+  });
+
   it('that says nothing, as a picture alone, leaves what was asked before it', async () => {
     bench = await accountsBench();
     const talk = make.missiveConversation(1);
+    const picture = { ...talk.message, id: 'msg-9', preview: null };
     const mail = make.outlookMessage;
     bench.services.missive.conversations = [talk];
     bench.services.outlook.messages = [mail(2)];
     await connected('missive');
     await connected('outlook-zoho');
     expect(cards()).toEqual([1, 2]);
-    bench.services.missive.conversations = [{ ...talk, message: { ...talk.message, id: 'msg-9', preview: null } }];
+    bench.services.missive.conversations = [{ ...talk, messages_count: 2, message: picture, earlier: [talk.message] }];
     bench.services.outlook.messages = [mail(9, { conversationId: 'thread-2', bodyPreview: '' }), mail(2)];
     await bench.tick();
     expect(cards()).toEqual([1, 2]);
     expect(['missive', 'outlook-zoho'].map((id) => bench.health(`linked:${id}`)?.state)).toEqual(['ok', 'ok']);
-    // Read or put away at its service, it waits no longer.
-    bench.services.missive.conversations = [];
-    bench.services.outlook.messages = bench.services.outlook.messages.map((one) => ({ ...one, isRead: true }));
+    // Answered or read at its service before the picture came, it waits no longer.
+    const answer = { ...talk.message, id: 'msg-8', author: { id: 'missive-me', name: 'Dana Reyes' } };
+    bench.services.missive.conversations = [{ ...talk, messages_count: 3, message: picture, earlier: [answer, talk.message] }];
+    bench.services.outlook.messages = [bench.services.outlook.messages[0], mail(2, { isRead: true })];
     await bench.tick();
     expect(cards()).toEqual([]);
   });

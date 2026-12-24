@@ -30,8 +30,8 @@ interface Inbound {
   text: string;
   at: string;
 }
-/** A message without a text, such as a picture or an answer to an invitation. It asks nothing, and what was asked before it still waits. */
-const saysNothing = (m: Inbound) => !m.text.trim();
+/** A message without a text, such as a picture or an answer to an invitation. It asks nothing, so what came before it decides. */
+const saysNothing = (text: string | null | undefined) => !text?.trim();
 type Read = (path: string, allowMissing?: boolean) => Promise<unknown>;
 interface Page {
   items: Inbound[];
@@ -535,65 +535,62 @@ function answerTo(sender: string, named: Mailbox[]): string {
   return to ?? sender;
 }
 
-/** What an answer holds, or undefined when it came without what a card needs. */
-function unlessOdd<T>(take: () => T): T | undefined {
-  try {
-    return take();
-  } catch {
-    return undefined;
-  }
-}
-
 const missiveConversation = z.object({ id: z.string().regex(/^[a-zA-Z0-9-]+$/), messages_count: z.number().nullish() });
 const missiveMessage = z.object({
   id: z.string().min(1), from_field: mailbox, to_fields: z.array(mailbox).nullish(), reply_to_fields: z.array(mailbox).nullish(),
   subject: z.string().nullish(), preview: z.string().nullish(), delivered_at: z.number(),
 });
-/** What waits in one conversation: its newest message, if that is an email somebody else sent. */
-function missiveAsk(thread: string, answer: unknown): Inbound | null {
-  const [newest] = z.object({ messages: z.array(z.unknown()) }).parse(answer).messages;
-  if (newest === undefined) return null;
-  // A teammate's outgoing message has an author.
-  const { type, author } = z.object({ type: z.string(), author: z.unknown() }).parse(newest);
-  if (author || type !== 'email') return null;
-  const m = missiveMessage.parse(newest);
-  const sender = answerable([m.from_field]);
-  return sender ? {
-    thread, id: m.id, sender, recipient: answerTo(sender, m.reply_to_fields ?? []),
-    from: m.to_fields?.length === 1 ? answerable(m.to_fields) : undefined,
-    subject: m.subject ?? '', text: m.preview ?? '', at: new Date(m.delivered_at * 1000).toISOString(),
-  } : null;
+/** What waits in one conversation: its newest message that says something, if that is an email somebody else sent. */
+async function missiveAsk(read: Read, thread: string, count: number | null | undefined): Promise<Inbound | null> {
+  // Ten is the most Missive sends. They are asked for only when the newest says nothing.
+  for (const limit of count === 1 ? [1] : [1, 10]) {
+    const { messages } = z.object({ messages: z.array(z.unknown()) }).parse(await read(`conversations/${thread}/messages?limit=${limit}`));
+    for (const message of messages) {
+      // A teammate's outgoing message has an author.
+      const { type, author } = z.object({ type: z.string(), author: z.unknown() }).parse(message);
+      if (author || type !== 'email') return null;
+      const m = missiveMessage.parse(message);
+      if (saysNothing(m.preview)) continue;
+      const sender = answerable([m.from_field]);
+      return sender ? {
+        thread, id: m.id, sender, recipient: answerTo(sender, m.reply_to_fields ?? []),
+        from: m.to_fields?.length === 1 ? answerable(m.to_fields) : undefined,
+        subject: m.subject ?? '', text: m.preview ?? '', at: new Date(m.delivered_at * 1000).toISOString(),
+      } : null;
+    }
+  }
+  return null;
 }
 async function missive(read: Read): Promise<Page> {
   const { conversations } = z.object({ conversations: z.array(z.unknown()) }).parse(await read('conversations?inbox=true&limit=10'));
   const newest = conversations.slice(0, 10);
   const items: Inbound[] = [];
   const scanned: string[] = [];
-  let came = 0;
   /** Why Missive did not answer for one of them. One that came in an odd shape is no fault of Missive's. */
   let failure: unknown;
-  await forReadBatch(newest, async raw => {
-    const conversation = missiveConversation.safeParse(raw).data;
-    // A pause that Missive asks for holds for every conversation.
-    if (!conversation || failure instanceof RateLimited) return;
-    const { id, messages_count: count } = conversation;
-    let answer: unknown = { messages: [] };
+  const noted: Read = async path => {
     try {
-      if (count !== 0) answer = await read(`conversations/${id}/messages?limit=1`);
+      return await read(path);
     } catch (error) {
       failure = error instanceof RateLimited ? error : failure ?? error;
-      return;
+      throw error;
     }
-    const ask = unlessOdd(() => missiveAsk(id, answer));
-    if (ask === undefined) return;
-    came++;
-    if (ask && saysNothing(ask)) return;
-    if (ask) items.push(ask);
-    scanned.push(id);
+  };
+  await forReadBatch(newest, async raw => {
+    // A pause that Missive asks for holds for every conversation.
+    if (failure instanceof RateLimited) return;
+    try {
+      const { id, messages_count: count } = missiveConversation.parse(raw);
+      const ask = count === 0 ? null : await missiveAsk(noted, id, count);
+      if (ask) items.push(ask);
+      scanned.push(id);
+    } catch {
+      // It counts as not read below, and keeps its card.
+    }
   });
-  if (failure && came === 0) throw failure;
-  const whole = scanned.length === conversations.length && conversations.length < 10;
-  return { items, missing: newest.length - came, scanned: whole ? undefined : scanned };
+  if (failure && scanned.length === 0) throw failure;
+  const missing = newest.length - scanned.length;
+  return { items, missing, scanned: missing > 0 || conversations.length >= 10 ? scanned : undefined };
 }
 
 const graphAddress = z.object({ emailAddress: mailbox }).nullish();
@@ -624,18 +621,23 @@ async function outlook(read: Read): Promise<Page> {
     const { conversationId, isRead, isDraft } = rec(raw);
     const thread = typeof conversationId === 'string' ? conversationId : null;
     if (isDraft === true || (thread !== null && threads.has(thread))) continue;
-    const ask = isRead === true ? null : unlessOdd(() => outlookAsk(raw));
-    if (ask === undefined) missing++;
-    else if (ask && saysNothing(ask)) continue;
-    else if (ask) items.push(ask);
-    if (thread !== null) threads.set(thread, ask !== undefined);
+    let clear = true;
+    try {
+      const ask = isRead === true ? null : outlookAsk(raw);
+      if (ask && saysNothing(ask.text)) continue;
+      if (ask) items.push(ask);
+    } catch {
+      clear = false;
+      missing++;
+    }
+    if (thread !== null) threads.set(thread, clear);
   }
   const scanned = [...threads].filter(([, clear]) => clear).map(([thread]) => thread);
   return { items, missing, scanned: missing > 0 || page['@odata.nextLink'] ? scanned : undefined };
 }
 
 function messageItem(id: Provider, generation: number, m: Inbound): LinkedItem | null {
-  if (saysNothing(m)) return null;
+  if (saysNothing(m.text)) return null;
   // The subject goes into the reply too, where it is one line of at most 300 characters.
   const subject = m.subject.replace(/\s+/g, ' ').trim().slice(0, 296);
   const reply: Reply = {
@@ -685,11 +687,11 @@ async function checkOlderMail(id: Provider, read: Read, rows: CommsItem[], scann
       }
       const { conversations } = z.object({ conversations: z.array(z.object({
         users: z.array(z.object({
-          id: z.string(), archived: z.boolean(), closed: z.boolean(), trashed: z.boolean(), junked: z.boolean(),
+          id: z.string(), archived: z.boolean(), closed: z.boolean(), trashed: z.boolean(), junked: z.boolean(), snoozed: z.boolean().nullish(),
         })),
       })) }).parse(result);
       const owner = conversations[0]?.users.find(user => user.id === me);
-      if (owner && (owner.archived || owner.closed || owner.trashed || owner.junked)) scanned.push(thread);
+      if (owner && (owner.archived || owner.closed || owner.trashed || owner.junked || owner.snoozed)) scanned.push(thread);
     }
   }
   return start + batch.length;
