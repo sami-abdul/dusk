@@ -6,7 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { answerFor, SIGNED_OUT } from '../access/asker.js';
+import { answerFor, SIGNED_OUT, SIGNED_OUT_UNSAVED } from '../access/asker.js';
+import { SignIns } from '../access/sign-ins.js';
+import type { Asked } from '../access/where-from.js';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { T3_FOLDER_ACTION, t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
 import { T3_PROFILE_MISMATCH, T3_PROFILE_UNREADABLE } from '../config.js';
@@ -1943,6 +1945,30 @@ describe('This device joins Connections on its own', () => {
     expect(res.body.environment).toMatchObject({ localFallback: true, routes: [{ kind: 'local', mode: 'rpc', origin: host.origin }] });
     expect(sessionRow()).toEqual(before);
     await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('compatibility'), { timeout: 5000 });
+  });
+
+  it('does not turn local history on for a phone that is signed out while the reader is checked', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const { app, machines, store } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await machines())[0]).toMatchObject({ status: 'online', localFallback: false }), { timeout: 5000 });
+    host.state.reject = true;
+    host.drop();
+    writeFileSync(path.join(t3.dir, 'server-runtime.json'), JSON.stringify({ port: 1024 }));
+    const [asked, signedOut] = ['asked', 'signed-out'].map((name) => path.join(t3.root, name));
+    t3.readable();
+    writeFileSync(t3.reader, WORKING_READER.replace('\n', `\n: > '${asked}'\nuntil [ -e '${signedOut}' ]; do sleep 0.05; done\n`), { mode: 0o755 });
+    const signIns = new SignIns(store, '');
+    const request = { headers: {}, socket: {} } as Asked;
+    const phone = signIns.make(request, { device: 'iphone', browser: 'safari', tailscaleDevice: null });
+    const pairing = app.inject({
+      method: 'POST', url: '/api/environments/pair', payload: { mode: 'local', compatibility: true }, headers: { cookie: signIns.cookie(phone.secret, request) },
+    }).then((res) => ({ status: res.statusCode, body: res.json() }));
+    await vi.waitFor(() => expect(existsSync(asked)).toBe(true), { timeout: 5000 });
+    signIns.end(phone.id);
+    writeFileSync(signedOut, '');
+    expect(await pairing).toEqual({ status: 409, body: { error: SIGNED_OUT_UNSAVED } });
+    expect((await machines())[0]?.localFallback).toBe(false);
   });
 
   it('moves a placeholder stored before T3 wrote its identity to that identity on the next start', async () => {

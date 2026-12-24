@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /*
- * Runs parts of the checks and writes what happened to a folder, one small file per part.
+ * Runs parts of the checks on the folder it is called in, which can be an unpacked archive, and writes
+ * what happened to another folder, one small file per part.
  *
  *   [MACHINE=<name>] node scripts/ci/run-part.mjs <folder> <part> [<part> ...]
  *
@@ -23,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { faults, share, shortText, uiFaults, withSecondTry } from './answer.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(here, '../..');
+const root = process.cwd();
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'checks-'));
 const { MACHINE } = process.env;
 
@@ -144,10 +145,13 @@ function testPackage(part) {
   if (list.code !== 0) return { ok: false, trouble: 'the list of test files could not be read' };
   const all = JSON.parse(fs.readFileSync(path.join(scratch, 'files.json'), 'utf8')).map((entry) => entry.file);
 
+  // vitest loads a reporter only from the folder it tests, and an archive does not hold this one.
+  const reporter = path.join(root, 'node_modules/.checks-reporter.mjs');
+  fs.copyFileSync(path.join(here, 'reporter.mjs'), reporter);
   const run = (files, alone) => {
     const report = path.join(scratch, 'report.json');
     fs.rmSync(report, { force: true });
-    const flags = ['--silent', `--reporter=${path.join(here, 'reporter.mjs')}`, ...(alone ? ['--no-file-parallelism'] : [])];
+    const flags = ['--silent', `--reporter=${reporter}`, ...(alone ? ['--no-file-parallelism'] : [])];
     const { code, output } = quietly(vitest, ['run', ...flags, ...files.map((file) => path.join(root, file))], cwd, { CHECKS_REPORT: report });
     const why = `vitest ended with code ${code} and named no test: ${shortText(inside(output.match(/^.*(Error|No test).*$/m)?.[0] ?? 'no reason given'))}`;
     if (!fs.existsSync(report)) return { faults: [], ran: [], tests: 0, slowFiles: [], slowTests: [], trouble: why };
