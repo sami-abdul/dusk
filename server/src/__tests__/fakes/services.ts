@@ -194,6 +194,13 @@ export class FakeServices {
 
   private answerGitHub({ url }: FakeRequest): FakeReply {
     if (url.pathname === '/user') return { body: { login: 'dana-reyes' } };
+    if (url.pathname === '/graphql') {
+      const nodes = this.github.review.map(({ html_url, number, title }) => ({
+        repository: { nameWithOwner: 'northwind/shop' }, url: html_url, number, title,
+        reviewRequests: { nodes: [{ requestedReviewer: { login: 'dana-reyes' } }] }, reviews: { nodes: [] }, commits: { nodes: [] },
+      }));
+      return { body: { data: { viewer: { login: 'dana-reyes' }, asked: { nodes }, own: { nodes: [] } } } };
+    }
     if (url.pathname !== '/search/issues') return { status: 404, body: { message: 'Not Found' } };
     const all = url.searchParams.get('q')?.includes('review-requested:@me') ? this.github.review : this.github.assigned;
     const size = Math.min(100, Number(url.searchParams.get('per_page') ?? 30));
