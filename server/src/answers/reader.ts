@@ -380,8 +380,11 @@ export class AnswerReader {
         continue;
       }
       const way = isFromBefore ? this.join(ask, one) : mayAsk ? this.follow(ask, one) : 'rules';
+      // Lines with the numbers of the items are read by now.
+      const plain = way === 'wait' ? this.readings.get(ask.threadId!, messageId, ask.askMessageId!) : null;
+      if (plain) read.push(plain);
       if (way === 'rules' && ask.said) this.openByRule(ask, one);
-      how.set(messageId, way);
+      how.set(messageId, plain ? 'read' : way);
     }
     return { words: how, ...this.sum(ask, read) };
   }

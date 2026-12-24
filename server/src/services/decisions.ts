@@ -243,6 +243,9 @@ export function mergeDecisionProgress(
   };
 }
 
+/** What the agent gets for an item on Hold. */
+export const DEFERS = 'Defer for now. Do not act on this yet.';
+
 /** `pressedAt`: when the person pressed, or null when nobody knows. */
 export function validateAndComposeDecisions(
   card: InboxCard,
@@ -498,7 +501,7 @@ export function validateAndComposeDecisions(
       storedText = 'Completed.';
       line = `${numPrefix}${storedText}`;
     } else if (d.choice === 'hold') {
-      storedText = 'Defer for now. Do not act on this yet.';
+      storedText = DEFERS;
       line = `${numPrefix}${storedText}`;
     } else if (d.choice === 'offered') {
       storedText = offeredWords(item, d)!;

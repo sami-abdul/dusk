@@ -51,9 +51,17 @@ describe('Lines with the numbers of the items', () => {
   it('takes a bare yes for no more than a plan where the person has to do something themselves', () => {
     const asked = card([item('Sign in to the shop once'), item('Call the bank about the new card'), item('Could you upload the contract?'), item('Remove the old logo', 'I wait for you.')]);
     expect(read('1. ok\n2. yes\n3. sure\n4. ok', asked)).toEqual({ isWhole: false });
+    expect(read('1. yes\n2. no', card([item('Shall I send the draft to Dana Reyes?'), item('May I sign in with the shared account?')]))).toEqual({ isWhole: true, 1: 'yes', 2: 'no' });
     expect(read('1. done\n2. done\n3. done', asked)).toEqual({ isWhole: true, 1: 'done', 2: 'done', 3: 'done' });
     expect(read('1. Move to Tuesday next week.\n2. Move to Tuesday next week.\n3. Move to 31 Dec.', asked))
       .toEqual({ isWhole: true, 1: 'Move to Tuesday next week.', 2: 'Move to Tuesday next week.', 3: 'Move to 31 Dec.' });
+  });
+
+  it('has a typed line win over what Defer writes for the same number', () => {
+    const defers = '1. Defer for now. Do not act on this yet.';
+    expect(read(`${defers}\n\n1. blue\n2. yes`)).toEqual({ isWhole: true, 1: 'blue', 2: 'yes' });
+    expect(read(`${defers}\n\n2. yes`)).toEqual({ isWhole: false, 2: 'yes' });
+    expect(read(`1. blue\n${defers}`)).toBeNull();
   });
 
   it('goes by the numbers that the card shows', () => {

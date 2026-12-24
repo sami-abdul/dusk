@@ -476,6 +476,83 @@ describe('an ask that the agent repeats before it has the answer', { timeout: 60
   });
 });
 
+describe('answers in lines with the numbers of the items, while they wait in the queue of T3', { timeout: 60_000 }, () => {
+  const LINES = ['1. accept A, B and C', '2. the mill', '3. pasta', '4. blue', '5. jazz'];
+  /** The agent is in the middle of a run when they are written, and ends it with the same items. */
+  async function meanwhile(write: () => Promise<Sent>, { items = FIVE, reads = true } = {}) {
+    await start(items, { reads });
+    const { run } = await sends('Look at the lights too.', { by: 'agent' });
+    await sync();
+    const waiting = await write();
+    await sync();
+    return { waiting, repeats: async (more = items) => { await agent.asks(run, more); await sync(); } };
+  }
+  const GIVEN = WAYS.flatMap(([where, write]) => [true, false].map((reads) => [where, reads ? 'a plan can read' : 'none can', write, reads] as const));
+
+  it.each(GIVEN)('close all five at once, written %s, where %s', async (_where, _plan, write, reads) => {
+    const { waiting, repeats } = await meanwhile(() => write(LINES.join('\n')), { reads });
+    expect(open()).toEqual([]);
+    expect(server.store.listCards('done')[0].metadata.closedByWords).toMatchObject({ said: waiting.message });
+    await repeats();
+    expect(open()).toEqual([]);
+    await queue.begins(waiting);
+    await agent.done(waiting.run);
+    await sync();
+    expect(open()).toEqual([]);
+    expect(read).toEqual([]);
+  });
+
+  it.each(GIVEN)('leave the one open that has no line, written %s, where %s', async (_where, _plan, write, reads) => {
+    const { waiting, repeats } = await meanwhile(() => write(LINES.filter((line) => !line.startsWith('3')).join('\n')), { reads });
+    const four = { [PARTS]: 'accept A, B and C', [VENUE]: 'the mill', [LABEL]: 'blue', [BAND]: 'jazz' };
+    expect(shown()).toEqual([{ open: [MENU], settled: four }]);
+    // What the agent asks for the first time is newer than the lines, whatever number it has.
+    await repeats([...FIVE, HALL]);
+    expect(shown()).toEqual([{ open: [MENU, HALL], settled: four }]);
+    expect(read).toEqual([]);
+    await queue.drops(waiting);
+    await sync();
+    expect(shown()).toEqual([{ open: [...FIVE, HALL], settled: {} }]);
+  });
+
+  it.each(WAYS.flatMap(([where, write]) => ['later', '?'].map((words) => [words, where, write] as const)))(
+    'has the plan read "3. %s", written %s, and counts the other four when none can', async (words, _where, write) => {
+      const text = LINES.map((line) => (line.startsWith('3') ? `3. ${words}` : line)).join('\n');
+      const four = { [PARTS]: 'accept A, B and C', [VENUE]: 'the mill', [LABEL]: 'blue', [BAND]: 'jazz' };
+      await meanwhile(() => write(text), { reads: false });
+      expect(shown()).toEqual([{ open: [MENU], settled: four }]);
+      await server.app.close();
+      vi.restoreAllMocks();
+      t3.cleanup();
+      runs.clear();
+      t3 = createHarness();
+      t3.seedThread('th-1');
+      settles.set(text, []);
+      await meanwhile(() => write(text));
+      expect(read.map((question) => question.words)).toEqual([text]);
+      expect(shown()).toEqual(UNSETTLED);
+    }
+  );
+
+  it('count more than a button for the same item, also Defer', async () => {
+    const TASKS = ['Call the bank about the new card', 'Sign the lease of the hall', 'Pay the deposit for the band'];
+    const typed = ['1. Move to Tuesday next week.', '2. Move to Tuesday next week.', '3. Move to 31 Dec.'];
+    const { waiting, repeats } = await meanwhile(() => fromCard('decide', {
+      decisions: [{ index: 0, choice: 'hold', expectedAsk: TASKS[0] }], note: typed.join('\n'), expectedAskMessageId: open()[0].askMessageId,
+    }), { items: TASKS });
+    expect(waiting.text.split('\n').slice(-3)).toEqual(typed);
+    expect(waiting.text).not.toContain('Defer');
+    expect(open()).toEqual([]);
+    await repeats();
+    expect(open()).toEqual([]);
+    await queue.begins(waiting);
+    await agent.done(waiting.run);
+    await sync();
+    expect(open()).toEqual([]);
+    expect(read).toEqual([]);
+  });
+});
+
 describe('an ask with one item that the agent repeats before it has the answer', { timeout: 60_000 }, () => {
   async function meanwhile(write: (text: string) => Promise<Sent>, words: string) {
     await start([VENUE]);
