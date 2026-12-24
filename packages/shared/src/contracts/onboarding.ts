@@ -106,6 +106,11 @@ export interface TestAlertResult {
 export interface MaintenanceConsent {
   plan: MaintenanceModelConfig;
   profile: string;
+  /**
+   * The sentence also said what sorting the work sends. Absent from an agreement that an earlier build
+   * asked for, so nothing goes out for sorting on that one.
+   */
+  sorting?: true;
 }
 
 export interface OnboardingPreferences {
@@ -327,14 +332,16 @@ export const T3_SETUP_GUIDANCE: Readonly<Record<Exclude<T3InstallState, 'ready'>
 export const SETTINGS_AUTOMATION_TAB = 'General';
 
 /** What tidying does and what to pick, in the same words in setup and in Settings. */
-export const TIDYING_ASK = `${BRAND.name} clears asks that no longer need you. Pick the plan that runs this.`;
+export const TIDYING_ASK = `${BRAND.name} sorts your work and clears asks that no longer need you. Pick the plan that runs this.`;
 
 /**
  * All that tidying sends, in the same words wherever a plan is picked or offered. A task that sends
- * anything else needs new words here first.
+ * anything else needs new words here first, and a mark in the agreement, as `sorting` is one.
  */
 export const TIDYING_DISCLOSURE =
-  "Tidying sends open asks, failed checks and conversations that wait for you, each message with its sender, channel, subject and day, to the plan you pick, and to another of your plans when that one can't run.";
+  'The plan you pick gets open asks, failed checks and conversations that wait for you, each message with its sender, channel, subject and day. ' +
+  "When it can't run, another of your plans gets them. " +
+  'To sort your work, the plan you pick also gets the titles of threads, tasks and pull requests and the names of projects and repositories.';
 
 /** A fresh copy of the defaults: quiet 22:00 to 08:00, Tier-1 alerts on, routine turns muted. */
 export function defaultOnboardingPreferences(): OnboardingPreferences {

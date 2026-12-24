@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  alertKind, alertWords, BRAND, CARDS_STAY, getActionableHealthSummary,
+  alertKind, alertWords, BRAND, CARDS_STAY, getActionableHealthSummary, planCheckId,
   type ConnectorSetupResponse, type ConnectorSetupService, type HealthCheck, type MachineHealth, type SubscriptionStatus, type T3Health,
   type T3Plan, type TidyingFault, type WhatsAppStatusResponse,
 } from '@dusk/shared';
@@ -213,6 +213,12 @@ describe('what needs a look', () => {
     const listed = { tidyingFault: fault({ note: 'Signed out in T3' }), subscriptions: [account] };
     expect(entriesOf(listed).map((entry) => entry.title)).toEqual(['Sign in to Work again']);
     expect(entriesOf({ ...listed, health: [check({ id: 'sub-auth:Work', category: 'host', name: 'Work', state: 'broken' })] })).toHaveLength(1);
+    // So is one that T3 itself told of, and the plan of the same name on another machine is another one.
+    const told = (id: string, name: string) => check({ id: planCheckId(id, 'work'), category: 't3', name, state: 'broken' });
+    const titles = (health: HealthCheck[]) =>
+      entriesOf({ tidyingFault: fault({ note: 'Signed out in T3' }), t3: t3([studio()]), health }).map((entry) => entry.title);
+    expect(titles([told('studio', 'Work')])).toEqual(['Sign in to Work again']);
+    expect(titles([told('laptop', 'Work on Laptop')])).toEqual(['Sign in to Work on Laptop again', 'Work is signed out in T3']);
   });
 
   it('counts neither another machine that sleeps nor a plan without room', () => {

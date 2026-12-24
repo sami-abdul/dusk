@@ -214,8 +214,8 @@ export function TrackerBoard({ data, busy, failed, refresh, assign, workspaceFil
         {configured && (
           <div className="mt-6 mb-4 flex flex-wrap items-center gap-2.5">
             <div className="relative min-w-0 basis-full @2xl:flex-1">
-              <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-ink-secondary" aria-hidden />
-              <input type="text" aria-label="Search workstreams" className={control + ' w-full pr-8 pl-9 placeholder:text-ink-secondary'}
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-secondary" aria-hidden />
+              <input type="text" aria-label="Search workstreams" className={control + ' w-full pr-8 pl-9 pointer-coarse:pr-11 placeholder:text-ink-secondary'}
                 placeholder="Search issues, people or PRs" value={query} onChange={e => setQuery(e.target.value)} />
               {query && (
                 <button type="button" className="absolute top-0 right-0 grid size-9 cursor-pointer place-items-center rounded-lg text-ink-secondary hover:text-ink"

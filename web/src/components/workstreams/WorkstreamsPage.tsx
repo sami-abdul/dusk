@@ -528,7 +528,7 @@ export function WorkstreamsPage({
               className={cn(
                 'flex flex-col bg-[var(--surface)] text-[var(--ink)] outline-none',
                 phone
-                  ? 'fixed inset-x-0 top-0 z-40 h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]'
+                  ? 'fixed inset-x-0 top-0 z-40 h-dvh pt-[var(--edge-top,env(safe-area-inset-top))] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]'
                   : 'absolute inset-y-0 right-0 z-20 w-[340px] max-w-full shadow-[var(--shadow-6)]'
               )}
             >

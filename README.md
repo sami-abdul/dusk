@@ -1,6 +1,6 @@
 # Dusk
 
-Your coding agents work in [T3 Code](https://t3.codes) while you do something else, and now and then one of them needs a decision from you. Dusk puts those questions in one inbox, next to the people who wait for an answer in your mail and chats, and you answer from there.
+Your coding agents work in [T3 Code](https://t3.codes) while you do something else, and now and then one of them needs a decision from you. Dusk puts those questions in one inbox, next to the people who wait for an answer in Slack, Missive or WhatsApp, and you answer from there.
 
 ![Dusk's inbox: on the left what waits on you, on the right one question with its conversation and a field for the reply](docs/inbox.webp)
 
@@ -8,12 +8,14 @@ Dusk runs on your own computer, without an account. The people and projects in t
 
 ## What you need
 
-- A Mac, or a computer with Linux. Dusk does not run on Windows itself. It may run inside [WSL](https://learn.microsoft.com/windows/wsl/install), which nobody has tried yet.
+- A Mac, or a computer with Linux. On Windows it may run inside [WSL](https://learn.microsoft.com/windows/wsl/install), which nobody has tried yet.
 - [Node.js](https://nodejs.org/en/download) 24 or newer.
 - T3 Code, to see your own threads. Dusk also opens without it and shows a sample inbox.
 - 700 MB of free space, and internet access while Dusk installs.
 
 You need no git, no compiler and no administrator rights.
+
+One Dusk is enough for several computers. It shows the threads of every computer that [your T3 Code is linked to](docs/t3.md), so install it on the one that is always on. With Dusk on two, an answer closes a card on both, but **Done** only where you press it.
 
 ## Install
 
@@ -28,13 +30,20 @@ sh ~/dusk/scripts/install.sh
 
 The first one must print `v24` or a higher number. The last one says what it will do and asks before it changes anything.
 
-If somebody gave you Dusk as a file, use `tar -xf ~/Downloads/dusk*.tar* -C ~/dusk` in place of the third command. The stars fit the name that your browser gave it, since Safari saves `dusk.tar.gz` as `dusk.tar`. Delete an older one from Downloads first.
+If somebody gave you Dusk as a file, use `tar -xf ~/Downloads/dusk*.tar* -C ~/dusk` in place of the third command. Delete an older one from Downloads first.
 
 ## What happens next
 
-The command fetches the packages Dusk needs, builds it and starts it. That takes a few minutes. It ends with the address of your Dusk, <http://127.0.0.1:8470>. Open it in your browser. From now on Dusk starts by itself whenever you log in. A Mac tells you that `node` was added as a background item. That is Dusk.
+The command builds Dusk and starts it, which takes a few minutes. It ends with the address of your Dusk, <http://127.0.0.1:8470>. Open it in your browser. From now on Dusk starts by itself whenever you log in. A Mac tells you that `node` was added as a background item. That is Dusk.
 
-Dusk begins with a sample inbox to try. Then choose **Set up mine**. Dusk connects to T3 Code, asks which plan may tidy up, offers to connect your tools, shows what comes in, and asks when it may alert you. **Skip** leaves all of that for later. You find it again in **Settings** under **Run setup again**.
+Dusk begins with a sample inbox to try. Then choose **Set up mine**:
+
+1. Dusk connects to T3 Code.
+2. You pick a plan for tidying. A plan is the subscription your agents run on, such as Claude or ChatGPT. Tidying closes cards that no longer need you and sums up who waits for you. Without it nothing goes to a plan, and you close more cards yourself.
+3. You connect the tools you use: GitHub, GitLab, Linear, Jira, Plane, Slack, Missive and, on a Mac, WhatsApp.
+4. Dusk shows what comes in, and you choose when it may alert you.
+
+**Skip** leaves the rest for later. You find it again in **Settings** under **Run setup again**.
 
 [What Dusk can do](docs/features.md) goes through the screens.
 
@@ -50,7 +59,7 @@ tailscale serve --bg 8470
 
 Then point the phone's camera at the code, and one press signs the phone in. It shows how to put Dusk on its Home Screen.
 
-[More about access](docs/access.md) covers a lost phone, other people, Tailscale's command on a Mac, an address of your own, and an access token for a network without Tailscale.
+[More about access](docs/access.md) covers Tailscale's command on a Mac, a lost phone, other people, an address of your own, and a network without Tailscale.
 
 ## Where your data is
 
@@ -74,8 +83,8 @@ Dusk has no server of its own and counts nothing about you. Something leaves you
 |---|---|
 | You install or update Dusk | It fetches its code from GitHub and packages from npm. |
 | T3 Code links other computers | Their threads come to Dusk and your replies go to them, directly or through T3 Connect. |
-| You connect a tool such as GitHub, Slack or Missive | Dusk asks that tool what waits on you. A message to a person leaves only after you confirm it. |
-| You pick a plan for tidying | Open questions, failed checks and conversations that wait on you go to that plan, for example Claude, with sender, channel, subject and day. When it cannot run, they go to another of your plans. |
+| You connect a tool such as GitHub, Slack or Missive | Dusk asks that tool once or twice a minute what waits on you, and marks nothing as read. A message to a person leaves only after you confirm it. |
+| You pick a plan for tidying | Open questions, failed checks and conversations that wait on you go to that plan, with sender, channel, subject and day. When it cannot run, they go to another of your plans. To sort your work, the plan you picked also gets the titles of threads, tasks and pull requests and the names of projects and repositories. |
 | You turn on alerts | The title and the first words go to your phone or browser, encrypted, through the service its maker runs for alerts. |
 | You set dictation up | It fetches packages from PyPI and a speech model from Hugging Face. What you say stays here. |
 
@@ -85,7 +94,9 @@ Dusk has no server of its own and counts nothing about you. Something leaves you
 sh ~/dusk/scripts/update.sh
 ```
 
-It says what is new and asks before it goes on. It builds the new version next to the old one, tries it on a copy of your inbox, and then changes over in a few seconds. When the new version does not start, the old one comes back by itself.
+It says what is new and asks before it goes on. It tries the new version on a copy of your inbox, and then changes over in a few seconds. When the new version does not start, the old one comes back by itself.
+
+If you got the new version as a file, name it: `sh ~/dusk/scripts/update.sh ~/Downloads/dusk.tar.gz`. **Settings** says under **About** which version you have.
 
 This takes you back to the version before the last update, with your inbox as it was then:
 
@@ -93,9 +104,9 @@ This takes you back to the version before the last update, with your inbox as it
 sh ~/dusk/scripts/update.sh --back
 ```
 
-## Start over, move or remove Dusk
+## Stop, start over, move or remove Dusk
 
-Each of these commands says what it will do and asks first.
+`sh ~/dusk/scripts/keep-running.sh stop` stops Dusk until you type the same with `start`. The commands below say what they will do and ask first.
 
 This gives Dusk an empty inbox. The old one goes to `backups`, and the command says how to take it back.
 
@@ -124,23 +135,17 @@ Every command says in a line or two what is wrong and what to do. The most frequ
 | `command not found` for `node`, or Dusk asks for a newer Node.js | Install it from [nodejs.org](https://nodejs.org/en/download). Open a new terminal and run the command again. |
 | `error while loading shared libraries: libatomic.so.1` | On Ubuntu and Debian run `sudo apt install libatomic1`. Node.js 24 does without it. |
 | `command not found` for `curl` | On Ubuntu and Debian run `sudo apt install curl` first. |
-| The download stopped | Run the same commands again. |
-| Another program uses port 8470 | Run the command Dusk prints. It names a free port. |
-| macOS keeps Dusk out of Desktop, Documents or Downloads | Run the command Dusk prints. It moves the folder. |
-| The page does not open | `sh ~/dusk/scripts/keep-running.sh install` starts Dusk again. If that does not help, the end of the log says why. |
+| A download or a command stopped halfway | Run it again. It finishes what it began. |
+| The page does not open | `sh ~/dusk/scripts/keep-running.sh start` starts Dusk again. If that does not help, the end of the log says why. |
 | Dusk does not find T3 Code | Open T3 Code once, then choose **Try again**. Dusk can also be told [where T3 is](docs/t3.md#where-dusk-looks-for-t3). |
 | T3 on this computer is not the one Dusk was set up with | Open the T3 you used before. For the new one, see [Use another T3](docs/t3.md#use-another-t3). |
-| A command was interrupted | Run it again. It finishes what it began. |
-| It worked before the last update | `sh ~/dusk/scripts/update.sh --back` |
 
 If none of this helps, [open an issue](https://github.com/sami-abdul/dusk/issues) with what the command printed. Everybody can read it, so leave out names and addresses.
 
 ## More
 
-- [What Dusk can do](docs/features.md)
 - [Keyboard shortcuts](docs/shortcuts.md)
 - [T3 Code and your computers](docs/t3.md)
-- [Access from another machine, with and without Tailscale](docs/access.md)
 - [Settings](docs/settings.md)
 - [Install by hand, keep Dusk running, bring an old copy up to date](docs/running.md)
 - [Work on the code](docs/development.md)

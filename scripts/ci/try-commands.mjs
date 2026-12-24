@@ -14,6 +14,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
+import '../mac-check/lib/steady-fetch.mjs';
 
 const [results] = process.argv.slice(2);
 if (process.env.GITHUB_ACTIONS !== 'true' || !results) {
@@ -135,6 +136,13 @@ try {
     const { pid } = JSON.parse(fs.readFileSync(path.join(folder, 'data/running.json'), 'utf8'));
     await startsAgain(() => process.kill(pid, 'SIGKILL'));
     await startsAgain(restartFromPage);
+  });
+  await step('stays off after a stop, until it is started', async () => {
+    await startsAgain(async () => {
+      expect(await type('sh scripts/keep-running.sh stop'), /is stopped, and stays off when you log in/, 'The answer');
+      expect(await build(), null, 'The build that answers');
+      await type('sh scripts/keep-running.sh start');
+    });
   });
   await step('updates, and keeps what is in the inbox', async () => {
     await addRule('before');
