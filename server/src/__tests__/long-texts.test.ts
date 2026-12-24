@@ -163,6 +163,7 @@ describe('a rule reads a hard text in little time', () => {
     ['a default that waits', ', ', (run) => readDefaultNote(`stop pr till${run};`)],
     ['an answer to one of two questions', ' \t', (run) =>
       answered('NEEDS YOU\nNeeds operator: (1) Choose a font; (2) Choose a paper', `[Re:${run}!x`)],
+    ['an answer that quotes without an end', 'it said \u201c', (run) => answered('NEEDS YOU\nNeeds operator: Choose a paper.', run)],
     ['an answer to a request for two things', 'approve it and ', (run) => openMessages(talk([said(`${run}.x?`), said('Approved the invoice.', true, 'm2')]), ['Operator'])],
     ['an answer about a call', 'w-', (run) => openMessages(talk([said('Can you approve the budget?'), said(`Approved the call ${run}`, true, 'm2')]), ['Operator'])],
     ['a file that somebody attached', 'please find ', (run) => openQuestions({ conversationKey: 'k', messages: [said(run, true)] }, ['Operator'])],
@@ -174,6 +175,11 @@ describe('a rule reads a hard text in little time', () => {
     const [item] = parseClosingBlock(`Permission set: ${filled('Reader ', 60_000)}\nNEEDS YOU\nNeeds operator: File the grant above.`)!.items;
     expect(item.ask).toMatch(/^File the Reader Reader .+\u2026 grant\.$/);
     expect(item.ask.length).toBeLessThan(400);
+  });
+
+  it('and takes a long quotation in an answer for no words of the person', () => {
+    const quoted = `You said: \u201cNot decided yet. ${filled('The blue paper is thin. ', 3_000)}\u201d`;
+    expect(answered('NEEDS YOU\nNeeds operator: Choose a paper.', `${quoted} The blue one.`).unresolvedAsks).toEqual([]);
   });
 });
 
@@ -316,6 +322,24 @@ describe('what a mail or a chat says', () => {
     const mail = `${own}\n\nOn Tue, 15 Dec 2026, Dana Reyes wrote:\n${'> Can you send the old invoice?\n'.repeat(700)}`;
     const note = { htmlContent: mail, external_messages: [{ id: 'm1', delivered_at: 1, from_field: { name: 'Lee Park' }, body: mail }] };
     expect(extractLastMessages(`# Note\n\n~~~json\n${JSON.stringify(note)}\n~~~\n`, channel, ['Operator'])!.attentionText).toBe(own);
+  });
+
+  it('takes a long mail for no notice when the mail that it answers is one', () => {
+    const own = `${'The new shelf stands in the shop. '.repeat(330)}Thank you.`;
+    const htmlContent = `${own}\n\n-----Original Message-----\n${'This is an automated message.\n'.repeat(700)}`;
+    const note = `# Note\n\n~~~json\n${JSON.stringify({ sender: 'dana@northwind.example', htmlContent })}\n~~~\n`;
+    expect(extractLastMessages(note, 'Email', ['Operator'])).toMatchObject({ attentionText: own, bodyLooksAutomated: false });
+  });
+
+  it('takes no list between "please find" and "attached" for a request', () => {
+    const files = Array.from({ length: 40 }, (_, i) => `poster ${i}`).join(', ');
+    expect(openQuestions({ conversationKey: 'k', messages: [said(`Please find ${files} attached.`, true)] }, ['Operator'])).toEqual([]);
+  });
+
+  it('reads a note whose text has a long run of blanks with U+2028 in it', () => {
+    const body = `One${'\u00a0'.repeat(150)}\u2028${'\u00a0'.repeat(150)}two`;
+    const note = `# Note\n\n~~~json\n${JSON.stringify({ external_messages: [{ id: 'm1', from_field: { name: 'Lee Park' }, body }] })}\n~~~\n`;
+    expect(extractLastMessages(note, 'Missive', ['Operator'])!.attentionText).toBe('One two');
   });
 
   it('tells the questions in hundreds of sentences apart', () => {

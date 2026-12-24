@@ -33,7 +33,9 @@ export const shortTitle = (title: string): string => cutText(title, 1_000);
 function fewerBlanks(blanks: string): string {
   const lines = blanks.split(LINE_BREAK);
   if (lines.length === 1) return blanks.slice(0, MAX_BLANKS);
-  return '\n'.repeat(Math.min(lines.length - 1, 3)) + lines.at(-1)!.slice(0, MAX_BLANKS / 2);
+  // JSON may hold U+2028 inside a string, and no line feed.
+  const lineBreak = /[\n\r]/.test(blanks) ? '\n' : '\u2028';
+  return lineBreak.repeat(Math.min(lines.length - 1, 3)) + lines.at(-1)!.slice(0, MAX_BLANKS / 2);
 }
 
 /**

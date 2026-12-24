@@ -2162,13 +2162,16 @@ function parseEmailBody(
   }
 
   // Strip common plain-text email quoted reply footers ("On Tue, ... wrote:")
+  let attentionText = '';
   if (decodedBody) {
     const quoteCut = decodedBody.search(/\nOn\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[^\n]{10,120}\bwrote:\s*$/im);
     if (quoteCut > 40) {
       decodedBody = decodedBody.slice(0, quoteCut).trim();
     }
     // Shortened only now, because the line where the older mail begins could be in the part that goes.
-    decodedBody = readableText(decodedBody);
+    const whole = decodedBody;
+    decodedBody = readableText(whole);
+    attentionText = decodedBody === whole ? whole : readableText(stripQuotedPlainText(whole)) || decodedBody;
   }
 
   const combined =
@@ -2196,8 +2199,8 @@ function parseEmailBody(
     isOperatorLast: isOp,
     subjectOverride: subject || undefined,
     recipient: recipient || undefined,
-    attentionText: decodedBody || proseSummary,
-    bodyLooksAutomated: isAutomatedEmailBody(decodedBody || combined, resolvedSender),
+    attentionText: attentionText || proseSummary,
+    bodyLooksAutomated: isAutomatedEmailBody(attentionText || combined, resolvedSender),
     messages: [
       {
         id: sourceId || makeStableCommsMsgId('email', resolvedSender, received.keyAt ?? received.sentAt, combined),
@@ -2541,7 +2544,13 @@ const OFFER_RE = new RegExp(`^\\W*(?:and |but |so )?if ${HAVE_QUESTIONS}[^?]*|\\
 /** What goes with an offer. Alone, "let me know" asks. */
 const GET_IN_TOUCH_RE = /\b(?<!\b(?:please|just|do|and) )(?:(?:please|just|do|and) )*(?:let (?:me|us) know|(?:contact|call|ask|write|message|text) (?:me|us)|reach out|get in touch)\b/gi;
 /** A way to say that a file is attached, or that something is so. */
-const POLITE_STATEMENT_RE = /\bplease (?:(?:find|see)\b[^?]{0,300}\b(?:attached|attachment|enclosed|below|above)|note)\b/gi;
+const POLITE_START_RE = /\bplease (?:find|see)\b/i;
+const POLITE_STATEMENT_RE = /^please (?:find|see)\b[^]*\b(?:attached|attachment|enclosed|below|above)\b/i;
+/** Where the first "please find" has no such word behind it, no later one has either, so only the first is read. */
+const withoutPoliteStatements = (text: string): string => text.replace(/[^?]+/g, (part) => {
+  const start = part.search(POLITE_START_RE);
+  return start < 0 ? part : part.slice(0, start) + part.slice(start).replace(POLITE_STATEMENT_RE, ' ');
+}).replace(/\bplease note\b/gi, ' ');
 
 const GREETING = `^\\W*(?:hi|hey|hello|good (?:morning|afternoon|evening)|hallo|moin|servus|guten (?:morgen|tag|abend)|hola|` +
   `buen[oa]s(?: d[ií]as| tardes| noches)?|salut|bonjour|bonsoir|coucou|ciao|buongiorno|buonasera|ol[áa]|oi|bom dia|boa tarde|merhaba|selam|cześć|hej|` +
@@ -2566,7 +2575,7 @@ export const withoutSmallTalk = (text: string): string => text.split(SENTENCE_BR
 
 /** The sentences of a text that ask for something. */
 export const askingParts = (text: string): string[] =>
-  text.split(SENTENCE_BREAK_RE).filter((part) => REQUEST_RE.test(besidesSmallTalk(withoutLinkMarks(part)).replace(POLITE_STATEMENT_RE, ' ')));
+  text.split(SENTENCE_BREAK_RE).filter((part) => REQUEST_RE.test(withoutPoliteStatements(besidesSmallTalk(withoutLinkMarks(part)))));
 
 /** Words of four letters or more in which two messages agree that are about different things. */
 const WORDS_OF_ASKING = new Set((`could would should please send sent share shared give given tell know need want like look check make take
