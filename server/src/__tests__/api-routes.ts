@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 
 /** The routes that answer without a sign-in. Adding one here is a decision, never a side effect. */
 export const OPEN = [
-  'GET /api/health', 'HEAD /api/health', 'POST /api/auth/session', 'POST /api/onboarding/mobile-pair-redeem',
+  'GET /api/health', 'HEAD /api/health', 'POST /api/auth/session',
   // A browser opens these two by itself while signing in to a tool, and each asks for its own proof.
   'GET /api/connectors/:id/sign-in/open', 'GET /api/connectors/:id/sign-in/return',
 ];

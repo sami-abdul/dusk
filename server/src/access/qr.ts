@@ -1,5 +1,5 @@
 /**
- * A small byte-mode QR Code encoder (ISO/IEC 18004, model 2), enough for a pairing link.
+ * A small byte-mode QR Code encoder (ISO/IEC 18004, model 2), enough for a link with a code in it.
  * The layout follows the reference construction used by Project Nayuki's MIT-licensed
  * generator: Reed-Solomon over GF(256) with the 0x11D polynomial, the standard block tables,
  * zigzag placement and the eight data masks scored by the four penalty rules.
@@ -419,35 +419,4 @@ export function encodeQr(text: string, options: QrOptions = {}): QrMatrix {
 /** Rows of `0`/`1`, one string per row. */
 export function qrRows(matrix: QrMatrix): string[] {
   return matrix.modules.map((row) => row.map((dark) => (dark ? '1' : '0')).join(''));
-}
-
-/** A crisp SVG with a four-module quiet zone. Colors are fixed: scanners want dark on light. */
-export function qrToSvg(matrix: QrMatrix, opts: { dark?: string; light?: string; quietZone?: number } = {}): string {
-  const dark = opts.dark ?? '#12182A';
-  const light = opts.light ?? '#FFFFFF';
-  const quiet = opts.quietZone ?? 4;
-  const full = matrix.size + quiet * 2;
-  let path = '';
-  matrix.modules.forEach((row, y) => {
-    let x = 0;
-    while (x < row.length) {
-      if (!row[x]) {
-        x++;
-        continue;
-      }
-      let run = 1;
-      while (x + run < row.length && row[x + run]) run++;
-      path += `M${x + quiet},${y + quiet}h${run}v1h-${run}z`;
-      x += run;
-    }
-  });
-  return (
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${full} ${full}" shape-rendering="crispEdges">` +
-    `<rect width="${full}" height="${full}" fill="${light}"/>` +
-    `<path d="${path}" fill="${dark}"/></svg>`
-  );
-}
-
-export function svgDataUri(svg: string): string {
-  return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
 }
