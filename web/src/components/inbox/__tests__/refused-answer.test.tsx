@@ -156,7 +156,7 @@ describe('an answer that the server refuses', () => {
     expect(questions().state.draft.rows['1']).toMatchObject({ choice: 'override', text: 'Keep the old logo.' });
     // The ask is the same, so no line says that it changed. The notice names the reply box.
     expect(composer().askChangedLine).toBeNull();
-    expect(JSON.stringify(view, (key, value) => (key.startsWith('_') ? undefined : value))).toContain('What you wrote is in the reply box.');
+    expect(JSON.stringify(view, (key, value) => (/^_|^type$/.test(key) ? undefined : value))).toContain('What you wrote is in the reply box.');
   });
 
   it('survives a reload before the page has looked again', async () => {

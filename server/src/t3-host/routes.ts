@@ -20,6 +20,7 @@ import { EnvironmentAggregator, listState } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { ConnectOffers } from './connect-offers.js';
 import { Connector, hasTailscale, onTailscale } from './connector.js';
+import type { Conversation } from './conversation.js';
 import { scoped, shownAsk, whyClosed } from './linked-cards.js';
 import type { LinkedSource } from './linked-source.js';
 import { t3Health } from './machine-health.js';
@@ -162,14 +163,14 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (event) aggregate.update(id, event);
     if (deps.listening && !deps.listening()) return;
     const unnamed = event?.type === 'snapshot' || (event?.type === 'conversation.updated' && !threadId);
-    if (id === config.t3EnvironmentId && (unnamed || (threadId && aggregate.lookup(id, threadId)?.news !== before))) {
+    if (unnamed || (id === config.t3EnvironmentId && threadId && aggregate.lookup(id, threadId)?.news !== before)) {
       tellConversation(threadId);
     }
-    if (event?.type === 'conversation.updated') return;
     // The browser never saw a thread this inbox never held, such as an agent's child thread that
     // the stream filter dropped, so news of its removal is not passed on.
     if (threadId && !(event!.type === 'thread.removed' && before === undefined)) changed.add(scoped(id, threadId));
-    sync.announce();
+    // Nothing on a list changes with what only the conversation shows.
+    if (event?.type !== 'conversation.updated') sync.announce();
     if (!changed.size) return;
     flush ??= setTimeout(() => {
       flush = undefined;
@@ -1050,6 +1051,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     registerLocal: () => checkPass(true),
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */
     checkLocal: () => checkPass(false),
+    /** The conversation of a thread, by the name a page has for it: `@machine/thread`, or this device's by its own ID. */
+    conversation(name: string): Conversation {
+      const [, id = config.t3EnvironmentId, thread = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
+      const adapter = hosts.get(id);
+      if (!adapter?.host.enabled) throw new HostError('This machine is not connected.', 404);
+      return adapter.conversation(threadId.parse(thread));
+    },
     /** The look at each machine's route in use, which runs every few seconds. */
     watchRoutes,
     /** Waits until T3 lists no session that this app no longer uses, where this app can end it. */
@@ -1113,6 +1121,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         throw error.status === 503 ? unreachable(name) : error;
       }
     },
+    /** A person closed or opened cards by hand, so the asks of linked ones follow. */
+    cardsMoved: () => aggregate.check(),
     /** An answer to the ask of a linked card is through, so its thread waits on it no longer. */
     answered: (source: LinkedSource) => aggregate.answered(shownAsk(source)),
     /**

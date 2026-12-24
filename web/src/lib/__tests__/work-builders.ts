@@ -20,15 +20,15 @@ export const place = (id: string, name: string, more: Partial<WorkPlace> = {}): 
   id, kind: 'repository', name, url: `https://example.com/${id}`, part: null, shared: false, ...more,
 });
 export const row = (id: string, groupId: string, more: Partial<FoundWorkstream> = {}): FoundWorkstream => ({
-  id, groupId, name: id, namedBy: 'plan', about: null, pinned: false, hidden: false, standing: 'moving', status: 'It goes on.', next: null,
+  id, groupId, name: id, namedBy: 'plan', about: null, context: null, backSince: null, pinned: false, standing: 'moving', status: 'It goes on.', next: null,
   waitsOn: [], asks: 0, askCards: [], counts: { threads: 1, tasks: 0, pullRequests: 0 }, places: [place(`${id}-place`, `northwind/${id}`)], movedAt: ago(1), ...more,
 });
 export const detailOf = (of: FoundWorkstream, more: Partial<FoundWorkstreamDetail> = {}): FoundWorkstreamDetail => ({
   ...of, waits: [], tasks: [], pullRequests: [], ...more,
 });
-export const group = (id: string, name = id, more: Partial<WorkGroup> = {}): WorkGroup => ({ id, name, hidden: false, loose: { tasks: 0, pullRequests: 0 }, ...more });
+export const group = (id: string, name = id, more: Partial<WorkGroup> = {}): WorkGroup => ({ id, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, ...more });
 export const answer = (groups: WorkGroup[], workstreams: FoundWorkstream[], more: Partial<WorkstreamsAnswer> = {}): WorkstreamsAnswer => ({
-  groups, workstreams, unsorted: 0,
+  groups, workstreams, dismissed: [], unsorted: 0,
   finding: { state: 'done', by: 'plan', plan: 'Studio Max', reason: null, note: null, foundAt: ago(1), missing: [] },
   tools: { configured: ['github', 'linear'], syncedAt: ago(0.05), unavailable: [] }, ...more,
 });
