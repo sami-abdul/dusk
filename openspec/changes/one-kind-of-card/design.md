@@ -31,7 +31,7 @@ Every card opens in the same view. The two routes that give a page the messages 
 - A very long message comes cut, and whole when the page asks for it. T3 is asked each time, so the whole text has the words of now. The page puts it in the place of a question only when its start and its end are those of the card, because an answer is for the words of the card.
 - The last eight conversations of a machine are kept in memory, never on disk, so that going back does not start over. T3 is asked for the newest messages at most once a second, however many pages look.
 - A conversation is read back over four million letters at most, which is far more than a person reads. Then the card says so and names T3. A part has to begin before the one after it, by T3's own numbers. When a machine gives nothing older, the reading back stops, and the card says that the earlier messages did not come.
-- T3 says when a thread changes, and a page that shows it reads again.
+- T3 says when a thread changes, and a page that shows it reads again. So it does after news that Dusk cannot read, and after a whole list, since either may be about that thread.
 - While the machine cannot be reached, the card keeps what it has, says so and reads on once the machine is back. A look that fails is tried again before an open card says it, about three seconds later, so a connection that comes right back moves nothing. What the history reader brings is up to date without the link, so its cards never say it.
 
 A path that an agent of another machine names stays a path, with the name of the machine that has the file. On this computer the same path can be another file. The agents of this computer's own T3 name files that are here, so those show, with or without the history reader.

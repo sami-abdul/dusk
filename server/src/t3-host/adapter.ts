@@ -677,7 +677,7 @@ export class T3HostAdapter {
       return (await getThreadTimelineMessagesWithMeta(this.config, id))?.messages ?? [];
     }
     if (!this.connected || !this.client) throw offline();
-    return [...inOrder((await this.client.timeline(id)).messages).messages];
+    return [...inOrder(await this.client.timeline(id))];
   }
 
   /**

@@ -7,7 +7,7 @@ import { vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 import * as address from '../t3-host/address.js';
 import type { ShellThread } from '../t3-host/types.js';
-import { COMMAND, LIVE_STATES, SCOPE_FOR, SETTINGS, SHELL, THREAD, WATCH, fits, isSubagent, listItem, listRow, longThreadRead, settingsItem,
+import { COMMAND, LIVE_STATES, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow, settingsItem,
   threadItem, threadRead, type AgentStep } from './t3-contract.js';
 
 /*
@@ -34,8 +34,12 @@ export const catalog = { instanceId: 'provider', driver: 'test', enabled: true, 
   checkedAt: date, models: [{ slug: 'model-1', name: 'First', isCustom: false }] };
 
 type Fields = Record<string, any>;
-/** A thread as this T3 holds it: what a test said of its row, what was said and done in it, and which message it listed ahead of which. */
-interface Held { told: Fields; messages: Fields[]; runs: Fields[]; requests: Fields[]; place: 'list' | 'archived' | 'deleted'; ahead: Set<string> }
+/**
+ * A thread as this T3 holds it: what a test said of its row, what was said and done in it, how many tools the agent
+ * used after a message and before the next, and which message it listed ahead of which.
+ */
+interface Held { told: Fields; messages: Fields[]; runs: Fields[]; requests: Fields[]; tools: Map<string, number>;
+  place: 'list' | 'archived' | 'deleted'; ahead: Set<string> }
 
 const project = { id: 'project-1', title: 'website', workspaceRoot: '/work/website', createdAt: date, updatedAt: date };
 const isLive = (status: string) => (LIVE_STATES as readonly string[]).includes(status);
@@ -108,6 +112,40 @@ function putMessage(held: Held, message: Fields) {
   const all = put(held.messages, message);
   held.messages = [...all.filter((one) => !waits(one)), ...all.filter(waits)];
 }
+/** How many of a thread's newest items T3 looks at, and how many turns that a person started it goes back. */
+const LOOKS_AT = { once: 75, watched: 500, turns: 10 };
+/**
+ * What T3 sends of a thread. It looks at the newest items, where a message is one and so is each use of a tool.
+ * - Somebody who asks once and says that fewer messages will do also gets, from before those, what each turn began with
+ *   that T3 looked at, the last thing its agent said in it, and the newest message anybody sent the agent.
+ * - Somebody who asks for the `whole` gets every message of a turn that is not over, and of the others only what the
+ *   items hold. So does somebody who begins to watch. For them the items go back further, unless none of them is a
+ *   person's message that started a turn.
+ * What comes from before the items stands behind the rest, by when it was written. T3 does not say that it left anything
+ * out. Of the turns that a person undid, only the last is there, while nothing followed it.
+ */
+export function inSight(messages: Fields[], runs: Fields[], tools: ReadonlyMap<string, number> = new Map(), watched = false, whole = watched) {
+  const outside = new Set(runs.filter(({ status }) => status === UNDONE || status === 'queued').map(({ id }) => id));
+  const items = messages.filter(({ runId }) => !outside.has(runId))
+    .flatMap((one) => [one, ...Array.from({ length: tools.get(one.id) ?? 0 }, (): Fields => ({ runId: one.runId }))]);
+  const starts = (one: Fields) => one.createdBy === 'user' && runs.some(({ userMessageId }) => userMessageId === one.id);
+  const looksAt = items.slice(watched && items.slice(-LOOKS_AT.watched).some(starts) ? -LOOKS_AT.watched : -LOOKS_AT.once);
+  const oldest = looksAt.filter(starts).at(-LOOKS_AT.turns);
+  const shown = new Set(oldest ? looksAt.slice(looksAt.indexOf(oldest)) : looksAt);
+  const turns = runs.filter((run) => run === runs.at(-1) || isLive(run.status) || looksAt.some(({ runId }) => runId === run.id));
+  for (const { id, status, userMessageId } of turns) {
+    const own = messages.filter(({ runId }) => runId === id);
+    const last = own.findLast(({ role, streaming }) => role === 'assistant' && !streaming);
+    const added = (one: Fields) => (whole ? isLive(status)
+      : one.id === userMessageId || one === last || (isLive(status) && (one.role === 'user' || one.streaming)));
+    own.filter(added).forEach((one) => shown.add(one));
+  }
+  const [sent] = messages.filter(({ role }) => role === 'user').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  if (sent && !whole) shown.add(sent);
+  const all = messages.filter((one) => shown.has(one));
+  return { runs: turns, messages: [...all.filter((one) => looksAt.includes(one)),
+    ...all.filter((one) => !looksAt.includes(one)).sort((a, b) => a.createdAt.localeCompare(b.createdAt))] };
+}
 /** T3 never changes the order of messages it has listed, also when a read in between held fewer of them. */
 function inOrder({ ahead }: Held, messages: Fields[]) {
   messages.forEach(({ id: later }, i) => messages.slice(0, i).forEach(({ id: one }) => {
@@ -117,7 +155,7 @@ function inOrder({ ahead }: Held, messages: Fields[]) {
 }
 /** A stream goes this many messages ahead of what the client acknowledged. T3 holds back the others. */
 const AHEAD = 8;
-/** How many of the things in a thread are in its newest part, and in each part before it. */
+/** How many of the things in a thread are in its newest part, and in each part before it, where T3 gives a thread part by part. */
 const NEWEST = 500, BEFORE = 1000;
 
 export interface Session { token: string; scopes: string[]; expiresAt: number; sessionId: string }
@@ -167,7 +205,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   const threads = new Map<string, Held>();
   /** T3's number of the last thing that happened. */
   let sequence = 1;
-  const isNew = (threadId: string): Held => ({ told: { ...row, id: threadId }, messages: [], runs: [], requests: [], place: 'list', ahead: new Set() });
+  const isNew = (threadId: string): Held =>
+    ({ told: { ...row, id: threadId }, messages: [], runs: [], requests: [], tools: new Map(), place: 'list', ahead: new Set() });
   hold(row);
   const main = threads.get(row.id)!;
   let links: Link[] = [];
@@ -426,28 +465,22 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     }).map((item, position) => ({ position, visibility: 'local', item: { ...item, ordinal: position + 1 } }));
   }
   /**
-   * All that T3 says of one thread. Not `whole`, it leaves out the messages from before the newest part, except for
-   * those of a turn that is not over. These come last, as every message does that has no place in that part.
+   * What T3 says of one thread to somebody who asks once, or who begins to watch it. With `whole` it was not told that
+   * fewer messages will do.
    */
-  function read(threadId: string, fields = ['messages', 'runs', 'runtimeRequests'], whole = true): Fields {
+  function read(threadId: string, fields = ['messages', 'runs', 'runtimeRequests'], watched = false, whole = watched): Fields {
     const held = threads.get(threadId)!;
-    const { requests } = held;
+    const { requests, tools } = held;
     inOrder(held, held.messages);
     const row = rowOf(held);
     const own = Object.fromEntries(Object.entries(row).filter(([field]) => !LIST_ONLY.includes(field)));
     const asked = (field: string, list: Fields[]) => (fields.includes(field) ? { [field]: list } : {});
     const turns = turnsOf(held);
-    let messages = held.messages.map((one) => written(threadId, one, turns));
-    if (!whole) {
-      const things = thingsOf(held).map(({ item }) => item.messageId);
-      const [older, newest] = [new Set(things.slice(0, -NEWEST)), new Set(things.slice(-NEWEST))];
-      const goesOn = (one: Fields) => turns.some(({ id, status }) => id === one.runId && isLive(status));
-      messages = [...messages.filter(({ id }) => newest.has(id)),
-        ...messages.filter((one) => !newest.has(one.id) && (!older.has(one.id) || goesOn(one))).sort((a, b) => a.createdAt.localeCompare(b.createdAt))];
-    }
+    const { messages, runs } = inSight(held.messages.map((one) => written(threadId, one, turns)), turns, tools, watched, whole);
     const all = { ...NOTHING, thread: { ...own, ...(held === main ? state.thread : {}) }, updatedAt: row.updatedAt,
-      ...asked('messages', messages), ...asked('runtimeRequests', requests.map(requested)), ...asked('runs', turns.map((one) => ran(threadId, one))) };
-    fits(whole ? threadRead : longThreadRead, all, 'a thread');
+      ...asked('messages', messages), ...asked('runtimeRequests', requests.map(requested)),
+      ...asked('runs', runs.map((one) => ran(threadId, one))) };
+    fits(threadRead, all, 'a thread');
     return all;
   }
 
@@ -532,7 +565,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     if (!steps) return;
     scripts.delete(held.told.id);
     const messages: string[] = [];
-    /** What the agent said is whole once it says something else or the turn is over. T3 sends the one before that again. */
+    /** What the agent said is whole once it goes on, with other words or a tool, or the turn is over. T3 sends the one before that again. */
     const whole = (message: string | undefined) => {
       if (message) happened(held, 'message.updated', { id: message, streaming: false, updatedAt: next(held) });
     };
@@ -540,6 +573,11 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     for (let step = steps.shift(); step && status !== 'failed'; step = steps.shift()) {
       if ('wait' in step) await new Promise((resolve) => setTimeout(resolve, (step as { wait: number }).wait));
       else if ('fail' in step) status = 'failed';
+      else if ('command' in step) {
+        const before = held.messages.findLast((one) => turnOf(one, held.runs) === id)!;
+        if (before.streaming) whole(before.id);
+        held.tools.set(before.id, (held.tools.get(before.id) ?? 0) + 1);
+      }
       else if ('say' in step) {
         const [before, at] = [messages.at(-1), next(held)];
         messages.push(`${id}:${messages.length}`);
@@ -697,15 +735,15 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       if (tag === THREAD) {
         state.reads++;
         state.beforeRead?.();
-        return exit(success(read(threadId, payload.fields, payload.acceptPrunedOffWindowMessages === true)));
+        return exit(success(read(threadId, payload.fields, false, payload.acceptPrunedOffWindowMessages !== true)));
       }
       const stream: Stream = { tag, threadId, ahead: 0, held: [], options: payload, told: new Set() };
       streams.set(frame.id, stream);
       const first = (value: Fields) => chunk(client, frame.id, stream, [value]);
       if (tag === SETTINGS) return first({ type: 'snapshot', config });
       if (tag === WATCH) {
-        return first({ kind: 'snapshot', snapshotSequence: sequence, projection: read(threadId), historyCursor: null, hasMoreHistory: false,
-          latestLocalTurnOrdinal: null });
+        return first({ kind: 'snapshot', snapshotSequence: sequence, projection: read(threadId, undefined, true), historyCursor: null,
+          hasMoreHistory: false, latestLocalTurnOrdinal: null });
       }
       socket = client;
       const send = () => { first(forList(stream, list(payload))); readRepositories(); };
@@ -731,6 +769,15 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     script(threadId: string, steps: AgentStep[]) { scripts.set(threadId, steps); },
     /** A person answers the question that a thread waits on, in T3 itself. */
     answer(threadId: string, text: string) { questions.get(threadId)!(text); },
+    /** A person goes back in a thread to before its last turns. T3 ends all of them at that moment. */
+    goBack(threadId: string, turns: number) {
+      const held = threads.get(threadId)!;
+      const completedAt = next(held);
+      for (const { id } of held.runs.filter(({ status }) => status !== UNDONE).slice(-turns)) {
+        happened(held, 'run.updated', { id, status: UNDONE, completedAt });
+      }
+      inList(held, completedAt);
+    },
     /** Adds a thread to the list, before anybody asks for that. */
     add(fields: Fields) { hold({ ...row, latestVisibleMessage: null, settledOverride: fields.settledAt ? 'settled' : null, ...fields }); },
     /** Adds a thread that is no longer in the list. */
