@@ -48,6 +48,7 @@ import { NotLetIn } from '@/components/NotLetIn';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
@@ -897,6 +898,7 @@ export function App() {
 
   const isDesktop = useIsDesktop();
   const phone = usePhoneLayout();
+  const [sidebarFoot, sidebarFootHeight] = useElementHeight();
   const NAV_ITEMS: {
     id: ViewId;
     label: string;
@@ -980,18 +982,19 @@ export function App() {
 
   return (
     <FluidProvider>
-      <div data-shell className="ha-shell h-dvh flex-col overflow-hidden text-[var(--ink)] md:flex-row">
-        {/* Toasts stay clear of the card's action group in the top right corner and of the reply
-            field: bottom left on a desktop, over the title bar on a phone, and under the head of a
-            card that covers the phone. Hidden while locked. */}
+      <div data-shell className="group/shell ha-shell h-dvh flex-col overflow-hidden text-[var(--ink)] md:flex-row">
+        {/* Notices leave the work in view. On a computer they stand in the sidebar, right above its
+            foot and as wide as its rows. On a phone they stand over the title bar, or under the head
+            of a card that covers the phone. Hidden while locked. */}
         {!authRequired && (
           <CardGlassToaster
             side={phone ? 'top' : 'bottom'}
             align={phone ? 'center' : 'start'}
-            offset={barsCovered ? 68 : undefined}
-            // A turned device moves them from the top to the bottom. Without this the browser's own
-            // rule for a popover would hold them at the top.
-            className={phone ? undefined : 'top-auto!'}
+            // 10 px is the room the sidebar keeps free around its rows.
+            offset={phone ? (barsCovered ? 68 : undefined) : sidebarFootHeight + 10}
+            // A turned device moves them from the top to the bottom. Without `top-auto` the browser's
+            // own rule for a popover would hold them at the top.
+            className={phone ? undefined : 'top-auto! start-2.5! w-54!'}
             onJumpToCard={handleJumpToCard}
           />
         )}
@@ -1027,7 +1030,8 @@ export function App() {
                   </div>
                 </nav>
 
-                <div className="mt-5 min-h-0 overflow-y-auto">
+                {/* A long list ends above a notice, so its last workspace can still be reached. */}
+                <div className="mt-5 min-h-0 overflow-y-auto group-has-[[data-glass-toast]]/shell:mb-32">
                   <div className="px-2 pb-1 text-[11px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 560' }}>
                     Workspace
                   </div>
@@ -1078,7 +1082,7 @@ export function App() {
               </>
             )}
 
-            <div className="mt-auto pt-3">
+            <div ref={sidebarFoot} className="mt-auto pt-3">
               {!authRequired && onboarding.showPill && (
                 <div className="px-0.5 pb-2.5">
                   <PhoneReminder address={phoneAddress(snapshot?.tailscaleUrl)} onDismiss={onboarding.dismissPill} />

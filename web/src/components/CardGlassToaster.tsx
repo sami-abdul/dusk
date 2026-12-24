@@ -20,38 +20,44 @@ export interface CardGlassToasterProps extends Omit<GlassToasterProps, 'children
  * Composes around the stock `<GlassToaster />` without modifying `liquid-glass/glass-toast.tsx`.
  * Any toast emitted with `cardToast(...)` or `{ data: { cardId, cardTitle } }` gets a clickable
  * "Open card" button that jumps straight to that card, even alongside an `Undo` action.
+ *
+ * The page stays as it is while a toast arrives. `gather` would bend a picture of it around the
+ * toast, which shows an old list over the new one for a second.
  */
 export function CardGlassToaster({ onJumpToCard, ...props }: CardGlassToasterProps) {
   return (
-    <GlassToaster {...props}>
+    <GlassToaster gather={false} {...props}>
       {(item) => {
         const cardLink = extractCardToastData(item.data);
         return (
           <GlassToast>
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-0.5">
-              <GlassToastTitle />
-              <GlassToastDescription />
-              {cardLink && (
-                <button
-                  type="button"
-                  data-glass-pick=""
-                  data-toast-open-card={cardLink.cardId}
-                  title={cardLink.cardTitle ? `Open card: ${cardLink.cardTitle}` : 'Open card'}
-                  onClick={() => {
-                    onJumpToCard(cardLink.cardId);
-                    toast.dismiss(item.id);
-                  }}
-                  className="mt-1 inline-flex w-fit cursor-pointer items-center gap-1 rounded-md text-[12px] leading-4 font-semibold opacity-85 underline-offset-2 transition-opacity hover:opacity-100 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)]"
-                >
-                  <span>Open card</span>
-                  <ArrowRight className="size-3 shrink-0" aria-hidden />
-                </button>
+            {/* The buttons stand beside the words, and under them where that leaves too little room. */}
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
+              <div className="flex min-w-0 grow basis-40 flex-col gap-0.5 py-0.5 wrap-anywhere">
+                <GlassToastTitle />
+                <GlassToastDescription />
+                {cardLink && (
+                  <button
+                    type="button"
+                    data-glass-pick=""
+                    data-toast-open-card={cardLink.cardId}
+                    title={cardLink.cardTitle ? `Open card: ${cardLink.cardTitle}` : 'Open card'}
+                    onClick={() => {
+                      onJumpToCard(cardLink.cardId);
+                      toast.dismiss(item.id);
+                    }}
+                    className="mt-1 inline-flex w-fit cursor-pointer items-center gap-1 rounded-md text-[12px] leading-4 font-semibold opacity-85 underline-offset-2 transition-opacity hover:opacity-100 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)]"
+                  >
+                    <span>Open card</span>
+                    <ArrowRight className="size-3 shrink-0" aria-hidden />
+                  </button>
+                )}
+              </div>
+              {item.cancel && (
+                <GlassToastClose action={item.cancel.onCancel}>{item.cancel.label}</GlassToastClose>
               )}
+              <GlassToastAction />
             </div>
-            {item.cancel && (
-              <GlassToastClose action={item.cancel.onCancel}>{item.cancel.label}</GlassToastClose>
-            )}
-            <GlassToastAction />
           </GlassToast>
         );
       }}

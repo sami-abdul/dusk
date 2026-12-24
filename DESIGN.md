@@ -61,7 +61,7 @@ Use an installed component before writing a control by hand.
 - The reply field is always on screen and never takes focus by itself.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
-- Toasts stand bottom-left on desktop and top-centre on phones, clear of the card's action group and the send button. On a phone with an open card they stand under its head.
+- Notices leave the work in view. On a computer they stand in the sidebar, right above its foot and as wide as its rows, so no row of the list, action of the card or reply field is covered. On a phone they stand top-centre, and under the head of an open card. The page stays still as one arrives: `gather` is off.
 - A draft for a person is copied and sent by the operator, then confirmed with the slider. The app never sends it.
 
 ### A card on a phone

@@ -482,6 +482,12 @@ async function main() {
       await waitBadge('inbox', 0);
       check(requestsTo('/api/cards/batch-status').length === 1, 'one batch request marks them done');
       await waitText('Undo', 'undo offer');
+      await until(`(() => {
+        const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+        const notice = box('[data-glass-toast]');
+        const foot = box('[data-sidebar] [data-onb-phone-pill]') ?? box('[data-sidebar] [aria-label="Recent activity"]');
+        return notice.right <= box('[data-inbox-queue]').left && notice.bottom <= foot.top;
+      })()`, 'the notice stands in the sidebar and covers nothing at its foot');
       await cdp.clickText('Undo');
       await waitBadge('inbox', FIXTURE.openCardCount);
       check(requestsTo('/api/cards/batch-restore').length === 1, 'undo restores the batch');
