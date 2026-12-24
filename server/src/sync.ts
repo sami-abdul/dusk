@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import { planMachine, t3Faults } from '@dusk/shared/sorting';
 import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
-import type { AnswerReader } from './answers/reader.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
 import type { AnswerReader } from './answers/reader.js';
 import { classifyStoredCommsItem } from './collectors/comms.js';
@@ -161,8 +160,6 @@ export class SyncEngine {
    * something it said waits for the history reader.
    */
   environmentTells?: () => number;
-  /** Reads what the person writes to an agent, and says which open asks that settles. Without it the rules on words decide. */
-  answers?: Pick<AnswerReader, 'look' | 'gone'>;
   /** How often T3's history is looked at while a page is open. Null while none is. */
   lookEveryMs: number | null = null;
   /** The conversations of this computer's threads that pages have open. */

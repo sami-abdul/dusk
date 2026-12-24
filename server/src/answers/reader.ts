@@ -146,11 +146,12 @@ export class AnswerReader {
   }
 
   /**
-   * Whether an answer to this ask is one that a plan may read. A question of T3 itself has a form of its own, and a draft
-   * of a message to somebody has the button that says it went out.
+   * Whether an answer to this ask is one that a plan may read. A question of T3 itself has a form of its own, a draft of a
+   * message to somebody has the button that says it went out, and a run that failed without a word to the person asks nothing.
    */
   private isReadable(ask: OpenAsk & { metadata?: InboxCard['metadata'] }): boolean {
     if (!ask.threadId || !ask.askMessageId || ask.kind === 'outbound_draft' || ask.metadata?.t3RuntimeRequest) return false;
+    if (ask.kind === 'failed_run' && !ask.items.length) return false;
     // A reader of T3 asks for every open ask, one after the other.
     if (performance.now() >= this.asked.until) this.asked = { can: this.deps.canRead(), until: performance.now() + 500 };
     return this.asked.can;
@@ -216,7 +217,8 @@ export class AnswerReader {
     const read: Reading[] = [];
     const [only, ...others] = itemsOf(ask);
     for (const one of words) {
-      if (!this.isReadable(ask)) {
+      // A reader of T3 comes here for each old message of each open ask, on every pass.
+      if (!this.isReadable(ask) || !(Date.parse(one.at) >= this.from)) {
         how.set(one.messageId, 'rules');
         continue;
       }
@@ -282,7 +284,9 @@ export class AnswerReader {
     }
     const same = before.find((reading) => reading.askMessageId === askMessageId);
     if (same) return same;
-    const said = Object.assign({}, this.pressed(threadId, messageId), ...before.map((reading) => (reading.state === 'read' ? reading.items : {}))) as Reading['items'];
+    // Words that the person took back settle nothing in an ask that repeats those items either.
+    const said = Object.assign({}, this.pressed(threadId, messageId), ...before.map(({ state, items }) => (state === 'read' ? items
+      : Object.fromEntries(Object.keys(items).map((mark) => [mark, { settled: 'no', words: '' }]))))) as Reading['items'];
     const marks = itemsOf(ask).map((item) => item.mark);
     if (!marks.every((mark) => said[mark])) return { said };
     const items = Object.fromEntries(marks.map((mark) => [mark, said[mark]]));
@@ -376,8 +380,7 @@ export class AnswerReader {
       return waiting(one);
     }
     if (this.leftToRules.has(nameOf(threadId, words.messageId, askMessageId) + wordsHash)) return 'rules';
-    const at = Date.parse(words.at);
-    if (!(at >= this.from) || Date.now() - at > OLDEST_MS) return 'rules';
+    if (Date.now() - Date.parse(words.at) > OLDEST_MS) return 'rules';
     // Nobody waits for it on a card that is off the list.
     const card = this.deps.store.getCardByAsk(threadId, askMessageId);
     if (card?.askMessageId === askMessageId && card.status !== 'open' && card.status !== 'snoozed') return 'rules';

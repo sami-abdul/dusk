@@ -5551,7 +5551,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     }
     const card = storedCards?.find(({ id }) => id === ask.cardId);
     return {
-      threadId, askMessageId: ask.messageId, items: ask.items ?? [], summary: card?.summary ?? ask.askText, body: ask.bodyText,
+      threadId, askMessageId: ask.messageId, kind: ask.kind, items: ask.items ?? [], summary: card?.summary ?? ask.askText, body: ask.bodyText,
       recommendedDefault: card?.recommendedDefault ?? null, workspace: card?.workspace ?? workspace,
     };
   };
