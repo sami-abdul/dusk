@@ -77,14 +77,33 @@ export function staleDecisionError(itemNumber: number, answer?: StoredAnsweredDe
 export const isPressedAfter = (answer: StoredAnsweredDecision | undefined, pressedAt: number | null): boolean =>
   answer?.by === 'words' && answer.whose !== 'agent' && pressedAt !== null && pressedAt > Date.parse(answer.answeredAt);
 
+type OnCard = Pick<NeedsOperatorItem, 'ask'> & Partial<Pick<NeedsOperatorItem, 'context' | 'defaultAction'>>;
+
+/** The words of a text without its marks, between two spaces. */
+const plain = (text: string | null | undefined): string => ` ${(text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+/** Whether a card said these words with one of its questions, such as a point that has a question of its own since. */
+const stoodIn = ({ ask, context, defaultAction }: OnCard, words: string): boolean =>
+  words.trim() !== '' && [ask, context, defaultAction].some((text) => plain(text).includes(words));
+
 /**
- * Where each question of an ask stood on its card, when an older version took other questions from the same text of the agent: the only one
- * there was, or the one with the same words of its own. -1 for none.
+ * Where each question of an ask stood on its card, when an older version took other questions from the same text of the agent: the one with
+ * the same words of its own, or the only one there was, if it said them. -1 for none.
  */
-export function placesBefore(before: readonly Pick<NeedsOperatorItem, 'ask'>[], now: readonly Pick<NeedsOperatorItem, 'ask'>[]): number[] {
+export function placesBefore(before: readonly OnCard[], now: readonly OnCard[]): number[] {
   const [was, is] = [before, now].map((items) => items.map(({ ask }) => ask.trim()));
   const isOnce = (all: readonly string[], words: string) => all.indexOf(words) >= 0 && all.indexOf(words) === all.lastIndexOf(words);
-  return is.map((words) => (was.length === 1 ? 0 : isOnce(was, words) && isOnce(is, words) ? was.indexOf(words) : -1));
+  return is.map((words) => (isOnce(was, words) && isOnce(is, words) ? was.indexOf(words)
+    : was.length === 1 && (is.length === 1 || stoodIn(before[0], plain(words))) ? 0 : -1));
+}
+
+/**
+ * Whether a card showed every question that its message has now. An older version may have stopped before one, and then nobody has seen it.
+ * A card without a list showed the message itself. One that goes on from a question of the card is the same, unless that is there too.
+ */
+export function showedAll(before: readonly OnCard[], now: readonly OnCard[]): boolean {
+  const asks = now.map(({ ask }) => plain(ask));
+  return !before.length || asks.every((words, i) => before.some((item) => stoodIn(item, words) ||
+    (item.ask.trim() !== '' && words.includes(plain(item.ask)) && !asks.some((other, k) => k !== i && other === plain(item.ask)))));
 }
 
 /**

@@ -728,7 +728,7 @@ export class SyncEngine {
         if (openFps?.has(c.fingerprint)) continue;
         // Nobody amended a message that has the text of the card. An older version took other words from it, and this is still its card.
         const isSameText = evalInput.messages.find((m) => m.message_id === c.askMessageId)?.text?.trim() === c.body;
-        if (isSameText && openFps && ![...openFps].some((fp) => this.store.getCardByFingerprint(fp))) continue;
+        if (isSameText && [...(openFps ?? [])].some((fingerprint) => this.store.filedAs({ ...c, fingerprint }) === c.fingerprint)) continue;
         this.store.updateCardStatus(c.id, 'done', { resolutionNote: 'superseded_duplicate' });
         continue;
       }

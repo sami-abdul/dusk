@@ -34,7 +34,7 @@ import {
 } from './collectors/tracker-ownership.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
-import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary, withTheirDays } from './services/decisions.js';
+import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary, showedAll, withTheirDays } from './services/decisions.js';
 import type { LinkedReadFrom, OldLinkedCard } from './linked-accounts/types.js';
 import type {
   AuditEntry,
@@ -44,6 +44,7 @@ import type {
   CommsWaitReason,
   HealthCheck,
   InboxCard,
+  NeedsOperatorItem,
   OutgoingReply,
   PreferenceRule,
   Priority,
@@ -1637,20 +1638,26 @@ export class Store {
   }
 
   /**
-   * The fingerprint of the card that an ask of a T3 thread has, or null without one. It is made of the words that the rules
-   * take from the message, and an older version may have taken others. The same message with the same text is the same ask
-   * all the same. A card that closed as a double, or because it seemed to the rules to ask nothing, says nothing of it.
+   * The card that an ask of a T3 thread has. Its fingerprint is made of the words that the rules take from the message, and an older
+   * version may have taken others. The same message with the same text is the same ask all the same, and goes before another message that
+   * asks it in the words of today. A card that closed as a double, or because it seemed to the rules to ask nothing, says nothing of it.
    */
-  filedAs({ fingerprint, threadId, askMessageId, body, metadata }: Pick<InboxCard, 'fingerprint' | 'threadId' | 'askMessageId' | 'body' | 'metadata'>): string | null {
-    if (this.db.prepare('SELECT 1 FROM cards WHERE fingerprint = ?').get(fingerprint)) return fingerprint;
-    if (!threadId || !askMessageId || metadata.t3RuntimeRequest) return null;
+  private cardOfAsk({ fingerprint, threadId, askMessageId, body, metadata }: Pick<InboxCard, 'fingerprint' | 'threadId' | 'askMessageId' | 'body' | 'metadata'>): InboxCard | null {
+    const worded = this.getCardByFingerprint(fingerprint);
+    if (!threadId || !askMessageId || metadata.t3RuntimeRequest || worded?.askMessageId === askMessageId) return worded;
     const row = this.db.prepare(
-      `SELECT fingerprint FROM cards WHERE thread_id = ? AND ask_message_id = ? AND body = ? AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL
+      `SELECT * FROM cards WHERE thread_id = ? AND ask_message_id = ? AND body = ? AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL
          AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN (${SAYS_NOTHING_OF_ASK.map((note) => `'${note}'`).join(', ')})
            AND instr(metadata_json, '"closedByReading"') = 0)
        ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'snoozed' THEN 1 WHEN 'hidden' THEN 2 ELSE 3 END, updated_at DESC LIMIT 1`
-    ).get(threadId, askMessageId, body) as { fingerprint: string } | undefined;
-    return row?.fingerprint ?? null;
+    ).get(threadId, askMessageId, body) as Record<string, unknown> | undefined;
+    return row ? this.rowToCard(row) : worded;
+  }
+
+  /** The fingerprint of the card that an ask has, or null without one. One that was done before it showed all that the ask has is none. */
+  filedAs(ask: Pick<InboxCard, 'fingerprint' | 'threadId' | 'askMessageId' | 'body' | 'metadata' | 'items'>): string | null {
+    const card = this.cardOfAsk(ask);
+    return card && (card.status !== 'done' || card.fingerprint === ask.fingerprint || showedAll(card.items, ask.items)) ? card.fingerprint : null;
   }
 
   /**
@@ -1669,8 +1676,13 @@ export class Store {
       // The texts of all closed cards are long, and few are asked for.
       const shows = (text: string) => this.db.prepare('SELECT 1 FROM cards WHERE id = ? AND body = ?').get(id, text) !== undefined;
       const its = { cardId: id, fingerprint, askMessageId, ...(SAYS_NOTHING_OF_ASK.includes(resolutionNote ?? '') && !isRead ? {} : { shows }) };
+      // The card of a report leaves out on purpose what another card asks.
+      const hadAll = (items: readonly NeedsOperatorItem[]) => {
+        const card = this.getCardById(id);
+        return !card || card.metadata.reportedAt !== undefined || showedAll(card.items, items);
+      };
       if (reopenedAt) note(threadId, { ...its, at: reopenedAt, open: true });
-      note(threadId, { ...its, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', ...(said ? { said } : {}) });
+      note(threadId, { ...its, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', hadAll, ...(said ? { said } : {}) });
     }
     for (const card of [...this.listCards('open'), ...this.listCards('snoozed')]) {
       if (!card.threadId || !card.reopenedAt) continue;
@@ -1868,7 +1880,7 @@ export class Store {
   ): { card: InboxCard; isNew: boolean; changed: boolean } {
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
-    let existing = link ? link.card : this.getCardByFingerprint(input.fingerprint);
+    let existing = link ? link.card : this.cardOfAsk(input);
     if (!existing && !link && input.threadId) {
       // The paired link filed this ask while the history reader was away, and may have worded it another way.
       const request = input.metadata.t3RuntimeRequest as { requestId?: string; turnItemId?: string } | undefined;
@@ -1876,10 +1888,6 @@ export class Store {
         const filed = askId ? this.getCardByAsk(input.threadId, askId) : null;
         if (filed && linkedSource(filed)) existing ??= filed;
       }
-    }
-    if (!existing && !link) {
-      const filed = this.filedAs(input);
-      if (filed) existing = this.getCardByFingerprint(filed);
     }
     if (!existing && !link && input.threadId && !input.metadata.t3RuntimeRequest) {
       // Seamless classifier migration: if same thread + exact ask timestamp + summary already exists
@@ -2032,7 +2040,7 @@ export class Store {
         input.source !== 'health' &&
         input.status === 'open' &&
         existing.status === 'done' &&
-        sameAskMessageEarly && !isSameText &&
+        sameAskMessageEarly && !(isSameText && showedAll(existing.items, input.items)) &&
         !terminalExternalClosures.has(existing.resolutionNote ?? '') &&
         input.items.length > 0 &&
         (input.items.length > existing.items.length || agreedWithOtherWords ||

@@ -209,7 +209,7 @@ const LISTED_BELOW = /^[^\w\n]*Needs operator:[^\w\n]*$/im;
 /** The cards that alert together with the others of their machine, by their ID. */
 const TOGETHER_KEY = 'alerts_together';
 
-const cameBefore = (card: InboxCard, time: string | null) => time !== null && Date.parse(card.askCreatedAt) < Date.parse(time);
+const cameBefore = (card: Pick<InboxCard, 'askCreatedAt'>, time: string | null) => time !== null && Date.parse(card.askCreatedAt) < Date.parse(time);
 
 export class PushService {
   private keys: VapidKeys | null = null;

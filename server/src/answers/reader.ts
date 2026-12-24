@@ -672,12 +672,12 @@ export class AnswerReader {
 
   /**
    * An older version may have read other questions in the same text of the agent. What the person said of the only one it had holds for
-   * all that stand there now, and else for the one with the same words.
+   * all that stood in it, and else for the one with the same words.
    */
   private carryOver(before: InboxCard, now: Pick<OpenAsk, 'askMessageId' | 'items' | 'summary' | 'recommendedDefault'>) {
     if (!before.threadId || !before.askMessageId || before.askMessageId !== now.askMessageId || !this.readings.hasAny(before.threadId)) return;
     const [was, is] = [itemsOf(before), itemsOf(now)];
-    const places = placesBefore(was, is);
+    const places = placesBefore(was.map((item) => ({ ...item, defaultAction: item.default ?? undefined })), is);
     const ofOne = was.length === 1 && is.length > 1 ? { ofOne: true as const } : {};
     for (const reading of this.readings.ofAsk(before.threadId, before.askMessageId)) {
       const { items } = reading;
