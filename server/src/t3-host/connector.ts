@@ -54,6 +54,9 @@ const REFUSED: Record<Exclude<Refusal, 'unreachable'>, Failure> = {
   failed: refused(SAY.failed),
 };
 
+/** What T3 on this device refuses by itself. Only another version or setting ends it, and T3 starts again for both. */
+const BY_HERE: ReadonlySet<Failure> = new Set([REFUSED.old_here, REFUSED.disabled]);
+
 /** T3 on this device is what pairs a linked machine, so none can be paired while it is closed. */
 const NEEDS_HERE: Failure = { state: 'asleep', reason: SAY.local, fix: 'press' };
 
@@ -94,6 +97,10 @@ function withoutTailscale(name: string, paired: boolean): string {
 
 type Failure = Pick<MachineConnection, 'state' | 'reason' | 'fix'>;
 
+/** Whether a press failed because the machine did not answer. For everything else somebody gave a reason. */
+const unanswered = (error: unknown) =>
+  !(error instanceof HostError) || (error instanceof LinkRefused && error.refusal === 'unreachable');
+
 interface Attempt {
   label: string;
   /** When it ended, while it is one that failed. */
@@ -102,8 +109,10 @@ interface Attempt {
   failure: Failure | null;
   /** What T3 may say about the machine for this failure to hold. Other news makes it old. */
   news: Set<string>;
-  /** Tailscale ran on this device when it failed. */
+  /** Tailscale ran on this device when its last try began. */
   onTailscale: boolean;
+  /** When T3 on this device had connected as it failed, or else did next. Null until then. */
+  hereSince: number | null;
   /** Ends the press when the machine is disconnected or paired another way meanwhile. It then stores nothing. */
   cut: AbortController;
   /** The press handed that machine its code, so the T3 there may have let this app in. */
@@ -123,8 +132,8 @@ export interface ConnectorDeps {
   store(to: Target, info: Descriptor, session: AuthSession): T3HostAdapter;
   /** A press began or ended, or T3's links may have changed. */
   changed(id: string, links: boolean): void;
-  /** Tailscale came on here a moment ago, and the machines on it are being tried again. */
-  settling(): boolean;
+  /** Whether Tailscale had not had the time to find its machines yet at that time, or now. */
+  settling(at?: number): boolean;
 }
 
 /** Shortened in tests alone. */
@@ -133,6 +142,8 @@ export const PRESS_BOUNDS = {
   keepMs: 10 * 60_000,
   /** T3 waits ten seconds for a machine that sleeps, and its command may take several to start. */
   askMs: 45_000,
+  /** How long a press waits before it tries again a machine that Tailscale may not have found yet. */
+  againMs: 2_000,
   /** How long a T3 has to answer at an address. */
   reachMs: 5_000,
   /** How long an address that answers waits for a better one. */
@@ -189,6 +200,26 @@ export class Connector {
     return said;
   }
 
+  /** The routes to a machine, as far as this app or this device's T3 knows them. */
+  private kinds(id: string): ReadonlySet<RouteKind> {
+    return this.deps.machine(id)?.kinds ?? new Set(this.deps.link(id)?.targets.map((to) => to.kind));
+  }
+
+  /** Whether it says nothing that a machine did not answer at that time, or now: Tailscale leads there and had just come on here. */
+  private tooSoon(id: string, at?: number): boolean {
+    return this.deps.settling(at) && this.kinds(id).has('tailscale');
+  }
+
+  /** Whether that is so for a try of this press, also because Tailscale came on or went off here since it began. */
+  private inVain(id: string, attempt: Attempt, at?: number): boolean {
+    return this.tooSoon(id, at) || (attempt.onTailscale !== onTailscale() && this.kinds(id).has('tailscale'));
+  }
+
+  /** Since when T3 on this device is connected, or null. When it starts again, so does this. */
+  private get hereSince(): number | null {
+    return this.deps.machine(this.deps.config.t3EnvironmentId)?.connectedSince ?? null;
+  }
+
   /** Whether T3 on this device is closed, as far as this app knows. */
   private get hereClosed(): boolean {
     const here = this.deps.machine(this.deps.config.t3EnvironmentId);
@@ -201,9 +232,12 @@ export class Connector {
     const attempt = this.attempts.get(key);
     if (!attempt?.failure) return attempt;
     const news = this.news(id);
-    const old = Date.now() - attempt.endedAt > PRESS_BOUNDS.keepMs || (attempt.failure === NEEDS_HERE && !this.hereClosed)
-      // Tailscale came on or went off here since nothing answered.
-      || (attempt.failure.state === 'asleep' && attempt.onTailscale !== onTailscale());
+    const { failure, endedAt } = attempt;
+    // With one press for all, T3 here may refuse a machine before this device is connected.
+    attempt.hereSince ??= this.hereSince;
+    const old = Date.now() - endedAt > PRESS_BOUNDS.keepMs || (failure === NEEDS_HERE && !this.hereClosed)
+      || (BY_HERE.has(failure) && this.hereSince !== null && this.hereSince !== attempt.hereSince)
+      || (failure.state === 'asleep' && this.inVain(id, attempt, endedAt));
     if (old || !attempt.news.has(news)) {
       this.attempts.delete(key);
       return undefined;
@@ -235,15 +269,15 @@ export class Connector {
     if (running && !running.failure) return running.done;
     const attempt: Attempt = {
       label: this.deps.machine(id)?.host.name ?? this.deps.link(id)?.label ?? label,
-      endedAt: 0, failure: null, news: new Set(), onTailscale: false, cut: new AbortController(), traded: false, done: Promise.resolve(),
+      endedAt: 0, failure: null, news: new Set(), onTailscale: false, hereSince: null, cut: new AbortController(), traded: false, done: Promise.resolve(),
     };
     this.attempts.set(key, attempt);
-    attempt.done = this.inTurn(() => this.run(id, key === '', attempt)).then(() => {
+    attempt.done = this.inTurn(() => this.press(id, key === '', attempt)).then(() => {
       if (this.attempts.get(key) === attempt) this.attempts.delete(key);
     }, (error: unknown) => {
       attempt.failure = this.explain(id, key === '', error);
       attempt.endedAt = Date.now();
-      attempt.onTailscale = onTailscale();
+      attempt.hereSince = this.hereSince;
       attempt.news = this.holdsWith(id, attempt.failure, error);
     }).finally(() => this.deps.changed(id, true));
     this.deps.changed(id, false);
@@ -259,6 +293,21 @@ export class Connector {
       const next = this.queue.shift();
       if (next) next();
       else this.running--;
+    }
+  }
+
+  /** Runs a press. While Tailscale still looks for its machines here, one that does not answer is tried again. */
+  private async press(id: string, here: boolean, attempt: Attempt): Promise<void> {
+    for (;;) {
+      attempt.onTailscale = onTailscale();
+      try {
+        return await this.run(id, here, attempt);
+      } catch (error) {
+        const over = attempt.cut.signal.aborted || this.deps.closing.aborted;
+        if (over || !unanswered(error) || !this.inVain(id, attempt)) throw error;
+      }
+      await pause(PRESS_BOUNDS.againMs);
+      attempt.cut.signal.throwIfAborted();
     }
   }
 
@@ -361,9 +410,8 @@ export class Connector {
   /** Nothing answered a press. A machine that can be read all the same does not sleep, so it is not said to. */
   private silent(id: string): Failure {
     const machine = this.deps.machine(id);
-    if (machine) return machine.status === 'online' ? refused(SAY.silent) : asleep(machine.kinds, machine.host.name, true);
-    const link = this.deps.link(id);
-    return asleep(new Set(link?.targets.map((to) => to.kind)), link?.label ?? id, false);
+    if (machine?.status === 'online') return refused(SAY.silent);
+    return asleep(this.kinds(id), machine?.host.name ?? this.deps.link(id)?.label ?? id, Boolean(machine));
   }
 
   /** Whether one press can pair this machine: this device always, another only when this device's T3 links to it. */
@@ -411,7 +459,7 @@ export class Connector {
     if (attempt?.failure) return { route: null, ...attempt.failure, fix: attempt.failure.fix ?? (here ? null : this.again(id, here)) };
     if (state === 'refused') return { state, route: null, reason: SAY.ended, fix: this.again(id, here) };
     if (here) return { route: null, ...(this.hereProblem() ?? { state: 'asleep', reason: t3NotAnsweringMessage(t3InstallState(this.deps.config)), fix: 'press' }) };
-    if (machine.kinds.has('tailscale') && this.deps.settling()) return connecting;
+    if (this.tooSoon(id)) return connecting;
     return { route: null, ...asleep(machine.kinds, machine.host.name, true) };
   }
 

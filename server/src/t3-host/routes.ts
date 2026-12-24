@@ -240,8 +240,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   /** Whether Tailscale ran on this device at the last look, and when it was seen to come on. Never while it is off. */
   let tailscaleOn = onTailscale();
   let cameOnAt = -Infinity;
-  /** Whether Tailscale had not found its machines yet at that time, so that one did not answer then says nothing. */
-  const settling = (at = Date.now()) => at < cameOnAt + SETTLING_MS;
+  /** Whether Tailscale had not had the time to find its machines yet at that time, so that one did not answer then says nothing. */
+  const settling = (at = Date.now()) => (onTailscale() && !tailscaleOn) || at < cameOnAt + SETTLING_MS;
   /** Every machine T3 has linked to in this run, by ID, with its name. */
   const seen = new Map<string, string>();
 
@@ -259,9 +259,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       : streamed.links.map((link) => byCommand.find((l) => l.environmentId === link.environmentId) ?? link);
   }
 
-  /** The links as T3 gave them when it was asked `at`. Who did not answer it while Tailscale was off or settling may answer now. */
+  /** The links as T3 gave them when it was asked `at`. Who is on Tailscale and did not answer it while that was off or settling may answer now. */
   function sinceOn(from: readonly Linked[], at: number): readonly Linked[] {
-    return settling(at) ? from.map((link) => link.status === 'unreachable' ? { ...link, status: 'unknown' } : link) : from;
+    return !settling(at) ? from : from.map((link) =>
+      link.status === 'unreachable' && link.targets.some((to) => to.kind === 'tailscale') ? { ...link, status: 'unknown' } : link);
   }
 
   /**

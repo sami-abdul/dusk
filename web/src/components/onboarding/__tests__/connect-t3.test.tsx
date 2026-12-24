@@ -74,6 +74,11 @@ describe('what step 2\'s buttons do', () => {
     expect(plan([here, withState(studio, joined), withState(attic, asleep)])).toEqual({
       main: { kind: 'connect', ids: ['env-attic'], label: 'Try again' }, without: 'Go on without Attic',
     });
+    // Another one that is on its way by itself, as after Tailscale came on, holds up none that can be connected now.
+    expect(plan([here, withState(attic, working), studio])).toEqual({
+      main: { kind: 'connect', ids: ['env-studio'], label: 'Connect Studio' }, without: 'Go on without 2 machines',
+    });
+    expect(plan([here, withState(attic, working), withState(studio, asleep)])).toMatchObject({ main: { kind: 'wait' } });
     // One that has not been tried yet comes first, and the failed one keeps its own button.
     expect(plan([here, studio, withState(attic, asleep)])).toMatchObject({
       main: { ids: ['env-studio'], label: 'Connect Studio' }, without: 'Go on without 2 machines',
