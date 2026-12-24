@@ -932,6 +932,14 @@ class Sorter {
     return homes;
   }
 
+  /** Names that tell a workstream from another one of its name: by its owner, or by where it is when only a tracker has it. */
+  private tellings({ piece, names: [name], short, whose }: { piece: Piece; names: string[]; short: string; whose: string | null }): string[] {
+    const places = piece.places.map(({ id }) => this.work.places.get(id)!);
+    const isTracked = !piece.threads.size && places.every(({ scope }) => scope !== null);
+    const areas = places.flatMap(({ over }) => [...over]).filter((one) => this.isArea(one, name)).map(shown);
+    return [whose, ...(isTracked ? areas : [])].flatMap((one) => (one ? [`${one} ${inside(name)}`] : [])).concat(isTracked ? places.map(({ kind }) => `${name} in ${shown(kind)}`) : [], `${short} ${inside(name)}`);
+  }
+
   private result(): Sorted {
     const taken = new Set<string>();
     const workstreams = this.pieces.map((piece) => {
@@ -939,11 +947,13 @@ class Sorter {
       // Without its group in the list, the name has to say it.
       const isAway = piece.group !== null && piece.group !== group.key;
       const names = piece.names.map(({ text, full }) => shown(isAway ? full : text)).filter((name, i, all) => all.findIndex((one) => nameKey(one) === nameKey(name)) === i);
-      return { piece, group, names: names.length ? names : [spell(piece.words)], name: '', short: (isAway ? this.groups.all.get(piece.group!) ?? group : group).short };
+      const { short } = isAway ? this.groups.all.get(piece.group!) ?? group : group;
+      return { piece, group, names: names.length ? names : [spell(piece.words)], name: '', short, whose: piece.group === null ? this.owners.nameOf(piece) : short };
     });
-    // Where two groups share a name, the one keeps it that the person calls so. The other says its group, or has another name.
-    for (const one of [...workstreams].sort((a, b) => (a.piece.names[0]?.by ?? 9) - (b.piece.names[0]?.by ?? 9))) {
-      one.name = one.names.find((name) => !taken.has(nameKey(name))) ?? `${one.short} ${inside(one.names[0])}`;
+    // Where two share a name, the one keeps it that the person calls so, then one under its own group, and then one that nobody can be named for. The other says whose it is, or has another name.
+    const rank = ({ piece, group, whose }: (typeof workstreams)[number]) => (piece.names[0]?.by ?? 9) * 3 + (piece.group === group.key ? 0 : whose === null ? 1 : 2);
+    for (const one of [...workstreams].sort((a, b) => rank(a) - rank(b))) {
+      one.name = [...one.names, ...this.tellings(one)].find((name) => !taken.has(nameKey(name))) ?? `${one.names[0]} ${workstreams.filter(({ name }) => nameKey(name) === nameKey(one.names[0])).length + 1}`;
       taken.add(nameKey(one.name));
     }
     const homes = this.homes();
