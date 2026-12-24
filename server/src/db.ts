@@ -524,6 +524,14 @@ export class Store {
         PRIMARY KEY (thread_id, message_id)
       );
 
+      -- Threads of this device's T3 in which a person answered T3's own question from here, and when first and last.
+      -- T3 notes an answer that its tool or its command brings as an agent's, so only this says whose it was.
+      CREATE TABLE IF NOT EXISTS answered_t3_threads (
+        thread_id TEXT PRIMARY KEY,
+        first_at TEXT NOT NULL,
+        last_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS client_request_reservations (
         request_key TEXT PRIMARY KEY,
         status TEXT NOT NULL DEFAULT 'reserved',
@@ -1152,6 +1160,19 @@ export class Store {
       .run(threadId, messageId, new Date().toISOString());
   }
 
+  /** A person sent T3 an answer to its own question in this thread from here. */
+  noteAnsweredThread(threadId: string, answeredAt: string): void {
+    this.db.prepare(`INSERT INTO answered_t3_threads (thread_id, first_at, last_at) VALUES (?, ?, ?)
+      ON CONFLICT (thread_id) DO UPDATE SET last_at = excluded.last_at`).run(threadId, answeredAt, answeredAt);
+  }
+
+  /** The threads of this device's T3 in which a person did that, the last one first, each with its first time. */
+  answeredThreads(): Map<string, string> {
+    const rows = this.db.prepare('SELECT thread_id, first_at FROM answered_t3_threads ORDER BY last_at DESC')
+      .all() as { thread_id: string; first_at: string }[];
+    return new Map(rows.map((row) => [row.thread_id, row.first_at]));
+  }
+
   /** The IDs of every message this server is known to have written into a thread, newest first. */
   ownT3MessageIds(threadId: string): string[] {
     const rows = this.db.prepare(
@@ -1448,23 +1469,29 @@ export class Store {
     return new Map(rows.map((row) => [row.thread_id, Date.parse(row.asked_at)]));
   }
 
-  /** `settledAt` is when T3 closed each thread. Without it that is now. A card opened again after that stays open. */
+  /**
+   * Closes the open cards of threads that ended in T3 or no longer count here. `settledAt` is when T3 closed each
+   * thread. Without it that is now. A card opened again after that stays open. With `keepRequests` what T3 itself waits
+   * for in them stays too, and the thread with it.
+   */
   pruneCardsForThreadIds(
     threadIds: ReadonlySet<string>,
     reason: 'non_user_thread_filtered' | 'settled_in_t3' = 'non_user_thread_filtered',
-    settledAt?: ReadonlyMap<string, string>
+    settledAt?: ReadonlyMap<string, string>,
+    keepRequests = false
   ): number {
     if (!threadIds.size) return 0;
     const now = new Date().toISOString();
     return this.transaction(() => {
       const close = this.db.prepare(`UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = ?,
         snoozed_until = NULL, updated_at = ? WHERE thread_id = ? AND status IN ('open', 'snoozed')
-        AND COALESCE(reopened_at, '') <= ?`);
+        AND COALESCE(reopened_at, '') <= ?${keepRequests
+    ? " AND json_extract(metadata_json, '$.t3RuntimeRequest') IS NULL AND json_extract(metadata_json, '$.environment.request') IS NOT 1" : ''}`);
       const remove = this.db.prepare('DELETE FROM workstreams WHERE thread_id = ?');
       let pruned = 0;
       for (const threadId of threadIds) {
         pruned += Number(close.run(now, reason, now, threadId, settledAt ? settledAt.get(threadId) ?? '' : now).changes);
-        remove.run(threadId);
+        if (!keepRequests) remove.run(threadId);
       }
       return pruned;
     });
