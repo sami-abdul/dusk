@@ -7,6 +7,7 @@ import { useFluidHover } from '@/hooks/use-fluid-hover';
 import { safeAboutLink } from '@/lib/comms-about';
 import type { CommsPerson } from '@/lib/comms-people';
 import { capital, factWords, fullMoment, momentWords, plainLine, plannedWords, shortName, sinceWords, whenWords } from '@/lib/comms-words';
+import { useOpenInT3 } from '@/lib/open-in-t3';
 import { cn } from '@/lib/utils';
 import { Button, useFingers } from './controls';
 
@@ -41,6 +42,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
   const fingers = useFingers();
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
+  const openInT3 = useOpenInT3();
   const name = shortName(person);
   const { status, summary, calls, draft } = about;
   // The lists of a summary are whole, and the status line speaks of what they hold
@@ -162,19 +164,22 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
           {calls.last && call(calls.last, 'last')}
         </SideSection>
         <SideSection title="Linked work" count={about.work.length} empty={about.work.length === 0 ? `No thread, issue or pull request is linked to ${name}.` : null}>
-          {about.work.map((entry) => (
-            <SideLine
-              key={`${entry.kind}:${entry.link ?? entry.title}`}
-              index={index++}
-              register={hover.registerItem}
-              data-about-work={entry.kind}
-              icon={WORK_ICON[entry.kind]}
-              text={entry.title}
-              meta={[WORK_WORD[entry.kind], entry.state, momentWords(entry.at, nowMs)].filter(Boolean).join(' · ')}
-              metaTitle={fullMoment(entry.at)}
-              href={safeAboutLink(entry.link)}
-            />
-          ))}
+          {about.work.map((entry) => {
+            const { link, place } = openInT3(entry.link);
+            return (
+              <SideLine
+                key={`${entry.kind}:${entry.link ?? entry.title}`}
+                index={index++}
+                register={hover.registerItem}
+                data-about-work={entry.kind}
+                icon={WORK_ICON[entry.kind]}
+                text={entry.title}
+                meta={[WORK_WORD[entry.kind], entry.state, momentWords(entry.at, nowMs), place && `In ${place}`].filter(Boolean).join(' · ')}
+                metaTitle={fullMoment(entry.at)}
+                href={link?.href}
+              />
+            );
+          })}
         </SideSection>
       </div>
 

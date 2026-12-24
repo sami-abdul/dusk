@@ -5,6 +5,7 @@ import { AskChangedLine } from '@/components/composer/AskChangedLine';
 import { buildExpectedReplyItems } from '@/components/composer/useCardReply';
 import { typedText, withTypedText } from '@/components/decision/logic';
 import { keptText, type useDecisionDraft } from '@/components/decision/useDecisionDraft';
+import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { Banner, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { useCardKeys } from '@/hooks/useCardKeys';
@@ -12,6 +13,7 @@ import { api, ApiError, replyFailure } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { readCardDraft, writeCardDraft } from '@/lib/draft-store';
 import { askKey, type Source } from '@/lib/environments-api';
+import { threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import type { DashboardSnapshot, InboxCard, ReplyFailure } from '@/lib/types';
 
 // crypto.randomUUID is unavailable on an HTTP LAN origin.
@@ -66,11 +68,11 @@ export function MachineBadge({ item }: { item: object }) {
 }
 
 /** The reply box under the conversation of a paired machine's thread. */
-export function LinkedReply({ card, keysEnabled, decision, threadUrl, onSnapshot }: {
+export function LinkedReply({ card, keysEnabled, decision, onSnapshot }: {
   card: InboxCard;
   /** False while another surface owns the keyboard (batch select, the palette). */
   keysEnabled: boolean;
-  decision: Pick<ReturnType<typeof useDecisionDraft>, 'draft' | 'replaceDraft' | 'clear'>; threadUrl: string | null;
+  decision: Pick<ReturnType<typeof useDecisionDraft>, 'draft' | 'replaceDraft' | 'clear'>;
   onSnapshot(snapshot: DashboardSnapshot): void;
 }) {
   const source = card.metadata.environment as Source;
@@ -96,6 +98,7 @@ export function LinkedReply({ card, keysEnabled, decision, threadUrl, onSnapshot
   const state = reply?.read === read ? reply.state : 'editing';
   // The buttons below the text come and go, so with each change the focus stays with the text and Tab leads on.
   const box = useRef<HTMLTextAreaElement>(null);
+  const thread = useOpenInT3()(card.threadLink);
   const review = (of: string | null) => {
     setReviewed(of);
     box.current?.focus({ preventScroll: true });
@@ -139,10 +142,11 @@ export function LinkedReply({ card, keysEnabled, decision, threadUrl, onSnapshot
   };
   return <div data-linked-reply className="shrink-0 text-sm text-ink">
     {source.request ? <div className="flex flex-wrap items-center justify-between gap-2">
-      <p>Answer this one in T3.</p>
-      {threadUrl && <Button asChild variant="secondary" trailingIcon={ExternalLink}>
-        <a href={threadUrl} target="_blank" rel="noopener noreferrer">Open in T3</a>
+      <p>Answer this one in {thread.place ?? 'T3'}.</p>
+      {thread.link && <Button asChild variant="secondary" trailingIcon={ExternalLink}>
+        <a {...thread.link}>{threadWords(thread.inBrowser)}</a>
       </Button>}
+      <InTheBrowser link={thread.inBrowser} />
     </div>
       : source.readOnly && !text ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
         <a className="text-brand-ink" href="?view=settings&tab=connections">Allow replies in Connections</a></p>
