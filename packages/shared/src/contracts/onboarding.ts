@@ -4,7 +4,7 @@ import { BRAND } from '../brand.js';
  * The six-screen first run. Phase 3 owns this file.
  *
  * Progress is stored on the server, so a phone and a desktop see the same state. No record here has
- * a field for a credential, and the pairing code's secret never leaves the server.
+ * a field for a credential.
  */
 
 /** The screens, in the order they are shown. Step numbers in the API are 1-based. */
@@ -189,6 +189,8 @@ export interface MaintenanceModelCandidate {
     note: string | null;
     /** When a plan that is out of room has room again, as far as T3 or the kit says. */
     resetsAt?: string | null;
+    /** Some of its models have less room than `headroomPct`. Only the list where a person picks a plan says so. */
+    someLess?: boolean;
   };
   models: TidyingModel[];
   /** The lightest model, and its lightest thinking level. */
@@ -197,6 +199,26 @@ export interface MaintenanceModelCandidate {
   /** The thinking levels of `recommendedModel`. A page an earlier build left open still reads them here. */
   effortOptionId: string | null;
   effortChoices: { value: string; label: string }[];
+}
+
+/** A plan of the T3 on this computer with the room it has, whether or not tidying can run on it. */
+export type T3Plan = Pick<
+  MaintenanceModelCandidate, 'providerInstanceId' | 'displayName' | 'shortBadge' | 'accentColor' | 'driver' | 'quota'
+>;
+
+/** `GET /api/plans`: the plans that are turned on in the T3 on this computer, in T3's own order. */
+export interface T3Plans {
+  plans: T3Plan[];
+  /** T3 named them itself just now. Otherwise they are what it said before, and may be out of date. */
+  live: boolean;
+}
+
+/** The plan picked for tidying while T3 says that it cannot run, on an install whose tidying runs on a schedule. */
+export interface TidyingFault {
+  /** The plan, whose quota says why, or null when T3 no longer has it. */
+  plan: Pick<T3Plan, 'providerInstanceId' | 'displayName' | 'driver' | 'quota'> | null;
+  /** Another plan does the tidying meanwhile. */
+  covered: boolean;
 }
 
 /** The plans tidying can run on, as setup and Settings list them. */
@@ -257,30 +279,6 @@ export interface ScanPreviewResult {
   connecting?: boolean;
 }
 
-/** A single-use phone pairing code. `payload` is the deep link inside the QR code. */
-export interface MobilePairSession {
-  shortCode: string;
-  expiresAt: string;
-  ttlSeconds: number;
-  payload: string;
-  qr: {
-    version: number;
-    size: number;
-    /** One string per row, `1` for a dark module, without the quiet zone. */
-    modules: string[];
-    svgDataUri: string;
-  };
-  install: { appStore: string | null; testFlight: string | null; android: string | null };
-}
-
-/**
- * `POST /api/onboarding/mobile-pair-redeem`, sent by the phone app. `code` is the QR deep link's
- * secret or the typed short code. A code works once, until it expires or a newer code replaces it.
- */
-export interface MobilePairRedeemRequest {
-  code: string;
-}
-
 /** `GET /api/onboarding/state`. */
 export interface OnboardingStateDto {
   status: OnboardingStatus;
@@ -295,9 +293,10 @@ export interface OnboardingStateDto {
   preferences: OnboardingPreferences;
   committedPreferences: OnboardingPreferences | null;
   mobile: {
+    /** A phone signed in with a code. */
     paired: boolean;
     nudgeDismissed: boolean;
-    /** Show the sidebar's mobile pairing pill. */
+    /** Show the side bar's reminder of a phone. */
     showPill: boolean;
   };
   environment: {

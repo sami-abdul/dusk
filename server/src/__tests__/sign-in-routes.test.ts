@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { AccessState } from '@dusk/shared/types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SIGN_IN_SERVICE_IDS, type SignInServiceId } from '../connectors/sign-in/services.js';
 import { pressOnPage } from './fake-company.js';
@@ -167,6 +168,20 @@ describe('Dusk open from another device', () => {
     expect((await other.ask('GET', `/api/connectors/gitlab/sign-in/${attempt}`)).status).toBe(401);
     expect((await other.ask('POST', '/api/connectors/gitlab/sign-in', { origin: REMOTE })).status).toBe(401);
     expect((await other.ask('POST', `/api/connectors/gitlab/sign-in/${attempt}/return`, { address: back })).status).toBe(401);
+  });
+
+  it('ends when a phone is signed out of Dusk, because its link and the way back ask for no session', async () => {
+    await start({ apiToken: TOKEN });
+    const headers = { authorization: `Bearer ${TOKEN}` };
+    const phone = new Browser(dusk, REMOTE);
+    await phone.ask('POST', '/api/auth/session', { typed: TOKEN });
+    const { openPath } = await phone.panel('linear');
+    const back = await phone.press((await phone.panel('gitlab')).openPath);
+    const { signIns } = (await dusk.app.inject({ url: '/api/access', headers })).json() as AccessState;
+    await dusk.app.inject({ method: 'DELETE', url: `/api/access/sign-ins/${signIns[0].id}`, headers });
+    expect((await phone.visit(openPath, 'same-origin')).statusCode).toBe(410);
+    expect((await phone.visit(back, 'cross-site')).statusCode).toBe(410);
+    expect(dusk.companies.gitlab.count('POST /token')).toBe(0);
   });
 
   it("without a token, somebody else's device on the same tailnet gets no link, and the two pages do nothing for it", async () => {

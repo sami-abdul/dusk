@@ -33,4 +33,10 @@
 - [x] 5.4 A disconnect ends this device's session in T3, stops a press that runs, and says where the rest is ended
 - [x] 5.5 The marker of any later step asks what the main button asks, and every linked machine is listed
 - [x] 5.6 Only a T3 that cannot be asked ends the looking for linked machines, and the words after a disconnect name the entry of an earlier version too
-- [ ] 5.7 The same on real T3, in Dusk's interface and on the screen
+- [x] 5.7 The same on real T3, in Dusk's interface and on the screen
+
+## 6. What a walk on real T3 found after the merge
+
+- [x] 6.1 T3 opened only after step 2 did: setup waits until T3 has named its links, whatever its command said before
+- [x] 6.2 The line under the title of step 2 says again what it said before this change
+- [x] 6.3 The look for more machines is offered only where Tailscale is on, in words that need no knowledge of Tailscale

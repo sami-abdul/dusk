@@ -49,13 +49,9 @@ Install Tailscale on this computer and on the phone, and sign in on both with th
 tailscale serve --bg 8470
 ```
 
-It prints an address that ends in `.ts.net`. Tell Dusk that address, in place of the one in this example:
+Dusk finds the address by itself. Open **Settings**, go to **Phones and browsers** and press **Add a phone**. Point the phone's camera at the code, and one press signs the phone in. It then shows how to put Dusk on its Home Screen.
 
-```bash
-sh ~/dusk/scripts/address.sh https://laptop.example.ts.net
-```
-
-Open the address on your phone and add the page to its Home Screen. [More about access](docs/access.md) covers other people, Tailscale's command on a Mac, and an access token for a network without Tailscale.
+[More about access](docs/access.md) covers a lost phone, other people, Tailscale's command on a Mac, an address of your own, and an access token for a network without Tailscale.
 
 ## Where your data is
 

@@ -2,7 +2,7 @@
 
 ### Requirement: The token check follows the matched route
 
-When an access token is set, the server SHALL decide whether a request needs it from the route the server matched for that request, by method and registered pattern. Only the health route, the sign-in route, the redemption of a phone's one-time pairing code and the two pages of a tool's sign-in, which each check a secret of their own, SHALL answer without the token. A tool's sign-in callback SHALL answer without it only when the request carries the one-time cookie and state that an earlier signed-in request was given. Any other request to the API SHALL be refused, and a route added later SHALL need the token unless it is added to that short list. Two kinds of answers need no token, because they hold nothing of the person's and never run a route's own code: the files of the page itself, and the answer to a browser's CORS preflight.
+When an access token is set, the server SHALL decide whether a request needs it from the route the server matched for that request, by method and registered pattern. Only the health route, the sign-in route, which takes the token or a phone's one-time code, and the two pages of a tool's sign-in, which each check a secret of their own, SHALL answer without the token. A tool's sign-in callback SHALL answer without it only when the request carries the one-time cookie and state that an earlier signed-in request was given. Any other request to the API SHALL be refused, and a route added later SHALL need the token unless it is added to that short list. Two kinds of answers need no token, because they hold nothing of the person's and never run a route's own code: the files of the page itself, and the answer to a browser's CORS preflight.
 
 #### Scenario: No token on any other route
 
@@ -16,8 +16,8 @@ When an access token is set, the server SHALL decide whether a request needs it 
 
 #### Scenario: The open routes still work
 
-- **WHEN** a request without the token asks for the health route, signs in with the right token, or redeems a phone's pairing code
-- **THEN** the route answers as before
+- **WHEN** a request without the token asks for the health route, or signs in with the right token or a phone's one-time code
+- **THEN** the route answers
 
 #### Scenario: A tool's sign-in callback without the token
 
@@ -32,7 +32,7 @@ When an access token is set, the server SHALL decide whether a request needs it 
 
 ### Requirement: Without a token only the owner's devices get in
 
-A copy without an access token listens on its own computer only, but another program there, such as Tailscale Serve, can publish it to every device of a tailnet or to the internet. The server SHALL take a request as sent from the computer itself only when it asks for a loopback address and carries no header that a proxy adds. Any other request SHALL run a route outside the short list only when Tailscale on that computer reports that it came from a device of the owner: the computer itself, a device signed in as the person who owns the computer, or a device of a person named in the `tailscaleUsers` setting. A computer that carries a tag belongs to nobody. It SHALL count as a person's own only when the tailnet carries that person's login as its name and Tailscale lists nobody else on it, guests aside. A name or an address in the request SHALL count only as far as Tailscale confirms it, and when the server cannot find out, it SHALL refuse. The page SHALL then say that this copy is private and what its owner can do.
+A copy without an access token listens on its own computer only, but another program there, such as Tailscale Serve, can publish it to every device of a tailnet or to the internet. The server SHALL take a request as sent from the computer itself only when it asks for a loopback address and carries no header that a proxy adds. Any other request SHALL run a route outside the short list only when Tailscale on that computer reports that it came from a device of the owner: the computer itself, a device signed in as the person who owns the computer, or a device of a person named in the `tailscaleUsers` setting. A browser that the owner signed in with a phone's code gets in as well, see `phone-access`. A computer that carries a tag belongs to nobody. It SHALL count as a person's own only when the tailnet carries that person's login as its name and Tailscale lists nobody else on it, guests aside. A name or an address in the request SHALL count only as far as Tailscale confirms it, and when the server cannot find out, it SHALL refuse. The page SHALL then say that this copy is private and what its owner can do.
 
 #### Scenario: The owner's phone
 
@@ -74,11 +74,11 @@ A copy without an access token listens on its own computer only, but another pro
 #### Scenario: A copy with a token
 
 - **WHEN** an access token is set
-- **THEN** every request needs it, whichever device sent it
+- **THEN** every request needs it or a sign-in made under it, whichever device sent it
 
 ### Requirement: Alerts go only where the page would open
 
-The server SHALL keep with a browser's alert subscription who the browser was let in as: its device on a copy without an access token, or a one-way fingerprint of the token on a copy with one. Before every alert and every test alert the server SHALL ask the rule in front of the API again, and SHALL send nothing to a browser that would not be let in now. A card SHALL count as told only when it was sent to somebody. Settings SHALL show the number of browsers that alerts go to. What is kept SHALL hold neither the token nor anything that opens a session. The page SHALL give its browser's subscription again each time it is let in and each time its connection comes back. When that fails, it SHALL try again a few times with growing waits, and after that only when the page is seen again or the network is back. The page SHALL NOT give a subscription that was made for another key, because no alert reaches it. When alerts stopped reaching a browser that was signed up, Settings SHALL say so there, with the switch that turns them on again.
+The server SHALL keep with a browser's alert subscription who the browser was let in as: the ID of its sign-in, its device on a copy without an access token, or a one-way fingerprint of the token on a copy with one. Before every alert and every test alert the server SHALL ask the rule in front of the API again, and SHALL send nothing to a browser that would not be let in now. A card SHALL count as told only when it was sent to somebody. Settings SHALL show the number of browsers that alerts go to. What is kept SHALL hold neither the token nor anything that opens a session. The page SHALL give its browser's subscription again each time it is let in and each time its connection comes back. When that fails, it SHALL try again a few times with growing waits, and after that only when the page is seen again or the network is back. The page SHALL NOT give a subscription that was made for another key, because no alert reaches it. When alerts stopped reaching a browser that was signed up, Settings SHALL say so there, with the switch that turns them on again.
 
 #### Scenario: The owner's browsers
 
@@ -87,7 +87,7 @@ The server SHALL keep with a browser's alert subscription who the browser was le
 
 #### Scenario: Somebody who is not let in any more
 
-- **WHEN** a person is taken out of `tailscaleUsers`, a device leaves the tailnet or changes hands, or the access token changes
+- **WHEN** a person is taken out of `tailscaleUsers`, a device leaves the tailnet or changes hands, a browser is signed out, or the access token changes
 - **THEN** no alert goes to their browser, and Settings does not count it
 - **AND** a new device that took over the address of an old one does not bring the old one's alerts back
 
@@ -118,3 +118,28 @@ The server SHALL keep with a browser's alert subscription who the browser was le
 - **WHEN** Tailscale could not be asked at first and answers later
 - **THEN** Settings shows the right number on an open page by itself
 - **AND** an alert that nobody could have until then goes with the next sync, once its card was read again
+
+### Requirement: Only Dusk's own page shows and calls it
+
+A person's browser gets into Dusk by itself, whichever page is open in it. The server SHALL therefore tell the browser with every answer that no other page may show it in a frame or load it as a part of itself. It SHALL refuse every API request that a browser marks as sent by another page, also one of the same site, such as a page on another port of the same computer or on another device of the tailnet. Only the way back from a tool's sign-in SHALL be open to a visit from another site, and SHALL do nothing without the secret that this sign-in was given. An address SHALL only choose what the page shows and SHALL send nothing by itself.
+
+#### Scenario: Dusk in a frame
+
+- **WHEN** a page of another site, or of another port of the same computer, puts Dusk in a frame
+- **THEN** the browser shows nothing of Dusk there
+
+#### Scenario: A request of another page
+
+- **WHEN** such a page sends a form, asks for a picture, a script or a stream, or calls a route with a script
+- **THEN** no route's own code runs
+
+#### Scenario: A link to Dusk
+
+- **WHEN** a person follows a link to Dusk from another site, with any address after the host outside the API
+- **THEN** Dusk opens as usual and changes nothing
+
+#### Scenario: The way back from a sign-in
+
+- **WHEN** a tool's page sends the browser back to Dusk after a sign-in
+- **THEN** the sign-in goes on
+- **AND** a visit without the secret of a sign-in under way changes nothing

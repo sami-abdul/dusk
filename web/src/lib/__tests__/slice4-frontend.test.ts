@@ -458,7 +458,7 @@ describe('Slice 4: Native T3 user-input UI & capability boundaries', () => {
 });
 
 describe('Slice 4: Move alerts, spoken answers and Priority & Noise Rules from Health to Settings', () => {
-  it('removes alerts, spoken answers and Priority & Noise Rules from HealthView while keeping connector, auth, sync, and activity controls', () => {
+  it('removes alerts, spoken answers and Priority & Noise Rules from HealthView while keeping the check of every source', () => {
     const snapshot = makeSnapshot();
     const healthHtml = renderToStaticMarkup(
       createElement(
@@ -466,19 +466,15 @@ describe('Slice 4: Move alerts, spoken answers and Priority & Noise Rules from H
         null,
         createElement(HealthView, {
           snapshot,
-          workspaceFilter: 'all',
-          onSnapshot: () => undefined,
+          lost: false,
           onOpenSettings: () => undefined,
-          onSyncNow: () => undefined,
-          onOpenActivity: () => undefined,
+          onCheckNow: () => undefined,
         })
       )
     );
 
-    expect(healthHtml).toContain('All connectors healthy');
-    expect(healthHtml).toContain('1 account signed in');
-    expect(healthHtml).toContain('Sync now');
-    expect(healthHtml).toContain('Recent activity (1)');
+    expect(healthHtml).toContain('data-health-headline');
+    expect(healthHtml).toContain('Check now');
     expect(healthHtml).not.toContain('Speak your answers');
     expect(healthHtml).not.toContain('Priority &amp; Noise Rules');
     expect(healthHtml).not.toContain('Quiet hours');

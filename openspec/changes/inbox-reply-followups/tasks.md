@@ -18,13 +18,17 @@
 - [x] 2.10 An answer goes out only for the words the person read, and an approval or a default only for an ask that T3 still returns
 - [x] 2.11 A default is claimed and written down in one step, and the person can send one again that nobody knows about
 - [x] 2.12 A refused message leaves the page only once its words are back in the box
+- [x] 2.13 An answer names the text its page showed, so one for words that changed is refused also when the page missed the change
+- [x] 2.14 The same words from a second window are one message also while the first waits behind a run that goes on
+- [x] 2.15 Own words that name their ask go out for an ask that T3 no longer returns
+- [x] 2.16 A refused choice comes back with the number of its question after a reload too
 
 ## 3. One place, in the browser
 
 - [ ] 3.1 One store for the box and the messages, shared by every window
 - [ ] 3.2 One loop that sends and repeats, for every card
 - [ ] 3.3 The card's pane on the store; the old queue, unconfirmed record and check-then-retry go
-- [ ] 3.4 The linked machine's card on the same box and messages
+- [ ] 3.4 The linked machine's card on the same box and messages, where every answer names the text its page showed
 - [ ] 3.5 Text of a closed card moves to the next ask or shows under "Not sent"
 
 ## 4. Proof

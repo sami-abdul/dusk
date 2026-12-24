@@ -1,0 +1,63 @@
+import { BRAND, type AccessState, type PhoneCodeFate, type PhoneCodeResponse, type SignInRequest } from '@dusk/shared';
+import { ApiError, apiFetch } from './api';
+import { NoAnswerError } from './reach';
+
+/** Longer than a slow network takes, so that a lost answer does not hold anybody up for good. */
+const WITHIN_MS = 20_000;
+
+function ask<T>(url: string, { signal, ...init }: RequestInit = {}): Promise<T> {
+  // `AbortSignal.any`, which would join the two, is missing on phones that are some years old.
+  const end = new AbortController();
+  const timer = setTimeout(() => end.abort(), WITHIN_MS);
+  signal?.addEventListener('abort', () => end.abort(), { once: true });
+  return apiFetch<T>(url, { ...init, signal: end.signal }).finally(() => clearTimeout(timer));
+}
+
+/** Whether this is a code as Settings shows it, or the start of one. An access token is longer. */
+export const looksLikeCode = (text: string): boolean => /^[a-z0-9]{0,4}[\s-]?[a-z0-9]{0,4}$/i.test(text);
+
+/** Set in a browser that got in with a code, which another screen of this copy showed. */
+const BY_CODE = 'ci.let-in-by-code';
+export function letInByCode(): boolean {
+  try {
+    return localStorage.getItem(BY_CODE) !== null;
+  } catch {
+    return false;
+  }
+}
+function rememberCode(): void {
+  try {
+    localStorage.setItem(BY_CODE, '1');
+  } catch {
+    // Without storage, setup may open here too. It can be closed.
+  }
+}
+
+/** How phones and browsers get in, and which ones are. */
+export const accessApi = {
+  signIn: async (body: SignInRequest) => {
+    await ask<{ ok: boolean }>('/api/auth/session', { method: 'POST', body: JSON.stringify(body) });
+    if (body.link || looksLikeCode(body.typed ?? '')) rememberCode();
+  },
+  state: (signal?: AbortSignal) => ask<AccessState>('/api/access', { signal }),
+  /** A code for a phone, or what is missing before one can work. */
+  code: () => ask<PhoneCodeResponse>('/api/access/code', { method: 'POST' }),
+  /** What became of a code. */
+  fate: (id: string) => ask<PhoneCodeFate>(`/api/access/code/${encodeURIComponent(id)}`),
+  signOut: (id: string) => ask<AccessState>(`/api/access/sign-ins/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** Ends the alerts of browsers that signed in before the update. */
+  endOldAlerts: () => ask<AccessState>('/api/access/old-alerts', { method: 'DELETE' }),
+};
+
+/** A random name for one try to sign in. `crypto.randomUUID` is missing on a page without https. */
+export const newTryId = (): string =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+
+/** Whether the server gave an answer of its own, rather than the network or a gateway in between. */
+export const isAnswer = (err: unknown): err is ApiError => err instanceof ApiError && err.isServerJsonError;
+
+/** A failed request as a sentence: the server's own words, or why none came. */
+export function failedWords(err: unknown): string {
+  if (isAnswer(err)) return err.message;
+  return `${err instanceof NoAnswerError ? err.message : `${BRAND.name} did not answer.`} Try again in a moment.`;
+}
