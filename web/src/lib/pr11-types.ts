@@ -78,32 +78,6 @@ export interface T3SecretRequest {
   secretName?: string | null;
 }
 
-export interface T3UserInputOption {
-  value: string;
-  label: string;
-  description?: string | null;
-}
-
-export interface T3UserInputQuestion {
-  id: string;
-  header?: string | null;
-  question: string;
-  multiSelect?: boolean;
-  allowCustom?: boolean;
-  options: T3UserInputOption[];
-}
-
-export interface T3UserInputRequest {
-  kind: 'user_input_request';
-  id?: string;
-  requestId?: string;
-  questionsHash?: string | null;
-  title?: string | null;
-  reason?: string | null;
-  questions: T3UserInputQuestion[];
-  t3Url?: string | null;
-}
-
 export interface T3ApprovalRequest {
   kind: 'approval_request';
   id?: string;
@@ -115,10 +89,7 @@ export interface T3ApprovalRequest {
   t3Url?: string | null;
 }
 
-export type T3RuntimeRequest =
-  | T3SecretRequest
-  | T3UserInputRequest
-  | T3ApprovalRequest;
+export type T3RuntimeRequest = T3SecretRequest | T3ApprovalRequest;
 
 // ---------------------------------------------------------------------------
 // 3. Unified Automation & Cleanup Settings

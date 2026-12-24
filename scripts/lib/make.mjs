@@ -87,7 +87,7 @@ function explain(err, p) {
 }
 
 /** Builds a version unless it is there already, whole. `put` fills an empty folder with its files. */
-export async function makeVersion(p, { name, put }) {
+export async function makeVersion(p, { name, put, changes }) {
   const folder = folderOf(p, name);
   if (buildOf(folder)) return folder;
   removeFolder(folder);
@@ -101,7 +101,8 @@ export async function makeVersion(p, { name, put }) {
     // Packages that are outside already stay in use there. A second folder would leave them behind, and nobody would know of them.
     const store = storesOutside(p).length ? [] : ['--store-dir', path.join(p.packages, 'pnpm')];
     await step('Fetching its packages', () => run(pnpm, [...before, 'install', '--frozen-lockfile', ...store], { cwd: folder, env }));
-    await step('Building it', () => run(pnpm, [...before, 'build'], { cwd: folder, env }));
+    // The files there do not tell all of them, such as one that is gone.
+    await step('Building it', () => run(pnpm, [...before, 'build'], { cwd: folder, env: { ...env, COMMAND_INBOX_CHANGES: changes } }));
     if (!buildOf(folder)) throw new Error('The build ended without a result.');
   } catch (err) {
     removeFolder(folder);
