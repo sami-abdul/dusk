@@ -1,68 +1,42 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowLeft, ChevronRight, CircleAlert, Ellipsis, RefreshCw } from 'lucide-react';
-import { BRAND } from '@dusk/shared';
-import { useFoundWorkstreams } from '@/hooks/useFoundWorkstreams';
-import { ApiError, failureText } from '@/lib/api';
-import { changeWorkGroup, changeWorkstream, findWorkstreams, mergeWorkstream, undoWorkstreams } from '@/lib/found-workstreams-api';
-import type { FoundWorkstream, WorkGroup, WorkstreamsAnswer, WorkstreamsChanged } from '@/lib/types';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { ArrowLeft, ChevronRight, CircleAlert, Ellipsis, RefreshCw, X } from 'lucide-react';
+import { BRAND, WORK_NAME_MAX } from '@dusk/shared';
+import { errorWords } from '@/lib/comms-words';
+import { findWorkstreams } from '@/lib/found-workstreams-api';
+import type { FoundWorkstream, WorkGroup, WorkstreamsAnswer } from '@/lib/types';
+import {
+  describeWork, dismissWork, hideGroup, mergeWork, moveWork, moveWorkToNewGroup, renameWork, restoreWork, type WorkChange,
+} from '@/lib/workstreams-changes';
+import { counted, looseLine } from '@/lib/workstreams-words';
 import type { Saver } from '../whatsapp/WhatsAppSetupRow';
-import { arrangeWork, counted, countsText, hiddenText, looseText, missingText, threadsText, toolTexts } from '../workstreams/work-words';
-import { GroupMenu, WorkMenu } from '../workstreams/WorkMenu';
-import { WorkNameField } from '../workstreams/WorkNameField';
+import { ContextField } from '../workstreams/ContextField';
+import { NameField } from '../workstreams/NameField';
+import { useFoundWork, type Commit } from '../workstreams/useFoundWork';
+import { useWorkChanges, type WorkNote } from '../workstreams/useWorkChanges';
+import { WorkMenu, type OpenMenu, type WorkAct } from '../workstreams/WorkMenu';
+import { FOUND_NAME } from '../workstreams/WorkRow';
 import { WORK_STEP } from './flow-state';
 import { StepLayout } from './StepLayout';
+import { arrangeWork, awayText, countsText, missingText, noteText, reasonText, threadsText, toolTexts, wordsFor, type WorkView } from './work-step';
 
 /** A workstream or a group on this screen, by its kind and its ID. */
-type Key = `${'work' | 'group'}:${string}`;
-const keyOf = (one: FoundWorkstream | WorkGroup): Key => ('groupId' in one ? `work:${one.id}` : `group:${one.id}`);
+type Key = `${OpenMenu['kind']}:${string}`;
+type One = FoundWorkstream | WorkGroup;
+const isWork = (one: One): one is FoundWorkstream => 'groupId' in one;
+const keyOf = (one: One): Key => (isWork(one) ? `work:${one.id}` : `group:${one.id}`);
 
-/** What came of the last change, by the main button. */
-interface Said {
-  text: string;
-  refused?: boolean;
-  /** Takes it back. `about` is what comes back then. */
-  undo?: { with: string; about: FoundWorkstream | WorkGroup };
-}
+const NO_WORK: WorkstreamsAnswer = {
+  groups: [], workstreams: [], dismissed: [], unsorted: 0,
+  finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, missing: [] },
+  tools: { configured: [], syncedAt: null, unavailable: [] },
+};
 
-/** Why no plan sorted the list. Null when one did, or while nobody can tell. */
-function reasonText({ reason, note, plan }: WorkstreamsAnswer['finding'], planName: string | null): string | null {
-  switch (reason) {
-    case null:
-      return null;
-    case 'no_plan':
-      return `Without a plan, ${BRAND.name} can only sort by T3 project. You can add one later in Settings.`;
-    case 'not_agreed':
-      return `${plan ?? planName ?? 'Your plan'} sorts your work as soon as you agree to it. Until then the list goes by T3 project.`;
-    default:
-      return note ?? 'No plan could sort your work this time, so the list goes by T3 project.';
-  }
-}
-
-/** The title and the copy for what there is to show. */
-function wordsFor(view: 'loading' | 'unread' | 'finding' | 'unfound' | 'empty' | 'list', live: boolean, sorting: string | null): { title: string; copy: string } {
-  switch (view) {
-    case 'loading':
-    case 'finding':
-      return { title: 'Finding your workstreams', copy: `${BRAND.name} looks through your threads, projects, pull requests and tasks. You can go on, the list fills by itself.` };
-    case 'unread':
-      return { title: 'Your workstreams could not be read', copy: 'Press Try again, or Continue to go on without them for now.' };
-    case 'unfound':
-      return { title: 'Your workstreams could not be found', copy: `${live ? 'Press Look again, or ' : ''}Continue to go on without them for now.` };
-    case 'empty':
-      return { title: 'No workstreams yet', copy: 'You can go on. Workstreams appear by themselves as soon as there is work.' };
-    case 'list':
-      return {
-        title: "Here's what you're working on",
-        copy: !live ? 'This is a preview, so nothing changes here.'
-          : sorting ? `${sorting} is still sorting, so names and groups can change in a moment. You can go on.`
-            : 'Press a name to change it. The menu beside it moves, merges or hides it.',
-      };
-  }
-}
+/** A change that takes longer than this holds nobody up who leaves the step. It goes on by itself. */
+const LEAVE_AFTER_MS = 4_000;
 
 /**
  * What the person works on, as Dusk found it: groups with their workstreams, and what each has. They put
- * it right here: a name, the group, two that are one, and what they do not want to see.
+ * it right here: a name, the group, two that are one, what one is about, and what does not belong there.
  */
 export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onContinue, onBack }: {
   /** False in a replay of setup, which shows the list and changes nothing. */
@@ -70,213 +44,291 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   /** The plan that the person agreed to, by its name on screen. */
   planName: string | null;
   touch: boolean;
-  /** Filled while a name is typed, so the step is left once that is saved. */
+  /** Filled while the step is open. It saves what is typed and says whether the step can be left. */
   saver?: RefObject<Saver | null>;
   onPickPlan: () => void;
   onContinue: () => void;
   onBack: () => void;
 }) {
-  const [editing, setEditing] = useState<Key | null>(null);
-  const [menu, setMenu] = useState<Key | null>(null);
-  const [said, setSaid] = useState<Said | null>(null);
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
+  /** The one whose name is typed. */
+  const [naming, setNaming] = useState<Key | null>(null);
+  /** The one whose context is written. `asked` until its field has taken the keyboard. */
+  const [writing, setWriting] = useState<{ key: Key; asked: boolean } | null>(null);
+  /** The keyboard is in that field. */
+  const [typing, setTyping] = useState(false);
+  const [note, setNote] = useState<WorkNote | null>(null);
   /** The row that was just changed. It lights up for a moment. */
-  const [changed, setChanged] = useState<Key | null>(null);
+  const [lit, setLit] = useState<Key | null>(null);
   const [unfolded, setUnfolded] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [undoing, setUndoing] = useState(false);
-  const work = useFoundWorkstreams(editing !== null || menu !== null);
-  const { answer, failed } = work;
-  /** Where the keyboard goes on once a change shows, the first of these that is there. */
+  /** Where the keyboard goes on, the first of these places that is there. */
   const goesTo = useRef<string[]>([]);
+  const menuNow = useRef(menu);
+  menuNow.current = menu;
 
-  useEffect(() => {
-    const marks = goesTo.current;
-    if (!marks.length) return;
-    goesTo.current = [];
-    // Somebody who went on to something else meanwhile stays there.
-    if (typeof document === 'undefined' || (document.activeElement && document.activeElement !== document.body)) return;
-    const next = marks.map((mark) => document.querySelector<HTMLElement>(`[data-work-at="${CSS.escape(mark)}"]`)).find(Boolean);
-    if (!next) return;
-    next.focus({ preventScroll: true });
-    // Someone with a mouse or a finger looks at the row they pressed, so the page does not jump for them.
-    if (next.matches(':focus-visible')) next.scrollIntoView({ block: 'nearest' });
+  // ---- Nothing changes under an open menu, nor while something is typed ----
+  const held = menu !== null || naming !== null || typing;
+  const holding = useRef(held);
+  const waiting = useRef<(() => void)[]>([]);
+  const commit = useRef<Commit | null>((draw) => {
+    if (holding.current) waiting.current.push(draw);
+    else draw();
   });
+  useLayoutEffect(() => {
+    holding.current = held;
+    if (!held) for (const draw of waiting.current.splice(0)) draw();
+  }, [held]);
 
+  // ---- The list ----
+  const work = useFoundWork(commit);
+  const say = (next: WorkNote | null) => {
+    setNote(next);
+    // The button that was pressed can be gone, as Undo is
+    if (next?.refused && goesTo.current.length === 0) goesTo.current = ['look'];
+  };
+  const changes = useWorkChanges({ ...work, answer: work.answer ?? NO_WORK }, commit, say);
+  const answer = work.answer && changes.answer;
   const look = async () => {
     setStarting(true);
-    setSaid(null);
+    setNote(null);
     try {
       await work.change(findWorkstreams);
-    } catch (err) {
-      setSaid({ text: `${BRAND.name} could not look again. ${failureText(err)}`, refused: true });
-    } finally {
-      setStarting(false);
+    } catch (error) {
+      say({ title: `${BRAND.name} could not look again`, description: errorWords(error), refused: true });
     }
+    setStarting(false);
   };
   const lookRef = useRef(look);
   lookRef.current = look;
   // Once for each time the step opens: when nothing was looked for yet, the last look did not work, or
-  // threads and projects came since. A replay leaves a list as it is.
+  // threads and projects came since. A replay leaves a list as it is. What was kept from the last visit
+  // may be old, so the first answer of this one decides.
+  const began = useRef(work.round);
   const opened = useRef(false);
   useEffect(() => {
-    if (opened.current || !answer) return;
+    if (opened.current || !work.answer || work.round === began.current) return;
     opened.current = true;
-    const { state } = answer.finding;
-    if (state === 'never' || (live && (state === 'failed' || (state === 'done' && answer.unsorted > 0)))) void lookRef.current();
-  }, [answer, live]);
-  // What is open goes with its row, or a newer list would wait for it to close for ever.
-  const open = editing ?? menu;
-  const there = !answer || open === null || [...answer.groups, ...answer.workstreams].some((one) => keyOf(one) === open);
-  useEffect(() => {
-    if (there) return;
-    setEditing(null);
-    setMenu(null);
-  }, [there]);
+    const { finding: { state }, unsorted } = work.answer;
+    if (state === 'never' || (live && (state === 'failed' || (state === 'done' && unsorted > 0)))) void lookRef.current();
+  }, [work.answer, work.round, live]);
 
-  const { shown, hidden } = answer ? arrangeWork(answer) : { shown: [], hidden: { groups: [], workstreams: [] } };
-  const hiddenWords = hiddenText(hidden);
+  const { shown, away } = arrangeWork(answer ?? NO_WORK);
+  const awayWords = awayText(away);
   const state = answer?.finding.state;
   const looking = starting || state === 'reading' || state === 'asking';
-  const view = !answer ? (failed ? 'unread' : 'loading')
-    : shown.length > 0 || hiddenWords ? 'list'
-      : looking ? 'finding'
-        : state === 'failed' ? 'unfound' : 'empty';
+  const view: WorkView = !answer ? (work.failed ? 'unread' : 'loading')
+    : shown.length > 0 ? 'list'
+      : awayWords ? 'cleared'
+        : looking ? 'finding'
+          : state === 'failed' ? 'unfound' : 'empty';
   const sorting = state === 'asking' ? answer?.finding.plan ?? 'Your plan' : null;
   const sorted = state === 'done' && answer?.finding.by === 'plan' ? answer.finding.plan : null;
   const { title, copy } = wordsFor(view, live, sorting);
   const reason = answer ? reasonText(answer.finding, planName) : null;
   const toPlan = answer?.finding.reason === 'no_plan' || answer?.finding.reason === 'not_agreed';
   const notes = answer ? [
-    ...(failed ? ['The newest list could not be read, so this one may be old.'] : []),
+    ...(work.failed ? ['The newest list could not be read, so this one may be old.'] : []),
     ...(state === 'failed' && view === 'list' ? [answer.finding.note ?? 'The last look did not work, so this list may be old.'] : []),
     ...toolTexts(answer.tools),
     ...[missingText(answer.finding.missing), threadsText(shown)].filter((text) => text !== null),
   ].filter((text) => text !== reason) : [];
 
-  /** The rows that the keyboard can go on to when this one leaves the list: those after it, then those before it. */
-  const beside = (key: Key): string[] => {
+  // ---- The keyboard keeps its place ----
+  const goOn = (menuClosed = false) => {
+    const marks = goesTo.current;
+    if (marks.length === 0 || typeof document === 'undefined') return;
+    const at = document.activeElement;
+    // An open menu has the keyboard, and one that closes gives it up a frame later.
+    if (!menuClosed && at?.closest?.('[role="menu"]')) return;
+    goesTo.current = [];
+    // Somebody who went on to something else meanwhile stays there.
+    if (!menuClosed && at && at !== document.body) return;
+    const next = marks.map((mark) => document.querySelector<HTMLElement>(`[data-work-at="${CSS.escape(mark)}"]`)).find(Boolean);
+    if (!next) return;
+    next.focus({ preventScroll: true });
+    // Someone with a mouse or a finger looks at the row they pressed, so the page does not jump for them.
+    if (next.matches(':focus-visible')) next.scrollIntoView({ block: 'nearest' });
+  };
+  useEffect(() => goOn());
+  /** The same button of the rows that are there once this one is gone: those after it, then those before it. */
+  const beside = (key: Key, button: 'menu' | 'dismiss'): string[] => {
     const all = shown.flatMap(({ group, rows }) => (key.startsWith('work') ? rows.map(keyOf) : [keyOf(group)]));
     const at = all.indexOf(key);
-    return [...all.slice(at + 1), ...all.slice(0, Math.max(at, 0)).reverse()].map((one) => `menu ${one}`).concat('hidden', 'look');
+    return [...all.slice(at + 1), ...all.slice(0, Math.max(at, 0)).reverse()].map((one) => `${button} ${one}`).concat('away');
   };
+
+  // ---- What the person changes ----
+  /** The change on its way, for whoever leaves the step meanwhile. */
+  const going = useRef<Promise<unknown> | null>(null);
   /**
-   * Sends a change. Says what came of it, or why it did not work, and lets the keyboard go on from there.
-   * Answers with why not, or with null.
+   * Makes a change of `about`. The row where it ends lights up, and the keyboard goes on from the first of `goes`.
+   * Once the change is taken back, it goes to the button of `about` that is called `back`.
    */
-  const change = async (about: FoundWorkstream | WorkGroup, send: () => Promise<WorkstreamsChanged>, done: {
-    says?: string; failed: string; goes: string[]; lights?: Key;
-  }): Promise<string | null> => {
-    setSaid(null);
-    setChanged(null);
-    try {
-      const { undo } = await work.change(send);
-      goesTo.current = done.goes;
-      setChanged(done.lights ?? null);
-      if (done.says) setSaid({ text: done.says, ...(undo ? { undo: { with: undo, about } } : {}) });
-      return null;
-    } catch (err) {
-      const gone = err instanceof ApiError && err.status === 404;
-      const why = gone ? `“${about.name}” is no longer in the list. This is the list as it is now.` : `${done.failed} ${failureText(err)}`;
-      if (gone || done.says) setSaid({ text: why, refused: true });
-      return gone ? null : failureText(err);
+  const make = (about: Key, change: WorkChange, { ends = about, goes = [], back = 'menu' }: { ends?: Key | null; goes?: string[]; back?: string } = {}): Promise<unknown> => {
+    setNote(null);
+    setLit(null);
+    const made = changes.make({
+      ...change,
+      also: () => {
+        setLit(ends);
+        goesTo.current = goes;
+      },
+      // The answer can draw a row anew, as in a group that was made just now, or bring it in the first place
+      arrived: () => { if (goes.length > 0) goesTo.current = [...goes, 'look']; },
+      undone: () => {
+        setLit(about);
+        goesTo.current = [`${back} ${about}`, `menu ${about}`, 'look'];
+      },
+    });
+    going.current = made;
+    void made.then(() => { if (going.current === made) going.current = null; });
+    return made;
+  };
+  useEffect(() => {
+    if (!saver) return;
+    saver.current = async () => {
+      // Going out of a field saves what is typed in it. A finger on a button does not always do that by itself.
+      document.activeElement?.closest?.<HTMLElement>('[data-work-rename], [data-work-context-field]')?.blur();
+      if (!going.current) return true;
+      return !(await Promise.race([going.current, new Promise((late) => setTimeout(late, LEAVE_AFTER_MS))]));
+    };
+    return () => { saver.current = null; };
+  }, [saver]);
+
+  const openMenu = (one: One, page: 'all' | 'dismiss', button: HTMLElement) => {
+    const { left, top, width, height } = button.getBoundingClientRect();
+    goesTo.current = [`${page === 'dismiss' ? 'dismiss' : 'menu'} ${keyOf(one)}`, 'look'];
+    setMenu({ kind: isWork(one) ? 'work' : 'group', id: one.id, page, at: { left, top, width, height }, end: true, from: 'row' });
+  };
+  const closeMenu = () => {
+    setMenu(null);
+    requestAnimationFrame(() => goOn(true));
+  };
+  const act = ({ kind, id, page }: OpenMenu, what: WorkAct) => {
+    const key: Key = `${kind}:${id}`;
+    if (what.do === 'rename' || what.do === 'context') {
+      // The field takes the keyboard
+      goesTo.current = [];
+      if (what.do === 'rename') setNaming(key);
+      else setWriting({ key, asked: true });
+      return;
+    }
+    const groupOf = (groupId: string) => answer?.groups.find((one) => one.id === groupId);
+    const workOf = (workId: string) => answer?.workstreams.find((one) => one.id === workId);
+    const group = kind === 'group' ? groupOf(id) : undefined;
+    if (group && what.do === 'hide') void make(key, hideGroup(group, true), { ends: null, goes: beside(key, 'menu') });
+    const own = kind === 'work' ? workOf(id) : undefined;
+    if (!own) return;
+    const here = { goes: [`menu ${key}`, ...beside(key, 'menu')] };
+    if (what.do === 'newGroup') void make(key, moveWorkToNewGroup(own, what.name), here);
+    else if (what.do === 'move') {
+      const to = groupOf(what.groupId);
+      if (to && to.id !== own.groupId) void make(key, moveWork(own, to), here);
+    } else if (what.do === 'merge') {
+      const into = workOf(what.into);
+      if (into) void make(key, mergeWork(own, into), { ends: keyOf(into), goes: [`menu ${keyOf(into)}`] });
+    } else if (what.do === 'dismiss') {
+      const into = what.how.why === 'duplicate' ? workOf(what.how.of) : undefined;
+      const button = page === 'dismiss' ? 'dismiss' : 'menu';
+      const { said, ...change } = dismissWork(own, what.how, into, new Date().toISOString());
+      // The menu said a moment ago what goes on
+      void make(key, { ...change, said: said && { title: said.title } }, { ends: into ? keyOf(into) : null, goes: beside(key, button), back: button });
     }
   };
-
-  const rename = async (one: FoundWorkstream | WorkGroup, name: string, byKey: boolean): Promise<string | null> => {
-    const why = await change(one, () => ('groupId' in one ? changeWorkstream(one.id, { name }) : changeWorkGroup(one.id, { name })), {
-      failed: 'The name was not saved.', goes: [], lights: keyOf(one),
-    });
-    if (why === null) closeName(one, byKey);
-    return why;
-  };
-  const closeName = (one: FoundWorkstream | WorkGroup, byKey: boolean) => {
-    if (byKey) goesTo.current = [`name ${keyOf(one)}`, 'look'];
-    setEditing((now) => (now === keyOf(one) ? null : now));
-  };
-  const move = (one: FoundWorkstream, to: { groupId: string } | { newGroup: string }) => {
-    const where = 'newGroup' in to ? `the new group ${to.newGroup}` : answer?.groups.find((group) => group.id === to.groupId)?.name;
-    void change(one, () => changeWorkstream(one.id, to), {
-      says: `“${one.name}” moved to ${where}.`, failed: `“${one.name}” was not moved.`, goes: [`menu ${keyOf(one)}`, ...beside(keyOf(one))], lights: keyOf(one),
-    });
-  };
-  const merge = (one: FoundWorkstream, into: FoundWorkstream) => void change(one, () => mergeWorkstream(one.id, into.id), {
-    says: `“${one.name}” is part of “${into.name}” now.`, failed: `“${one.name}” was not merged.`, goes: [`menu ${keyOf(into)}`], lights: keyOf(into),
-  });
-  const hide = (one: FoundWorkstream | WorkGroup) => {
-    const isWork = 'groupId' in one;
-    const next = !one.hidden;
-    void change(one, () => (isWork ? changeWorkstream(one.id, { hidden: next }) : changeWorkGroup(one.id, { hidden: next })), {
-      says: !next ? `“${one.name}” shows again.` : isWork ? `“${one.name}” is hidden. The work goes on.` : `${one.name} is hidden. The work in it goes on.`,
-      failed: next ? `“${one.name}” was not hidden.` : `“${one.name}” still is hidden.`,
-      goes: next ? beside(keyOf(one)) : [`menu ${keyOf(one)}`, 'hidden', 'look'],
-      ...(next ? {} : { lights: keyOf(one) }),
-    });
-  };
-  const takeBack = async ({ with: undo, about }: NonNullable<Said['undo']>) => {
-    if (undoing) return;
-    setUndoing(true);
-    setChanged(null);
-    try {
-      await work.change(() => undoWorkstreams(undo));
-      setChanged(keyOf(about));
-      setSaid({ text: `“${about.name}” is back as it was.` });
-    } catch (err) {
-      setSaid({ text: err instanceof ApiError && err.status === 404 ? 'This can no longer be taken back.' : `It was not taken back. ${failureText(err)}`, refused: true });
-    } finally {
-      goesTo.current = [`menu ${keyOf(about)}`, 'look'];
-      setUndoing(false);
-    }
-  };
-
-  /** A name: a button that turns into a field, or plain words in a replay. */
-  const nameOf = (one: FoundWorkstream | WorkGroup) => {
+  const rename = (one: One, typed: string | null, byKey: boolean) => {
     const key = keyOf(one);
-    if (!live) return <span className="work-name">{one.name}</span>;
-    if (editing === key) {
-      return (
-        <WorkNameField
-          key={key}
-          className="work-field"
-          name={one.name}
-          label={'groupId' in one ? 'Name of the workstream' : 'Name of the group'}
-          saver={saver}
-          onSave={(name, byKey) => rename(one, name, byKey)}
-          onKeep={(byKey) => closeName(one, byKey)}
-        />
-      );
-    }
-    return (
-      <button type="button" className="work-name" data-work-at={`name ${key}`} title={one.name} aria-label={`Rename ${one.name}`} onClick={() => edit(key)}>
+    const goes = byKey ? [`name ${key}`] : [];
+    setNaming(null);
+    goesTo.current = goes;
+    const change = typed === null ? null : renameWork(one, typed);
+    if (change) void make(key, change, { goes, back: 'name' });
+  };
+  const describe = (one: One, text: string | null, was: string | null) => make(keyOf(one), {
+    ...describeWork(isWork(one) ? 'work' : 'group', one.id, text, was),
+    said: { title: `The context of “${one.name}” is ${text === null ? 'gone' : 'saved'}` },
+  });
+  /** Brings back what stands folded at the end. The next line there takes the keyboard. */
+  const bringBack = (key: Key, change: WorkChange) => {
+    const lines = [...away.dismissed, ...away.groups].map(({ one }) => ('why' in one ? `work:${one.id}` : keyOf(one)));
+    const at = lines.indexOf(key);
+    void make(key, change, { goes: [...lines.slice(at + 1), ...lines.slice(0, at).reverse()].map((line) => `back ${line}`).concat(`menu ${key}`), back: 'back' });
+  };
+
+  // ---- The parts ----
+  /** A name: a button that turns into a field, or plain words in a replay. */
+  const nameOf = (one: One) => {
+    const key = keyOf(one);
+    if (!live) return <span className="onb-work-name">{one.name}</span>;
+    return naming === key ? (
+      <NameField
+        key={key}
+        className="onb-work-field"
+        value={one.name}
+        label={`New name for ${one.name}`}
+        max={WORK_NAME_MAX}
+        placeholder={isWork(one) ? FOUND_NAME : undefined}
+        onDone={(name, byKey) => rename(one, name, byKey)}
+      />
+    ) : (
+      <button type="button" className="onb-work-name" data-work-at={`name ${key}`} title={one.name} aria-label={`Rename ${one.name}`} onClick={() => setNaming(key)}>
         {one.name}
       </button>
     );
   };
-  const edit = (key: Key) => {
-    setSaid(null);
-    setMenu(null);
-    setEditing(key);
+  /** The cross opens the menu at the reasons to dismiss, the dots open all of it. */
+  const menuButton = (one: One, page: 'all' | 'dismiss') => {
+    const dismiss = page === 'dismiss';
+    return live && (
+      <button
+        type="button"
+        className="onb-icon-btn onb-work-btn"
+        data-work-at={`${dismiss ? 'dismiss' : 'menu'} ${keyOf(one)}`}
+        title={dismiss ? 'Dismiss' : 'Change'}
+        aria-label={`${dismiss ? 'Dismiss' : 'Change'} ${one.name}`}
+        aria-haspopup="menu"
+        aria-expanded={menu !== null && menu.page === page && `${menu.kind}:${menu.id}` === keyOf(one)}
+        onClick={(event) => openMenu(one, page, event.currentTarget)}
+      >
+        {dismiss ? <X aria-hidden="true" /> : <Ellipsis aria-hidden="true" />}
+      </button>
+    );
   };
-  const menuOf = (one: FoundWorkstream | WorkGroup): ReactNode => {
+  const contextOf = (one: One) => {
     const key = keyOf(one);
-    // Not there while the name is typed: the menu that opened the field would take the keyboard back as it closes.
-    if (!live || editing === key) return null;
-    const own = {
-      open: menu === key,
-      onOpenChange: (open: boolean) => setMenu((now) => (open ? key : now === key ? null : now)),
-      trigger: (
-        <button type="button" className="onb-icon-btn work-more" data-work-at={`menu ${key}`} aria-label={`More for ${one.name}`}>
-          <Ellipsis aria-hidden="true" />
-        </button>
-      ),
-      onRename: () => edit(key),
-      onHide: () => hide(one),
-    };
-    return 'groupId' in one
-      ? <WorkMenu {...own} work={one} groups={answer?.groups ?? []} workstreams={answer?.workstreams ?? []} onMove={(to) => move(one, to)} onMerge={(into) => merge(one, into)} />
-      : <GroupMenu {...own} group={one} />;
+    return writing?.key === key && (
+      <div className="onb-work-context" onFocus={() => setTyping(true)} onBlur={() => setTyping(false)}>
+        <ContextField
+          kind={isWork(one) ? 'work' : 'group'}
+          id={one.id}
+          name={one.name}
+          value={one.context}
+          asked={writing.asked}
+          onAsked={() => setWriting({ key, asked: false })}
+          onSave={(text, was) => describe(one, text, was)}
+          onDone={() => {
+            setWriting((now) => (now?.key === key ? null : now));
+            setTyping(false);
+            // A menu that is open by now knows its own way back
+            if (!menuNow.current) goesTo.current = [`menu ${key}`, 'look'];
+          }}
+        />
+      </div>
+    );
   };
+  const again = !answer ? { busy: work.reading, press: work.again, words: 'Try again' } : { busy: looking, press: () => void look(), words: 'Look again' };
+  const awayLine = (key: Key, name: string, what: string, words: string, press: () => void) => (
+    <li key={key} className="onb-work-row">
+      <div className="onb-work-line">
+        <div>
+          <span className="onb-work-name" title={name}>{name}</span>
+          <span className="onb-work-counts">{what}</span>
+        </div>
+        {live && <button type="button" className="onb-btn" data-size="xs" data-work-at={`back ${key}`} aria-label={`${words}: ${name}`} onClick={press}>{words}</button>}
+      </div>
+    </li>
+  );
 
-  const again = !answer ? { busy: work.reading, press: work.reload, words: 'Try again' } : { busy: looking, press: () => void look(), words: 'Look again' };
   return (
     <StepLayout
       step={WORK_STEP}
@@ -285,7 +337,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
       extra={
         <>
           {reason && (
-            <div className="work-why" data-work-why={answer?.finding.reason}>
+            <div className="onb-work-why" data-work-why={answer?.finding.reason}>
               <p>{reason}</p>
               {toPlan && (
                 <button type="button" className="onb-btn" data-size="xs" data-onb-pick-plan onClick={onPickPlan}>
@@ -294,7 +346,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
               )}
             </div>
           )}
-          {notes.map((note) => <p key={note} className="work-why" data-work-note>{note}</p>)}
+          {notes.map((text) => <p key={text} className="onb-work-why" data-work-note>{text}</p>)}
           {(live || !answer) && (
             <button type="button" className="onb-link" data-work-at="look" aria-disabled={again.busy || undefined} onClick={() => !again.busy && again.press()}>
               <RefreshCw className="size-3" aria-hidden="true" /> {again.words}
@@ -313,7 +365,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
           <span className="onb-float-title">Your workstreams</span>
           {(looking || sorted) && answer && (
             <span className="onb-pill" data-tone={looking ? 'brand' : 'ok'} data-work-state={state}>
-              <span className="work-pill-text">{sorting ? `${sorting} is sorting` : looking ? 'Looking' : `Sorted by ${sorted}`}</span>
+              <span className="onb-work-pill">{sorting ? `${sorting} is sorting` : looking ? 'Looking' : `Sorted by ${sorted}`}</span>
             </span>
           )}
         </div>
@@ -324,7 +376,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
 
         <div className="onb-float-body">
           {(view === 'loading' || view === 'finding') && (
-            <div className="work-waits" aria-hidden="true">
+            <div className="onb-work-waits" aria-hidden="true">
               {[62, 44, 55].map((width) => (
                 <div key={width}>
                   <div className="onb-skeleton" style={{ height: 13, width: `${width}%` }} />
@@ -334,56 +386,56 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
             </div>
           )}
           {view === 'unread' && (
-            <p className="onb-status work-none" data-tone="warn" role="alert"><CircleAlert aria-hidden="true" /> {BRAND.name} did not send the list.</p>
+            <p className="onb-status onb-work-none" data-tone="warn" role="alert"><CircleAlert aria-hidden="true" /> {BRAND.name} did not send the list.</p>
           )}
           {view === 'unfound' && (
-            <p className="onb-status work-none" data-tone="warn" role="alert"><CircleAlert aria-hidden="true" /> {answer?.finding.note ?? 'The look did not work.'}</p>
+            <p className="onb-status onb-work-none" data-tone="warn" role="alert"><CircleAlert aria-hidden="true" /> {answer?.finding.note ?? 'The look did not work.'}</p>
           )}
           {view === 'empty' && (
-            <p className="work-none">Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.</p>
+            <p className="onb-work-none">Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.</p>
           )}
 
           {shown.map(({ group, rows }, i) => {
-            const loose = looseText(group.loose);
+            const loose = looseLine(group.loose);
             return (
-              <section key={group.id} className="work-group" aria-labelledby={`onb-work-group-${i}`} data-work-group={group.id}>
-                <div className="work-group-head" data-changed={changed === keyOf(group) || undefined}>
+              <section key={group.id} className="onb-work-group" aria-labelledby={`onb-work-group-${i}`} data-work-group={group.id}>
+                <div className="onb-work-head" data-changed={lit === keyOf(group) || undefined}>
                   <h2 id={`onb-work-group-${i}`} aria-label={group.name}>{nameOf(group)}</h2>
-                  {menuOf(group)}
+                  {menuButton(group, 'all')}
                 </div>
-                <ul role="list">
+                {contextOf(group)}
+                <ul role="list" className="onb-work-list">
                   {rows.map((one) => (
-                    <li key={one.id} className="work-row" data-work={one.id} data-changed={changed === keyOf(one) || undefined}>
-                      <div>
-                        {nameOf(one)}
-                        <span className="work-counts">{countsText(one.counts)}</span>
+                    <li key={one.id} className="onb-work-row" data-work={one.id} data-changed={lit === keyOf(one) || undefined}>
+                      <div className="onb-work-line">
+                        <div>
+                          {nameOf(one)}
+                          <span className="onb-work-counts">{countsText(one.counts)}</span>
+                        </div>
+                        {menuButton(one, 'dismiss')}
+                        {menuButton(one, 'all')}
                       </div>
-                      {menuOf(one)}
+                      {contextOf(one)}
                     </li>
                   ))}
-                  {loose && <li className="work-row work-loose">{loose}</li>}
+                  {loose && <li className="onb-work-row onb-work-loose">{loose} without a workstream</li>}
                 </ul>
               </section>
             );
           })}
 
-          {hiddenWords && (
-            <div className="work-hidden">
-              <button type="button" className="onb-link" data-work-at="hidden" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>
-                <ChevronRight className="size-3" aria-hidden="true" /> {hiddenWords}
+          {awayWords && (
+            <div className="onb-work-away">
+              <button type="button" className="onb-link" data-work-at="away" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>
+                <ChevronRight className="size-3" aria-hidden="true" /> {awayWords}
               </button>
               {unfolded && (
-                <ul role="list">
-                  {[...hidden.groups.map(({ group, rows }) => ({ one: group, what: `Group with ${counted(rows.length, 'workstream')}` })),
-                    ...hidden.workstreams.map((one) => ({ one, what: answer?.groups.find((group) => group.id === one.groupId)?.name ?? '' }))].map(({ one, what }) => (
-                    <li key={keyOf(one)} className="work-row">
-                      <div>
-                        <span className="work-name">{one.name}</span>
-                        <span className="work-counts">{what}</span>
-                      </div>
-                      {live && <button type="button" className="onb-btn" data-size="xs" data-work-show={one.id} aria-label={`Show ${one.name} again`} onClick={() => hide(one)}>Show again</button>}
-                    </li>
-                  ))}
+                <ul role="list" className="onb-work-list">
+                  {away.dismissed.map(({ one, what }) => {
+                    const into = answer?.groups.find(({ id }) => id === one.groupId);
+                    return awayLine(`work:${one.id}`, one.name, what, 'Bring back', () => bringBack(`work:${one.id}`, restoreWork(one, into?.hidden ? into.name : undefined)));
+                  })}
+                  {away.groups.map(({ one, what }) => awayLine(keyOf(one), one.name, what, 'Show again', () => bringBack(keyOf(one), hideGroup(one, false))))}
                 </ul>
               )}
             </div>
@@ -392,11 +444,20 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
 
         <div className="onb-float-foot">
           {/* Both places are there from the start, so a screen reader hears what comes into them. */}
-          <div className="work-said">
-            <p role="status" data-work-said>{said && !said.refused ? said.text : ''}</p>
-            <p role="alert" data-work-refused>{said?.refused ? said.text : ''}</p>
-            {said?.undo && (
-              <button type="button" className="onb-btn" data-size="xs" data-work-undo aria-disabled={undoing || undefined} onClick={() => void takeBack(said.undo!)}>
+          <div className="onb-work-said">
+            <p role="status" data-work-said>{note && !note.refused ? noteText(note) : ''}</p>
+            <p role="alert" data-work-refused>{note?.refused ? noteText(note) : ''}</p>
+            {note?.undo && (
+              <button
+                type="button"
+                className="onb-btn"
+                data-size="xs"
+                data-work-undo
+                onClick={() => {
+                  setNote(null);
+                  note.undo?.();
+                }}
+              >
                 Undo
               </button>
             )}
@@ -406,6 +467,8 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
           </button>
         </div>
       </div>
+      {/* It hangs from a spot in the window, and the blur behind the card would move that spot. */}
+      {live && <WorkMenu menu={menu} groups={answer?.groups ?? []} rows={answer?.workstreams ?? []} without={['pin']} onClose={closeMenu} onAct={act} />}
     </StepLayout>
   );
 }
