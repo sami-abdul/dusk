@@ -36,7 +36,9 @@ Whether your tools, your computers and your subscriptions are in order, and how 
 
 ## Alerts
 
-Your browser or phone gets an alert only when something waits on you or a connection broke, never because an agent finished a step. During your quiet hours nothing arrives. An iPhone gets alerts only from a page that is on its Home Screen.
+Your browser or phone gets an alert when an agent waits for your answer, when a message is ready for you to send, and when you need to sign in again. It also gets one when an agent stopped with an error or Dusk can no longer read one of your tools. An agent that finished a step never sends one.
+
+**Settings** turns alerts on in each browser, lets you choose between these two kinds, and sets your quiet hours. In those only urgent cards alert you, and the others wait until the quiet hours end. An iPhone gets alerts only from a page that is on its Home Screen.
 
 ## Dictation
 
