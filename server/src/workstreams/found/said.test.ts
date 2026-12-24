@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { askPlan, but } from '../../__tests__/made-up-plan.js';
-import { away, busy, machine, mixed, neighbours, NOW, thread } from '../../__tests__/made-up-work.js';
+import { apart, away, busy, machine, neighbours, NOW, thread } from '../../__tests__/made-up-work.js';
 import type { FoundWorkstream } from '../../types.js';
 import { brought, dismissed, restored, sayOf } from './changes.js';
 import type { KeptWorkstream } from './kept.js';
@@ -65,8 +65,7 @@ const withThread = (title: string, project: string): Sight => {
 };
 const begin = (seen: Sight) => new Standing(listOf(seen, { kept: [], groups: [], rows: [], away: away(), asked: true }), seen);
 const first = begin(sight);
-/** Has a client that the settings file keeps apart, with its repositories. */
-const apart = begin(atOnce(looking({ ...mixed(), workspaces: mixed().workspaces.map((one) => (one.id === 'abc' ? { ...one, githubOrgs: ['abc-laboratories'] } : one)) })));
+const bordered = begin(atOnce(looking(apart())));
 
 const say = (name: string, more: Parameters<typeof sayOf>[2]) => ({ kept, id }: Standing) => sayOf(kept, id(name), more);
 const dismiss = (name: string, why: 'out_of_date' | 'wrong') => ({ kept, list, id, row }: Standing) => dismissed(kept, list.rows, id(name), { why, of: null, group: row(name).group });
@@ -143,15 +142,15 @@ describe('the list that a plan gets', () => {
   it.each(CHANGES)('comes to the same list when a plan changes nothing: %s', (_name, change) => stands(first.then(change)));
 
   it.each(ACROSS)('does so when the person puts something across the border of a client that is kept apart: %s', async (_name, change) => {
-    const now = apart.then(change);
-    expect(seen(now)).not.toEqual(seen(apart));
+    const now = bordered.then(change);
+    expect(seen(now)).not.toEqual(seen(bordered));
     await stands(now);
     // It can go on from there, too.
     await stands(now.then(say('Lab orders', { group: 'globex' })));
   });
 
   it('keeps all of a row that the person put across such a border when a plan puts another one into it', async () => {
-    const { life, list, ...now } = apart.then(say('Intake', { group: 'globex' }));
+    const { life, list, ...now } = bordered.then(say('Intake', { group: 'globex' }));
     const { result: { sorted: { workstreams, homes } } } = await askPlan(life.facts, (ids) => but(ids, [{ name: 'Front desk', group: ids.group('Globex'), has: ids.rows('Intake', 'Invoices') }]), {
       saying: (sorted) => asSaid({ ...life, sorted }, now),
     });

@@ -112,7 +112,7 @@ export class FoundWorkstreams {
       changed: () => this.announce(), news: () => this.tell(),
       shown: () => new Map(this.workstreams().map((row) => [row.id, row])), groups: () => this.groups().map(({ id }) => id),
     });
-    this.filer = new Filer(() => deps.config, deps.source.placeOf);
+    this.filer = new Filer(() => deps.config, deps.source.threadNow);
     this.file();
   }
 

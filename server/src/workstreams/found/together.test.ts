@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { busy, but, type Ids } from '../../__tests__/made-up-plan.js';
-import { source, thread } from '../../__tests__/made-up-work.js';
+import { apart, source, thread } from '../../__tests__/made-up-work.js';
 import { pass, Plan } from '../../__tests__/picked-plan.js';
-import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
 import type { WorkstreamsChanged } from '../../types.js';
 import { FoundWorkstreams } from './service.js';
@@ -15,6 +14,7 @@ import { FoundWorkstreams } from './service.js';
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const PHONE = 'repository:github.com/northwind/px-mobile';
+const CUTS = 'repository:github.com/abc-laboratories/recorder';
 let store: Store;
 let plan: Plan;
 let from: ReturnType<typeof source>;
@@ -23,7 +23,7 @@ let found: FoundWorkstreams;
 /** The server starts on what it stored, and looks. */
 async function start() {
   const noTools = { held: () => ({ configured: [], unavailable: [], workstreams: [], syncedAt: null }), read: async () => undefined };
-  found = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], tools: noTools, source: from, sorter: plan, warn: (err) => { throw err; } });
+  found = new FoundWorkstreams({ store, config: { workspaces: from.facts().workspaces }, machines: () => [], tools: noTools, source: from, sorter: plan, warn: (err) => { throw err; } });
   found.start();
   await pass(1_100);
 }
@@ -51,12 +51,17 @@ async function ask(say: (ids: Ids) => unknown) {
   await pass();
 }
 
+/** A person with this work, and what their plan makes of it. */
+async function live(life: ReturnType<typeof busy>, say: (ids: Ids) => unknown) {
+  [store, plan, from] = [new Store(':memory:'), new Plan(), source(life)];
+  await start();
+  plan.now.answer(say);
+  await pass();
+}
+
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'], now: Date.parse('2026-12-24T09:00:00.000Z') });
-  [store, plan, from] = [new Store(':memory:'), new Plan(), source(busy())];
-  await start();
-  plan.now.answer(better);
-  await pass();
+  await live(busy(), better);
 });
 afterEach(() => {
   found.stop();
@@ -106,6 +111,18 @@ const CHANGES: [what: string, change: () => WorkstreamsChanged, after: Record<st
   ['a group that is hidden', () => found.changeGroup(group('Retail'), { hidden: true }), SORTED],
 ];
 
+/** Goes over later looks, a restart and another answer of the plan, and none of it may change the list. */
+async function stands(now: ReturnType<typeof picture>) {
+  for (const title of NEWS) {
+    await begin('home', title, { made: 1 });
+    expect(picture()).toEqual(now);
+  }
+  for (const then of [restart, () => ask((all) => all.same()), restart]) {
+    await then();
+    expect(picture()).toEqual(now);
+  }
+}
+
 describe('what the person changes in a list that a plan sorted', () => {
   it.each(CHANGES)('stands at later looks, after a restart and in the next answer: %s', async (_what, change, after) => {
     expect(names()).toEqual(SORTED);
@@ -113,16 +130,25 @@ describe('what the person changes in a list that a plan sorted', () => {
     change();
     const now = picture();
     expect([names(), JSON.stringify(now) === JSON.stringify(before)]).toEqual([after, false]);
-    for (const title of NEWS) {
-      await begin('home', title, { made: 1 });
-      expect(picture()).toEqual(now);
-    }
-    await restart();
-    expect(picture()).toEqual(now);
-    await ask((all) => all.same());
-    expect(picture()).toEqual(now);
-    await restart();
-    expect(picture()).toEqual(now);
+    await stands(now);
+  });
+
+  it.each<[what: string, change: () => WorkstreamsChanged]>([
+    ['one that goes to another group', () => found.change(id('Intake'), { groupId: 'globex' })],
+    ['one that comes from another group', () => found.change(id('Invoices'), { groupId: 'abc' })],
+    ['a duplicate', () => found.merge(id('Intake'), id('Invoices'))],
+    ['a repository', () => found.move(CUTS, { workstreamId: id('Invoices') })],
+    ['a workstream made of a repository', () => found.move(CUTS, { newName: 'Cuts', groupId: 'globex' })],
+    ['a project', () => found.move('plane:planeProjects:recorder', { workstreamId: id('Invoices') })],
+    ['words that name a project', () => found.change(id('Invoices'), { context: 'The project Recorder is part of it.', contextWas: null })],
+  ])('stands also across the border of a client that is kept apart: %s', async (_what, change) => {
+    found.stop();
+    await live(apart(), (all) => all.same());
+    const before = picture();
+    change();
+    const now = picture();
+    expect(now).not.toEqual(before);
+    await stands(now);
   });
 
   it.each(CHANGES)('leaves the list of the plan when it is taken back: %s', async (_what, change) => {
@@ -226,23 +252,24 @@ describe('what the plan said', () => {
     found.changeGroup(shops, { name: 'Shops' });
     await ask((all) => but(all, [], [{ id: all.group('Shops'), name: 'Commerce' }]));
     expect(found.answer().groups.find(({ id: key }) => key === shops)).toMatchObject({ name: 'Shops' });
-    for (const title of ['Contoso / Gift cards', 'Retail / Garden', 'Retail / Kitchen']) await begin('home', title, { made: 1 });
-    expect(names().Shops).toEqual(['Garden', 'Gift cards', 'Kitchen', 'Newsletter', 'Online shop']);
-    expect(found.answer().groups.map(({ name }) => name).filter((name) => ['Contoso', 'Retail', 'Commerce'].includes(name))).toEqual([]);
+    for (const title of ['Contoso / Gift cards', 'Retail / Garden', 'Retail / Kitchen', 'Shops / Lamps', 'Shops / Rugs']) await begin('home', title, { made: 1 });
+    expect(names().Shops).toEqual(['Garden', 'Gift cards', 'Kitchen', 'Lamps', 'Newsletter', 'Online shop', 'Rugs']);
+    expect(found.answer().groups.map(({ name }) => name).filter((name) => ['Contoso', 'Retail', 'Commerce', 'Shops'].includes(name))).toEqual(['Shops']);
   });
 });
 
 describe('a group that the person made', () => {
-  it('is the one that a later look finds under its name, with all that the plan put into it', async () => {
+  it.each(['Money', 'Finances'])('is the one that a later look finds under its name, with all that the plan put into it: %s', async (name) => {
     const { made } = found.change(id('Lisbon trip'), { newGroup: 'Money' });
     await begin('home', 'Pension letters', { made: 1 });
     await ask((all) => but(all, [{ name: 'Pension', group: all.group('Money'), has: [all.row('Pension letters')] }]));
-    const isRight = (...money: string[]) => {
-      expect(names()).toEqual({ ...SORTED, Personal: ['Taxes 2026'], Money: money });
-      expect(found.answer().groups.filter(({ name }) => name === 'Money').map((one) => one.id)).toEqual([made]);
+    if (name !== 'Money') found.changeGroup(made!, { name });
+    const isRight = (...its: string[]) => {
+      expect(names()).toEqual({ ...SORTED, Personal: ['Taxes 2026'], [name]: its });
+      expect(found.answer().groups.filter((one) => one.name === name).map((one) => one.id)).toEqual([made]);
     };
     isRight('Lisbon trip', 'Pension');
-    for (const title of ['Money / Budget', 'Money / Savings']) await begin('home', title, { made: 1 });
+    for (const title of ['Budget', 'Savings']) await begin('home', `${name} / ${title}`, { made: 1 });
     for (const then of [restart, () => ask((all) => all.same()), restart]) {
       isRight('Budget', 'Lisbon trip', 'Pension', 'Savings');
       await then();

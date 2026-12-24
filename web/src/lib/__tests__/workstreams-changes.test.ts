@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '@/lib/found-workstreams-api';
 import {
-  NEW_GROUP, describeWork, dismissWork, hideGroup, mergeWork, moveWork, moveWorkToNewGroup, pinWork, renameWork, restoreWork, type WorkChange,
+  NEW_GROUP, describeWork, dismissWork, hideGroup, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import { GOES_ON } from '@/lib/workstreams-words';
-import { ago, answer, group, row } from './work-builders';
+import { ago, answer, group, place, row } from './work-builders';
 
 vi.mock('@/lib/found-workstreams-api');
 beforeEach(() => void vi.clearAllMocks());
@@ -98,6 +98,48 @@ describe('a new name', () => {
     expect(sent({ ...shop, namedBy: 'person' }, '')?.edit).toBeUndefined();
     expect(api.changeWorkstream).toHaveBeenCalledWith('shop', { name: null });
   });
+});
+
+describe('a repository or project that goes somewhere else', () => {
+  const web = place('web', 'northwind/shop-web', { shared: true });
+  const part = place('platform:shop', 'Platform', { kind: 'linear', part: { by: 'name', text: 'Shop' }, shared: true });
+  const from = answer([north, lumen], [{ ...shop, places: [web, part] }, billing, row('returns', 'north', { places: [web] })]);
+  const placesOf = (of = from) => Object.fromEntries(of.workstreams.map(({ id, places }) => [id, places.map((one) => (one.shared ? `${one.id}, shared` : one.id))]));
+
+  it('belongs to one alone then, and a part of a project stays a part of it', () => {
+    const move = movePlaceInto(web, billing);
+    const next = after(move, from);
+    expect(placesOf(next)).toEqual({ shop: ['platform:shop, shared'], billing: ['billing-place', 'web'], returns: [] });
+    expect(placesOf(after(move, next))).toEqual(placesOf(next));
+    expect(placesOf(after(movePlaceInto(part, billing), from)).billing).toEqual(['billing-place', 'platform:shop, shared']);
+    void move.send();
+    expect(api.movePlace).toHaveBeenCalledWith('web', { workstreamId: 'billing' });
+    expect([move, movePlaceInto(part, billing)].map(({ said }) => said?.title)).toEqual(['northwind/shop-web belongs to “Billing” now', '“Shop” in Platform belongs to “Billing” now']);
+    // The one that it goes to went away meanwhile
+    expect(after(move, answer([north], [{ ...shop, places: [web] }])).workstreams[0].places).toEqual([web]);
+  });
+
+  it('becomes a workstream under a name that nobody in the group has', () => {
+    const made = vi.fn();
+    const sent = (into: Parameters<typeof placeAlone>[1], names: string[], own = web) => {
+      const change = placeAlone(own, into, names.map((name) => ({ name })), made);
+      void change.send();
+      change.arrived?.({ ...from, made: 'new' });
+      return vi.mocked(api.movePlace).mock.lastCall;
+    };
+    expect(sent(north, ['Online shop'])).toEqual(['web', { newName: 'Shop web', groupId: 'north' }]);
+    expect(sent(north, ['shop web', 'Shop web 2'])).toEqual(['web', { newName: 'Shop web 3', groupId: 'north' }]);
+    expect(sent({ id: NEW_GROUP, name: 'Fern & Field' }, [], part)).toEqual(['platform:shop', { newName: 'Shop', newGroup: 'Fern & Field' }]);
+    expect(made.mock.calls).toEqual([['new'], ['new'], ['new']]);
+    // Only a repository has its owner in its name
+    expect(sent(north, [], place('apps', 'Web/Android app', { kind: 'linear' }))).toEqual(['apps', { newName: 'Web/Android app', groupId: 'north' }]);
+  });
+});
+
+it('shows a repository once when two workstreams that share it become one', () => {
+  const web = place('web', 'northwind/shop-web', { shared: true });
+  const next = after(mergeWork({ ...shop, places: [web] }, billing), answer([north, lumen], [{ ...shop, places: [web] }, { ...billing, places: [web] }]));
+  expect(next.workstreams.map(({ places }) => places.map(({ id }) => id))).toEqual([['web']]);
 });
 
 describe('what goes out, and what the page says', () => {

@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared/brand';
 import { workstreamsAnswerSchema } from '@dusk/shared/schemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { away, busy, machine, many, project, pull, reviews, row, scattered, source, thread } from '../../__tests__/made-up-work.js';
@@ -274,8 +275,7 @@ describe('the list', () => {
     isBroken = true;
     const { finding, workstreams: after } = await look(found);
     expect(after).toEqual(workstreams);
-    expect(finding).toMatchObject({ state: 'failed', by: 'rules', note: expect.stringMatching(/^Something went wrong .+ This is the list from before\. Try again in a moment\.$/) });
-    expect(finding.note).not.toContain('Private');
+    expect(finding).toMatchObject({ state: 'failed', by: 'rules', note: `Something went wrong while ${BRAND.name} sorted your work.` });
     expect(warn).toHaveBeenCalledTimes(1);
     // The list is the one from before after a restart too, and that look is long over.
     found.stop();
@@ -616,7 +616,7 @@ describe('the filing', () => {
     const studio = life.machines[0];
     const hers = { ...studio, threads: [...studio.threads, thread('pf', 'Northwind', { id: 'head' }), thread('home', 'private diary', { id: 'diary' })] };
     const places: Record<string, string> = { late: 'repository:github.com/contoso/shop-web', nowhere: 'repository:github.com/zenith/x' };
-    const found = start(source({ ...life, machines: [hers, life.machines[1]] }, { placeOf: (_machine, id) => places[id] ?? null }));
+    const found = start(source({ ...life, machines: [hers, life.machines[1]] }, { threadNow: (_machine, id) => (places[id] ? { title: 'Which colour?', place: places[id] } : null) }));
     await look(found);
     const filing = found.filing();
     const [northwind, contoso] = found.answer().groups.map(({ id }) => id);

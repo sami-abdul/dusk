@@ -5,9 +5,7 @@ import { Button } from '@/components/ui/button';
 import { api, ApiError } from '@/lib/api';
 import { contextsApi, isVisibilityApplied } from '@/lib/contexts-api';
 import { omit } from '@/lib/omit';
-import type {
-  ContextVisibilityEntry, ContextVisibilityState, ContextVisibilityUpdate, DashboardSnapshot,
-} from '@/lib/types';
+import type { ContextVisibilityState, ContextVisibilityUpdate, DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 interface Save {
@@ -16,19 +14,7 @@ interface Save {
   action: string;
 }
 
-function facts({ workspaceIds, activeItemCount }: ContextVisibilityEntry): string {
-  return [
-    workspaceIds.length > 1 && `${workspaceIds.length} workspaces`,
-    activeItemCount > 0 && `${activeItemCount} waiting`,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-}
-
-/**
- * Shows or hides each workspace, those that name the same `context` in workspaces.json together. The
- * screen says workspace for both. The server filters, so one save updates every open tab.
- */
+/** Shows or hides each group of the Workstreams page. The server filters, so one save updates every open tab. */
 export function ContextsSection({
   visibility,
   onSnapshot,
@@ -36,7 +22,7 @@ export function ContextsSection({
   visibility?: ContextVisibilityState;
   onSnapshot: (snap: DashboardSnapshot) => void;
 }) {
-  /** Choices still being saved, by context. They show at once and give way to the server's answer. */
+  /** Choices still being saved, by group. They show at once and give way to the server's answer. */
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [failure, setFailure] = useState<(Save & { message: string }) | null>(null);
   const saving = useRef(new Set<string>());
@@ -95,7 +81,7 @@ export function ContextsSection({
             className="text-[14px] leading-[20px] text-[var(--ink)]"
             style={{ fontVariationSettings: '"wght" 600' }}
           >
-            Workspaces
+            Groups
           </h2>
           <p className="mt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
             Choose which ones you see. A hidden one sends no alerts, and is up to date when you show it again.
@@ -109,9 +95,9 @@ export function ContextsSection({
             leadingIcon={Eye}
             data-show-all-contexts
             className="shrink-0"
-            onClick={() => void save({ change: { hiddenContextIds: [] }, action: 'show all workspaces' })}
+            onClick={() => void save({ change: { hiddenContextIds: [] }, action: 'show all groups' })}
           >
-            Show all workspaces
+            Show all groups
           </Button>
         )}
       </div>
@@ -158,9 +144,9 @@ export function ContextsSection({
                   {context.description}
                 </p>
               )}
-              {facts(context) && (
+              {context.activeItemCount > 0 && (
                 <p className="mt-0.5 text-[11.5px] leading-[16px] tabular-nums text-[var(--ink-tertiary)]">
-                  {facts(context)}
+                  {`${context.activeItemCount} waiting`}
                 </p>
               )}
             </div>
