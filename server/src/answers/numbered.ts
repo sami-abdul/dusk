@@ -1,4 +1,5 @@
 import { proposedDefaultAction } from '@dusk/shared/decision-policy';
+import { quotedAnswer } from '@dusk/shared/decisions';
 import { movesAway, namesDay, NUMBERED_LINE } from '@dusk/shared/moves';
 import { parseDeadlineToIso } from '../collectors/deadlines.js';
 import { isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
@@ -48,15 +49,17 @@ export interface NumberedAnswers {
 }
 
 /**
- * The lines of a text by their numbers, or null when it says anything else, or something twice for one number. What Defer writes
- * for an item gives way to the line that the person typed for it.
+ * The lines of a text by the index of the item that each is for, or null when it says anything else, or something twice for one item. What
+ * Defer writes for an item gives way to the line that the person typed for it.
  */
-function linesOf(text: string): Map<number, string> | null {
+function linesOf(text: string, all: readonly AskItem[], items: InboxCard['items']): Map<number, string> | null {
   const lines = new Map<number, string>();
   for (const line of text.split(/\r?\n/).map((one) => one.trim()).filter(Boolean)) {
     const [, number, words] = NUMBERED_LINE.exec(line) ?? [];
-    if (!number || !isHold(lines.get(Number(number)) ?? DEFERS)) return null;
-    lines.set(Number(number), words);
+    const [item, another] = number ? all.filter(({ shown }) => shown === Number(number)) : [];
+    const said = number ? item && !another && { index: item.index, words } : quotedAnswer(items, line);
+    if (!said || !isHold(lines.get(said.index) ?? DEFERS)) return null;
+    lines.set(said.index, said.words);
   }
   return lines.size ? lines : null;
 }
@@ -64,7 +67,8 @@ function linesOf(text: string): Map<number, string> | null {
 /**
  * What a person answered in lines with the numbers of the items, one for each: "1. yes", "2. the blue one". Such a line
  * needs nobody to read it. One that puts its item off, moves it, asks something or could mean something else is left to a plan.
- * Null for a message that says anything beside such lines, or has a number that the card does not have, or has twice.
+ * An item without a number is named by the agent's words there, as Dusk writes it. Null for a message that says anything beside
+ * such lines, or has a number that the card does not have, or has twice.
  */
 export function numberedAnswers(ask: Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'>, text: string,
   writtenAt = new Date().toISOString()): NumberedAnswers | null {
@@ -72,20 +76,20 @@ export function numberedAnswers(ask: Pick<InboxCard, 'kind' | 'items' | 'summary
   const all = itemsOf(ask);
   const [only, ...others] = all;
   // Whoever moves the only thing there is needs no number for it.
-  const lines = linesOf(own) ?? (!others.length && (movesAway(own) || heldUntil(own, writtenAt)) && !own.includes('\n') ? new Map([[only.shown, own]]) : null);
-  const itemOf = (number: number | null) => all.filter(({ shown }) => shown === number);
-  if (!lines || [...lines.keys()].some((number) => itemOf(number).length !== 1)) return null;
+  const lines = linesOf(own, all, ask.items) ??
+    (!others.length && (movesAway(own) || heldUntil(own, writtenAt)) && !own.includes('\n') ? new Map([[only.index, own]]) : null);
+  if (!lines) return null;
   const said: NumberedAnswers = { settled: new Map(), moved: new Map(), leftOpen: [], held: [], isWhole: false };
-  for (const [number, words] of lines) {
-    const [item] = itemOf(number);
+  for (const [index, words] of lines) {
+    const item = all[index];
     const isMove = movesAway(words);
-    if (isHold(words)) said.held.push(item.index);
-    if (!isMove && isAnswer(item, words, isTheirs(ask, item))) said.settled.set(item.index, safeWords(words));
-    else if (isMove || isHold(words) || words.includes('?') || isGeneralFollowUp(words) || namesDay(words)) said.leftOpen.push(item.index);
+    if (isHold(words)) said.held.push(index);
+    if (!isMove && isAnswer(item, words, isTheirs(ask, item))) said.settled.set(index, safeWords(words));
+    else if (isMove || isHold(words) || words.includes('?') || isGeneralFollowUp(words) || namesDay(words)) said.leftOpen.push(index);
     const until = heldUntil(words, writtenAt);
     // A day from a button has no words of theirs.
-    if (until) said.moved.set(item.index, { words: '', day: until, time: null });
-    else if (isMove) said.moved.set(item.index, { words: safeWords(words), ...exactDay(words, writtenAt) });
+    if (until) said.moved.set(index, { words: '', day: until, time: null });
+    else if (isMove) said.moved.set(index, { words: safeWords(words), ...exactDay(words, writtenAt) });
   }
   said.isWhole = said.settled.size + said.held.length === lines.size;
   return said;

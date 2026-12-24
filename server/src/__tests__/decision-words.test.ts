@@ -34,6 +34,7 @@ it('takes the default of a question that the agent changed only with all that th
 it.each([
   ['Deploy it to production?', '', true],
   ['Shall I merge it to production?', '', true],
+  ['Production goes live with this. Shall I merge it?', 'Merge it', true],
   ['Delete the old backups?', '', true],
   ['Send Nora the invoice?', '', true],
   ['Which texts?', 'I publish the first one', true],
@@ -44,6 +45,8 @@ it.each([
   ['Which plan?', 'I wait for you', false],
 ])('knows by its words what no plan has read and cannot be taken back: %s %s', (ask, defaultAction, once) => {
   expect(wordsAskOnceMore({ ask, context: null, defaultAction, hasDefault: defaultAction !== '' })).toBe(once);
+  // What stands beside the question can say where a merge goes too.
+  if (/merge/i.test(ask)) expect(wordsAskOnceMore({ ask, context: 'Customers have it live a minute later.', defaultAction, hasDefault: defaultAction !== '' })).toBe(true);
 });
 
 describe('the words of an answer, read in the thread by another Dusk', () => {

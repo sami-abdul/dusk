@@ -22,6 +22,11 @@ A card SHALL show each thing that an agent asks in a box of its own: what is ask
 - **THEN** the text closes and that answer shows as chosen
 - **AND** what was changed is there again once the text is opened
 
+#### Scenario: A changed text and "Not now"
+- **WHEN** the person has changed the text and puts the question off to Monday
+- **THEN** the changed text stays in the box of the question, closed, as what "Done" will tell the agent
+- **AND** "Change the text" opens it as the person left it
+
 ### Requirement: One Press for the Only Question
 With one question in view a press on an answer SHALL send it, and its button SHALL say where the answer stands when it did not go out. It SHALL only choose the answer when the reply box holds text, a file or a lane, and when it is a yes to a question that no plan has read. With several questions a press SHALL choose, and one Send SHALL take all chosen answers along in one message. The words for the agent SHALL stand on the card before they go out, unless the button says all of them. While a pointer, a finger or the focus is at the questions, no press SHALL turn from choosing into sending.
 
@@ -43,18 +48,22 @@ With one question in view a press on an answer SHALL send it, and its button SHA
 - **THEN** a press on that one still chooses, until the pointer has left the questions
 
 ### Requirement: A Second Press Where It Cannot Be Taken Back
-An answer that reaches a person, money or an access, that cannot be taken back, or that nobody could judge SHALL open a strip under its question with the agent's own words and the words that go out, and SHALL go out only with the press there. Where a plan has read the question, its word on what an answer sets off SHALL count. The strip SHALL say why it asks.
+An answer that reaches a person, money or an access, that cannot be taken back, or that nobody could judge SHALL open a strip under its question with the agent's own words and the words that go out, and SHALL go out only with the press there. Where a plan has read the question, its word on what an answer sets off SHALL count. Where none has, a merge SHALL count as something that can be taken back, unless the question, what it is about or its default names anything live, such as production or a release. The strip SHALL say why it asks.
 
 #### Scenario: Texts go live
 - **WHEN** the person presses "Accept all" for texts that customers will see
 - **THEN** a strip says that this reaches people outside, with the words of the agent and "accept all", and nothing went out yet
+
+#### Scenario: A merge that goes live
+- **WHEN** no plan has read "Merge the pull request that changes the production database?" and the person presses "Approve default"
+- **THEN** a strip asks once more, and nothing went out yet
 
 #### Scenario: Back
 - **WHEN** the person presses Back in the strip
 - **THEN** nothing is chosen, and the keyboard is on the button that opened it
 
 ### Requirement: Not Now Asks Until When
-"Not now" SHALL ask until when, in a menu with tomorrow, Monday, a day to pick and "Without a day", and SHALL say there what it does. On a Sunday the menu SHALL name that Monday once, as tomorrow. The menu SHALL offer only days after today and within a year. A press that waited for a computer SHALL still go out on its day, and SHALL be refused once that day is over. The question SHALL stay open, stand under that day in Needs you, and show the day with Undo, which gives it its old day back. The agent SHALL get the day in words, and that it is not to act on this yet. No DONE of the agent SHALL close such a question before the person has answered it or the agent asks the same anew. "Without a day" SHALL take an earlier day off. An offer that nothing waits for has nothing to put off.
+"Not now" SHALL ask until when, in a menu with tomorrow, Monday, a day to pick and "Without a day", and SHALL say there what it does. On a Sunday the menu SHALL name that Monday once, as tomorrow. The menu SHALL offer only days after today and within a year. A press that waited for a computer SHALL still go out on its day, and SHALL be refused once that day is over. The question SHALL stay open, stand under that day in Needs you, and show the day with Undo, which gives it its old day back. The agent SHALL get the day in words, and that it is not to act on this yet. No DONE of the agent SHALL close such a question before the person has answered it or the agent asks the same anew. "Without a day" SHALL take an earlier day off. Where the message with that day never got to the agent, the day SHALL go with it. An offer that nothing waits for has nothing to put off.
 
 #### Scenario: Until Tuesday
 - **WHEN** the person presses "Not now" on Friday, picks 29 December, and one question is in view
@@ -73,6 +82,10 @@ An answer that reaches a person, money or an access, that cannot be taken back, 
 - **WHEN** another Dusk reads that thread
 - **THEN** the question stands under the same day there
 
+#### Scenario: The message never got there
+- **WHEN** the person takes the message with "Not now" out of the queue of T3 before the agent has it
+- **THEN** the question has the day that the agent gave it, and no longer says that the person moved it
+
 #### Scenario: Chosen some days ago
 - **WHEN** a day was chosen and not sent, and it is over
 - **THEN** nothing goes out before the person has picked a later one
@@ -89,14 +102,14 @@ While a plan reads what a message asks, one quiet line SHALL stand where the ans
 - **THEN** that button stays as it is, and the new answers show once the pointer has left the questions
 
 ### Requirement: What Was Asked Before Is One Line
-What only an earlier message of the conversation asks for SHALL fold into one line, "Asked before", with how many are open. It SHALL NOT count for the only question, for the count in the head or for "Approve all defaults". It SHALL stand open when nothing else is left, and while the person works on something in it.
+What only an earlier message of the conversation asks for SHALL fold into one line, "Asked before", with how many are open. It SHALL NOT count for the only question, for the count in the head or for "Approve all defaults". It SHALL stand open when nothing else is left, and while the person works on something in it, also with a line in the reply box.
 
 #### Scenario: One new question and two old ones
 - **WHEN** the newest message asks one thing, and two from before are still open
 - **THEN** the card shows that one, a press on its answer sends it, and "Asked before" says "2 open"
 
 ### Requirement: A Numbered Line in the Reply Box Is an Answer
-On a card with several questions a line in the reply box that begins with the number of an open question SHALL show on that question at once, and SHALL let go of a button that was chosen there. The buttons of that question SHALL take no press while the line stands. Without the line the button SHALL NOT come back by itself. A line SHALL go by the number that stands on the question, and SHALL NOT go by the place of a question that shows none. A number elsewhere in a line, a number that two questions share, and any number on a card with one question SHALL be plain text.
+On a card with several questions a line in the reply box that begins with the number of an open question SHALL show on that question at once, and SHALL let go of a button that was chosen there. The buttons of that question SHALL take no press while the line stands. Without the line the button SHALL NOT come back by itself. A line SHALL go by the number that stands on the question, and SHALL NOT go by the place of a question that shows none. A number elsewhere in a line, a number that two questions share, and any number on a card with one question SHALL be plain text. Where Dusk writes an answer to a question that has no number of its own, the agent's words SHALL name it, and Dusk on another computer SHALL count that line for the same question.
 
 #### Scenario: Typed instead of pressed
 - **WHEN** "Approve default" is chosen on question 2 and the person writes "2. the matt one"
@@ -107,6 +120,11 @@ On a card with several questions a line in the reply box that begins with the nu
 - **WHEN** a card shows the questions 4 and 5, and the person writes "5. blue"
 - **THEN** question 5 says "In your message: “blue”"
 - **AND** "2. blue" is plain text, although the card has a second question
+
+#### Scenario: Questions without numbers on another computer
+- **WHEN** a plan has read that an agent asks two things without numbers, and the person answers both at one Send
+- **THEN** each line begins with the words of the agent, such as "On “Which colour for the door?”: the blue one"
+- **AND** Dusk on another computer closes both questions with those lines
 
 ### Requirement: What the Agent Settled Is Told in Its Name
 A question that later words of the agent settle SHALL fold, SHALL show those words as the agent's own, and SHALL say "Settled" and not "Answered", because the person answered nothing. The person SHALL still be able to answer it.

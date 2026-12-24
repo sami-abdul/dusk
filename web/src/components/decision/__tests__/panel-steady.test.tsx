@@ -1,7 +1,7 @@
 import { act, useState, type ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { card as cardOf, installSessionStorage } from '@/components/composer/__tests__/card-harness';
-import { findAll, hasAttr, mount, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { byAttr, findAll, hasAttr, mount, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { clearAllScopedDrafts } from '@/lib/draft-store';
 import type { NeedsOperatorItem } from '@/lib/types';
 import { DecisionPanel, type DecisionPanelProps } from '../DecisionPanel';
@@ -45,6 +45,7 @@ async function questions(items: NeedsOperatorItem[], props: Partial<DecisionPane
   return {
     row, look,
     settle: (answers: Record<number, object>) => { card = after(answers); return look(); },
+    allButton: () => byAttr(panel.view(), 'onAction') as unknown as { onAction: () => Promise<void>; disabled: boolean; errorLabel: string },
     /** What the button for all defaults does, or null where there is none. */
     all: () => (hasAttr(panel.view(), 'data-approve-defaults') ? 'sends' : hasAttr(panel.view(), 'data-safe-defaults') ? 'chooses' : null),
   };
@@ -91,6 +92,26 @@ describe('while somebody is at the questions', () => {
     hand.isThere = false;
     await three.look();
     expect(three.all()).toBe('sends');
+  });
+
+  it('the button for all defaults takes no press that would take something else along, also after one that was not sent', async () => {
+    const props = { hasNote: false, onSendSelections: vi.fn(async (): Promise<string | undefined> => 'Not sent') };
+    const { settle, look, all, allButton } = await questions([item('Which colour?'), item('Which finish?'), item('Which day?')], props);
+    hand.isThere = true;
+    await settle({ 0: settled() });
+    await act(async () => { await allButton().onAction().catch(() => undefined); });
+    expect(allButton()).toMatchObject({ errorLabel: 'Not sent', disabled: false });
+    props.hasNote = true;
+    await look();
+    expect([all(), allButton().disabled]).toEqual(['sends', true]);
+    // Once it is out, the button says so, and nothing lies over its words.
+    props.hasNote = false;
+    props.onSendSelections.mockResolvedValue(undefined);
+    await look();
+    await act(async () => allButton().onAction());
+    props.hasNote = true;
+    await look();
+    expect(allButton().disabled).toBe(false);
   });
 });
 

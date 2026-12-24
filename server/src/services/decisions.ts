@@ -189,8 +189,9 @@ export function isDecisionItemSensitive(
   return classified.kind === 'auth_grant' || classified.kind === 'outbound_draft';
 }
 
-/** Agents ask for a merge all day, and another one takes it back. One that goes live counts like anything that does. */
-const withoutMerges = (text: string): string => text.replace(/\bmerg(?:e|es|ed|ing)\b(?!.{0,40}\b(?:prod|production|live|release)\b)/gi, 'take');
+/** Agents ask for a merge all day, and another one takes it back. One in an ask that names what is live counts like anything that goes there. */
+const withoutMerges = (text: string): string => text.replace(/\bmerg(?:e|es|ed|ing)\b/gi, 'take');
+const NAMES_LIVE = /\b(?:prod|production|live|releas(?:e[sd]?|ing))\b/i;
 
 /**
  * Whether the default of an item that no plan has read, or else a yes to it, may reach somebody or cannot be taken back, as far
@@ -198,7 +199,9 @@ const withoutMerges = (text: string): string => text.replace(/\bmerg(?:e|es|ed|i
  */
 export function wordsAskOnceMore({ ask, context, defaultAction, hasDefault }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'hasDefault'>): boolean {
   const does = (hasDefault && proposedDefaultAction(defaultAction)) || PLAIN_ANSWERS.yes;
-  return !classifyDefaultAction(withoutMerges(does), withoutMerges(`${ask} ${context ?? ''}`)).reversible;
+  const asked = `${ask} ${context ?? ''}`;
+  const said = NAMES_LIVE.test(`${does} ${asked}`) ? (text: string) => text : withoutMerges;
+  return !classifyDefaultAction(said(does), said(asked)).reversible;
 }
 
 // Keep the original item indices for subsequent decisions and stale-ask checks.

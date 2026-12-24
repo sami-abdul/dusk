@@ -172,12 +172,15 @@ export function DecisionPanel({
   // Whoever answers already is not made to wait.
   const reads = planReads && !rows.some(inWork);
 
+  /** What the reply box holds for a question. It is the answer to it, so no button there counts beside it. */
+  const lines = useMemo(() => linesFor(rows, draft), [rows, draft]);
+
   /** What only an earlier message asks for is one line, until it is opened, worked on, or all that is left. */
   const [unfolded, setUnfolded] = useState(false);
   const earlier = rows.filter((row) => row.askedBefore);
   const openEarlier = pending.filter((row) => row.askedBefore);
   const earlierLeft = waits ? stable.current.earlierLeft : openEarlier.length === pending.length;
-  const earlierStays = earlierLeft || openEarlier.some(inWork);
+  const earlierStays = earlierLeft || openEarlier.some((row) => inWork(row) || lines.has(row.index));
   const showsEarlier = unfolded || earlierStays;
   const inView = useMemo(() => (showsEarlier ? pending : pending.filter((row) => !row.askedBefore)), [pending, showsEarlier]);
   const lone = inView.length === 1 ? inView[0] : null;
@@ -190,8 +193,6 @@ export function DecisionPanel({
   const written = inView.some((row) => holdsWork(draft.rows[String(row.index)]));
   // What stands in the composer would go out with any answer, so nothing goes at one press then: Send shows all of it first.
   const composerDirty = hasNote || fileCount > 0 || lane !== null;
-  /** What the reply box holds for a question. It is the answer to it, so no button there counts beside it. */
-  const lines = useMemo(() => linesFor(rows, draft), [rows, draft]);
   const safeUnset = useMemo(
     () => (reads ? [] : safeDefaultRows(inView, draft).filter(({ index }) => !(draft.rows[String(index)] ?? EMPTY_ROW).choice && !lines.has(index))),
     [inView, draft, reads, lines]
@@ -347,6 +348,8 @@ export function DecisionPanel({
     setLast({ key, stands: stands ?? 'Sent', turn });
     if (stands) throw new Error(stands);
   };
+  /** The button for every default is at work or done, and says so. It takes no press then. */
+  const saysOfAll = atOnce === ALL || (stood?.key === ALL && stood.stands === 'Sent');
   const takeDefaults = () => sendNow(ALL, inView.map((row) => selectionFor(row, defaultPress(row)!, draft)));
 
   const [{ reading: asked, sensitive }] = rows;
@@ -484,7 +487,7 @@ export function DecisionPanel({
           <div data-approve-defaults className="ml-auto max-w-full shrink-0">
             <GlassActionButton
               size={phone ? 'lg' : touch ? 'md' : 'sm'}
-              disabled={atOnce !== ALL && stood?.key !== ALL && (disabled || busy || staleRows.length > 0 || !sendsAll)}
+              disabled={!saysOfAll && (disabled || busy || staleRows.length > 0 || !sendsAll)}
               resetKey={turn}
               pendingLabel="Sending"
               successLabel="Sent"

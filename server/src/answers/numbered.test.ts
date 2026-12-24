@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { doneAnswerText } from '@dusk/shared/decision-policy';
+import { itemPrefix } from '@dusk/shared/decisions';
 import { movesAway } from '@dusk/shared/moves';
 import type { NeedsOperatorItem } from '../types.js';
 import { numberedAnswers } from './numbered.js';
@@ -136,10 +137,29 @@ describe('Lines with the numbers of the items', () => {
     for (const text of ['3. matt', '2. matt', '1. blue\n3. matt']) expect(read(text, asked)).toBeNull();
   });
 
+  const readAs = (ask: string, number: number | null, more: object = {}) => ({ ...item(ask), reading: {
+    kind: 'ask' as const, number, oneOfSeveral: true, about: '', quote: ask, open: true, answers: [], default: null, brings: [], missing: null, priority: 'normal' as const, ...more,
+  } });
+
+  it('goes by the words of the agent where an answer names its item by them, as Dusk writes it for one without a number of its own', () => {
+    const [COLOUR, DAY] = ['Which "main" colour should the hall get, now that the old paint is off and the new one is on its way to the shop?', 'Which day for the workshop?'];
+    const there = [readAs('The colour of the hall', null, { quote: COLOUR }), readAs('The day', null, { quote: DAY }), readAs('The seats', 3, { sharesNumber: true, quote: 'How many?', nth: 2 })];
+    const names = there.map((one, index) => itemPrefix(one, index, true));
+    expect(names[0]).toMatch(/^On “Which 'main' colour should the hall get, .*\.\.\.”: $/);
+    expect(names.slice(1)).toEqual(['On “Which day for the workshop?”: ', '3, “How many?” (2): ']);
+    const text = `${names[0]}Not now, I come back to this on Tuesday 29 December. Do not act on this yet.\n${names[1]}Tuesday\n${names[2]}12`;
+    const at = '2026-12-24T18:11:00.000Z';
+    const said = { settled: new Map([[1, 'Tuesday'], [2, '12']]), moved: new Map([[0, { words: '', day: '2026-12-29', time: null }]]), leftOpen: [0], held: [0], isWhole: true };
+    expect(numberedAnswers(card(there), text, at)).toEqual(said);
+    // The rules read the same words on a computer without a plan.
+    const rules = card([item(COLOUR), item(DAY), { ...item('How many?'), itemNumber: 3 }]);
+    expect(numberedAnswers(rules, text, at)).toEqual(said);
+    // Nobody can tell which of two it is for, or it is for none here.
+    for (const items of [[item(DAY), item(DAY)], [item(COLOUR), item('Which finish?')], [item(DAY.toUpperCase())]]) expect(numberedAnswers(card(items), `${names[1]}Tuesday`, at)).toBeNull();
+    expect(numberedAnswers(card([{ ...item('How many?'), itemNumber: 2 }, item(DAY)]), `${names[2]}12`, at)).toBeNull();
+  });
+
   it('goes by the numbers in the message where a plan has read it, also when an item has none there', () => {
-    const readAs = (ask: string, number: number | null) => ({ ...item(ask), reading: {
-      kind: 'ask' as const, number, oneOfSeveral: true, about: '', quote: ask, open: true, answers: [], default: null, brings: [], missing: null, priority: 'normal' as const,
-    } });
     const asked = card([readAs('Which finish?', 2), readAs('How many seats?', 3)]);
     expect(read('2. matt\n3. 12', asked)).toEqual({ isWhole: true, 1: 'matt', 2: '12' });
     expect(read('1. matt', asked)).toBeNull();

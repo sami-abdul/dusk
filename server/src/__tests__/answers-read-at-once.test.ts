@@ -285,6 +285,26 @@ describe('An item that the person moves to another day', () => {
     expect(reads.asked).toHaveLength(0);
   });
 
+  it('loses the day of the button when its message leaves the queue of T3 before the agent has it, unless a later press gave the same, and has it once more when the agent gets it', async () => {
+    const { t3, inbox, press, now, days } = await laptop(DUE);
+    const state = () => now().metadata.answeredDecisions as StoredAnsweredDecisionsState | undefined;
+    const holds = () => press(0, 'hold', 0, { until: TUESDAY, expectedPriorAnsweredAt: state()?.revisions?.[0] ?? null });
+    const gone = (place: number) => inbox.answers.gone('thread-1', t3.answerIds()[place]);
+    expect(await holds()).toMatchObject({ status: 200 });
+    expect([days(), Object.keys(state()!.held!)]).toEqual([[TUESDAY, null, null], ['0']]);
+    gone(0);
+    // The agent has heard of no "Not now", so the card does not say so either.
+    expect([days(), Object.keys(state()!.held ?? {})]).toEqual([[null, null, null], []]);
+    // It went from the queue into the run that was under way.
+    inbox.answers.reached('thread-1', [t3.answerIds()[0]]);
+    expect(days()).toEqual([TUESDAY, null, null]);
+    expect(await holds()).toMatchObject({ status: 200 });
+    gone(0);
+    expect(days()).toEqual([TUESDAY, null, null]);
+    gone(1);
+    expect(days()).toEqual([null, null, null]);
+  });
+
   it('stays as it was for a day that is over or that no calendar has, and for words that nobody wrote', async () => {
     const { reads, reply, days, now, shown } = await laptop(DUE);
     for (const move of [{ words: 'move the first one', day: dayIn(-1) }, { words: 'move the first one', day: '2027-02-31' }, { words: 'move the first one', day: '' },

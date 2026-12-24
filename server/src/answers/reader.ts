@@ -1259,12 +1259,25 @@ export class AnswerReader {
     if (after) this.deps.store.movedByHand([card.id], after);
   }
 
+  /**
+   * Whether an item has its day from this message. A day from the button "Not now" does not name its message, and what was read of that one
+   * does. Another message that the agent has can have given it the same day.
+   */
+  private isDayOf(messageId: string, card: InboxCard, index: number, { messageId: from, day }: MovedDecision): boolean {
+    if (from !== null) return from === messageId;
+    const mark = itemsOf(card)[index]?.mark ?? '';
+    const gave = this.readings.ofAsk(card.threadId!, card.askMessageId ?? '').filter(({ items }) => items[mark]?.settled === 'moved' && items[mark].day === day);
+    return gave.some((one) => one.messageId === messageId) && !gave.some((one) => one.messageId !== messageId && one.state === 'read');
+  }
+
   /** Takes what one message settled off a card. Returns whether it had settled something there. */
   private withdraw(card: InboxCard, messageId: string, opens: boolean): boolean {
     const { store } = this.deps;
     const before = extractDecisionProgress(card);
-    const days = Object.keys(before.moved ?? {}).filter((index) => before.moved![index].messageId === messageId);
+    const days = Object.keys(before.moved ?? {}).filter((index) => this.isDayOf(messageId, card, Number(index), before.moved![index]));
     const progress = withoutDays(before, days) as typeof before;
+    // The agent heard no "Not now" either
+    for (const index of days) if (before.moved![index].messageId === null) delete progress.held?.[index];
     const mine = Object.keys(progress.items).filter((index) => progress.items[index].by === 'words' && progress.items[index].said === messageId);
     const { closedByWords: by, ...metadata } = card.metadata;
     const last = closedByWords(card)?.said;

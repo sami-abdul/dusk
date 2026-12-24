@@ -30,6 +30,7 @@ import {
   withNote,
   withoutAgain,
   withoutSent,
+  withOpenTexts,
   type RowDraft,
   type RowModel,
 } from './logic';
@@ -98,7 +99,7 @@ export function useDecisionDraft(card: InboxCard | null) {
   useLayoutEffect(() => {
     const before = rowsBefore.current;
     rowsBefore.current = rows;
-    setDraft((current) => openedByWords(current, before, rows));
+    setDraft((current) => withOpenTexts(openedByWords(current, before, rows), rows));
   }, [rows]);
   useLayoutEffect(() => setDraft((current) => withLinesFirst(rows, current)), [rows, draft]);
   const shown = useRef(card);

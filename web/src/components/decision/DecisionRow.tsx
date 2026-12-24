@@ -1,4 +1,4 @@
-import { forwardRef, Fragment, useEffect, useRef, useState } from 'react';
+import { forwardRef, Fragment, useLayoutEffect, useRef, useState } from 'react';
 import { CalendarClock, Check, Clock, RotateCcw } from 'lucide-react';
 import { LONGEST_BROUGHT } from '@dusk/shared';
 import { plainWords } from '@dusk/shared/markdown';
@@ -129,7 +129,11 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   },
   ref
 ) {
-  const [opened, setOpened] = useState(false);
+  const hasChange = draft.changed !== undefined;
+  /** The text for somebody is open, to be changed before it is sent. One that the person changed is so from the start, unless they put the question off. */
+  const [opened, setOpened] = useState(hasChange && !row.moved && !row.heldAt);
+  /** They opened it with a press, so the caret goes into it. */
+  const byHand = useRef(false);
   const { field: dayField, wants: wantsDay, onButtonFocus } = useDayField();
   /** The button that takes the focus back once what it opened is closed again. */
   const back = useRef<string | null>(null);
@@ -138,10 +142,18 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
     back.current = null;
     el.focus();
   };
-  /** Another answer or "Not now" is picked, here or by a key. It takes the place of the open text, which stays as it was changed. */
-  const isElse = asksUntil !== null || (draft.choice !== null && !chosenPress(row, draft)?.sent);
-  useEffect(() => {
-    if (!pending || isElse) setOpened(false);
+  const sent = row.presses.find((press) => press.sent);
+  /** Another answer or "Not now" is picked, or on its way, here or by a key. It takes the place of the open text, which stays as it was changed. */
+  const isElse = going !== null ? !sent || going !== answerKey(sent) : draft.choice !== null && !chosenPress(row, draft)?.sent;
+  useLayoutEffect(() => {
+    if (hasChange) setOpened((now) => now || !(row.moved || row.heldAt));
+    // Only a change that comes back opens it, such as one that did not go out
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasChange]);
+  useLayoutEffect(() => {
+    if (pending && !isElse) return;
+    byHand.current = false;
+    setOpened(false);
   }, [pending, isElse]);
   const { reading } = row;
   const number = multi && row.numbered ? row.number : null;
@@ -223,10 +235,8 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   const shut = disabled || busy || line !== undefined;
   const answers = row.presses.filter(({ offered }) => offered !== 'missing');
   const asksForMissing = row.presses.find(({ offered }) => offered === 'missing');
-  const sent = answers.find((press) => press.sent);
   const message = sent && reading?.brings.find(({ what }) => what === 'message');
-  /** The text for somebody is open, to be changed before it is sent. */
-  const editing = Boolean(message) && !reads && (opened || (draft.changed !== undefined && !isElse));
+  const editing = Boolean(message) && !reads && opened && asksUntil === null;
   const text = draft.changed ?? message?.text ?? '';
 
   const small = cn('[overflow-wrap:anywhere]', roomy ? 'text-[13.5px] leading-[19px]' : 'text-[12.5px] leading-[18px]');
@@ -347,7 +357,12 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
         </div>
 
         <div className={under}>
-          {reading?.brings.map((thing, place) => (editing && thing === message ? null : <BroughtBox key={place} thing={thing} roomy={roomy} onOpenComms={onOpenComms} />))}
+          {reading?.brings.map((thing, place) => {
+            if (editing && thing === message) return null;
+            // A change that was put away with the question is still what "Done" tells
+            const shown = thing === message && draft.changed?.trim() ? { ...thing, text: draft.changed, writtenAt: null } : thing;
+            return <BroughtBox key={place} thing={shown} roomy={roomy} onOpenComms={onOpenComms} />;
+          })}
           {editing && message && (
             <>
               <GrowingInput
@@ -355,7 +370,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                 value={text}
                 max={360}
                 maxLength={LONGEST_BROUGHT + 2000}
-                autoFocus={opened}
+                autoFocus={byHand.current}
                 disabled={disabled || busy}
                 aria-label={message.to ? `The text for ${message.to}` : 'The text to send'}
                 className="px-3 py-2 text-[13.5px] leading-[21px]"
@@ -397,6 +412,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                 disabled={disabled || busy}
                 onClick={() => {
                   back.current = 'change';
+                  byHand.current = false;
                   setOpened(false);
                   onChanged(undefined);
                 }}
@@ -410,7 +426,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               {answers.map((press) => (press === sent && message ? (
                 <Fragment key={answerKey(press)}>
                   {button(press, press.label)}
-                  <RowButton roomy={roomy} variant="tertiary" data-change-text disabled={disabled || busy} onClick={() => setOpened(true)} ref={takesFocus('change')}>
+                  <RowButton roomy={roomy} variant="tertiary" data-change-text disabled={disabled || busy} onClick={() => { byHand.current = true; setOpened(true); }} ref={takesFocus('change')}>
                     Change the text
                   </RowButton>
                 </Fragment>

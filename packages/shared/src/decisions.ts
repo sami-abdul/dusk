@@ -341,6 +341,20 @@ export function itemPrefix(
   return `${number === null ? 'On' : `${number},`} “${startOf(reading!.quote)}”${reading!.nth ? ` (${reading!.nth})` : ''}: `;
 }
 
+/** An answer that names its item by the agent's own words, as `itemPrefix` writes it: `On “…”: ` or `2, “…” (1): `. */
+const QUOTED_LINE = /^(?:On|(\d{1,3}),) “([^”]+)”(?: \((\d+)\))?: (\S.*)$/;
+
+/** Which item such a line is for, and what it says of it. Null when it names none of them, or more than one. */
+export function quotedAnswer(items: readonly Pick<NeedsOperatorItem, 'ask' | 'itemNumber' | 'reading'>[], line: string): { index: number; words: string } | null {
+  const [, number, quote, nth, words] = QUOTED_LINE.exec(line) ?? [];
+  const named = items.flatMap((item, index) => {
+    const { ask, reading } = item;
+    if (!quote || startOf(reading?.quote ?? ask) !== quote || (number && shownNumber(item, index) !== Number(number))) return [];
+    return nth && reading?.nth && reading.nth !== Number(nth) ? [] : [{ index, words }];
+  });
+  return named.length === 1 ? named[0] : null;
+}
+
 /** What an `offered` answer says to the agent, without the name of its item. Null when the item has no such answer. */
 export function offeredWords(
   { reading }: Pick<NeedsOperatorItem, 'reading'>,

@@ -39,6 +39,7 @@ import {
   storedDraft,
   willResolve,
   withoutSent,
+  withOpenTexts,
   type DecisionDraft,
 } from '../logic';
 
@@ -1034,8 +1035,9 @@ describe('a question that the plan read', () => {
     const draft: DecisionDraft = { ...emptyDraft('msg_1'), note: 'thanks', rows: {
       0: { ...chosenAs(rows[0].presses[0]), text: '' }, 1: { ...chosenAs(rows[1].presses[0]), text: '', changed: 'We take both.' },
     } };
-    expect(withoutSent(draft, [{ index: 0 }], 'msg_1')).toEqual({ ...emptyDraft('msg_1'), rows: { 1: draft.rows[1] } });
-    expect(isDraftEmpty(withoutSent(draft, [{ index: 0 }, { index: 1 }], 'msg_1'))).toBe(true);
+    const [yes, done] = [0, 1].map((index) => selectionFor(rows[index], rows[index].presses[0], draft));
+    expect(withoutSent(draft, [yes], 'msg_1')).toEqual({ ...emptyDraft('msg_1'), rows: { 1: draft.rows[1] } });
+    expect(isDraftEmpty(withoutSent(draft, [yes, done], 'msg_1'))).toBe(true);
     expect(parseStoredDraft(storedDraft(draft, items), 'msg_1').rows[1]).toMatchObject({ choice: 'offered', offered: 0, says: SENT.says, changed: 'We take both.' });
 
     const refused = (now: NeedsOperatorItem[], id: string) => reconcileDecisionDraftAfterConflict({
@@ -1059,13 +1061,41 @@ describe('a question that the plan read', () => {
     expect([later(items), later([items[0], read('Send Nora the text', { number: null })])]).toEqual(['4. We take both.', 'We take both.']);
   });
 
+  it('keeps a text that the person changed while its question stays open, also after "Not now", and "Done" then takes it along', () => {
+    const items = [read('Rename it?', { answers: [{ label: 'Yes', says: 'Yes.', ...ANSWERS }] }), read('Send Nora the text', { answers: [SENT, { label: 'Skip it', says: 'skip it', ...ANSWERS }], brings: [TEXT] })];
+    const rows = rowsOf(items);
+    const draft: DecisionDraft = { ...emptyDraft('msg_1'), rows: {
+      1: { choice: 'hold', until: '2026-12-29', text: '', changed: 'We take both.', baseAnsweredAt: null, baseAsk: 'Send Nora the text', baseContext: '' },
+    } };
+    const left = withoutSent(draft, [selectionFor(rows[1], { choice: 'hold', until: '2026-12-29' }, draft)], 'msg_1');
+    expect(left.rows).toEqual({ 1: { choice: null, text: '', changed: 'We take both.', baseAnsweredAt: null, baseAsk: 'Send Nora the text', baseContext: '' } });
+    // The question is over with any other answer, and so is its text.
+    expect(isDraftEmpty(withoutSent(draft, [selectionFor(rows[1], rows[1].presses[1], draft)], 'msg_1'))).toBe(true);
+
+    // The question has another time now, by the person's own press.
+    const at = '2026-12-24T19:00:00.000Z';
+    const [, held] = buildRowModels(card(items, { askReading: { id: 'reading-1', title: '', needsYou: true, by: 'Plan', at: '' },
+      metadata: { answeredDecisions: { askMessageId: 'msg_1', items: {}, revisions: { 1: at }, held: { 1: at } } } }));
+    expect([held.heldAt, rowDraftStaleReason(held, left.rows[1], false)]).toEqual([at, 'revision']);
+    const now = withOpenTexts(left, [held]);
+    expect(rowDraftStaleReason(held, now.rows[1], false)).toBeNull();
+    expect(selectionFor(held, held.presses[0], now)).toMatchObject({ offered: 0, overrideText: 'We take both.', expectedPriorAnsweredAt: at });
+    expect(withOpenTexts(now, [held])).toBe(now);
+    // What is chosen, or answered in another window, has to be looked at.
+    const chosen = { ...left, rows: { 1: { ...left.rows[1], ...chosenAs(held.presses[0]) } } };
+    expect(withOpenTexts(chosen, [held])).toBe(chosen);
+    const answered = { ...held, answered: { choice: 'override' as const, text: 'No.', answeredAt: at } };
+    expect(withOpenTexts(left, [answered])).toBe(left);
+  });
+
   it('says the time of the agent beside the own one, only where the two clocks differ', () => {
     const at = new Date(2026, 11, 24, 20, 30).toISOString();
     const said = (deadlinePkt: string) => agentsTime({ deadline: { deadlineAt: at, deadlinePkt } });
     expect(['18:30 Istanbul', 'today 18:30 in Istanbul', '6:30 pm New York time', '18:30 PKT', '18:30 Amsterdam', 'Friday 7pm'].map(said)).toEqual([
       '18:30 in Istanbul', '18:30 in Istanbul', '6:30 pm in New York', '18:30 PKT', '18:30 in Amsterdam', 'Friday 7pm',
     ]);
-    expect(['20:30 PKT', '8:30 pm', 'Friday', '24 Dec'].map(said)).toEqual([null, null, null, null]);
+    // The last one is written by Dusk, where the rules cannot read the words of the agent.
+    expect(['20:30 PKT', '8:30 pm', 'Friday', '24 Dec', '2026-12-24 18:30'].map(said)).toEqual([null, null, null, null, null]);
     // The words of the agent name the time that it had before somebody moved it.
     const moved = (day: string | null) => agentsTime({ deadline: { deadlineAt: at, deadlinePkt: '18:30 Istanbul', needed: { day: '2026-12-29', at: day, is: 'by', quote: '', messageId: null, saidBy: 'person' } } });
     expect([moved(at), moved(null), moved('2026-12-29T09:00:00.000Z')]).toEqual(['18:30 in Istanbul', null, null]);

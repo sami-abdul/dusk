@@ -47,13 +47,22 @@ async function questions(card: InboxCard, extra: Partial<DecisionPanelProps> = {
   type Drawn = { render: (props: ComponentProps<typeof DecisionRow>, ref: Ref<HTMLDivElement>) => ReactNode };
   /** One row of them, to press in. */
   const row = (index: number) => mount(() => (DecisionRow as unknown as Drawn).render(rowProps(index), null));
+  /** One that goes on while the panel changes, as on the page. `look` draws it again. */
+  const lasting = async (index: number) => {
+    let again!: (count: (before: number) => number) => void;
+    const shown = await mount(() => {
+      [, again] = useState(0);
+      return (DecisionRow as unknown as Drawn).render(rowProps(index), null);
+    });
+    return { look: async () => { await act(async () => again((count) => count + 1)); return shown; } };
+  };
   /** Presses a button of a row by its name. */
   const press = async (index: number, name: string) => click(byAttr((await row(index)).view(), 'data-choice-button', name));
   /** The menu of "Not now" on a row, or the field for a day of one's own. */
   const part = async <Of extends typeof NotNowMenu | typeof DayField>(index: number, of: Of) =>
     findAll((await row(index)).view(), (el) => el.type === of)[0]?.props as unknown as ComponentProps<Of>;
   const putOff = async (index: number, until: string | null = null) => { const { onPick } = await part(index, NotNowMenu); await act(async () => onPick(until)); };
-  return { panel, row, press, part, putOff, rowProps, sent, onSend, state: () => state, selections: () => state.selections };
+  return { panel, row, lasting, press, part, putOff, rowProps, sent, onSend, state: () => state, selections: () => state.selections };
 }
 
 beforeEach(() => void installSessionStorage());
@@ -297,6 +306,18 @@ describe('several questions', () => {
     expect([some.sent.mock.calls, some.selections().map(({ offered }) => offered)]).toEqual([[], ['default', 'default']]);
   });
 
+  it('opens what an earlier message asks for while the reply box has a line with its number', async () => {
+    const earlier = read('Which day for the workshop?', { number: 3, open: true }, { askedBefore: { messageId: 'msg_0', at: null } });
+    const { panel, row, state } = await questions(asked([REVIEW, earlier]), { hasNote: true });
+    const rows = () => findAll(panel.view(), (el) => el.type === DecisionRow).length;
+    expect(rows()).toBe(1);
+    await act(async () => state().setNote('3. Tuesday'));
+    expect(rows()).toBe(2);
+    expect((await row(1)).markup()).toMatch(/data-in-message[^>]*>.*In your message:<\/span> “Tuesday”/);
+    await act(async () => state().setNote('3'));
+    expect(rows()).toBe(1);
+  });
+
   it('folds what only an earlier message asks for into one line, until nothing else is left', async () => {
     const earlier = { ...SEND, askedBefore: { messageId: 'msg_0', at: null } };
     const { panel, press, sent } = await questions(asked([REVIEW, earlier]));
@@ -308,6 +329,7 @@ describe('several questions', () => {
     await click(findAll(byAttr(panel.view(), 'data-asked-before').children, (el) => el.type === 'button')[0].props);
     expect(findAll(panel.view(), (el) => el.type === DecisionRow)).toHaveLength(2);
     await unmountAll();
+    clearAllScopedDrafts();
     const left = await questions(asked([earlier]));
     expect(byAttr(left.panel.view(), 'data-asked-before')['data-asked-before']).toBe('open');
   });
@@ -357,6 +379,28 @@ describe('what a question brings', () => {
     expect(byAttr(shown.view(), 'data-changed-text').value).toBe('We take both.');
     await press(0, 'offered:0');
     expect([await isOpen(), state().selections]).toMatchObject([true, [{ choice: 'offered', offered: 0, overrideText: 'We take both.' }]]);
+  });
+
+  it('has the changed text in its box after "Not now", closed, and "Done" takes it along later', async () => {
+    const { lasting, rowProps, putOff, sent, state } = await questions(asked([SEND]));
+    const { look } = await lasting(0);
+    const isOpen = async () => hasAttr((await look()).view(), 'data-changed-text');
+    await act(async () => state().setChanged(0, 'We take both.'));
+    expect(await isOpen()).toBe(true);
+    await act(async () => rowProps(0).onAsksUntil!('menu'));
+    let arrives!: () => void;
+    sent.mockImplementationOnce(() => new Promise((resolve) => { arrives = () => resolve(undefined); }));
+    await putOff(0, '2026-12-29');
+    expect([await isOpen(), sent.mock.calls[0][0]]).toMatchObject([false, [{ choice: 'hold', until: '2026-12-29' }]]);
+    // The reply box is empty once the message set out.
+    await act(async () => { state().clear(sent.mock.calls[0][0]); arrives(); });
+    expect([await isOpen(), state().draft.rows[0]]).toMatchObject([false, { choice: null, changed: 'We take both.' }]);
+    const words = (await look()).markup();
+    expect([words.includes('We take both.'), words.includes(TEXT.text), words.includes('Change the text')]).toEqual([true, false, true]);
+    await unmountAll();
+    const later = await questions(asked([SEND]));
+    await later.press(0, 'offered:0');
+    expect(later.sent.mock.calls[0][0]).toMatchObject([{ offered: 0, overrideText: 'We take both.' }]);
   });
 
   it('has the words of the agent beside a sentence that shares none of them', async () => {

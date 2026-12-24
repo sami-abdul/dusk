@@ -534,6 +534,8 @@ export function rowDue(row: Pick<RowModel, 'deadline'>, nowMs = Date.now(), time
 export function agentsTime({ deadline: { deadlineAt, deadlinePkt, needed } }: Pick<RowModel, 'deadline'>): string | null {
   // Another moment counts by now, and those words name the old one.
   if (needed && Date.parse(needed.at ?? '') !== Date.parse(deadlineAt ?? '')) return null;
+  // Dusk writes a day and a clock itself where it cannot use the words of the agent.
+  if (/^\d{4}-\d{2}-\d{2}\b/.test(deadlinePkt ?? '')) return null;
   const clock = deadlinePkt?.match(/\b(\d{1,2}):(\d{2})(?:\s*([ap])\.?m\b)?|\b(\d{1,2})\s*([ap])\.?m\b/i);
   if (!clock || !deadlineAt) return null;
   const half = (clock[3] ?? clock[5])?.toLowerCase();
@@ -659,6 +661,19 @@ export function openedByWords(draft: DecisionDraft, before: RowModel[], now: Row
     else delete rows[row.index];
   }
   return { ...draft, rows, reopened: draft.reopened.filter((index) => !opened.some((row) => row.index === index)) };
+}
+
+/**
+ * The draft where a text for somebody goes along with its open question, as the person changed it. Nothing is chosen for that yet, so a
+ * "Not now" to it, here or in another window, is no reason to look at it again.
+ */
+export function withOpenTexts(draft: DecisionDraft, rows: RowModel[]): DecisionDraft {
+  const behind = rows.filter((row) => {
+    const { changed, choice, text, baseAnsweredAt = null } = draft.rows[row.index] ?? EMPTY_ROW;
+    return changed !== undefined && choice === null && text.trim() === '' && row.answered === null && baseAnsweredAt !== rowRevision(row);
+  });
+  if (behind.length === 0) return draft;
+  return { ...draft, rows: { ...draft.rows, ...Object.fromEntries(behind.map((row) => [row.index, { ...draft.rows[row.index], baseAnsweredAt: rowRevision(row) }])) } };
 }
 
 export function pendingRows(rows: RowModel[], draft: DecisionDraft): RowModel[] {
@@ -1334,12 +1349,16 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
 }
 
 /**
- * What stays of a draft once a message set out. A text for somebody that the person changed, and that did not go along,
- * is still theirs. Without it "Done" would name the agent's text.
+ * What stays of a draft once a message set out. A text for somebody that the person changed, and that did not go along, is still
+ * theirs while its question is open, such as after "Not now". Without it "Done" would name the agent's text.
  */
-export function withoutSent(draft: DecisionDraft, sent: readonly Pick<DecisionSelection, 'index'>[], askMessageId: string | null): DecisionDraft {
-  const rows = Object.fromEntries(Object.entries(draft.rows)
-    .filter(([index, { changed }]) => changed !== undefined && !sent.some((one) => String(one.index) === index)));
+export function withoutSent(draft: DecisionDraft, sent: readonly DecisionSelection[], askMessageId: string | null): DecisionDraft {
+  const rows = Object.fromEntries(Object.entries(draft.rows).flatMap(([index, row]) => {
+    const answer = sent.find((one) => String(one.index) === index);
+    if (row.changed === undefined || (answer && !leavesItOpen(answer))) return [];
+    const { changed, baseAnsweredAt, baseAsk, baseContext } = row;
+    return [[index, answer ? { ...EMPTY_ROW, changed, baseAnsweredAt, baseAsk, baseContext } : row]];
+  }));
   return { ...emptyDraft(askMessageId), rows };
 }
 
