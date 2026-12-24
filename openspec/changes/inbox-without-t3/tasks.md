@@ -12,4 +12,4 @@
 ## 3. Checks
 
 - [x] 3.1 Tests for every state, which fail without the change
-- [ ] 3.2 In a browser without T3, with T3 that starts, stops and comes back, and with a machine asleep: three sizes, light and dark, keyboard only
+- [x] 3.2 In a browser without T3, with T3 that starts, stops and comes back, and with a machine asleep: three sizes, light and dark, keyboard only
