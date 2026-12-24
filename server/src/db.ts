@@ -443,8 +443,8 @@ export class Store {
         ask_message_id TEXT,
         client_request_id TEXT,
         resolve_on_echo INTEGER NOT NULL DEFAULT 0,
-        -- The thread still waits on its ask after this message, such as after a question back.
-        leaves_open INTEGER NOT NULL DEFAULT 0,
+        -- The ask of a paired link that still waits after this message, such as after a question back.
+        open_ask TEXT,
         created_at TEXT NOT NULL
       );
 
@@ -570,16 +570,14 @@ export class Store {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');
     }
     const drCols = this.db.prepare('PRAGMA table_info(dispatched_replies)').all() as { name: string }[];
-    for (const column of ['message_id', 'reply_id', 'ask_message_id', 'client_request_id']) {
+    for (const column of ['message_id', 'reply_id', 'ask_message_id', 'client_request_id', 'open_ask']) {
       if (!drCols.some((c) => c.name === column)) {
         this.db.exec(`ALTER TABLE dispatched_replies ADD COLUMN ${column} TEXT`);
       }
     }
 
-    for (const column of ['resolve_on_echo', 'leaves_open']) {
-      if (!drCols.some((c) => c.name === column)) {
-        this.db.exec(`ALTER TABLE dispatched_replies ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
-      }
+    if (!drCols.some((c) => c.name === 'resolve_on_echo')) {
+      this.db.exec('ALTER TABLE dispatched_replies ADD COLUMN resolve_on_echo INTEGER NOT NULL DEFAULT 0');
     }
 
     // Normalize legacy lowercase channel labels in comms_items
@@ -887,19 +885,27 @@ export class Store {
   }
 
   /**
-   * Notes, before a reply goes out, whether its ask still waits after it. To T3 every reply is a person's
-   * message, so a paired link would otherwise take a question back for the answer.
+   * Notes, before a reply goes out, the ask that still waits after it, or none. To T3 every reply is a
+   * person's message, so a paired link would otherwise take a question back for the answer.
    */
-  leavesAskOpen(id: string, open: boolean): void {
-    this.db.prepare('UPDATE dispatched_replies SET leaves_open = ? WHERE id = ?').run(open ? 1 : 0, id);
+  leavesAskOpen(id: string, askId: string | null): void {
+    this.db.prepare('UPDATE dispatched_replies SET open_ask = ? WHERE id = ?').run(askId, id);
   }
 
-  /** The IDs of the replies on a thread that left their ask open, newest first. */
-  repliesLeavingAskOpen(threadId: string): string[] {
-    return (this.db.prepare(
-      `SELECT message_id AS id FROM dispatched_replies WHERE thread_id = ? AND leaves_open = 1 AND message_id IS NOT NULL
-       ORDER BY created_at DESC, rowid DESC`
-    ).all(threadId) as { id: string }[]).map((row) => row.id);
+  /** The replies on a thread that left their ask open, newest first. */
+  repliesLeavingAskOpen(threadId: string): { id: string; askId: string }[] {
+    return this.db.prepare(
+      `SELECT message_id AS id, open_ask AS askId FROM dispatched_replies
+       WHERE thread_id = ? AND open_ask IS NOT NULL AND message_id IS NOT NULL ORDER BY created_at DESC, rowid DESC`
+    ).all(threadId) as { id: string; askId: string }[];
+  }
+
+  /** How many answers in a person's own words or choices an ask had. A default and a confirmed draft name their own request. */
+  repliesInOwnWords(cardId: string, askMessageId: string | null): number {
+    const row = this.db.prepare(
+      'SELECT COUNT(*) AS n FROM dispatched_replies WHERE card_id = ? AND ask_message_id IS ? AND client_request_id IS NOT reply_id'
+    ).get(cardId, askMessageId) as { n: number };
+    return row.n;
   }
 
   /** Records a message this server wrote into a T3 thread outside a card reply. */

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { extractValidAnsweredDecisions } from '../services/decisions.js';
-import { closedIn, emptyEvidence, inOrder, noteHuman, noteWindow, OUT_OF_SIGHT } from '../t3-host/asks.js';
+import { closedIn, emptyEvidence, inOrder, noteHuman, noteWindow, OUT_OF_SIGHT, type Aside } from '../t3-host/asks.js';
 import type { InboxCard } from '../types.js';
 import { at, cleanUp, command, fakeT3, later, NEEDS, pair, startInbox, type FakeT3, type Inbox } from './fixtures/one-thread.js';
 
@@ -136,6 +136,14 @@ describe('An answer to another machine is one message in its T3', () => {
     expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toEqual(['Use blue']);
     expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: 'Use blue' });
+  });
+
+  it('never asks for the same answer again when nothing names it', async () => {
+    const { t3, inbox } = await studio();
+    vi.spyOn(inbox.store, 'updateCardStatus').mockImplementation(() => { throw new Error('database or disk is full'); });
+    const failed = await send(inbox, cardOf(t3, inbox), 'reply', { message: 'Use blue' });
+    expect(failed).toMatchObject({ status: 500, mayHaveArrived: true });
+    expect(failed.repeat).toBeUndefined();
   });
 
   it('never says that other words were sent because they came under a known ID', async () => {
@@ -284,6 +292,21 @@ describe('The card of a linked machine', () => {
     expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
   });
 
+  it('closes with an answer given in T3 that nothing shows any more, also in a thread where something was once asked back', async () => {
+    const { t3, inbox } = await studio();
+    await answer(t3, inbox, 'What does the page look like now?');
+    const size = t3.agent(NEEDS('Pick a size'));
+    await inbox.shows('Pick a size');
+    await inbox.close();
+    t3.person('Large.');
+    t3.otherAgent('A note from the agent of another thread.');
+    t3.state.window = 3;
+    t3.goesOn(4);
+    const next = await startInbox(t3, { dbPath: inbox.dbPath });
+    await next.shows();
+    expect(cardOf(t3, next, size)).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
+  });
+
   it('stays open with what is left after one of three items is answered, whatever the agent writes next, and closes with the last', async () => {
     const { t3, inbox } = await studio({}, THREE);
     const card = cardOf(t3, inbox);
@@ -402,16 +425,20 @@ describe('A read of a thread that does not hold the ask', () => {
   const begin = said('begin', 1, 'person');
   const note = said('note', 14, 'another agent');
   const back = said('back', 12, 'person');
-  it.each<[string, string | null, ReturnType<typeof said>[], ReturnType<typeof held>?, string[]?]>([
+  const asked: Aside[] = [{ id: 'back', askId: 'ask' }];
+  const askedEarlier: Aside[] = [{ id: 'gone', askId: 'earlier' }];
+  it.each<[string, string | null, ReturnType<typeof said>[], ReturnType<typeof held>?, Aside[]?]>([
     ['waits while the agent was last sent something before it', null, [...newest, begin]],
     ['is answered by what a person wrote after it', 'answered_in_t3', [...newest, back]],
-    ['waits when that was a question back from here', null, [...newest, back], held(12), ['back']],
+    ['waits when that was a question back from here', null, [...newest, back], held(12), asked],
     ['waits when another agent wrote last and a person did only before it', null, [...newest, note], held(1)],
     ['is answered when another agent wrote last and a person did after it', 'answered_in_t3', [...newest, note], held(12)],
-    ['waits when another agent wrote last and the person asked back from here', null, [...newest, note], held(12, back), ['back']],
-    ['is answered when a person wrote in T3 after they had asked back from here', 'answered_in_t3', [...newest, note], held(13, back), ['back']],
+    ['waits when another agent wrote last and the person asked back from here', null, [...newest, note], held(12, back), asked],
+    ['is answered when a person wrote in T3 after they had asked back from here', 'answered_in_t3', [...newest, note], held(13, back), asked],
+    ['waits when all a person wrote is a question back to an earlier ask', null, [...newest, note], held(5), askedEarlier],
+    ['is answered by a person who wrote after it, whatever they asked back before', 'answered_in_t3', [...newest, note], held(12), askedEarlier],
     ['is out of sight when another agent wrote last and nobody says when a person did', OUT_OF_SIGHT, [...newest, note]],
-    ['is out of sight when Dusk does not hold the question back that was sent from here', OUT_OF_SIGHT, [...newest, note], held(12), ['back']],
+    ['is out of sight when Dusk does not hold the question back that was sent from here', OUT_OF_SIGHT, [...newest, note], held(12), asked],
     ['is out of sight when the read names nothing the agent was sent', OUT_OF_SIGHT, newest, held(1)],
   ])('%s', (_what, result, read, before, asides) => {
     expect(closedIn({ kind: 'closing', askId: 'ask', askAt: at(10) }, read, [], before, asides)).toBe(result);

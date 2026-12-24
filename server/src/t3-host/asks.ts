@@ -571,6 +571,14 @@ export interface ThreadEvidence {
   windowEnd: number | null;
   /** When a person last wrote in the thread, as T3's thread list reports it. */
   humanAt: number;
+  /** Our own messages there that answered nothing, the newest first. */
+  asides?: readonly Aside[];
+}
+
+/** A message from this inbox that left its ask open, such as a question back. To T3 it is a person's message like any other. */
+export interface Aside {
+  id: string;
+  askId: string;
 }
 
 export const MAX_MARKS = 200;
@@ -703,29 +711,25 @@ export function noteHuman(evidence: ThreadEvidence, at: string | null | undefine
 }
 
 /**
- * When a person last wrote after our own `asides`, as T3's list says: -Infinity when nobody did, and null
- * when that is not known. Every aside went out while nobody had answered its ask, so what a person wrote
- * before the newest one answers nothing. The list may name an aside before its message is here.
+ * When a person last wrote, as T3's list says, for an ask they may have answered with it. An aside went out
+ * while nobody had answered its ask, so that time says nothing when it is the newest aside's or an earlier one.
+ * The list names an aside before its message is here, and after it is out of sight: null, when it may be one to this ask.
  */
-function wroteSince({ marks, humanAt }: ThreadEvidence, asides: readonly string[]): number | null {
-  const newest = marks.find((m) => m.id === asides[0]);
-  if (humanAt === -Infinity || (asides.length && !newest)) return null;
-  return newest && humanAt <= newest.at ? -Infinity : humanAt;
+function wroteAt({ marks, humanAt, asides = [] }: ThreadEvidence, askId: string): number | null {
+  const newest = marks.find((m) => m.id === asides[0]?.id);
+  if (newest) return humanAt <= newest.at ? -Infinity : humanAt;
+  return asides.some((aside) => aside.askId === askId) ? null : humanAt;
 }
 
-/** Messages with those of ours that left their ask open counted as no answer. */
-export function notAnswers(marks: readonly MessageMark[], asides: readonly string[]): MessageMark[] {
-  const ours = new Set(asides);
+/** Messages with our own `asides` counted as no answer. */
+export function notAnswers(marks: readonly MessageMark[], asides: readonly Aside[]): MessageMark[] {
+  const ours = new Set(asides.map((aside) => aside.id));
   return marks.map((m) => (ours.has(m.id) ? { ...m, human: false } : m));
 }
 
-/**
- * What a thread shows once `asides` are left out: the messages from this inbox that left their ask open,
- * such as a question back, the newest first. To T3 they are a person's messages like any other.
- */
-export function withoutAsides(evidence: ThreadEvidence, asides: readonly string[]): ThreadEvidence {
-  if (!asides.length) return evidence;
-  return { ...evidence, marks: notAnswers(evidence.marks, asides), humanAt: wroteSince(evidence, asides) ?? -Infinity };
+/** What a thread shows with our own `asides` told from answers. */
+export function withAsides(evidence: ThreadEvidence, asides: readonly Aside[]): ThreadEvidence {
+  return asides.length ? { ...evidence, marks: notAnswers(evidence.marks, asides), asides } : evidence;
 }
 
 /** Whether a closing block asks a person for something. One that says NEEDS YOU and then that nothing is needed does not. */
@@ -738,7 +742,7 @@ export function openClosingAsk(evidence: ThreadEvidence): MessageMark | null {
     const mark = evidence.marks[i];
     if (mark.human) return null;
     if (mark.streaming || !mark.closing) continue;
-    if (!asksForSomething(mark.closing) || evidence.humanAt > mark.at) return null;
+    if (!asksForSomething(mark.closing) || (wroteAt(evidence, mark.id) ?? -Infinity) > mark.at) return null;
     return mark;
   }
   return null;
@@ -898,6 +902,7 @@ type Closable = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { kind: 'closing' 
  */
 export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed = true, runs: Iterable<RunStart> = []): Closed | null {
   const { marks } = evidence;
+  const humanAt = wroteAt(evidence, ask.askId) ?? -Infinity;
   // A placeholder filed before its run's report was finished is weighed from when that report was
   // finished, once its answer recorded it: a person's message written earlier answered something else.
   const askAt = Math.max(time(ask.askAt), ask.kind === 'failed' && isPlaceholder(ask) ? time(ask.closure?.reportAt) : -Infinity);
@@ -908,7 +913,7 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
     mark.human && (mark.at > askAt || (mark.at === askAt && index >= 0 && at > index));
   // A message of the anchor's own moment listed after it is all there is of an answer only while
   // nothing shows a person wrote strictly later.
-  const wroteAfter = (from: number) => evidence.humanAt > from || marks.some((m) => m.human && m.at > from);
+  const wroteAfter = (from: number) => humanAt > from || marks.some((m) => m.human && m.at > from);
   const answered = (mark: MessageMark | null, anchorAt: number, report: string | null, reportAt: string | null = null): Closed => ({
     note: 'answered_in_t3', answered: true, by: mark?.id ?? null,
     tie: Boolean(mark && mark.at === anchorAt && !wroteAfter(anchorAt)), report, reportAt: report ? reportAt : null,
@@ -929,11 +934,11 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
     const finished = isPlaceholder(ask) ? (stale ? ask.closure?.reportAt : report?.updatedAt) ?? null : ask.askAt;
     const first = marks.findIndex(answers);
     if (first >= 0) return answered(marks[first], askAt, reportId, finished);
-    if (evidence.humanAt > askAt) return answered(null, askAt, reportId, finished);
+    if (humanAt > askAt) return answered(null, askAt, reportId, finished);
     if (!isPlaceholder(ask) || !report || stale) return null;
     // A person's message written after the report, or at the same moment and listed after it, answers the run.
     const after = marks.slice(reportAt + 1).find((m) => m.human) ?? null;
-    if (after || evidence.humanAt > report.at) return answered(after, report.at, report.id, report.updatedAt);
+    if (after || humanAt > report.at) return answered(after, report.at, report.id, report.updatedAt);
     return null;
   }
   if (index >= 0) {
@@ -955,7 +960,7 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
       if (!mark.streaming && mark.closing && mark.at >= askAt) return { note: 'superseded_in_t3' };
     }
   }
-  return evidence.humanAt > askAt ? answered(null, askAt, null) : null;
+  return humanAt > askAt ? answered(null, askAt, null) : null;
 }
 
 /** Why a stored closing-block or failed-run ask is closed, or null while nothing shows that it was dealt with. */
@@ -989,21 +994,21 @@ export const OUT_OF_SIGHT = 'out_of_sight';
  *
  * An ask older than the messages of the read still stands when the last message the agent was sent came
  * before it. When another agent sent that one, only T3's list says whether a person wrote since: `known`
- * is what this inbox holds of the thread. `asides` are our own messages that left their ask open.
+ * is what this inbox holds of the thread. `asides` are our own messages there that answered nothing.
  */
 export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: RunOf }, messages: readonly Message[],
-  runs: Iterable<RunStart> = [], known: ThreadEvidence = emptyEvidence(), asides: readonly string[] = []): string | null {
+  runs: Iterable<RunStart> = [], known: ThreadEvidence = emptyEvidence(), asides: readonly Aside[] = []): string | null {
   // A question or an approval of T3's own is answered in T3.
   if (ask.kind === 'request') return NOT_PENDING;
   const evidence = emptyEvidence();
   noteWindow(evidence, messages, Infinity);
-  const closed = closureOf({ ...ask, kind: ask.kind }, withoutAsides(evidence, asides), true, runs);
+  const closed = closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, asides), true, runs);
   if (closed) return closed.note;
   if (ask.kind === 'failed' || evidence.marks.some((m) => m.id === ask.askId)) return null;
   const sent = inOrder(messages).messages.findLast((m) => m.role === 'user');
   if (!sent) return OUT_OF_SIGHT;
   if (markOf(sent).human) return null;
-  const wrote = wroteSince(known, asides);
-  if (wrote === null) return OUT_OF_SIGHT;
+  const wrote = known.humanAt > time(ask.askAt) ? wroteAt(withAsides(known, asides), ask.askId) : known.humanAt;
+  if (wrote === null || known.humanAt === -Infinity) return OUT_OF_SIGHT;
   return wrote > time(ask.askAt) ? 'answered_in_t3' : null;
 }
