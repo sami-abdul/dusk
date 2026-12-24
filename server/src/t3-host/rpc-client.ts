@@ -393,8 +393,8 @@ export class RpcClient {
         if (left || item.location === 'archive') return this.remove(id);
         if (!thread) {
           this.follow(id, true);
-          // A row that cannot be read of a thread that nobody here knows either. It may ask for something.
-          if (!this.options.held?.().has(id)) this.options.onEvent({ type: 'conversation.updated', threadId: id });
+          // It may ask for something, or have another name now.
+          this.options.onEvent({ type: 'conversation.updated', threadId: id, forCards: true });
           return;
         }
         this.options.onEvent({ type: 'thread.updated', thread, sequence: item.sequence });

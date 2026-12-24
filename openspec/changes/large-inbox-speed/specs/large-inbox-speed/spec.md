@@ -51,7 +51,7 @@ On a host with a reader for T3's history, the server SHALL start it only after T
 - **THEN** the reader looks every ten seconds for what may have changed, and pages with an open conversation hear of T3's writes as before
 
 #### Scenario: Something a card may rest on
-- **WHEN** T3 says over the paired link that an agent asks, answers, drafts or is done, that a person wrote, that a run failed, that an agent with an open card said anything, or something that Dusk cannot read
+- **WHEN** T3 says over the paired link that an agent asks, answers, drafts or is done, that a person wrote, that a run failed, that an agent with an open card said anything or began or ended a run, or something that Dusk cannot read
 - **THEN** the reader looks a quarter of a second later, or 2.5 seconds after its last look when that is later, and the card shows, changes or closes no later than before
 
 #### Scenario: T3 cannot be heard

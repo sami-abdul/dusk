@@ -1236,6 +1236,7 @@ export class SyncEngine {
   }
 
   private lookAtT3(): void {
+    if (this.lookEveryMs === null) return;
     void this.syncT3Fast().catch((err) => console.warn('[sync] T3 read between two ticks failed:', err));
   }
 
@@ -1286,7 +1287,8 @@ export class SyncEngine {
       if (dbChanged && currentSig !== this.toldT3DbSignature) this.tellConversations([], true);
       this.toldT3DbSignature = currentSig;
       clearTimeout(this.t3Doubt);
-      if (waitMs < Infinity) this.t3Doubt = setTimeout(() => this.lookAtT3(), waitMs).unref();
+      const lookAt = Math.min(waitMs, this.t3LookedAt + T3_LOOK_MS - performance.now());
+      this.t3Doubt = setTimeout(() => this.lookAtT3(), lookAt).unref();
       return { ran: false, changed: false, dbChanged, changedThreadIds: [] };
     }
     /** T3 said that something changed. So the fingerprint saves no read, and goes along with the first of them. */
@@ -1685,9 +1687,12 @@ export class SyncEngine {
     const files = t3FilesAtRest(this.config);
     const signature = getT3DbChangeSignature(this.config);
     const sameReader = readerProfileKey(this.config) === this.lastReaderKey && localHistoryState(this.config) !== 'unreadable';
-    const mark = (cached && sameReader ? this.t3Kept.markWhile(files) : null) ?? await this.readT3Mark();
+    const lastMark = cached && sameReader ? this.t3Kept.markWhile(files) : null;
+    // The fingerprint does not show all that T3 has a word for, such as an ask taken back in the middle of a run.
+    const told = lastMark === null && this.t3ChangedAt > this.t3LookedAt;
+    const mark = lastMark ?? await this.readT3Mark();
     if (this.closing) return;
-    const reusing = cached && this.t3Kept.holds(mark, files);
+    const reusing = cached && !told && this.t3Kept.holds(mark, files);
     if (!reusing) this.t3Kept.start(mark, files);
     try {
       await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, signature, reusing));
@@ -1710,6 +1715,9 @@ export class SyncEngine {
   private readT3Mark(along = false): Promise<string | null> {
     this.lastReaderKey = readerProfileKey(this.config);
     this.t3LookedAt = performance.now();
+    // What T3 said before now is seen by this look.
+    clearTimeout(this.t3Look);
+    this.t3Look = undefined;
     return readT3ChangeMark(this.config, this.t3WatchedRows(), along);
   }
 

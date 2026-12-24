@@ -169,6 +169,15 @@ function restsOn(state: Thread | undefined): string | null {
   ]);
 }
 
+/**
+ * How far a thread's agent got: its last finished message, and the run it works in. Where a card is open any of it
+ * may close that one, as an agent can take back in plain words what it asked.
+ */
+function gotTo(state: Thread | undefined): string {
+  const last = state?.evidence.marks.findLast((mark) => mark.agent && !mark.streaming);
+  return JSON.stringify([last?.id, last?.updatedAt, state?.row.activeRunId]);
+}
+
 /** Whether what T3 said may open or close a card of this computer, by what the thread's cards rested on `before`. */
 function mayChangeCards(event: StreamEvent, before: string | null, state: Thread | undefined): boolean {
   if (event.type === 'snapshot' || event.type === 'runtime-request.updated') return true;
@@ -491,22 +500,20 @@ export class EnvironmentAggregator {
     host.heardAt = Date.now();
     host.listed ||= event.type === 'snapshot';
     const threadId = threadOf(event);
-    const before = restsOn(host.threads.get(threadId ?? ''));
+    const known = host.threads.get(threadId ?? '');
+    const [before, gotSoFar] = [restsOn(known), gotTo(known)];
     if (event.type === 'thread.removed') this.rememberRemoved(id, host.threads.get(event.threadId));
     const listed = event.type === 'snapshot' ? new Set([...event.threads.map((t) => t.id), ...(event.unread ?? [])]) : null;
     if (listed) for (const [threadId, state] of host.threads) if (!listed.has(threadId)) this.rememberRemoved(id, state);
     const { ids, fresh, window } = reduce(host, event);
-    const forCards = mayChangeCards(event, before, host.threads.get(threadId ?? '')) || this.mayTakeBack(event);
+    const state = host.threads.get(threadId ?? '');
+    // A step right after an agent's message is the one by which the history reader takes it for sent.
+    const wentOn = event.type === 'conversation.updated' ? state?.evidence.marks.at(-1)?.agent : gotTo(state) !== gotSoFar;
+    const forCards = mayChangeCards(event, before, state) || Boolean(threadId && wentOn && this.store.hasOtherOpenAsk(threadId, ''));
     if (event.type === 'conversation.updated') return forCards;
     this.settle(host, ids, listed, fresh, window ?? null);
     this.file();
     return forCards;
-  }
-
-  /** Whether an agent said something in a thread with an open card. It can take back in plain words what it asked for. */
-  private mayTakeBack(event: StreamEvent): boolean {
-    return event.type === 'message.updated' && event.message.role === 'assistant' && !event.message.streaming &&
-      this.store.hasOtherOpenAsk(event.threadId, '');
   }
 
   /** Brings the cards up to date with the asks, and alerts for the new ones. Returns whether a card changed. */
