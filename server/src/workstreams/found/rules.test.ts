@@ -216,6 +216,85 @@ describe('a crowded life', () => {
   });
 });
 
+/** A client that the settings file calls by three letters and keeps apart, with repositories under a longer name, and a product beside it. */
+const mixed = () => facts({
+  ownWorkspaces: true,
+  workspaces: [
+    workspace('abc', 'ABC', { threadTitlePatterns: ['^abc'], trackerSources: ['plane'], isolated: true }),
+    workspace('globex', 'Globex', { threadTitlePatterns: ['globex', 'portal'], trackerSources: ['linear'], githubOrgs: ['globex'], fallback: true }),
+  ],
+  machines: [machine('Studio', [
+    project('api', 'abc-api', 'abc-laboratories/abc-api'), project('web', 'abc-web', 'abc-laboratories/abc-web'), project('rec', 'recorder', 'abc-laboratories/recorder'),
+    project('portal', 'patient-portal', 'abc-laboratories/patient-portal'), project('bill', 'billing-service', 'globex/billing-service'), project('engine', 'engine-core', 'globex/engine-core'),
+    project('cli', 'cli', 'orbit-tools/cli'), project('docs', 'docs', 'orbit-tools/docs'), project('forms', 'abc-forms', 'abc-laboratories/abc-forms'),
+  ], [
+    thread('api', 'WIKI HQ', { id: 'wiki', pinned: true, made: 60 }), ...many(9, (letter) => thread('api', `Page ${letter}`, { by: 'agent', from: 'Studio:wiki' })),
+    ...['ABC: Intake', 'ABC: Lab orders', 'ABC: Insurance', 'ABC: Consent'].map((title, i) => thread('api', title, { made: 20, ...(i ? {} : { id: 'intake' }) })),
+    thread('api', 'Checking the old exports: what is left', { by: 'agent', made: 45, said: 1 }), thread('web', 'Look at the fonts', { made: 2 }),
+    ...many(4, (letter) => thread('rec', `Cut part ${letter}`, { by: 'agent' })), ...many(6, (letter) => thread('portal', `Form ${letter}`, { by: 'agent', from: 'Studio:intake' })),
+    thread('bill', 'Globex: Invoices', { id: 'invoices', made: 30 }), ...many(3, (letter) => thread('bill', `Invoice table ${letter}`, { by: 'agent', from: 'Studio:invoices' })),
+    thread('api', 'Copy the login', { by: 'agent', from: 'Studio:invoices', pulls: [['abc-laboratories/abc-api', 70, 'Copy the login']] }),
+    thread('engine', 'Rocket HQ', { made: 40, moved: 6, settled: true }), thread('engine', 'Tidy the core', { by: 'agent', pulls: [['globex/engine-core', 8, 'Tidy the core']] }),
+    thread('cli', 'Add a flag', { by: 'agent', pulls: [['orbit-tools/cli', 9, 'Add a flag']] }), thread('docs', 'Correct a page', { by: 'agent', pulls: [['orbit-tools/docs', 5, 'Correct a page']] }),
+  ])],
+  board: [
+    row('plane:planeProjects', 'What Wiki knows', null, [['WIKI-1', 'Collect the pages'], ['WIKI-2', 'Ask the nurses']], 'abc'),
+    row('plane:planeProjects', 'Recorder', null, [['REC-1', 'Longer recordings'], ['REC-2', 'Intake: old import', { state: 'completed' }]], 'abc'),
+    row('plane:planeProjects', 'Rollout', null, [['RO-1', 'Pick a date'], ['RO-2', 'Tell everyone']], 'abc'), row('plane:planeProjects', 'Rollout - Labels', null, [['LAB-1', 'Print them']], 'abc'),
+    row('plane:planeProjects', 'Rollout - Training', null, many(4, (letter, i) => [`TRA-${i}`, `Lesson ${letter}`]), 'abc'),
+    row('plane:planeProjects', 'Rollout - Devices', null, many(5, (letter, i) => [`DEV-${i}`, `Order device ${letter}`]), 'abc'),
+    row('plane:planeProjects', 'Old forms', null, [['OLD-1', 'Throw them away', { state: 'completed', moved: 3 }]], 'abc'),
+    row('linear:linearProjects', 'Money flows', null, [['GLO-1', 'Invoices: retry'], ['GLO-2', 'Invoices: reminders'], ['GLO-3', 'Invoices: VAT'], ['GLO-4', 'Ask the bank', { pulls: [pull('globex/billing-service', 3, 'GLO-4 Ask the bank')] }]], 'globex'),
+    row('linear:linearProjects', 'Orbit tools', null, [['GLO-7', 'Name the release']], 'globex'),
+  ],
+});
+
+describe('a life with a client that is kept apart', () => {
+  it('has their work and nobody else\'s under each', () => {
+    expect(list(mixed())).toEqual({
+      ABC: ['Checking the old exports', 'Consent', 'Devices', 'Insurance', 'Intake', 'Lab orders', 'Recorder', 'Training', 'Web', 'What Wiki knows'],
+      Globex: ['Invoices', 'Orbit tools', 'Rocket'],
+    });
+  });
+
+  it('follows the settings file and not a word in the name of a repository', () => {
+    expect(inside(mixed(), 'Intake')).toMatchObject({ threads: 7, places: ['abc-laboratories/abc-api', 'abc-laboratories/patient-portal'] });
+  });
+
+  it('lets no thread and no pull request over the border', () => {
+    expect(inside(mixed(), 'Invoices')).toMatchObject({ threads: 4, pulls: [3], places: ['Money flows', 'globex/billing-service'] });
+    expect(inside(mixed(), 'ABC').pulls).toEqual([70]);
+  });
+
+  it('finds the person\'s main thread by the letters of its project, whatever that is called', () => {
+    expect(inside(mixed(), 'What Wiki knows')).toMatchObject({ threads: 10, tasks: ['WIKI-1', 'WIKI-2'] });
+  });
+
+  it('gives a repository to the project of its name, and those of an owner to the project of the owner\'s name', () => {
+    expect(inside(mixed(), 'Recorder')).toMatchObject({ threads: 4, places: ['Recorder', 'abc-laboratories/recorder'] });
+    expect(inside(mixed(), 'Orbit tools')).toMatchObject({ pulls: [9, 5], places: ['Orbit tools', 'orbit-tools/cli', 'orbit-tools/docs'] });
+  });
+
+  it('makes a row of each larger project of a big family, and leaves the rest with the group', () => {
+    expect(inside(mixed(), 'Devices')).toMatchObject({ places: ['Rollout - Devices'], tasks: ['DEV-0', 'DEV-1', 'DEV-2', 'DEV-3', 'DEV-4'] });
+    expect(inside(mixed(), 'ABC').tasks).toEqual(['RO-1', 'RO-2', 'LAB-1']);
+  });
+
+  it('gives a project to the only thread in its repository when most of its tasks begin with that name', () => {
+    const { workstreams } = sortByRules(mixed());
+    expect(workstreams.find(({ name }) => name === 'Invoices')).toMatchObject({ others: ['Money flows'], namedBy: 'rule' });
+    expect(inside(mixed(), 'Invoices').tasks).toEqual(['GLO-1', 'GLO-2', 'GLO-3', 'GLO-4']);
+  });
+
+  it('loses no open thread of the person\'s', () => {
+    for (const given of [busy(), settled(), crowded(), mixed()]) {
+      const { groups, workstreams } = sortByRules(given);
+      const placed = new Set([...groups, ...workstreams].flatMap(({ threads }) => threads));
+      expect([...gather(given).threads.values()].filter(({ own, settled: closed, ref }) => own && !closed && !placed.has(ref))).toEqual([]);
+    }
+  });
+});
+
 describe('groups', () => {
   it('are those of the settings file where it names them', () => {
     const { groups } = sortByRules(settled());
@@ -275,6 +354,13 @@ describe('repositories', () => {
     }))).toEqual({ Work: ['Acme web app', 'Dotfiles', 'Shop'] });
   });
 
+  it('alone make a row only with an open pull request or a thread of the person\'s', () => {
+    const at = (name: string, line: object) => many(3, (letter, i) => thread(name, `Step ${letter}`, { by: 'agent', moved: 2, ...line, ...(i ? {} : { id: name }) }));
+    expect(list(facts({ machines: [machine('Studio', ['tools', 'shop', 'blog'].map((name) => project(name, name, `danareyes/${name}`)), [
+      ...at('tools', { merged: [['danareyes/tools', 1, 'Licence']] }), ...at('shop', { pulls: [['danareyes/shop', 3, 'Step']] }), thread('blog', 'Fix the feed', { made: 1 }),
+    ])] }))).toEqual({ Work: ['Blog', 'Shop'] });
+  });
+
   it('stay one piece of work when many threads in them look like names', () => {
     const crowd = ['Login page redesign', 'Dark mode toggle', 'Product image zoom', 'Order history pages', 'Search typo tolerance', 'Cart reducer'];
     expect(list(facts({ machines: [machine('Studio', [project('a', 'shop', 'northwind/shop')], crowd.map((title) => thread('a', title)))] }))).toEqual({ Work: ['Shop'] });
@@ -315,9 +401,10 @@ describe('trackers', () => {
   it('are enough without a T3', () => {
     const given = facts({ board: [
       row('linear:linearProjects', 'Mobile app', 'Northwind', [['NW-1', 'Push notices']]), row('linear:linearProjects', 'Onboarding emails', 'Northwind', [['NW-2', 'Welcome mail']]),
+      row('linear:linearProjects', 'Price list', 'Northwind', [['NW-4', 'New prices']]),
       row('linear:linearTeams', 'Northwind', null, [['NW-3', 'Renew the certificate', { by: 'Dana Reyes' }]]),
     ] });
-    expect(list(given)).toEqual({ Northwind: ['Mobile app', 'Onboarding emails'] });
+    expect(list(given)).toEqual({ Northwind: ['Mobile app', 'Onboarding emails', 'Price list'] });
     expect(inside(given, 'Northwind').tasks).toEqual(['NW-3']);
   });
 
@@ -335,7 +422,7 @@ describe('trackers', () => {
     const at = (title: string, state: 'started' | 'completed', moved: number, by: string | null = null) => row('plane:planeProjects', title, null, [[title, 'Do a thing', { state, moved, by }]]);
     expect(list(facts({ board: [
       at('Open for weeks', 'started', 50), at('Open for months', 'started', 70), at('Yours for months', 'started', 70, 'Dana Reyes'), at('Done last week', 'completed', 10), at('Done long ago', 'completed', 40, 'Dana Reyes'),
-    ] }))).toEqual({ Work: ['Done last week', 'Open for weeks', 'Yours for months'] });
+    ] }))).toEqual({ Work: ['Open for weeks', 'Yours for months'] });
   });
 
   it('find the project of an issue when a workspace claims its whole team', () => {
@@ -364,10 +451,10 @@ describe('folders', () => {
     }))).toEqual({ Work: ['Garden plan'] });
   });
 
-  it('make a group when several pieces of work are in them', () => {
-    expect(list(facts({
-      machines: [machine('Studio', [project('a', 'Northwind')], [thread('a', 'Newsletter'), thread('a', 'Trade fair')])],
-    }))).toEqual({ Northwind: ['Newsletter', 'Trade fair'] });
+  it('make a group when enough pieces of work are in them, without the mark on its name', () => {
+    const inFolder = (...titles: string[]) => list(facts({ machines: [machine('Studio', [project('a', 'Northwind HQ')], titles.map((title) => thread('a', title)))] }));
+    expect(inFolder('Newsletter', 'Trade fair', 'Price list')).toEqual({ Northwind: ['Newsletter', 'Price list', 'Trade fair'] });
+    expect(inFolder('Newsletter', 'Trade fair')).toEqual({ Work: ['Newsletter', 'Trade fair'] });
   });
 });
 

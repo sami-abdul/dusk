@@ -8,6 +8,7 @@ import type { BoardRow, WorkFacts } from '../workstreams/found/facts.js';
 export const NOW = Date.parse('2026-12-24T09:00:00.000Z');
 const ago = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
 
+type PullLine = [repository: string, number: number, title: string, branch?: string];
 interface ThreadLine {
   id?: string;
   /** `agent` or `system` for one that the person did not start. */
@@ -22,7 +23,9 @@ interface ThreadLine {
   group?: string;
   branch?: string;
   issues?: string[];
-  pulls?: [repository: string, number: number, title: string, branch?: string][];
+  pulls?: PullLine[];
+  /** Pull requests that were merged when the thread last moved. */
+  merged?: PullLine[];
   /** The thread that it is a subagent of, and the one at the top of them all. */
   under?: string;
   root?: string;
@@ -39,9 +42,9 @@ export function thread(project: string, title: string, line: ThreadLine = {}): W
     id, title, projectId: project, createdBy: by, creationSource: source, branch: line.branch ?? null,
     lineage: { parentThreadId: under ?? null, relationshipToParent: under ? 'subagent' : null, rootThreadId: root },
     delegatedFrom: from ? { environmentId: from.split(':')[0], threadId: from.split(':')[1], title: '' } : undefined,
-    pullRequests: line.pulls?.map(([repository, number, name, branch]) => ({
+    pullRequests: [...line.pulls ?? [], ...line.merged ?? []].map(([repository, number, name, branch], i) => ({
       host: 'github.com', repository, number, url: `https://github.com/${repository}/pull/${number}`,
-      snapshot: { state: 'open', title: name, headBranch: branch ?? null },
+      snapshot: { title: name, headBranch: branch ?? null, ...(i < (line.pulls?.length ?? 0) ? { state: 'open' } : { state: 'merged', mergedAt: ago(moved) }) },
     })),
     issues: line.issues?.map((key) => ({ key, displayKey: key, title: key })),
     group: line.group ? { id: line.group, name: line.group } : null, pinnedAt: line.pinned ? ago(made) : null, status: 'idle', activeRunId: null,

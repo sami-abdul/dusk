@@ -3,7 +3,7 @@ import { fallbackWorkspaceId, matchWorkspace } from '../../config.js';
 import { listContexts } from '../../contexts/service.js';
 import { repoOwner } from '../github.js';
 import type { Place, WorkFacts } from './facts.js';
-import { keyWords, nameKey, partsOf, says, shown } from './names.js';
+import { keyWords, nameKey, partsOf, says, shown, tidy } from './names.js';
 
 export interface SortedGroup {
   key: string;
@@ -21,9 +21,11 @@ interface Group extends SortedGroup {
   short: string;
   /** More than one title or one tool says so. Only then is it taken off the front of a name. */
   firm: boolean;
-  /** The person made it. Every other one that Dusk found has to hold more than one piece of work. */
+  /** The person made it, or several of their titles begin with it. What only a tool says has to hold more to be a group. */
   made: boolean;
+  said: boolean;
 }
+type Signs = Partial<Pick<Group, 'firm' | 'made' | 'said'>>;
 
 /** What companies put behind their name. */
 const SUFFIX = new Set('lab hq inc co ltd llc gmbh ag io app dev team org group studio tech software company'.split(' '));
@@ -50,29 +52,41 @@ const SPEAKS = {
 export type Speaker = keyof typeof SPEAKS;
 
 export class Votes {
-  private readonly held = new Map<string, Set<Speaker>>();
+  private readonly held = new Map<string, Map<Speaker, Set<string>>>();
+  private top: string | null = null;
 
-  add(group: string | null | undefined, by: Speaker) {
-    if (group) this.held.set(group, (this.held.get(group) ?? new Set()).add(by));
+  /** `who` is the thread or the place that says it. */
+  add(group: string | null | undefined, by: Speaker, who: string) {
+    if (!group) return;
+    const said = this.held.get(group) ?? new Map<Speaker, Set<string>>();
+    said.set(by, (said.get(by) ?? new Set()).add(who));
+    this.held.set(group, said);
+    const sums = [...this.held].map(([key, all]) => ({
+      key, sum: [...all.keys()].reduce((sum, one) => sum + SPEAKS[one], 0), times: [...all.values()].reduce((sum, { size }) => sum + size, 0),
+    }));
+    this.top = sums.sort((x, y) => y.sum - x.sum || y.times - x.times || x.key.localeCompare(y.key))[0].key;
   }
 
+  /** The group with the best reasons. Of two with the same, the one that more threads and places speak for. */
   get best(): string | null {
-    const sums = [...this.held].map(([group, by]) => ({ group, sum: [...by].reduce((sum, one) => sum + SPEAKS[one], 0) }));
-    return sums.sort((a, b) => b.sum - a.sum || a.group.localeCompare(b.group))[0]?.group ?? null;
+    return this.top;
   }
 }
 
 /** The groups of the settings file, and those that names speak of. */
 export class Groups {
   readonly all = new Map<string, Group>();
+  /** Those that the settings file keeps apart from all others. */
+  readonly apart: ReadonlySet<string>;
   private readonly fallback: string;
   private readonly contexts: ReadonlyMap<string, string>;
-  private readonly settings = new Map<string, string | null>();
 
   constructor(private readonly facts: WorkFacts) {
     const contexts = listContexts(facts.workspaces);
     // "Work" and "Personal" of a fresh copy are only words at the start of a name.
-    for (const { id, label } of contexts) this.keep(id, label, { configured: id, firm: facts.ownWorkspaces, made: true });
+    for (const { id, label } of contexts) this.keep(id, label, { configured: id, firm: facts.ownWorkspaces, made: true, said: true });
+    const isApart = new Set(facts.ownWorkspaces ? facts.workspaces.filter(({ isolated }) => isolated).map(({ id }) => id) : []);
+    this.apart = new Set(contexts.filter(({ workspaceIds }) => workspaceIds.some((id) => isApart.has(id))).map(({ id }) => id));
     // "Acme Launch" beside "Acme Services" has the same two parts as "Acme: Launch".
     const named = [...this.all.values()];
     for (const group of named) {
@@ -84,7 +98,7 @@ export class Groups {
     this.fallback = this.contexts.get(fallbackWorkspaceId(facts)) ?? fallbackWorkspaceId(facts);
   }
 
-  private keep(key: string, name: string, more: Pick<Group, 'configured' | 'firm' | 'made'>) {
+  private keep(key: string, name: string, more: Pick<Group, 'configured' | 'firm' | 'made' | 'said'>) {
     const { area, name: end } = partsOf(name);
     this.all.set(key, { key, name, words: keyWords(name), first: area && nameKey(area), last: area && nameKey(end), short: area ? shown(end) : name, ...more });
   }
@@ -122,14 +136,16 @@ export class Groups {
   }
 
   /** Null when the text names several of the groups that are there. */
-  add(text: string, firm = false, made = false): string | null {
+  add(title: string, { firm = false, made = false, said = false }: Signs = {}): string | null {
+    const text = tidy(title) || title;
     const known = this.named(text);
     if (!known && this.knows(text)) return null;
     const key = known?.key ?? `found:${nameKey(text).replaceAll(' ', '-')}`;
-    if (!known) this.keep(key, shown(text), { configured: null, firm, made });
+    if (!known) this.keep(key, shown(text), { configured: null, firm, made, said });
     const group = this.all.get(key)!;
     group.firm ||= firm;
     group.made ||= made;
+    group.said ||= said;
     return key;
   }
 
@@ -140,7 +156,7 @@ export class Groups {
   rest(hasOthers: boolean): string {
     if (!this.facts.ownWorkspaces && !hasOthers) return this.fallback;
     const own = [...this.all.values()].find(({ words, configured }) => configured && words.length > 0 && words.every((word) => PRIVATE.has(word)));
-    return own?.key ?? this.add('Personal', false, true) ?? this.fallback;
+    return own?.key ?? this.add('Personal', { made: true }) ?? this.fallback;
   }
 
   /** The group that the patterns of the settings file give a text. */
@@ -148,18 +164,15 @@ export class Groups {
     return this.contexts.get(matchWorkspace(this.facts, text) ?? '') ?? null;
   }
 
-  /** The group that the settings file, or a choice of the person's, gives a place. */
+  /**
+   * The group that the settings file, or a choice of the person's, gives a place. A pattern for titles that
+   * happens to be in a repository's name is no such thing, and only hints at a group.
+   */
   setting(place: Place): string | null {
-    if (!this.settings.has(place.id)) this.settings.set(place.id, this.readSetting(place));
-    return this.settings.get(place.id)!;
-  }
-
-  private readSetting(place: Place): string | null {
     if (place.picked) return place.picked;
-    if (!this.facts.ownWorkspaces) return null;
+    if (!this.facts.ownWorkspaces || place.kind === 't3_project') return null;
     const { workspaces } = this.facts;
-    if (place.kind === 'repository') return this.contexts.get(repoOwner(workspaces, place.name)?.id ?? '') ?? this.byPattern(place.name);
-    if (place.kind === 't3_project') return this.byPattern(place.name);
+    if (place.kind === 'repository') return this.contexts.get(repoOwner(workspaces, place.name)?.id ?? '') ?? null;
     const { scope, name } = place;
     const holding = workspaces.filter((ws) => place.workspaces.has(ws.id));
     const entity = { id: place.id.split(':').slice(2).join(':'), name };

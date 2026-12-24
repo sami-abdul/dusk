@@ -4,10 +4,13 @@ import { listContexts } from '../../contexts/service.js';
 import type { MachineWork, WorkRepository, WorkThread } from '../../t3-host/work-list.js';
 import type { Tracker, TrackerIssue, TrackerPullRequest, WorkPlaceKind, WorkspaceDefinition } from '../../types.js';
 import type { SourceWorkstream } from '../sources.js';
+import { Groups } from './groups.js';
 import { branchStart, keyWords, nameKey, partsOf, saysTime, slugWords, withoutMoment } from './names.js';
 import { atOnce, each, type Slices } from './slices.js';
 
 export const DAY = 86_400_000;
+/** So many times names no accident. */
+const OFTEN = 3;
 /** What is finished and did not move for this long is no work of now. */
 export const GONE_MS = 30 * DAY;
 
@@ -46,12 +49,19 @@ export interface Place {
   /** The workspaces whose rows it is in, and the context that the person picked for one of them. */
   workspaces: Set<string>;
   picked: string | null;
+  /**
+   * The group that this choice or the settings file gives it. Of a repository also the group that all the others of
+   * its owner are known to be in. A word in its name only hints at a group, and is not in here.
+   */
+  setting: string | null;
   /** What its tracker puts before the numbers of its tasks, as `NW` in `NW-131`. */
   codes: Set<string>;
   /** Of a repository: what stands before the slash of the branches that moved lately, with those branches. */
   starts: Map<string, { text: string; branches: Set<string> }>;
   /** Of a repository: when a pull request of the person or of one of their threads last moved. */
   pulledAt: number;
+  /** Of a repository: the projects whose tasks its threads and pull requests name, open or not, and how often. */
+  serves: Map<string, number>;
 }
 
 export interface Task {
@@ -104,12 +114,29 @@ export interface Work {
   places: Map<string, Place>;
   tasks: Map<string, Task>;
   pulls: Map<string, Pull>;
+  /** The groups that the settings file keeps apart from all others. */
+  apart: ReadonlySet<string>;
+}
+
+/**
+ * Whether something in this place can be in a workstream of that group. Nothing crosses the border of a group
+ * that is kept apart, when the settings file or the person says whose the place is.
+ */
+export function mayHold({ places, apart }: Pick<Work, 'places' | 'apart'>, group: string | null | undefined, place: string | null): boolean {
+  const setting = places.get(place ?? '')?.setting;
+  return !group || !setting || group === setting || !(apart.has(group) || apart.has(setting));
 }
 
 const DONE = new Set(['completed', 'cancelled']);
 const timeOf = (at: string | null | undefined) => (at ? Date.parse(at) || 0 : 0);
 const pullId = (url: string) => url.trim().toLowerCase().replace(/[/?#]+$/, '');
 export const repositoryId = (key: string) => `repository:${key.toLowerCase()}`;
+/** The owner of a repository, unless it is the person's own account. */
+export function ownerOf({ name }: Pick<Place, 'name'>, { logins, names }: WorkFacts['me']): string | null {
+  const letters = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const owner = name.split('/').slice(0, -1).join('/');
+  return owner && ![...logins, ...names].some((one) => letters(one) === letters(owner)) ? owner : null;
+}
 /** The keys that a branch or a title names, such as `NW-131` in `feat/nw-131-checkout`. */
 const keysIn = (text: string) => text.toUpperCase().match(/(?<![A-Z0-9])[A-Z0-9]+-\d+(?![A-Z0-9])/g) ?? [];
 
@@ -161,10 +188,14 @@ function clockMade(threads: readonly Placed[]): Set<string> {
 
 /** Puts what the machines and the tools say into one table each, and ties what names one another. */
 class Gathering {
-  private readonly work: Work = { threads: new Map(), places: new Map(), tasks: new Map(), pulls: new Map() };
+  private readonly groups: Groups;
+  private readonly work: Work;
   private readonly byKey = new Map<string, Task[]>();
 
-  constructor(private readonly facts: WorkFacts) {}
+  constructor(private readonly facts: WorkFacts) {
+    this.groups = new Groups(facts);
+    this.work = { threads: new Map(), places: new Map(), tasks: new Map(), pulls: new Map(), apart: this.groups.apart };
+  }
 
   *run(): Slices<Work> {
     const contexts = new Map(listContexts(this.facts.workspaces).flatMap(({ id, workspaceIds }) => workspaceIds.map((ws) => [ws, id] as const)));
@@ -191,14 +222,33 @@ class Gathering {
     const kept = all.filter(({ ref }) => !runs.has(ref));
     yield* each(kept, (one) => this.readThread(one));
     yield* this.follow(kept, over);
+    for (const place of this.work.places.values()) place.setting = this.groups.setting(place);
+    this.learnOwners();
     return this.work;
+  }
+
+  /**
+   * Learns whose repositories an owner has when the settings file does not say it: most of them are claimed for a
+   * group or begin with its name, or their work names the tasks of that group again and again, and of no other.
+   */
+  private learnOwners() {
+    const repositories = [...this.work.places.values()].filter(({ kind }) => kind === 'repository');
+    for (const [owner, places] of Map.groupBy(repositories, (place) => ownerOf(place, this.facts.me))) {
+      if (!owner) continue;
+      const begins = places.map(({ setting, name }) => setting ?? this.groups.before(slugWords(name.split('/').at(-1)!).map(nameKey))?.key);
+      const served = places.flatMap(({ serves }) => [...serves]).flatMap(([id, times]) => Array.from({ length: times }, () => this.work.places.get(id)!.setting));
+      const group = begins.find((key) => key && begins.filter((one) => one === key).length * 2 > places.length)
+        ?? (served.length >= OFTEN && new Set(served).size === 1 ? served[0] : null);
+      for (const place of places) place.setting ??= group;
+    }
   }
 
   private place(id: string, make: () => Pick<Place, 'kind' | 'name'> & Partial<Place>): Place {
     const held = this.work.places.get(id);
     if (held) return held;
     const made: Place = {
-      id, url: null, scope: null, over: new Set(), given: new Set(), workspaces: new Set(), picked: null, codes: new Set(), starts: new Map(), pulledAt: 0, ...make(),
+      id, url: null, scope: null, over: new Set(), given: new Set(), workspaces: new Set(), picked: null, setting: null, codes: new Set(), starts: new Map(), pulledAt: 0,
+      serves: new Map(), ...make(),
     };
     this.work.places.set(id, made);
     return made;
@@ -240,9 +290,11 @@ class Gathering {
       if (row.contextId !== context) home.picked = row.contextId;
       const task = this.task(tracker, home, issue);
       for (const one of issue.pullRequests) {
-        const held = this.pull(one, onHost(one));
+        const at = onHost(one);
+        const held = this.pull(one, at);
         held.tasks.add(task.id);
         task.pulls.add(held.id);
+        this.serve(at, [task]);
       }
     }
   }
@@ -285,19 +337,27 @@ class Gathering {
       const place = this.repository(one.repository);
       place.pulledAt = Math.max(place.pulledAt, pulls[i].moved);
       const begins = this.keepStart(place, pulls[i].start, pulls[i].moved);
+      const named = this.tasksOf(pulls[i].keys);
+      this.serve(place, named);
       if (!one.open && !this.work.pulls.has(pulls[i].id)) continue;
       const held = this.pull({ repository: place.name, number: one.number, title: one.title ?? `#${one.number}`, url: one.url, reviewers: [], pills: [{ kind: 'open', label: 'PR open' }] }, place);
       held.threads.add(ref);
       held.start ??= begins;
       kept.pulls.add(held.id);
-      for (const task of this.tasksOf(pulls[i].keys)) held.tasks.add(task.id);
+      for (const task of named) held.tasks.add(task.id);
       for (const task of held.tasks) {
         kept.tasks.add(task);
         this.work.tasks.get(task)?.pulls.add(held.id);
       }
     }
-    for (const task of this.tasksOf(keys)) kept.tasks.add(task.id);
+    const named = this.tasksOf(keys);
+    for (const task of named) kept.tasks.add(task.id);
+    if (at?.kind === 'repository') this.serve(at, named);
     this.work.threads.set(ref, kept);
+  }
+
+  private serve(at: Place, tasks: readonly Task[]) {
+    for (const { place } of tasks) at.serves.set(place, (at.serves.get(place) ?? 0) + 1);
   }
 
   private tasksOf(keys: readonly string[]): Task[] {

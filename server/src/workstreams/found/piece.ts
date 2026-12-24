@@ -86,6 +86,11 @@ export class Piece {
     if (starts.length) held.starts = [...new Set([...(held.starts ?? []), ...starts])];
   }
 
+  /** Gives up the places that this is said of. */
+  leave(isGone: (place: PlaceShare) => boolean) {
+    for (const place of this.places) if (isGone(place)) this.held.delete(place.id);
+  }
+
   take(other: Piece) {
     for (const name of other.names) this.call(name, name.by);
     for (const thread of other.threads) this.threads.add(thread);

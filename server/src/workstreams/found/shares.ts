@@ -1,5 +1,5 @@
 import type { WorkPlacePart } from '../../types.js';
-import type { Pull, Task, Thread, Work } from './facts.js';
+import { mayHold, type Pull, type Task, type Thread, type Work } from './facts.js';
 import { keyWords, says } from './names.js';
 import { atOnce, each, type Slices } from './slices.js';
 
@@ -17,6 +17,7 @@ export interface PlaceShare {
 }
 
 interface Holder {
+  group?: string | null;
   threads: Iterable<string>;
   places: Iterable<PlaceShare>;
 }
@@ -41,10 +42,11 @@ const push = <K, V>(all: Map<K, V[]>, key: K, one: V) => {
 };
 
 /** Who lives where, with what is needed to ask about each task. */
-function residents<H extends Holder>(holders: readonly H[]) {
+function residents<H extends Holder>(work: Work, holders: readonly H[]) {
   const at = new Map<string, { holder: H; place: PlaceShare; words: readonly string[] | null; key: string; picked: ReadonlySet<string> }[]>();
   for (const holder of holders) {
     for (const place of holder.places) {
+      if (!mayHold(work, holder.group, place.id)) continue;
       const words = place.part && place.part.by !== 'chosen' ? keyWords(place.part.text) : null;
       push(at, place.id, { holder, place, words, key: words?.join(' ') ?? '', picked: new Set(place.tasks) });
     }
@@ -56,7 +58,7 @@ function residents<H extends Holder>(holders: readonly H[]) {
  * Who works on each task, of those that live in its project. A title that names one of them decides first, then a
  * thread or a person that picked the task, then whoever has the whole project. Nobody is guessed.
  */
-export function* holdTasks<H extends Holder>(work: Work, holders: readonly H[], at = residents(holders)): Slices<Map<string, H[]>> {
+export function* holdTasks<H extends Holder>(work: Work, holders: readonly H[], at = residents(work, holders)): Slices<Map<string, H[]>> {
   const held = new Map<string, H[]>();
   yield* each(work.tasks.values(), (task) => {
     const here = at.get(task.place) ?? [];
@@ -78,13 +80,14 @@ export function* holdTasks<H extends Holder>(work: Work, holders: readonly H[], 
 export function* sharing<H extends Holder, G>(work: Work, holders: readonly H[], homes: ReadonlyMap<string, G>): Slices<Shares<H, G>> {
   const of = new Map(holders.map((holder) => [holder, none()]));
   const loose = new Map<G, Share>();
-  const at = residents(holders);
+  const at = residents(work, holders);
   const byTask = yield* holdTasks(work, holders, at);
   const byThread = new Map<string, H[]>();
   for (const holder of holders) {
     for (const ref of holder.threads) {
       const thread = work.threads.get(ref);
-      if (!thread) continue;
+      // The person says themself where their own thread belongs.
+      if (!thread || !(thread.own || mayHold(work, holder.group, thread.place))) continue;
       of.get(holder)!.threads.push(thread);
       push(byThread, ref, holder);
     }
@@ -104,7 +107,7 @@ export function* sharing<H extends Holder, G>(work: Work, holders: readonly H[],
     const [first = main.length === 1 ? [main[0].holder] : []] = [
       [...pull.tasks].flatMap((id) => byTask.get(id) ?? []), here.filter(({ place }) => pull.start && place.starts?.includes(pull.start)).map(({ holder }) => holder),
       [...pull.threads].flatMap((ref) => byThread.get(ref) ?? []),
-    ].filter(({ length }) => length);
+    ].map((all) => all.filter(({ group }) => mayHold(work, group, pull.place))).filter(({ length }) => length);
     put('pulls', pull, [...new Set(first)], pull.place);
   });
   return { of, loose };
