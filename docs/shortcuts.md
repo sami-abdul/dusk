@@ -54,7 +54,7 @@ On a card with two or more questions the digits pick one and no longer change th
 | Key | What it does |
 |---|---|
 | `1` `…` `9` | Pick a decision, on a card with two or more |
-| `D` | Approve it |
+| `D` | Choose the first answer, such as the default |
 | `O` | Override with your own answer |
 | `H` | Defer it, so the card stays open |
 | `⇧D` | Use every safe default |
