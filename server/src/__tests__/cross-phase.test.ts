@@ -56,7 +56,7 @@ async function start(options: StartOptions = {}) {
 }
 
 describe('a fresh host', () => {
-  it('raises no alert and no Health warning without the history reader or tracker settings', async () => {
+  it('raises no alert without T3, the history reader or tracker settings, and Health names only T3', async () => {
     const { sync } = await start();
     const snapshot = await sync.syncNow(false);
     expect(snapshot.cards.filter((card) => card.kind === 'connector_alert')).toEqual([]);
@@ -65,7 +65,7 @@ describe('a fresh host', () => {
       expect(ids, id).not.toContain(id);
     }
     const summary = getActionableHealthSummary(snapshot);
-    expect({ count: summary.count, labels: summary.labels }).toEqual({ count: 0, labels: [] });
+    expect({ count: summary.count, t3: summary.t3Faults }).toEqual({ count: 1, t3: [{ kind: 'missing' }] });
   });
 
   it('still raises one urgent alert when an installed history reader fails', async () => {

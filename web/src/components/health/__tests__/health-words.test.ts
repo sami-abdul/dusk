@@ -116,6 +116,8 @@ describe('the headline', () => {
     ];
     expect(others.map((headline) => headline?.kind)).toEqual(['connecting', 'connecting', 'offline', 'stale', 'connecting', 'lost']);
     expect(JSON.stringify(others)).not.toContain('Everything works');
+    const never = say({ stale: true, syncedAt: new Date(0).toISOString() });
+    expect(never).toMatchObject({ kind: 'connecting', title: 'Checking for the first time' });
   });
 
   it('says from when the page is while the server is gone, and names the server only once that lasts', () => {
@@ -266,6 +268,6 @@ describe('times', () => {
     expect([0, 1, 2, 59, 60, 180, 47 * 60, 72 * 60].map((minutes) => agoWords(at(minutes), NOW))).toEqual([
       'just now', '1 minute ago', '2 minutes ago', '59 minutes ago', '1 hour ago', '3 hours ago', '47 hours ago', '3 days ago',
     ]);
-    expect(agoWords('never', NOW)).toBeNull();
+    expect([agoWords('never', NOW), agoWords(new Date(0).toISOString(), NOW)]).toEqual([null, null]);
   });
 });

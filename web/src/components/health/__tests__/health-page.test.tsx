@@ -64,6 +64,13 @@ describe('the Health page', () => {
     expect(html).not.toContain('data-health-section="machines"');
   });
 
+  it('names no time before the server checked anything', () => {
+    const html = page({ syncedAt: new Date(0).toISOString() });
+    expect(html).toContain('Checking for the first time');
+    expect(html).toContain('Not checked yet');
+    expect(html).not.toMatch(/\d+ days ago|Everything works/);
+  });
+
   it('shows nothing as good while the server does not answer', () => {
     const html = page({}, { lost: { since: new Date(2026, 11, 23, 14, 5).getTime(), long: true } });
     expect(html).toContain(`${BRAND.name} does not answer`);

@@ -239,6 +239,7 @@ export function HealthPage({ snapshot, lost: contact, syncing = false, onCheckNo
   const tools = toolRows(reads.tools, reads.whatsapp);
   const plans = reads.plans ? planRows(reads.plans, nowMs) : [];
   const { line, more } = computerRows(snapshot.health, t3);
+  const ago = agoWords(syncedAt, nowMs);
 
   const [slow, setSlow] = useState(false);
   useEffect(() => {
@@ -259,7 +260,7 @@ export function HealthPage({ snapshot, lost: contact, syncing = false, onCheckNo
             <h1 className="font-display text-[22px] text-[var(--ink)]">Health</h1>
             <p data-health-checked className="mt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">
               <span role="status">{syncing && slow && 'Still checking. This takes longer than usual.'}</span>
-              {!(syncing && slow) && `Checked ${agoWords(syncedAt, nowMs) ?? 'a while ago'}`}
+              {!(syncing && slow) && (ago ? `Checked ${ago}` : 'Not checked yet')}
             </p>
           </div>
           <Button type="button" size="compact" variant="secondary" leadingIcon={RefreshCw} loading={syncing} disabled={lost} className={TOUCH} data-health-sync onClick={() => void check()}>

@@ -1474,7 +1474,7 @@ export async function bootSyntheticApp(options = {}) {
 
   const { createApp } = await import(pathToFileURL(distIndex).href);
   const { collectVaultComms } = await import(pathToFileURL(distComms).href);
-  const { app, store, environments } = await createApp({
+  const { app, store, sync, environments } = await createApp({
     dbPath: ':memory:',
     uploadsDir: dirs.uploads,
     trackerDeps: trackerFixtures(nowMs),
@@ -1498,6 +1498,8 @@ export async function bootSyntheticApp(options = {}) {
 
   seedCards(store, nowMs, threads);
   seedEverythingElse(store, nowMs);
+  // It never reads its sources, so what it holds counts as read when it was made.
+  sync.lastSyncedAt = new Date(nowMs).toISOString();
   const vault = collectVaultComms({ ...config, metaThreadTitlePatterns: [], linearEnvVar: 'LINEAR_API_KEY' });
   assert.equal(vault.scannedOk, true, 'The synthetic vault should scan cleanly');
   for (const item of vault.items) store.upsertCommsItem(item);

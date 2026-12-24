@@ -146,10 +146,11 @@ export function clockWords(at: string | number, nowMs = Date.now()): string {
   return localDateOffset(0, Date.parse(iso)) === localDateOffset(0, nowMs) ? words.split(', ').at(-1)! : words;
 }
 
-/** `just now`, `1 minute ago`, `3 hours ago`. Null for a time that cannot be read. */
+/** `just now`, `1 minute ago`, `3 hours ago`. Null for no time, or the 0 of a server that never checked. */
 export function agoWords(iso: string, nowMs = Date.now()): string | null {
-  const minutes = Math.floor((nowMs - Date.parse(iso)) / 60_000);
-  if (!Number.isFinite(minutes)) return null;
+  const at = Date.parse(iso);
+  if (!(at > 0)) return null;
+  const minutes = Math.floor((nowMs - at) / 60_000);
   if (minutes < 1) return 'just now';
   const [count, unit] = minutes < 60 ? [minutes, 'minute'] : minutes < 48 * 60 ? [Math.floor(minutes / 60), 'hour'] : [Math.floor(minutes / 1440), 'day'];
   return `${count} ${unit}${count === 1 ? '' : 's'} ago`;
@@ -219,7 +220,10 @@ export function healthHeadline({ t3, entries, lost, syncedAt, stale, nowMs = Dat
       : { kind: 'offline', title: 'No machine is connected', line: 'Nothing new comes in from T3 until one of them is back.' };
   }
   if (stale) {
-    return { kind: 'stale', title: `Last checked ${agoWords(syncedAt, nowMs) ?? 'a while ago'}`, line: 'What you see may be out of date. Press Check now.' };
+    const ago = agoWords(syncedAt, nowMs);
+    return ago
+      ? { kind: 'stale', title: `Last checked ${ago}`, line: 'What you see may be out of date. Press Check now.' }
+      : { kind: 'connecting', title: 'Checking for the first time', line: 'This can take up to a minute.' };
   }
   return machinesHeadline(t3);
 }
