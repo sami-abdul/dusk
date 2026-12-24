@@ -202,6 +202,23 @@ describe('row models', () => {
     expect(rowDue(urgent, now)?.label).toBe('Now');
     expect(rowDue(open, now)).toBeNull();
     expect(rowDue(bare, now)).toBeNull();
+
+    // `needed` takes precedence over `deadlineAt`, converts to viewer zone, and never shows 00:00 or 18:00 when `at` is null.
+    const [neededTimed, neededDayOnly] = buildRowModels(card([
+      item('F', {
+        deadlinePkt: '18:00 PKT',
+        deadlineAt: '2026-12-23T13:00:00.000Z',
+        needed: { day: '2026-12-29', at: '2026-12-29T05:00:00.000Z', is: 'by', quote: 'Tue 10:00 PKT', messageId: 'm1', saidBy: 'person' },
+      }),
+      item('G', {
+        deadlinePkt: '18:00 PKT',
+        deadlineAt: '2026-12-23T13:00:00.000Z',
+        needed: { day: '2026-12-29', at: null, is: 'from', quote: 'Tuesday next week', messageId: 'm2', saidBy: 'person' },
+      }),
+    ]));
+    expect(rowDue(neededTimed, now, 'Europe/Istanbul')?.label).toBe('Due Tue 08:00');
+    expect(rowDue(neededDayOnly, now, 'Europe/Istanbul')?.label).toBe('From 29 Dec');
+    expect(rowDue(neededDayOnly, now, 'Europe/Istanbul')?.label).not.toMatch(/00:00|18:00/);
   });
 
   it.each([
