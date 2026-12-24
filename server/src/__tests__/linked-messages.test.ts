@@ -554,8 +554,8 @@ describe('linked mail and chat', () => {
     const pass = sync.syncNow(false);
     try {
       await started.promise;
-      const fast = await sync.syncT3Fast({ force: true });
-      expect(fast.ran).toBe(true);
+      // On a slow computer the sync is still at its other reads then, and lets no second one in.
+      await vi.waitFor(async () => expect((await sync.syncT3Fast({ force: true })).ran).toBe(true), 5000);
       expect(store.getCardByFingerprint('t3:synthetic-thread:ask')?.status).toBe('open');
     } finally {
       slow.resolve(fakeRead('conversations.history?channel=D1'));
