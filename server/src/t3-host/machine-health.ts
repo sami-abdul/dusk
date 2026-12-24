@@ -44,8 +44,9 @@ const isComing = ({ state, silent, thisDevice }: MachineHealth) =>
   state === 'connecting' || (!silent && (state === 'asleep' || (state === 'refused' && thisDevice)));
 
 function linkState(machines: readonly MachineHealth[], input: T3HealthInput): T3LinkState {
-  if (machines.some(isRead)) return 'connected';
-  if (machines.length === 0) return input.readsHistory ? 'connected' : input.looking ? 'connecting' : 'missing';
+  // The history is read for this computer's T3 also while only other machines are in Connections. One that is there says it itself.
+  if (machines.some(isRead) || (input.readsHistory && !machines.some((machine) => machine.thisDevice))) return 'connected';
+  if (machines.length === 0) return input.looking ? 'connecting' : 'missing';
   return machines.some(isComing) ? 'connecting' : 'offline';
 }
 

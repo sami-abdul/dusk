@@ -699,7 +699,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     } finally {
       if (force) {
         looking--;
-        sync.announce();
+        if (!closing.signal.aborted) sync.announce();
       }
     }
   }

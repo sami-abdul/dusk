@@ -799,7 +799,7 @@ export function App() {
       const snap = await api.syncNow({ everything: true });
       setSnapshot(snap);
       refreshProviderCatalog(true);
-      if (!quiet) toast.success('Everything is up to date');
+      if (!quiet) toast.success('Checked everything again');
     } catch (err) {
       toast.error('Could not check again', { description: failureText(err) });
     } finally {

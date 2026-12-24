@@ -95,6 +95,9 @@ describe('what needs a look', () => {
     expect(of({ ...linear, summary: `${partial} were left out` })[1]).toMatch(/^What could not be read is missing here\./);
     expect(of({ id: 'connector:plane', name: 'Plane Tracker', summary: 'Plane partial sync failed (Payments: HTTP 500)' })[1])
       .toMatch(/^What could not be read shows as it was\./);
+    // One project that refuses says nothing about the key: the others were read.
+    expect(entriesOf({ health: [check({ id: 'connector:plane', name: 'Plane Tracker', state: 'broken', summary: 'Plane partial sync failed (PAY issues HTTP 403)' })] }))
+      .toMatchObject([{ title: 'Not everything in Plane could be read', tone: 'urgent', fix: { to: 'connectors' } }]);
   });
 
   it('names a plan, a WhatsApp and a history that cannot be read', () => {

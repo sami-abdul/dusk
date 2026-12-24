@@ -113,16 +113,19 @@ function checkWords(check: HealthCheck): Words {
     if (broken && check.id.startsWith('linked:')) {
       return { title: `Connect ${tool} again`, line: `It no longer lets ${name} in, so nothing new comes in from it.`, fix: CONNECT_AGAIN };
     }
+    // One project that refuses says nothing about the key when the others were read.
+    const missing = leftOut(check.summary);
+    if (missing) {
+      const fix = broken ? { text: 'Open in Settings', to: 'connectors' } as const : null;
+      return { title: `Not everything in ${tool} could be read`, line: `${missing} ${again}`, fix };
+    }
     if (broken && isTrackerAuthError(check.summary)) {
       return { title: `${tool} does not accept the key`, line: 'Nothing new comes in from it until you connect it again.', fix: CONNECT_AGAIN };
     }
     if (broken) {
       return { title: `${tool} could not be read for a while`, line: `${old} ${name} keeps trying.`, fix: { text: 'Open in Settings', to: 'connectors' } };
     }
-    const missing = leftOut(check.summary);
-    return missing
-      ? { title: `Not everything in ${tool} could be read`, line: `${missing} ${again}` }
-      : { title: `${tool} could not be read`, line: `${old} ${again}` };
+    return { title: `${tool} could not be read`, line: `${old} ${again}` };
   }
   // What the agents of this computer read by themselves, such as a mailbox for their notes.
   if (broken && /^re-?auth/i.test(check.repairHint ?? '')) return { title: `Sign in to ${tool} again`, line: 'Your agents cannot read it until then.' };

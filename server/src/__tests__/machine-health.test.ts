@@ -49,6 +49,9 @@ describe('how T3 stands', () => {
     expect(health([], { looking: true }).state).toBe('connecting');
     // A T3 whose history this computer reads is there, whether or not it is in Connections.
     expect(health([], { readsHistory: true }).state).toBe('connected');
+    expect(health([machine('Laptop', 'degraded')], { readsHistory: true }).state).toBe('connected');
+    // This computer turned off in Connections is not read, whatever the reader could do.
+    expect(health([machine('Zebra', 'disabled', { thisDevice: true })], { readsHistory: true }).state).toBe('offline');
     expect(health([machine('Zebra', 'compatibility', { thisDevice: true })]).state).toBe('connected');
   });
 

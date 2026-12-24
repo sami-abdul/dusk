@@ -49,6 +49,8 @@ export function useHealthReads({ at, lost, api = DEFAULT_API }: { at: string; lo
   const alive = useRef(true);
   const asked = useRef(0);
   const newest = useRef<Partial<Record<keyof Answers, number>>>({});
+  /** How many reads that ask T3 itself for the plans are on their way. */
+  const askingT3 = useRef(0);
 
   const take = useCallback(async <K extends keyof Answers>(key: K, ask: () => Promise<Answers[K]>) => {
     const mine = ++asked.current;
@@ -62,7 +64,14 @@ export function useHealthReads({ at, lost, api = DEFAULT_API }: { at: string; lo
   }, []);
 
   const refresh = useCallback(async (fresh = false) => {
-    await Promise.all([take('tools', api.tools), take('whatsapp', api.whatsapp), take('plans', () => api.plans(fresh))]);
+    // The state that a check brings asks again too. What T3 says itself takes longer, and must not lose to that.
+    const plans = async () => {
+      if (!fresh && askingT3.current > 0) return;
+      if (fresh) askingT3.current++;
+      await take('plans', () => api.plans(fresh));
+      if (fresh) askingT3.current--;
+    };
+    await Promise.all([take('tools', api.tools), take('whatsapp', api.whatsapp), plans()]);
     if (alive.current) setReady(true);
   }, [api, take]);
 

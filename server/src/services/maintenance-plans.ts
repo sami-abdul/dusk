@@ -320,7 +320,7 @@ export class MaintenancePlanner {
     if (!t3?.length) return null;
     const by = [t3, automation.changes, JSON.stringify(subscriptions)];
     if (by.some((one, i) => one !== this.judged.by[i])) {
-      this.judged = { by, fault: tidyingFault({ settings: automation.settings, t3, subscriptions, canRun: this.deps.canRun }) };
+      this.judged = { by, fault: tidyingFault({ settings: automation.settings, t3, subscriptions, canRun: (id, driver) => this.canRun(id, driver) }) };
     }
     return this.judged.fault;
   }
