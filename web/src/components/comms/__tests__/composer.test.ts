@@ -8,7 +8,7 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { endDraft, heldDrafts, holdDraft, readHolds } from '@/lib/comms-held-drafts';
 import { buildThreads, composerChoices, withHeldDrafts } from '@/lib/comms-people';
 import { lockReply, readReplyLock, unlockReply } from '@/lib/comms-reply-lock';
-import { readDraftText, readReply, rememberTyped, typedForDraft, writeDraftText, writeReply } from '@/lib/comms-typed';
+import { readDraftText, readReply, rememberTyped, typedForDraft, typedForOlderDraft, writeDraftText, writeReply } from '@/lib/comms-typed';
 import { ago, chat, directoryOf, draft, HOUR, NOW } from '@/lib/__tests__/comms-builders';
 import type { CommsItem } from '@/lib/types';
 import { find, installBrowser, mount, press, withData, wordsOf } from './harness';
@@ -284,17 +284,33 @@ describe('words whose field is gone', () => {
     expect(wordsOf(noticeIn(await open([asked], 'open', 'Slack')))).toContain('Sunday is better');
   });
 
-  it('waits with the words from before a closed draft until that one is answered', async () => {
+  it('still offers the words from before a closed draft, which has no place for them', async () => {
     const asked = message('asked-first', 60);
     const mail = (id: string, minutesAgo: number) => draft({ id, contact: 'Mira Holt', channel: 'Email', threadId: 'thread-mail', minutesAgo });
     const [old, copied] = [mail('old', 20), mail('copied-after-old', 10)];
     await open([asked, old], 'open', 'Email');
     writeDraftText(old, 'Tuesday was better');
     await open([asked, copied], 'open', 'Email');
+    expect(noticeIn(await open([asked, copied], 'open', 'Slack'))).toBeNull();
     holdDraft(copied.id, { mayBeOut: true });
-    expect(noticeIn(await open([asked], 'open', 'Slack'))).toBeNull();
+    expect(wordsOf(noticeIn(await open([asked], 'open', 'Slack')))).toContain('Tuesday was better');
     endDraft(copied.id);
     expect(wordsOf(noticeIn(await open([asked], 'open', 'Slack')))).toContain('Tuesday was better');
+  });
+
+  it('stays on offer beside the drafts of other threads, which know nothing of it', async () => {
+    const mail = (id: string, subject: string) => chat({ id, contact: 'Mira Holt', channel: 'Outlook', subject, lines: [[HOUR, 'them', subject]] });
+    const answer = (id: string, text: string) => draft({ id, contact: 'Mira Holt', channel: 'Outlook', threadId: `thread-${id}`, text });
+    const [asked, plan, invoice] = [message('asked-too', 30), mail('plan', 'Plan'), mail('invoice', 'Invoice 42')];
+    const alone = answer('names-no-mail', 'Paid today.');
+    await open([asked, plan, invoice, alone], 'open', `draft:Email:${propsFor([asked, plan, invoice, alone], 'open').person.id}`);
+    writeDraftText(alone, 'Paid on Monday');
+    const items = [asked, plan, invoice, answer('for-plan', 'Subject: Plan\n\nLooks good.'), answer('for-invoice', 'Subject: Invoice 42\n\nSee below.')];
+    for (const on of ['invoice', 'Slack']) expect(wordsOf(noticeIn(await open(items, 'open', on)))).toContain('Paid on Monday');
+    // Dropped in one place, they are gone in all
+    const view = await open(items, 'open', 'plan');
+    await press(withData(noticeIn(view), 'data-drop-left'));
+    for (const on of ['plan', 'invoice', 'Slack']) expect(noticeIn(await open(items, 'open', on))).toBeNull();
   });
 
   it('leaves them to the draft that asks or waits under another mail now', async () => {
@@ -304,7 +320,10 @@ describe('words whose field is gone', () => {
     await open([plan, copied], 'open', 'plan');
     writeDraftText(copied, 'Paid on Monday');
     // The one in its place names another mail and has them on offer there. Once that is gone too, nobody has
-    const items = [plan, mail('invoice', 'Invoice 42'), answer('next', 1, 'Subject: Invoice 42\n\nPaid yesterday.')];
+    const next = answer('next', 1, 'Subject: Invoice 42\n\nPaid yesterday.');
+    const items = [plan, mail('invoice', 'Invoice 42'), next];
+    const waits = find((await open(items, 'open', 'invoice')).now(), (_, kind) => kind === DraftComposer) as unknown as DraftComposerProps;
+    expect([waits.item.id, waits.closed, typedForOlderDraft(waits.item, waits.waiting)?.text]).toEqual(['next', false, 'Paid on Monday']);
     expect(noticeIn(await open(items, 'open', 'plan'))).toBeNull();
     expect(wordsOf(noticeIn(await open(items.slice(0, 2), 'open', 'plan')))).toContain('Paid on Monday');
     // A closed one that still asks stands beside it, with its own words

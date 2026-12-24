@@ -132,14 +132,11 @@ export function Composer({
   }, [place, openDraft, person]);
   // A draft that was all there was stands below as it last looked
   const shownId = status === 'gone' ? thread.drafts[0]?.conversation.itemId ?? null : null;
-  // A draft that stands in another conversation has its own words there, and those of an old one whose place it took
+  // A draft that still stands has its own words. One that waits in another conversation offers those of the ones before it
   const standing = status === 'gone' ? NO_DRAFTS : standingDrafts(person);
-  const elsewhere = status === 'gone' ? [] : threads.flatMap(({ key, drafts }) => (key === thread.key ? [] : drafts.flatMap(({ item }) => item ?? [])));
-  const [slots, channels] = [new Set(elsewhere.map(typedSlotOf)), new Set(elsewhere.map(({ channel }) => channel))];
-  const opened = [
-    ...(place === alone ? [] : openedAt(place).filter((item) => !slots.has(typedSlotOf(item)))),
-    ...openedAt(alone).filter(({ channel }) => !channels.has(channel)),
-  ];
+  const offered = new Set(threads.flatMap(({ key, drafts }) =>
+    key === thread.key ? [] : drafts.flatMap(({ item }) => (item && waiting.has(item.id) ? [typedSlotOf(item)] : []))));
+  const opened = [...new Set([place, alone])].flatMap(openedAt).filter((item) => !offered.has(typedSlotOf(item)));
   const left = leftReply(thread, choices) ?? leftFromDrafts(opened, choices, standing, shownId);
   const field = choice && choice.kind !== 'draft' ? choice : choices.find(({ kind }) => kind !== 'draft') ?? null;
   const fieldMayBeOut = useSyncExternalStore(subscribeReplyLocks, () => field !== null && mayBeOut(field), () => false);
