@@ -6,6 +6,7 @@ import { busy, NOW, source, thread } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
 import type { LastWords, MachineWords } from '../../t3-host/aggregator.js';
+import type { WorkstreamsChanged } from '../../types.js';
 import { Finished } from '../finished/finished.js';
 import { registerFoundWorkstreamsRoutes } from './routes.js';
 import { FoundWorkstreams } from './service.js';
@@ -67,7 +68,7 @@ async function start(threads: LastWords[], { from = source(busy()) } = {}) {
     expect(res.statusCode).toBe(status);
     return status === 200 ? workstreamsChangedSchema.strict().parse(res.json()) : res.json();
   };
-  const seen = (id: string) => send(`/finished/${id}/seen`);
+  const seen = (id: string): Promise<WorkstreamsChanged> => send(`/finished/${id}/seen`);
   return { app, events, finished, found, look, row, seen, send, studio };
 }
 
@@ -78,6 +79,8 @@ describe('a workstream with finished work', () => {
     });
     const all = workstreamsAnswerSchema.strict().parse(found.answer()).workstreams;
     expect(all.map(({ name, standing }) => [name, standing]).slice(0, 4)).toEqual([['Billing', 'needs_you'], ['Website relaunch', 'needs_you'], ['Shop', 'done'], [expect.any(String), 'moving']]);
+    // The dot in the sidebar leads to the tab "Done", and Billing stands under another one.
+    expect(found.done).toBe(1);
     expect(row('Shop')).toMatchObject({ status: WHAT, waitsOn: [], finished: [{ threadId: '@Studio/shop', machine: 'Studio', at: minute(10), by: 'rule' }] });
     // What it asks comes first, and what is finished stands behind it.
     expect(row('Billing')).toMatchObject({ status: 'One question waits for you.', finished: [{ at: minute(20) }] });

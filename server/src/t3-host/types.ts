@@ -214,7 +214,7 @@ const askedFor = {
   id: threadId, runId: maybeText, reason: z.string().catch(''), url: maybeText, startedAt: maybeText, updatedAt: maybeText, completedAt: maybeText,
 };
 /** A page that a browser can open, and that does not hide behind the name of another one. A reader can have hidden a part of its address. */
-function pageOf(raw: string): string | null {
+export function pageOf(raw: string): string | null {
   const url = raw.length <= 8_192 && !raw.includes('[masked:') && URL.canParse(raw) ? new URL(raw) : null;
   return url && /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : null;
 }

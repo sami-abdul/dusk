@@ -19,11 +19,18 @@ const done = (id = 'app', more: Partial<LastWords> = {}): LastWords => ({
 });
 /** The next piece of the same thread. The person ordered it at minute 20, and it was done at minute 30. */
 const NEXT = { said: { id: 'report-2', at: minute(30), isDone: true }, wroteAt: Date.parse(minute(20)) };
+const RUN_2 = { id: 'run-2', status: 'completed', startedAt: minute(20), completedAt: minute(30), userMessageId: 'order-2' };
 const nextRun = () => finishedRun({
   messages: [ORDER, wrote('report', 'assistant', REPORT, 10), wrote('order-2', 'user', 'Now the menu.', 20, { runId: 'run-2' }),
     wrote('report-2', 'assistant', `The menu is tidy now.\n\n${closing('DONE')}`, 30, { runId: 'run-2' })],
-  runs: [RUN, { id: 'run-2', status: 'completed', startedAt: minute(20), completedAt: minute(30), userMessageId: 'order-2' }],
-  checkpoints: [FILES, { ...FILES, runId: 'run-2' }],
+  runs: [RUN, RUN_2], checkpoints: [FILES, { ...FILES, runId: 'run-2' }],
+});
+/** Or another agent wrote there at minute 20, and nothing came of it. */
+const THANKED = { ...NEXT, wroteAt: Date.parse(minute(0)) };
+const thanked = () => finishedRun({
+  messages: [ORDER, wrote('report', 'assistant', REPORT, 10), { ...wrote('order-2', 'user', 'Thank you!', 20, { runId: 'run-2' }), createdBy: 'agent', senderThreadId: 'other' },
+    wrote('report-2', 'assistant', `Nothing to do.\n\n${closing('DONE')}`, 30, { runId: 'run-2' })],
+  runs: [RUN, RUN_2], checkpoints: [FILES, { ...FILES, runId: 'run-2', files: [] }],
 });
 
 /** T3 on one machine or two, with threads that a test can change, and the service over it. */
@@ -87,6 +94,7 @@ describe('what an agent finished for the person', () => {
   it.each<[string, Partial<LastWords>]>([
     ['the agent says no such thing', { said: { id: 'report', at: minute(10), isDone: false } }],
     ['the agent wrote nothing', { said: null }],
+    ['no person ever wrote there', { wroteAt: -Infinity }],
     ['the person wrote since', { wroteAt: Date.parse(minute(11)) }],
     ['the person went back to before it', { undone: { after: Date.parse(minute(5)), until: Date.parse(minute(10)) } }],
     ['it is two weeks old', { said: { id: 'report', at: new Date(NOW - 14 * DAY).toISOString(), isDone: true }, wroteAt: 0 }],
@@ -102,6 +110,21 @@ describe('what an agent finished for the person', () => {
     await look();
     await look();
     expect([t3.asked, standing()]).toEqual([['app'], []]);
+  });
+
+  it('is what the agent reported before its newest message, when nothing came of that one', async () => {
+    const { finished, look, t3, asks } = start([done('app', THANKED)]);
+    t3.endings.set('app', thanked());
+    // The agent asked something in between, and that ended it.
+    asks(minute(12));
+    await look();
+    expect([finished.standing(), t3.asked]).toEqual([[], ['app']]);
+    const again = start([done('app', THANKED)]);
+    again.t3.endings.set('app', thanked());
+    await again.look();
+    await again.look();
+    expect(again.finished.standing()).toMatchObject([{ piece: { what: 'The start page loads twice as fast now.', at: minute(10) } }]);
+    expect(again.t3.asked).toEqual(['app']);
   });
 
   it('keeps the whole report for the detail, up to a length', async () => {
@@ -122,6 +145,7 @@ describe('what ends it', () => {
     ['the person goes back to before it', ({ studio }) => { studio.threads = [done('app', { undone: { after: Date.parse(minute(5)), until: Date.parse(minute(10)) } })]; }],
     ['the agent asks something', ({ asks }) => asks(minute(12))],
     ['the agent asks something in a form', ({ asks }) => asks(minute(12), { askMessageId: null })],
+    ['the same message asks something', ({ asks }) => asks(minute(10), { askMessageId: 'report' })],
   ])('is over for good when %s', async (_when, happens) => {
     const all = start();
     await all.look();
@@ -140,7 +164,6 @@ describe('what ends it', () => {
   it.each<[string, (t3: ReturnType<typeof start>) => void]>([
     ['the agent goes on and writes how far it is', ({ studio }) => { studio.threads = [done('app', { said: { id: 'more', at: minute(20), isDone: false } })]; }],
     ['an older question is still open', ({ asks }) => asks(minute(5))],
-    ['its own message is what the Inbox shows', ({ asks }) => asks(minute(12), { askMessageId: 'report' })],
     ['a run fails after it', ({ asks }) => asks(minute(12), { kind: 'failed_run' })],
   ])('stands on when %s', async (_when, happens) => {
     const all = start();
@@ -202,6 +225,16 @@ describe('what the person says of it', () => {
     again.t3.endings.set('app', nextRun());
     await again.look();
     expect(again.standing()).toEqual([TIDY]);
+  });
+
+  it('stays said when the agent goes on and nothing comes of it', async () => {
+    const { finished, look, standing, studio, t3 } = start();
+    await look();
+    finished.see(finished.standing()[0].piece.id);
+    studio.threads = [done('app', THANKED)];
+    t3.endings.set('app', thanked());
+    await look();
+    expect([standing(), t3.asked]).toEqual([[], ['app', 'app']]);
   });
 
   it('can be taken back, unless the piece is over by then', async () => {
@@ -372,6 +405,14 @@ describe('the word of the plan', () => {
     t3.endings.set('app', nextRun());
     await look();
     expect(standing()).toEqual([TIDY]);
+  });
+
+  it('holds for all that the plan has read, also when nothing came of the newest message', async () => {
+    const { look, standing, t3 } = start([done('app', THANKED)]);
+    t3.plan.set('app', { upTo: 'report', finished: null });
+    t3.endings.set('app', thanked());
+    await look();
+    expect([standing(), t3.asked]).toEqual([[], ['app']]);
   });
 
   it('brings back nothing that is over', async () => {

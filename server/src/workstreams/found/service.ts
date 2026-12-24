@@ -77,10 +77,10 @@ function checkContext(stored: string | null, { context, contextWas }: Pick<WorkG
 const isSame = (one: string, other: string) => plainKey(one) === plainKey(other);
 const nobody = new People([]);
 
-/** How many workstreams have finished work that waits for the person's look. What is in a hidden group waits for nobody. */
+/** How many workstreams stand as done, as the tab says it. What is in a hidden group waits for nobody. */
 function doneIn({ groups, workstreams }: WorkstreamsAnswer): number {
   const hidden = new Set(groups.filter((group) => group.hidden).map(({ id }) => id));
-  return workstreams.filter(({ finished, groupId }) => finished.length && !hidden.has(groupId)).length;
+  return workstreams.filter(({ standing, groupId }) => standing === 'done' && !hidden.has(groupId)).length;
 }
 
 /** What a press of the person's makes of what is kept. */
