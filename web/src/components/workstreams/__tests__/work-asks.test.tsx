@@ -4,6 +4,7 @@ import { find, installBrowser, mount, press, withData } from '@/components/comms
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { NOW, ago, fromApp, question } from '@/lib/__tests__/work-builders';
 import { cardKeysClaimed, claimCardKeys } from '@/lib/key-scope';
+import { askOf, send } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
 import { WorkAsks, forgetAsksForTest, type WorkAsksProps } from '../WorkAsks';
 
@@ -19,7 +20,7 @@ const asks = (cards: readonly InboxCard[], more: Partial<WorkAsksProps> = {}) =>
 };
 const card = () => find(view.now(), (_, type) => type === CardDetail) as { card: InboxCard; count: string | null; keysEnabled: boolean; workspaceLabel: string | null } | null;
 const lines = () => {
-  const found: { card: InboxCard; open: boolean; name: string | null; onOpen: (id: string) => void }[] = [];
+  const found: { card: InboxCard; open: boolean; name: string | null; outbox: { status: string } | null; onOpen: (id: string) => void }[] = [];
   find(view.now(), (props) => {
     if (props.onOpen !== undefined && props.card !== undefined) found.push(props as never);
     return false;
@@ -111,6 +112,16 @@ it('names the workstream of each question in the panel of a group', async () => 
   view = await mount(asks([one, two], { of: 'group:north', nameOf: ({ id }) => (id === 'one' ? 'Online shop' : null) }));
   expect(lines().map(({ name }) => name)).toEqual(['Online shop', null]);
   expect(card()?.workspaceLabel).toBe('Online shop');
+});
+
+it('says in the line of a question that its answer is not in T3 yet', async () => {
+  view = await mount(asks([one, two]));
+  expect(lines().map(({ outbox }) => outbox)).toEqual([null, null]);
+  await act(async () => void send({
+    cardId: 'two', title: 'Question two', machine: null, ask: askOf(two), text: 'Yes', draft: '{}',
+    request: { to: 'reply', message: 'Yes', options: { expectedAskMessageId: two.askMessageId ?? null } },
+  }));
+  expect(lines().map(({ outbox }) => outbox?.status ?? null)).toEqual([null, 'sending']);
 });
 
 describe('whose keys they are', () => {

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { MessageCircleQuestion } from 'lucide-react';
+import { useOutboxBadges, type CardOutboxBadge } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { CardDetail, type CardDetailProps } from '@/components/inbox/CardDetail';
+import { OutboxMark } from '@/components/inbox/OutboxMark';
 import { openCardFor, type ListPlace } from '@/components/inbox/queue-place';
 import { findReplacementCard, handleInboxQueueNavigationKey, linkedCard } from '@/components/InboxView';
 import { InlineMarkdown } from '@/components/MarkdownText';
@@ -45,8 +47,11 @@ export interface WorkAsksProps extends AsksFromApp {
 const places = new Map<string, ListPlace>();
 export const forgetAsksForTest = () => places.clear();
 
-function AskLine({ card, open, index, register, name, nowMs, onOpen }: {
-  card: InboxCard; open: boolean; index: number; register: (index: number, el: HTMLElement | null) => void; name: string | null; nowMs: number; onOpen: (id: string) => void;
+function AskLine({ card, open, index, register, name, outbox, nowMs, onOpen }: {
+  card: InboxCard; open: boolean; index: number; register: (index: number, el: HTMLElement | null) => void; name: string | null;
+  /** The answer that is not in T3 yet. */
+  outbox: CardOutboxBadge | null;
+  nowMs: number; onOpen: (id: string) => void;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   useRegisterFluidHoverItem(register, index, ref);
@@ -72,7 +77,9 @@ function AskLine({ card, open, index, register, name, nowMs, onOpen }: {
         </span>
         {name && <span className="block truncate text-[12px] leading-[17px] text-[var(--ink-tertiary)]">{name}</span>}
       </span>
-      <span title={fullMoment(card.askCreatedAt)} className="ml-1.5 text-[12px] leading-[18px] whitespace-nowrap text-[var(--ink-tertiary)]">{sinceWords(card.askCreatedAt, nowMs)}</span>
+      {outbox ? <span className="-my-px ml-1.5 flex"><OutboxMark badge={outbox} /></span> : (
+        <span title={fullMoment(card.askCreatedAt)} className="ml-1.5 text-[12px] leading-[18px] whitespace-nowrap text-[var(--ink-tertiary)]">{sinceWords(card.askCreatedAt, nowMs)}</span>
+      )}
     </button>
   );
 }
@@ -86,6 +93,7 @@ function AskLine({ card, open, index, register, name, nowMs, onOpen }: {
 export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted = null, onWanted, keysEnabled, ...app }: WorkAsksProps) {
   const { snapshot } = app;
   const asks = useMemo(() => asksInOrder(cards, nowMs), [cards, nowMs]);
+  const outbox = useOutboxBadges();
   const isHere = (id: string | null) => id !== null && asks.some((card) => card.id === id);
   const [picked, setPicked] = useState<string | null>(null);
   const open = openCardFor({
@@ -188,7 +196,7 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
             <div ref={hoverBox} {...hover.handlers} role="group" aria-label="What waits on you" className="relative">
               <FluidHoverHighlight hover={hover} className="rounded-lg" />
               {asks.map((card, at) => (
-                <AskLine key={card.id} card={card} open={card.id === open.id} index={at} register={hover.registerItem} name={nameOf?.(card) ?? null} nowMs={nowMs} onOpen={press} />
+                <AskLine key={card.id} card={card} open={card.id === open.id} index={at} register={hover.registerItem} name={nameOf?.(card) ?? null} outbox={outbox.get(card.id) ?? null} nowMs={nowMs} onOpen={press} />
               ))}
             </div>
           )}
