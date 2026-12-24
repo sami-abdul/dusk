@@ -128,15 +128,13 @@ describe('who is one person', () => {
       ['Building Site #12', 'Building Site #14'], ['Building Site: 12', 'Building Site: 14'], ['12 Building Site', '14 Building Site'],
       ['[12] Building Site', '[14] Building Site'], ['(12) Building Site', '(14) Building Site'], ['12 - Building Site', '14 - Building Site'],
       ['Building Site - 12 - Roof', 'Building Site - 14 - Roof'], ['Building Site (12) via Support', 'Building Site (14) via Support'],
+      ['Building Site - 12 via Support', 'Building Site - 14 via Support'], ['Building Site (call at 2) (12)', 'Building Site (call at 2) (14)'],
       ['Building Site 1', 'Building Site 2'], ['موقع بناء ١٢', 'موقع بناء ١٤'],
-      // Many digits, and none of them is a phone number.
-      ['Project North 2024-0012', 'Project North 2024-0014'], ['Project North 0001234', 'Project North 0001235'],
-      ['Project North 202400012', 'Project North 202400014'], ['Project North 2024000012', 'Project North 2024000014'], ['Building Site 001 2024', 'Building Site 002 2024'],
-      ['Project North 2024-0012-001', 'Project North 2024-0014-001'], ['Project North 20240012-01', 'Project North 20240014-01'],
-      // One stands beside the number.
-      ['Building Site 12 0170 0000001', 'Building Site 14 0170 0000001'], ['Building Site 001 0170 0000001', 'Building Site 002 0170 0000001'],
-      ['Building Site 1 202-555-0100', 'Building Site 2 202-555-0100'], ['Building Site 120 612 345 678', 'Building Site 140 612 345 678'],
+      ['Project North 2024-0012', 'Project North 2024-0014'], ['Project North 2024-0012-001', 'Project North 2024-0014-001'],
+      // A phone number or a day stands beside it.
+      ['Building Site 12 0170 0000001', 'Building Site 14 0170 0000001'], ['Building Site 12 +49 170 0000001', 'Building Site 14 +49 170 0000001'],
       ['+49 170 0000001 - 12 Building Site', '+49 170 0000001 - 14 Building Site'], ['Building Site (0170) 0000001 (12)', 'Building Site (0170) 0000001 (14)'],
+      ['Building Site 12 - 2026-12-17', 'Building Site 14 - 2026-12-17'],
     ]) {
       const [one, other] = [chat('491700000001@s.whatsapp.net'), chat('491700000002@s.whatsapp.net')];
       expect(names(item({ contact: twelve, ...one }), item({ contact: fourteen, ...other })), twelve).toEqual([twelve, fourteen]);
@@ -167,19 +165,25 @@ describe('who is one person', () => {
 
   it('leaves out a number that is no part of the name', () => {
     for (const phone of [
-      '0170 0000001', '+49 170 000-0001', '(+49 170 0000001)', '(+49) 170 0000001', '+49 (0) 170 0000001', '0049 (0) 170 0000001', '0044 20 7946 0958',
-      '06 12 34 56 78', '612 345 678', '98765 43210', '4917000001', '491700000001', '+1 202\u2011555\u20110100', '(202) 555-0100', '202 555 0100', '1-202-555-0100',
-      '(02) 5550 0001', '(0170 0000001, work)',
+      '0170 0000001', '0170/0000001', '0170 / 0000001', '0170 - 0000001', '+49 170 000-0001', '(+49 170 0000001)', '(+49) 170 0000001', '+49 (0) 170 0000001', '0049 (0) 170 0000001',
+      '0044 20 7946 0958', '49 170 0000001', '4917000001', '491700000001', '06 12 34 56 78', '612 345 678', '612345678', '9123 4567', '91234567', '98765 43210', '555-0100',
+      '+1 202\u2011555\u20110100', '+1 - 202 - 555 - 0100', '(202) 555-0100', '202 555 0100', '1-202-555-0100', '202-555-2010', '2025550100', '(02) 5550 0001', '٠١٧٠ ٠٠٠٠٠٠١',
+      '0170 0000001 0171 0000002', '(0170 0000001, work)',
+      // What can be a phone number is none of the name, also when it is something else.
+      '0001234', '202400012',
+      // A day and a time say when.
+      '2026-12-17', '2026.12.17', '2026 12 17', '20261217', '17.12.2026', '17.12.26', '17.12.', '17.12', '17-12-2026', '12/24/2026', '12/24/26',
+      '14:30', '2:30pm', '14:30h', '14:30 Uhr', '14.30', '14:30-15:00', '9-10:30', '2:30-3pm', '1:1', '2026-12-17 14:30',
     ]) expect([`Dana Reyes ${phone}`, `${phone} Dana Reyes`].map((contact) => commsFullName(contact)), phone).toEqual(['dana reyes', 'dana reyes']);
     for (const contact of [
       // A label with words says nothing, whatever number stands in it.
-      'Dana Reyes (invoice 1042)', 'Dana Reyes - Unit 12', 'Dana Reyes via Studio 54', 'Dana Reyes (call 14:30)', 'Dana Reyes - call 14:30', 'Dana Reyes (Ext: 12)',
-      'Dana Reyes (Northwind - 12)', '[Unit 12] Dana Reyes',
-      // A day and a time say when.
-      'Dana Reyes 2026-12-17', 'Dana Reyes (17.12.)', 'Dana Reyes 17.12.2026', '12/24/2026 Dana Reyes', 'Dana Reyes 14:30', 'Dana Reyes 1:1',
+      'Dana Reyes (invoice 1042)', 'Dana Reyes - Unit 12', 'Dana Reyes via Studio 54', 'Dana Reyes at 2', 'Dana Reyes (call 14:30)', 'Dana Reyes - call 14:30', 'Dana Reyes (Ext: 12)',
+      'Dana Reyes (Northwind - 12)', '[Unit 12] Dana Reyes', 'Dana Reyes 14:30 CET', 'Dana Reyes (17.12.)',
     ]) expect(commsFullName(contact), contact).toBe('dana reyes');
+    expect(commsFullName('(0170) 0000001 Dana Reyes (2)')).toBe('dana reyes 2');
     // Whoever wrote that name gave it to themselves, also when their phone number stands before it.
-    expect(commsFullName('+49 170 0000001 ~Dana Reyes')).toBeNull();
+    expect(['~Dana Reyes', '+49 170 0000001 ~Dana Reyes'].map((contact) => commsFullName(contact))).toEqual([null, null]);
+    expect(commsFullName('Dana Reyes ~ Northwind')).toBe('dana reyes northwind');
   });
 
   it('turns a name round as a directory writes it, and leaves its number behind it', () => {
@@ -201,11 +205,12 @@ describe('who is one person', () => {
     ]);
     expect(people.map(({ conversations }) => conversations.length)).toEqual([3]);
     // One conversation of a shared inbox is no group because of that. Two addresses in it make one.
-    const groupIn = (...from: string[]) => readCommsRow(item({
-      contact: 'Ticket 1042', channel: 'Missive', messages: from.map((address, index) => said(`Ticket ${1042 + index}`, 'Any news?', { external: true, address })),
-    })).group;
-    expect(groupIn('help@vendor.example', 'help@vendor.example')).toBeNull();
-    expect(groupIn('help@vendor.example', 'help@northwind.example')).not.toBeNull();
+    const groupIn = (...from: string[]) => [
+      from.map((address, index) => said(`Ticket ${1042 + index}`, 'Any news?', { external: true, address })),
+      from.map((address, index) => said(`Ticket ${1042 + index} <${address}>`, 'Any news?')),
+    ].map((messages) => readCommsRow(item({ contact: 'Ticket 1042', channel: 'Missive', messages })).group !== null);
+    expect(groupIn('help@vendor.example', 'help@vendor.example')).toEqual([false, false]);
+    expect(groupIn('help@vendor.example', 'help@northwind.example')).toEqual([true, true]);
   });
 
   it('reads a name with and without its accents as one', () => {
@@ -551,11 +556,14 @@ describe('a person', () => {
       const people = groupCommsPeople([
         item({ contact: 'Building Site 12', ...written }), item({ contact: 'Building Site 14', ...written, conversationKey: null }),
         call('Building Site 14'), call('Building Site 12: roof'), call('Building Site 16'), call('Building Site 18'),
-        // The day and the number of the meeting stand behind the name.
-        call('Building Site 12 - 2026-12-17'), call('Building Site 14 #3'), call('Building Site 14:30'),
+        // The day and the number of the meeting stand beside the name.
+        call('Building Site 12 - 2026-12-17'), call('Building Site 14 #3'), call('3 - Building Site 14'), call('2026-12-17 Building Site 12'),
+        // And here is only a day or a time.
+        call('Building Site 14:30'), call('Building Site 12:30pm'), call('Building Site 14-12-2026'), call('Building Site at 12'),
       ]);
-      // Nobody is named like the other three, so they stay one meeting.
-      expect(people.map(({ name, conversations }) => [name, conversations.length]).sort()).toEqual([['Building Site 12', 3], ['Building Site 14', 3], ['Building Site 16', 3]]);
+      // Nobody is named like the others, so they stay one meeting.
+      expect(people.map(({ name, conversations }) => [name, conversations.length]).sort())
+        .toEqual([['Building Site 12', 4], ['Building Site 14', 4], ['Building Site 16', 6]]);
     }
   });
 
@@ -624,7 +632,7 @@ it('knows a full name inside a title', () => {
   expect(names('عرض دانا رييس', 'دانا رييس')).toBe(true);
   for (const title of ['Building Site 12: roof', 'Building Site (12): roof', 'Building Site - 12', 'Roof / Building Site #12']) expect(names(title, 'Building Site 12'), title).toBe(true);
   for (const title of ['12 Building Site: roof', 'Reply to [12] Building Site', 'Roof / 12 - Building Site']) expect(names(title, '(12) Building Site'), title).toBe(true);
-  for (const title of ['Building Site 14: roof', 'Building Site: roof', 'Building Site: 12 windows', '12 / Building Site', 'Building Site 12:30', 'Building Site 12.10.']) {
+  for (const title of ['Building Site 14: roof', 'Building Site: roof', 'Building Site: 12 windows', '12 / Building Site', 'Building Site 12:30', 'Building Site 12:30pm: roof', 'Building Site 12.10.', 'Building Site 12-10-2026: roof']) {
     expect(names(title, 'Building Site 12'), title).toBe(false);
   }
   // A number beside a name takes nothing from it, and joins no two names.

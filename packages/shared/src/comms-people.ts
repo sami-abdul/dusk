@@ -73,20 +73,25 @@ const RELAY_ADDRESS_RE =
 /** Whether an address belongs to a machine that writes for many people. */
 export const isRelayAddress = (address: string) => RELAY_ADDRESS_RE.test(address);
 
-// A day or a time is no part of a name: "2026-12-17", "17.12.", "12/24/2026", "14:30" and "1:1".
-const WHEN_RE =
-  /(?<![\p{L}\p{N}]|\p{N}[.\/-])(?:\d{4}-\d\d-\d\d|\d\d?\.\d\d?\.(?:\d{4}|\d\d)?|\d\d?\/\d\d?\/(?:\d{4}|\d\d)|\d\d?:\d\d?(?::\d\d)?)(?![\p{L}\p{N}]|[.\/-]\p{N})/gu;
-// What stands between two digits of a phone number. A dash between blanks ends it: "+49 170 0000001 - 12 Building Site".
-const GAP = String.raw`[\s.\/\p{Pd}]`;
-// "+49 170 0000001", "+49 (0) 170 0000001" and "(+49) 170 0000001".
-const PHONE_WITH_PLUS_RE = new RegExp(String.raw`\+\d{1,3}\)?(?:${GAP}?\(\d{1,5}\))?(?:${GAP}{0,2}\d){5,14}`, 'gu');
-// Digits that stand together, also "(202) 555-0100" and "0049 (0) 170 0000001".
-const DIGITS_RE = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:\(?\d{1,4}\)?${GAP}?)?(?:\(\d{1,5}\)${GAP}?)?\d(?:${GAP}{0,2}\d)*`, 'gu');
+// A day or a time is no part of a name: "2026-12-17", "17.12.", "12/24/26" and "17-12-2026".
+const DAY_RE =
+  /(?<![\p{L}\p{N}]|\p{N}[.\/\p{Pd}])(?:\d{4}([\s.\/\p{Pd}])\d\d?\1\d\d?|\d\d?([.\/\p{Pd}])\d\d?\2(?:\d{4}|\d\d)|\d\d?\.\d\d?\.?)(?![\p{L}\p{N}]|[.\/\p{Pd}]\p{N})/gu;
+// "14:30", "2:30pm", "9-10:30", "14:30-15:00" and "1:1".
+const TIME_RE = /(?<![\p{L}\p{N}])(?:\d\d?\p{Pd})?\d\d?:\d\d?(?::\d\d)?(?:\p{Pd}\d\d?(?::\d\d)?)?(?:\s?(?:[ap]m|h|uhr)(?!\p{L}))?/giu;
+// Nor is what can be a phone number: seven digits or more that stand together, unless they begin with a year as in
+// "2024-0012". Behind ten of them a bracket or a dash between blanks begins something new.
+const digitsAfter = (first: string, least: number) => new RegExp(
+  String.raw`(?<![\p{L}\p{N}]|\p{N}[.\/\p{Pd}])${first}(?:[\s.\/()\p{Pd}]{0,3}\p{Nd}){${least},10}(?:[\s.\/\p{Pd}]{0,2}\p{Nd})*`, 'gu');
+// Those with a sure beginning go first, so "12 0170 0000001" keeps the 12.
+const PHONE_NUMBERS = [digitsAfter('[+0]', 8), digitsAfter(String.raw`(?!(?:19|20)\d\d(?!\d))\p{Nd}`, 6)];
 // "Dana Reyes (Northwind)", "Dana via Support" and "Dana of Northwind" name Dana. The rest is a label.
-const LABEL_BEGINS = String.raw`[([{|@•·:]|\s[-–—]\s|\s(?:via|from|at|of)\s`;
-const NAME_LABEL_RE = new RegExp(String.raw`^([^\p{L}]*\p{L}.*?)\s*((?:${LABEL_BEGINS}).*)$`, 'iu');
-const LABEL_PARTS_RE = new RegExp(String.raw`${LABEL_BEGINS}|[)\]}]`, 'iu');
+const LABEL_SIGNS = String.raw`[([{|@•·:]|\s[-–—]\s`;
+const LABEL_WORDS = String.raw`\s(?:via|from|at|of)\s`;
+const NAME_LABEL_RE = new RegExp(String.raw`^([^\p{L}]*\p{L}.*?)\s*((?:${LABEL_SIGNS}|${LABEL_WORDS}).*)$`, 'iu');
+const LABEL_PARTS_RE = new RegExp(String.raw`${LABEL_SIGNS}|[)\]}]`, 'u');
+// "(Unit 12)" and "at 12" in a label. Neither number is a part of the name.
 const WORDS_IN_BRACKETS_RE = /[([{][^)\]}]*\p{L}[^)\]}]*/gu;
+const BEHIND_A_WORD_RE = new RegExp(`${LABEL_WORDS}.*$`, 'iu');
 /** A name between the numbers and signs beside it: "12 - Building Site" and "Building Site #12". */
 const BESIDE_NAME_RE = /^((?:[^\p{L}\s]+\s+)*)(.*?)((?:\s+[^\p{L}\s]+)*)$/su;
 // "[External] Dana".
@@ -179,35 +184,20 @@ function nameParts(name: string): string[][] {
 
 const nameWords = (name: string) => nameParts(name).flat();
 
-const isYear = (digits: string) => /^(?:19|20)\d\d$/.test(digits);
-
-/** Whether digits are a phone number, and nothing that tells two names apart, such as "12", "2024-0012" and "202400012". */
-function isPhoneNumber(digits: string): boolean {
-  const groups = digits.match(/\d+/g)!;
-  const count = groups.join('').length;
-  if (count > 17 || groups.some(isYear)) return false;
-  if (groups.length === 1) return count > 10 || (count === 10 && !isYear(digits.slice(0, 4)));
-  return count >= 9 && (groups[0].startsWith('0') || groups.every((group) => group.length <= 5));
-}
-
-/** Digits that stand together, without the phone number at their end. "12 0170 0000001" keeps the 12. */
-function withoutPhoneNumber(digits: string): string {
-  // The shortest end that is one. Behind a zero only another zero begins one: "0044 20 7946 0958" is one number.
-  const begins = /^\(?0/.test(digits) ? /^|(?<=\s)\(?0(?!\))/g : /^|(?<=\s)\(?\d/g;
-  const at = Array.from(digits.matchAll(begins), ({ index }) => index).findLast((index) => isPhoneNumber(digits.slice(index)));
-  return at === undefined ? digits : digits.slice(0, at) + digits.slice(at).replace(/[^()]+/g, ' ');
-}
+/** A name without days, times and phone numbers. A time begins a label: "Dana Reyes 14:30 Uhr". Brackets stay in pairs. */
+const withoutOtherNumbers = (name: string) => PHONE_NUMBERS.reduce(
+  (text, digits) => text.replace(digits, (found) => found.replace(/[^()]+/g, ' ')), name.replace(TIME_RE, ' : ').replace(DAY_RE, ' '));
 
 const numbersIn = (text: string) => (text.match(/\p{N}+/gu) ?? []).join(' ');
 
-/** The numbers that stand alone in a label. "(Unit 12)" says nothing, and "(12)" tells two building sites apart. */
+/** The numbers that stand alone in a label, as in "Building Site (12)". They tell two names apart. */
 const labelNumbers = (label: string) =>
-  label.replace(WORDS_IN_BRACKETS_RE, ' (').split(LABEL_PARTS_RE).filter(isNumber).map(numbersIn).join(' ');
+  label.replace(WORDS_IN_BRACKETS_RE, ' (').replace(BEHIND_A_WORD_RE, '').split(LABEL_PARTS_RE).filter(isNumber).map(numbersIn).join(' ');
 
 /** The name without its label, and what stands beside it without a letter, such as a number. All empty for an address. */
 function ownName(name: string): [before: string, own: string, behind: string] {
   if (emailAddressIn(name)) return ['', '', ''];
-  const plain = name.slice(0, NAME_CHARS).replace(WHEN_RE, ' ').replace(PHONE_WITH_PLUS_RE, ' ').replace(DIGITS_RE, withoutPhoneNumber).trim();
+  const plain = withoutOtherNumbers(name.slice(0, NAME_CHARS)).trim();
   const [lead = ''] = LEADING_LABEL_RE.exec(plain) ?? [];
   const rest = plain.slice(lead.length);
   const [, named = rest, label = ''] = NAME_LABEL_RE.exec(rest) ?? [];
@@ -226,7 +216,7 @@ const isNameOfItsOwn = (part: readonly string[]) => !part.every((word) => isNumb
  */
 export function spokenName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
   // WhatsApp's mark for a name people gave themselves. It can stand behind their number. Anyone can call themselves Dana Reyes.
-  if (name.length > NAME_CHARS || name.includes('~') || name.endsWith('…')) return null;
+  if (name.length > NAME_CHARS || /^[^\p{L}]*~/u.test(name) || name.endsWith('…')) return null;
   const [before, own, behind] = ownName(name);
   const turned = channelGroup === 'Email' || channelGroup === 'Missive' ? LAST_FIRST_RE.exec(own) : null;
   const said = turned ? `${turned[2]} ${turned[1]}` : own;
@@ -254,7 +244,7 @@ const TITLE_PARTS_RE = /[,;:/|\\()[\]{}<>=@&+!?•·→–—]|\s-+\s/u;
  */
 export function spelledForNames(title: string): string {
   // "Dana Reyes's offer", "Dana Reyes' offer" and "'Dana Reyes' offer".
-  const parts = fold(title.replace(WHEN_RE, ' / ')).split(TITLE_PARTS_RE).map((part) => wordsIn(part).map((word) => word.replace(/^'+|(?<!')'+s?$/g, '')).join(' ')).filter(Boolean);
+  const parts = fold(title.replace(TIME_RE, ' / ').replace(DAY_RE, ' / ')).split(TITLE_PARTS_RE).map((part) => wordsIn(part).map((word) => word.replace(/^'+|(?<!')'+s?$/g, '')).join(' ')).filter(Boolean);
   // A number alone goes with what is beside it: "Building Site (12): roof" names "Building Site 12".
   const isApart = (part: string, index: number) => index > 0 && !isNumber(part) && !isNumber(parts[index - 1]);
   return ` ${parts.map((part, index) => (isApart(part, index) ? `/ ${part}` : part)).join(' ')} `;
@@ -318,7 +308,7 @@ function groupOf(item: CommsItem, channelGroup: CommsChannelGroup, isSomeoneElse
   // address is one person, whatever number stands in the name.
   const wrote = new Map((item.messages ?? [])
     .filter((message) => !message.isOperator && message.external !== false && !message.automatedEvidence)
-    .map(({ sender, address }) => [address ? `${address} ${sender.replace(/\p{N}+/gu, '')}` : sender, sender]));
+    .map(({ sender, address = emailAddressIn(sender) }) => [address ? `${address} ${sender.replace(/\p{N}+/gu, '')}` : sender, sender]));
   const senders = [...wrote.values()].filter((sender) => !NO_NAME_RE.test(sender) && !isSomeoneElse(sender)).map(commsDisplayName);
   const unnamed = new Set(senders.map((sender) => UNNAMED_MEMBER_RE.exec(sender)?.[1] ?? phoneNumberIn(sender) ?? emailAddressIn(sender)).filter(Boolean));
   const named = senders.filter((sender) => !UNNAMED_MEMBER_RE.test(sender));
@@ -476,7 +466,7 @@ function joinRows(rows: readonly CommsRow[]): number[] {
   const chatsNamed = new Map<string, Set<string | null>>();
   const people = new Set<string>();
   // The number in the title of a call can be the meeting's own: "Sprint 12 Review" and "Dana Reyes #3". It is a part of
-  // the name when a chat or a draft has that name, as in "Building Site 12 #3".
+  // the name when a chat or a draft has that name, as in "Building Site 12 #3" and "3 - Building Site 12".
   const contacts = new Set<string>();
   const chatName = (row: CommsRow) =>
     keyOf(row.workspace, row.channelGroup, row.name.normalize('NFKC').toLowerCase().replace(/^#/, ''));
@@ -500,13 +490,16 @@ function joinRows(rows: readonly CommsRow[]): number[] {
 
   const nameOf = ({ workspace, kind, fullName }: CommsRow) => {
     if (kind !== 'call' || !fullName) return fullName;
-    let name = fullName;
-    while (!contacts.has(keyOf(workspace, name))) {
-      const shorter = name.replace(/ \p{N}+$/u, '');
-      if (shorter === name) return withoutNumbers(name);
-      name = shorter;
+    const said = fullName.split(' ');
+    const first = said.findIndex((word) => !isNumber(word));
+    const last = said.findLastIndex((word) => !isNumber(word));
+    for (let from = 0; from <= first; from++) {
+      for (let to = said.length; to > last; to--) {
+        const name = said.slice(from, to).join(' ');
+        if (contacts.has(keyOf(workspace, name))) return name;
+      }
     }
-    return name;
+    return withoutNumbers(fullName);
   };
 
   rows.forEach((row, index) => {
