@@ -659,6 +659,8 @@ export interface ReplyFailure {
    * new is known about the tries before it.
    */
   mayHaveArrived?: boolean;
+  /** Nobody waits for it any more: what it answers is over, or asks for something else by now. */
+  isOver?: boolean;
 }
 
 // ---- Live events (GET /api/events) ----

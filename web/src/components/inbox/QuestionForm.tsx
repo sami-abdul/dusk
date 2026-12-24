@@ -17,7 +17,19 @@ import { fieldTouchClass } from '@/lib/type-scale';
 import type { ReplyFailure } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
-const Sending: IconComponent = (props) => <Loader2 {...props} className="motion-safe:animate-spin" />;
+export const Sending: IconComponent = (props) => <Loader2 {...props} className="motion-safe:animate-spin" />;
+
+/** The look of a field that a person types into on a card. */
+export const FIELD = cn('block w-full rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] px-3 py-2 text-[13px] leading-[19px] text-[var(--ink)] outline-none',
+  'placeholder:text-[var(--ink-tertiary)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)] disabled:opacity-60 pointer-coarse:py-2.5', fieldTouchClass);
+
+/** Says that an answer did not go out, and why. */
+export function NotSent({ error }: { error: string }) {
+  return <Banner role="alert" status="warning" size="compact" className="mb-4" data-answer-failed>
+    <BannerTitle>Not sent</BannerTitle>
+    <BannerDescription>{error}</BannerDescription>
+  </Banner>;
+}
 
 /** What was answered, question by question. */
 export function ToldAnswers({ told }: { told: readonly ToldAnswer[] }) {
@@ -51,8 +63,7 @@ function OwnWords({ q, value, locked, onWrite }: { q: T3Question; value: string;
   return <textarea ref={field} rows={1} value={value} disabled={locked} dir="auto" placeholder={label} aria-label={`${label}: ${plainWords(q.question)}`}
     onChange={(event) => onWrite(event.target.value)}
     onKeyDown={(event) => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) event.currentTarget.blur(); }}
-    className={cn('block w-full resize-none rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] px-3 py-2 text-[13px] leading-[19px] text-[var(--ink)] outline-none',
-      'placeholder:text-[var(--ink-tertiary)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)] disabled:opacity-60 pointer-coarse:py-2.5', fieldTouchClass)} />;
+    className={cn(FIELD, 'resize-none')} />;
 }
 
 function Question({ q, draft, locked, onDraft }: { q: T3Question; draft: T3Draft; locked: boolean; onDraft(next: T3Draft): void }) {
@@ -173,10 +184,7 @@ function Form({ question, draftKey, blocked, waits = false, onSend }: QuestionFo
       <BannerDescription>{failure ? failure.error + ' ' : ''}{isTaken
         ? 'This card closes once T3 is done with the question. If it stays, you can send the same answer again.'
         : 'You can send the same answer again. It arrives only once.'}</BannerDescription>
-    </Banner> : failure && <Banner role="alert" status="warning" size="compact" className="mb-4" data-answer-failed>
-      <BannerTitle>Not sent</BannerTitle>
-      <BannerDescription>{failure.error}</BannerDescription>
-    </Banner>}
+    </Banner> : failure && <NotSent error={failure.error} />}
     {blocked && <div data-answer-blocked className="text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{blocked}</div>}
     {!(blocked && !waits) && <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
       {left && <p role="status" className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">{left}</p>}

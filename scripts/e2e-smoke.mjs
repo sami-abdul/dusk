@@ -1380,7 +1380,7 @@ async function main() {
       const movePayments = async (group, id) => {
         await cdp.pointerClick(`${PAYMENTS} .work-name`, 'Payments');
         await cdp.press('g');
-        await cdp.waitFor(`Boolean(document.activeElement?.closest('[data-work-menu="move"]'))`, 'the groups, with the caret in their search');
+        await cdp.waitFor(`document.activeElement?.matches('[data-work-menu="move"] input')`, 'the groups, with the caret in their search');
         await cdp.type(group);
         await cdp.press('Enter');
         await until(`${PAYMENTS_GROUP} === ${q(id)}`, `Payments moves to ${group}`);
@@ -1921,12 +1921,13 @@ async function main() {
       await until(`!(${isMoved(2)})`, 'Undo gives it its old day back here too');
     });
 
-    // ── 20. A sign-in that an agent asks for in T3 is shown whole, however long its words are ──
-    await section('a sign-in that T3 asks for: all of it in the card, by mouse and on a phone', async () => {
+    // ── 20. A sign-in that an agent asks for in T3 is shown whole, however long its words are, and given right there ──
+    await section('a sign-in that T3 asks for: all of it in the card, and given there, by mouse and on a phone', async () => {
       const host = 'signin.a-long-name-for-one-company.region-north-2.example.com';
       const page = `https://${host}/device?state=${'9f8e7d6c'.repeat(40)}`;
       const words = {
-        reason: `The build needs the **private packages**.\nOpen ${page} and enter the code.\n\nThe [help page](https://help.example.org/sign-in) says more.`,
+        reason: `The build needs the **private packages**.\nOpen ${page} and enter the code.\n\nThe [help page](https://help.example.org/sign-in) says more.`
+          + '\n\n\u05ea\u05d5\u05d3\u05d4 [Rules](https://rules.example.org/) [Prices](https://prices.example.org/) \u05ea\u05d5\u05d3\u05d4',
         url: page, code: 'KLMN-4821', isWhole: true,
         fields: [
           { name: 'user', label: 'Email', placeholder: 'you@example.com', isHidden: false, isOptional: false },
@@ -1935,13 +1936,15 @@ async function main() {
         ],
       };
       const line = 'Sign-in: Private packages';
-      const { card } = synthetic.store.upsertCard({
-        ...synthetic.store.listCards('open')[0], id: undefined, fingerprint: 'e2e_sign_in', kind: 'auth_grant', workspace: 'ws-alpha', priority: 'urgent',
-        title: `Nightly build: ${line}`, summary: line, body: line, items: [], recommendedDefault: null, threadId: 'thread-e2e-build', threadTitle: 'Nightly build',
-        sourceRef: null, askMessageId: null, threadLink: 't3-thread://v2/env-e2e/thread-e2e-build', askCreatedAt: new Date().toISOString(),
-        metadata: { t3SignIn: { id: 'item-sign-in', kind: 'secret', label: 'Private packages', words },
-          t3RuntimeRequest: { type: 'secret_request', turnItemId: 'item-sign-in', label: 'Private packages', status: 'waiting' } },
-      });
+      const asks = (name, label, words) => synthetic.store.upsertCard({
+        ...synthetic.store.listCards('open')[0], id: undefined, fingerprint: `e2e_${name}`, kind: 'auth_grant', workspace: 'ws-alpha', priority: 'urgent',
+        title: `Nightly build: Sign-in: ${label}`, summary: `Sign-in: ${label}`, body: `Sign-in: ${label}`, items: [], recommendedDefault: null,
+        threadId: `thread-e2e-${name}`, threadTitle: 'Nightly build', sender: 'Nightly build', sourceRef: null, askMessageId: null,
+        threadLink: `t3-thread://v2/env-e2e/thread-e2e-${name}`, askCreatedAt: new Date().toISOString(),
+        metadata: { t3SignIn: { id: `item-${name}`, kind: 'secret', label, words },
+          t3RuntimeRequest: { type: 'secret_request', turnItemId: `item-${name}`, label, status: 'waiting' } },
+      }).card;
+      const card = asks('packages', 'Private packages', words);
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await browser.navigate(synthetic.baseUrl);
       await goTo('inbox');
@@ -1953,16 +1956,36 @@ async function main() {
         'Email · you@example.com', 'Password', 'Team · optional']) check(read.includes(part), `the card says "${part}"`);
       check(!read.includes('9f8e7d6c'), 'and leaves out what follows the host in the address of a page');
       equal(await count(`${ASK} strong, ${ASK} br`), 2, 'the formatting and the line break of the agent are there');
-      equal(await count('[data-prompt-composer], [data-decision-panel], [data-detail-dock] textarea'), 0, 'nothing here takes an answer');
-      check((await text('[data-answer-in-t3]')).includes('Answer this one in'), 'and the card says where it is given');
+      equal(await js(`Array.from(document.querySelectorAll(${q(`${ASK} a[href*=".example.org"]`)}), (link) => {
+        const [words, site] = Array.from(link.querySelectorAll('bdi'), (part) => part.getBoundingClientRect());
+        return words.right <= site.left || words.bottom <= site.top;
+      })`), [true, true, true], 'each link stands before its address, also between words that are read from right to left');
+      const elsewhere = '[data-prompt-composer], [data-decision-panel], [data-detail-dock] textarea';
+      equal(await count(`${elsewhere}, ${ASK} input`), 0, 'nothing here takes an answer before this computer is connected to its T3');
+      check((await text('[data-answer-in-t3]')).includes('Connect this computer in Connections to answer it here, or answer it in'), 'and the card says what to do');
       equal(await js(`document.querySelector(${q(`${ASK} [data-sign-in-link]`)}).href`), page, 'the button opens the page of the sign-in');
       await noOverflow('a sign-in on a wide window');
 
+      // As once it is connected. T3 then says word for word what it asks for, and takes the answer.
+      const mark = '5e'.repeat(32);
+      const { environmentFeed } = synthetic.sync;
+      synthetic.sync.environmentFeed = (...asked) => {
+        const feed = environmentFeed(...asked);
+        const connected = (one) => ({ ...one, metadata: { ...one.metadata, t3SignIn: { ...one.metadata.t3SignIn, kept: undefined, form: { mark, isReadable: true } } } });
+        return { ...feed, cards: feed.cards.map((one) => (one.metadata.t3SignIn ? connected(one) : one)) };
+      };
+      synthetic.environments.mayAnswer = () => true;
+      let t3Takes;
+      let t3Refuses;
+      synthetic.environments.answerSignIn = () => new Promise((taken, refused) => { [t3Takes, t3Refuses] = [taken, refused]; });
+
       // The host of a page must be readable to its end, since the end says whose page it is.
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      const holdNoMore = await holdConversations();
       await browser.navigate(synthetic.baseUrl);
       if (!(await count(ASK))) await openCard(card.id);
       await until(`Boolean(document.querySelector(${q(`${ASK} [data-sign-in-link]`)}))`, 'the sign-in on a phone');
+      await holdNoMore();
       const button = await js(`(() => {
         const link = document.querySelector(${q(`${ASK} [data-sign-in-link]`)});
         link.scrollIntoView({ block: 'center' });
@@ -1972,7 +1995,84 @@ async function main() {
       })()`);
       check(button.free && button.inside && button.height >= 44 && button.words === `Open ${host}`, `a finger reaches the button, which shows the whole host (${q(button)})`);
       await noOverflow('a sign-in on a phone');
-      synthetic.store.updateCardStatus(card.id, 'done', { resolutionNote: 'saved_in_t3' });
+
+      // A person fills it in with the keyboard of the phone, and sees what they typed only while they ask for it.
+      const secret = 'blue-Kettle_94!x';
+      const fields = (what) => js(`Array.from(document.querySelectorAll(${q(`${ASK} input`)}), (field) => field.${what})`);
+      const inField = (what) => js(`document.activeElement.matches(${q(`${ASK} input`)}) && document.activeElement.${what}`);
+      /** Whether what was typed stands anywhere on the page or in the browser but in its field. */
+      const isKept = () => js(`[document.documentElement.outerHTML, JSON.stringify(localStorage), JSON.stringify(sessionStorage)].some((one) => one.includes(${q(secret)}))`);
+      equal(await count(elsewhere), 0, 'the form is the only way to answer');
+      equal(await fields('type'), ['text', 'password', 'text'], 'what T3 says is secret is hidden');
+      await typeWhileItComes(`${ASK} [data-sign-in-field="user"]`, 'dana', '@example.com');
+      await cdp.press('Enter');
+      equal(await inField('dataset.signInField'), 'password', 'Enter leads to the next field');
+      await cdp.type(secret);
+      for (const type of ['text', 'password']) {
+        await cdp.pointerClick(`${ASK} button[aria-label="Show Password"]`);
+        equal([await inField('type'), await inField('selectionStart')], [type, secret.length], 'a press shows it, the next one hides it, and the caret stays at its end');
+      }
+      equal(await isKept(), false, 'what is typed is in its field alone');
+      await cdp.press('Enter');
+      equal(await inField('dataset.signInField'), 'team', 'from there to the last one');
+      for (const which of ['save', 'decline']) {
+        const place = await js(`(() => {
+          const button = document.querySelector(${q(`${ASK} [data-sign-in-${which}]`)});
+          button.scrollIntoView({ block: 'nearest' });
+          const box = button.getBoundingClientRect();
+          return { height: box.height, free: button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)) };
+        })()`);
+        check(place.free && place.height >= 44, `a finger reaches the button to ${which} (${q(place)})`);
+      }
+      const answersTo = (one) => requestsTo(`/api/cards/${one.id}/sign-in`).map(({ body }) => body);
+      const isClosed = (one) => `!document.querySelector('[data-queue-row][data-card-id="${one.id}"]')`;
+      await cdp.press('Enter');
+      await waitRequest(`/api/cards/${card.id}/sign-in`);
+      equal(answersTo(card), [{ signInId: 'item-packages', mark, answer: { type: 'save', values: { user: 'dana@example.com', password: secret } } }],
+        'Enter in the last field saves it once, for the request that was shown, without the field that is empty');
+      equal(await fields('value'), ['', '', ''], 'the fields are empty while it is on its way');
+      t3Takes();
+      await until(isClosed(card), 'the card closes once T3 has it');
+      equal(synthetic.store.getCardById(card.id).resolutionNote, 'saved_in_dusk', 'and says that it was saved');
+      equal(await isKept(), false, 'nothing of it is left on the page or in the browser');
+
+      // The one key that a card is about needs no second label, and a person can say no to it.
+      const key = (name, label) => asks(name, label, { reason: 'Needed to publish.', url: null, code: null, isWhole: true,
+        fields: [{ name: null, label, placeholder: 'npm_…', isHidden: true, isOptional: false }] });
+      const other = key('key', 'Package key');
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await browser.navigate(synthetic.baseUrl);
+      await openCard(other.id);
+      await until(`Boolean(document.querySelector(${q(`${ASK} [data-sign-in-decline]`)}))`, 'the form on a wide window');
+      equal([await count(`${ASK} label`), await fields('placeholder'), await js(`document.querySelector(${q(`${ASK} [data-sign-in-save]`)}).disabled`)], [0, ['npm_…'], true],
+        'the field says what goes in, and there is nothing to save yet');
+      await noOverflow('the form of a sign-in on a wide window');
+      // A press in the first moment counts for the card that stood here before.
+      await sleep(900);
+      await cdp.pointerClick(`${ASK} [data-sign-in-decline]`);
+      await waitRequest(`/api/cards/${other.id}/sign-in`);
+      equal(answersTo(other), [{ signInId: 'item-key', mark, answer: { type: 'decline' } }], 'one press declines it');
+      t3Takes();
+      await until(isClosed(other), 'the declined card closes');
+      equal(synthetic.store.getCardById(other.id).resolutionNote, 'declined_in_dusk', 'and says that it was declined');
+
+      // T3 takes its time, and the person goes on with the next card, which asks for the same thing in the same place.
+      const { HostError } = await import('../server/dist/t3-host/types.js');
+      const [slow, next] = [key('slow', 'Upload key'), key('next', 'Signing key')];
+      await browser.navigate(synthetic.baseUrl);
+      await openCard(slow.id);
+      await cdp.pointerClick(`${ASK} input`);
+      await cdp.type(secret);
+      await cdp.press('Enter');
+      await waitRequest(`/api/cards/${slow.id}/sign-in`);
+      await openCard(next.id);
+      const errors = browser.consoleErrors.length;
+      t3Refuses(new HostError('T3 did not take this answer.', 409));
+      await waitText('Not sent', 'what became of the answer to the card before');
+      equal([await fields('value'), await isKept()], [[''], false], 'what was typed for one card comes into no field of the next one');
+      // The browser reports the refused request too.
+      for (let i = 0; i < 40 && browser.consoleErrors.length === errors; i += 1) await sleep(50);
+      browser.consoleErrors.splice(errors);
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
