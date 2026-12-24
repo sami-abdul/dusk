@@ -3,7 +3,7 @@ import { planMachine, t3Faults } from '@dusk/shared/sorting';
 import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
-import { classifyStoredCommsItem } from './collectors/comms.js';
+import { classifyStoredCommsItem, withOwnMessages } from './collectors/comms.js';
 import {
   buildVaultConnectorHealthAndAlerts,
   collectHealthAndUsage,
@@ -49,6 +49,8 @@ import {
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
 import { getTodayPkt } from './collectors/trackers.js';
+import type { WhoIsMe } from './comms/me.js';
+import { namesOf } from './comms/own-messages.js';
 import { CommsPeople } from './comms/people.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
@@ -174,6 +176,8 @@ export class SyncEngine {
   environmentHealth?: () => T3Health;
   /** How far T3 is on this computer while no tool is connected, and null when one is. Asked only without a T3. */
   unconnected?: () => DashboardSnapshot['unconnected'] | null;
+  /** Knows who the person is, for the messages in Comms. */
+  whoIsMe?: WhoIsMe;
   /** The plan picked for tidying while it cannot run. */
   tidyingFault?: (subscriptions: readonly SubscriptionStatus[]) => TidyingFault | null;
   /** When tidying last ran or was changed. */
@@ -1905,6 +1909,9 @@ export class SyncEngine {
       healthRes.preserveHealthPrefixes = healthRes.preserveHealthPrefixes?.filter((checks) => !gone.has(`health:${checks}`));
       if (gone.has('health:sub-auth:')) healthRes.preserveSubscriptions = false;
     }
+    // First, so what was stored has the same marks as what is read now, and counts as the same messages.
+    this.whoIsMe?.refresh();
+    const readFor = this.config.me;
     const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
     const whatsappComms = (await this.whatsapp?.collect())?.items ?? [];
@@ -2224,8 +2231,10 @@ export class SyncEngine {
     const refreshedEvalByThread = await this.reconcileT3AnsweredAndDrafts(t3Res, initialDispatchIds);
     // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded hourly snapshots & drafts
     // WhatsApp was read before the waits above: keep only chats the user still allows now.
-    const allowedWhatsappComms = this.whatsapp?.keepChosen(whatsappComms) ?? [];
-    for (const c of [...vaultComms, ...allowedWhatsappComms, ...t3Res.draftComms]) {
+    const allowedWhatsappComms = (this.whatsapp?.keepChosen(whatsappComms) ?? []).map((item) => withOwnMessages(item, this.config));
+    // "This is me" can have been pressed since the files were read, and counts for them too.
+    const vaultNow = this.config.me === readFor ? vaultComms : vaultComms.map((item) => withOwnMessages(item, this.config));
+    for (const c of [...vaultNow, ...allowedWhatsappComms, ...t3Res.draftComms]) {
       this.store.upsertCommsItem(c);
     }
     if (vaultCommsRes.scannedOk) {
@@ -2233,7 +2242,7 @@ export class SyncEngine {
       // Rows the scan no longer reaches keep the state an older build gave them. Apply the same
       // attention rules to what is stored so only a waiting person keeps the Comms badge lit.
       this.store.reclassifyStoredVaultComms(new Set(vaultComms.map((c) => c.id)), (item) =>
-        classifyStoredCommsItem(item, this.config.operatorNames,
+        classifyStoredCommsItem(item, namesOf(this.config),
           this.config.workspaces.find((ws) => ws.id === item.workspace)?.teamMemberNames)
       );
     }

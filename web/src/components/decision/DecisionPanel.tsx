@@ -38,9 +38,8 @@ import type { DecisionDraftState } from './useDecisionDraft';
 
 export interface DecisionPanelProps {
   state: DecisionDraftState;
-  /** The card cannot take answers right now (a send is in flight, or the card is closed). */
+  /** The card cannot take answers right now. */
   disabled: boolean;
-  sending: boolean;
   /** The composer holds text that will ride along as a note. */
   hasNote: boolean;
   /** Files attached in the composer that will ride along. */
@@ -70,7 +69,6 @@ export interface DecisionPanelProps {
 export function DecisionPanel({
   state,
   disabled,
-  sending,
   hasNote,
   fileCount,
   previewText,
@@ -141,7 +139,7 @@ export function DecisionPanel({
 
   useEffect(() => {
     ensureShortcutGuardInstalled();
-    if (!keysEnabled || disabled || sending) return;
+    if (!keysEnabled || disabled) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !isPlainKey(event)) return;
       if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
@@ -192,7 +190,7 @@ export function DecisionPanel({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [keysEnabled, disabled, sending, pending, activeRow, safeUnset.length, selectSafe, choose, folded]);
+  }, [keysEnabled, disabled, pending, activeRow, safeUnset.length, selectSafe, choose, folded]);
 
   // The preview closes on Escape and on a click anywhere outside the footer.
   useEffect(() => {
@@ -321,7 +319,7 @@ export function DecisionPanel({
           <div data-approve-defaults className="ml-auto max-w-full shrink-0">
             <GlassActionButton
               size={phone ? 'lg' : touch ? 'md' : 'sm'}
-              disabled={disabled || sending || staleRows.length > 0}
+              disabled={disabled || staleRows.length > 0}
               resetKey={draft.askMessageId ?? 'none'}
               pendingLabel="Sending"
               successLabel="Sent"
@@ -337,7 +335,7 @@ export function DecisionPanel({
               type="button"
               size="compact"
               variant="tertiary"
-              disabled={disabled || sending}
+              disabled={disabled}
               aria-keyshortcuts={touch ? undefined : 'Shift+D'}
               data-safe-defaults
               className={cn(
@@ -388,7 +386,6 @@ export function DecisionPanel({
             roomy={phone}
             active={activeRow?.index === row.index && pending.length > 1}
             disabled={disabled}
-            sending={sending}
             onChoice={(choice) => choose(row, choice)}
             onText={(text) => setText(row.index, text)}
             onReopen={() => {
@@ -415,7 +412,6 @@ export function DecisionPanel({
             previewText={previewText}
             canPreview={selections.length > 0}
             canSend={canSend}
-            sending={sending}
             onSend={onSend}
           />
         ),
@@ -454,7 +450,6 @@ export function DecisionPanel({
                 variant="primary"
                 data-send-decisions
                 disabled={!canSend}
-                loading={sending}
                 shortcut={touch ? undefined : keysHere('⌘↵')}
                 onClick={onSend}
               >

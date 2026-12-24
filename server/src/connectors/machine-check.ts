@@ -425,7 +425,7 @@ export class ConnectorSetup {
       lastProbeLatencyMs: null,
       lastProbeError: null,
       authMode: 'api_key',
-      metadata: {},
+      metadata: verdict.me ? { me: verdict.me } : {},
       updatedAt: nowIso,
     });
     // Only once the key is stored: if that fails, the settings file is still read.
