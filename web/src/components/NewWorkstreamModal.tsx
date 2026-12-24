@@ -11,7 +11,7 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { ApiError, api, isValidDashboardSnapshot } from '@/lib/api';
 import { registerUnsentWorkGuard, subscribeBlockedChunkReload } from '@/lib/chunk-recovery';
-import { clearScopedDraft, newThreadKey, readScopedDraft, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
+import { STARTING_THREAD_KEY, clearScopedDraft, newThreadKey, readScopedDraft, writeScopedDraft } from '@/lib/draft-store';
 import { groupNamer } from '@/lib/groups';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -21,11 +21,7 @@ import { inGroup } from '@dusk/shared/groups';
 
 export const NEW_WORKSTREAM_DRAFT_KEY = newThreadKey();
 export const newWorkstreamDraftKey = newThreadKey;
-export const NEW_WORKSTREAM_PENDING_LAUNCH_KEY = scopedDraftKey(
-  'global',
-  'new-workstream',
-  'pending-launch'
-);
+export const NEW_WORKSTREAM_PENDING_LAUNCH_KEY = STARTING_THREAD_KEY;
 const NEW_WORKSTREAM_DRAFT_VERSION = 'v1';
 const NEW_WORKSTREAM_PENDING_LAUNCH_VERSION = 'v1';
 const RELOAD_UNCERTAIN_DETAIL =

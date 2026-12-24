@@ -28,7 +28,7 @@ import {
 } from '@/lib/chunk-recovery';
 import { isOver } from '@/lib/closed-reason';
 import type { Source } from '@/lib/environments-api';
-import { groupNamer } from '@/lib/groups';
+import { groupNamer, resolveFilter } from '@/lib/groups';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
@@ -389,7 +389,8 @@ export function InboxView({
   const { contextVisibility, workspaces } = snapshot;
   const groupNames = useMemo(() => groupNamer({ contextVisibility, workspaces }), [contextVisibility, workspaces]);
   // An alert is about what every group runs on, so it names none.
-  const groupLabel = (card: InboxCard) => (workspaceFilter === 'all' && !isHostAlert(card) ? groupNames(card) : null);
+  const groupLabel = (card: InboxCard) =>
+    ((workspaceFilter === 'all' || !inGroup(card, workspaceFilter)) && !isHostAlert(card) ? groupNames(card) : null);
 
   const statusScopedCards = useMemo(() => {
     const matches = snapshot.cards.filter((c) => {
@@ -506,14 +507,19 @@ export function InboxView({
 
   const placeKey = `${statusTab}|${workspaceFilter}`;
   // Back in a group, its own open card counts, also when the list holds the one opened elsewhere,
-  // and also when the group was changed in another view.
-  const backInGroup = !jumpRequest && lastShown.workspace !== workspaceFilter && listPlaces.has(placeKey);
+  // and also when the group was changed in another view. Not when the filter only went where its group went.
+  const backInGroup = !jumpRequest && listPlaces.has(placeKey) &&
+    resolveFilter(lastShown.workspace ?? workspaceFilter, snapshot) !== workspaceFilter;
   useEffect(() => {
     lastShown.workspace = workspaceFilter;
   }, [workspaceFilter]);
+  // A card on the screen whose thread went to another group has left the list. It stays open until the person goes on.
+  const openRef = useRef<{ id: string; list: string } | null>(null);
+  const movedCard = cardShown && chosenCard && openRef.current?.id === chosenCard.id && openRef.current.list === placeKey &&
+    tabOf(chosenCard) === statusTab && !inGroup(chosenCard, workspaceFilter) ? chosenCard : null;
   const activeCard = missingJumpCardId
     ? null
-    : openCardFor({
+    : movedCard ?? openCardFor({
         listed: filteredCards,
         tab: statusScopedCards,
         chosenId: backInGroup ? null : (chosenCard?.id ?? reloadedCardId),
@@ -524,8 +530,10 @@ export function InboxView({
       });
 
   useEffect(() => {
-    if (activeCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
-  }, [placeKey, statusScopedCards, activeCard]);
+    openRef.current = activeCard && { id: activeCard.id, list: placeKey };
+    // Where the one that moved stood says which card comes after it.
+    if (activeCard && !movedCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
+  }, [placeKey, statusScopedCards, activeCard, movedCard]);
 
   const handledJumpNonceRef = useRef<number | null>(null);
   useEffect(() => {

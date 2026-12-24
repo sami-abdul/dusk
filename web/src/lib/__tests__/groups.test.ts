@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { computeRailBadges } from '@/lib/badges';
 import { buildThreads, countChannels, countTabs, listPeople, readDirectory, threadItemId, threadsIn, threadToOpen } from '@/lib/comms-people';
-import { clearAllScopedDrafts, followGroups, newThreadKey, readScopedDraft, writeScopedDraft } from '@/lib/draft-store';
+import { STARTING_THREAD_KEY, clearAllScopedDrafts, clearScopedDraft, followGroups, newThreadKey, readScopedDraft, writeScopedDraft } from '@/lib/draft-store';
 import { groupByNow, groupNamer, readGroups, resolveFilter, shownGroups } from '@/lib/groups';
 import type { ContextVisibilityEntry, DashboardSnapshot } from '@/lib/types';
 import { chat, draft, snapshotOf } from './comms-builders';
@@ -89,6 +89,18 @@ describe('the text of a new thread', () => {
     followGroups(now);
     expect(['group_old', 'group_h'].map(kept)).toEqual(['Build the winter sale page.', 'Fix the footer.']);
     writeScopedDraft(newThreadKey('group_h'), '', 'v1');
+    followGroups(now);
+    expect(['group_old', 'group_h'].map(kept)).toEqual([null, 'Build the winter sale page.']);
+  });
+
+  it('stays with the start of its thread until T3 has answered, since the start deletes it where it was typed', () => {
+    const now = saying([NORTHWIND, HARBOR], { group_old: 'group_h' });
+    type('group_old', 'Build the winter sale page.');
+    writeScopedDraft(STARTING_THREAD_KEY, JSON.stringify({ clientRequestId: 'ws-1', status: 'pending', payload: { workspace: 'group_old' } }), 'v1');
+    followGroups(now);
+    expect(['group_old', 'group_h'].map(kept)).toEqual(['Build the winter sale page.', null]);
+    // T3 refused it, so the text is unsent again.
+    clearScopedDraft(STARTING_THREAD_KEY);
     followGroups(now);
     expect(['group_old', 'group_h'].map(kept)).toEqual([null, 'Build the winter sale page.']);
   });
