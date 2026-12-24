@@ -770,12 +770,14 @@ export function WorkstreamsPage({
     if (!held) return false;
     const asks = (own ? waitingOf(own.askCards, held) : waitingIn(one, answer.workstreams, held)).length > 0;
     if (!asks && !own?.finished.length) return false;
+    // What is finished comes before a question that has time, unless the panel shows that one just now
+    const later = shown.rows.some(({ id, standing }) => id === one.id && standing === 'done') && !(same(one, current) && partShown(parts, part) === 'needs');
+    const done = own !== undefined && own.finished.length > 0 && (!asks || later);
     flushSync(() => {
-      // Its panel begins with what needs the person, and that can be a review
-      choose(one, asks ? null : { of: one.id, part: 'done' });
+      choose(one, { of: one.id, part: done ? 'done' : 'needs' });
       if (!wide) showSide();
     });
-    document.querySelector<HTMLElement>(asks ? '[data-work-ask-card]' : '[data-work-done-foot] textarea')?.focus({ preventScroll: true });
+    document.querySelector<HTMLElement>(done ? '[data-work-done-foot] textarea' : '[data-work-ask-card]')?.focus({ preventScroll: true });
     return true;
   };
   /** A letter for the chosen one. The menus that it opens hang from its line. */

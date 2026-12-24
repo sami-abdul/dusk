@@ -485,12 +485,13 @@ type Needing = Pick<FoundWorkstream, 'asks' | 'nextNeeded'>;
 /** How many things there need the person: questions, reviews, late or due tasks, and what an agent needs them for on a day to come. */
 export const needsIn = (row: Needing, detail: Waiting | undefined) => row.asks + waitsForThem(detail).length + (needAlone(row, detail) ? 1 : 0);
 
-/** The parts that have something in them. Until it is read, the row knows whether something needs the person. */
+/** The parts that have something in them. Until it is read, the row knows whether something needs the person. What is finished comes before what needs them on a later day. */
 export function partsOf(row: Needing & Pick<FoundWorkstream, 'standing' | 'counts' | 'finished'>, detail: Waiting | undefined): PanelPart[] {
   const has: Record<PanelPart, boolean> = {
     needs: needsIn(row, detail) > 0 || (!detail && (row.standing === 'needs_you' || row.nextNeeded !== null)), done: row.finished.length > 0, pulls: row.counts.pullRequests > 0, about: true,
   };
-  return PANEL_PARTS.filter((part) => has[part]);
+  const parts = PANEL_PARTS.filter((part) => has[part]);
+  return row.standing === 'done' ? parts.sort((a, b) => Number(b === 'done') - Number(a === 'done')) : parts;
 }
 
 /** The part that shows: the one that was asked for, or else the first that has something in it. */

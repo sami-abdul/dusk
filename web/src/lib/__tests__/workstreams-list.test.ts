@@ -415,6 +415,8 @@ describe('what a workstream holds', () => {
     // What is finished comes after a question and before the rest
     const finished = [piece('flow', 'The booking flow')];
     expect([at({ finished, asks: 1, ...pulls }), at({ finished, ...pulls })]).toEqual([['needs', 'done', 'pulls', 'about'], ['done', 'pulls', 'about']]);
+    // A question that has time stands after it, as in the list
+    expect(at({ finished, standing: 'done', asks: 1, ...pulls })).toEqual(['done', 'needs', 'pulls', 'about']);
   });
 
   it('puts the pull requests that need something first, also those of a task', () => {

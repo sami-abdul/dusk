@@ -39,8 +39,9 @@ const page = () => WorkstreamsPage({
 let view: Awaited<ReturnType<typeof mount<ReturnType<typeof page>>>>;
 const rows = () => (find(view.now(), (_, type) => type === WorkList)!.sections as WorkSection[]).flatMap((section) => section.rows.map((hit) => hit.row));
 const names = () => rows().map(({ id, standing }) => `${id}:${standing}`);
-const panel = () => find(view.now(), (_, type) => type === WorkPanel) as { row: { id: string }; part: string | null; left: unknown; onGood: (piece: FinishedWork) => void };
+const panel = () => find(view.now(), (_, type) => type === WorkPanel) as { row: { id: string }; part: string | null; left: unknown; onGood: (piece: FinishedWork) => void; onPart: (part: string) => void };
 const note = () => vi.mocked(toast.success).mock.calls.at(-1)! as unknown as [string, { action: { label: string; onAction: () => void }; onDismiss: (details: { reason: string }) => void }];
+const pressKey = (key: string) => act(async () => void window.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key })));
 const settle = async () => {
   await act(async () => void (await new Promise((next) => setTimeout(next, 0))));
   await view.again(page);
@@ -98,8 +99,25 @@ it('leaves it there after a second Looks good in it too, until the note about th
 
 it('goes into the field for what to change with the key A, also where a review waits as well', async () => {
   expect(panel().part).toBeNull();
-  await act(async () => void window.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'a' })));
+  await pressKey('a');
   expect(panel().part).toBe('done');
+});
+
+it('goes there with the key A before a question that has time, unless that one is open', async () => {
+  cards = [question('colour', 'Which colour?')];
+  const with1 = (day: string) => answer(groups, [row('booked', 'north', { standing: 'done', apart: 'done', finished: [flow], asks: 1, askCards: ['colour'], nextNeeded: need('Which colour?', { day, card: 'colour' }) })]);
+  known = with1('2026-12-31');
+  await view.again(page);
+  await pressKey('a');
+  expect(panel().part).toBe('done');
+  await act(async () => panel().onPart('needs'));
+  await pressKey('a');
+  expect(panel().part).toBe('needs');
+  await act(async () => panel().onPart('done'));
+  known = with1('2026-12-24');
+  await view.again(page);
+  await pressKey('a');
+  expect(panel().part).toBe('needs');
 });
 
 it('has it back as it was after Undo', async () => {
@@ -160,7 +178,7 @@ it('goes with the arrow keys through the rows of a day and what stands between t
   view = await mount(page);
   const went = [];
   for (const key of ['', 'ArrowDown', 'ArrowDown', 'ArrowUp', 'ArrowUp']) {
-    if (key) await act(async () => void window.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key })));
+    if (key) await pressKey(key);
     went.push((find(view.now(), (_, type) => type === WorkList) as { chosen: { id: string } }).chosen.id);
   }
   expect(went).toEqual(['at-13', 'north', 'at-20', 'north', 'at-13']);
