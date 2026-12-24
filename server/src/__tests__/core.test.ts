@@ -416,28 +416,18 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(hidden.appliedRuleIds).toContain('rule_2');
   });
 
-  it('filters Tier-1 push notifications strictly, validates push endpoints, and respects PKT quiet hours', () => {
+  it('filters Tier-1 push notifications strictly, validates push endpoints, and respects quiet hours', () => {
     const store = new Store(':memory:');
     const { card } = store.upsertCard(baseCardInput());
+    const quiet = { enabled: true, start: '22:00', end: '07:00', timezone: 'Asia/Karachi' };
 
     const daytime = new Date('2026-12-17T10:00:00Z');
-    expect(isTier1PushWorthy(card, daytime, { start: 22, end: 7 }).shouldSend).toBe(true);
+    expect(isTier1PushWorthy(card, daytime, quiet).shouldSend).toBe(true);
 
     const night = new Date('2026-12-17T19:00:00Z');
-    expect(isTier1PushWorthy(card, night, { start: 22, end: 7 }).shouldSend).toBe(false);
-    // A whole-day window from rounding keeps every hour quiet, and equal hours keep none.
-    for (const at of [daytime, night]) {
-      expect(isTier1PushWorthy(card, at, { start: 0, end: 24 }).reason).toBe('quiet_hours');
-      expect(isTier1PushWorthy(card, at, { start: 0, end: 0 }).shouldSend).toBe(true);
-    }
-    expect(
-      isTier1PushWorthy({ ...card, priority: 'urgent' }, night, { start: 22, end: 7 }).shouldSend
-    ).toBe(true);
-
-    expect(
-      isTier1PushWorthy({ ...card, kind: 'tracker_triage' }, daytime, { start: 22, end: 7 })
-        .shouldSend
-    ).toBe(false);
+    expect(isTier1PushWorthy(card, night, quiet)).toEqual({ shouldSend: false, reason: 'quiet_hours' });
+    expect(isTier1PushWorthy({ ...card, priority: 'urgent' }, night, quiet).shouldSend).toBe(true);
+    expect(isTier1PushWorthy({ ...card, kind: 'tracker_triage' }, daytime, quiet).shouldSend).toBe(false);
 
     // SSRF guard on push endpoints
     expect(isValidPushEndpoint('https://fcm.googleapis.com/fcm/send/abc123')).toBe(true);
@@ -1335,7 +1325,7 @@ Summary intro paragraph for the weekly call.
         excludeThreadTitlePatterns: [],
         metaThreadTitlePatterns: [],
         prReviewerRules: [],
-        quietHoursPkt: { start: 23, end: 8 },
+        quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null },
         workspaces: [
           {
             id: 'general',
@@ -1667,7 +1657,7 @@ Summary intro paragraph for the weekly call.
         excludeThreadTitlePatterns: [],
         metaThreadTitlePatterns: [],
         prReviewerRules: [{ repoPattern: 'service-api', label: 'Lead reviewer' }],
-        quietHoursPkt: { start: 23, end: 8 },
+        quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null },
         workspaces: [],
       }
     );
@@ -2276,7 +2266,7 @@ Default: Apply defaults.
         metadata: { checkId: 'wattson:t3.accounts' },
       };
       expect(
-        isTier1PushWorthy(legacyQuotaAlert, new Date('2026-12-18T10:00:00Z'), { start: 22, end: 7 })
+        isTier1PushWorthy(legacyQuotaAlert, new Date('2026-12-18T10:00:00Z'), { enabled: false, start: '22:00', end: '08:00', timezone: null })
           .shouldSend
       ).toBe(false);
     } finally {
@@ -2895,7 +2885,7 @@ describe('Human-waiting Comms attention filter', () => {
     excludeThreadTitlePatterns: [],
     metaThreadTitlePatterns: [],
     prReviewerRules: [],
-    quietHoursPkt: { start: 23, end: 8 },
+    quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null },
     workspaces: [
       {
         id: 'ws-alpha',
