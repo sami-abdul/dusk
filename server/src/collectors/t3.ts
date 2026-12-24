@@ -7272,9 +7272,7 @@ async function readNews(config: RuntimeConfig, kept: KeptThreads): Promise<Map<s
   for (let along = true; parts.length > 0; along = false) {
     const answers = await runWithConcurrency(parts, T3_SQL_BATCH_CONCURRENCY, async (part) => {
       const question = newsQuestion(kept.through, part);
-      // It is good for this pass only, and when it fails, the other answers are as good as before.
-      const { rows, error } = await withT3KeptReads(null, () =>
-        runT3SqlDetailed<Row>(config, question.query, question.maxRows, along ? { columns: question.columns, rest: true } : {}));
+      const { rows, error } = await runT3SqlDetailed<Row>(config, question.query, question.maxRows, along ? { columns: question.columns, rest: true } : {});
       return { part, error, full: rows.length >= question.maxRows, byThread: () => newsByThread(rows, question, kept.through, part) };
     });
     if (answers.some(({ error }) => error !== null)) return null;
@@ -7864,8 +7862,6 @@ async function readT3History(
     msgsByThread.set(id, counted);
     rawScannedCountByThread.set(id, scanned);
   }
-  // What follows gets copies, so a row it changes is not one that is kept.
-  for (const [id, messages] of msgsByThread) msgsByThread.set(id, messages.map((message) => ({ ...message })));
 
   for (let threadIdx = 0; threadIdx < activeThreads.length; threadIdx++) {
     if (threadIdx > 0) {

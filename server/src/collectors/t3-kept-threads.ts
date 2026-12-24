@@ -232,6 +232,8 @@ export interface News {
   runs: RawRunMetaRow[];
 }
 
+/** The events that name a message, a step or a run, by the ID in their payload. */
+const NAMING_EVENTS = ['message.updated', 'turn-item.updated', 'run.created', 'run.updated'];
 /**
  * The events of a thread that change none of its messages, of their steps and of its runs, or only what
  * is not read here. A thread with an event of any other kind is read whole.
@@ -256,17 +258,14 @@ const list = (values: readonly string[]) => values.map((value) => `'${value.repl
 export function newsQuestion(since: number, threadIds: readonly string[]) {
   const changed = `WITH changed AS (
       SELECT e.stream_id AS thread_id, e.event_type AS type,
-        CASE WHEN e.event_type IN ('message.updated', 'run.created', 'run.updated')
-            OR (e.event_type = 'turn-item.updated' AND instr(e.payload_json, '_message') > 0)
-          THEN COALESCE(json_extract(e.payload_json, '$.id'), '') END AS id
+        CASE WHEN e.event_type IN (${list(NAMING_EVENTS)}) THEN COALESCE(json_extract(e.payload_json, '$.id'), '') END AS id
       FROM orchestration_events e
       WHERE e.application_event_version = 2 AND e.aggregate_kind = 'thread' AND e.sequence > ${since} AND e.stream_id IN (${list(threadIds)}))`;
-  const named = (...types: string[]) => `(SELECT id FROM changed WHERE type IN (${list(types)}) AND id IS NOT NULL)`;
+  const named = (...types: string[]) => `(SELECT id FROM changed WHERE type IN (${list(types)}))`;
   const all = asOne([
     { columns: ['through', 'trimmed'], query: `SELECT (SELECT MAX(sequence) FROM orchestration_events) AS through,
         (SELECT last_sequence FROM orchestration_v2_projection_metadata WHERE projection_name = 'event-log-pruned-through') AS trimmed` },
-    { columns: ['thread_id'], query: `SELECT DISTINCT thread_id FROM changed
-        WHERE id = '' OR type NOT IN (${list(['message.updated', 'turn-item.updated', 'run.created', 'run.updated', ...OTHER_EVENTS])})` },
+    { columns: ['thread_id'], query: `SELECT DISTINCT thread_id FROM changed WHERE id = '' OR type NOT IN (${list([...NAMING_EVENTS, ...OTHER_EVENTS])})` },
     { columns: MESSAGE_COLUMNS, query: `SELECT ${MESSAGE_CELLS} FROM orchestration_v2_projection_messages m WHERE m.message_id IN ${named('message.updated')}` },
     { columns: STEP_COLUMNS, query: `SELECT ${STEP_CELLS} FROM orchestration_v2_projection_turn_items
         WHERE turn_item_id IN ${named('turn-item.updated')} AND type IN ('user_message', 'assistant_message')` },

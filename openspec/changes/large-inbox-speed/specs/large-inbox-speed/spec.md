@@ -12,7 +12,7 @@ With 5,000 threads on a paired T3 and no page open, the server SHALL use under 1
 - **THEN** the card is stored and its alert is sent as before
 
 ### Requirement: Read Only What T3 Changed
-On a host with a reader for T3's history, the server SHALL start it only after T3 wrote to its files, and SHALL read the messages of a thread again only after T3 recorded a change of that thread or something Dusk knows about it changed. It SHALL ask the questions that do not wait for each other in one start. Cards, drafts and threads SHALL be the same as after reading everything. It SHALL keep nothing from a read that failed, and what it kept SHALL file no card while the reader is known to fail. It SHALL read everything again when T3 changed its own tables, for another database file, reader or T3 profile, on a T3 that numbers no changes, when a person presses Sync, and at least once an hour.
+On a host with a reader for T3's history, the server SHALL start it only after T3 wrote to its files, and SHALL read of a thread it knows only what T3 recorded as changed since, or more of the thread when a card needs what lies further back. It SHALL ask the questions that do not wait for each other in one start. Cards, drafts and threads SHALL be the same as after reading everything. It SHALL keep nothing from a read that failed, and what it kept SHALL file no card while the reader is known to fail. It SHALL read everything again when T3 changed its own tables, for another database file, reader or T3 profile, on a T3 that numbers no changes, when a person presses Sync, and at least once an hour.
 
 #### Scenario: T3 writes nothing
 - **WHEN** the 30-second sync runs, and T3's files are as they were at the last read that worked, which began two seconds or more after T3 wrote to them
@@ -24,7 +24,11 @@ On a host with a reader for T3's history, the server SHALL start it only after T
 
 #### Scenario: One thread changes
 - **WHEN** a message, run or step of one thread changes in T3
-- **THEN** the next read takes the messages of that thread and of no other, and its card is as a new server would make it
+- **THEN** the next read takes that message, run or step along with the list of threads, in one start of the reader, and the card of the thread is as a new server would make it
+
+#### Scenario: T3 does not name all that changed
+- **WHEN** T3 trimmed its log past the last read, recorded a kind of change that Dusk does not know, or lists a message that its log does not name
+- **THEN** the same pass reads the messages of that thread again, as many as a new server would, and those of no other thread
 
 #### Scenario: Several questions at once
 - **WHEN** a sync, the quick watch or an open conversation has several questions for T3's history at one moment

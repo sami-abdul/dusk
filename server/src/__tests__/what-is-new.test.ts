@@ -155,6 +155,14 @@ beforeAll(() => {
   inbox.threads.find(({ state }) => state === 'waiting')!.messages = 150;
   writeHistoryDatabase(path.join(made, 'statev2.sqlite'), inbox, now - 60 * 60_000, SIZE);
 });
+/** Lets something happen, or a start of the reader fail, right before it is asked. */
+function beforeEachStart(happens: (query: string) => Partial<Awaited<ReturnType<typeof history.runReader>>> | void) {
+  const answer = vi.mocked(history.runReader).getMockImplementation()!;
+  vi.mocked(history.runReader).mockImplementation(async (config, args, ms) => {
+    const failed = happens(args.at(-1)!);
+    return failed ? { code: null, stdout: '', stderr: '', failure: null, ...failed } : answer(config, args, ms);
+  });
+}
 afterAll(() => fs.rmSync(made, { recursive: true, force: true }));
 
 beforeEach(async () => {
@@ -271,9 +279,9 @@ describe('what T3 wrote since the last look', () => {
     const r = random(seed);
     const threads = [...waiting, ...atWork];
     let open: string[] = [];
-    for (let round = 0; round < 10; round++) {
+    for (let round = 0; round < 6; round++) {
       for (const act of afterwards.splice(0)) act();
-      const names = Array.from({ length: 1 + Math.floor(round / 2) }, () => {
+      const names = Array.from({ length: 1 + round }, () => {
         const [name, id] = [r.one(Object.keys(HAPPENINGS)), r.one(threads)];
         HAPPENINGS[name](id, r);
         return `${name} in ${id}`;
@@ -364,6 +372,7 @@ describe('what T3 wrote since the last look', () => {
     const calmsDown = (id: string, noted = true) => T3.message(id, { ...messageOf(messagesOf(id).at(-1)!.id), text: 'All is well.' }, noted);
 
     it.each<[string, number, (id: string) => void]>([
+      ['a message that T3 wrote without a word in its log', 1, (id) => { saysMore(id, false); }],
       ['the newest message, which the log does not name', 0, (id) => { saysMore(id, false); note(id, 'thread.visited', { id }); }],
       ['an older message, which the log does not name', 1, (id) => { saysMore(id, false); say(id, 'I look at the next page.'); }],
       ['a change of a kind that is not known', 1, (id) => { calmsDown(id, false); note(id, 'message.rewritten', { id }); }],
@@ -418,50 +427,104 @@ describe('what T3 wrote since the last look', () => {
       expect((await look()).whole).toEqual([id]);
     });
 
-    it('for an hour once T3 could not say it three times, and then it is asked again', async () => {
+    it('for what is left of the hour once T3 could not say it three times in a row, and then it is asked again', async () => {
       const warned = vi.spyOn(console, 'warn').mockReturnValue();
       const { now } = performance;
-      let on = 0;
-      vi.spyOn(performance, 'now').mockImplementation(() => now.call(performance) + on);
-      t3.exec('ALTER TABLE orchestration_v2_projection_metadata RENAME TO metadata_before');
-      const asked: number[] = [];
-      for (let n = 0; n < 5; n++) {
-        say(waiting[1], `Again.${closing('NEEDS YOU', `Pick a number above ${n}.`)}`);
-        const { starts, whole } = await look();
-        expect(whole).toEqual([waiting[1]]);
-        asked.push(starts.filter(asksForNews).length);
+      let minutes = 0;
+      vi.spyOn(performance, 'now').mockImplementation(() => now.call(performance) + minutes * 60_000);
+      /** One more look, after T3 wrote: how often it asked what is new, whether the thread was read whole, and how often it said so. */
+      const next = async () => {
+        say(waiting[1], 'I look at the next page.');
+        const { after, starts } = await during(() => read(warm));
+        expect(after.t3Error).toBeNull();
+        return [starts.filter(asksForNews).length, readWhole(starts).length, warned.mock.calls.filter(([line]) => String(line).includes('what it wrote')).length];
+      };
+      const [there, away] = ['orchestration_v2_projection_metadata', 'metadata_that_is_away'];
+      t3.exec(`ALTER TABLE ${there} RENAME TO ${away}`);
+      // The first start that fails is followed by one for each question.
+      expect([await next(), await next()]).toEqual([[2, 1, 0], [1, 1, 0]]);
+      t3.exec(`ALTER TABLE ${away} RENAME TO ${there}`);
+      expect(await next()).toEqual([1, 0, 0]);
+      t3.exec(`ALTER TABLE ${there} RENAME TO ${away}`);
+      expect([await next(), await next(), await next(), await next()]).toEqual([[1, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]]);
+      t3.exec(`ALTER TABLE ${away} RENAME TO ${there}`);
+      expect(await next()).toEqual([0, 1, 1]);
+      for (const hour of [1, 2]) {
+        minutes = hour * 61;
+        const all = [...waiting, ...atWork].length;
+        // Every thread is read again, so what is new is not asked for.
+        const [asked, whole] = await next();
+        expect([asked, whole >= all]).toEqual([0, true]);
+        expect(await next()).toEqual([1, 0, 1]);
       }
-      expect(asked).toEqual([2, 1, 1, 0, 0]);
-      expect(warned.mock.calls.filter(([line]) => String(line).includes('what it wrote'))).toHaveLength(1);
-      t3.exec('ALTER TABLE metadata_before RENAME TO orchestration_v2_projection_metadata');
-      on = 61 * 60_000;
       await look();
-      say(waiting[1], `Again.${closing('NEEDS YOU', 'Pick a last number.')}`);
-      expect((await look()).whole).toEqual([]);
     });
   });
 
-  describe('on a busy computer', () => {
-    /** The reader runs out of time over it. */
-    const noTime = (when: () => boolean) => {
-      vi.spyOn(console, 'warn').mockReturnValue();
-      const answer = vi.mocked(history.runReader).getMockImplementation()!;
-      vi.mocked(history.runReader).mockImplementation(async (config, args, ms) =>
-        (asksForNews(args.at(-1)!) && when() ? { code: null, stdout: '', stderr: '', failure: 'timeout' } : answer(config, args, ms)));
-    };
+  it('is asked from the first page of the list on, where a list has several', async () => {
+    const size = { ...SIZE, threads: 205, own: 205, unsettled: 205, asks: 0, running: 1, ownMessages: 2, subagentMessages: 0, steps: 0 };
+    const { threads } = makeThreads(now - 60 * 60_000, size);
+    const file = path.join(dir, 'statev2.sqlite');
+    t3.close();
+    fs.rmSync(file);
+    writeHistoryDatabase(file, { ...inbox, threads }, now - 60 * 60_000, size);
+    t3 = new DatabaseSync(file);
+    statements = new Map();
+    await read(warm = server());
+    const [{ id }] = threads;
+    const asks = ({ cards }: Awaited<ReturnType<typeof read>>) => cards.some((card) => card.threadId === id);
+    let happens = () => { T3.message(id, { ...messageOf(messagesOf(id).at(-1)!.id), text: `Two doors.${closing('NEEDS YOU', 'Pick a door.')}` }); };
+    beforeEachStart((query) => {
+      if (!query.includes('OFFSET 200')) return;
+      happens();
+      happens = () => {};
+    });
+    // T3 writes it between two pages, and the first one is the one that has this thread.
+    expect(asks(await read(warm))).toBe(false);
+    note(id, 'thread.visited', { id });
+    const { after, whole } = await look();
+    expect([asks(after), whole]).toEqual([true, []]);
+  });
 
-    it('costs no card, and the next look reads only what both would have', async () => {
+  it('is asked for again after a look in which a part of it could not be looked up', async () => {
+    vi.spyOn(console, 'warn').mockReturnValue();
+    const [, id] = waiting;
+    // A run that no message names, so the server does not know it.
+    T3.run(id, { id: 'run:taken-back', status: 'rolled_back', requestedAt: later(), completedAt: later() });
+    await read(warm = server());
+    const said = 'message:said-without-a-run';
+    T3.message(id, { id: said, role: 'assistant', createdBy: 'agent', text: `Two doors.${closing('NEEDS YOU', 'Pick a door.')}`, createdAt: later() });
+    T3.step(id, { id: `item:${said}`, type: 'assistant_message', status: 'completed', messageId: said, runId: 'run:taken-back' });
+    let fails = true;
+    beforeEachStart((query) => (fails && query.includes("run_id IN ('run:taken-back')") ? { code: 2, stderr: 'database is locked' } : undefined));
+    const shown = async () => (await read(warm)).cards.some((card) => card.askMessageId === said);
+    expect(await shown()).toBe(true);
+    fails = false;
+    expect(await shown()).toBe(false);
+    await look();
+  });
+
+  describe('on a busy computer', () => {
+    beforeEach(() => { vi.spyOn(console, 'warn').mockReturnValue(); });
+
+    it.each([
+      ['it', 1, asksForNews],
+      // More often than T3 may fail to say it.
+      ['anything', 4, () => true],
+    ])('costs no card while there is no time for %s, and the next look reads only what all of them would have', async (_what, looks, slow) => {
       let busy = true;
-      noTime(() => busy);
-      say(waiting[1], `Again.${closing('NEEDS YOU', 'Pick a number.')}`);
-      const { after, starts } = await during(() => read(warm));
-      expect([after.t3Error, readWhole(starts)]).toEqual([outOfTime().error, []]);
+      beforeEachStart((query) => (busy && slow(query) ? { failure: 'timeout' } : undefined));
+      for (let n = 0; n < looks; n++) {
+        say(waiting[1], `Again.${closing('NEEDS YOU', `Pick a number above ${n}.`)}`);
+        const { after, starts } = await during(() => read(warm));
+        expect([after.t3Error, after.late, readWhole(starts)]).toEqual([outOfTime().error, true, []]);
+      }
       busy = false;
       expect((await look()).whole).toEqual([]);
     });
 
     it('has threads read whole by a look that goes on without it, and by every look after three', async () => {
-      noTime(() => true);
+      beforeEachStart((query) => (asksForNews(query) ? { failure: 'timeout' } : undefined));
       const ask = (n: number) => say(waiting[1], `Again.${closing('NEEDS YOU', `Pick a number above ${n}.`)}`);
       const found: string[][] = [];
       for (let n = 0; n < 5; n++) {

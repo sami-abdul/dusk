@@ -422,6 +422,8 @@ describe('a pass over a large inbox', () => {
       if (found === 'all') expect(await pass(busy)).toEqual(usual);
       else expect((await pass(busy)).history).toMatchObject({ late: true, cards: [] });
     }
+    // One that insists gets all of it at once, whatever that takes.
+    expect(await pass({ ...config }, true)).toEqual(usual);
   });
 
   it('finds all of it or nothing when starts run out of time, asks no more then, and finds all of it the next time', async () => {
