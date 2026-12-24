@@ -20,6 +20,10 @@ Settings SHALL offer one choice for this browser: "Off", "Notifications" and "No
 - **WHEN** a person who has "Notifications" chooses "Notifications with sound", or the other way round
 - **THEN** the browser asks nothing, and the next card that needs them follows the new choice, also while Dusk is closed
 
+#### Scenario: The server does not answer
+- **WHEN** a person changes the choice twice in a row and neither change reaches the server
+- **THEN** the choice stands again on what the server took last, and the page says that it could not change it
+
 ### Requirement: A New Card Shows In The Open Page
 While Dusk is in view, a card that newly needs the person SHALL show as a notice at the top right, and on a phone at the top, with its title, its workstream and "Open". It SHALL follow the same rules as an alert: the kinds that are on, the quiet hours, snoozed and hidden cards. Several at once SHALL be one notice that says how many. There SHALL be no notice for the card on the screen, none for a newer card of its thread, which the open card itself leads to, and none during setup. A notice SHALL stand under the buttons in the head of the page and cover no action of a card, no row of the list and not the reply field. The words of the page SHALL NOT be read through it. It SHALL go when its card is opened or answered, on any device.
 
@@ -34,6 +38,14 @@ While Dusk is in view, a card that newly needs the person SHALL show as a notice
 #### Scenario: Dusk is open and out of view
 - **WHEN** a card needs the person while Dusk is open behind another window or in another tab
 - **THEN** the system's notification comes, as with Dusk closed
+
+#### Scenario: No notification goes to this browser
+- **WHEN** a card needs the person while Dusk is out of view in a browser that gets no notification for it, such as one whose last notification was refused
+- **THEN** the notice waits at the top right for the next look at Dusk
+
+#### Scenario: A tablet is turned
+- **WHEN** the page changes between phone and computer while a notice stands
+- **THEN** the notice stands at its place in the page as it is now
 
 #### Scenario: The person did it
 - **WHEN** the person opens a card again, takes a Done back, raises a priority or removes a rule that hid cards
@@ -54,6 +66,10 @@ With "Notifications with sound" a card that alerts SHALL come with one short sou
 #### Scenario: Headphones that sleep
 - **WHEN** a card needs the person and what plays the sound takes some seconds to wake up
 - **THEN** the page rings once it is awake, and where it does not start within five seconds the page says at the next look that it could not ring
+
+#### Scenario: An hour without a sound
+- **WHEN** a card needs the person, and the computer's sound starts a moment later than the page plays
+- **THEN** the sound is heard from its beginning
 
 #### Scenario: Answered on the phone
 - **WHEN** a person answers a card on their phone while their laptop sleeps, and the laptop wakes later

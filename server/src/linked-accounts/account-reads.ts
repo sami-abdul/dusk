@@ -143,6 +143,8 @@ export interface AccountReadsDeps {
   provider: () => LinkedAccountsProvider | undefined;
   /** Whether Health problems become cards. */
   healthAlertsOn: () => boolean;
+  /** Called when the cards of due tasks are in line again, in the same step, before anybody hears of it. */
+  onAligned: () => void;
   /** Called once an account's answer is stored. */
   onFiled: (filed: FiledAccount) => void;
 }
@@ -258,6 +260,7 @@ export class AccountReads {
     const due = alignDueCards(store, { today, nowIso, heard, answered, changed });
     this.fileCards(due);
     if (due.length > 0) sortDueCards(store);
+    this.deps.onAligned();
   }
 
   private ids(): string[] {

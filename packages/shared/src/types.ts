@@ -129,12 +129,50 @@ export interface InboxCard {
   updatedAt: string;
   /** When the person opened this card again by hand. Only what came later closes it. */
   reopenedAt?: string;
+  /** What the person asked for here, on a card that had no thread. Its thread is the card's from then on. */
+  request?: CardRequest;
+  /** Where words on this card start an agent. Null while no machine starts threads. Left out where no agent takes them. */
+  start?: RequestPlace | null;
   /** The picked plan reads right now which of the items the person's own words settle, for about ten seconds at most. */
   reading?: { since: string };
   /** What the picked plan read in the message behind this card. Without it, the card is as the rules made it. */
   askReading?: AskReading;
   /** Since when the picked plan reads that message. The buttons wait for it for `ASK_READ_WAIT_MS` at most. */
   askReadSince?: string;
+}
+
+/**
+ * How the agent stands that a card went to. `starting`: T3 has not said yet that it made the thread. `asks`: it waits for
+ * the person. `answered`: it stopped and may have more to say in the conversation. `away`: its machine is not there.
+ */
+export type CardRequestState = 'starting' | 'working' | 'asks' | 'answered' | 'failed' | 'away';
+
+export interface CardRequest {
+  /** The person's own words. The agent got the card along with them. */
+  words: string;
+  askedAt: string;
+  /** What the browser called the press that sent them. */
+  press: string;
+  /** What T3 calls the message with these words. */
+  messageId: string;
+  machine: string;
+  project: string;
+  state: CardRequestState;
+  /** What the thread asks now. It has no place of its own in the list while this card is open. */
+  ask?: InboxCard;
+}
+
+/** A machine whose T3 starts the thread, and the project there, or null when the person has to pick one. */
+export interface RequestPlace {
+  environmentId: string;
+  projectId: string | null;
+}
+
+/** A plan of T3's with a model and its choices, such as the effort. */
+export interface PlanChoice {
+  provider: string;
+  model: string;
+  options?: Record<string, string>;
 }
 
 /** Why the run of a card failed, as T3 says it. The server puts it in `metadata.failure`. */
@@ -243,7 +281,38 @@ export interface CommsMessage {
  */
 export type CommsWaitReason =
   | 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
-  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else';
+  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else'
+  | 'dismissed';
+
+/**
+ * A reply that the person sent from here, and what became of it. The server keeps it for a moment, so that they can
+ * take it back, and then sends it once, also when their page is closed by then.
+ */
+export interface OutgoingReply {
+  /** Made with the press that sent it. */
+  id: string;
+  /** Empty once `answer` has the words. */
+  text: string;
+  at: string;
+  /** Until when it can be taken back. Once it is on its way to the service, when it left. */
+  goesAt: string;
+  /** `unsure`: the service did not say whether it has it. `back`: nothing went out. */
+  state: 'waiting' | 'going' | 'sent' | 'unsure' | 'back';
+  /** Why nothing went out, in words for the person. */
+  why?: string;
+  /** An agent wrote the words. In the box they are read over again. */
+  byAgent?: boolean;
+}
+
+/** What the server says when a reply is taken back: it does not go out, or it is too late for that. */
+export type ReplyFate = 'undone' | 'going' | 'sent' | 'unsure';
+
+/** The answer to an Undo. After `undone` with the words, when the server had them: another window may have written them. */
+export interface ReplyUndone {
+  fate: ReplyFate;
+  text?: string;
+  byAgent?: boolean;
+}
 
 export interface CommsItem {
   /** Set only for messages read from a linked account. The server owns the reply destination. */
@@ -257,6 +326,8 @@ export interface CommsItem {
     from?: string;
     /** What the operator answered from here, and when it went out. `text` is empty when nobody has the words any more. */
     answer?: { text: string; at: string };
+    /** The newest reply that was sent from here with one press. */
+    outgoing?: OutgoingReply;
   };
   id: string;
   workspace: string;
@@ -571,6 +642,11 @@ export interface DashboardSnapshot {
   tidyingUpdatedAt?: string | null;
   /** Set while tidying runs, whoever started it: this window, another one or the clock. */
   tidying?: true;
+  /**
+   * The plan picked for tidying, by the machines where a thread can start with it now. The agent that a card goes to
+   * starts with it. Elsewhere T3 picks, as for any new thread. Left out while no card takes words for an agent.
+   */
+  cardPlans?: Record<string, PlanChoice>;
   subscriptions: SubscriptionStatus[];
   trackers: TrackerItem[];
   rules: PreferenceRule[];
@@ -606,10 +682,14 @@ export interface ReplyFailure {
   /** Nothing is wrong with the reply itself. The same request, sent again a little later, may go through. */
   repeat?: boolean;
   /**
-   * The message went out and T3 did not say whether it has it. When a repeat leaves this out, nothing
-   * new is known about the tries before it.
+   * The message went out and T3 did not say whether it has it. False: neither this try nor one before it went out.
+   * When a repeat leaves this out, nothing new is known about the tries before it.
    */
   mayHaveArrived?: boolean;
+  /** The same message would be refused again. The person has to change it first. */
+  needsEdit?: boolean;
+  /** Nobody waits for it any more: what it answers is over, or asks for something else by now. */
+  isOver?: boolean;
 }
 
 // ---- Live events (GET /api/events) ----

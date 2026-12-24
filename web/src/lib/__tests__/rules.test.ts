@@ -63,6 +63,14 @@ describe('a rule about due tasks', () => {
   });
 });
 
+it('goes by who a card of due tasks is from, also while an agent works on it in a thread', () => {
+  const request = { words: 'Close the first' } as InboxCard['request'];
+  const [atWork, inThread] = [{ request }, {}].map((more) => ({ kind: 'tracker_triage', threadId: 'thread-1', threadTitle: 'Close them', sender: 'Linear', workspace: 'work', ...more }) as InboxCard);
+  expect([atWork, inThread].map((card) => hideTarget(card)?.matchValue)).toEqual(['Linear', 'thread-1']);
+  // A rule for the thread of that agent hides other cards and not this one.
+  expect([atWork, inThread].map((card) => isOneOf(card, hideTarget(inThread)!))).toEqual([false, true]);
+});
+
 it('repeats what a person wrote about a rule, and nothing that Dusk wrote itself', () => {
   const reasons = ['Handled by CI', '  ', 'Prioritized Nightly digest as low', 'Skip items matching "digest"'];
   expect(reasons.map((reason) => ruleReason(rule({ reason })))).toEqual(['Handled by CI', null, null, null]);

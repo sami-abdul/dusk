@@ -8,7 +8,7 @@ import { ConversationColumn } from '@/components/comms/ConversationColumn';
 import { PeopleColumn } from '@/components/comms/PeopleColumn';
 import { useSayWhose } from '@/components/comms/SenderName';
 import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
-import { useArchive } from '@/components/comms/useArchive';
+import { useArchive, useDismiss } from '@/components/comms/useArchive';
 import { useAskedConversation, type Asked, type CommsJump } from '@/components/comms/useAskedConversation';
 import { hasTwoColumns, useCommsLayout } from '@/components/comms/useCommsLayout';
 import { useCommsKeys } from '@/components/comms/useCommsKeys';
@@ -315,8 +315,6 @@ export function CommsView({
     if (rowHadFocus.current) row?.focus({ preventScroll: true });
     rowHadFocus.current = false;
   }, [openPersonId]);
-  useCommsKeys({ step: twoColumns || detailShown ? step : null, listRef, detailRef });
-
   // ---- After an answer ----
   const { next, thenNext, setThenNext, goOn } = useNextUp({
     hits,
@@ -334,7 +332,26 @@ export function CommsView({
     },
     [view, addReply, goOn]
   );
-  const archive = useArchive({ view, onSnapshot, onArchived: goOn });
+  const activeView = lost ? null : view;
+  const archive = useArchive({ view: activeView, onSnapshot, onArchived: goOn });
+  const dismiss = useDismiss({ view: activeView, directory, tab, group: workspaceFilter, channel, onSnapshot, onDismissed: goOn });
+  const dismissByKey = useCallback(() => {
+    const focused = document.activeElement?.closest<HTMLElement>('[data-comms-row], [data-comms-dismiss="row"]');
+    const id = focused?.dataset.personId;
+    if (id && (id !== openPersonId || !(twoColumns || detailShown))) {
+      const person = hits.find((hit) => hit.person.id === id)?.person;
+      if (!person || !dismiss.canDismissPerson(person)) return false;
+      dismiss.dismissPerson(person);
+      return true;
+    }
+    if (twoColumns || detailShown) {
+      if (!dismiss.conversation) return false;
+      dismiss.conversation.onDismiss();
+      return true;
+    }
+    return false;
+  }, [twoColumns, detailShown, openPersonId, dismiss, hits]);
+  useCommsKeys({ step: twoColumns || detailShown ? step : null, dismiss: dismissByKey, listRef, detailRef });
 
   // ---- What the browser keeps ----
   // With every state, also one in which no message is new: a reply can be marked as not sure to have
@@ -483,7 +500,11 @@ export function CommsView({
               onGroup={onWorkspaceFilter}
               nameOf={nameOf}
               inNeedsYou={directory.inNeedsYou}
+              items={directory.items}
               onOpen={showPerson}
+              onDismiss={dismiss.dismissRow}
+              canDismiss={dismiss.canDismissPerson}
+              isDismissing={dismiss.isBusy}
               onOpenFirst={() => {
                 // The rows follow the words a moment later, so they can still be those of a shorter search
                 const [first] = query === shownQuery ? hits : listPeople(directory, { tab, channel, query, sort });
@@ -557,6 +578,7 @@ export function CommsView({
                     aboutOpen={aboutLayerOpen}
                     onOpenThread={showThread}
                     archive={archive}
+                    dismiss={dismiss.conversation}
                     nowMs={nowMs}
                     offline={offline}
                     stamp={stamp}

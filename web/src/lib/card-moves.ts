@@ -4,7 +4,7 @@ import { api, ApiError, type CardStateSnapshot, failureText } from './api';
 import { cardToastRef, type ToastOffer } from './cardToast';
 import { capital, excerptOf, plannedWords } from './comms-words';
 import { nextOf } from './outgoing';
-import { fromWhom, hideTarget, isOneOf, ruleThatHides, type HideTarget } from './rules';
+import { cameFrom, fromWhom, hideTarget, isOneOf, ruleThatHides, type HideTarget } from './rules';
 import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule, Priority } from './types';
 
 /**
@@ -376,7 +376,7 @@ export async function prioritizeCard(card: InboxCard, priority: Priority, show: 
 }
 
 async function rank(card: InboxCard, priority: Priority, show: Show, id: string): Promise<InboxCard> {
-  let whose = card.threadId ? 'this thread' : card.sender ? 'this sender' : null;
+  let whose = cameFrom(card) ? 'this thread' : card.sender ? 'this sender' : null;
   let now = card;
   try {
     const { snapshot } = await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card));
