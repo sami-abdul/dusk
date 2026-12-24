@@ -174,6 +174,10 @@ A row SHALL name the thread and, apart from it, the machine when that is another
 - **WHEN** a card closes because its question was answered in T3
 - **THEN** its row in Closed says "Answered in T3"
 
+#### Scenario: Many hidden cards
+- **WHEN** a person marks a card done and then makes a rule, while more cards are hidden than Closed lists
+- **THEN** the card they marked done stands at the top of Closed
+
 #### Scenario: Newer question
 - **WHEN** the thread of the open card gets a newer question
 - **THEN** the open card says so, and a press opens the card of the newer question
