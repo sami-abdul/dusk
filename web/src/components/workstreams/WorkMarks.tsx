@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Folder, GitMerge, GitPullRequest, Inbox, UserRound } from 'lucide-react';
+import { Folder, GitMerge, GitPullRequest, UserRound } from 'lucide-react';
 import { PersonAvatar } from '@/components/comms/PersonAvatar';
 import { Logo } from '@/components/logos/Logo';
 import { safeHttpUrl } from '@/lib/api';
@@ -77,19 +77,11 @@ export const OwnFace = ({ className }: { className?: string }) => (
   </span>
 );
 
-/**
- * Where a build stands: the face of whoever has to do something, or else a shape of its own. `among` is set where builds
- * of every kind stand under one heading, and the person's own needs a face too.
- */
-export function BuildMark({ build, beside, among = false }: { build: WorkBuild; beside?: readonly string[]; among?: boolean }) {
+/** Where a build stands: the face of whoever has to do something, or else a shape of its own. */
+export function BuildMark({ build, beside }: { build: WorkBuild; beside?: readonly string[] }) {
   const turn = turnOf(build);
-  const [hold] = build.holds;
-  if (turn === 'you') {
-    if (among) return <OwnFace className="size-[18px]" />;
-    const Icon = hold?.kind === 'ask' ? Inbox : GitPullRequest;
-    return <Icon className="size-3.5 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-hidden />;
-  }
-  if (turn === 'others') return <WorkFace name={hold.on!} beside={beside} small />;
+  if (turn === 'you') return <OwnFace className="size-[18px]" />;
+  if (turn === 'others') return <WorkFace name={build.holds[0].on!} beside={beside} small />;
   if (turn === 'running') return <Ring color="var(--ok)"><circle className="work-live" cx="8" cy="8" r="3.1" fill="var(--ok)" stroke="none" /></Ring>;
   if (turn === 'stuck') return <Ring color="var(--u-urgent-strong)"><path d="M5.2 8h5.6" strokeLinecap="round" /></Ring>;
   if (turn === 'ready') return <GitMerge className="size-[15px] text-[var(--ok)]" strokeWidth={2} aria-hidden />;

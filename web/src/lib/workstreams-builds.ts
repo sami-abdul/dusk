@@ -20,6 +20,8 @@ export const progressParts = ({ all, done, review, moving }: WorkProgress) =>
 export const progressWords = (progress: WorkProgress) => progressParts(progress).join(', ');
 
 const openIn = ({ landed, ...open }: WorkBuildCounts) => Object.values(open).reduce((sum, n) => sum + n, 0);
+/** Whether there is a pull request to show, open or merged a short while ago, or a thread at work that has none yet. */
+export const hasPulls = ({ counts, stages }: Pick<FoundWorkstream, 'counts' | 'stages'>) => counts.pullRequests + openIn(stages) + stages.landed > 0;
 const trackerOf = ({ places }: Pick<FoundWorkstream, 'places'>) => places.find(({ kind }) => kind === 'linear' || kind === 'plane')?.kind as 'linear' | 'plane' | undefined;
 
 /**
@@ -67,26 +69,6 @@ export function turnOf({ stage, holds }: Pick<WorkBuild, 'stage' | 'holds'>): Bu
 /** What the person has to do comes first, then what is stuck, then what others have to do, and the merged ones last. */
 export const buildsInOrder = (builds: readonly WorkBuild[]): WorkBuild[] => [...builds].sort((a, b) => BUILD_TURNS.indexOf(turnOf(a)) - BUILD_TURNS.indexOf(turnOf(b)));
 
-/** One line of the panel: a build, or something that waits and is none, such as a late task. */
-export type TurnLine = { build: WorkBuild; wait?: undefined } | { wait: WorkstreamWait; build?: undefined };
-
-/** The lines under each heading. A build stands once, in place of what waits in it. */
-export function linesByTurn({ waits, builds }: Pick<FoundWorkstreamDetail, 'waits' | 'builds'>): Record<BuildTurn, TurnLine[]> {
-  const lines = Object.fromEntries(BUILD_TURNS.map((turn) => [turn, []])) as unknown as Record<BuildTurn, TurnLine[]>;
-  const left = new Map(builds.map((build) => [build.id, build]));
-  const known = new Set(left.keys());
-  for (const wait of waits) {
-    if (!wait.about || !known.has(wait.about)) lines[wait.on === 'you' ? 'you' : 'others'].push({ wait });
-    const build = wait.about ? left.get(wait.about) : undefined;
-    if (!build) continue;
-    left.delete(build.id);
-    lines[turnOf(build)].push({ build });
-  }
-  // An answer to an agent is quicker than a review, so what no wait names stands before the others
-  for (const build of [...left.values()].reverse()) lines[turnOf(build)].unshift({ build });
-  return lines;
-}
-
 // ---- The words of one ----
 
 /** What holds it back, and since when. */
@@ -110,31 +92,32 @@ export function waitLineWords({ on, kind, since }: WorkstreamWait, nowMs: number
 
 const names = (all: readonly string[]) => (all.length < 3 ? all.join(' and ') : `${all[0]} and ${all.length - 1} others`);
 
-/** The heading over those whose turn it is. */
-export const TURN_TITLES: Record<Exclude<BuildTurn, 'landed'>, string> = {
-  you: 'Waits on you', stuck: 'Stuck', others: 'You wait for', running: 'Running now', ready: 'Ready to merge', idle: 'Nobody is on it',
-};
-
-/** Where it stands, in one line under its title. `among` is set where no heading above it says whose turn it is. */
-export function buildWords(build: WorkBuild, nowMs: number, among = false): string {
-  const { stage, holds, agents, reviews, checks, movedAt, landedAt } = build;
+/** How it stands and since when, in one line under its title. */
+export function buildWords(build: WorkBuild, nowMs: number): string {
+  const { stage, holds, agents, movedAt, landedAt } = build;
   const turn = turnOf(build);
-  const approved = [...new Set(reviews.filter(({ said }) => said === 'approved').map(({ by }) => by))];
-  if (turn === 'landed') {
-    const seen = approved.length > 0 ? `approved by ${names(approved)}` : reviews.some(({ said }) => said === 'rounds') && 'reviewed by an agent';
-    return [`Merged ${whenWords(landedAt, nowMs)}`.trim(), seen].filter(Boolean).join(', ');
-  }
+  if (turn === 'landed') return `Merged ${whenWords(landedAt, nowMs)}`.trim();
   if (turn === 'you') return holdWords(holds.find(({ on }) => on === 'you')!, nowMs);
-  if (stage === 'running') {
-    const at = agents.find(({ running }) => running);
-    return `${at?.model ?? 'An agent'} at work${at?.ranAt ? ` ${sinceWords(at.ranAt, nowMs)}` : ''}`;
-  }
+  if (stage === 'running') return `At work ${sinceWords(agents.find(({ running }) => running)?.ranAt ?? movedAt, nowMs)}`.trim();
   if (holds[0]) return holdWords(holds[0], nowMs);
-  if (stage === 'ready') {
-    return capital([among && 'ready to merge', approved.length > 0 && `approved by ${names(approved)}`, checks === 'passing' && 'tests pass'].filter(Boolean).join(', ')) || 'Nothing stands in its way';
-  }
-  if (!movedAt) return TURN_TITLES.idle;
-  return among ? `Nobody on it ${sinceWords(movedAt, nowMs)}` : `Last moved ${whenWords(movedAt, nowMs)}`;
+  const moved = movedAt && whenWords(movedAt, nowMs);
+  if (stage === 'ready') return `Ready to merge${moved ? `, last moved ${moved}` : ''}`;
+  return movedAt ? `Nobody on it ${sinceWords(movedAt, nowMs)}` : 'Nobody is on it';
+}
+
+/** Who looked at it, its tests first: "Tests pass, reviewed by an agent in 3 rounds, approved by Dana". Null while nobody did. */
+export function seenWords({ checks, reviews, holds, stage }: WorkBuild): string | null {
+  const said = (what: WorkReview['said']) => [...new Set(reviews.filter((review) => !review.agent && review.said === what).map(({ by }) => by))];
+  const [approved, asked] = [said('approved'), said('changes')];
+  const rounds = reviews.find((review) => review.said === 'rounds')?.rounds;
+  const words = [
+    // Merged ones had their tests, and what fails stands in the line above
+    stage !== 'landed' && checks && !holds.some(({ kind }) => kind === 'checks') && CHECK_WORDS[checks].toLowerCase(),
+    rounds && `reviewed by an agent in ${counted(rounds.count, 'round')}`,
+    approved.length > 0 && `approved by ${names(approved)}`,
+    asked.length > 0 && `${names(asked)} asked for changes`,
+  ].filter(Boolean).join(', ');
+  return words ? capital(words) : null;
 }
 
 export const CHECK_WORDS: Record<NonNullable<WorkBuild['checks']>, string> = { passing: 'Tests pass', failing: 'Tests fail', running: 'Tests are running' };
@@ -188,6 +171,9 @@ export function modulesOf({ modules, builds, tasks, progress }: Pick<FoundWorkst
   if (named.length + others.length > 0 || (rest && rest.all > 0)) {
     lines.push({ id: 'other-tasks', name: 'Other tasks', url: null, progress: rest, stages: countsOf(named), builds: buildsInOrder(named), tasks: others });
   }
+  // The one with something to do comes first
+  const turnIn = ({ builds: own }: ModuleLine) => (own.length > 0 ? BUILD_TURNS.indexOf(turnOf(own[0])) : BUILD_TURNS.length);
+  lines.sort((one, other) => turnIn(one) - turnIn(other));
   if (unnamed.length > 0) lines.push({ id: 'no-task', name: 'Without a task', url: null, progress: null, stages: countsOf(unnamed), builds: buildsInOrder(unnamed), tasks: [] });
   return lines;
 }

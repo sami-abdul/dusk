@@ -8,7 +8,7 @@
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template: "mark who far say on end" auto / 16px minmax(118px, 176px) 116px minmax(0, 1fr) auto minmax(34px, auto);
+  grid-template: "mark who far say pulls end" auto / 16px minmax(118px, 176px) 116px minmax(0, 1fr) 46px minmax(34px, auto);
   column-gap: 12px;
   align-items: start;
   padding: 8px 8px 8px 12px;
@@ -21,13 +21,14 @@
 [data-work-chosen] > .work-row, .work-group[data-work-chosen] { background: var(--selected); }
 [data-work-held]:not([data-work-chosen]) > .work-row, .work-group[data-work-held]:not([data-work-chosen]) { background: var(--hover); }
 .work-mark { grid-area: mark; display: grid; place-items: center; height: 20px; }
-.work-mark > * { grid-area: 1 / 1; transition: opacity 0.1s, rotate 0.16s; }
-.work-chevron { opacity: 0; color: var(--ink-secondary); }
-[data-work-open] > .work-row .work-chevron { rotate: 90deg; }
-@media (hover: hover) {
-  .work-row:hover .work-mark > svg:first-child { opacity: 0; }
-  .work-row:hover .work-chevron { opacity: 1; }
-}
+/* The arrow that unfolds the tasks stands before the mark. Rows without a task keep its room, so that all names begin at one line */
+[data-work-folds] .work-row { padding-left: 34px; }
+.work-arrow { position: absolute; top: 8px; left: 9px; display: grid; place-items: center; width: 22px; height: 20px; border-radius: 6px; color: var(--ink-muted); cursor: pointer; outline: none; }
+.work-arrow::after { content: ""; position: absolute; inset: -8px -6px -8px -9px; }
+.work-arrow > svg { transition: rotate 0.16s; }
+[data-work-open] > .work-row > .work-arrow > svg { rotate: 90deg; }
+.work-arrow:focus-visible { outline: 2px solid var(--brand); }
+@media (hover: hover) { .work-arrow:hover { background: var(--active); color: var(--ink); } }
 
 .work-who { grid-area: who; min-width: 0; }
 .work-name {
@@ -68,16 +69,24 @@
 .work-far-words[data-work-no-bar] { line-height: 20px; }
 .work-far-more { display: none; }
 
-.work-say { grid-area: say; min-width: 0; }
+.work-say { grid-area: say; display: flex; gap: 12px; min-width: 0; }
+.work-lines { min-width: 0; flex: 1; }
 .work-status, .work-next { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work-status { color: var(--ink); font-size: 13px; line-height: 20px; }
 [data-standing="quiet"] > .work-row .work-status { color: var(--ink-secondary); }
 .work-next { color: var(--ink-secondary); font-size: 12.5px; line-height: 17px; }
 .work-next > span { margin-right: 5px; color: var(--ink-tertiary); }
 
-.work-on { grid-area: on; display: flex; align-items: center; gap: 6px; height: 20px; color: var(--ink-secondary); font-size: 12px; white-space: nowrap; }
+.work-on { display: flex; flex: none; align-items: center; gap: 6px; height: 20px; color: var(--ink-secondary); font-size: 12px; white-space: nowrap; }
 /* Side by side and not one over the other, because both letters of a face have to be read */
 .work-faces { display: flex; gap: 2px; }
+/* The way to its pull requests. It looks like something to press also before the mouse comes near */
+.work-pulls { grid-area: pulls; display: flex; justify-content: flex-end; align-items: center; height: 20px; }
+.work-pulls > button { position: relative; display: inline-flex; justify-content: center; align-items: center; gap: 4px; min-width: 30px; height: 26px; min-height: 0; padding: 0 7px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hairline); color: var(--ink-secondary); font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; outline: none; }
+.work-pulls > button::after { content: ""; position: absolute; inset: -5px -4px; }
+.work-pulls > button[aria-pressed="true"] { background: var(--surface); box-shadow: inset 0 0 0 1.5px var(--brand); color: var(--brand-ink); }
+.work-pulls > button:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+@media (hover: hover) { .work-pulls > button:not([aria-pressed="true"]):hover { background: var(--active); color: var(--ink); } }
 .work-end { position: relative; grid-area: end; display: flex; justify-content: flex-end; align-items: center; height: 20px; }
 .work-when { color: var(--ink-tertiary); font-family: var(--font-mono); font-size: 11px; white-space: nowrap; }
 
@@ -141,7 +150,7 @@
 .work-more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
 [data-work-open] > .work-more { grid-template-rows: 1fr; }
 .work-more > div { min-height: 0; overflow: hidden; }
-.work-more > div > div { padding: 4px 8px 14px 40px; }
+.work-more > div > div { padding: 4px 8px 14px 62px; }
 
 .work-item { position: relative; display: flex; align-items: center; gap: 10px; min-height: 34px; margin-inline: -8px; padding: 4px 8px; border-radius: 8px; }
 .work-item + .work-item::before { content: ""; position: absolute; inset: 0 8px auto; height: 1px; background: var(--hairline); }
@@ -156,8 +165,8 @@
 .work-item-state[data-tone="soon"] { color: var(--u-high-ink); }
 .work-item-face { position: relative; flex: none; width: 20px; height: 20px; }
 
-/* What is being built, in the panel: one line for each, and under it who builds it and what holds it back */
-.work-build-line, .work-module-line {
+/* What waits, and what is built, in the panel: its mark, what it is, how it stands, and what its tool calls it */
+.work-build-line {
   position: relative;
   z-index: 1;
   display: grid;
@@ -182,52 +191,55 @@
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  cursor: pointer;
   outline: none;
 }
-.work-build-name::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
+:is(a, button).work-build-name { cursor: pointer; }
+:is(a, button).work-build-name::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
 .work-build-name:focus-visible::after { outline: 2px solid var(--brand); outline-offset: -2px; }
-[data-work-open] > :is(.work-build-line, .work-module-line) .work-build-name { font-variation-settings: "wght" 560; }
-.work-build-says { grid-area: says; color: var(--ink-tertiary); font-size: 11.5px; line-height: 16px; }
+.work-build-says { grid-area: says; color: var(--ink-tertiary); font-size: 12px; line-height: 17px; }
 .work-build-says[data-bad] { color: var(--u-urgent-ink); }
-.work-build-out { position: relative; z-index: 2; grid-area: out; display: inline-flex; align-items: center; gap: 2px; height: 18px; min-height: 0; border-radius: 5px; color: var(--ink-tertiary); font-family: var(--font-mono); font-size: 11px; cursor: pointer; outline: none; }
-span.work-build-out { pointer-events: none; }
-/* Something to press, and no number of a tool */
-button.work-build-out { font-family: inherit; font-size: 12px; }
-.work-build-out::after { content: ""; position: absolute; inset: -5px -6px; }
+.work-build-out { grid-area: out; display: inline-flex; flex: none; align-items: center; gap: 2px; height: 18px; color: var(--ink-tertiary); font-family: var(--font-mono); font-size: 11px; }
 .work-build-out > svg { width: 13px; height: 13px; color: var(--ink-muted); }
-.work-build-out:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
-@media (hover: hover) { .work-build-out:hover { color: var(--ink); } }
 
-.work-build > .work-more > div > div { padding: 0 8px 10px 30px; }
-.work-fact { position: relative; display: flex; gap: 7px; margin-inline: -4px; padding: 3px 4px; border-radius: 6px; color: var(--ink-secondary); font-size: 12px; line-height: 17px; outline: none; }
-.work-fact b { color: var(--ink); font-variation-settings: "wght" 530; font-weight: 400; }
-.work-fact-mark { display: grid; flex: none; place-items: center; width: 15px; height: 17px; color: var(--ink-tertiary); }
-.work-fact > span { overflow-wrap: anywhere; }
-.work-fact [data-tone="bad"] { color: var(--u-urgent-ink); }
-.work-fact-at { float: right; margin-left: 8px; color: var(--ink-tertiary); font-size: 11.5px; }
-.work-fact-more { display: block; color: var(--ink-tertiary); font-size: 11.5px; line-height: 16px; }
-.work-fact-out { flex: none; width: 13px; height: 17px; color: var(--ink-muted); }
-.work-fact:focus-visible { outline: 2px solid var(--brand); }
-@media (hover: hover) { a.work-fact:hover { background: var(--hover); color: var(--ink); } }
+/* A pull request. The whole of it leads to its page, and the thread that builds it lies above that */
+.work-pull { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; padding: 8px; border-radius: 9px; }
+@media (hover: hover) { .work-pull:has(> div > .work-pull-top > a):hover { background: var(--hover); } }
+.work-pull-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.work-pull-top > .work-build-name { font-variation-settings: "wght" 500; }
+.work-pull[data-turn="landed"] .work-build-name { color: var(--ink-secondary); font-variation-settings: "wght" 440; }
+.work-pull:not([data-turn="landed"]) .work-build-says:first-of-type:not([data-bad]) { color: var(--ink-secondary); }
+.work-agent { position: relative; z-index: 1; display: flex; align-items: center; gap: 5px; width: fit-content; max-width: 100%; margin: 1px -4px 0; padding: 1px 4px; border-radius: 6px; color: var(--ink-tertiary); font-size: 12px; line-height: 18px; outline: none; }
+.work-agent > svg { flex: none; }
+.work-agent b { color: var(--ink-secondary); font-weight: 400; }
+.work-agent-out { color: var(--ink-muted); }
+.work-agent:focus-visible { outline: 2px solid var(--brand); }
+@media (hover: hover) { a.work-agent:hover { background: var(--active); color: var(--ink); } a.work-agent:hover b { color: var(--ink); } }
+
+/* A part of a workstream is a heading: how far it is stands in its line, and its pull requests under it */
+.work-part { padding-top: 6px; }
+.work-part-line { position: relative; display: grid; grid-template: "mark name out" auto / 18px minmax(0, 1fr) auto; column-gap: 8px; align-items: center; min-height: 32px; padding: 0 8px; border-radius: 8px; }
+.work-part-line > .work-build-name { font-variation-settings: "wght" 600; }
+@media (hover: hover) { .work-part-line:hover { background: var(--hover); } }
+.work-module-chevron { grid-area: mark; width: 18px; height: 18px; padding: 1.5px; color: var(--ink-tertiary); transition: rotate 0.16s; }
+[data-work-open] > .work-part-line .work-module-chevron { rotate: 90deg; }
+.work-module-far { grid-area: out; display: flex; align-items: center; justify-content: flex-end; gap: 8px; height: 18px; color: var(--ink-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.work-module-far > .work-bar { width: 84px; }
+.work-module-far > span:last-child { min-width: 38px; text-align: right; }
+.work-part > .work-more > div > div { padding: 0 0 6px; }
+
+/* The edge of the panel, which can be pulled */
+.work-edge { position: absolute; z-index: 20; top: 0; bottom: 0; left: -5px; width: 10px; cursor: col-resize; touch-action: none; outline: none; }
+.work-edge::after { content: ""; position: absolute; top: 0; bottom: 0; left: 4px; width: 2px; background: var(--brand); opacity: 0; transition: opacity 0.12s; }
+.work-edge:is(:hover, :active, :focus-visible)::after { opacity: 1; }
 
 /* What was written about it */
-.work-messages { margin-top: 5px; padding-top: 7px; border-top: 1px solid var(--hairline); }
-.work-messages li { display: flex; gap: 7px; padding-block: 3px; }
-.work-messages p { min-width: 0; flex: 1; font-size: 12px; line-height: 17px; }
+.work-messages { padding: 10px 8px 0; }
+.work-messages li { display: flex; gap: 9px; padding-block: 6px; }
+.work-messages li > :first-child { flex: none; margin-top: 2px; }
+.work-messages p { min-width: 0; flex: 1; font-size: 13px; line-height: 18px; }
 .work-messages span { color: var(--ink); }
 .work-messages time { float: right; color: var(--ink-tertiary); font-size: 11.5px; }
 .work-messages q { display: block; color: var(--ink-secondary); overflow-wrap: anywhere; quotes: none; }
-
-/* A module: how far it is in its line, and unfolded what is built in it */
-.work-module-chevron { grid-area: mark; width: 18px; height: 18px; padding: 1.5px; color: var(--ink-tertiary); transition: rotate 0.16s; }
-[data-work-open] > .work-module-line .work-module-chevron { rotate: 90deg; }
-.work-module-far { grid-area: out; display: flex; align-items: center; justify-content: flex-end; gap: 8px; height: 18px; color: var(--ink-tertiary); font-size: 11.5px; font-variant-numeric: tabular-nums; }
-.work-module-far > .work-bar { width: 68px; }
-.work-module-far > span:last-child { min-width: 36px; text-align: right; }
-.work-module > .work-more > div > div { padding: 0 0 6px 16px; }
-.work-merged > .work-more > div > div { padding: 0; }
-.work-merged > .work-module-line .work-build-name { color: var(--ink-secondary); }
 
 .work-live { transform-box: fill-box; transform-origin: center; animation: ci-breathe 2.1s ease-in-out infinite; }
 
@@ -252,11 +264,30 @@ button.work-build-out { font-family: inherit; font-size: 12px; }
 .work-fold[data-work-chosen] { background: var(--selected); }
 .work-fold > svg { flex: none; width: 16px; transition: rotate 0.16s; }
 .work-fold[aria-expanded="true"] > svg { rotate: 90deg; }
+[data-work-folds] .work-fold { gap: 6px; }
+[data-work-folds] .work-fold:is([data-work-loose], [data-work-group-found]) { gap: 12px; padding-left: 34px; }
 .work-fold b { color: var(--ink-secondary); font-variation-settings: "wght" 500; font-weight: 400; }
+
+/* A list with less room, beside a panel that can be written in: where it stands has a line of its own, and what comes next is left to the panel */
+@container work-list (min-width: 600px) and (max-width: 879.9px) {
+  .work-row { grid-template: "mark who far pulls end" auto ". say say say say" auto / 16px minmax(0, 1fr) 160px 46px minmax(34px, auto); row-gap: 1px; }
+  .work-who { display: flex; align-items: baseline; gap: 8px; }
+  .work-standing-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .work-far { display: flex; align-items: center; gap: 8px; height: 20px; padding: 0; }
+  .work-far > .work-bar { flex: none; width: 72px; margin: 0; }
+  .work-far-words { line-height: 20px; }
+  .work-next:not([data-work-found]) { display: none; }
+  .work-status { color: var(--ink-secondary); }
+  [data-standing="needs_you"] > .work-row .work-status { color: var(--ink); }
+}
 
 /* A narrow list: the words of a row stand under its name */
 @container work-list (max-width: 599.9px) {
-  .work-row { grid-template: "mark who on end" auto ". say say say" auto ". far far far" auto / 16px minmax(0, 1fr) auto auto; gap: 1px 10px; padding: 10px; }
+  .work-row { grid-template: "mark who on pulls end" auto ". lines lines lines lines" auto ". far far far far" auto / 16px minmax(0, 1fr) auto auto auto; gap: 1px 10px; padding: 10px; }
+  .work-say { display: contents; }
+  .work-lines { grid-area: lines; }
+  .work-on { grid-area: on; }
+  .work-arrow { top: 10px; }
   .work-far { display: flex; align-items: center; gap: 10px; }
   .work-far:empty { display: none; }
   .work-far > .work-bar { flex: none; width: 96px; margin-block: 0; }
@@ -270,7 +301,7 @@ button.work-build-out { font-family: inherit; font-size: 12px; }
   [data-standing="needs_you"] > .work-row .work-status { color: var(--ink); }
   .work-next { font-size: 13px; line-height: 19px; }
   .work-on-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .work-more > div > div { padding-left: 36px; }
+  .work-more > div > div { padding-left: 58px; }
   .work-fold { gap: 10px; padding: 0 10px; }
   .work-group { padding-left: 10px; }
 }
@@ -290,9 +321,9 @@ button.work-build-out { font-family: inherit; font-size: 12px; }
 
 /* Where a finger works it, each line is at least 44px high */
 @media (max-width: 767px), (pointer: coarse) {
-  .work-build-line, .work-module-line { min-height: 44px; }
-  .work-build-out::after { inset: -13px -10px; }
-  a.work-fact { min-height: 44px; align-items: center; }
+  .work-build-line, .work-part-line { min-height: 44px; }
+  a.work-agent { min-height: 44px; }
+  .work-pulls > button::after { inset: -9px -8px; }
   .work-fold { height: 44px; font-size: 13px; }
   .work-item { min-height: 44px; }
   .work-group { height: 44px; padding-right: 0; }
@@ -307,6 +338,6 @@ button.work-build-out { font-family: inherit; font-size: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .work-more, .work-mark > *, .work-fold > svg, .work-module-chevron { transition: none; }
+  .work-more, .work-arrow > svg, .work-fold > svg, .work-module-chevron { transition: none; }
   .work-live { animation: none; }
 }

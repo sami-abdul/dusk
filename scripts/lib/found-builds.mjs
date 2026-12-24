@@ -39,8 +39,9 @@ export function addBuilds(workstreams, nowMs) {
   const progress = ([all, done, review, moving]) => ({ all, done, review, moving });
   const say = (id, { far = null, modules = [], builds = [], older = null, inModule = {}, about = {} }) => {
     const row = work(id);
+    const open = builds.filter(({ pull, stage }) => pull && stage !== 'landed').length;
     Object.assign(row, {
-      progress: far && progress(far), builds, older, stages: counts(builds),
+      progress: far && progress(far), builds, older, stages: counts(builds), counts: { ...row.counts, pullRequests: Math.max(open, row.counts.pullRequests) },
       modules: modules.map(([key, name, share]) => ({
         id: key, kind: 'milestone', name, ref: null, url: `${HOST}/milestone/${key}`, progress: share && progress(share),
         stages: counts(builds.filter(({ module }) => module === key)),

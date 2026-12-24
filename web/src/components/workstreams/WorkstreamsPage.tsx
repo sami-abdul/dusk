@@ -24,11 +24,13 @@ import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
+import { PanelEdge, usePanelWidth } from './PanelEdge';
+import type { AsksFromApp } from './WorkAsks';
 import { WorkItems } from './WorkItems';
 import { WorkList } from './WorkList';
 import { WorkMenu, type OpenMenu, type WorkAct } from './WorkMenu';
 import { WorkNotes } from './WorkNotes';
-import { PanelTitle, WorkPanel } from './WorkPanel';
+import { PanelTitle, WorkPanel, type PanelPart } from './WorkPanel';
 import { FOLD_MS } from './Fold';
 import { useWorkMessages } from './WorkMessages';
 import { FOUND_NAME } from './WorkRow';
@@ -54,11 +56,12 @@ const SLIDE = {
 interface Left {
   tab: WorkTab;
   chosen: Chosen | null;
+  part: PanelPart | null;
   open: string | null;
   quiet: ReadonlySet<string>;
   scroll: number;
 }
-const START: Left = { tab: 'all', chosen: null, open: null, quiet: new Set(), scroll: 0 };
+const START: Left = { tab: 'all', chosen: null, part: null, open: null, quiet: new Set(), scroll: 0 };
 let left = START;
 
 export function forgetWorkPageForTest(tab: WorkTab = 'all'): void {
@@ -99,7 +102,8 @@ export interface WorkstreamsPageProps extends WorkJump {
   nowMs: number;
   /** The server does not answer, so nothing can be asked of it. */
   offline?: boolean;
-  onOpenCard?: (cardId: string) => void;
+  /** What a card of Needs you takes from the app, so that it can be answered here. */
+  asks?: AsksFromApp;
   onOpenConnectors?: (toolId: string | null) => void;
   onOpenPlan?: () => void;
   onWorkspaceFilter?: (filter: string) => void;
@@ -109,7 +113,7 @@ export interface WorkstreamsPageProps extends WorkJump {
 
 /** Everything the person works on, by group, the one that needs them first. */
 export function WorkstreamsPage({
-  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover, jump, onJumped,
+  work, commit, workspaceFilter, contexts, nowMs, offline = false, asks, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover, jump, onJumped,
 }: WorkstreamsPageProps) {
   const { round } = work;
   const changes = useWorkChanges(work, commit);
@@ -122,10 +126,14 @@ export function WorkstreamsPage({
   const sideRef = useRef<HTMLElement>(null);
   const searchRef = useRef<{ focus: () => void }>(null);
   const details = useWorkDetails(round, commit);
+  const width = usePanelWidth();
 
   const [tab, setTab] = useState(left.tab);
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState(left.chosen);
+  /** The part of the panel that was asked for. Another workstream begins with what needs the person. */
+  const [part, setPart] = useState(left.part);
+  /** The one whose tasks show under its row. */
   const [open, setOpen] = useState(left.open);
   const [quiet, setQuiet] = useState(left.quiet);
   /** The panel where it is not a column: over the page, or a page of its own on a phone. */
@@ -169,10 +177,10 @@ export function WorkstreamsPage({
     if (current && !same(current, chosen)) setChosen(current);
   }, [current, chosen]);
   useEffect(() => {
-    left = { ...left, tab, chosen: current, open, quiet };
-  }, [tab, current, open, quiet]);
-  const latest = useRef({ phone, wide, current });
-  latest.current = { phone, wide, current };
+    left = { ...left, tab, chosen: current, part, open, quiet };
+  }, [tab, current, part, open, quiet]);
+  const latest = useRef({ phone, wide, current, part });
+  latest.current = { phone, wide, current, part };
   // The focus goes along, for example when a change is taken back, so that the next key means the one that is marked
   useEffect(() => {
     const at = focusedLine();
@@ -295,18 +303,21 @@ export function WorkstreamsPage({
     setSlid(false);
     setSide(true);
   };
+  /** Shows one in the panel. Nothing in the list moves. */
   const openWork = useCallback((id: string) => {
+    setChosen({ kind: 'work', id });
+    setPart(null);
+    if (!latest.current.wide) showSide();
+  }, []);
+  /** Shows its pull requests. A second press goes back to what needs the person. */
+  const openPulls = useCallback((id: string) => {
+    const { current: was, part: now, wide: beside } = latest.current;
     const one: Chosen = { kind: 'work', id };
-    if (latest.current.phone) {
-      setChosen(one);
-      showSide();
-      return;
-    }
-    steady(one, () => {
-      setChosen(one);
-      setOpen((now) => (now === id ? null : id));
-    });
-  }, [steady]);
+    setChosen(one);
+    setPart(beside && now === 'pulls' && same(was, one) ? null : 'pulls');
+    if (!beside) showSide();
+  }, []);
+  const foldWork = useCallback((id: string) => steady({ kind: 'work', id }, () => setOpen((now) => (now === id ? null : id))), [steady]);
   /** What the search found in the group that was pressed there. */
   const [sought, setSought] = useState<{ id: string; words: string } | null>(null);
   useEffect(() => setSought(null), [query]);
@@ -397,6 +408,7 @@ export function WorkstreamsPage({
   const goTo = (id: string) => {
     const one: Chosen = { kind: 'work', id };
     if (!phone) setChosen(one);
+    setPart(null);
     focusLine(listRef.current, one);
     lineOf(listRef.current, one)?.querySelector<HTMLElement>('.work-row')?.scrollIntoView({ block: 'nearest' });
   };
@@ -638,6 +650,7 @@ export function WorkstreamsPage({
     <ContextField {...one} name={name} value={context} about={about} asked={same(writing, one)} onAsked={() => setWriting(null)} onSave={(text, was) => changes.make(describeWork(one.kind, one.id, text, was))} />
   );
   const panel = current?.kind === 'group' && group ? (
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5 max-md:pt-1">
     <GroupPanel
       key={`group:${group.id}`}
       group={group}
@@ -649,6 +662,7 @@ export function WorkstreamsPage({
       nowMs={nowMs}
       sought={sought?.id === group.id ? sought : null}
     />
+    </div>
   ) : panelRow && (
     <WorkPanel
       key={`work:${panelRow.id}`}
@@ -659,8 +673,10 @@ export function WorkstreamsPage({
       failed={details.failed({ kind: 'work', id: panelRow.id })}
       onRetry={() => ask({ kind: 'work', id: panelRow.id })}
       nowMs={nowMs}
+      part={part}
+      onPart={setPart}
       messages={messages}
-      onOpenCard={onOpenCard}
+      asks={asks}
       onPlaceMenu={(button, place) => openMenu({ kind: 'work', id: panelRow.id }, button, { from: 'panel', place, page: place ? 'place' : 'add', end: place !== undefined })}
       heldPlace={menu?.from === 'panel' ? menu.place : null}
       drags={drags}
@@ -803,6 +819,7 @@ export function WorkstreamsPage({
               groupName={groupName}
               chosen={phone ? null : current}
               open={phone ? null : open}
+              pulls={part === 'pulls' && !phone}
               phone={phone}
               unfolded={quiet}
               moving={moving}
@@ -815,6 +832,8 @@ export function WorkstreamsPage({
               onNamed={onNamed}
               typedName={typedName}
               onOpen={openWork}
+              onFold={foldWork}
+              onPulls={openPulls}
               onOpenGroup={openGroup}
               onNear={near}
               onUnfold={unfold}
@@ -848,8 +867,10 @@ export function WorkstreamsPage({
             key={current ? `${current.kind}:${current.id}` : 'none'}
             aria-label={panelName}
             data-work-side="column"
-            className="w-[clamp(300px,27.5%,344px)] shrink-0 overflow-y-auto overscroll-contain border-l border-[var(--hairline)] px-3 pt-3 pb-8"
+            className="relative flex w-[clamp(420px,30.5vw,560px)] max-w-[calc(100%-480px)] shrink-0 flex-col border-l border-[var(--hairline)] [container-type:inline-size]"
+            style={width.width === null ? undefined : { width: width.width }}
           >
+            <PanelEdge {...width} />
             {panel || <p className="px-2 py-16 text-center text-[13px] leading-[19px] text-[var(--ink-tertiary)]">Choose a workstream to see where it stands.</p>}
           </aside>
         )}
@@ -872,7 +893,7 @@ export function WorkstreamsPage({
                 'flex flex-col bg-[var(--surface)] text-[var(--ink)] outline-none',
                 phone
                   ? 'fixed inset-x-0 top-0 z-40 h-dvh pt-[var(--edge-top,env(safe-area-inset-top))] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]'
-                  : 'absolute inset-y-0 right-0 z-20 w-[340px] max-w-full shadow-[var(--shadow-6)]'
+                  : 'absolute inset-y-0 right-0 z-20 w-[440px] max-w-full shadow-[var(--shadow-6)]'
               )}
             >
               {phone ? (
@@ -883,7 +904,7 @@ export function WorkstreamsPage({
               ) : (
                 <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" className="absolute top-2.5 right-2.5 z-20 bg-[var(--surface)]" onClick={() => closeSide()}><X /></Button>
               )}
-              <div key={current ? `${current.kind}:${current.id}` : 'none'} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5 max-md:pt-1">{panel}</div>
+              <div key={current ? `${current.kind}:${current.id}` : 'none'} className="flex min-h-0 flex-1 flex-col [container-type:inline-size]">{panel}</div>
             </motion.aside>
           )}
         </AnimatePresence>

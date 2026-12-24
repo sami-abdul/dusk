@@ -1239,7 +1239,10 @@ export function App() {
                     contexts={snapshot.contextVisibility?.contexts}
                     nowMs={clockMs}
                     offline={away !== null}
-                    onOpenCard={handleJumpToCard}
+                    asks={{
+                      snapshot, onSnapshot: setSnapshot, onOpenHealth: () => setView('health'), providerCatalog, onRefreshCatalog: refreshProviderCatalog, connectorNudges,
+                      onOpenComms: handleJumpToComms, onOpenConnectors: openConnectors,
+                    }}
                     onOpenConnectors={openConnectors}
                     onOpenPlan={openTidyingPlan}
                     onWorkspaceFilter={setWorkspaceFilter}
