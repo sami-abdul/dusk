@@ -11,8 +11,8 @@
 - [x] 2.2 What the person dealt with stays away, by the run T3 names
 - [x] 2.3 The history reader follows a report from message to message, and closes it
 - [x] 2.4 Filing: the same card, its snooze, its answers, and the card a `NEEDS YOU` takes over
-- [ ] 2.5 The connection to T3 does the same
-- [ ] 2.6 A day of hourly reports, counted at each hour, for both readers with the same tests
+- [x] 2.5 The connection to T3 does the same
+- [x] 2.6 A day of hourly reports, counted at each hour, for both readers with the same tests
 
 ## 3. Around the card
 

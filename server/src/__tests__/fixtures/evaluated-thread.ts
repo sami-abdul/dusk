@@ -1,5 +1,7 @@
 import { readClosingAsk } from '../../collectors/closing-card.js';
 import { evaluateT3ThreadAsks, parseClosingBlock, type CardMark, type DispatchedReplyRecord, type ThreadEvalMessage } from '../../collectors/t3.js';
+import { emptyEvidence, noteWindow, openClosingAsk, type ThreadEvidence } from '../../t3-host/asks.js';
+import { openInPassing } from '../../t3-host/passing-asks.js';
 
 const block = (state: string, asks = ['none'], byDefault = 'none') =>
   [state, ...asks.flatMap((ask) => [`Needs operator: ${ask}`, `Default: ${byDefault}`])].join('\n');
@@ -56,6 +58,15 @@ export function thread({ named = true, ruleFrom = 0 } = {}) {
     closesCard: (ask: string) => mark(ask, false),
     opensCard: (ask: string) => mark(ask, true),
     read: (from = ruleFrom) => evaluateT3ThreadAsks({ threadId: 'th', messages, dispatches, doneRuleFrom: from, cardMarks }),
+    /** What the connection to T3 knows of the thread. */
+    evidence(from = ruleFrom): ThreadEvidence {
+      const evidence = { ...emptyEvidence(), doneRuleFrom: from,
+        sent: new Map([...dispatches.values()].map(({ messageId, askMessageId }) => [messageId!, askMessageId ?? null])) };
+      noteWindow(evidence, messages.map(({ message_id, role, text, created_by, created_at, run_id }) => ({
+        id: message_id!, role: role as 'user' | 'assistant', text: text!, createdBy: created_by as 'user' | 'agent', createdAt: created_at,
+        updatedAt: created_at, streaming: false, runId: run_id })));
+      return evidence;
+    },
     open: (from = ruleFrom) => {
       const names = new Map([...asked].map(([ask, id]) => [id, ask]));
       return t.read(from).unresolvedAsks.map((ask) => names.get(ask.messageId!));
@@ -67,3 +78,22 @@ export function thread({ named = true, ruleFrom = 0 } = {}) {
 
 /** Whether T3 names the run of each message, as every T3 of today does, or none, as an older one. */
 export const RUNS = [['with runs named', { named: true }], ['with no run named', { named: false }]] as const;
+
+export type Thread = ReturnType<typeof thread>;
+/** The IDs of the messages whose questions wait, as each reader of a thread says. */
+const READERS = {
+  'on this computer': (t: Thread, from?: number) => t.read(from).unresolvedAsks.map((ask) => ask.messageId),
+  'over a connection to T3': (t: Thread, from?: number) => {
+    const evidence = t.evidence(from);
+    return [...openInPassing(evidence), openClosingAsk(evidence)].map((mark) => mark?.id);
+  },
+};
+/** What waits, one list of questions for each message that asked, oldest first. */
+export const open = (t: Thread, from?: number, reader: keyof typeof READERS = 'on this computer') => {
+  const waiting = READERS[reader](t, from);
+  return t.messages.filter((m) => waiting.includes(m.message_id))
+    .map(({ text, created_at }) => parseClosingBlock(text!, created_at)!.items.map((item) => item.ask));
+};
+/** Every way to read a thread. Both readers go by the same rules. */
+export const WAYS = (Object.keys(READERS) as (keyof typeof READERS)[]).flatMap((reader) => RUNS.map(([runs, given]) =>
+  [`${reader}, ${runs}`, given, (t: Thread, from?: number) => open(t, from, reader)] as const));

@@ -373,4 +373,12 @@ describe('an agent that stops for a question of a report', () => {
   it('is none of this without a report', () => {
     expect(planAsk(stop, [], talk([agent(stop)]))).toEqual({ items: stop.items });
   });
+
+  it('waits already when it says the same words once more as it is done, until that card is closed', () => {
+    const wish = found('m3', 'DONE', LIST_AGAIN);
+    const turns = [agent(report), agent(stop), agent(wish)];
+    expect(planAsk(wish, [stored(stop)], talk(turns), [report])).toEqual({ items: [], over: [report] });
+    const closed = done(stop, 'superseded_in_t3');
+    expect(planAsk(wish, [closed], talk(turns))).toEqual({ items: wish.items, link: { card: closed, askedAgain: true } });
+  });
 });

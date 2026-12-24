@@ -1,5 +1,6 @@
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
-import { closingCard, draftLines, readClosingAsk, type ClosingAsk } from '../collectors/closing-card.js';
+import { closingCard, draftLines, readClosingAsk, withItems, type ClosingAsk } from '../collectors/closing-card.js';
+import { asksInPassing, planAsk, takesOver, talkOf, REPLY_SHOWS_MS, type Plan, type Talk } from '../collectors/reports.js';
 import { parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
@@ -8,9 +9,10 @@ import { personTimeZone } from '../person-time.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { askPushAlias, pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
-  REWORDED, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
+import { emptyEvidence, isInPassing, isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING,
+  OUT_OF_SIGHT, RECOVERED, REWORDED, type EnvironmentAskStore, type RunStart, type StoredAsk, type ThreadEvidence } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
+import { turnsOf } from './passing-asks.js';
 import { textHash, type Environment } from './types.js';
 
 /** Why the open cards of a machine closed when a person took the machine out of Connections. */
@@ -25,6 +27,8 @@ const FAILED_RUN = 'Run failed';
 const PUT_AWAY_BY_READER = ['settled_in_t3', 't3_request_archived', 't3_request_removed', 'capped_by_per_thread_limit'];
 /** How long a closed ask is left to a reader that may have just stopped: two of its checks, each with its bound. */
 const READER_CLOSES_MS = 45_000;
+
+type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
 
 /** A paired machine's thread as a card names it. */
 export const scoped = (environmentId: string, threadId: string) => '@' + environmentId + '/' + threadId;
@@ -84,7 +88,9 @@ export class LinkedCards {
     /** T3's run list of the ask's thread, which says when a run known by its ID alone started. */
     private readonly runs: (ask: StoredAsk) => Iterable<RunStart> = () => [],
     /** A person opened the card of an ask again, so the ask opens too, where its thread can take an answer. */
-    private readonly reopen: (ask: StoredAsk) => void = () => {}) {}
+    private readonly reopen: (ask: StoredAsk) => void = () => {},
+    /** What T3 showed of the ask's thread, or null while it lists no such thread. */
+    private readonly evidence: (ask: StoredAsk) => ThreadEvidence | null = () => null) {}
 
   /** Brings the card of every ask that changed up to date. */
   file(): Filed {
@@ -135,7 +141,8 @@ export class LinkedCards {
         if (ask) this.reopen(ask);
         continue;
       }
-      this.finish(card, this.machine(source.environmentId) ? ask?.resolutionNote ?? 'superseded_in_t3' : MACHINE_REMOVED);
+      if (this.machine(source.environmentId)) this.finish(card, ask?.resolutionNote ?? 'superseded_in_t3', ask?.resolvedAt);
+      else this.finish(card, MACHINE_REMOVED);
       closed = true;
     }
     if (closed) this.store.reconcileWorkstreamsFromOpenCards();
@@ -190,12 +197,30 @@ export class LinkedCards {
       const left = time(ask.createdAt) + READER_BOUNDS.askWaitMs - Date.now();
       if (left > 0) return left;
     }
-    const words = this.words(ask, threadId, card);
+    let words = this.words(ask, threadId, card);
     let askedAgain = false;
-    if (!card) {
-      card = this.store.getCardByFingerprint(words.fingerprint);
-      // The clocks of two machines are never compared: what counts is when this inbox first saw the ask.
-      askedAgain = card?.status === 'done' && (closedByThread(card) !== null || !(time(ask.createdAt) <= time(card.resolvedAt)));
+    if (isInPassing(ask)) {
+      // The history reader read the thread since, and left this out because the person had dealt with it.
+      if (readers && !card && this.store.lastActivityOf(threadId) >= time(ask.askAt)) return this.done(ask, null);
+      const evidence = this.evidence(ask) ?? emptyEvidence();
+      // Only its thread says what of it was dealt with, so without a card it waits until T3 shows that.
+      if (!card && !evidence.marks.length) return 0;
+      const cards = this.store.listThreadCards(threadId);
+      const plan = planAsk(words, cards, this.talk(ask, threadId, evidence, cards), this.takenOver(ask, words, cards, card));
+      this.leave(plan, result);
+      if (!plan.link) return this.done(ask, null);
+      words = { ...withItems(words, plan.items),
+        metadata: { ...words.metadata, reportedAt: words.askCreatedAt, ...(plan.answeredBefore ? { answeredBefore: plan.answeredBefore } : {}) } };
+      card = plan.link.card;
+      // The same message comes back as it was, so its snooze holds.
+      askedAgain = plan.link.askedAgain && card?.askMessageId !== words.askMessageId;
+    } else if (!card) {
+      const taken = this.takenOver(ask, words);
+      card = this.store.getCardByFingerprint(words.fingerprint) ?? taken[0] ?? null;
+      // The clocks of two machines are never compared: what counts is when this inbox first saw the ask. An agent
+      // that stops for what it asked in passing asks anew.
+      askedAgain = taken.some(({ id }) => id === card!.id) ||
+        (card?.status === 'done' && (closedByThread(card) !== null || !(time(ask.createdAt) <= time(card.resolvedAt))));
       const anew = card?.status === 'open' && this.failedAnew(ask, card);
       // Another run's failure is not tied to the reader's card: it is news once the link takes that card over.
       if (readers && card && !linkedSource(card) && !askedAgain) return this.done(ask, anew ? null : card.id);
@@ -241,9 +266,47 @@ export class LinkedCards {
       const left = time(ask.updatedAt) + READER_CLOSES_MS - Date.now();
       return left > 0 ? left : this.done(ask, null);
     }
-    this.finish(card, ask.resolutionNote ?? 'superseded_in_t3');
+    this.finish(card, ask.resolutionNote ?? 'superseded_in_t3', ask.resolvedAt);
     result.changed = true;
     return this.done(ask, null);
+  }
+
+  /** Does to the other cards of a thread what a question asked in passing leaves to do. */
+  private leave({ over = [], retired }: Plan, result: Filed) {
+    for (const card of over) this.finish(card, 'superseded_in_t3');
+    if (retired) this.store.giveUpFingerprint(retired.id);
+    result.changed ||= over.length > 0 || Boolean(retired);
+  }
+
+  /**
+   * The open cards that a question goes on with, the newest first: `own`, and those of what the agent had asked
+   * in passing before it asked this.
+   */
+  private takenOver(ask: StoredAsk, { items }: NewCard, cards?: readonly InboxCard[], own: InboxCard | null = null): InboxCard[] {
+    const isTaken = (card: InboxCard) => {
+      const before = asksInPassing(card) ? this.asks.get(shownAsk({ environmentId: ask.environmentId, threadId: ask.nativeThreadId,
+        askId: linkedSource(card)?.askId ?? card.askMessageId ?? '' })) : null;
+      if (before?.resolutionNote !== 'superseded_in_t3') return false;
+      const state = card.metadata.closingState as 'RUNNING' | 'DONE';
+      return ask.kind === 'report' ? state === 'RUNNING' : takesOver(items, before.content.items, state);
+    };
+    return (cards ?? this.store.listThreadCards(this.threadOf(ask)))
+      .filter((card) => (card.status === 'open' || card.status === 'snoozed') && (card.id === own?.id || isTaken(card)))
+      .sort((a, b) => Number(b.id === own?.id) - Number(a.id === own?.id) || time(b.askCreatedAt) - time(a.askCreatedAt));
+  }
+
+  /** What was said on the thread of an ask, and to its cards. */
+  private talk({ environmentId, nativeThreadId }: StoredAsk, threadId: string, evidence: ThreadEvidence, cards: readonly InboxCard[]): Talk {
+    const turns = turnsOf(evidence);
+    const placeOf = (messageId: string | null) => turns.findIndex((turn) => turn.id === messageId);
+    const notShown = new Set<string | null>(this.store.repliesNotShown(threadId));
+    const replies = (this.store.getRecentDispatchedReplies(14, threadId).get(threadId) ?? []).flatMap(({ cardId, messageId, createdAtMs }) => {
+      const at = notShown.has(messageId) && createdAtMs > Date.now() - REPLY_SHOWS_MS ? Infinity : placeOf(messageId);
+      return cardId ? [{ cardId, sentAt: new Date(createdAtMs).toISOString(), at }] : [];
+    });
+    const typed = this.asks.typedAnswers(environmentId, nativeThreadId)
+      .map(({ cardId, messageId, at }) => ({ cardId, sentAt: at, at: placeOf(messageId) }));
+    return talkOf(turns, cards, [...replies, ...typed]);
   }
 
   private done(ask: StoredAsk, cardId: string | null): 0 {
@@ -251,8 +314,11 @@ export class LinkedCards {
     return 0;
   }
 
-  /** Closes a card for its thread, and keeps how it was. The machine keeps the name it has now. */
-  private finish(card: InboxCard, note: string) {
+  /**
+   * Closes a card for its thread, and keeps how it was. The machine keeps the name it has now. `resolvedAt` is when
+   * its ask closed: by it the next report finds the answer that the person typed in T3.
+   */
+  private finish(card: InboxCard, note: string, resolvedAt?: string | null) {
     const source = linkedSource(card);
     const machine = source && this.machine(source.environmentId);
     this.store.updateCardMetadata(card.id, {
@@ -260,7 +326,8 @@ export class LinkedCards {
       ...(machine ? { environment: { ...source, environmentName: machine.name, environmentKind: machine.kind } } : {}),
       closedByThread: { note, status: card.status, snoozedUntil: card.snoozedUntil },
     });
-    this.store.updateCardStatus(card.id, 'done', { resolutionNote: note });
+    // With a time, the card of a draft would count as answered.
+    this.store.updateCardStatus(card.id, 'done', { resolutionNote: note, ...(resolvedAt && card.kind !== 'outbound_draft' ? { resolvedAt } : {}) });
   }
 
   /** How a card that nobody finished comes back once its ask is open again, or null for any other card. */
@@ -356,7 +423,7 @@ export class LinkedCards {
     return this.store.getCardById(other.id)!;
   }
 
-  private words(ask: StoredAsk, threadId: string, card: InboxCard | null): Omit<InboxCard, 'id' | 'updatedAt'> {
+  private words(ask: StoredAsk, threadId: string, card: InboxCard | null): NewCard {
     const { content } = ask;
     const machine = this.machine(ask.environmentId);
     const environment: LinkedSource = {
@@ -378,7 +445,7 @@ export class LinkedCards {
     const messageId = ask.kind === 'request' ? null : isPlaceholder(ask) ? report : ask.askId;
     const writtenAt = content.writtenAt ?? ask.askAt;
     const block = messageId ? parseClosingBlock(text, writtenAt) : null;
-    const said = block?.state === 'NEEDS YOU' || block?.state === 'FAILED'
+    const said = block && (block.state === 'NEEDS YOU' || block.state === 'FAILED' || isInPassing(ask))
       ? readClosingAsk(threadId, content.threadTitle, text, block)
       : unread(ask, text === FAILED_RUN ? FAILED_RUN : content.summary);
     return {
@@ -413,6 +480,6 @@ function unread(ask: StoredAsk, summary: string): ClosingAsk {
 /** What a card notes of its ask that the link does not know itself, such as what the history reader read. */
 function otherFacts(card: InboxCard): Record<string, unknown> {
   const { environment, closingState, draftBody, draftContact, draftChannel, runFailed, answeredDecisions, changedItemIndices,
-    remainingCount, closedByThread: before, ...facts } = card.metadata;
+    remainingCount, closedByThread: before, reportedAt, answeredBefore, ...facts } = card.metadata;
   return facts;
 }

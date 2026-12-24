@@ -1056,6 +1056,13 @@ export class Store {
     ).all(threadId, since, cardId) as { id: string; writtenAt: string | null }[];
   }
 
+  /** Every reply on a thread by its ID in T3, with the message whose ask it is for. */
+  repliesSentTo(threadId: string): Map<string, string | null> {
+    return new Map((this.db.prepare(
+      'SELECT message_id AS id, ask_message_id AS askId FROM dispatched_replies WHERE thread_id = ? AND message_id IS NOT NULL'
+    ).all(threadId) as { id: string; askId: string | null }[]).map(({ id, askId }) => [id, askId]));
+  }
+
   /** The replies on a thread that T3 has not shown yet, by their ID there. */
   repliesNotShown(threadId: string): string[] {
     return (this.db.prepare(
@@ -3317,6 +3324,12 @@ export class Store {
       );
       for (const row of rows) insert.run(...row);
     });
+  }
+
+  /** When a thread of this computer last changed, as the history reader found it, in milliseconds. NaN for one that it did not read. */
+  lastActivityOf(threadId: string): number {
+    const row = this.db.prepare('SELECT MAX(last_activity_at) AS at FROM workstreams WHERE thread_id = ?').get(threadId) as { at: string | null };
+    return Date.parse(row.at ?? '');
   }
 
   listWorkstreams(): Workstream[] {

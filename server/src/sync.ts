@@ -13,7 +13,7 @@ import {
   reconcileVaultConnectorSources,
 } from './collectors/health.js';
 import { withItems } from './collectors/closing-card.js';
-import { asksInPassing, planAsk, talkOf, type Plan } from './collectors/reports.js';
+import { asksInPassing, planAsk, talkOf, REPLY_SHOWS_MS, type Plan } from './collectors/reports.js';
 import {
   collectFromT3,
   compareOpenT3CardsForCap,
@@ -88,9 +88,6 @@ import {
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
-
-/** T3 shows a reply within this time after it went out, or never. */
-const REPLY_SHOWS_MS = 60 * 60_000;
 
 export interface T3FastWatchResult {
   ran: boolean;

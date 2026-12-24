@@ -193,6 +193,10 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     },
     /** T3 sends its list row for the thread again. */
     update,
+    /** Time goes by in T3. Returns what its clock says then. */
+    passes(minutes: number) { minute += minutes; return at(minute); },
+    /** The ID of the last thing said. */
+    newest: () => messages.at(-1)!.id,
     /** What the thread was sent, after the message that started it. */
     answers: () => sent().map((m) => m.text),
     answerIds: () => sent().map((m) => m.id),

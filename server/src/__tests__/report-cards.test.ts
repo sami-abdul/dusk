@@ -1,12 +1,10 @@
-import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../index.js';
 import type { InboxCard } from '../types.js';
-import { createHarness } from './fixtures/inbox-harness.js';
+import { onALinkedMachine, onThisComputer, type Side } from './fixtures/both-sides.js';
 
 vi.mock('../collectors/health.js', async () => (await import('./fixtures/quiet-sources.js')).quietHealth());
 vi.mock('../collectors/trackers.js', async () => (await import('./fixtures/quiet-sources.js')).quietTrackers('2026-12-24'));
-vi.mock('../services/push.js', async () => (await import('./fixtures/quiet-sources.js')).quietPush());
+vi.mock('../services/push.js', async (original) => ({ ...(await original<object>()), ...(await import('./fixtures/quiet-sources.js')).quietPush() }));
 
 type Point = string | [ask: string, byDefault: string];
 const lines = (state: string, points: Point[]) => [state, ...(points.length ? points : ['none'])
@@ -17,34 +15,9 @@ const DAY_AGAIN = 'Which day for the Northwind workshop: Tuesday or Thursday?';
 const LIST = 'Approve the new price list before it goes to print.';
 const LIST_AGAIN = 'The new price list still waits for your approval, so that we can print it.';
 const LOGO = 'Say which logo the summer page gets.';
-const TONE = 'Pick the tone of the April newsletter.';
 
-let t3: ReturnType<typeof createHarness>;
-let server: Awaited<ReturnType<typeof createApp>>;
-let last: number;
-/** The message that started the run that the agent is on. */
-let turn: string;
-
-/** The next moment: after all that happened before it, and before all that happens after it. */
-async function now(): Promise<string> {
-  last = Math.max(last + 1, Date.now());
-  while (Date.now() <= last) await new Promise((resolve) => { setTimeout(resolve, 1); });
-  return new Date(last).toISOString();
-}
-
-/** Writes something in T3. A message to the agent starts a run, and what the agent says belongs to one. */
-async function say(role: 'user' | 'assistant', text: string, { by = role === 'user' ? 'user' : 'agent', to = turn } = {}) {
-  const id = `m-${t3.projection.prepare('SELECT count(*) AS n FROM orchestration_v2_projection_messages').get()!.n}`;
-  if (role === 'user') to = turn = id;
-  t3.seedMessage(id, 'th-1', role, text, await now(), { createdBy: by, runId: `run-${to}` });
-  // The reader notices a change of the database by the time of its file.
-  const { mtimeMs } = fs.statSync(t3.file('statev2.sqlite'));
-  fs.utimesSync(t3.file('statev2.sqlite'), new Date(mtimeMs + 5000), new Date(mtimeMs + 5000));
-  return id;
-}
-
-let read: () => Promise<unknown>;
-const all = () => server.store.listThreadCards('th-1').sort((a, b) => Date.parse(a.askCreatedAt) - Date.parse(b.askCreatedAt));
+let side: Side;
+const all = () => side.dusk.store.listThreadCards(side.threadId).sort((a, b) => Date.parse(a.askCreatedAt) - Date.parse(b.askCreatedAt));
 const waiting = () => all().filter((card) => card.status === 'open' || card.status === 'snoozed');
 const asks = (cards = waiting()) => cards.map((card) => card.items.map((item) => item.ask));
 /** The one card that waits for the person. */
@@ -55,56 +28,47 @@ function only(): InboxCard {
 
 /** The agent ends a message with these lines and Dusk reads it. `to`: the message whose run it does so in, or else a new one. */
 async function agent(state: string, points: Point[], { to = '', words = 'The import goes on.' } = {}) {
-  if (!to) to = await say('user', 'Go on.', { by: 'agent' });
-  const id = await say('assistant', `${words}\n\n${lines(state, points)}`, { to });
-  await read();
+  if (!to) to = await side.say('user', 'agent', 'Go on.');
+  const id = await side.say('assistant', 'agent', `${words}\n\n${lines(state, points)}`, to);
+  await side.read();
   return id;
 }
 const reports = (points: Point[], opts = {}) => agent('RUNNING', points, opts);
-
-async function post(card: InboxCard, route: string, payload: object) {
-  const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/${route}`, payload });
-  expect(res.statusCode, res.body).toBe(200);
-  return res.json();
+/** Another agent sends this one on, and it says this. */
+async function saysNext(words: string) {
+  await side.say('assistant', 'agent', words, await side.say('user', 'agent', 'Go on.'));
+  await side.read();
 }
-/** What the agent got from Dusk. */
-const sent = () => vi.mocked(server.environments.localReply).mock.calls.map(([, text]) => text);
+/** The person writes in T3 itself. */
+async function types(words: string) {
+  const id = await side.say('user', 'user', words);
+  await side.read();
+  return id;
+}
+
+const request = (card: InboxCard, route: string, payload: object) =>
+  side.dusk.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/${route}`, payload });
+async function post(card: InboxCard, route: string, payload: object) {
+  const res = await request(card, route, payload);
+  expect(res.statusCode, res.body).toBe(200);
+}
 /** The person answers one question of a card. */
 const decides = (card: InboxCard, ask: string, overrideText = 'Yes, do it.') => post(card, 'decide', {
   decisions: [{ index: card.items.findIndex((item) => item.ask === ask), choice: 'override', overrideText }] });
 const closes = (card: InboxCard) => post(card, 'status', { status: 'done', note: 'marked_done_in_inbox' });
-const tomorrow = () => new Date(Date.now() + 86_400_000).toISOString();
-const snoozes = (card: InboxCard) => post(card, 'status', { status: 'snoozed', snoozedUntil: tomorrow() });
+const snoozes = (card: InboxCard) => post(card, 'status', { status: 'snoozed', snoozedUntil: new Date(Date.now() + 86_400_000).toISOString() });
 
-async function start() {
-  server = await createApp({ dbPath: t3.file('dusk.sqlite'), disableTimer: true, configOverride: t3.config, uploadsDir: t3.dir });
-  if (!server.store.getMeta('done_rule_from')) server.store.setMeta('done_rule_from', '2026-01-01T00:00:00.000Z');
-  // An answer lands in the thread as T3 writes it, and starts a run of its own.
-  vi.spyOn(server.environments, 'localReply').mockImplementation(async (_threadId, text) => ({
-    ok: true, stdout: JSON.stringify({ messageId: await say('user', text) }), stderr: '',
-  }));
-  await read();
-}
+const SIDES = [['on this computer', onThisComputer], ['on a linked machine', onALinkedMachine]] as const;
+/** The scenes below happen here. */
+const happens = (make: () => Promise<Side>) => {
+  beforeEach(async () => { side = await make(); });
+  afterEach(() => side.end());
+};
 
-beforeEach(async () => {
-  last = Date.now() - 60_000;
-  read = () => server.sync.syncNow(false);
-  t3 = createHarness();
-  t3.seedThread('th-1');
-  await say('user', 'Set up the shop.');
-  await start();
-});
+describe.each(SIDES)('the card of what an agent asks while it goes on, %s', { timeout: 60_000 }, (_where, make) => {
+  happens(make);
 
-afterEach(async () => {
-  await server.app.close();
-  t3.cleanup();
-  vi.restoreAllMocks();
-});
-
-describe('the card of what an agent asks while it goes on', { timeout: 60_000 }, () => {
-  it.each([['whole', () => server.sync.syncNow(false)], ['quick', () => server.sync.syncT3Fast()]])(
-  'stays the same from report to report, whatever the words, in a %s reading', async (_which, reading) => {
-    read = reading;
+  it('stays the same from report to report, whatever the words', async () => {
     await reports([DAY, LIST]);
     const first = only();
     expect(first).toMatchObject({ status: 'open', priority: 'normal', kind: 'decision', items: [{ ask: DAY }, { ask: LIST }] });
@@ -117,9 +81,8 @@ describe('the card of what an agent asks while it goes on', { timeout: 60_000 },
     await reports([DAY, LIST]);
     await reports([DAY_AGAIN, LIST_AGAIN]);
     const before = all();
-    await read();
-    await server.app.close();
-    await start();
+    await side.read();
+    await side.restart();
     expect(all()).toEqual(before);
   });
 
@@ -147,15 +110,15 @@ describe('the card of what an agent asks while it goes on', { timeout: 60_000 },
   it('leaves out what was answered on it until the agent has read that and asks again', async () => {
     await reports([DAY, LIST]);
     const card = only();
-    const run = turn;
+    const run = side.turn();
     await decides(card, DAY, 'Tuesday.');
-    const answered = turn;
+    const answered = side.turn();
     // The agent was in the middle of a run, and T3 gives it the answer after that.
     await reports([DAY_AGAIN, LIST_AGAIN], { to: run });
     expect(only()).toMatchObject({ id: card.id, items: [{ ask: LIST_AGAIN }] });
     // What is left takes its answer, which says what it is for, because the message asks two things.
     await post(only(), 'reply', { message: 'Not yet, two prices are wrong.', markDone: false });
-    expect(sent().at(-1)).toBe(`[Re: ${LIST_AGAIN}]\n\nNot yet, two prices are wrong.`);
+    expect(side.sent().at(-1)).toBe(`[Re: ${LIST_AGAIN}]\n\nNot yet, two prices are wrong.`);
     await reports([DAY, LIST], { to: run });
     expect(only()).toMatchObject({ id: card.id, items: [{ ask: LIST }] });
     await reports([DAY_AGAIN, LIST_AGAIN], { to: answered });
@@ -169,32 +132,16 @@ describe('the card of what an agent asks while it goes on', { timeout: 60_000 },
   ])('stays closed with what was answered %s, until the agent has read that', async (_how, answers) => {
     const points: Point[] = [[DAY, 'Tuesday.'], [LIST, 'Print it on Friday.']];
     await reports(points);
-    const run = turn;
+    const run = side.turn();
     const { id } = only();
     await answers(only());
     expect(all()).toMatchObject([{ id, status: 'done' }]);
-    expect(sent().every((text) => text.startsWith('[Re: '))).toBe(true);
-    const answered = turn;
+    expect(side.sent().every((text) => text.startsWith('[Re: '))).toBe(true);
+    const answered = side.turn();
     await reports([[DAY_AGAIN, 'Tuesday.'], [LIST_AGAIN, 'Print it on Friday.']], { to: run });
     expect(asks()).toEqual([]);
     await reports(points, { to: answered });
     expect(asks()).toEqual([[DAY, LIST]]);
-  });
-
-  it('takes no answer to words that the agent changed meanwhile, and none is lost', async () => {
-    await reports([DAY, LIST]);
-    const card = only();
-    await say('user', 'Go on.', { by: 'agent' });
-    await say('assistant', `Page 4 is in.\n\n${lines('RUNNING', [DAY_AGAIN, LIST])}`);
-    const payload = { decisions: [{ index: 0, choice: 'override', overrideText: 'Tuesday.' }] };
-    const url = `/api/cards/${encodeURIComponent(card.id)}/decide`;
-    const refused = await server.app.inject({ method: 'POST', url, payload });
-    expect([refused.statusCode, refused.json().dispatchFailedBeforeDelivery]).toEqual([409, true]);
-    expect(sent()).toEqual([]);
-    // What it asks in the same words still takes one.
-    await decides(card, LIST);
-    await read();
-    expect(only()).toMatchObject({ id: card.id, items: [{ ask: DAY_AGAIN }] });
   });
 
   it('stays closed as the person closed it, and only what is new makes another', async () => {
@@ -206,7 +153,7 @@ describe('the card of what an agent asks while it goes on', { timeout: 60_000 },
     await reports([DAY, LIST, LOGO]);
     expect(only()).toMatchObject({ items: [{ ask: LOGO }] });
     expect(only().id).not.toBe(card.id);
-    expect(server.store.getCardById(card.id)).toMatchObject({ status: 'done', resolutionNote: 'marked_done_in_inbox', items: [{ ask: DAY }, { ask: LIST }] });
+    expect(side.dusk.store.getCardById(card.id)).toMatchObject({ status: 'done', resolutionNote: 'marked_done_in_inbox', items: [{ ask: DAY }, { ask: LIST }] });
     // The new one goes on like the first.
     const { id } = only();
     await reports([DAY_AGAIN, LIST_AGAIN, LOGO]);
@@ -218,7 +165,7 @@ describe('the card of what an agent asks while it goes on', { timeout: 60_000 },
     const card = only();
     await closes(card);
     await post(all()[0], 'status', { status: 'open' });
-    await read();
+    await side.read();
     expect(only()).toMatchObject({ id: card.id, status: 'open' });
     await reports([DAY_AGAIN, LIST_AGAIN]);
     expect(only()).toMatchObject({ id: card.id, items: [{ ask: DAY_AGAIN }, { ask: LIST_AGAIN }] });
@@ -227,9 +174,8 @@ describe('the card of what an agent asks while it goes on', { timeout: 60_000 },
   it('closes with words typed in T3, and opens again when the agent asks once more after them', async () => {
     await reports([LIST]);
     const card = only();
-    const run = turn;
-    const typed = await say('user', 'The price list is fine, print it.');
-    await read();
+    const run = side.turn();
+    const typed = await types('The price list is fine, print it.');
     expect(all()).toMatchObject([{ id: card.id, status: 'done', resolutionNote: 'answered_in_t3' }]);
     await reports([LIST_AGAIN], { to: run });
     expect(asks()).toEqual([]);
@@ -237,34 +183,20 @@ describe('the card of what an agent asks while it goes on', { timeout: 60_000 },
     expect(only()).toMatchObject({ id: card.id, items: [{ ask: LIST }] });
   });
 
-  it('closes with a merged pull request, also when the next report has not heard of that', async () => {
-    const MERGE = 'Please review and merge northwind/shop#12.';
-    const tracks = (state: string) => t3.seedThread('th-1', 0, 'Alpha th-1', {
-      extraPayload: { pullRequests: [{ repository: 'northwind/shop', number: 12, snapshot: { state } }] } });
-    tracks('OPEN');
-    await reports([MERGE]);
-    const { id } = only();
-    tracks('MERGED');
-    await reports([MERGE]);
-    await reports(['Merge northwind/shop#12.']);
-    expect(all()).toMatchObject([{ id, status: 'done', resolutionNote: 'pr_merged' }]);
-    // What is asked besides that shows.
-    await reports([MERGE, LIST]);
-    expect(only()).toMatchObject({ items: [{ ask: MERGE }, { ask: LIST }] });
-  });
-
   it('is there however much the agent says after it', async () => {
     await reports([DAY, LIST]);
     const card = only();
-    for (let i = 0; i < 90; i += 1) await say('assistant', `Page ${i} is in.`);
-    await read();
+    for (let i = 0; i < 90; i += 1) await side.say('assistant', 'agent', `Page ${i} is in.`);
+    await side.read();
     expect(only()).toMatchObject({ id: card.id, status: 'open' });
     await decides(only(), LIST);
-    expect(server.store.getCardById(card.id)?.status).toBe('open');
+    expect(side.dusk.store.getCardById(card.id)?.status).toBe('open');
   });
 });
 
-describe('a question that the agent stops for', { timeout: 60_000 }, () => {
+describe.each(SIDES)('a question that the agent stops for, %s', { timeout: 60_000 }, (_where, make) => {
+  happens(make);
+
   it('takes over the card of the report, also a snoozed one, and is no quiet one', async () => {
     await reports([DAY, LIST]);
     const card = only();
@@ -278,13 +210,13 @@ describe('a question that the agent stops for', { timeout: 60_000 }, () => {
   it('is not asked a second time by the reports after it', async () => {
     await agent('NEEDS YOU', [DAY]);
     const card = only();
-    const run = turn;
+    const run = side.turn();
     await reports([DAY_AGAIN]);
     await reports([DAY, LOGO]);
     expect(asks()).toEqual([[DAY], [LOGO]]);
     expect(waiting()[0].id).toBe(card.id);
     await decides(card, DAY, 'Tuesday.');
-    const answered = turn;
+    const answered = side.turn();
     await reports([DAY_AGAIN, LOGO], { to: run });
     expect(asks()).toEqual([[LOGO]]);
     await reports([DAY_AGAIN, LOGO], { to: answered });
@@ -297,20 +229,29 @@ describe('a question that the agent stops for', { timeout: 60_000 }, () => {
     await agent('NEEDS YOU', [LOGO]);
     expect(asks()).toEqual([[LOGO]]);
     expect(only().id).not.toBe(id);
-    expect(server.store.getCardById(id)).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' });
+    expect(side.dusk.store.getCardById(id)).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' });
   });
 
   it('comes on a card of its own when a run failed, and the report stays', async () => {
     await reports([DAY, LIST]);
     const { id } = only();
-    await say('user', 'Go on.', { by: 'agent' });
-    await say('assistant', 'The import stopped.\n\nFAILED');
-    await read();
+    await saysNext('The import stopped.\n\nFAILED');
     expect(waiting().map((card) => [card.id === id, card.kind])).toEqual([[true, 'decision'], [false, 'failed_run']]);
+  });
+
+  it('stays when a question of the report beside it is answered', async () => {
+    await agent('NEEDS YOU', [DAY]);
+    await reports([LOGO, LIST]);
+    const run = side.turn();
+    await decides(waiting()[1], LOGO, 'The new one.');
+    await reports([LIST_AGAIN], { to: run });
+    expect(asks()).toEqual([[DAY], [LIST_AGAIN]]);
   });
 });
 
-describe('what an agent asks when it is done', { timeout: 60_000 }, () => {
+describe.each(SIDES)('what an agent asks when it is done, %s', { timeout: 60_000 }, (_where, make) => {
+  happens(make);
+
   it('waits quietly, goes on in other words, and does not leave with a report', async () => {
     await agent('DONE', [LIST]);
     const card = only();
@@ -327,32 +268,133 @@ describe('what an agent asks when it is done', { timeout: 60_000 }, () => {
   });
 });
 
-describe('beside other cards of the thread', { timeout: 60_000 }, () => {
-  it('counts among the ten that a thread shows', async () => {
+describe.each(SIDES)('a day of reports, one an hour, %s', { timeout: 60_000 }, (_where, make) => {
+  // T3 and Dusk go by one clock here, which starts at 14:00 PKT.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-01T09:00:00.000Z'), shouldAdvanceTime: true }); });
+  happens(make);
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** Four questions, each in words that change from hour to hour, with a default. Two of the defaults move on with the time. */
+  const inTwoHours = (hour: number) => `${String((14 + hour + 2) % 24).padStart(2, '0')}:00 PKT`;
+  const QUESTIONS: Record<string, { words: string[]; byDefault: (hour: number) => string }> = {
+    day: { words: [DAY, DAY_AGAIN, 'The Northwind workshop still has no day. Tuesday or Thursday?'], byDefault: (hour) => `Tuesday at ${inTwoHours(hour)}.` },
+    list: { words: [LIST, LIST_AGAIN, 'Price list: approve the new one, so that it can go to print.'], byDefault: () => 'Keep the old list.' },
+    logo: { words: [LOGO, 'Which logo does the summer page get?'], byDefault: (hour) => `Take the old logo at ${inTwoHours(hour)}.` },
+    tone: { words: ['Pick the tone of the April newsletter.', 'April newsletter: which tone?', 'The tone of the April newsletter is open. Please pick one.'], byDefault: () => 'Friendly.' },
+  };
+
+  it('stays one card at every hour, without what was answered or is no longer asked', async () => {
+    const counted: [open: number, everFiled: number, questions: number][] = [];
+    let id = '';
+    let run = '';
+    for (let hour = 0; hour < 24; hour += 1) {
+      // The report of the ninth hour comes from the run that the answer waits for. From the tenth on the agent has read it.
+      const asked = Object.keys(QUESTIONS).filter((name) => (name !== 'tone' || hour < 12) && (name !== 'list' || hour < 10));
+      const points = asked.map((name): Point => [QUESTIONS[name].words[hour % QUESTIONS[name].words.length], QUESTIONS[name].byDefault(hour)]);
+      await reports(points, hour === 9 ? { to: run } : {});
+      const card = only();
+      id ||= card.id;
+      counted.push([waiting().filter((one) => one.id === id && one.status === 'open').length, all().length, card.items.length]);
+      expect(card.items).toMatchObject(points.filter((_, i) => asked[i] !== 'list' || hour < 9).map(([ask, defaultAction]) => ({ ask, defaultAction })));
+      // Each question has the time of its own default.
+      expect(card.items.map((item) => Boolean(item.deadlineAt))).toEqual(card.items.map((item) => item.defaultAction.includes('PKT')));
+      if (hour === 8) {
+        run = side.turn();
+        await decides(card, points[1][0], 'Print it.');
+      }
+      side.passes(60);
+    }
+    expect(counted).toEqual(Array.from({ length: 24 }, (_, hour) => [1, 1, hour < 9 ? 4 : hour < 12 ? 3 : 2]));
+    expect(side.sent()).toHaveLength(1);
+    await agent('DONE', []);
+    expect(all()).toMatchObject([{ id, status: 'done' }]);
+  });
+});
+
+describe('only on a linked machine', { timeout: 60_000 }, () => {
+  let there: Awaited<ReturnType<typeof onALinkedMachine>>;
+  happens(async () => (there = await onALinkedMachine()));
+
+  it('takes no answer to a report that a newer one replaced meanwhile, and shows the newer one at once', async () => {
+    await reports([DAY, LIST]);
+    const card = only();
+    there.t3.state.silent = true;
+    await side.say('user', 'agent', 'Go on.');
+    await side.say('assistant', 'agent', `Page 4 is in.\n\n${lines('RUNNING', [DAY_AGAIN, LIST])}`);
+    const refused = await request(card, 'decide', { decisions: [{ index: 0, choice: 'override', overrideText: 'Tuesday.' }] });
+    expect([refused.statusCode, refused.json().dispatchFailedBeforeDelivery]).toEqual([409, true]);
+    expect(side.sent()).toEqual([]);
+    expect(only()).toMatchObject({ id: card.id, items: [{ ask: DAY_AGAIN }, { ask: LIST }] });
+    await decides(only(), DAY_AGAIN, 'Tuesday.');
+    expect(side.sent()).toEqual([`[Re: ${DAY_AGAIN}]\n\n1. Override: Tuesday.`]);
+  });
+});
+
+describe('only on this computer', { timeout: 60_000 }, () => {
+  let here: Awaited<ReturnType<typeof onThisComputer>>;
+  happens(async () => (here = await onThisComputer()));
+
+  it('takes no answer to words that the agent changed meanwhile, and none is lost', async () => {
+    await reports([DAY, LIST]);
+    const card = only();
+    await side.say('user', 'agent', 'Go on.');
+    await side.say('assistant', 'agent', `Page 4 is in.\n\n${lines('RUNNING', [DAY_AGAIN, LIST])}`);
+    const refused = await request(card, 'decide', { decisions: [{ index: 0, choice: 'override', overrideText: 'Tuesday.' }] });
+    expect([refused.statusCode, refused.json().dispatchFailedBeforeDelivery]).toEqual([409, true]);
+    expect(side.sent()).toEqual([]);
+    // What it asks in the same words still takes one.
+    await decides(card, LIST);
+    await side.read();
+    expect(only()).toMatchObject({ id: card.id, items: [{ ask: DAY_AGAIN }] });
+  });
+
+  it('closes with a merged pull request, also when the next report has not heard of that', async () => {
+    const MERGE = 'Please review and merge northwind/shop#12.';
+    const tracks = (state: string) => here.t3.seedThread('th-1', 0, 'Alpha th-1', {
+      extraPayload: { pullRequests: [{ repository: 'northwind/shop', number: 12, snapshot: { state } }] } });
+    tracks('OPEN');
+    await reports([MERGE]);
+    const { id } = only();
+    tracks('MERGED');
+    await reports([MERGE]);
+    await reports(['Merge northwind/shop#12.']);
+    expect(all()).toMatchObject([{ id, status: 'done', resolutionNote: 'pr_merged' }]);
+    // What is asked besides that shows.
+    await reports([MERGE, LIST]);
+    expect(only()).toMatchObject({ items: [{ ask: MERGE }, { ask: LIST }] });
+  });
+
+  it('counts a report among the ten cards that a thread shows', async () => {
     const other = (i: number) => `Pick colour ${i} for room ${i}.`;
     for (let i = 0; i < 10; i += 1) await agent('NEEDS YOU', [other(i)]);
     await reports([DAY]);
     await reports([DAY_AGAIN]);
     expect(waiting()).toHaveLength(10);
-    while (!asks().flat().includes(DAY_AGAIN)) await decides(waiting().at(-1)!, waiting().at(-1)!.items[0].ask).then(read);
+    while (!asks().flat().includes(DAY_AGAIN)) await decides(waiting().at(-1)!, waiting().at(-1)!.items[0].ask).then(() => side.read());
     expect(waiting().length).toBeGreaterThan(0);
   });
+
+  const LISTED = ['NEEDS YOU', 'Needs operator:', `1. ${DAY}`, `2. ${LIST}`, 'Default: 1. Tuesday. 2. Print it on Friday.'].join('\n');
+  it.each([['open', null, 1], ['done', 'Tuesday, and print it.', 0]])(
+    'keeps one card for a message in which an earlier version read less, when that is %s', async (status, note, left) => {
+      await side.say('assistant', 'agent', `Two things are open.\n\n${LISTED}`);
+      await side.read();
+      const { id } = only();
+      here.dusk.store.db.prepare(`UPDATE cards SET fingerprint = 'an earlier one', items_json = '[]', title = 'x', summary = 'x', status = ?,
+        resolution_note = ?, resolved_at = ? WHERE id = ?`).run(status, note, note && new Date().toISOString(), id);
+      await side.restart();
+      expect(all()).toMatchObject([{ id, status, items: [{ ask: DAY, defaultAction: 'Tuesday.' }, { ask: LIST, defaultAction: 'Print it on Friday.' }] }]);
+      expect(waiting()).toHaveLength(left);
+    });
 });
 
-describe('a card from an earlier version, which read less in the same message', { timeout: 60_000 }, () => {
-  const LISTED = ['NEEDS YOU', 'Needs operator:', `1. ${DAY}`, `2. ${LIST}`, 'Default: 1. Tuesday. 2. Print it on Friday.'].join('\n');
-  const asEarlier = (card: InboxCard, status: string, note: string | null) => server.store.db.prepare(
-    `UPDATE cards SET fingerprint = 'an earlier one', items_json = '[]', title = 'x', summary = 'x', status = ?, resolution_note = ?,
-       resolved_at = ? WHERE id = ?`).run(status, note, note && new Date().toISOString(), card.id);
+describe('in the quick reading of this computer', { timeout: 60_000 }, () => {
+  happens(() => onThisComputer({ quick: true }));
 
-  it.each([['open', null, 1], ['done', 'Tuesday, and print it.', 0]])('stays one card when it is %s', async (status, note, left) => {
-    await say('assistant', `Two things are open.\n\n${LISTED}`);
-    await read();
+  it('the card of the reports stays the same as well', async () => {
+    await reports([DAY, LIST]);
     const { id } = only();
-    asEarlier(only(), status, note);
-    await server.app.close();
-    await start();
-    expect(all()).toMatchObject([{ id, status, items: [{ ask: DAY, defaultAction: 'Tuesday.' }, { ask: LIST, defaultAction: 'Print it on Friday.' }] }]);
-    expect(waiting()).toHaveLength(left);
+    await reports([DAY_AGAIN, LIST_AGAIN]);
+    expect(all()).toMatchObject([{ id, status: 'open', items: [{ ask: DAY_AGAIN }, { ask: LIST_AGAIN }] }]);
   });
 });

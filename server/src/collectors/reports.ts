@@ -50,7 +50,10 @@ const answeredOn = (metadata: InboxCard['metadata']) => (metadata.answeredBefore
 
 /** Whether a card shows what an agent asks while it goes on, or once it is done. A draft waits for an answer of its own. */
 export const asksInPassing = ({ metadata }: Pick<InboxCard, 'metadata'>): boolean =>
-  !metadata.draftId && (metadata.closingState === 'RUNNING' || metadata.closingState === 'DONE');
+  !metadata.draftId && !metadata.draftBody && (metadata.closingState === 'RUNNING' || metadata.closingState === 'DONE');
+
+/** T3 shows a reply within this time after it went out, or never. */
+export const REPLY_SHOWS_MS = 60 * 60_000;
 
 /** The note of words typed in T3, and of a thread that went on by itself. */
 const IN_T3 = 'answered_in_t3';
@@ -334,6 +337,8 @@ export function planAsk(found: NewCard, cards: readonly InboxCard[], talk: Talk,
   }
 
   const isShut = (card: InboxCard) => ['answered', 'put away'].includes(fateOf(card, talk));
+  // An agent that stopped for it in the same words waits already.
+  if (named && !asksInPassing(named) && fateOf(named, talk) === 'open') return { items: [], ...without(null) };
   const shown = cards.find((card) => card.askMessageId === found.askMessageId && card.body === found.body && !card.metadata.t3RuntimeRequest);
   if (shown) {
     // What a message shows is decided once.

@@ -5096,7 +5096,7 @@ const topicsOfMessage = keeping((text): readonly string[] => [...tokenizeTopicTe
   stripReplyEnvelope(text).replace(/\bgo\s+ahead\b|n['’]t\b|['’](?:ve|re|ll|s|m|d)\b/gi, ''))]);
 
 /** A question, by what words that a person typed are compared with. */
-type Asked = Pick<EvaluatedThreadAsk, 'dedupKey' | 'askText' | 'bodyText' | 'block' | 'isAuthAsk'>;
+export type Asked = Pick<EvaluatedThreadAsk, 'dedupKey' | 'askText' | 'bodyText' | 'block' | 'isAuthAsk'>;
 
 /** Whether these are the very words that the question asks for, such as in: Reply "ship it" to release. */
 function isQuotedIn(ask: Asked, words: string): boolean {
@@ -5117,7 +5117,7 @@ function isAllAbout(ask: Asked, words: string): boolean {
  * Whether words that a person types while the agent goes on, or after it is done, can be meant for what it
  * asked there. They are a new task as often as an answer. "Yes" names nothing, and "Tuesday" is in the question.
  */
-function canBeFor(ask: Asked, words: string): boolean {
+export function canBeFor(ask: Asked, words: string): boolean {
   const topics = topicsOfMessage(words).filter((t) => !SOLE_ASK_GENERIC_ACTION_VERBS.has(t));
   return topics.length === 0 || topics.some((t) => getAskOnlyTokens(ask).has(t));
 }
@@ -5132,15 +5132,17 @@ function isAnswer(ask: Asked, words: string): boolean {
 /** The line that says which question a reply is for. */
 const REPLY_HEADER = /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i;
 
-/**
- * Whether words that a person typed in T3 answer what an agent asked without stopping for it. `isLast`: it asked
- * nothing since, and is not done with that. Later on the words have to be all about the question.
- */
-export function answersInPassing(ask: Asked, words: string, isLast: boolean): boolean {
+/** Whether a message says itself which question it is for. */
+export const quotesAsk = (words: string): boolean => REPLY_HEADER.test(words);
+
+/** Whether a message is for this question by its words: it quotes it, or is all about it. */
+export function isForAsk(ask: Asked, words: string): boolean {
   const header = words.match(REPLY_HEADER);
-  if (header) return doesScopedHeaderMatchAsk(header[1], ask) && isAnswer(ask, stripReplyEnvelope(words.slice(header[0].length)));
-  return (isLast ? canBeFor(ask, words) || isQuotedIn(ask, words) : isAllAbout(ask, words)) && isAnswer(ask, words);
+  return header ? doesScopedHeaderMatchAsk(header[1], ask) : isAllAbout(ask, words);
 }
+
+/** Whether a message that is for this question answers it. */
+export const answersAsk = (ask: Asked, words: string): boolean => isAnswer(ask, stripReplyEnvelope(words.replace(REPLY_HEADER, '')));
 
 /** What a person's message asks of the agent: how it all stands, something back, or nothing. `isReply`: it went out from a card. */
 export function asksAgent(words: string, isReply: boolean): 'all' | 'back' | null {
@@ -5255,6 +5257,14 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const isReport = (ask: EvaluatedThreadAsk): boolean => ask.dedupKey === reportKey;
   /** What it asked when it was done. */
   const isWish = (ask: EvaluatedThreadAsk): boolean => ask.block?.state === 'DONE';
+  /** What it did not stop for: also a draft that waits for a yes while the agent goes on. */
+  const isInPassing = (ask: EvaluatedThreadAsk): boolean => isWish(ask) || ask.block?.state === 'RUNNING';
+  /**
+   * Whether the agent can say by itself that this is dealt with. What it asked in passing can hold a sign-in among
+   * other questions, which nobody answered with that.
+   */
+  const isSignInAlone = (ask: EvaluatedThreadAsk): boolean =>
+    ask.isAuthAsk && (!(isReport(ask) || isInPassing(ask)) || ask.items.every(isSignIn));
 
   // Pre-parse timeline asks so we can match stored SQLite cards against timeline messages accurately
   const parsedByIdx = new Map<number, ParsedClosingBlock>();
@@ -5306,8 +5316,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         createdAtMs,
         kind: classified.kind,
         priority: classified.priority,
-        // A report can hold a sign-in among other questions, and words about the sign-in close none of those.
-        isAuthAsk: classified.fingerprint === reportKey ? classified.items.every(isSignIn) : classified.kind === 'auth_grant',
+        isAuthAsk: classified.kind === 'auth_grant',
         dedupKey: classified.fingerprint,
         askText: classified.askText,
         bodyText: msg.text,
@@ -5344,7 +5353,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       createdAtMs: cMs,
       kind: c.kind,
       priority: c.priority,
-      isAuthAsk: c.fingerprint === reportKey ? c.items.every(isSignIn) : c.kind === 'auth_grant',
+      isAuthAsk: c.kind === 'auth_grant',
       dedupKey: c.fingerprint,
       askText: c.items.length > 0 ? c.items.map((it) => it.ask).join('\n') : c.summary,
       bodyText: c.body,
@@ -5526,7 +5535,10 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         resolveAsk(ask, messages[i].created_at);
       }
     }
-    if (askedBack) return;
+    if (askedBack) {
+      if (openAsks.length === 0) resetCycleAsks();
+      return;
+    }
     leftOpen.push(...openAsks.splice(0), ...(report ? [report] : []));
     report = null;
     resetCycleAsks();
@@ -5573,20 +5585,19 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       } else {
         pendingInventoryQuestionIdx = -1;
       }
-      if (apart().length > 0) {
-        const named = [...apart(), ...openAsks].filter((ask) =>
-          canResolve(ask, i, msgMs) &&
-          (scopedHeaderMatch
-            ? doesScopedHeaderMatchAsk(scopedHeaderMatch[1], ask)
-            : isAllAbout(ask, msgText) || (isQuotedIn(ask, msgText) && isLastAsked(ask, i))));
-        if (named.length === 1 && apart().includes(named[0])) {
-          if (isAnswerTo(named[0], i, scopedHeaderMatch ? strippedReplyBody : undefined)) {
-            resolveAsk(named[0], msg.created_at);
-          }
-          continue;
+      const named = apart().length === 0 ? [] : [...apart(), ...openAsks].filter((ask) =>
+        canResolve(ask, i, msgMs) &&
+        (scopedHeaderMatch
+          ? doesScopedHeaderMatchAsk(scopedHeaderMatch[1], ask)
+          : isAllAbout(ask, msgText) || (isQuotedIn(ask, msgText) && isLastAsked(ask, i))));
+      if (named.length === 1 && apart().includes(named[0])) {
+        if (isAnswerTo(named[0], i, scopedHeaderMatch ? strippedReplyBody : undefined)) {
+          resolveAsk(named[0], msg.created_at);
         }
+        continue;
       }
-      if (openAsks.length === 0) {
+      // Words that name none are for what the agent asked last, unless it stopped for an answer.
+      if (openAsks.length === 0 || (report && !scopedHeaderMatch && named.length !== 1 && openAsks.every(isInPassing))) {
         if (report && !scopedHeaderMatch && canResolve(report, i, msgMs) && canBeFor(report, msgText) && isAnswerTo(report, i)) {
           resolveAsk(report, msg.created_at);
         }
@@ -5615,7 +5626,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
           }
           if (
             scopedHeaderMatchesSingle &&
-            (scopedHeaderMatch || (!isForLeftOpen(msgText) && (!isWish(single) || canBeFor(single, msgText)))) &&
+            (scopedHeaderMatch || (!isForLeftOpen(msgText) && (!isInPassing(single) || canBeFor(single, msgText)))) &&
             isAnswerTo(single, i, scopedHeaderMatch ? strippedReplyBody : undefined)
           ) {
             resolveAsk(single, msg.created_at);
@@ -5902,15 +5913,15 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
 
     const signIns = talk[i].asks ? undefined : openReport();
     if (
-      signIns?.isAuthAsk && canResolve(signIns, i, msgMs) &&
+      signIns && isSignInAlone(signIns) && canResolve(signIns, i, msgMs) &&
       evaluateAssistantAuthConfirmation(msg.text, parsed, [signIns], [signIns], () => computeDistinctiveTokens([signIns])).size > 0
     ) {
       resolveAsk(signIns, msg.created_at);
     }
     if (openAsks.length + leftOpen.length > 0) {
       // 1. Explicit assistant auth verification (e.g., "Copper login complete. I verified the connection.")
-      const leftAuth = leftOpen.filter((a) => a.isAuthAsk && !isReport(a));
-      const eligibleAuth = [...leftAuth, ...openAsks].filter((a) => a.isAuthAsk && canResolve(a, i, msgMs));
+      const leftAuth = leftOpen.filter((a) => isSignInAlone(a) && !isReport(a));
+      const eligibleAuth = [...leftAuth, ...openAsks].filter((a) => isSignInAlone(a) && canResolve(a, i, msgMs));
       if (eligibleAuth.length > 0) {
         const allAsks = [...leftAuth, ...cycleAsks];
         const confirmedKeys = evaluateAssistantAuthConfirmation(
@@ -5974,7 +5985,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
           }
           const priorMs = Date.parse(messages[priorHumanIdx].created_at);
           const priorText = operatorText(priorHumanIdx);
-          const openAuth = openAsks.filter((a) => a.isAuthAsk && canResolve(a, priorHumanIdx, priorMs));
+          // What it asked in passing never held it up, so that it goes on says nothing about that.
+          const openAuth = openAsks.filter((a) => a.isAuthAsk && !isInPassing(a) && canResolve(a, priorHumanIdx, priorMs));
           if (cycleAsks.length <= 1) {
             for (const ask of openAuth) {
               resolveAsk(ask, messages[priorHumanIdx].created_at);
@@ -6063,6 +6075,12 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         for (const id of wish.mergedMessageIds) newAsk.mergedMessageIds.add(id);
         takeOut(wish);
         leaveCycle(wish);
+      }
+      // Once the agent stops for something, words that name nothing are for that alone.
+      for (const ask of isInPassing(newAsk) ? [] : openAsks.filter(isInPassing)) {
+        takeOut(ask);
+        leaveCycle(ask);
+        leftOpen.push(ask);
       }
       const askedAgain = leftOpen.find((a) => a.dedupKey === newAsk.dedupKey);
       if (askedAgain && takeOut(askedAgain)) addToTalk(askedAgain);
