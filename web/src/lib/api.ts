@@ -1,16 +1,26 @@
 import { pr11Api } from './pr11-api';
 import { NoAnswerError, reach } from './reach';
 import type { DecisionSelection, HealthResponse, ReplyFailure } from '@dusk/shared';
-import { BRAND, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
+import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
 
-let unauthorizedHandler: (() => void) | null = null;
-export function setUnauthorizedHandler(fn: (() => void) | null): void {
+/** What a 401 means for the page. */
+export interface Refusal {
+  /** This browser is not let in, or no more, so nothing of the person's may stay in it. */
+  keepNothing: boolean;
+  /** The server cannot tell now whose device this is. The page can ask again after this long. */
+  askAgainMs: number | null;
+}
+
+let unauthorizedHandler: ((refusal: Refusal) => void) | null = null;
+export function setUnauthorizedHandler(fn: ((refusal: Refusal) => void) | null): void {
   unauthorizedHandler = fn;
 }
-export function notifyUnauthorized(): void {
-  unauthorizedHandler?.();
+/** For every answer with 401. One without the server's own headers may come from a proxy in front of it. */
+export function notifyUnauthorized({ headers }: Pick<Response, 'headers'>): void {
+  const seconds = Number(headers.get('retry-after'));
+  unauthorizedHandler?.({ keepNothing: headers.has(KEEP_NOTHING_HEADER), askAgainMs: seconds > 0 ? seconds * 1000 : null });
 }
 
 export class ApiError extends Error {
@@ -304,7 +314,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (!res.ok) {
     if (res.status === 401 && !url.startsWith('/api/auth/session')) {
-      notifyUnauthorized();
+      notifyUnauthorized(res);
     }
     let msg = `HTTP ${res.status}`;
     let isServerJsonError = false;
@@ -419,11 +429,6 @@ export interface ExpectedCardState {
 }
 
 export const api = {
-  authenticateSession: (token: string) =>
-    apiFetch<{ ok: boolean; authRequired: boolean }>('/api/auth/session', {
-      method: 'POST',
-      body: JSON.stringify({ token }),
-    }),
   /** Answers without a sign-in, so the page can ask it why everything else is refused. */
   getHealth: (signal?: AbortSignal) => apiFetch<HealthResponse>('/api/health', { signal }),
   getSnapshot: (signal?: AbortSignal, onPart?: () => void) =>
@@ -445,6 +450,8 @@ export const api = {
     message: string,
     opts: {
       expectedAskMessageId: string | null;
+      /** The hash of the text a linked machine's card showed. */
+      expectedTextHash?: string;
       expectedQuestionsHash?: string | null;
       expectedItems?: ExpectedReplyItem[];
       expectedDraftId?: string | null;
@@ -471,6 +478,7 @@ export const api = {
         ...(opts.sendAnyway ? { sendAnyway: opts.sendAnyway } : {}),
         lane: opts.lane ?? null,
         expectedAskMessageId: opts.expectedAskMessageId,
+        expectedTextHash: opts.expectedTextHash,
         ...(opts.expectedQuestionsHash ? { expectedQuestionsHash: opts.expectedQuestionsHash } : {}),
         ...(opts.expectedItems && opts.expectedItems.length > 0
           ? { expectedItems: opts.expectedItems }
