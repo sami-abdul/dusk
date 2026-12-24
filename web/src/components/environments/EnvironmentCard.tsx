@@ -8,7 +8,8 @@ import { keptText, useDecisionDraft } from '@/components/decision/useDecisionDra
 import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
 import { Banner, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuContent } from '@/components/Menu';
+import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { useCardKeys } from '@/hooks/useCardKeys';
@@ -109,24 +110,27 @@ function LinkedCardActions({ card, keysEnabled, onSnapshot }: {
       onClick={() => move('done')}>Done</Button>
     <DropdownMenu size="compact">
       <DropdownTrigger render={<Button type="button" size="compact" variant="tertiary" data-action="snooze" leadingIcon={Clock} disabled={busy}>Snooze</Button>} />
-      <DropdownContent align="start">
+      <MenuContent align="start">
         <DropdownLabel>Snooze until</DropdownLabel>
         {SNOOZE_CHOICES.map(({ label, until }, index) => <MenuItem key={label} index={index} label={label}
           onSelect={() => move('snoozed', until())} />)}
-      </DropdownContent>
+      </MenuContent>
     </DropdownMenu>
     <DropdownMenu size="compact" open={ranking} onOpenChange={setRanking}>
       <DropdownTrigger render={<Button type="button" size="compact" variant="tertiary" data-action="priority" leadingIcon={SlidersHorizontal} disabled={busy}>Priority</Button>} />
-      <DropdownContent align="start" checkedIndex={PRIORITIES.indexOf(card.priority)}>
+      <MenuContent align="start" checkedIndex={PRIORITIES.indexOf(card.priority)}>
         <DropdownLabel>Priority, remembered for this thread</DropdownLabel>
         {PRIORITIES.map((priority, index) => <MenuItem key={priority} index={index} label={PRIORITY_LABELS[priority]}
           checked={card.priority === priority} onSelect={() => rank(priority)} />)}
-      </DropdownContent>
+      </MenuContent>
     </DropdownMenu>
     <Button type="button" size="compact" variant="tertiary" data-action="hide" leadingIcon={EyeOff} disabled={busy}
       onClick={() => move('hidden')}>Hide</Button>
   </div>;
 }
+
+/** What a finger may press around a link that stands on its own. */
+const LINK_REACH = 'relative pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3';
 
 export function EnvironmentCard({ card, keysEnabled, onBack, onSnapshot }: {
   card: InboxCard;
@@ -198,17 +202,18 @@ export function EnvironmentCard({ card, keysEnabled, onBack, onSnapshot }: {
       if (at && at.ownerDocument.activeElement === at.ownerDocument.body) at.focus({ preventScroll: true });
     }
   };
-  return <article className="flex flex-1 flex-col gap-5 overflow-y-auto p-6 text-sm text-ink">
+  // On a phone this covers the page. The way back reaches 12px above the text, so the distance to the notch counts from there.
+  return <article className="flex flex-1 flex-col gap-5 overflow-y-auto p-6 pt-[max(24px,calc(12px+var(--edge-top,env(safe-area-inset-top))))] pb-[max(24px,env(safe-area-inset-bottom))] text-sm text-ink">
     <header className="flex flex-wrap items-center gap-3">
       <button className="-my-3 -ml-3 grid size-11 shrink-0 place-items-center lg:hidden" aria-label="Back to inbox" onClick={onBack}><ArrowLeft size={18} /></button>
       <MachineBadge item={source} />
-      {card.threadLink && <a className="ml-auto inline-flex items-center gap-1 text-brand-ink"
+      {card.threadLink && <a className={`ml-auto inline-flex items-center gap-1 text-brand-ink ${LINK_REACH}`}
         href={openThread(card.threadLink, source)}>Open in T3 <ExternalLink size={14} /></a>}
     </header>
     {!source.signIn && <LinkedCardActions card={card} keysEnabled={keysEnabled} onSnapshot={onSnapshot} />}
     <h2 className="text-xl font-semibold">{card.threadTitle ?? card.title}</h2>
     {Boolean(card.metadata.runFailed) && <p data-run-failed className="text-[var(--u-urgent-ink)]">The run failed after this message.</p>}
-    {source.signIn ? <a className="text-brand-ink" href="?view=settings&tab=connections">Manage connections</a>
+    {source.signIn ? <a className={`text-brand-ink ${LINK_REACH}`} href="?view=settings&tab=connections">Manage connections</a>
       : <div className="max-w-prose whitespace-pre-wrap break-words leading-relaxed">{card.body}</div>}
     {answers && <>
       {closed ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}

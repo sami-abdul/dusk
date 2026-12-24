@@ -141,7 +141,7 @@ export function ShortcutsModal({ open, card, trackers, onClose }: {
           exit={{ opacity: 0, transition: spring.fast.exit }}
           transition={spring.fast}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 pt-[max(16px,var(--edge-top,env(safe-area-inset-top)))] pr-[max(16px,env(safe-area-inset-right))] pb-[max(16px,env(safe-area-inset-bottom))] pl-[max(16px,env(safe-area-inset-left))] backdrop-blur-[2px]"
         >
           <motion.div
             ref={dialogRef}

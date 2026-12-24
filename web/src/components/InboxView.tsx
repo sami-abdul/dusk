@@ -689,7 +689,9 @@ export function InboxView({
         className={cn(
           mobileDetailOpen ? 'flex' : 'hidden lg:flex',
           'min-h-0 min-w-0 flex-col overflow-hidden',
-          covering ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] outline-none' : 'relative flex-1'
+          covering
+            ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] outline-none'
+            : 'relative flex-1'
         )}
       >
         {missingJumpCardId ? (

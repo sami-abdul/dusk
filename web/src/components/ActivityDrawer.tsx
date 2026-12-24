@@ -75,7 +75,7 @@ export function ActivityDrawer({
             exit={{ x: '100%', transition: spring.fast.exit }}
             transition={spring.moderate}
             onClick={(e) => e.stopPropagation()}
-            className="flex h-full w-full max-w-md flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl"
+            className="flex h-full w-full max-w-md flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface)] pt-[var(--edge-top,env(safe-area-inset-top))] pr-[env(safe-area-inset-right)] shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
               <div className="flex items-center gap-2">
@@ -95,7 +95,7 @@ export function ActivityDrawer({
               </button>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(16px,env(safe-area-inset-bottom))]">
               {entries.length === 0 ? (
                 <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] p-6 text-center text-xs leading-relaxed text-[var(--ink-tertiary)]">
                   No actions recorded yet. Replies, defaults taken, account switches, tracker

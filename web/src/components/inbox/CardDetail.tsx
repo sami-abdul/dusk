@@ -36,12 +36,14 @@ import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } f
 import { ConnectorNudgeChip } from '@/components/connectors/ConnectorNudgeChip';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { Button } from '@/components/ui/button';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuContent } from '@/components/Menu';
+import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { useCardKeys } from '@/hooks/useCardKeys';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
 import { cardHeadline, cardSource, KIND_META, URGENCY_TONE } from '@/lib/card-kinds';
 import { moveCards, prioritizeCard } from '@/lib/card-moves';
@@ -217,6 +219,7 @@ export function CardDetail({
 }: CardDetailProps) {
   const open = card.status === 'open';
   const phone = usePhoneLayout();
+  const touch = useFinger();
   const nudge = useMemo(
     () =>
       open && connectorNudges && onOpenConnectors && card.kind !== 'linked_item'
@@ -1118,7 +1121,7 @@ export function CardDetail({
 
                 {/* The glass is white unless it is given a colour: the raised surface keeps it in the theme. */}
                 {open && (
-                  <GlassButtonGroup aria-label="Card actions" size="sm" className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
+                  <GlassButtonGroup aria-label="Card actions" size={touch ? 'lg' : 'sm'} className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
                     <GlassButtonGroupItem
                       aria-label="Mark done"
                       title="Mark done"
@@ -1138,12 +1141,12 @@ export function CardDetail({
                           </GlassButtonGroupItem>
                         }
                       />
-                      <DropdownContent align="end">
+                      <MenuContent align="end">
                         <DropdownLabel>Snooze until</DropdownLabel>
                         {SNOOZE_CHOICES.map((choice, index) => (
                           <MenuItem key={choice.label} index={index} label={choice.label} onSelect={() => void snooze(choice.until())} />
                         ))}
-                      </DropdownContent>
+                      </MenuContent>
                     </DropdownMenu>
                     <DropdownMenu size="compact" open={priorityOpen} onOpenChange={setPriorityOpen}>
                       <DropdownTrigger
@@ -1154,7 +1157,7 @@ export function CardDetail({
                           </GlassButtonGroupItem>
                         }
                       />
-                      <DropdownContent align="end" checkedIndex={PRIORITIES.indexOf(card.priority)}>
+                      <MenuContent align="end" checkedIndex={PRIORITIES.indexOf(card.priority)}>
                         <DropdownLabel>Priority, remembered for this source</DropdownLabel>
                         {PRIORITIES.map((priority, index) => (
                           <MenuItem
@@ -1165,7 +1168,7 @@ export function CardDetail({
                             onSelect={() => void setPriority(priority)}
                           />
                         ))}
-                      </DropdownContent>
+                      </MenuContent>
                     </DropdownMenu>
                     <GlassButtonGroupItem
                       aria-label="Hide and teach"

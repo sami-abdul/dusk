@@ -48,8 +48,12 @@ export function CardGlassToaster({ onJumpToCard, frontRef, ...props }: CardGlass
         const card = extractCardToastData(item.data);
         const withKey = takesBackNext(item.id);
         return (
-          // A press with the mouse leaves the focus where it was, for example in the text that a person writes.
-          <GlassToast onMouseDown={(event) => event.preventDefault()} onFocus={comeIn}>
+          <GlassToast
+            className="pointer-coarse:[&>button]:after:absolute pointer-coarse:[&>button]:after:-inset-[11px]"
+            // A press with the mouse leaves the focus where it was, for example in the text that a person writes.
+            onMouseDown={(event) => event.preventDefault()}
+            onFocus={comeIn}
+          >
             {/* The buttons stand beside the words, and under them where that leaves too little room. */}
             <div ref={index === 0 && !leaving ? frontRef : undefined} className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
               <div className="flex min-w-0 grow basis-40 flex-col gap-0.5 py-0.5 wrap-anywhere">
@@ -66,10 +70,12 @@ export function CardGlassToaster({ onJumpToCard, frontRef, ...props }: CardGlass
                         onJumpToCard(card.cardId);
                         toast.dismiss(item.id);
                       }}
-                      className="line-clamp-2 cursor-pointer rounded-md text-left underline decoration-current/30 underline-offset-2 transition-[text-decoration-color] hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)]"
+                      className="relative cursor-pointer rounded-md text-left underline decoration-current/30 underline-offset-2 transition-[text-decoration-color] hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3.5"
                     >
                       {/* In quotes it reads as a name, and not as what the action led to. */}
-                      {card.cardTitle ? <>“<InlineMarkdown plainLinks text={card.cardTitle} />”</> : 'Open the card'}
+                      <span className="line-clamp-2">
+                        {card.cardTitle ? <>“<InlineMarkdown plainLinks text={card.cardTitle} />”</> : 'Open the card'}
+                      </span>
                     </button>
                     {item.description && <span className="opacity-70">{item.description}</span>}
                   </GlassToastDescription>
@@ -78,9 +84,9 @@ export function CardGlassToaster({ onJumpToCard, frontRef, ...props }: CardGlass
                 )}
               </div>
               {item.cancel && (
-                <GlassToastClose action={item.cancel.onCancel}>{item.cancel.label}</GlassToastClose>
+                <GlassToastClose action={item.cancel.onCancel} className="pointer-coarse:h-11">{item.cancel.label}</GlassToastClose>
               )}
-              <GlassToastAction aria-keyshortcuts={withKey ? 'Z' : undefined} onClick={goBack}>
+              <GlassToastAction className="pointer-coarse:h-11" aria-keyshortcuts={withKey ? 'Z' : undefined} onClick={goBack}>
                 {item.action?.label}
                 {withKey && (
                   <KeyCap aria-hidden className="ml-2 -mr-1 bg-current/10 text-current pointer-coarse:hidden">
