@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,12 +15,12 @@ vi.mock('node:fs', async (original) => {
 });
 
 /** How the next start fails, if it does: Node hands some errors on and throws the others. */
-const start = vi.hoisted(() => ({ fails: null as null | { code: string; thrown: boolean } }));
+const start = vi.hoisted(() => ({ fails: null as null | { code: string | null; thrown: boolean; killed?: boolean } }));
 vi.mock('node:child_process', async (original) => {
   const real = await original<typeof import('node:child_process')>();
   return { ...real, execFile: (...args: unknown[]) => {
     if (!start.fails) return Reflect.apply(real.execFile, null, args);
-    const error = Object.assign(new Error('spawn'), { code: start.fails.code });
+    const error = Object.assign(new Error('spawn'), { code: start.fails.code, killed: start.fails.killed });
     if (start.fails.thrown) throw error;
     setImmediate(args.at(-1) as (error: Error, stdout: string, stderr: string) => void, error, '', '');
     return { pid: undefined };
@@ -49,7 +50,7 @@ const run = (provider = 'slot', question = 'Chat text: please send this to someb
     question, { type: 'object' }, z.object({ ids: z.array(z.string()) }));
 
 /** One subscription in T3's settings. `folders` is what the person typed for its home folder, if anything. */
-function subscription(id: string, driver: 'codex' | 'claudeAgent', folders: Record<string, string> = {}) {
+function subscription(id: string, driver: 'codex' | 'claudeAgent' | 'antigravity', folders: Record<string, string> = {}) {
   fs.writeFileSync(at('settings.json'), JSON.stringify({ providerInstances: {
     [id]: { driver, config: { ...folders, binaryPath: at('program.cjs') } },
   } }));
@@ -134,7 +135,7 @@ describe('A tidying run can only answer', () => {
     const text = (file: string) => fs.readFileSync(path.join(source, file), 'utf8');
     const starters = files.filter((file) => /['"](?:node:)?child_process['"]/.test(text(file)));
     expect(starters).toContain('services/automation-llm.ts');
-    expect(starters.filter((file) => /\bbinaryPath\b|['"`](?:claude|claudeAgent|codex)['"`]/.test(text(file)))).toEqual(['services/automation-llm.ts']);
+    expect(starters.filter((file) => /\bbinaryPath\b|['"`](?:claude|claudeAgent|codex|agy|antigravity)['"`]/.test(text(file)))).toEqual(['services/automation-llm.ts']);
     // The path of a program stays with the file that finds it and the one that starts it.
     expect(files.filter((file) => /\bbinaryPath\b/.test(text(file))).sort()).toEqual(['services/automation-llm.ts', 'services/provider-catalog.ts']);
   });
@@ -247,6 +248,23 @@ describe('A tidying run can only answer', () => {
     start.fails = { code, thrown };
     expect(await run()).toEqual(computer ? noRoom
       : { ok: false, error: 'Tidying could not start this plan. Check it in T3, or pick another plan.' });
+  });
+
+  it('says nothing against an Antigravity that a computer without room could not start, and tells one that is slow from another program', async () => {
+    const folder = path.join(dir, 'providers', 'antigravity', createHash('sha256').update('slot').digest('hex'), 'antigravity-acp');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'antigravity-oauth-token'), 'a made-up sign-in');
+    subscription('slot', 'antigravity');
+    start.fails = { code: 'EAGAIN', thrown: false };
+    expect(await run()).toEqual(noRoom);
+    expect(tidyingProblem({ t3DataDir: dir }, 'slot')).toBeNull();
+    start.fails = { code: 'EACCES', thrown: false };
+    expect(await run()).toMatchObject({ ok: false, error: expect.stringContaining('or it does not start') });
+    expect(tidyingProblem({ t3DataDir: dir }, 'slot')).not.toBeNull();
+    // Its time was over.
+    start.fails = { code: null, thrown: false, killed: true };
+    expect(await run()).toEqual({ ok: false,
+      error: 'Tidying could not start this plan. Its program, program.cjs, did not answer in time. Check it in T3, under Settings, Providers.' });
   });
 
   it('says that the plan gave no answer when its program answers with an error', async () => {

@@ -8,17 +8,26 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { clearDraft, forgetPendingStart, forgetRunningForTest, pendingStart, readDraft } from '@/components/new-thread/starts';
 import { NewWorkstreamModal } from '@/components/NewWorkstreamModal';
 import { planWith } from '@/components/onboarding/__tests__/fixtures';
+import type { VoiceRecorderOptions } from '@/hooks/useVoiceRecorder';
 import { ApiError } from '@/lib/api';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import type { DashboardSnapshot } from '@/lib/types';
 
-const voice = vi.hoisted(() => ({ say: (_words: string) => {}, recording: false }));
+const voice = vi.hoisted(() => ({ say: (_words: string) => {}, now: {}, place: '', spokenIn: undefined as string | undefined }));
 vi.mock('@/hooks/useVoiceRecorder', () => ({
-  useVoiceRecorder: (onTranscript: (words: string) => void) => {
-    voice.say = onTranscript;
-    return { recording: voice.recording, transcribing: false, error: null, start: async () => {}, stop: () => {}, clearError: () => {} };
+  useVoiceRecorder: (onTranscript: (words: string) => void, { place, targetKey, onBackgroundTranscript }: VoiceRecorderOptions) => {
+    voice.place = place;
+    voice.say = (words) => {
+      const { spokenIn = targetKey } = voice;
+      if (spokenIn === targetKey) onTranscript(words);
+      else onBackgroundTranscript!(words, spokenIn);
+    };
+    return {
+      recording: false, transcribing: false, waiting: false, error: null, clearError: () => {}, cancel: () => {},
+      start: async () => { voice.spokenIn = targetKey; }, stop: () => {}, ...voice.now,
+    };
   },
 }));
 
@@ -94,12 +103,15 @@ beforeEach(async () => {
     addEventListener: (name: string, listener: never) => { if (name === 'keydown') keys.add(listener); },
     removeEventListener: (_name: string, listener: never) => { keys.delete(listener); },
   });
+  // A browser that can record.
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => undefined } });
+  vi.stubGlobal('MediaRecorder', class {});
   for (const kind of ['success', 'info', 'warning', 'error'] as const) vi.spyOn(toast, kind).mockReturnValue('shown');
   vi.spyOn(pr11Api, 'getPlanRooms').mockResolvedValue({});
   for (const workspace of ['all', 'work', 'home']) clearDraft(workspace);
   forgetPendingStart();
   forgetRunningForTest();
-  voice.recording = false;
+  Object.assign(voice, { now: {}, spokenIn: undefined });
   await show();
 });
 afterEach(async () => {
@@ -328,6 +340,46 @@ describe('the new thread window', () => {
     await reopen();
     expect(field('nw-message')?.value).toBe('Use the blue banner.');
     expect(field('nw-project')?.value).toBe('p-app');
+  });
+
+  it('keeps a recording for one workspace out of the way of a thread in another', async () => {
+    const { place } = voice;
+    await close();
+    await act(async () => setFilter('home'));
+    await reopen();
+    expect(voice.place).not.toBe(place);
+  });
+
+  it('says outside a closed window why there are no words', async () => {
+    voice.now = { error: 'No speech detected.' };
+    await act(async () => receive({ ...snapshot }));
+    expect(toast.error).not.toHaveBeenCalled();
+    voice.now = {};
+    await close();
+    voice.now = { error: 'No speech detected.' };
+    await act(async () => receive({ ...snapshot }));
+    expect(toast.error).toHaveBeenCalledWith('Voice note not captured', { description: 'No speech detected.' });
+  });
+
+  it('says that a recording waits for Dusk, and lets go of it', async () => {
+    const cancel = vi.fn();
+    voice.now = { transcribing: true, cancel };
+    await type('nw-message', 'Build the winter sale page.');
+    expect(words()).not.toContain('Your recording waits');
+    voice.now = { transcribing: true, waiting: true, cancel };
+    await act(async () => receive({ ...snapshot }));
+    expect(words()).toContain('Your recording waits until Dusk answers. The thread can start once it is written down.');
+    await press(button('Discard recording'));
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('keeps words that come after the page took the window away', async () => {
+    await type('nw-message', 'Build the winter sale page.');
+    const { say } = voice;
+    await act(async () => root.unmount());
+    say('Use the blue banner.');
+    await show();
+    expect(field('nw-message')?.value).toBe('Build the winter sale page. Use the blue banner.');
   });
 
   it('keeps the words of a recording that the closing of the window ended', async () => {
@@ -677,12 +729,15 @@ describe('a new thread on a machine', () => {
     expect(sent(0)).toMatchObject({ environmentId: 'env-laptop', projectId: 'p-shop' });
   });
 
-  it('starts nothing while it records what is said', async () => {
-    voice.recording = true;
+  it.each(['recording', 'transcribing'])('starts nothing before the words are in, while it is %s', async (state) => {
+    voice.now = { [state]: true };
     await writeFor('p-site');
     expect(startButton().disabled).toBe(true);
     await submit();
     expect(starts).not.toHaveBeenCalled();
+    voice.now = {};
+    await writeFor('p-site', 'Build the winter sale page with a banner.');
+    expect(startButton().disabled).toBe(false);
   });
 });
 

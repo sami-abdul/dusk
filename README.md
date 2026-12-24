@@ -41,7 +41,7 @@ Dusk begins with a sample inbox to try. Then choose **Set up mine**:
 1. Dusk connects to T3 Code.
 2. You pick a plan for tidying. A plan is the subscription your agents run on, such as Claude or ChatGPT. Tidying closes cards that no longer need you and sums up who waits for you. Without it nothing goes to a plan, and you close more cards yourself.
 3. You connect the tools you use: GitHub, GitLab, Linear, Jira, Plane, Slack, Missive and, on a Mac, WhatsApp.
-4. Dusk shows what comes in, and you choose when it may alert you.
+4. Dusk shows what comes in. You turn on alerts in your browser and choose when they may come.
 
 **Skip** leaves the rest for later. You find it again in **Settings** under **Run setup again**.
 
@@ -145,6 +145,7 @@ If none of this helps, [open an issue](https://github.com/sami-abdul/dusk/issues
 
 ## More
 
+- [What your agents write, and the lines that make their cards exact](docs/agents.md)
 - [Keyboard shortcuts](docs/shortcuts.md)
 - [T3 Code and your computers](docs/t3.md)
 - [Settings](docs/settings.md)
