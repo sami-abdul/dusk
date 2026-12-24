@@ -19,7 +19,7 @@ import { cn } from '@/lib/utils';
 import {
   describeWork, dismissWork, hideGroup, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
-import { WORK_TABS, countWork, firstToShow, listWork, pickedGroup, rowsInOrder, shownWork, type WorkTab } from '@/lib/workstreams-list';
+import { WORK_TABS, countWork, firstToShow, listWork, rowsInOrder, shownWork, type WorkTab } from '@/lib/workstreams-list';
 import { counted, lookingWords } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
 import { ContextField } from './ContextField';
@@ -138,7 +138,7 @@ export function WorkstreamsPage({
   const words = useDeferredValue(query);
 
   // ---- What the page shows ----
-  const groupId = pickedGroup(workspaceFilter, contexts);
+  const groupId = workspaceFilter === 'all' ? null : workspaceFilter;
   const shown = useMemo(() => shownWork(answer, groupId), [answer, groupId]);
   const counts = useMemo(() => countWork(shown.rows), [shown]);
   const searched = words.trim() !== '';

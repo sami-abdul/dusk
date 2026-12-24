@@ -616,7 +616,7 @@ describe('the filing', () => {
     const studio = life.machines[0];
     const hers = { ...studio, threads: [...studio.threads, thread('pf', 'Northwind', { id: 'head' }), thread('home', 'private diary', { id: 'diary' })] };
     const places: Record<string, string> = { late: 'repository:github.com/contoso/shop-web', nowhere: 'repository:github.com/zenith/x' };
-    const found = start(source({ ...life, machines: [hers, life.machines[1]] }, { placeOf: (_machine, id) => places[id] ?? null }));
+    const found = start(source({ ...life, machines: [hers, life.machines[1]] }, { threadNow: (_machine, id) => (places[id] ? { title: 'Which colour?', place: places[id] } : null) }));
     await look(found);
     const filing = found.filing();
     const [northwind, contoso] = found.answer().groups.map(({ id }) => id);
