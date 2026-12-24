@@ -1,11 +1,11 @@
 import { sha1Hex, type ClosedByWords, type MovedDecision, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
-import { namesDay } from '../collectors/deadlines.js';
+import { movesAway, namesDay } from '@dusk/shared/moves';
 import type { Store } from '../db.js';
 import { keeping } from '../long-texts.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { closedByThread } from '../t3-host/linked-source.js';
 import type { InboxCard } from '../types.js';
-import { movesAway, numberedAnswers } from './numbered.js';
+import { numberedAnswers } from './numbered.js';
 import { answerQuestion, beginning, checked, itemsOf, momentOn, ownWords, safeWords, type AnswerQuestion, type AnswerReading, type AskItem } from './question.js';
 import { AnswerReadings, isPutOffBy, type Reading, type Verdict } from './readings.js';
 

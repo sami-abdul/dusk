@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { doneAnswerText } from '@dusk/shared/decision-policy';
+import { movesAway } from '@dusk/shared/moves';
 import type { NeedsOperatorItem } from '../types.js';
-import { movesAway, numberedAnswers } from './numbered.js';
+import { numberedAnswers } from './numbered.js';
 
 const item = (ask: string, defaultAction = ''): NeedsOperatorItem =>
   ({ ask, defaultAction, hasDefault: Boolean(defaultAction), reversible: true, deadlinePkt: null });

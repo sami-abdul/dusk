@@ -1,13 +1,12 @@
 import { proposedDefaultAction } from '@dusk/shared/decision-policy';
-import { namesDay, parseDeadlineToIso } from '../collectors/deadlines.js';
+import { movesAway, namesDay, NUMBERED_LINE } from '@dusk/shared/moves';
+import { parseDeadlineToIso } from '../collectors/deadlines.js';
 import { isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
 import { personClock, personToday } from '../person-time.js';
 import { DEFERS, extractDecisionProgress, hashDecisionItem, isDecisionItemSensitive, isHold, type DecisionRequestPayload } from '../services/decisions.js';
 import type { InboxCard } from '../types.js';
 import { itemsOf, laterDay, ownWords, safeWords, saysAll, type AskItem } from './question.js';
 
-/** The number of an item, and what the person says of it: "2. no", "2) no", "2: no" or "2 - no". */
-const LINE = /^(\d{1,3})(?:[.):]| [-\u2013\u2014](?= ))(?:\s+|(?=[a-z]))(\S.*)$/i;
 /** Another number begins further on in the line, as in "1. yes 2. no". The day in "Move to Dec 31." does not. */
 const ANOTHER = /(?:^|\s)\d{1,3}[.):](?=\s+\S|[a-z])/i;
 /** More than this in one line is no plain answer. */
@@ -32,16 +31,8 @@ const ASKS_LEAVE = /\b(?:may|shall|should|can|could) (?:i|we)\b.*\?/i;
 const ASKS_THEM = /\b(?:can|could|would|will) you\b|\bplease\b/i;
 /** Says what shall become of something that only the person can do. */
 const ORDERS = /^(?:please )?(?:cancel|drop|forget|leave|remove|do not|don'?t|stop|use|take)\b/i;
-const MOVES = /^(?:please )?(?:move|shift|push|reschedule)\b/i;
-/** The same with a day alone behind it. */
+/** Moves something to a day, and says nothing else. */
 const MOVES_TO = /^(?:please )?(?:move|shift|push|reschedule)(?: (?:it|this|that|these|them|both|all))? (?:to|until|till) (\S.{2,30}?)[\s.!]*$/i;
-
-/**
- * Whether somebody writes that a thing shall move to another day, also in a line with its number. The word rules never take such a
- * message for the answer.
- */
-export const movesAway = (text: string): boolean =>
-  [text.trim(), ...text.split(/\r?\n/).map((line) => line.trim().replace(LINE, '$2'))].some((words) => MOVES.test(words) && namesDay(words));
 
 export interface NumberedAnswers {
   /** By the index of the item, the words that answer it. */
@@ -63,7 +54,7 @@ export interface NumberedAnswers {
 function linesOf(text: string): Map<number, string> | null {
   const lines = new Map<number, string>();
   for (const line of text.split(/\r?\n/).map((one) => one.trim()).filter(Boolean)) {
-    const [, number, words] = LINE.exec(line) ?? [];
+    const [, number, words] = NUMBERED_LINE.exec(line) ?? [];
     if (!number || !isHold(lines.get(Number(number)) ?? DEFERS)) return null;
     lines.set(Number(number), words);
   }
