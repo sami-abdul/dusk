@@ -41,21 +41,16 @@ export function useSignInChanges(onChange: () => void): void {
   }, []);
 }
 
-/** Whether what Tailscale said to a press still holds: the same is missing, and the same command would help. */
-const stillRefused = (now: ShownCode, next: ShownCode): boolean =>
-  now.is === 'missing' && next.is === 'missing' && now.missing.refused !== undefined
-  && next.missing.problem === 'forward' && !next.missing.allowAt
-  && (now.missing.command ?? '').endsWith(next.missing.command ?? ' ');
-
 /** What to show after a question nobody pressed for. It takes nothing away that somebody still needs. */
 function afterLook(now: ShownCode, next: ShownCode): ShownCode {
-  if (stillRefused(now, next)) return now;
   const was = now.is === 'missing' ? now.missing : null;
   const allowAt = was?.allowAt;
   // One lost answer changes nothing for somebody who is on that page or in a terminal.
   if (next.is === 'failed' && (allowAt || was?.refused !== undefined)) return now;
   if (!allowAt || next.is !== 'missing' || next.missing.allowAt) return next;
-  const { problem } = next.missing;
+  const { problem, refused } = next.missing;
+  // The command went on after somebody allowed https there, and Tailscale said no to the rest.
+  if (refused !== undefined) return next;
   // Tailscale can be slow to answer once. The page is kept with that, so that the screen goes on looking.
   if (problem !== 'forward' && problem !== 'connection') return next;
   return { is: 'missing', missing: { ...next.missing, allowAt }, ended: problem === 'forward' };

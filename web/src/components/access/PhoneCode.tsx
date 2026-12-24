@@ -151,6 +151,7 @@ function Missing({ problem, command, ...forward }: MissingProps) {
 
 /** Tailscale is ready, and one command away from leading a phone here. */
 function Forward({ command, allowAt, ended, refused, setUp, settingUp }: Omit<MissingProps, 'problem' | 'command'> & { command: string }) {
+  const again = <Button type="button" variant="secondary" loading={settingUp} onClick={setUp} className={TOUCH}>Set up the address</Button>;
   if (allowAt) {
     return (
       <>
@@ -160,7 +161,7 @@ function Forward({ command, allowAt, ended, refused, setUp, settingUp }: Omit<Mi
         </Button>
         {ended && (
           <>
-            <Button type="button" variant="secondary" loading={settingUp} onClick={setUp} className={TOUCH}>Set up the address</Button>
+            {again}
             <Line text={command} spaced />
           </>
         )}
@@ -175,6 +176,7 @@ function Forward({ command, allowAt, ended, refused, setUp, settingUp }: Omit<Mi
         </p>
         <p>Run this command on the computer that runs {BRAND.name}, then check again:</p>
         <Line text={command} spaced />
+        {again}
       </>
     );
   }

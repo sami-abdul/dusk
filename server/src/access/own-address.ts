@@ -81,7 +81,11 @@ export class OwnAddress {
     const carried = set !== null && byTailscale(set);
     if (set?.protocol === 'https:' && !carried) return { address: set.origin };
     const served = await this.look();
-    if (served.state === 'served') return { address: served.addresses[0] };
+    if (served.state === 'served') {
+      // Somebody did what Tailscale refused before.
+      this.serve.refused = null;
+      return { address: served.addresses[0] };
+    }
     // An answer of Tailscale's counts more than the settings, whose address may be old, off or open to
     // the whole internet. Where it is not on this computer, another one may carry it here.
     const silent = served.state === 'missing' || served.state === 'silent';
@@ -90,9 +94,20 @@ export class OwnAddress {
       case 'missing': return { missing: { problem: 'tailscale', command: null } };
       case 'offline':
       case 'silent': return { missing: { problem: 'connection', command: null } };
-      case 'nowhere': return { missing: { problem: 'forward', command: served.command, ...(this.serve.page && { allowAt: this.serve.page }) } };
+      case 'nowhere': return { missing: this.forward(served.command) };
       case 'public': return { missing: { problem: 'private', command: served.command } };
     }
+  }
+
+  /**
+   * What to do while no address leads here. What came of the last press counts until the next one, on
+   * every screen: the page where https has to be allowed, or why Tailscale said no.
+   */
+  private forward(command: string): NonNullable<PhoneCodeResponse['missing']> {
+    const { page, refused } = this.serve;
+    if (refused === null) return { problem: 'forward', command, ...(page && { allowAt: page }) };
+    // Where Tailscale takes such orders only from an administrator, its own words say so.
+    return { problem: 'forward', command: `${/\bsudo\b/.test(refused) ? 'sudo ' : ''}${command}`, refused };
   }
 
   /**
@@ -117,11 +132,11 @@ export class OwnAddress {
     // A question that somebody asked while the command ran may miss what it did.
     await this.asking;
     const now = await this.forPhone();
-    if (!came || !('missing' in now) || now.missing.problem !== 'forward') return now;
+    if (!came || !('missing' in now) || now.missing.problem !== 'forward' || now.missing.refused !== undefined) return now;
     if (came.is === 'asks') return { missing: { ...now.missing, allowAt: came.page } };
-    const refused = came.words;
-    // Where Tailscale takes such orders only from an administrator, its own words say so.
-    return { missing: { problem: 'forward', command: `${/\bsudo\b/.test(refused) ? 'sudo ' : ''}${now.missing.command}`, refused } };
+    // It ended well and led nothing here all the same.
+    this.serve.refused = came.words;
+    return { missing: this.forward(now.missing.command ?? '') };
   }
 
   /** Ends a command that still waits for a person. */

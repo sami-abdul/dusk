@@ -1,4 +1,4 @@
-import { execFile, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +14,7 @@ export type ServedAt =
   | { state: 'missing' | 'offline' | 'silent' }
   /** Every https address that leads to the port, the best one first. */
   | { state: 'served'; addresses: string[] }
-  /** One does, and opens the port to the whole internet. The command ends that. */
+  /** One does, at least at some path, and is open to the whole internet. The command ends that. */
   | { state: 'public'; command: string }
   /** No address leads to the port yet. The command sets one up, at an https port that nothing uses. */
   | { state: 'nowhere'; command: string; args: string[]; httpsPort: number };
@@ -44,6 +44,9 @@ function leadsHere(proxy: string | undefined, port: number): boolean {
   }
 }
 
+/** As a terminal takes it. */
+const quoted = (text: string) => (/[^\w./-]/.test(text) ? `'${text.replaceAll("'", `'\\''`)}'` : text);
+
 /**
  * Reads both answers of the `tailscale` command. `tool` is how a person starts it here, and `used` are
  * ports at which another program answers without Tailscale.
@@ -58,39 +61,44 @@ export function parseServed(status: unknown, serve: unknown, port: number, tool 
   const name = here.data.Self.DNSName.replace(/\.$/, '').toLowerCase();
   const parts = [read.data, ...Object.values(read.data.Foreground ?? {})];
   const taken = new Set<number>(used);
-  const found: { port: number; open: boolean }[] = [];
+  const found: { port: number; at: string; open: boolean }[] = [];
   for (const { TCP, Web } of parts) {
     for (const [at, { HTTPS }] of Object.entries(TCP ?? {})) if (!HTTPS) taken.add(Number(at));
     for (const [hostAndPort, { Handlers }] of Object.entries(Web ?? {})) {
       const cut = hostAndPort.lastIndexOf(':');
-      const at = Number(hostAndPort.slice(cut + 1));
-      if (Object.values(Handlers ?? {}).some(({ Proxy }) => !leadsHere(Proxy, port))) taken.add(at);
-      const https = parts.some((one) => one.TCP?.[at]?.HTTPS);
-      if (!https || hostAndPort.slice(0, cut).toLowerCase() !== name) continue;
-      if (!leadsHere(Handlers?.['/']?.Proxy, port)) {
-        // One that leads here at some path only is an address in use too, and may be open to the internet.
-        if (Object.keys(Handlers ?? {}).length) taken.add(at);
-        continue;
-      }
-      found.push({ port: at, open: parts.some((one) => one.AllowFunnel?.[hostAndPort]) });
+      const httpsPort = Number(hostAndPort.slice(cut + 1));
+      const all = Object.entries(Handlers ?? {});
+      const own = all.filter(([, { Proxy }]) => leadsHere(Proxy, port)).map(([at]) => at);
+      if (own.length < all.length) taken.add(httpsPort);
+      const https = parts.some((one) => one.TCP?.[httpsPort]?.HTTPS);
+      if (!own.length || !https || hostAndPort.slice(0, cut).toLowerCase() !== name) continue;
+      const open = parts.some((one) => one.AllowFunnel?.[hostAndPort]);
+      const at = own.includes('/') ? '/' : own[0];
+      // No phone can use one that leads here at some path only, but it is an address in use.
+      if (at !== '/') taken.add(httpsPort);
+      if (at === '/' || open) found.push({ port: httpsPort, at, open });
     }
   }
   found.sort((a, b) => a.port - b.port);
-  const own = found.filter(({ open }) => !open);
-  if (own.length) return { state: 'served', addresses: own.map((one) => `https://${name}${one.port === 443 ? '' : `:${one.port}`}`) };
-  const [first] = found;
-  // Something else is open to the internet at the same port and stays so. Only this copy's place on it goes.
-  if (first && taken.has(first.port)) return { state: 'public', command: `${tool} funnel --https=${first.port} --set-path=/ off` };
+  const lead = (httpsPort: number) => ['serve', '--bg', ...(httpsPort === 443 ? [] : [`--https=${httpsPort}`]), String(port)];
+  // One on the internet comes first, also beside a private one. Both have the same name, and a copy that
+  // answers to it does so at every port.
+  const open = found.find((one) => one.open);
+  if (open) {
+    // Something else may be open to the internet at the same port, and stays so. Only this copy's place on it goes.
+    const end = taken.has(open.port) ? ['funnel', `--https=${open.port}`, `--set-path=${quoted(open.at)}`, 'off'] : lead(open.port);
+    return { state: 'public', command: [tool, ...end].join(' ') };
+  }
+  if (found.length) return { state: 'served', addresses: found.map((one) => `https://${name}${one.port === 443 ? '' : `:${one.port}`}`) };
   // Never a port where something else answers, because the command would take its place or close it.
-  let free = first?.port ?? 443;
+  let free = 443;
   while (taken.has(free)) free = Math.max(8443, free + 1);
-  const args = ['serve', '--bg', ...(free === 443 ? [] : [`--https=${free}`]), String(port)];
-  const command = [tool, ...args].join(' ');
-  return first ? { state: 'public', command } : { state: 'nowhere', command, args, httpsPort: free };
+  const args = lead(free);
+  return { state: 'nowhere', command: [tool, ...args].join(' '), args, httpsPort: free };
 }
 
 /** The command as a terminal finds it. The one inside a Mac app needs its whole path. */
-const typed = (bin: string) => (path.basename(bin) === 'tailscale' ? 'tailscale' : /[^\w./-]/.test(bin) ? `'${bin}'` : bin);
+const typed = (bin: string) => (path.basename(bin) === 'tailscale' ? 'tailscale' : quoted(bin));
 
 /** Dusk looks at no more than this many ports for a free one. Where all of them answer, something takes every connection. */
 const MOST_USED = 20;
@@ -98,7 +106,9 @@ const MOST_USED = 20;
 /** Whether a program answers at this port of the computer's own Tailscale address. Tailscale would take its place there. */
 export async function answersAt(httpsPort: number, addresses: readonly string[]): Promise<boolean> {
   const own = new Set(Object.values(os.networkInterfaces()).flatMap((all) => (all ?? []).map(({ address }) => address)));
-  const tries = addresses.filter((address) => own.has(address)).map((host) => new Promise<boolean>((resolve) => {
+  const here = addresses.filter((address) => own.has(address));
+  // Tailscale can run without a network interface. It then leads its address to the ports of 127.0.0.1.
+  const tries = (here.length ? here : ['127.0.0.1']).map((host) => new Promise<boolean>((resolve) => {
     const socket = net.connect({ host, port: httpsPort, timeout: 500 });
     const end = (answers: boolean) => { socket.destroy(); resolve(answers); };
     socket.once('connect', () => end(true)).once('error', () => end(false)).once('timeout', () => end(false));
@@ -147,26 +157,46 @@ const PAGE = /^\s*(https:\/\/(?!(?:www\.)?tailscale\.com\/)\S+)\s*\n/m;
  * while one waits for a person gets the same answer.
  */
 export class ServeSetUp {
-  private running: { child: ChildProcess; answer: Promise<SetUp> } | null = null;
+  private running: { end: () => void; answer: Promise<SetUp> } | null = null;
   private stopped = false;
   /** The page where somebody has to allow https, as long as the command waits for that. */
   page: string | null = null;
+  /** Why the last press led nothing here, in Tailscale's own words. They can come long after the press was answered. */
+  refused: string | null = null;
 
   start(args: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<SetUp> {
     if (this.running) return this.running.answer;
     const bin = tailscaleBin(env);
     if (!bin || this.stopped) return Promise.resolve({ is: 'refused', words: '' });
+    this.refused = null;
     let tell!: (answer: SetUp) => void;
     const answer = new Promise<SetUp>((resolve) => { tell = resolve; });
     let said = '';
-    const child = execFile(bin, args, { env: { ...env, TAILSCALE_BE_CLI: '1' } }, (failed) => {
+    // Its own process group, and nobody there to answer a question of its own.
+    const child = spawn(bin, args, { env: { ...env, TAILSCALE_BE_CLI: '1' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const finish = (well: boolean) => {
+      if (this.running !== run) return;
       clearTimeout(limit);
-      this.running = null;
-      this.page = null;
+      const { page } = this;
+      this.running = this.page = null;
+      // What it said up to the page is no refusal. That somebody has to allow https is told already.
+      const words = plainWords(page ? said.slice(said.indexOf(page) + page.length) : said);
+      if (!well && (words || !page)) this.refused = words;
       // It can also end well with nothing done, and say what is missing.
-      tell(failed ? { is: 'refused', words: plainWords(said) } : { is: 'done', words: /^available /im.test(said) ? '' : plainWords(said) });
-    });
-    let limit = setTimeout(() => child.kill(), ANSWERS_WITHIN_MS);
+      tell(well ? { is: 'done', words: /^available /im.test(said) ? '' : words } : { is: 'refused', words });
+    };
+    const end = () => {
+      // The command can be a script that started the real program, which would go on and hold the pipes open.
+      try {
+        if (child.pid) process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // The group has gone.
+      }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      finish(false);
+    };
+    let limit = setTimeout(end, ANSWERS_WITHIN_MS);
     const hear = (part: string) => {
       said = (said + part).slice(0, 8_000);
       // The page stands on a line of its own. So does the address, once it is set up.
@@ -174,22 +204,22 @@ export class ServeSetUp {
       if (!page || /^available /im.test(said)) return;
       this.page = page;
       clearTimeout(limit);
-      limit = setTimeout(() => child.kill(), WAITS_MS);
+      limit = setTimeout(end, WAITS_MS);
       tell({ is: 'asks', page });
     };
     // Without a file handle left on the computer there is nothing to hear from it.
-    child.stdout?.on('data', hear);
-    child.stderr?.on('data', hear);
-    // Nobody is there to answer a question of its own.
-    child.stdin?.end();
-    this.running = { child, answer };
+    for (const pipe of [child.stdout, child.stderr]) pipe?.setEncoding('utf8').on('data', hear);
+    child.on('error', () => finish(false));
+    child.on('close', (code) => finish(code === 0));
+    const run = { end, answer };
+    this.running = run;
     return answer;
   }
 
-  /** Ends the command that runs, and starts none any more. */
+  /** Ends the command that runs, with everything it started, and starts none any more. */
   stop(): void {
     this.stopped = true;
-    this.running?.child.kill();
+    this.running?.end();
   }
 }
 
@@ -198,7 +228,8 @@ const plainWords = (said: string) => said
   .replace(/\u001b\[[\d;]*m/g, '')
   .split(/[\u0000-\u001f\u007f]+/)
   .map((line) => line.trim())
-  .filter(Boolean)
+  // It says that once https is allowed, and goes on.
+  .filter((line) => line && line !== 'Success.')
   .map((line) => (/[.:;!?]$/.test(line) ? line : `${line}.`))
   .join(' ')
   .replace(/^error:\s*/i, '')

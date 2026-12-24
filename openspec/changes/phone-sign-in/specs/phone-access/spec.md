@@ -249,6 +249,7 @@ When Tailscale is there and does not carry Dusk, the screen SHALL offer a button
 
 - **WHEN** a web server on the computer answers at port 443 of its Tailscale address, and Tailscale knows nothing of it
 - **THEN** the button and the shown command take another https port
+- **AND** it is the same for one that answers at `127.0.0.1` where Tailscale runs without a network interface
 
 #### Scenario: Https has to be allowed first
 
@@ -259,9 +260,16 @@ When Tailscale is there and does not carry Dusk, the screen SHALL offer a button
 
 - **WHEN** Tailscale does not let Dusk change its settings
 - **THEN** the screen says why, in Tailscale's own words, and shows the command to type, for an administrator where Tailscale asks for one
-- **AND** both stay there while the person goes to a terminal and comes back, until something changed or they press "Check again"
+- **AND** both stay there, on every screen, until somebody presses the button again or an address leads to Dusk
+- **AND** it is the same when Tailscale refuses only after the person allowed https
+
+#### Scenario: The command hangs
+
+- **WHEN** the command neither ends nor names a page to open
+- **THEN** the press has an answer after 15 seconds, everything the command started is ended, and the next press works
 
 #### Scenario: Open to the internet
 
-- **WHEN** Tailscale opens Dusk to the internet
+- **WHEN** Tailscale opens Dusk to the internet, at a whole address or at one path of it
 - **THEN** there is no button, and the screen shows the command that ends that
+- **AND** until then Dusk finds no address of the computer, also when another one is private

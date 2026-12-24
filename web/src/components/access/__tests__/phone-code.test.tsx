@@ -162,6 +162,7 @@ describe('The code for a phone', () => {
   describe('when Tailscale is one command away from leading a phone here', () => {
     const command = 'tailscale serve --bg 8470';
     const page = 'https://login.tailscale.com/f/serve?node=n1CNTRL';
+    const denied = missing('forward', `sudo ${command}`, { refused: 'Access denied: serve config denied' });
     const setUp = async (screen: Mounted) => {
       // The button is two components further in, and neither of them has a state.
       const inside = (view: unknown) => {
@@ -235,22 +236,36 @@ describe('The code for a phone', () => {
       expect(reads(screen)).toContain('ABCD-EFGH');
     });
 
-    it('says why Tailscale refused, and what an administrator can run', async () => {
-      answers.setUp = missing('forward', `sudo ${command}`, { refused: 'Access denied: serve config denied' });
+    it('says why Tailscale refused, what an administrator can run, and offers the press again', async () => {
+      answers.setUp = denied;
       const screen = await open();
       await call((await setUp(screen)).onClick);
       await settle();
       expect(reads(screen)).toContain('Tailscale did not set the address up. It says: Access denied: serve config denied');
       expect(reads(screen)).toContain(`sudo ${command}`);
+      answers.code = denied;
       await press(screen, 'Check again');
-      expect(reads(screen)).toContain('Set up the address');
+      expect(reads(screen)).toContain(`sudo ${command}`);
+      answers.setUp = ready();
+      await call((await setUp(screen)).onClick);
+      await settle();
+      expect(reads(screen)).toContain('ABCD-EFGH');
+    });
+
+    it('says why Tailscale refused after somebody allowed https, in place of the page for that', async () => {
+      answers.code = missing('forward', command, { allowAt: page });
+      const screen = await open();
+      answers.code = denied;
+      await wait(3_000);
+      expect(reads(screen)).toContain('It says: Access denied: serve config denied');
+      expect(reads(screen)).toContain(`sudo ${command}`);
+      expect(reads(screen)).not.toContain('allow https first');
+      expect(screen.markup()).not.toContain(page);
     });
 
     it('keeps the command for an administrator until something changed', async () => {
-      answers.setUp = missing('forward', `sudo ${command}`, { refused: 'Access denied: serve config denied' });
+      answers.setUp = answers.code = denied;
       const screen = await open();
-      await call((await setUp(screen)).onClick);
-      await settle();
       // They look at a terminal and come back.
       await comesBack();
       expect(asked('/api/access/code')).toBe(2);
@@ -260,10 +275,10 @@ describe('The code for a phone', () => {
       await comesBack();
       expect(reads(screen)).toContain(`sudo ${command}`);
       // Something else uses that port now, so the old command would take its place.
-      answers.code = missing('forward', 'tailscale serve --bg --https=8443 8470');
+      answers.code = missing('forward', 'sudo tailscale serve --bg --https=8443 8470', { refused: 'Access denied: serve config denied' });
       await comesBack();
-      expect(reads(screen)).not.toContain('sudo');
       expect(reads(screen)).toContain('--https=8443');
+      expect(reads(screen)).not.toContain(command);
       answers.code = ready();
       await comesBack();
       expect(reads(screen)).toContain('ABCD-EFGH');

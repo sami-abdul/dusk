@@ -35,6 +35,15 @@ interface Tailnet {
 }
 const leadsTo = (port: number, name = NAME, httpsPort = 443) =>
   ({ TCP: { [httpsPort]: { HTTPS: true } }, Web: { [`${name}:${httpsPort}`]: { Handlers: { '/': { Proxy: `http://127.0.0.1:${port}` } } } } });
+const FUNNEL = { AllowFunnel: { [`${NAME}:443`]: true } };
+/** Only a path of the machine's https address leads to this copy. */
+const atPath = (at: string) =>
+  ({ TCP: { 443: { HTTPS: true } }, Web: { [`${NAME}:443`]: { Handlers: { [at]: { Proxy: `http://127.0.0.1:${PORT}` } } } } });
+/** A private address at another port leads to this copy as well. */
+const besidePrivate = (serve: { TCP: object; Web: object }) => {
+  const own = leadsTo(PORT, NAME, 8443);
+  return { ...serve, TCP: { ...own.TCP, ...serve.TCP }, Web: { ...own.Web, ...serve.Web } };
+};
 
 function tailnet({ name = NAME, state = 'Running', serve = leadsTo(PORT, name) }: Tailnet = {}) {
   const device = (UserID: number, last: number) => ({
@@ -59,6 +68,13 @@ ${JSON.stringify(leadsTo(PORT))}
 END
 printf 'Available within your tailnet:\\n\\nhttps://${NAME}/\\n|-- proxy http://127.0.0.1:${PORT}\\n\\nServe started and running in the background.\\n'
 `;
+/** What it says to somebody whom the computer does not let change its settings. */
+const DENIES = `printf "Access denied: serve config denied\\n\\nUse 'sudo tailscale serve --bg 8471'.\\nTo not require root, use 'sudo tailscale set --operator=\\$USER' once.\\n" >&2
+exit 1`;
+const DENIED = {
+  problem: 'forward', command: 'sudo tailscale serve --bg 8471',
+  refused: "Access denied: serve config denied. Use 'sudo tailscale serve --bg 8471'. To not require root, use 'sudo tailscale set --operator=$USER' once.",
+};
 /** The commands that were run to lead an address somewhere. */
 const ran = () => fs.readFileSync(at('ran'), 'utf8').split('\n').filter(Boolean);
 /** How often Tailscale was asked where it leads. */
@@ -120,6 +136,14 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phone-access-'));
   now = Date.parse('2026-06-01T10:00:00.000Z');
   vi.spyOn(Date, 'now').mockImplementation(() => now);
+  // At the ports Tailscale would take, nothing answers, whatever runs on this computer.
+  const { connect } = net;
+  vi.spyOn(net, 'connect').mockImplementation(((to: net.TcpNetConnectOpts) => {
+    if (![443, 8443, 8444].includes(to.port)) return connect(to);
+    const socket = new net.Socket();
+    setImmediate(() => socket.destroy(new Error('Nothing answers there.')));
+    return socket;
+  }) as typeof net.connect);
   fs.writeFileSync(at('asked'), '');
   const unlessHeld = `while [ -e '${at('hold')}' ]; do sleep 0.02; done;`;
   // Stands in for the `tailscale` command.
@@ -139,6 +163,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await made?.app.close();
   made = null;
   vi.restoreAllMocks();
@@ -1024,10 +1049,16 @@ describe('The address a phone can open', () => {
     ['another program answers at one path of it', () => tailnet({ serve: {
       TCP: { 443: { HTTPS: true } }, Web: { [`${NAME}:443`]: { Handlers: { '/api': { Proxy: 'http://127.0.0.1:3000' } } } } } }),
       { problem: 'forward', command: 'tailscale serve --bg --https=8443 8471' }],
-    ['one path of an address open to the internet leads here', () => tailnet({ serve: {
-      TCP: { 443: { HTTPS: true } }, AllowFunnel: { [`${NAME}:443`]: true },
-      Web: { [`${NAME}:443`]: { Handlers: { '/inbox': { Proxy: `http://127.0.0.1:${PORT}` } } } } } }),
+    ['one path of an address leads here', () => tailnet({ serve: atPath('/inbox') }),
       { problem: 'forward', command: 'tailscale serve --bg --https=8443 8471' }],
+    ['one path of an address open to the internet leads here', () => tailnet({ serve: { ...atPath('/inbox'), ...FUNNEL } }),
+      { problem: 'private', command: 'tailscale funnel --https=443 --set-path=/inbox off' }],
+    ['such a path is one that a terminal would cut', () => tailnet({ serve: { ...atPath("/dana's inbox"), ...FUNNEL } }),
+      { problem: 'private', command: `tailscale funnel --https=443 --set-path='/dana'\\''s inbox' off` }],
+    ['one path is open to the internet beside a private address', () => tailnet({ serve: { ...besidePrivate(atPath('/inbox')), ...FUNNEL } }),
+      { problem: 'private', command: 'tailscale funnel --https=443 --set-path=/inbox off' }],
+    ['one address is open to the internet beside a private one', () => tailnet({ serve: { ...besidePrivate(leadsTo(PORT)), ...FUNNEL } }),
+      { problem: 'private', command: 'tailscale serve --bg 8471' }],
     ['it leads here over plain http only', () => tailnet({ serve: { ...leadsTo(PORT, NAME, 80), TCP: { 80: { HTTP: true } } } }),
       { problem: 'forward', command: 'tailscale serve --bg 8471' }],
     ['it opens this copy to the internet', () => tailnet({ serve: { ...leadsTo(PORT), AllowFunnel: { [`${NAME}:443`]: true } } }),
@@ -1106,9 +1137,15 @@ describe('The address a phone can open', () => {
     expect((await app().inject({ method: 'PATCH', url: '/api/onboarding/state', headers: { ...via('100.64.0.2', next), origin: `https://${NAME}` }, payload: {} })).statusCode).toBe(403);
   });
 
-  it('never answers by itself to an address that is open to the internet', async () => {
-    tailnet({ serve: { ...leadsTo(PORT), AllowFunnel: { [`${NAME}:443`]: true } } });
+  it.each([
+    ['an address', leadsTo(PORT)], ['a path', atPath('/inbox')],
+    ['an address beside a private one', besidePrivate(leadsTo(PORT))], ['a path beside a private address', besidePrivate(atPath('/inbox'))],
+  ])('never answers by itself where %s is open to the internet', async (_what, serve) => {
+    tailnet({ serve: { ...serve, ...FUNNEL } });
     await start();
+    expect(await opens(OWNERS_PHONE)).toBe(403);
+    // Not after somebody looked for a way in for a phone either.
+    await code();
     expect(await opens(OWNERS_PHONE)).toBe(403);
   });
 
@@ -1168,8 +1205,20 @@ describe('One press has Tailscale lead an address here', () => {
     expect(ran()).toEqual([]);
   });
 
+  /** The program that the command starts, when the command is only a script around it. */
+  const program = async () => {
+    for (;;) {
+      const pid = fs.existsSync(at('pid')) ? Number(fs.readFileSync(at('pid'), 'utf8')) : 0;
+      if (pid) return pid;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  const ends = (pid: number) => waitFor(async () => { try { process.kill(pid, 0); return false; } catch { return true; } });
+  const HANGS = 'sleep 60 & echo $! > "$(dirname "$0")/pid"';
+
   it.each<[string, () => void]>([
-    ['is open to the internet', () => tailnet({ serve: { ...leadsTo(PORT), AllowFunnel: { [`${NAME}:443`]: true } } })],
+    ['is open to the internet', () => tailnet({ serve: { ...leadsTo(PORT), ...FUNNEL } })],
+    ['is open to the internet at one path', () => tailnet({ serve: { ...atPath('/inbox'), ...FUNNEL } })],
     ['is there already', () => tailnet()],
     ['cannot work while Tailscale is signed out', () => tailnet({ state: 'NeedsLogin' })],
     ['cannot work without Tailscale', () => fs.rmSync(at('tailscale'))],
@@ -1212,27 +1261,68 @@ ${DOES_IT}`);
     await waitFor(async () => (await code()).code !== null);
   });
 
-  it('shows that page also when the command does not wait for it, and offers the press again', async () => {
+  it.each([['well', 0], ['with an error', 1]])('shows that page also when the command ends %s at once, and offers the press again', async (_how, exit) => {
     tailnet({ serve: {} });
-    serveDoes(`printf '\\nTo enable, visit:\\n\\n         ${ALLOW}\\n\\n'`);
+    serveDoes(`printf '\\nTo enable, visit:\\n\\n         ${ALLOW}\\n\\n'; exit ${exit}`);
     await start();
     expect((await press()).missing).toMatchObject({ allowAt: ALLOW });
     await waitFor(async () => (await code()).missing?.allowAt === undefined);
+    // That https has to be allowed is no refusal.
+    expect((await code()).missing).toEqual({ problem: 'forward', command: 'tailscale serve --bg 8471' });
     serveDoes(DOES_IT);
     expect((await press()).code?.address).toBe(`https://${NAME}`);
   });
 
   it('says in Tailscale\'s own words why it refused, and which command an administrator has to run', async () => {
     tailnet({ serve: {} });
-    serveDoes(`printf "Access denied: serve config denied\\n\\nUse 'sudo tailscale serve --bg 8471'.\\nTo not require root, use 'sudo tailscale set --operator=\\$USER' once.\\n" >&2
-exit 1`);
+    serveDoes(DENIES);
     await start();
-    expect((await press()).missing).toEqual({
-      problem: 'forward', command: 'sudo tailscale serve --bg 8471',
-      refused: "Access denied: serve config denied. Use 'sudo tailscale serve --bg 8471'. To not require root, use 'sudo tailscale set --operator=$USER' once.",
-    });
+    expect((await press()).missing).toEqual(DENIED);
     serveDoes('printf "error: \\033[31mport 443 is in use\\033[0m\\n" >&2; exit 1');
     expect((await press()).missing).toMatchObject({ command: 'tailscale serve --bg 8471', refused: 'port 443 is in use.' });
+  });
+
+  it('says so also when it refuses after somebody allowed https, until the next press', async () => {
+    tailnet({ serve: {} });
+    serveDoes(`printf '\\nServe is not enabled on your tailnet.\\nTo enable, visit:\\n\\n         ${ALLOW}\\n\\n'
+while [ ! -e "$(dirname "$0")/allowed" ]; do sleep 0.05; done
+echo Success.
+${DENIES}`);
+    await start();
+    expect((await press()).missing).toMatchObject({ allowAt: ALLOW });
+    fs.writeFileSync(at('allowed'), '');
+    await waitFor(async () => (await code()).missing?.allowAt === undefined);
+    expect((await code()).missing).toEqual(DENIED);
+    expect((await code()).missing).toEqual(DENIED);
+    serveDoes(DOES_IT);
+    expect((await press()).code?.address).toBe(`https://${NAME}`);
+  });
+
+  it('forgets why it refused once an address leads here', async () => {
+    tailnet({ serve: {} });
+    serveDoes(DENIES);
+    await start();
+    await press();
+    // Somebody ran the command as an administrator, and took the address away again another day.
+    tailnet();
+    expect((await code()).code?.address).toBe(`https://${NAME}`);
+    tailnet({ serve: {} });
+    expect((await code()).missing).toEqual({ problem: 'forward', command: 'tailscale serve --bg 8471' });
+  });
+
+  it('answers a press when the command hangs, ends all of it, and takes the next press', async () => {
+    tailnet({ serve: {} });
+    serveDoes(`${HANGS}; wait`);
+    await start();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pressed = press();
+    const pid = await program();
+    vi.advanceTimersByTime(15_000);
+    expect((await pressed).missing).toEqual({ problem: 'forward', command: 'tailscale serve --bg 8471', refused: '' });
+    vi.useRealTimers();
+    await ends(pid);
+    serveDoes(DOES_IT);
+    expect((await press()).code?.address).toBe(`https://${NAME}`);
   });
 
   it('says so when the command ends well and leads nothing here', async () => {
@@ -1264,15 +1354,15 @@ exit 1`);
     expect(await pressed).toEqual({ address: `https://${NAME}` });
   });
 
-  it('ends a command that still waits when Dusk stops', async () => {
+  it('ends all of a command that still waits when Dusk stops', async () => {
     tailnet({ serve: {} });
-    serveDoes(`echo $$ > "$(dirname "$0")/pid"; printf '         ${ALLOW}\\n'; while :; do sleep 0.05; done`);
+    serveDoes(`${HANGS}; printf '         ${ALLOW}\\n'; wait`);
     await start();
-    await press();
-    const pid = Number(fs.readFileSync(at('pid'), 'utf8'));
+    expect((await press()).missing).toMatchObject({ allowAt: ALLOW });
+    const pid = await program();
     await made!.app.close();
     made = null;
-    await waitFor(async () => { try { process.kill(pid, 0); return false; } catch { return true; } });
+    await ends(pid);
   });
 });
 
@@ -1292,12 +1382,16 @@ describe('A port that something else uses', () => {
     expect(await ask([443])).toMatchObject({ state: 'served' });
   });
 
-  it('is found by asking there, at this computer\'s own addresses only', async () => {
+  it('is found by asking there, and at 127.0.0.1 where Tailscale runs without a network interface', async () => {
     const server = net.createServer().listen(0, '127.0.0.1');
     await once(server, 'listening');
     const { port } = server.address() as net.AddressInfo;
     expect(await answersAt(port, ['127.0.0.1'])).toBe(true);
-    expect(await answersAt(port, ['192.0.2.1'])).toBe(false);
+    // No interface holds these, so Tailscale leads them to 127.0.0.1.
+    expect(await answersAt(port, ['192.0.2.1', '2001:db8::1'])).toBe(true);
+    const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue({ tailscale0: [{ address: '127.0.0.2' } as os.NetworkInterfaceInfo] });
+    expect(await answersAt(port, ['127.0.0.2'])).toBe(false);
+    interfaces.mockRestore();
     server.close();
     await once(server, 'close');
     expect(await answersAt(port, ['127.0.0.1'])).toBe(false);

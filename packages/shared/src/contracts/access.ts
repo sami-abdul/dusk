@@ -99,7 +99,7 @@ export interface PhoneCodeResponse {
     command: string | null;
     /** The page of Tailscale's where somebody has to allow https first. */
     allowAt?: string;
-    /** Why Tailscale did not lead an address here, in its own words. Empty when it gave none. */
+    /** Why Tailscale did not lead an address here at the last press, in its own words. Empty when it gave none. */
     refused?: string;
   } | null;
 }
