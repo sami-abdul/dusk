@@ -195,6 +195,8 @@ export class T3HostAdapter {
       await look(route, signal);
       this.scopes.set(route.kind, await verifySession(this.address(route), store.session(host, route.kind), signal));
     }, () => this.reconcile(), undefined, look);
+    this.manager.connection = (route) => route === this.selected && this.client?.open
+      ? { heard: this.client.heard, loading: this.client.loading } : undefined;
   }
 
   /** Notes what the server said about itself. A server that starts offering peer links is asked at once. */
@@ -330,7 +332,7 @@ export class T3HostAdapter {
     if (this.stopped || !this.host.enabled || this.here) return;
     await Promise.all(routeOrder.map(async (kind) => {
       const route = this.host.routes.find((r) => r.kind === kind);
-      if (route && route.health !== 'offline') return;
+      if (route && !this.replaceable(route)) return;
       for (const to of this.addresses()) {
         if (to.kind !== kind || to.origin === route?.origin) continue;
         const wait = kind === 't3_connect' && this.host.activeRoute ? TRY_CONNECT_AGAIN_MS : TRY_AGAIN_MS;
@@ -346,10 +348,18 @@ export class T3HostAdapter {
     }));
   }
 
+  /** T3 has taken a connection, and the machine's thread list is on its way. */
+  get loading() { return this.client?.loading ?? false; }
+
+  /** Whether another address may take a route's place. Not once T3 has taken a new connection on it, whose list would start over. */
+  private replaceable(route: Route) {
+    return route.health === 'offline' && !(route === this.selected && this.client?.open);
+  }
+
   /** Makes an address that answered as this machine its route of that kind, and checks it. */
   private async adopt(to: Target): Promise<boolean> {
     const prior = this.host.routes.find((r) => r.kind === to.kind);
-    if (this.stopped || !this.host.enabled || (prior && prior.health !== 'offline')) return true;
+    if (this.stopped || !this.host.enabled || (prior && !this.replaceable(prior))) return true;
     const session = this.session();
     if (!session) return false;
     const before = this.host.routes;
@@ -442,8 +452,10 @@ export class T3HostAdapter {
   get status(): HostStatus {
     if (!this.host.enabled) return 'disabled';
     if (this.connected) return 'online';
-    if (!this.host.activeRoute && this.host.routes.some((r) => r.health === 'unauthorized')) return 'sign_in';
+    // An open connection says that T3 takes the pairing, whatever it said on another route.
+    if (!this.client?.open && !this.host.activeRoute && this.host.routes.some((r) => r.health === 'unauthorized')) return 'sign_in';
     if ((!this.host.activeRoute || this.selected?.mode === 'compatibility') && this.compatible()) return 'compatibility';
+    if (this.client?.arriving) return 'connecting';
     return this.lost || (!this.host.activeRoute && this.host.routes.every((r) => r.health !== 'unknown'))
       ? 'degraded' : 'connecting';
   }
@@ -505,7 +517,9 @@ export class T3HostAdapter {
     this.shareSession();
     const next = this.active;
     // A client that lost its connection waits longer each time. Once its route answers again, a new one starts now.
-    if (next && next === this.selected && !this.connected && this.lostAt !== null && Date.now() - this.lostAt > LOST_MS) this.disconnect();
+    // Not while T3 has taken the next one already, which would start its list over.
+    if (next && next === this.selected && !this.connected && !this.client?.open && this.lostAt !== null &&
+        Date.now() - this.lostAt > LOST_MS) this.disconnect();
     // A single dropped socket retries with jitter. A healthy alternative takes over immediately.
     const retrying = !next && !this.connected && this.host.enabled && this.selected?.health === 'offline' && this.client;
     if (this.selected !== next && !retrying) {
