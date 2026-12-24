@@ -1,0 +1,13 @@
+/** Runtime schemas for `page-alerts.ts`. */
+
+import { z } from 'zod';
+import { PAGE_SOUNDS, type PageAlert, type PageAlertAnswer } from './page-alerts.js';
+
+export const pageAlertSchema = z.object({ id: z.string(), cardIds: z.array(z.string()) }) satisfies z.ZodType<PageAlert>;
+
+export const pageAlertAnswerSchema = z.object({
+  id: z.string().min(1).max(100),
+  browser: z.string().min(1).max(2000),
+  inUse: z.boolean(),
+  sound: z.enum(PAGE_SOUNDS),
+}) satisfies z.ZodType<PageAlertAnswer>;

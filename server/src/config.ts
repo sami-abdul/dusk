@@ -525,6 +525,10 @@ export interface ThreadOrigin {
   byCommand?: boolean;
 }
 
+/** Whether the person opened a thread, in T3 or with its command. A scheduled task of theirs opens one in their name each time, and nobody was there. */
+export const isOpenedByPerson = ({ id, createdBy, byCommand }: Pick<ThreadOrigin, 'id' | 'createdBy' | 'byCommand'>): boolean =>
+  (createdBy === 'user' && !id.startsWith('thread:project:')) || Boolean(byCommand);
+
 /**
  * Whose a thread is, or null for one that never shows: a fork, one in which an agent works for another thread, the old
  * copy of one that moved to another machine, or one with an excluded title.
@@ -544,9 +548,7 @@ export function threadOwner(config: RuntimeConfig, thread: ThreadOrigin): 'perso
   if (thread.handoff?.state === 'departed') return null;
   if (NON_ROOT_THREAD_PREFIXES.some((prefix) => thread.id.startsWith(prefix))) return null;
   if (isExcludedThreadTitle(config, thread.title) || isMetaThreadTitle(config, thread.title)) return null;
-  // A person's scheduled task opens a thread in their name each time. Nobody was there.
-  const opened = thread.createdBy === 'user' && !thread.id.startsWith('thread:project:');
-  return opened || thread.byCommand || thread.latestUserAuthoredMessageAt ? 'person' : 'agent';
+  return isOpenedByPerson(thread) || thread.latestUserAuthoredMessageAt ? 'person' : 'agent';
 }
 
 /** A thread that is the person's. Only these raise cards for what an agent writes. */
