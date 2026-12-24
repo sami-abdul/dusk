@@ -1634,8 +1634,11 @@ export async function createApp(opts?: {
     error: `This card closed with what you wrote: “${closedByWords(card)!.words.slice(0, 80)}”. Look at it again before you send this.`,
     dispatchFailedBeforeDelivery: true,
   });
-  /** When the person pressed, by this computer's clock. Read as soon as a request is there, since what follows takes its time. */
-  const pressedAt = ({ waitedMs = 0 }: { waitedMs?: number }) => Date.now() - waitedMs;
+  /**
+   * When the person pressed, by this computer's clock. Read as soon as a request is there, since what follows takes its time.
+   * An age of more than a year comes from a clock that stood wrong.
+   */
+  const pressedAt = ({ waitedMs = 0 }: { waitedMs?: number }) => Date.now() - Math.min(waitedMs, 366 * 24 * 60 * 60_000);
   /** How long an answer goes out whatever the person wrote meanwhile, because its page may not have shown that yet. */
   const PRESS_IS_NEW_MS = 60_000;
   /** What a slow line can add to the age of an answer. Two answers of one page keep their order by themselves. */
@@ -1711,11 +1714,12 @@ export async function createApp(opts?: {
    * Sends an answer to a card of a paired link, over that link alone and under our own ID, so T3 has it once
    * however often it goes out. `leavesOpen`: its ask still waits after it. `bare`: it approves or takes a default,
    * or its words do not say what they answer. `alike`: how another window may have worded it, which has an ID of its own.
+   * `late`: why it comes too late, asked again right before it goes out.
    * Returns when it first went out and what T3 calls it, or null once `reply` says why it did not.
    */
-  async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, words, leavesOpen, bare, alike = [] }: {
+  async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, words, leavesOpen, bare, alike = [], late }: {
     card: InboxCard; source: LinkedSource; attempt: Attempt; ids: ReplyIds;
-    earlier: { sent: SentReply | null } | null; words: string; leavesOpen: boolean; bare: boolean; alike?: string[];
+    earlier: { sent: SentReply | null } | null; words: string; leavesOpen: boolean; bare: boolean; alike?: string[]; late?: () => string | null;
   }): Promise<{ sentAt: string; messageId: string } | null> {
     const more = isClosedByWords(card);
     const fail = (error: HostError) => {
@@ -1733,7 +1737,7 @@ export async function createApp(opts?: {
     if (!earlier) unclearTries.delete(req);
     let messageId: string;
     try {
-      messageId = await environments.answer(source, words, ids, { bare, alike, more });
+      messageId = await environments.answer(source, words, ids, { bare, alike, more, late });
       // Another window sent the same words, and the record of that message says all there is to say, unless T3
       // may still write an earlier try of this one.
       if (messageId !== ids.messageId && !earlier) store.deleteDispatchedReply(record.id);
@@ -2650,7 +2654,10 @@ export async function createApp(opts?: {
         const keptOpen = !isMore && (!closes || Boolean(words?.keepsOpen));
         const answer = body.confirmSent ? { words: finalMessage, bare: finalMessage === unquotedMessage } : linkedAnswer(card, finalMessage);
         finalMessage = answer.words;
-        const sent = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, ...answer, leavesOpen: keptOpen || isMore });
+        const sent = await sendOverLink(req, reply, {
+          card, source, attempt, ids, earlier, ...answer, leavesOpen: keptOpen || isMore,
+          late: () => (body.confirmSent ? null : overtaken(card, body, pressMs, { presses: true })?.error ?? null),
+        });
         if (!sent) return reply;
         const shown = keptOpen || isMore ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sent.sentAt);
         words?.sent(sent.messageId, sent.sentAt);
@@ -3171,6 +3178,7 @@ export async function createApp(opts?: {
         const sent = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, words, alike, leavesOpen: !composed.allResolved,
           bare: bare || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default' || choice === 'offered'),
+          late: () => overtaken(card, body, pressMs, { presses: false })?.error ?? null,
         });
         if (!sent) return reply;
         ({ sentAt, messageId } = sent);
