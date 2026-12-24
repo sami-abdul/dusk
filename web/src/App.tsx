@@ -27,7 +27,7 @@ import { SignInPage } from '@/components/access/SignInPage';
 import { AwayStrip } from '@/components/away/AwayStrip';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
-import { commsLayout, hasTwoColumns } from '@/components/comms/useCommsLayout';
+import type { CommsJump } from '@/components/comms/useAskedConversation';
 import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
@@ -55,6 +55,7 @@ import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
+import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
 import { openThread } from '@/lib/environments-api';
@@ -68,10 +69,10 @@ import {
 import { FluidProvider } from '@/lib/fluid-provider';
 import { newestState, noteState } from '@/lib/known-state';
 import {
-  addressOf, commsFromLocation, sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
+  addressOf, commsFromLocation, sectionFromLocation, viewFromLocation, withoutParams, type CommsPlace, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
-import { decisionDigitsClaimed } from '@/lib/key-scope';
+import { decisionDigitsClaimed, isOverlayTarget, isTypingTarget } from '@/lib/key-scope';
 import { useNewestPage } from '@/lib/newest-page';
 import {
   ensureShortcutGuardInstalled,
@@ -333,12 +334,14 @@ export function App() {
     const href = withoutParams(window.location.href, ['card']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, [jumpRequest]);
-  const [selectedCommsId, setSelectedCommsId] = useState<string | null>(() => commsFromLocation(window.location.search));
-  // With room for one column the list is in front of a conversation unless somebody asks for that one.
-  const [commsJumpRequest, setCommsJumpRequest] = useState<{ commsId: string; nonce: number } | null>(() =>
-    selectedCommsId && !hasTwoColumns(commsLayout()) ? { commsId: selectedCommsId, nonce: 1 } : null
+  const [linkedComms] = useState(() => commsFromLocation(window.location.search));
+  const [selectedCommsId, setSelectedCommsId] = useState(linkedComms.itemId);
+  const [commsJumpRequest, setCommsJumpRequest] = useState<CommsJump | null>(() =>
+    linkedComms.itemId ? { commsId: linkedComms.itemId, tab: linkedComms.tab, nonce: 1 } : null
   );
-  const [commsListInFront, setCommsListInFront] = useState(false);
+  /** What Comms shows, for a page that is loaded anew. At first it is what the link names. */
+  const commsPlace = useRef(linkedComms);
+  const noteCommsPlace = useCallback((place: CommsPlace) => { commsPlace.current = place; }, []);
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
   // On a phone an open card or conversation lies over the top bar and the tab bar
@@ -699,7 +702,7 @@ export function App() {
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
   }, []);
 
-  // Global shortcuts: Cmd+K palette, ? shortcuts guide, and 1-5 view switching outside inputs
+  // Global shortcuts outside inputs: Cmd+K palette, ? shortcuts guide, Z undo, and 1-5 view switching
   useEffect(() => {
     ensureShortcutGuardInstalled();
     const onKey = (e: KeyboardEvent) => {
@@ -713,7 +716,9 @@ export function App() {
         setPaletteOpen((v) => !v);
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // Undo works with and without the modifier it has in other apps.
+      const undo = e.key.toLowerCase() === 'z' && !e.altKey && !e.shiftKey;
+      if (!undo && (e.metaKey || e.ctrlKey || e.altKey)) return;
       if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       const target = e.target as HTMLElement | null;
       const inEditable = Boolean(
@@ -729,8 +734,12 @@ export function App() {
         return;
       }
       if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || modalDialogOpen()) return;
+      if (isOverlayTarget(target) || target?.closest('[role="slider"]')) return;
+      if (undo) {
+        if (e.repeat || takeBackLast(view === 'inbox')) e.preventDefault();
+        return;
+      }
       if ((view === 'inbox' && inboxBusy) || (view === 'comms' && commsBusy)) return;
-      if (target?.closest('[role="dialog"], [role="slider"]')) return;
       // On a card with several open decisions the digits pick a decision, not a view.
       if (view === 'inbox' && decisionDigitsClaimed()) return;
       if (e.key === '1') {
@@ -794,6 +803,20 @@ export function App() {
     },
     [snapshot, workspaceFilter]
   );
+
+  const openFromNotice = useCallback((cardId: string) => {
+    // A press in a notice leaves the focus where it was, for example in the reply of the card that goes
+    // now. The keys would then wait for the rest of a sentence that nobody is writing.
+    const field = document.activeElement;
+    if (isTypingTarget(field)) (field as HTMLElement).blur();
+    handleJumpToCard(cardId);
+  }, [handleJumpToCard]);
+
+  // Undo opens the card it brings back, but never at the cost of a selection, a file that waits to be
+  // sent or another screen. The notice names the card, and a press on the name opens it from anywhere.
+  useEffect(() => openCardsWith((cardId) => {
+    if (view === 'inbox' && !inboxBusy) openFromNotice(cardId);
+  }), [view, inboxBusy, openFromNotice]);
 
   const handleJumpToThread = useCallback(
     (ws: Workstream) => {
@@ -864,13 +887,17 @@ export function App() {
 
   const isDesktop = useIsDesktop();
   const phone = usePhoneLayout();
-  const takeNewest = useNewestPage(inboxBusy || commsBusy, addressOf(view, shownSection, commsListInFront ? null : selectedCommsId));
+  const takeNewest = useNewestPage(inboxBusy || commsBusy, authRequired, () =>
+    addressOf(window.location.search, view, shownSection, commsPlace.current)
+  );
   const [sidebarFoot, sidebarFootHeight] = useElementHeight();
   const [notice, noticeHeight] = useElementHeight();
   // What a pile of notices takes up once a person opens it: 54 px for its two buttons, and 34 px of
   // edges and gap with each notice.
   const windowHeight = useSyncExternalStore(onResize, () => window.innerHeight);
   const noticesThatFit = Math.floor((windowHeight - sidebarFootHeight - 54) / (noticeHeight + 34));
+  const noticesAtOnce = phone ? 3 : Math.min(3, Math.max(1, noticesThatFit));
+  useEffect(() => noticesWithRoom(noticesAtOnce), [noticesAtOnce]);
   const touch = useFinger();
   const NAV_ITEMS: {
     id: ViewId;
@@ -970,9 +997,9 @@ export function App() {
             // own rule for a popover would hold them at the top. The sidebar is as wide with a larger
             // font, so they are too.
             className={phone ? undefined : 'top-auto! start-[10px]! w-[216px]!'}
-            maxVisible={phone ? undefined : Math.min(3, Math.max(1, noticesThatFit))}
+            maxVisible={noticesAtOnce}
             frontRef={notice}
-            onJumpToCard={handleJumpToCard}
+            onJumpToCard={openFromNotice}
             openCardId={view === 'inbox' && cardShown ? selectedCardId : null}
           />
         )}
@@ -1214,6 +1241,7 @@ export function App() {
                     snapshot={snapshot}
                     workspaceFilter={workspaceFilter}
                     selectedId={selectedCommsId}
+                    initialTab={commsPlace.current.tab}
                     jumpRequest={commsJumpRequest}
                     onJumpHandled={() => setCommsJumpRequest(null)}
                     onSelectId={setSelectedCommsId}
@@ -1227,7 +1255,7 @@ export function App() {
                     onOpenConnectors={() => openConnectors(null)}
                     onLeave={() => setView('inbox')}
                     onCover={setBarsCovered}
-                    onList={setCommsListInFront}
+                    onShown={noteCommsPlace}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1422,7 +1450,12 @@ export function App() {
                     ) : null
                   }
                 >
-                  <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+                  <ShortcutsModal
+                    open={shortcutsOpen}
+                    card={view === 'inbox' ? snapshot.cards.find(({ id }) => id === selectedCardId) : null}
+                    trackers={snapshot.trackers}
+                    onClose={() => setShortcutsOpen(false)}
+                  />
                 </Suspense>
               </ChunkErrorBoundary>
             )}

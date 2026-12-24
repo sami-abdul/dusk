@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FullDiskAccessHelp, WhatsAppChat, WhatsAppChatsResponse, WhatsAppMacState, WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { call, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { ApiError } from '@/lib/api';
+import { hasUnsentWork } from '@/lib/chunk-recovery';
 import type { RestartStep } from '@/lib/restart-api';
 import type { WhatsAppApi } from '@/lib/whatsapp-api';
 import { leftPicks, LOOK_EVERY_MS, RESTART_OFFER_MS, storedStep, useWhatsApp, type WhatsAppControl } from '../useWhatsApp';
@@ -67,7 +68,7 @@ beforeEach(() => {
   leftPicks.current = null;
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  win = stubWindow();
+  win = stubWindow({ sessionStorage: { length: 0 } });
   page = Object.assign(new EventTarget(), { hidden: false });
   vi.stubGlobal('document', page);
   vi.stubGlobal('localStorage', {
@@ -190,12 +191,16 @@ describe('what the person did stays', () => {
   it('keeps picks that are not saved for when the person comes back to the panel, and forgets saved ones', async () => {
     says = () => answer('ready', [dana, lee]);
     await show();
+    expect(hasUnsentWork()).toBe(false);
     await call(() => wa.pick({ allChats: false, chatIds: [dana.id] }));
     await unmountAll();
+    // They are in no storage, so the page does not load itself anew yet.
+    expect(hasUnsentWork()).toBe(true);
     await show();
     expect(wa.picks.chatIds).toEqual([dana.id]);
     expect(wa.unsaved).toBe(true);
     await call(() => wa.save());
+    expect(hasUnsentWork()).toBe(false);
     await unmountAll();
     selection = { allChats: false, chatIds: [lee.id] };
     await show();
