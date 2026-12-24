@@ -3,6 +3,8 @@
 - [x] 1.1 Say the one owner that all of a workstream is surely of, and nobody where a part of it is somebody else's
 - [x] 1.2 File such a workstream with the rest of its owner's, unless somebody filed it elsewhere
 - [x] 1.3 Call a group as the person writes it before their titles
+- [x] 1.4 Keep workstreams, loose threads and places of a known owner out of the group for the rest while that owner has a group
+- [x] 1.5 Read "Acme Command Centre" as a project in "Acme", whatever stands over it
 
 ## 2. What nobody can be named for
 

@@ -490,8 +490,10 @@ describe('groups', () => {
   it('have what a client has, and never leave it with the person\'s own, when the group that somebody filed it in is too small for the list', () => {
     expect(list(products({}, ['Gates', 'Fences'].map((title, i) => row('plane:planeProjects', title, 'Outside', [[`OUT-${i}`, 'Paint it']])))))
       .toEqual({ Fabrikam: ['Bells', 'Booking', 'Fences', 'Gates', 'Hinges', 'Locks', 'Wiki'], Personal: ['Lamps'] });
-    // A group that is not called like the client has their work too.
-    expect(groupsOf({ app: 'fabrikam-labs/app' }, ['Bells', 'Locks'].map((name) => thread('app', name, { made: 20, group: 'Autumn' })), ['fabrikam-labs/site'])).toEqual({ Autumn: ['Bells', 'Locks', 'Site'], Personal: ['Lamps'] });
+    // A group that has most of their work is theirs too, whatever it is called, unless it only says when.
+    const most = (group: string) => groupsOf({ app: 'fabrikam-labs/app' }, ['Bells', 'Locks'].map((name) => thread('app', name, { made: 20, group })), ['fabrikam-labs/site']);
+    expect(most('Autumn')).toEqual({ Autumn: ['Bells', 'Locks', 'Site'], Personal: ['Lamps'] });
+    expect(most('In progress')).toEqual({ 'In progress': ['Bells', 'Locks'], Personal: ['Lamps', 'Site'] });
   });
 
   /** A client with a short name, whose tracker has these projects too. */
@@ -506,16 +508,16 @@ describe('groups', () => {
   });
 
   it('have the loose threads of a client too, wherever its work stands', () => {
-    const given = facts({ machines: [machine('Studio', [project('app', 'app', 'fl-health/app'), project('wiki', 'wiki', 'fl-health/wiki'), project('all', 'fl-health', 'fl-health/fl-health'), project('shop', 'shop', 'contoso/shop')], [
-      ...titled('app', 'Fabrikam: Booking'), ...titled('wiki', 'Fabrikam: Wiki'), thread('all', 'Why is it so slow?', { id: 'loose' }), thread('all', 'Fl health HQ', { id: 'main' }), thread('shop', 'Lamps', { made: 20, pinned: true }),
+    const given = facts({ machines: [machine('Studio', [project('app', 'app', 'fl-care/app'), project('wiki', 'wiki', 'fl-care/wiki'), project('all', 'fl-care', 'fl-care/fl-care'), project('shop', 'shop', 'contoso/shop')], [
+      ...titled('app', 'Fabrikam: Booking'), ...titled('wiki', 'Fabrikam: Wiki'), thread('all', 'Why is it so slow?', { id: 'loose' }), thread('all', 'Fl care HQ', { id: 'main' }), thread('shop', 'Lamps', { made: 20, pinned: true }),
     ])] });
     const { groups, homes } = sortByRules(given);
     expect(groups.find(({ name }) => name === 'Fabrikam')!.threads.sort()).toEqual(['Studio:loose', 'Studio:main']);
-    expect(homes.get('repository:github.com/fl-health/fl-health')).toBe('found:fabrikam');
+    expect(homes.get('repository:github.com/fl-care/fl-care')).toBe('found:fabrikam');
   });
 
   it('are called as the person calls the client, also when the account has another name', () => {
-    expect(groupsOf({ app: 'fl-health/app', wiki: 'fl-health/wiki' }, [...titled('app', 'Fabrikam: Booking'), ...titled('wiki', 'Fabrikam: Wiki')], ['fl-health/doors', 'fl-health/keys', 'fl-health/site']))
+    expect(groupsOf({ app: 'fl-care/app', wiki: 'fl-care/wiki' }, [...titled('app', 'Fabrikam: Booking'), ...titled('wiki', 'Fabrikam: Wiki')], ['fl-care/doors', 'fl-care/keys', 'fl-care/site']))
       .toEqual({ Fabrikam: ['Booking', 'Doors', 'Keys', 'Site', 'Wiki'], Personal: ['Lamps'] });
   });
 

@@ -1,6 +1,6 @@
 import type { WorkPlacePart } from '../../types.js';
 import { DAY, gather, GONE_MS, mayHold, ownerOf, type Place, type Pull, type Task, type Thread, type Work, type WorkFacts } from './facts.js';
-import { Groups, type SortedGroup, type Speaker, type Votes } from './groups.js';
+import { Groups, likeness, type SortedGroup, type Speaker, type Votes } from './groups.js';
 import { groupNamed } from './named.js';
 import { after, headOf, inside, isFolder, isHead, isKind, isName, isPeriod, keyWords, nameKey, partsOf, says, shown, slugWords, spell, telling, withoutVerb } from './names.js';
 import { isOneOwner, Owners, saysWhen, type Things } from './owners.js';
@@ -125,7 +125,7 @@ class Sorter {
   private readonly unsure: Saying[] = [];
   private readonly heads = new Map<string, string[]>();
   private readonly groupOf = new Map<Piece, string>();
-  /** The groups of each known owner, the best first: those that are called like them, and then the ones that hold most of their work. */
+  /** The groups of each known owner, the best first: those that are called like them, and then the one that holds most of their work. */
   private groupsOf: ReadonlyMap<string, readonly string[]> = new Map();
   private readonly naming = new Map<Piece, Map<string, string[]>>();
   private byTask = new Map<string, Piece[]>();
@@ -200,9 +200,13 @@ class Sorter {
       const { area, name } = partsOf(title);
       if (area && !isKind(area) && isName(area) && !this.known.has(nameKey(area))) shared.set(area, (shared.get(area) ?? new Set()).add(nameKey(name)));
     }
-    // The shortest first, and then the one that more titles have, so that what a group is called does not hang on the order of the threads.
-    const areas = [...shared].filter(([, names]) => names.size > 1).sort(([a, its], [b, others]) => keyWords(a).length - keyWords(b).length || others.size - its.size || (a < b ? -1 : 1));
-    for (const [area, names] of areas) for (const name of names) hold(this.groups.add(area, { firm: true, said: true }), name);
+    // Of those that say one group the shortest is its name, and of two spellings the one that more titles have. Else it would hang on the order of the threads.
+    const areas = [...shared].filter(([, names]) => names.size > 1);
+    const best = [...areas].sort(([a, its], [b, others]) => keyWords(a).length - keyWords(b).length || others.size - its.size || (a < b ? -1 : 1)).map(([area]) => area);
+    for (const [area, names] of areas) {
+      const said = this.groups.named(area)?.made ? area : best.find((one) => likeness(keyWords(one), keyWords(area)))!;
+      for (const name of names) hold(this.groups.add(said, { firm: true, said: true }), name);
+    }
     // One that can be the person only counts for a group that something else speaks of.
     if (this.facts.me.isUnsure) takeOwners();
     this.aboutPlace.clear();
@@ -873,16 +877,15 @@ class Sorter {
     const byOwner = [...Map.groupBy(this.pieces, (piece) => this.owners.ownerOf(piece))].flatMap(([owner, pieces]) => {
       if (owner === null) return [];
       const names = this.owners.namesOf(owner);
-      const held = [...Map.groupBy(pieces.flatMap(({ group }) => group ?? []), (key) => key)].map(([key, { length }]) => ({ key, length }))
-        .filter(({ key }) => !saysWhen(this.groups.all.get(key)!.name)).sort((a, b) => b.length - a.length || (a.key < b.key ? -1 : 1));
       // As long as nobody knows the person's own account, it can be this one, and their work has no group in common.
-      return [{ owner, pieces, names: names.map(keyWords), named: names.flatMap((name) => this.groups.named(name)?.key ?? []), held: this.facts.me.isUnsure ? [] : held }];
+      const [most] = this.facts.me.isUnsure ? [] : [...Map.groupBy(pieces, ({ group }) => group)]
+        .find(([key, { length }]) => key !== null && length > 1 && length * 2 > pieces.length && !saysWhen(this.groups.all.get(key)!.name)) ?? [];
+      return [{ owner, pieces, names: names.map(keyWords), groups: [...names.flatMap((name) => this.groups.named(name)?.key ?? []), ...(most ? [most] : [])] }];
     });
-    this.groupsOf = new Map(byOwner.map(({ owner, named, held }) => [owner, [...named, ...held.map(({ key }) => key)]]));
+    this.groupsOf = new Map(byOwner.map(({ owner, groups }) => [owner, groups]));
     // A word before one title is no client yet.
-    const isSeveral = byOwner.filter(({ owner, named }) => named.length > 0 || this.owners.isAccount(owner)).length > 1;
-    for (const { pieces, names, named, held: [most] } of byOwner) {
-      const home = named[0] ?? (most && most.length > 1 && most.length * 2 >= pieces.length ? most.key : undefined);
+    const isSeveral = byOwner.filter(({ owner, groups }) => groups.length > 0 || this.owners.isAccount(owner)).length > 1;
+    for (const { pieces, names, groups: [home] } of byOwner) {
       if (!home) continue;
       const isAway = ({ group: key, votes }: Piece) => {
         const group = this.groups.all.get(key ?? '');

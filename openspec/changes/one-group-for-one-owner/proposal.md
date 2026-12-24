@@ -5,6 +5,7 @@ Dusk knows whose most things are by now, and still put some workstreams of a cli
 ## What Changes
 
 - A workstream that is all of one known owner stands in the group of that owner. A group that the person made, that the settings file has, or that the tracker has over its projects stays as it is. Somebody who works for one client only keeps the groups that folders make.
+- While a client has a group in the list, nothing of theirs is with the person's own, also when it was filed in a group that is too small for the list.
 - A group is called as the person writes it before their titles, and not as an account is called.
 - What can be anybody's joins neither of two owners who have its name, also when the name has two words, when it goes on after that name, and when it is what several projects begin with.
 - A group of the settings file that is called like an account says whose the projects in it are. One task that was named by the way no longer does.
