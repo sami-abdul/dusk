@@ -2,6 +2,7 @@
   "name": "command-inbox-web",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite --port 8475 --host 127.0.0.1",

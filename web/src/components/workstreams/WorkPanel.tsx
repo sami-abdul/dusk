@@ -97,7 +97,6 @@ function WaitLine({ wait, beside, index, register, nowMs, children }: { wait: Wo
       mark={mine ? <Icon className="size-3.5 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-hidden /> : <WorkFace name={wait.on} beside={beside} small />}
       title={wait.text}
       says={mine ? briefWaitWords(wait, nowMs) : waitLineWords(wait, nowMs)}
-      saysTitle={fullMoment(wait.since)}
       bad={wait.kind === 'late'}
       out={{ label: wait.ref ?? '', href: safeHttpUrl(wait.url) ?? null }}
       index={index}

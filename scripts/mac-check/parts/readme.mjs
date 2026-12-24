@@ -18,6 +18,8 @@ export default async function run(report, { repo, out, home, temp }) {
   // The README fetches the newest version of main. This is about the pushed commit.
   const commit = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const list = (folder) => (fs.existsSync(folder) ? fs.readdirSync(folder) : []);
+  // Where pnpm puts what it fetches unless it is told another folder.
+  const packages = ['Library/pnpm', 'Library/Caches/pnpm'].filter((name) => !fs.existsSync(path.join(home, name)));
   let terminal;
   let windows = 0;
 
@@ -168,7 +170,8 @@ export default async function run(report, { repo, out, home, temp }) {
     const said = await typeBlock(others, 2);
     check(!(await answers()) && job() === null, `It still runs.\n${said}`);
     const left = [
-      ...['dusk', '.config/command-inbox'].filter((name) => fs.existsSync(path.join(home, name))),
+      ...['dusk', '.config/command-inbox', ...packages].filter((name) => fs.existsSync(path.join(home, name))),
+      ...list(path.join(home, '.npm/_npx')).map((name) => `.npm/_npx/${name}/node_modules/pnpm`).filter((name) => fs.existsSync(path.join(home, name))),
       ...['Library/LaunchAgents', 'Library/Logs'].flatMap((folder) => list(path.join(home, folder)).filter((name) => name.includes('command-inbox'))),
     ];
     check(left.length === 0, `This is still there: ${left.join(', ')}\n${said}`);

@@ -24,9 +24,9 @@ A press on a row SHALL choose it and show in the panel what needs the person the
 - **THEN** the next workstream is chosen and the panel is about it, Enter shows what needs the person there, → unfolds its tasks and ← folds them
 
 ### Requirement: The Panel About A Workstream
-Beside the list a panel SHALL show the chosen workstream in parts, with a switch at its top: what needs the person, its pull requests, and what it is about. The first two SHALL have their number beside them. A part SHALL be in the switch only while something is in it, and the panel SHALL open on the first one. When the last thing that needed the person is gone, the panel SHALL say so and show the next part.
+Beside the list a panel SHALL show the chosen workstream in parts, with a switch at its top: what needs the person, its pull requests, and what it is about. The first two SHALL have their number beside them. A part SHALL be in the switch only while something is in it, and the panel SHALL open on the first one. While a context that the person typed is not saved, it SHALL open on what the work is about. When the last thing that needed the person is gone, the panel SHALL say so and show the next part.
 
-What needs the person SHALL be the open questions of its threads, as a number that leads to Needs you, then the reviews that wait on them and their late and due tasks, each in one line that opens it. The pull requests SHALL be all open ones, what needs something first: those that wait on the person, those that cannot go on, those that wait on others, and then the rest. Each SHALL say its title and number, how it stands, who reviews it, when it last moved and the task it is for, and SHALL open its page. What it is about SHALL be its context, where it stands, what waits on others with their names, the next step, and where it lives.
+What needs the person SHALL be the open questions of its threads, as a number that leads to Needs you, then the reviews that wait on them and their late and due tasks, each in one line that opens it. The pull requests SHALL be all open ones, what needs something first: those that wait on the person, those that cannot go on, those that wait on others, and then the rest. Each SHALL say its title and number, how it stands, who reviews it, when it last moved as far as a tool says that, and the task it is for, and SHALL open its page. Where the list has pull requests of several repositories, each SHALL name its own. What it is about SHALL be its context, where it stands, what waits on others with their names, the next step, and where it lives.
 
 Of a kind that has many entries the panel SHALL show the first few and a way to all of them, but every pull request SHALL be listed. From 1280 pixels the panel SHALL stand beside the list, and the person SHALL be able to pull its edge from 380 to 720 pixels, with the mouse or the arrow keys. The browser SHALL keep that width, and two presses on the edge SHALL bring the usual one back. Below 1280 pixels a press on a row, and a button, SHALL open the panel over the page. On a phone a press on a row SHALL open one page that begins with what needs the person and has the tasks with what the work is about, and the back gesture SHALL close it. A press on the name of a group SHALL show the group in the same panel: what it is about, and what belongs to none of its workstreams.
 
@@ -41,6 +41,10 @@ Of a kind that has many entries the panel SHALL show the first few and a way to 
 #### Scenario: Forty pull requests
 - **WHEN** the person presses the button of a workstream with forty open pull requests
 - **THEN** the panel lists all forty, those that wait on the person first, and the list beside it stays as it is
+
+#### Scenario: A context that was not saved
+- **WHEN** a context could not be saved, the person went on to another workstream, and now they open the first one again
+- **THEN** the panel opens on what the work is about, with what they typed in its field
 
 #### Scenario: A part of a shared project
 - **WHEN** a workstream holds those tasks of a project that start with "Prices:"

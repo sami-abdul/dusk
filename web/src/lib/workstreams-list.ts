@@ -1,6 +1,6 @@
 import { WORKSTREAM_STANDINGS } from '@dusk/shared';
 import type {
-  FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
+  FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
   WorkstreamsAnswer, WorkstreamStanding,
 } from './types';
 
@@ -66,6 +66,8 @@ export const countWork = (rows: readonly FoundWorkstream[]): Record<WorkTab, num
 /** Letters without their accents, so "cafe" finds "Cafés". */
 const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 export const searchWords = (query: string): string[] => plain(query).split(/\s+/).filter(Boolean);
+/** "harbor" and "studio" of "Harbor-Studio". */
+const wordsIn = (text: string) => plain(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 /** Whether every word stands in one of the texts. */
 const holds = (words: readonly string[], texts: readonly (string | null | undefined)[]) => {
   const all = texts.map((text) => plain(text ?? ''));
@@ -92,27 +94,29 @@ const pullFound = ({ number, title }: TrackerPullRequest): WorkFound => ({ kind:
 
 /** A search among the tasks and pull requests of one list. */
 export const tasksWith = (query: string, tasks: readonly FoundTask[]) => tasks.filter((task) => holds(searchWords(query), taskTexts(task)));
-export const pullsWith = (query: string, pulls: readonly TrackerPullRequest[]) => pulls.filter((pull) => holds(searchWords(query), pullTexts(pull)));
+export const pullsWith = (query: string, pulls: readonly FoundPullRequest[]) => pulls.filter((pull) => holds(searchWords(query), pullTexts(pull)));
 
 /** What a workstream holds beyond its row, once it is read. */
 export type WorkInside = Pick<FoundWorkstreamDetail, 'tasks' | 'pullRequests'> & Partial<Pick<FoundWorkstreamDetail, 'waits'>>;
 
 /** Null when the words stand nowhere in it. */
 function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[], inside: WorkInside | undefined): WorkHit | null {
-  if (words.length === 0) return { row, found: null };
+  if (holds(words, [row.name, groupName])) return { row, found: null };
   const seen = [row.name, groupName, row.status, row.next?.text, ...row.waitsOn];
+  // Somebody's name finds what they have to do there. The row says at most that it waits on them.
+  const waits = (inside?.waits ?? []).filter(({ on }) => on !== 'you');
+  const people = waits.map(({ on }) => on);
+  const beside = words.filter((word) => !holds([word], [...seen, ...people]));
+  const wait = waits.find(({ on, text, ref }) => words.some((word) => holds([word], [on])) && holds(beside, [text, ref]));
+  if (wait) return { row, found: { kind: wait.kind === 'review' ? 'pull_request' : 'task', ref: wait.ref, text: `${wait.on}: ${wait.text}` } };
   if (holds(words, seen)) return { row, found: null };
   const behind = [row.context, row.about, ...row.places.map(({ name }) => name)];
   const tasks = inside?.tasks ?? [];
   const pulls = inside?.pullRequests ?? [];
-  const waits = (inside?.waits ?? []).filter(({ on }) => on !== 'you');
-  if (!holds(words, [...seen, ...behind, ...waits.map(({ on }) => on), ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
+  if (!holds(words, [...seen, ...behind, ...people, ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
   // The thing that explains it best: one that holds every word the row does not show
   const missing = words.filter((word) => !holds([word], seen));
   if (row.context && holds(missing, [row.context])) return { row, found: { kind: 'context', ref: null, text: partWith(missing, row.context) } };
-  // Before the thing itself, because the row does not say who has something to do there
-  const wait = waits.find(({ on, text, ref }) => missing.some((word) => holds([word], [on])) && holds(missing, [on, text, ref]));
-  if (wait) return { row, found: { kind: wait.kind === 'review' ? 'pull_request' : 'task', ref: wait.ref, text: `${wait.on}: ${wait.text}` } };
   const task = tasks.find((one) => holds(missing, taskTexts(one)));
   if (task) return { row, found: taskFound(task) };
   const pull = pulls.find((one) => holds(missing, pullTexts(one)));
@@ -123,7 +127,7 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
 
 /** What a search finds among the work of a group that belongs to no workstream. Beside other words, those of the group's name need not stand in it. */
 function looseWith(words: readonly string[], groupName: string, inside: WorkInside | undefined): Pick<WorkSection, 'loose' | 'looseFound'> {
-  const ofName = searchWords(groupName);
+  const ofName = [...searchWords(groupName), ...wordsIn(groupName)];
   const own = words.filter((word) => !ofName.some((part) => part.startsWith(word)));
   const rest = (own.length > 0 ? own : words).join(' ');
   const tasks = tasksWith(rest, inside?.tasks ?? []);
@@ -207,7 +211,7 @@ export interface OtherWork {
 }
 
 /** Words that say which work it is. Short ones such as "and" say nothing. */
-const tellingWords = (name: string) => plain(name).split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 3);
+const tellingWords = (name: string) => wordsIn(name).filter((word) => word.length > 3);
 const alike = (a: string, b: string) => {
   const [one, other] = [plain(a), plain(b)];
   return one.includes(other) || other.includes(one) || tellingWords(a).some((word) => tellingWords(b).includes(word));
@@ -289,14 +293,14 @@ function pressing(task: FoundTask, today: string): number {
 export interface WorkContents {
   tasks: FoundTask[];
   done: FoundTask[];
-  pullRequests: TrackerPullRequest[];
+  pullRequests: FoundPullRequest[];
 }
 
 /** What a workstream or a group holds, sorted for reading. `newest` keeps the order of the server, which is by time. */
 export function contentsOf({ tasks, pullRequests }: WorkInside, today: string, order: 'pressing' | 'newest' = 'pressing'): WorkContents {
   const [open, done] = [tasks.filter(isOpenTask), tasks.filter((task) => !isOpenTask(task))];
   if (order === 'newest') return { tasks: open, done, pullRequests: [...pullRequests] };
-  const rank = (pull: TrackerPullRequest) => TURN_ORDER.indexOf(pullTurn(pull));
+  const rank = (pull: FoundPullRequest) => TURN_ORDER.indexOf(pullTurn(pull));
   return {
     tasks: open.sort((a, b) => pressing(a, today) - pressing(b, today)),
     done,

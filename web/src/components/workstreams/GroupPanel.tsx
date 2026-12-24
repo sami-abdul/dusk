@@ -8,9 +8,9 @@ import { Tabs } from '@/components/ui/tabs';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
 import { safeHttpUrl } from '@/lib/api';
 import { fullMoment, shortAge } from '@/lib/comms-words';
-import type { FoundTask, TrackerPullRequest, WorkGroup, WorkGroupDetail } from '@/lib/types';
-import { contentsOf, pillsInOrder, pullsWith, tasksWith } from '@/lib/workstreams-list';
-import { pillWords, taskState, todayKey, waitWords } from '@/lib/workstreams-words';
+import type { FoundPullRequest, FoundTask, WorkGroup, WorkGroupDetail } from '@/lib/types';
+import { contentsOf, pullsWith, tasksWith } from '@/lib/workstreams-list';
+import { pullWords, taskState, todayKey, waitWords } from '@/lib/workstreams-words';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { SearchField } from './SearchField';
 import { TaskMark } from './WorkMarks';
@@ -88,13 +88,13 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
   const [foundTasks, foundPulls] = [tasksWith(words, tasks), pullsWith(words, pulls)];
   const side = (both && picked) || (foundTasks.length > 0 || foundPulls.length === 0 && tasks.length > 0 ? 'tasks' : 'pulls');
   const tabSize = useTabSize();
-  const found: readonly (FoundTask | TrackerPullRequest)[] = few ? [...tasks, ...pulls] : side === 'tasks' ? foundTasks : foundPulls;
+  const found: readonly (FoundTask | FoundPullRequest)[] = few ? [...tasks, ...pulls] : side === 'tasks' ? foundTasks : foundPulls;
   const mine = (detail?.waits ?? []).filter(({ on }) => on === 'you');
   /** Everything in the group belongs to a workstream, and the line above says so. */
   const none = group.loose.tasks + group.loose.pullRequests === 0 && tasks.length + pulls.length === 0;
   let index = 0;
 
-  const line = (one: FoundTask | TrackerPullRequest) => {
+  const line = (one: FoundTask | FoundPullRequest) => {
     if ('issueKey' in one) {
       const state = taskState(one, nowMs);
       const who = one.mine ? 'You' : one.assigneeName;
@@ -121,7 +121,8 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
         icon={GitPullRequest}
         data-loose-pull={String(one.number)}
         text={one.title}
-        meta={[`${one.repository} #${one.number}`, ...pillsInOrder(one.pills).map(pillWords)].join(' · ')}
+        meta={`${one.repository} #${one.number} · ${pullWords(one, detail?.waits ?? [], nowMs)}`}
+        metaTitle={fullMoment(one.movedAt)}
         href={safeHttpUrl(one.url)}
       />
     );

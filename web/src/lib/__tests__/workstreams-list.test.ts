@@ -83,12 +83,16 @@ describe('a search', () => {
     expect(found('northwind/prices')).toEqual([['prices', 'northwind/prices']]);
   });
 
-  it('finds somebody who has something to do there, and says what, also where the row does not name them', () => {
+  it('finds somebody who has something to do there, and says what, whether the row names them or not', () => {
     const wait = { on: 'Theo', kind: 'review' as const, text: 'Checkout in one step', ref: '#214', since: null, url: null, about: null };
     const holds = (id: string) => (id === 'shop' ? { ...inside(id)!, waits: [{ ...wait, on: 'you' }, wait, { ...wait, kind: 'late' as const, text: 'Return policy page', ref: 'NW-131' }] } : undefined);
-    const by = (query: string) => list({ query, inside: holds }).flatMap(({ rows: hits }) => hits.map((hit) => hit.found));
-    expect(by('theo')).toEqual([{ kind: 'pull_request', ref: '#214', text: 'Theo: Checkout in one step' }]);
+    const by = (query: string, waitsOn: string[] = [], name = 'Online shop') => list({ query, inside: holds }, shownWork({ groups, workstreams: rows.map((one) => (one.id === 'shop' ? { ...one, waitsOn, name } : one)) }))
+      .flatMap(({ rows: hits }) => hits.map((hit) => hit.found));
+    const review = { kind: 'pull_request', ref: '#214', text: 'Theo: Checkout in one step' };
+    expect([by('theo'), by('theo', ['Theo']), by('theo shop', ['Theo', 'Mira']), by('mira theo', ['Theo', 'Mira'])]).toEqual([[review], [review], [review], [review]]);
     expect(by('policy theo')).toEqual([{ kind: 'task', ref: 'NW-131', text: 'Theo: Return policy page' }]);
+    // The name of the work says enough
+    expect(by('theo', [], 'Texts by Theo')).toEqual([null]);
     // The thing itself, once nobody is asked for
     expect(by('checkout')).toEqual([{ kind: 'pull_request', ref: '#214', text: 'Checkout in one step' }]);
   });
@@ -132,8 +136,9 @@ describe('a search', () => {
     expect(looseOf('harbor')).toEqual([]);
     // All of it went to workstreams since it was read
     expect(looseOf('sign', groups)).toEqual([]);
-    // Letters from the middle of the name are no word of it
+    // Letters from the middle of the name are no word of it, and a hyphen parts two of them
     expect([looseOf('tudi sign'), looseOf('stud sign')]).toEqual([[], [['HS-4', 'sign']]]);
+    expect(looseOf('studio sign', [groups[0], { ...big[1], name: 'Harbor-Studio' }])).toEqual([['HS-4', 'sign']]);
   });
 
   it('cuts a long text before the words that it was found by, whatever their accents', () => {

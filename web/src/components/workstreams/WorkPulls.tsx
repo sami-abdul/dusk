@@ -1,6 +1,7 @@
 import { ArrowUpRight } from 'lucide-react';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { safeHttpUrl } from '@/lib/api';
+import { whenCut } from '@/lib/cut-text';
 import type { FoundWorkstreamDetail } from '@/lib/types';
 import { contentsOf, pullTurn } from '@/lib/workstreams-list';
 import { pullWords, reviewersOf, todayKey } from '@/lib/workstreams-words';
@@ -42,6 +43,8 @@ export function WorkPulls({ workstream, detail, count, failed, onRetry, nowMs, b
   }
   const { pullRequests } = contentsOf(detail, todayKey(nowMs));
   const taskOf = (url: string) => detail.tasks.find(({ pullRequests }) => pullRequests.some((pull) => pull.url === url));
+  /** Two repositories can both have a #12. */
+  const several = new Set(pullRequests.map(({ repository }) => repository)).size > 1;
   return (
     <>
       {pullRequests.length === 0 && <p className="px-2 pt-3 text-[13px] leading-[19px] text-[var(--ink-tertiary)]">No pull request is open any more.</p>}
@@ -57,12 +60,16 @@ export function WorkPulls({ workstream, detail, count, failed, onRetry, nowMs, b
               <span className="work-line-mark"><PullMark turn={turn} name={people[0]} beside={beside} /></span>
               <div>
                 <div className="work-pull-top">
-                  {href ? <a className="work-line-name" href={href} {...tab} title={`${pull.repository} #${pull.number}`}>{pull.title}</a> : <span className="work-line-name">{pull.title}</span>}
-                  <span className="work-line-out">#{pull.number}{href && <ArrowUpRight strokeWidth={1.8} aria-hidden />}</span>
+                  {href ? <a className="work-line-name" href={href} {...tab} {...whenCut(pull.title)}>{pull.title}</a> : <span className="work-line-name" {...whenCut(pull.title)}>{pull.title}</span>}
+                  <span className="work-line-out">
+                    {several && <span className="work-pull-of">{pull.repository.split('/').at(-1)}</span>}
+                    #{pull.number}
+                    {href && <ArrowUpRight strokeWidth={1.8} aria-hidden />}
+                  </span>
                 </div>
                 <p className="work-line-says">
                   <b data-bad={turn === 'stuck' ? '' : undefined}>{`${pullWords(pull, detail.waits, nowMs)}${task ? '.' : ''}`}</b>
-                  {task && <> <span title={task.title}>For {task.issueKey}</span></>}
+                  {task && <> <span>For {task.issueKey}</span></>}
                 </p>
                 {wait && onOpenConversation && <RemindButton workstream={workstream} wait={wait} onOpen={onOpenConversation} small className="work-line-act" />}
               </div>

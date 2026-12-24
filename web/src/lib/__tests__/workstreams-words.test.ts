@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkstreamWait } from '@/lib/types';
 import {
-  briefWaitWords, dismissedWords, faceLetters, lookingWords, looseLine, movedWords, namesInShort, partWords, pillWords, pullWords, statusLine, taskState,
-  waitLineWords, waitWords,
+  briefWaitWords, dismissedWords, faceLetters, lookingWords, looseLine, movedWords, namesInShort, partWords, pullWords, statusLine, taskState, waitLineWords,
+  waitWords,
 } from '@/lib/workstreams-words';
 import { NOW, ago, pill, place, pull, row, task, waitsOn } from './work-builders';
 
@@ -68,18 +68,14 @@ describe('the words of a task and a pull request', () => {
     expect(taskState(task('A-1', 'x', { dueDate: '2026-12-22', stateGroup: 'completed', stateName: 'Done' }), NOW)).toEqual({ text: 'Done', tone: 'plain' });
   });
 
-  it('says who has to review in the words of the page', () => {
-    expect([pill('review_by_you'), waitsOn('Theo'), waitsOn('Theo', 'Mira'), waitsOn('Theo', 'Mira', 'Dana'), pill('ready_to_merge')].map(pillWords))
-      .toEqual(['Review by you', 'Waits on Theo', 'Waits on Theo and Mira', 'Waits on Theo and 2 others', 'Ready to merge']);
-  });
-
-  it('says how a pull request stands, whose turn it is first, by the names of the page', () => {
-    const own = pull(209, 'Gift cards', [waitsOn('theolindqvist'), pill('checks_failing'), pill('review_by_you')]);
+  it('says how a pull request stands, whose turn it is first, by the names of the page, and when it last moved', () => {
+    const own = { ...pull(209, 'Gift cards', [waitsOn('theolindqvist'), pill('checks_failing'), pill('review_by_you')]), movedAt: ago(72) };
     const wait = { kind: 'review' as const, text: own.title, ref: '#209', since: ago(72), url: own.url, about: null };
     expect(pullWords(own, [{ ...wait, on: 'you' }, { ...wait, on: 'Theo' }], NOW)).toBe("Waiting on your review, waiting on Theo's review, tests failing, last moved on Monday");
     // Nothing that waits says a name, so the one from GitHub has to do
-    expect(pullWords(own, [], NOW)).toBe("Waiting on your review, waiting on theolindqvist's review, tests failing");
+    expect(pullWords({ ...own, movedAt: null }, [], NOW)).toBe("Waiting on your review, waiting on theolindqvist's review, tests failing");
     expect(pullWords(pull(1, 'x', [waitsOn('Theo', 'Mira', 'Dana')]), [], NOW)).toBe('Waiting on reviews by Theo and 2 others');
+    expect(pullWords({ ...pull(1, 'x', []), movedAt: ago(2) }, [], NOW)).toBe('Open, last moved 2 hours ago');
     expect([[pill('ready_to_merge')], [pill('changes_requested'), pill('conflicts')], [pill('open')], []].map((pills) => pullWords(pull(1, 'x', pills), [], NOW)))
       .toEqual(['Ready to merge', 'Changes asked for, merge conflict', 'Open', 'Open']);
   });
