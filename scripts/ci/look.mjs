@@ -22,11 +22,15 @@ const [answerFile] = process.argv.slice(2);
 const { GITHUB_OUTPUT, GITHUB_REF_NAME, GITHUB_RUN_ID, GITHUB_SHA, GITHUB_STEP_SUMMARY, STATUS_NAME, STORE } = process.env;
 
 /** Each status has a workflow of the same name. */
-const runs = async (which) => (await read(`actions/workflows/${STATUS_NAME.split('/')[1]}.yml/runs?${which}`)).workflow_runs;
+const [product, workflow] = STATUS_NAME.split('/');
+const TESTS = `${product}/tests`;
+const runs = async (which) => (await read(`actions/workflows/${workflow}.yml/runs?${which}`)).workflow_runs;
 const short = (commit) => commit.slice(0, 7);
 
+/** Git says no with a 1. Anything above is a fault, such as a file it could not fetch, and no answer. */
 function git(...args) {
-  const { status, stdout } = spawnSync('git', args, { encoding: 'utf8' });
+  const { status, stdout, stderr, error } = spawnSync('git', args, { encoding: 'utf8' });
+  if (status !== 0 && status !== 1) throw new Error(`git ${args[0]} gave no answer: ${error?.message ?? stderr.trim().split('\n')[0]}`);
   return { ok: status === 0, said: stdout.trim() };
 }
 /** The id of everything a commit holds. Two commits with the same id hold the same files. */
@@ -44,6 +48,7 @@ async function judge() {
 }
 
 async function onMain() {
+  // On the busiest day these are two hours. What lands was tested minutes ago.
   for (const run of await runs('status=success&per_page=100')) {
     if (run.head_commit?.tree_id !== files) continue;
     const tested = await statusOf(run.head_sha);
@@ -58,8 +63,8 @@ async function onBranch() {
   if (!git('merge-base', '--is-ancestor', second, 'origin/main').ok) return { why: `${short(second)} is not on main` };
   const alone = git('merge-tree', '--write-tree', '--no-messages', first, second);
   if (!alone.ok || alone.said !== files) return { why: 'somebody solved or changed something in this merge' };
-  if ((await statusOf(first, 'dusk/tests'))?.state !== 'success') return { why: `${short(first)} has not passed` };
-  if (STATUS_NAME !== 'dusk/tests') {
+  if ((await statusOf(first, TESTS))?.state !== 'success') return { why: `${short(first)} has not passed` };
+  if (STATUS_NAME !== TESTS) {
     // These run only for some pushes. So when that commit has no answer the last try on the branch counts, if there is one.
     const last = (await statusOf(first)) ? first : (await runs(`branch=${encodeURIComponent(GITHUB_REF_NAME)}&per_page=20`)).find((run) => run.id < Number(GITHUB_RUN_ID))?.head_sha;
     if (last && (await statusOf(last))?.state !== 'success') return { why: `the last try, on ${short(last)}, has not passed` };

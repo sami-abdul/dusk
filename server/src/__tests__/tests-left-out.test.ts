@@ -172,6 +172,16 @@ describe.skipIf(major * 100 + minor < 238)('a push that would only repeat tests'
       expect(await leftOut(commits.merge)).toEqual({ because: expect.stringMatching(/^GitHub answered 503/) });
     });
 
+    it('is none when git itself fails, and that is the reason it gives', async () => {
+      says(commits.work, 'success', '12 tests passed');
+      git('update-ref', '-d', 'refs/remotes/origin/main');
+      try {
+        expect(await leftOut(commits.merge)).toEqual({ because: expect.stringMatching(/^git merge-base gave no answer: fatal: /) });
+      } finally {
+        git('update-ref', 'refs/remotes/origin/main', commits.newer);
+      }
+    });
+
     it('leaves the commands out when their last try there has passed, or when there was none', async () => {
       says(commits.work, 'success', '12 tests passed');
       expect(await leftOut(commits.merge, { name: 'commands' })).toMatchObject({ line: NOT_RUN });

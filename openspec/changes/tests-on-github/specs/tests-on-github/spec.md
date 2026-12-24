@@ -40,7 +40,7 @@ While the repository is public, each push to a branch, except one that would onl
 - **THEN** the older run is cancelled and publishes no pass
 
 ### Requirement: A Push That Would Repeat Tests Runs Nothing
-A push to `main` that holds exactly the files with which a commit has passed SHALL take its green status from that commit, name it, and run nothing. While the repository variable `MERGE_LINE` is `true`, a push whose newest commit only merges `main` into a commit that has passed SHALL get a green status that begins with `Not run`, and run nothing. Nothing SHALL land on such a status. Every other push, every push of the merge line, every run that somebody asks for or starts again, and every push that cannot be judged SHALL run in full. The same SHALL hold for `dusk/commands`.
+A push to `main` that holds exactly the files with which a commit has passed, in one of the last hundred runs, SHALL take its green status from that commit, name it, and run nothing. While the repository variable `MERGE_LINE` is `true`, a push whose newest commit only merges `main` into a commit that has passed SHALL get a green status that begins with `Not run`, and run nothing. Nothing SHALL land on such a status. Every other push, every push of the merge line, every run that somebody asks for or starts again, and every push that cannot be judged SHALL run in full. The same SHALL hold for `dusk/commands`.
 
 #### Scenario: What was tested lands
 - **WHEN** `main` gets the files with which a commit has passed
@@ -71,11 +71,11 @@ A push to `main` that holds exactly the files with which a commit has passed SHA
 - **THEN** everything runs, and that answer counts
 
 ### Requirement: A Change To The Commands Is Tried Before It Lands
-While the repository is public, GitHub's machines SHALL try the install and update commands for each push that changes a file they are made of or read, as `.github/workflows/commands.yml` lists them, and for any branch on request, and SHALL publish the commit status `dusk/commands` on exactly the commit they tried. A pull request that changes one of the listed files SHALL land only after the commands have passed with those files as they land.
+While the repository is public, GitHub's machines SHALL try the install and update commands for each push that changes a file they are made of or read, as `.github/workflows/commands.yml` lists them, except one that would only repeat tests, and for any branch on request, and SHALL publish the commit status `dusk/commands` on exactly the commit they tried. A pull request that changes one of the listed files SHALL land only after the commands have passed with those files as they land.
 
 #### Scenario: Main changed the commands too
 - **WHEN** a pull request changes a listed file, and a merge with main brings another change to one
-- **THEN** the commands are tried again, on the merge commit
+- **THEN** the commands are tried again before it lands: on the merge commit, or, when that push was left out, on the commit that the merge line makes of the two
 
 #### Scenario: Main brings nothing for the commands
 - **WHEN** the last run of such a pull request passed, and a merge with main changes no listed file
