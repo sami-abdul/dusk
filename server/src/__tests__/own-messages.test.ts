@@ -60,6 +60,9 @@ describe('whose message it is', () => {
   it('tells the person from somebody whose name differs only by a number', () => {
     const who = known({ operatorNames: ['me', 'you', 'Building Site 12'] });
     expect(theirs([say('Building Site 14'), say('Building Site (12)')], who)).toEqual(['Building Site (12)']);
+    // A longer name can be theirs, and a number makes it somebody else's.
+    expect(theirs([say('Robin Hale 2')])).toEqual([]);
+    expect(theirs([say('Robin Hale 2'), say('Robin Hale Moreno')])).toEqual(['Robin Hale Moreno']);
   });
 
   it('takes a longer name for nobody on a mail, which has an address and comes alone', () => {
@@ -230,6 +233,17 @@ describe('what is stored', () => {
     expect(repair).not.toHaveBeenCalled();
     me.say('Dana Reyes', null);
     expect(repair).not.toHaveBeenCalled();
+  });
+
+  it('gives a message back that an older version took for theirs, because the names differ only by a number', () => {
+    const store = new Store(':memory:');
+    const who = config({ operatorNames: ['Building Site 12'], me: nobody });
+    const taken = conversation([say('Building Site 14', 'Can you send the plan?', { isOperator: true, knownBy: 'name' })], { channel: 'WhatsApp', state: 'waiting', direction: 'waiting_external', waitReason: 'operator_replied' });
+    store.upsertCommsItem(taken);
+    // What the version before this one wrote down once it had marked everything.
+    store.setMeta('comms_marked_for', JSON.stringify([1, who.operatorNames, who.operatorEmail, nobody]));
+    new WhoIsMe(store, who, () => []).refresh();
+    expect(store.getCommsById(taken.id)).toMatchObject({ state: 'needs_reply', messages: [{ isOperator: false }] });
   });
 
   it('keeps an answered question settled when the newest message turns out to be their own', () => {

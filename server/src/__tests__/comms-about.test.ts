@@ -508,6 +508,7 @@ describe('facts, calls and work', () => {
 
   it('keeps the work of two names apart that differ only by a number', () => {
     const both = ['Building Site 12', 'Building Site 14'].map((name) => chat(name, ['Hello?']));
+    chat('Building Site 12 #3', ['We agreed on Friday.'], { channel: 'Calls', state: 'waiting', waitReason: 'call', conversationKey: null });
     store.replaceWorkstreams([
       thread('t1', 'Building Site 12: roof'), thread('t2', 'Offer for Building Site (14)', { lastActivityAt: at(5) }), thread('t3', 'Building Site: fence'),
     ]);
@@ -515,6 +516,13 @@ describe('facts, calls and work', () => {
     expect(both.map((item) => about(item).work.map(({ title }) => title))).toEqual([
       ['Building Site 12: roof'], ['Offer for Building Site (14)', 'ST-1 Windows for Building Site 14'],
     ]);
+  });
+
+  it('finds the work of somebody who is known only from a call with the number of the meeting in its title', () => {
+    store.replaceWorkstreams([thread('t1', 'Offer for Dana Reyes'), thread('t2', 'Dana Reyes 3: poster', { lastActivityAt: at(5) })]);
+    store.replaceTrackerItems('linear', [issue('ST-1', 'Login', { assigneeName: 'Dana Reyes' })]);
+    const call = chat('Dana Reyes #3', ['We agreed on Friday.'], { channel: 'Calls', state: 'waiting', waitReason: 'call', conversationKey: null });
+    expect(about(call).work.map(({ title }) => title)).toEqual(['Dana Reyes 3: poster', 'Offer for Dana Reyes', 'ST-1 Login']);
   });
 
   it('lists the threads of paired machines, and does not claim to know those of one that is away', () => {
