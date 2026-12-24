@@ -3,6 +3,7 @@ import { ArrowLeft, Check, Ellipsis, ExternalLink, EyeOff, Layers } from 'lucide
 import { PhoneSheet } from '@/components/PhoneSheet';
 import { SignalMeter } from '@/components/SignalMeter';
 import { Button } from '@/components/ui/button';
+import type { ThreadLink } from '@/lib/open-in-t3';
 import type { Priority } from '@/lib/types';
 import type { UrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -21,7 +22,7 @@ export interface PhoneCardHeadProps {
   /** An action is on its way to the server. */
   busy: boolean;
   finishing: boolean;
-  threadUrl: string | null;
+  threadLink: ThreadLink | null;
   /** The other cards of the same thread. Null when this is the only one. */
   thread: { count: number; filtered: boolean; onToggle: () => void } | null;
   /** The sheet with every action but Done. */
@@ -50,7 +51,7 @@ function Group({ label, children }: { label: string; children: ReactNode }) {
 
 /** The head of a card on a phone: the way back, what it is, Done, and everything else behind More. */
 export function PhoneCardHead({
-  title, meta, headline, level, open, priority, busy, finishing, threadUrl, thread, more, onMore, moreRef, onBack, onDone, onSnooze, onPriority, onHide,
+  title, meta, headline, level, open, priority, busy, finishing, threadLink, thread, more, onMore, moreRef, onBack, onDone, onSnooze, onPriority, onHide,
 }: PhoneCardHeadProps) {
   /** Closes the sheet first, so what the action brings up is not under it. */
   const pick = (act: () => void) => () => {
@@ -95,7 +96,7 @@ export function PhoneCardHead({
           Done
         </Button>
       )}
-      {((open && (onSnooze || onPriority || onHide)) || threadUrl || thread) && (
+      {((open && (onSnooze || onPriority || onHide)) || threadLink || thread) && (
         <Button
           ref={moreRef}
           type="button"
@@ -150,8 +151,8 @@ export function PhoneCardHead({
               {thread.filtered ? 'Show the cards of every thread' : `Show the ${thread.count} cards of this thread`}
             </button>
           )}
-          {threadUrl && (
-            <a href={threadUrl} target="_blank" rel="noopener noreferrer" className={ROW} onClick={() => onMore(false)}>
+          {threadLink && (
+            <a {...threadLink} className={ROW} onClick={() => onMore(false)}>
               <ExternalLink aria-hidden />
               Open in T3
             </a>

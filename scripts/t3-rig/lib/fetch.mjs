@@ -1,5 +1,5 @@
-// T3's program for Linux, from its maker's own release. It is downloaded on the computer that runs the
-// rig and stays there: none of it goes into the repository, an image, an artifact or a cache of GitHub's.
+// T3's program for Linux with its own page, from its maker's own release. It is downloaded on the computer that
+// runs the rig and stays there: none of it goes into the repository, an image, an artifact or a cache of GitHub's.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -9,6 +9,8 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 
 const RELEASES = 'https://github.com/pingdotgg/t3code/releases';
+/** What the rig takes of a release: the files of T3's own page, and T3's program, which looks for them next to it. */
+export const PIECES = ['client', 't3'];
 
 /** GitHub cuts a connection now and then, so everything is tried three times. */
 async function patiently(work) {
@@ -49,14 +51,14 @@ async function newest(kind) {
 }
 
 /**
- * Downloads one version into `folder/<version>/t3`, unless it is there, and returns the version.
+ * Downloads one version into `folder/<version>`, unless it is there, and returns the version.
  * `wanted` is `latest`, `nightly` or a version such as `0.1.17`.
  */
 export async function fetchT3(wanted, folder) {
   const version = ['latest', 'nightly'].includes(wanted) ? await newest(wanted) : wanted.replace(/^v/, '');
   if (!/^\d+\.\d+\.\d+[\w.-]*$/.test(version)) throw new Error('Name a version such as 0.1.17, or latest or nightly.');
   const own = path.join(folder, version);
-  if (fs.existsSync(path.join(own, 't3'))) return version;
+  if (PIECES.every((piece) => fs.existsSync(path.join(own, piece)))) return version;
   const from = `${RELEASES}/download/v${version}`;
   const name = `t3-${version}-linux-${process.arch === 'arm64' ? 'arm64' : 'x64'}.tar.gz`;
   const sums = await patiently(async () => (await get(`${from}/SHA256SUMS`)).text());
@@ -81,7 +83,7 @@ export async function fetchT3(wanted, folder) {
     const file = fs.readdirSync(half, { recursive: true, withFileTypes: true }).find((one) => one.name === 't3' && one.isFile());
     if (!file) throw new Error(`${name} holds no program named t3.`);
     fs.mkdirSync(own, { recursive: true });
-    fs.renameSync(path.join(file.parentPath, 't3'), path.join(own, 't3'));
+    for (const piece of PIECES) if (!fs.existsSync(path.join(own, piece))) fs.renameSync(path.join(file.parentPath, piece), path.join(own, piece));
   } finally {
     fs.rmSync(half, { recursive: true, force: true });
   }

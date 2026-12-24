@@ -35,7 +35,7 @@ export type RouteMode = (typeof ROUTE_MODES)[number];
 export const MACHINE_KINDS = ['desktop', 'server', 'cloud'] as const;
 export type MachineKind = (typeof MACHINE_KINDS)[number];
 
-/** Where a thread opens: the T3 desktop app or T3 on the web. */
+/** Where a thread opens: in T3's app or on T3's own page, whichever is there, or on T3's page on the web. */
 export const LINK_OUT_TARGETS = ['app', 'web'] as const;
 export type LinkOutTarget = (typeof LINK_OUT_TARGETS)[number];
 
@@ -190,16 +190,16 @@ export interface MachineHealth extends Pick<MachineConnection, 'state' | 'route'
 export const T3_LINK_STATES = ['connected', 'connecting', 'offline', 'missing'] as const;
 export type T3LinkState = (typeof T3_LINK_STATES)[number];
 
-/** T3's own page on the web. It leads on to T3's app on a phone that has it, and shows the threads of each machine it is connected to. */
+/** T3's page on the web. It leads on to T3's app, and shows a thread itself where the browser is connected to its machine there. */
 export const T3_ON_THE_WEB = 'https://app.t3.codes';
 
 /** Where the threads of one machine open in a browser. */
 export interface ThreadPages {
   /** What the person chose in Connections. */
   linkOut: LinkOutTarget;
-  /** The addresses of this machine's T3 page, the one in use first. None while it has not answered for a minute or more. */
-  pages: string[];
-  /** T3 on this computer links to the machine, so T3's page here shows its threads too. */
+  /** The addresses of this machine's own T3 page, the one in use first. None while it has not answered for a minute or more. */
+  pages: RouteHint[];
+  /** T3 on this computer links to the machine, so its page shows the machine's threads too. */
   linked: boolean;
 }
 

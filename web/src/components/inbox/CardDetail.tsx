@@ -24,7 +24,7 @@ import {
   type DecisionDraft,
 } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
-import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
@@ -58,6 +58,7 @@ import {
   isShortcutSuppressedAfterInvoluntaryBlur,
   notifyEditableContainerUnmounting,
 } from '@/lib/shortcut-guard';
+import { useOpenInT3 } from '@/lib/open-in-t3';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
@@ -405,7 +406,7 @@ export function CardDetail({
     const detailMessage =
       failedConflict.errorMessage && !/^HTTP 409$/i.test(failedConflict.errorMessage)
         ? failedConflict.errorMessage
-        : 'Another tab or sync already answered or updated one or more items on this card.';
+        : 'One or more items were answered or changed meanwhile.';
 
     const isNonRetryable = failedConflict.nonRetryable === true;
     setDecisionConflict({
@@ -759,7 +760,7 @@ export function CardDetail({
   const handleCardMutationError = useCallback(
     (fallbackTitle: string, err: unknown) => {
       if (err instanceof ApiError && err.status === 409) {
-        cardToast.warning('Card changed in another tab or sync', {
+        cardToast.warning('This card changed meanwhile', {
           ...toastLink,
           description:
             err.message || 'This card was updated elsewhere. Loaded the latest state.',
@@ -1093,7 +1094,7 @@ export function CardDetail({
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
-  const threadUrl = safeT3Link(card.threadLink);
+  const { link: threadLink, place: threadPlace } = useOpenInT3()(card.threadLink);
   const isRedundantTrackerDecisions = card.kind === 'tracker_triage' && linkedTrackers.length > 0;
   // A linked account's item is answered at its service, so it offers no decision here.
   const showDecisions =
@@ -1137,7 +1138,8 @@ export function CardDetail({
       (runtimeRequest.requestId || runtimeRequest.id) &&
       runtimeRequest.questionsHash
   );
-  const meta = [KIND_META[card.kind].label, workspaceLabel, formatLocalTime(card.askCreatedAt)].filter(Boolean).join(' · ');
+  const where = threadPlace && `In ${threadPlace}`;
+  const meta = [KIND_META[card.kind].label, workspaceLabel, formatLocalTime(card.askCreatedAt), where].filter(Boolean).join(' · ');
   const headerDoneBusy = actions.isBusy('header:done');
   const headerSnoozeBusy = actions.isBusy('header:snooze');
   const headerPriorityBusy = actions.isBusy('header:priority');
@@ -1216,14 +1218,14 @@ export function CardDetail({
         {phone ? (
           <PhoneCardHead
             title={cardSource(card)}
-            meta={[KIND_META[card.kind].label, workspaceLabel].filter(Boolean).join(' · ')}
+            meta={[KIND_META[card.kind].label, workspaceLabel, where].filter(Boolean).join(' · ')}
             headline={cardHeadline(card)}
             level={level}
             open={open}
             priority={card.priority}
             busy={anyHeaderBusy}
             finishing={headerDoneBusy}
-            threadUrl={threadUrl}
+            threadLink={threadLink}
             thread={
               threadCount > 1
                 ? {
@@ -1284,11 +1286,11 @@ export function CardDetail({
               </div>
             </div>
 
-            {(threadUrl || open) && (
+            {(threadLink || open) && (
               <div data-card-actions className="ml-auto flex max-w-full shrink-0 items-center gap-1.5">
-                {threadUrl && (
+                {threadLink && (
                   <Button asChild size="icon-compact" variant="ghost" aria-label="Open in T3" className="shrink-0">
-                    <a href={threadUrl} target="_blank" rel="noopener noreferrer">
+                    <a {...threadLink}>
                       <ExternalLink />
                     </a>
                   </Button>
@@ -1719,9 +1721,9 @@ export function CardDetail({
                 A previous T3 confirmation for this draft had an uncertain outcome. Check the thread first, then retry to notify the agent without sending a client message.
               </span>
               <div className="flex flex-wrap items-center gap-2">
-                {threadUrl && (
+                {threadLink && (
                   <Button asChild size="compact" variant="ghost" trailingIcon={ExternalLink}>
-                    <a href={threadUrl} target="_blank" rel="noopener noreferrer">
+                    <a {...threadLink}>
                       Open thread
                     </a>
                   </Button>
@@ -1851,7 +1853,7 @@ export function CardDetail({
                   <p className="font-medium">
                     {decisionConflict.nonRetryable
                       ? 'Check original thread in T3 — nothing was sent.'
-                      : 'Another tab or sync already answered or updated one or more items — nothing was sent.'}
+                      : 'One or more items were answered or changed meanwhile. Nothing was sent.'}
                   </p>
                   <p className="opacity-85">
                     {decisionConflict.message}

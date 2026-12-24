@@ -19,7 +19,7 @@ import { RpcClient, offline, type PeerLink } from './rpc-client.js';
 import type { EnvironmentStore } from './store.js';
 import { authorization, checkedJson, describe, target, verifySession, type Target } from './transport.js';
 import { BRAND } from '@dusk/shared/brand';
-import { T3_ON_THE_WEB, type EnvironmentView, type LinkedEnvironmentStatus } from '@dusk/shared/types';
+import type { EnvironmentView, LinkedEnvironmentStatus, RouteHint } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
 import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredential, routeOrder,
   type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Projection, type Route,
@@ -162,8 +162,8 @@ export class T3HostAdapter {
   private selected?: Route;
   /** The route of the connection that is there, or that was there last. */
   private lastUsed?: Route;
-  /** The addresses at which the machine's T3 says it answers on its networks, also those this app never connects to. */
-  private ownAddresses: readonly string[] = [];
+  /** Where the machine's T3 says it answers on its networks, https first, also where this app never connects to. */
+  private ownPages: readonly RouteHint[] = [];
   private stopped = false;
   private connected = false;
   /** When the connection was last there. A machine this inbox just took up counts from now. */
@@ -515,15 +515,15 @@ export class T3HostAdapter {
   }
 
   /**
-   * The addresses of this machine's T3 page, the one in use first. None before it was connected in this run. A browser
-   * signs in there itself and gets nothing from this app, so plain http on a local network is one too.
+   * The addresses at which a browser finds this machine's T3, the one in use first. It signs in there itself and gets
+   * nothing from this app, so plain http on a local network is one too. T3 Connect's are for T3's own programs.
    */
-  get pages(): string[] {
-    if (!this.lastUsed?.origin) return [];
-    const own = this.ownAddresses.filter((address) => ['lan', 'tailscale'].includes(routeKindOf(address) ?? '')).slice(0, 8)
-      .map((address) => new URL(address).origin).sort((a, b) => Number(b.startsWith('https:')) - Number(a.startsWith('https:')));
-    // T3 Connect is for T3's own programs. Its page is the one on the web.
-    return [...new Set([this.lastUsed.kind === 't3_connect' ? T3_ON_THE_WEB : this.lastUsed.origin, ...own])];
+  get pages(): RouteHint[] {
+    const reached = [this.lastUsed, ...this.host.routes.filter((route) => route.health === 'healthy')]
+      .flatMap((route) => (route?.origin && route.kind !== 't3_connect' ? [{ kind: route.kind, origin: route.origin }] : []));
+    // Where the T3 on this computer says it is, it is. This app has not tried what another machine says of itself.
+    const all = this.host.id === this.config.t3EnvironmentId ? [...reached, ...this.ownPages] : reached;
+    return all.filter((page, i) => all.findIndex(({ origin }) => origin === page.origin) === i);
   }
 
   /** The machines this one links to in T3, whether T3 said where they are, and when it was asked for that answer. */
@@ -657,9 +657,13 @@ export class T3HostAdapter {
       },
       onDiscovery: (hints) => {
         if (client !== this.client) return;
-        this.ownAddresses = hints.map((hint) => hint.httpBaseUrl);
+        const addresses = hints.map((hint) => hint.httpBaseUrl);
+        this.ownPages = addresses.flatMap((address) => {
+          const kind = routeKindOf(address);
+          return kind === 'lan' || kind === 'tailscale' ? [{ kind, origin: new URL(address).origin }] : [];
+        }).sort((a, b) => Number(b.origin.startsWith('https:')) - Number(a.origin.startsWith('https:'))).slice(0, 8);
         // The machine's own T3 says where it is. Each address must still answer as this machine before use.
-        this.offer('machine', usableTargets(this.ownAddresses, this.config.allowInsecureLan));
+        this.offer('machine', usableTargets(addresses, this.config.allowInsecureLan));
       },
     });
     this.client = client;

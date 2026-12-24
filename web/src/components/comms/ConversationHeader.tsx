@@ -1,12 +1,12 @@
 import { useMemo, type ReactNode } from 'react';
 import { Archive, ArrowLeft, ChevronDown, ChevronRight, ChevronUp, ExternalLink, PanelRight } from 'lucide-react';
-import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { DropdownContent, DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { Tabs } from '@/components/ui/tabs';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { hasClosedDraft, timeOf, type CommsPerson, type CommsThread } from '@/lib/comms-people';
 import { shortAge, shortName, type Standing } from '@/lib/comms-words';
 import type { IconComponent } from '@/lib/icon-context';
+import { useOpenInT3 } from '@/lib/open-in-t3';
 import { cn } from '@/lib/utils';
 import { channelMark } from './channels';
 import { Button, Menu, MenuItem, TabsItem, useFingers, useTabSize } from './controls';
@@ -98,7 +98,7 @@ export function ConversationHeader({
 }: ConversationHeaderProps) {
   const phone = layout === 'phone';
   const yields = useFingers() ? YIELDS : undefined;
-  const href = safeT3Link(threadLink);
+  const { link } = useOpenInT3()(threadLink);
   const line = [workspaceLabel, person.kind === 'group' ? 'Group' : null, facts].filter(Boolean).join(' · ');
   const back = onBack && (
     <Button type="button" size="icon-compact" variant="ghost" aria-label="Back to the list" data-comms-back className={phone ? undefined : 'mt-px -ml-1.5'} onClick={onBack}>
@@ -173,10 +173,10 @@ export function ConversationHeader({
       <div className="flex shrink-0 items-center gap-0.5 pt-px">
         <TooltipGroup>
           {steps}
-          {href && (
+          {link && (
             <Tooltip content="Open the thread in T3">
               <Button asChild size="icon-compact" variant="ghost" aria-label="Open the thread in T3">
-                <a href={href} target="_blank" rel="noopener noreferrer"><ExternalLink /></a>
+                <a {...link}><ExternalLink /></a>
               </Button>
             </Tooltip>
           )}

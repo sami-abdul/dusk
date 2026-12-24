@@ -16,8 +16,9 @@ import { cardSource } from '@/lib/card-kinds';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { closedReason } from '@/lib/closed-reason';
 import { capital, momentWords, plannedWords, sinceWords, whenWords } from '@/lib/comms-words';
-import { plansPage, saidByServer, type Source } from '@/lib/environments-api';
+import { saidByServer, type Source } from '@/lib/environments-api';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import { plansPage } from '@/lib/open-in-t3';
 import { isShortcutSuppressedAfterInvoluntaryBlur } from '@/lib/shortcut-guard';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
@@ -133,7 +134,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
           priority={card.priority}
           busy={moving !== null}
           finishing={moving === 'done'}
-          threadUrl={null}
+          threadLink={null}
           thread={null}
           more={more}
           onMore={setMore}

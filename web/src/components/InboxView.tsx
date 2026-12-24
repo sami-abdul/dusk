@@ -668,7 +668,7 @@ export function InboxView({
           if (chunkError) {
             toast.warning(
               isConflict
-                ? `${actionLabel} ${totalUpdated} of ${selectedVisibleIds.length} cards — remaining changed in another tab or sync`
+                ? `${actionLabel} ${totalUpdated} of ${selectedVisibleIds.length} cards, the others changed meanwhile`
                 : `${actionLabel} ${totalUpdated} of ${selectedVisibleIds.length} cards`,
               {
                 description: errorMessage,
@@ -684,7 +684,7 @@ export function InboxView({
           }
         } else if (chunkError) {
           if (isConflict) {
-            toast.warning('Cards changed in another tab or sync', {
+            toast.warning('These cards changed meanwhile', {
               description: errorMessage || 'Refreshed the latest queue state.',
             });
           } else {

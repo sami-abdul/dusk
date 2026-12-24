@@ -96,10 +96,11 @@ function MachineSettings({ machine, view, controls }: { machine: SetupMapMachine
       </label>
       <label>Open its threads in
         <select value={view.linkOut} onChange={(e) => patch({ linkOut: e.target.value as Machine['linkOut'] })}>
-          <option value="app">The T3 app</option><option value="web">T3 on the web</option>
+          <option value="app">T3's app or its own page</option><option value="web">T3 on the web (app.t3.codes)</option>
         </select>
       </label>
     </fieldset>
+    {view.linkOut === 'web' && <p>app.t3.codes shows a thread only in a browser that is connected to this machine there. On a phone with T3's app, it opens that app.</p>}
     <label className="env-check"><input type="checkbox" disabled={controls.busy} checked={enabled} data-env-enabled={id}
       onChange={(e) => patch({ enabled: e.target.checked })} />
       <span>Use this machine. Turned off, its threads leave the inbox and nothing is sent to it.</span></label>

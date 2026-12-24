@@ -4,11 +4,11 @@ import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
 import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import type {
-  EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, ReplyFailure, SetupMap,
+  EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, OpenInT3, ReplyFailure, SetupMap,
 } from '@dusk/shared/types';
 import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
 import { historyReadWithin, localHistoryReadable, t3HistoryAvailable } from '../adapters/t3-history.js';
-import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
+import { t3AppInstalled, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { endT3Session, listT3Links, t3SessionId } from '../adapters/t3-links.js';
 import { checkLocalHistory, t3WrittenAt } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.js';
@@ -21,7 +21,7 @@ import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { Connector } from './connector.js';
 import { scoped, shownAsk, whyClosed } from './linked-cards.js';
 import type { LinkedSource } from './linked-source.js';
-import { t3Health } from './machine-health.js';
+import { SILENT_MS as AWAY_MS, t3Health } from './machine-health.js';
 import { PlanChecks } from './plan-checks.js';
 import type { ReplyIds } from './reply-ids.js';
 import { MOST_LINKS, readPeerLinks } from './rpc-client.js';
@@ -130,10 +130,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentCheckPlan = async (machine, plan) => get({ id: machine }).refreshPlan(plan);
   /** The checks that a start or a finished setup asked for. While one runs, a T3 that is not there may still turn up. */
   let searching = 0;
-  sync.environmentHealth = () => t3Health({
-    machines: [...hosts.values()].map((adapter) => (
-      { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs, tookNone: adapter.tookNone })),
-    looking: searching > 0, readsHistory: t3HistoryAvailable(config), otherProfile: t3ProfileState(config) === 'mismatch',
+  sync.environmentHealth = () => ({
+    ...t3Health({
+      machines: [...hosts.values()].map((adapter) => (
+        { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs, tookNone: adapter.tookNone })),
+      looking: searching > 0, readsHistory: t3HistoryAvailable(config), otherProfile: t3ProfileState(config) === 'mismatch',
+    }),
+    openIn: openIn(),
   });
   aggregate.onOpened = (card) => sync.notifyCards([card]);
   aggregate.onChanged = () => publish(config.t3EnvironmentId);
@@ -249,6 +252,16 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (!streamed || listedAt > streamed.at) return listed;
     return streamed.detailed ? streamed.links
       : streamed.links.map((link) => listed.find((l) => l.environmentId === link.environmentId) ?? link);
+  }
+
+  /** Where the threads of each machine open in a browser. A T3 that starts again keeps its page meanwhile. */
+  function openIn(): OpenInT3 {
+    const linked = new Set(links().filter(({ status }) => status !== 'expired').map((link) => link.environmentId));
+    const machines: OpenInT3['machines'] = { [config.t3EnvironmentId]: { linkOut: 'app', pages: [], linked: false } };
+    for (const { host, downMs, pages } of hosts.values()) {
+      if (host.enabled) machines[host.id] = { linkOut: host.linkOut, pages: downMs < AWAY_MS ? pages : [], linked: linked.has(host.id) };
+    }
+    return { here: config.t3EnvironmentId, app: t3AppInstalled(), machines };
   }
 
   /** Tells each connected machine the addresses this device's T3 has for it. */

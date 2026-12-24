@@ -87,7 +87,7 @@ export const t3HealthSchema = z.object({
   openIn: z.object({
     here: environmentIdSchema,
     app: z.boolean(),
-    machines: z.record(environmentIdSchema, z.object({ linkOut: z.enum(LINK_OUT_TARGETS), pages: z.array(routeOrigin), linked: z.boolean() })),
+    machines: z.record(environmentIdSchema, z.object({ linkOut: z.enum(LINK_OUT_TARGETS), pages: z.array(routeHintSchema), linked: z.boolean() })),
   }).optional(),
 }) satisfies z.ZodType<T3Health>;
 

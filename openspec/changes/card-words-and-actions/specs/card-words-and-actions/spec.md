@@ -23,6 +23,30 @@ The web app SHALL take the name of a card's kind, who asks, the name of its link
 - **WHEN** a card comes from a linked GitHub account
 - **THEN** its link reads "Open on GitHub", it names the person who asks, and it has no reply box
 
+### Requirement: A Thread Opens Where The Person Can Read It
+A button that opens a thread in T3 SHALL lead to that thread on the device it is pressed on, or SHALL NOT be there. On the computer that runs the server it SHALL open T3's app when that is installed, and else T3's own page there. On another device it SHALL open T3's own page at an address on the network that device came over, when T3 answers at one, and else T3's page on the web. The page of the T3 on this computer SHALL be used for the threads of a machine it links to, and the page of that machine for all others. A person SHALL be able to choose T3's page on the web for a machine. A page SHALL open in a tab of its own. Where nothing would open the thread, the card SHALL say which computer it is on.
+
+#### Scenario: T3 in the browser
+- **WHEN** T3 runs without its app, answers at `http://127.0.0.1:3773`, and the person presses "Open in T3" on that computer
+- **THEN** the thread opens at that address in a new tab, and the tab with the card stays as it is
+
+#### Scenario: T3's app
+- **WHEN** T3's app is installed on the computer and the person presses "Open in T3" there
+- **THEN** the thread opens in the app
+
+#### Scenario: A thread of a linked machine
+- **WHEN** the T3 on this computer links to Studio and the person opens a thread of Studio
+- **THEN** the page of the T3 on this computer shows it, and asks for no other sign-in
+
+#### Scenario: On a phone
+- **WHEN** the person opens a thread on a phone that came over Tailscale, and T3 answers at an address there
+- **THEN** the thread opens at that address
+- **AND** when T3 answers only on its own computer, T3's page on the web opens, and T3's app on the phone takes the thread from there
+
+#### Scenario: T3 is closed
+- **WHEN** the T3 on this computer has not answered for a minute and nothing else would open the thread
+- **THEN** the card has no button "Open in T3" and says "In T3 on this computer"
+
 ### Requirement: Nothing Is Claimed That Did Not Happen
 A notice or a closed card SHALL say "sent" only when a message went to an agent, and SHALL NOT call a card answered or completed because the person moved it away. Done on a card an agent waits on SHALL say that the agent was not told.
 

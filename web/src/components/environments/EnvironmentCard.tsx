@@ -16,7 +16,8 @@ import { api, ApiError, formatLocalTime, replyFailure } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { closedReason } from '@/lib/closed-reason';
 import { readCardDraft, sha256Hex, writeCardDraft } from '@/lib/draft-store';
-import { askKey, openThread, type Source } from '@/lib/environments-api';
+import { askKey, type Source } from '@/lib/environments-api';
+import { useOpenInT3 } from '@/lib/open-in-t3';
 import type { DashboardSnapshot, InboxCard, Priority, ReplyFailure } from '@/lib/types';
 
 // crypto.randomUUID is unavailable on an HTTP LAN origin.
@@ -162,6 +163,7 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
   const state = reply?.read === read ? reply.state : 'editing';
   // The buttons below the text come and go, so with each change the focus stays with the text and Tab leads on.
   const box = useRef<HTMLTextAreaElement>(null);
+  const thread = useOpenInT3()(card.threadLink);
   const review = (of: string | null) => {
     setReviewed(of);
     box.current?.focus({ preventScroll: true });
@@ -200,8 +202,8 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
     <header className="flex flex-wrap items-center gap-3">
       <button className="-my-3 -ml-3 grid size-11 shrink-0 place-items-center lg:hidden" aria-label="Back to inbox" onClick={onBack}><ArrowLeft size={18} /></button>
       <MachineBadge item={source} />
-      {card.threadLink && <a className="ml-auto inline-flex items-center gap-1 text-brand-ink"
-        href={openThread(card.threadLink, source)}>Open in T3 <ExternalLink size={14} /></a>}
+      {thread.link && <a className="ml-auto inline-flex items-center gap-1 text-brand-ink" {...thread.link}>Open in T3 <ExternalLink size={14} /></a>}
+      {thread.place && <span className="ml-auto text-ink-tertiary">In {thread.place}</span>}
     </header>
     {!source.signIn && <LinkedCardActions card={card} onSnapshot={onSnapshot} />}
     <h2 className="text-xl font-semibold">{card.threadTitle ?? card.title}</h2>

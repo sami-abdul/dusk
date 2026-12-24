@@ -57,7 +57,7 @@ describe('the download of T3', () => {
 
   it('finds the newest nightly also behind a page that is full of builds for phones', async () => {
     // It is there already, so nothing is downloaded.
-    fs.mkdirSync(path.join(folder, '0.1.18-nightly.20261221.6587'));
+    fs.mkdirSync(path.join(folder, '0.1.18-nightly.20261221.6587', 'client'), { recursive: true });
     fs.writeFileSync(path.join(folder, '0.1.18-nightly.20261221.6587', 't3'), '');
     const list = (tags: string[]) => new Response(tags.map((tag) => `<link href="https://github.com/pingdotgg/t3code/releases/tag/${tag}"/>`).join(''));
     const asked: string[] = [];
