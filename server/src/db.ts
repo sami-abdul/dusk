@@ -12,6 +12,7 @@ import {
 } from './collectors/comms.js';
 import { classifyDefaultAction, fingerprintAsk, withoutClosingLines, type DispatchedReplyRecord } from './collectors/t3.js';
 import { trackerTriageContent } from './collectors/tracker-triage.js';
+import { stampOnlyReads } from './collectors/trackers.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
@@ -23,6 +24,7 @@ import {
 import { evaluateCardWithRules } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary } from './services/decisions.js';
+import type { LinkedSites } from './linked-accounts/types.js';
 import type {
   AuditEntry,
   CardStatus,
@@ -198,6 +200,8 @@ const UPSERT_COMMS = `INSERT INTO comms_items (id, created_at, ${COMMS_COLUMNS.j
 
 export class Store {
   private readonly heldDrafts = new Map<string, number>();
+  /** Held drafts that a newer one replaced. They close when their time is over, also if that one is finished by then. */
+  private replacedDrafts = new Set<string>();
   readonly db: DatabaseSync;
   private txDepth = 0;
   private readonly keptCards: KeptRows<InboxCard>;
@@ -462,7 +466,9 @@ export class Store {
         -- the operator heard that it went out. Its reply_id names this record.
         draft_id TEXT,
         draft_change TEXT,
-        draft_told_at TEXT
+        draft_told_at TEXT,
+        -- For a reply that closed the Inbox card of a draft, in whatever words: that draft.
+        answered_draft_id TEXT
       );
 
       CREATE INDEX IF NOT EXISTS idx_dispatched_replies_thread ON dispatched_replies(thread_id, created_at DESC);
@@ -588,7 +594,7 @@ export class Store {
     }
     const drCols = this.db.prepare('PRAGMA table_info(dispatched_replies)').all() as { name: string }[];
     const replyColumns = ['message_id', 'reply_id', 'ask_message_id', 'client_request_id', 'open_ask', 'written_at', 'draft_id', 'draft_change',
-      'draft_told_at'];
+      'draft_told_at', 'answered_draft_id'];
     for (const column of replyColumns) {
       if (!drCols.some((c) => c.name === column)) {
         this.db.exec(`ALTER TABLE dispatched_replies ADD COLUMN ${column} TEXT`);
@@ -955,8 +961,8 @@ export class Store {
   }
 
   /**
-   * The operator was asked whether to go on with this draft, or their note about it did not go out.
-   * Until they had time to answer, a sync leaves the draft and its card alone.
+   * The operator was asked whether to go on with this draft, their note about it did not go out, or they
+   * took back their answer to it. Until they had time to answer, a sync leaves the draft and its card alone.
    */
   holdDraft(draftId: string): void {
     for (const [id, until] of this.heldDrafts) if (until <= Date.now()) this.heldDrafts.delete(id);
@@ -998,6 +1004,22 @@ export class Store {
       'SELECT COUNT(*) AS n FROM dispatched_replies WHERE card_id = ? AND ask_message_id IS ? AND client_request_id IS NOT reply_id'
     ).get(cardId, askMessageId) as { n: number };
     return row.n;
+  }
+
+  /**
+   * The reply on this card that went out at `sentAt` answered the draft the card showed then. That is kept
+   * with the reply, because the card can show another draft by now, or later.
+   */
+  answerDraft(draftId: string, cardId: string, sentAt: string): void {
+    this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = ? WHERE card_id = ? AND created_at = ?')
+      .run(draftId, cardId, sentAt);
+    this.releaseDraft(draftId);
+  }
+
+  /** Whether this draft was confirmed or archived in Comms. One that has no row there still waits. */
+  isDraftClosed(draftId: unknown): boolean {
+    return typeof draftId === 'string' &&
+      this.db.prepare("SELECT 1 FROM comms_items WHERE id = ? AND state != 'pending_review'").get(draftId) !== undefined;
   }
 
   /** Records a message this server wrote into a T3 thread outside a card reply. */
@@ -1055,8 +1077,8 @@ export class Store {
   }
 
   /**
-   * The replies of the last days. While a draft still waits in a thread, also every note about its other
-   * drafts: what the DONE after such a note closes does not change with time.
+   * The replies of the last days. While a draft still waits in a thread, also every note and answer about
+   * its other drafts: what the DONE after them closes does not change with time.
    */
   getRecentDispatchedReplies(
     days: number | null = 14, threadId?: string
@@ -1064,8 +1086,8 @@ export class Store {
     const cutoff = days === null ? '' : new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, reply_id, created_at, draft_id
-         FROM dispatched_replies WHERE (created_at >= ? OR (draft_id IS NOT NULL AND thread_id IN (
+        `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, reply_id, created_at, draft_id, answered_draft_id
+         FROM dispatched_replies WHERE (created_at >= ? OR (COALESCE(draft_id, answered_draft_id) IS NOT NULL AND thread_id IN (
            SELECT thread_id FROM comms_items WHERE state = 'pending_review' AND thread_id IS NOT NULL)))
            ${threadId ? 'AND thread_id = ?' : ''}
          ORDER BY created_at ASC, id ASC`
@@ -1082,6 +1104,7 @@ export class Store {
       reply_id: string | null;
       created_at: string;
       draft_id: string | null;
+      answered_draft_id: string | null;
     }[];
     const map = new Map<string, (DispatchedReplyRecord & { id: string })[]>();
     for (const r of rows) {
@@ -1099,6 +1122,7 @@ export class Store {
         replyId: r.reply_id,
         createdAtMs: ts,
         draftId: r.draft_id,
+        answeredDraftId: r.answered_draft_id,
       });
       map.set(r.thread_id, list);
     }
@@ -1408,8 +1432,8 @@ export class Store {
         Boolean(input.threadId) &&
         Number.isFinite(inputAskMs) &&
         // PR closure is stamped at sync time. A later ask can predate that local stamp.
-        // So can a later draft: it is an ask of its own, whatever was said about the one before.
-        (existing.resolutionNote === 'pr_closed' || input.metadata.draftId
+        // So can a later draft: while it waits it is an ask of its own, whatever was said about the one before.
+        (existing.resolutionNote === 'pr_closed' || (input.metadata.draftId && !this.isDraftClosed(input.metadata.draftId))
           ? Boolean(input.askMessageId) && input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs
           : Number.isFinite(resolvedMs) && inputAskMs > resolvedMs &&
             (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
@@ -1645,7 +1669,11 @@ export class Store {
         now,
         id
       );
-    return this.getCardById(id);
+    const card = this.getCardById(id);
+    if (status === 'done' && opts?.resolvedAt && card?.kind === 'outbound_draft' && typeof card.metadata.draftId === 'string') {
+      this.answerDraft(card.metadata.draftId, id, opts.resolvedAt);
+    }
+    return card;
   }
 
   batchUpdateCardStatus(
@@ -2023,7 +2051,8 @@ export class Store {
 
   /**
    * The operator closed or reopened these cards by hand. The draft a card shows goes with it: closed
-   * with a closed card, waiting again with an open one. A confirmed draft stays confirmed.
+   * with a closed card, waiting again with an open one, whatever answered it before. A confirmed draft
+   * stays confirmed.
    */
   moveDraftsWithCards(cardIds: readonly string[]): void {
     for (const id of cardIds) {
@@ -2035,6 +2064,10 @@ export class Store {
       if (draft.state === (closed ? 'pending_review' : 'archived')) {
         this.updateCommsState(draft.id, closed ? 'archived' : 'pending_review');
       }
+      if (closed) continue;
+      // A sync that is reading now still knows the answer, so the draft is held.
+      const taken = this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = NULL WHERE answered_draft_id = ?').run(draft.id);
+      if (taken.changes) this.holdDraft(draft.id);
     }
   }
 
@@ -2544,7 +2577,7 @@ export class Store {
       sourceMessageId?: string | null;
     }[],
     latestDoneAtByThread: Map<string, string>,
-    /** Drafts whose last note the agent answered with DONE. */
+    /** Drafts the operator answered and the agent then closed with DONE. */
     finishedDraftIds: ReadonlySet<string> = new Set()
   ): void {
     const activeIds = new Set(activeDrafts.map((d) => d.id));
@@ -2585,8 +2618,11 @@ export class Store {
       full_text: string;
       source_message_id: string | null;
     }[];
+    const replaced = this.replacedDrafts;
+    this.replacedDrafts = new Set();
     for (const row of rows) {
-      if (finishedDraftIds.has(row.id) && !this.isDraftHeld(row.id)) {
+      const held = this.isDraftHeld(row.id);
+      if (finishedDraftIds.has(row.id) && !held) {
         this.updateCommsState(row.id, 'archived');
         this.closeDraftCards(this.getCommsById(row.id)!, 'answered_in_t3');
         continue;
@@ -2598,8 +2634,8 @@ export class Store {
       const wildcardKey = `${row.thread_id}::${contactLow}::*`;
       const newestMs = latestActiveMsByKey.get(exactKey) ?? latestActiveMsByKey.get(wildcardKey);
       const rowMs = Date.parse(row.created_at);
-      const supersededByNewRevision =
-        newestMs !== undefined && (newestMs === Infinity || (Number.isFinite(rowMs) && rowMs < newestMs));
+      const supersededByNewRevision = replaced.has(row.id) ||
+        (newestMs !== undefined && (newestMs === Infinity || (Number.isFinite(rowMs) && rowMs < newestMs)));
       const rowBodyNorm = String(row.full_text ?? '').trim().replace(/\s+/g, ' ');
       // Only match legacy unscoped rows (source_message_id IS NULL) by identical body so a
       // distinct newer ask with its own source_message_id is never archived during a temporary gap.
@@ -2612,8 +2648,10 @@ export class Store {
         Number.isFinite(Date.parse(doneAt!)) &&
         Number.isFinite(rowMs) &&
         Date.parse(doneAt!) > rowMs;
-      if (duplicatesActiveDraft || ((supersededByNewRevision || threadFinishedAfterDraft) && !this.isDraftHeld(row.id))) {
+      if (duplicatesActiveDraft || ((supersededByNewRevision || threadFinishedAfterDraft) && !held)) {
         this.db.prepare(`UPDATE comms_items SET state = 'archived' WHERE id = ?`).run(row.id);
+      } else if (supersededByNewRevision) {
+        this.replacedDrafts.add(row.id);
       }
     }
   }
@@ -2649,7 +2687,7 @@ export class Store {
   resolveStaleLinkedItems(
     activeFingerprints: ReadonlySet<string>,
     connectorIds: ReadonlySet<string>,
-    scopes: ReadonlyMap<string, string> = new Map()
+    scopes: ReadonlyMap<string, string | LinkedSites> = new Map()
   ): number {
     const now = new Date().toISOString();
     const ofAccount = this.db.prepare(
@@ -2670,13 +2708,16 @@ export class Store {
     for (const row of rows) {
       if (activeFingerprints.has(row.fingerprint)) continue;
       const { connectorId } = row;
+      const scope = scopes.get(connectorId);
+      const sites = typeof scope === 'string' ? { whole: [scope], unread: [] } : scope;
+      const rest = row.fingerprint.slice(`linked:${connectorId}:`.length);
+      // An id from before ids named the site has no slash, and goes as before.
+      const site = rest.includes('/') ? rest.slice(0, rest.lastIndexOf('/') + 1) : null;
+      if (site && (sites?.unread.includes(site) || (sites?.more && !sites.whole.includes(site)))) continue;
       if (row.status === 'done') {
         // A read of one site says nothing about a closed card from another site of the same
-        // service, so switching sites and back leaves it closed. An id from before ids named the
-        // site has no slash, and goes as before.
-        const scope = scopes.get(connectorId);
-        const rest = row.fingerprint.slice(`linked:${connectorId}:`.length);
-        if (scope && rest.includes('/') && rest.slice(0, rest.lastIndexOf('/') + 1) !== scope) continue;
+        // service, so switching sites and back leaves it closed.
+        if (site && sites && !sites.whole.includes(site)) continue;
         if (row.resolution_note !== 'cleared_at_source') markCleared.run(row.id);
         continue;
       }
@@ -3862,6 +3903,7 @@ export class Store {
       url: r.url ? String(r.url) : null,
       projectName: r.project_name ? String(r.project_name) : null,
       updatedAt: String(r.updated_at),
+      ...(stampOnlyReads(r.read_account as string | null) ? { readOnly: true } : {}),
     };
   }
 

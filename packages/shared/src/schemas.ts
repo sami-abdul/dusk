@@ -297,6 +297,7 @@ export const trackerItemSchema = z.object({
   url: nullableText,
   projectName: nullableText,
   updatedAt: z.string(),
+  readOnly: z.boolean().optional(),
 }) satisfies z.ZodType<TrackerItem>;
 
 export const preferenceRuleSchema = z.object({

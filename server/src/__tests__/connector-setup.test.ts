@@ -45,6 +45,7 @@ function setup(opts: {
   files?: () => ReturnType<typeof readAgentMcpFiles>;
   settings?: (id: 'linear' | 'plane') => boolean;
   read?: (id: string) => ToolIntake | 'refused' | null;
+  noSignIn?: (id: string) => string | null;
   env?: NodeJS.ProcessEnv;
   oauth?: OAuthHttpTransport['postForm'];
   now?: () => number;
@@ -71,6 +72,7 @@ function setup(opts: {
       readAgentFiles: opts.files ?? (() => []),
       settingsFileHasKey: opts.settings ?? (() => false),
       read: opts.read,
+      noSignIn: opts.noSignIn,
       computer: () => ({ name: 'Studio', mac: true }),
     },
   });
@@ -254,13 +256,27 @@ describe('the list of tools and the scan', () => {
     const { scan } = setup({ files: () => [agent('Codex', 'linear'), agent('Claude Code', 'GitLab tools', 'linear')] });
     const body = await scan();
     expect(tool(body, 'github')).toMatchObject({ methods: ['gh_cli', 'api_key'], ghLogin: 'octocat' });
-    expect(tool(body, 'linear')).toMatchObject({ usedBy: ['Codex', 'Claude Code'], methods: ['api_key'] });
+    expect(tool(body, 'linear')).toMatchObject({ usedBy: ['Codex', 'Claude Code'], methods: ['sign_in', 'api_key'] });
     // Found tools come before the rest, both in their usual order.
     expect(body.services.map((s) => [s.id, toolState(s)])).toEqual([
       ['github', 'found'], ['linear', 'found'], ['gitlab', 'found'],
       ['plane', 'not_connected'], ['jira', 'not_connected'], ['slack', 'not_connected'], ['missive', 'not_connected'],
     ]);
     expect(Object.keys(body.lastCheck!).sort()).toEqual(['checkedAt', 'sources']);
+    // Signing in comes first where there is no app to set up beforehand.
+    for (const id of ['plane', 'gitlab', 'jira']) expect(tool(body, id).methods).toEqual(['sign_in', 'api_key']);
+    for (const id of ['slack', 'missive']) expect(tool(body, id).methods).not.toContain('sign_in');
+  });
+
+  it('offers no sign-in where it could not bring in the items, and gives the reason', async () => {
+    const noSignIn = (id: string) => (id === 'linear' || id === 'slack' ? 'A workspace here needs more than that' : null);
+    const body = await setup({ noSignIn }).list();
+    expect(tool(body, 'linear')).toMatchObject({ methods: ['api_key'], noSignIn: 'A workspace here needs more than that.' });
+    expect(tool(body, 'plane')).toMatchObject({ methods: ['sign_in', 'api_key'] });
+    // One tool can, one never had a sign-in, and an install with its own client ID reads another way.
+    const own = await setup({ noSignIn, env: { DUSK_OAUTH_LINEAR_CLIENT_ID: 'linear-client' } }).list();
+    expect(tool(own, 'linear').methods).toEqual(['api_key', 'oauth']);
+    for (const service of [tool(body, 'plane'), tool(body, 'slack'), tool(own, 'linear')]) expect(service).not.toHaveProperty('noSignIn');
   });
 
   it('says for each place what it found, that there was nothing, or that it could not be read', async () => {
@@ -737,7 +753,7 @@ describe('connecting on the spot', () => {
     // Disconnect leaves the file alone and stops reading it, so the key is found and one press takes it again.
     await app.inject({ method: 'POST', url: '/api/connectors/linear/revoke' });
     const off = tool(await list(), 'linear');
-    expect([toolState(off), off.methods]).toEqual(['found', ['settings_file', 'api_key']]);
+    expect([toolState(off), off.methods]).toEqual(['found', ['sign_in', 'settings_file', 'api_key']]);
     expect((await connect('linear', { method: 'settings_file' })).json().service).toMatchObject({ status: 'connected', authMode: 'settings_file' });
   });
 

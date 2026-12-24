@@ -7,12 +7,12 @@ import type { WorkspaceRoute } from '../connectors/types.js';
  */
 
 /** How the account was linked. Only the server sees this, and nothing in it is ever logged. */
-export type LinkedCredentialVia = 'oauth' | 'api_key' | 'gh_cli';
+export type LinkedCredentialVia = 'oauth' | 'api_key' | 'gh_cli' | 'sign_in';
 
 export interface LinkedCredential {
   connectorId: string;
   via: LinkedCredentialVia;
-  /** The secret to send. Null for `gh_cli`, whose token stays in the GitHub CLI. */
+  /** The secret to send. Null for `gh_cli`, whose token stays in the GitHub CLI, and for `sign_in`, whose session only `connectors/sign-in` uses. */
   token: string | null;
   /** Non-secret settings stored beside a pasted key, such as a Jira site or a GitLab address. */
   settings: Record<string, string>;
@@ -91,6 +91,15 @@ export interface LinkedItem {
   urgent?: boolean;
 }
 
+/** Sites by the start their item ids share. A read says which items cleared only for the sites it read whole. */
+export interface LinkedSites {
+  whole: readonly string[];
+  /** Sites of the account that could not be read whole. Their cards stay as they are. */
+  unread: readonly string[];
+  /** The account has more sites that nobody could name, so the open cards of a site on neither list stay too. */
+  more?: boolean;
+}
+
 export interface LinkedReadResult {
   /** Acknowledge reader progress only after sync stores the rows and cards. */
   afterStored?: () => void;
@@ -101,14 +110,20 @@ export interface LinkedReadResult {
   authFailed?: boolean;
   /** Any other failure, in words. Items from a failed read are left as they were. */
   error?: string | null;
+  /** The same failure as the tool's own row says it: what happened, and what to do. */
+  why?: string;
   /** Set when the service had more than one page held, so an item missing here may still be open. */
   truncated?: boolean;
   /**
    * The start every item id from this read shares, such as a Jira site, when the service has more
    * than one. A full read then says nothing about cards from another site, so one the user closed
-   * there stays closed.
+   * there stays closed. An account with several sites names them all.
    */
-  scope?: string;
+  scope?: string | LinkedSites;
+  /** Said beside the count of items, such as a site that could not be read. */
+  note?: string;
+  /** Items came that could not be read, so Health does not call this read a good one. */
+  partial?: boolean;
   /** Set when the tool it needs is not on this host, such as the GitHub CLI. Nothing is shown or closed. */
   unavailable?: boolean;
 }
