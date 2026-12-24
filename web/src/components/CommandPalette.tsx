@@ -226,7 +226,7 @@ export function CommandPalette({
     }
 
     // The second half is what earlier versions called these.
-    command('settings general alerts quiet hours phones browsers signed in out workspaces tidying plan schedule machines connections connectors about contexts automation cleanup maintenance rules', {
+    command('settings general alerts quiet hours phones browsers signed in out workspaces tidying plan schedule priority noise rules speak voice machines connections connectors about contexts automation cleanup reconcile maintenance', {
       id: 'act_settings',
       group: 'Navigation',
       label: 'Settings',

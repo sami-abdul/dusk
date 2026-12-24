@@ -205,6 +205,16 @@ describe('settings request order', () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it('says that a part was running already when the rest is done', async () => {
+    const info = vi.spyOn(toast, 'info').mockReturnValue('info');
+    await mount();
+    const busy = { ...run, id: 'busy', status: 'skipped', summary: '“Clear old asks” is running already.' };
+    http.mockResolvedValueOnce(Response.json({ ...ran, runs: [busy, run], run: busy, summary: busy.summary }));
+    await press('data-run-all-automation', true);
+    expect(info).toHaveBeenCalledWith('Part of tidying was running already', { description: busy.summary });
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it('refreshes a task still marked running without interrupting a newer save', async () => {
     await mount();
     const finishRun = holdResponse();
@@ -369,7 +379,7 @@ describe('automation response validation', () => {
     { settings: { ...initial, recentRuns: [{}] } },
   ].map((body) => [body] as const))('rejects invalid settings payload %# before normalization', async (body) => {
     http.mockResolvedValueOnce(Response.json(body));
-    await expect(pr11Api.getAutomationSettings()).rejects.toThrow(/automation settings/);
+    await expect(pr11Api.getAutomationSettings()).rejects.toThrow('The answer could not be read.');
   });
 
   it.each([0, 1440])('accepts a server cadence of %i minutes', async (intervalMinutes) => {

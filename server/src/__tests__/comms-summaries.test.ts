@@ -306,6 +306,12 @@ describe('what goes to a plan', () => {
     expect(lastCheck()).toBeNull();
     hidden = ['northwind'];
     expect(lastCheck()).toMatch(/was not sent/);
+    // Without an answer nobody knows whether there is an old ask, so the run does not say that there is none.
+    hidden = [];
+    asked.mockResolvedValue({ ok: false, error: 'No answer.' });
+    expect(await tidying.run('reconcile_cards')).toMatchObject({
+      ok: false, summary: 'No answer.', run: { status: 'error', summary: null, error: 'No answer.' },
+    });
   });
 
   it('holds nothing of a chat that was taken out, and its summary goes with it', async () => {

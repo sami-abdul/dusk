@@ -393,6 +393,10 @@ async function runAutomationAction(task?: AutomationTaskConfig): Promise<void> {
     if (runResult.runs.length && runResult.runs.every((run) => run.status === 'skipped')) {
       activeView?.setConfirmation(key, 'Skipped', 'high');
       toast.info('Tidying is running already', { description: runResult.summary });
+    } else if (runResult.runs.some((run) => run.status === 'skipped')) {
+      // The scheduled run is still at one part, and this one did the others.
+      activeView?.setConfirmation(key, 'Completed');
+      toast.info('Part of tidying was running already', { description: runResult.summary });
     } else {
       activeView?.setConfirmation(key, task ? 'Ran now' : 'Completed');
       toast.success(task ? `${task.label}: done` : 'Tidying is done', { description: runResult.summary });

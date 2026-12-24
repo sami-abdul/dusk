@@ -193,6 +193,8 @@ describe('tidying plan at run time', () => {
         { taskId: 'triage_degraded_health', taskLabel: 'Triage degraded health checks', summary: 'Filed 0 urgent alerts. Resolved 0 recovered alerts.' },
         { taskId: 'triage_degraded_health', taskLabel: 'Triage degraded health checks', summary: 'Filed 1 urgent alerts. Resolved 2 recovered alerts.' },
         { taskId: 'summarize_comms', taskLabel: 'Summarize who waits', summary: 'Wrote 1 summary of who waits.' },
+        { taskId: 'reconcile_cards', taskLabel: 'Reconcile open cards', summary: 'Reconcile open cards is already running.' },
+        { taskId: 'summarize_comms', taskLabel: 'Summarize who waits', summary: 'Summarize who waits failed.' },
       ],
       providerNote: `No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`,
     }));
@@ -209,6 +211,8 @@ describe('tidying plan at run time', () => {
       ['Watch tools and sign-ins', 'Nothing new with your tools and sign-ins.'],
       ['Watch tools and sign-ins', 'Added 1 card about your tools and sign-ins. Closed 2 cards about what works again.'],
       ['Summarize who waits', 'Wrote 1 summary of who waits.'],
+      ['Clear old asks', '“Clear old asks” is running already.'],
+      ['Summarize who waits', '“Summarize who waits” did not finish.'],
     ]);
     expect(tasks[0].lastSummary).toBe(today);
     expect(store.getCardById(PICK_CARD_ID)).toMatchObject({ status: 'open', summary: WAITING_NOTE, body: `${WAITING_NOTE}\n\nOpen Settings.` });
@@ -234,6 +238,7 @@ describe('tidying plan at run time', () => {
       ['The model returned an invalid structured response.', 'The answer of the plan could not be read.'],
       ['The selected automation provider is unavailable or unsupported.', 'Tidying could not start this plan. Check it in T3, or pick another plan.'],
       ['Automation was interrupted.', 'Tidying was stopped before it was done.'],
+      ['The task could not finish.', 'It stopped with an error. The next run tries again.'],
       ['This Codex uses a model provider or address that tidying cannot use. Pick another subscription.',
         'This Codex uses a model provider or address that tidying cannot use. Pick another plan.'],
     ];

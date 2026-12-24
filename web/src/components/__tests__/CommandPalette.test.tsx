@@ -74,6 +74,8 @@ describe('the command palette', () => {
     ['refresh now', 'act_sync'],
     ['automation cleanup', 'act_settings'],
     ['automation & cleanup', 'act_settings'],
+    ['reconcile', 'act_settings'],
+    ['priority & noise rules', 'act_settings'],
     ['settings', 'act_settings'],
     ['alerts', 'act_settings'],
     ['quiet hours', 'act_settings'],

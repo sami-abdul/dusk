@@ -184,7 +184,7 @@ function readSettingsResponse(raw: unknown, mutation = false): AutomationSetting
     !Array.isArray(settings.recentRuns) ||
     !settings.recentRuns.every(isRun)
   ) {
-    throw new ApiError('Incomplete or invalid automation settings response', 200, false);
+    throw new ApiError('The answer could not be read.', 200, false);
   }
   return normalizeAutomationSettings(raw);
 }
@@ -195,7 +195,7 @@ async function runAutomation(taskId?: string) {
     body: JSON.stringify({ taskId }),
   });
   if (isRecord(raw) && raw.ok === false) {
-    throw new ApiError(isNonemptyString(raw.summary) ? raw.summary : 'Automation run failed', 200);
+    throw new ApiError(isNonemptyString(raw.summary) ? raw.summary : 'It stopped with an error.', 200);
   }
   if (
     !isRecord(raw) ||
@@ -207,7 +207,7 @@ async function runAutomation(taskId?: string) {
     (taskId && (raw.runs.length !== 1 || raw.runs[0].taskId !== taskId)) ||
     (raw.run !== undefined && (!isRun(raw.run) || raw.run.id !== raw.runs[0]?.id))
   ) {
-    throw new ApiError('Incomplete or invalid automation run response', 200, false);
+    throw new ApiError('The answer could not be read.', 200, false);
   }
   return {
     ok: true,
