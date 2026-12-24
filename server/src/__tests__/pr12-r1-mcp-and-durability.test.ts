@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRAND } from '@dusk/shared/brand';
 import * as dispatch from '../actions/t3-dispatch.js';
 import * as t3 from '../collectors/t3.js';
 import * as runtime from '../collectors/t3-runtime-requests.js';
@@ -109,7 +108,6 @@ describe('pending request validation across MCP representations', () => {
     const request = { ...read, requestId: id };
     const lookup = vi.spyOn(runtime, 'lookupT3RuntimeRequest').mockResolvedValue({
       found: true, type: 'user_input_request', requestId: id, turnItemId, questionsHash: expectedQuestionsHash, terminal: false,
-      activeInputCount: 1,
     });
     const results: Record<string, unknown> = {
       read: textResult({ result: { payload: { request } } }),
@@ -136,209 +134,42 @@ describe('pending request validation across MCP representations', () => {
 
   const active = {
     found: true, type: 'user_input_request' as const, requestId, turnItemId, status: 'waiting', terminal: false,
-    activeInputCount: 1,
     questions: runtime.normalizeRuntimeQuestions(questions), questionsHash: expectedQuestionsHash,
   };
 
-  it.each([true, false])('uses the live question and CLI on a scoped refusal, completed: %s', async (completed) => {
-    const db = fixtureProjection();
-    db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?)')
-      .run(turnItemId, threadId, 'user_input_request', 'waiting', now, JSON.stringify({ requestId, questions }));
-    const dbPath = file('answers.sqlite');
-    const { post, lookup, mcp, calls, state } = await pending({
-      read: modeDenied, respond: textResult({ ok: false, error: { code: denialCode } }), list: modeDenied,
-    }, requestId, dbPath);
-    lookup.mockRestore();
-    fixtureCli(`
-      const fs = require('node:fs');
-      const input = fs.readFileSync(0, 'utf8');
-      fs.appendFileSync(require('node:path').join(__dirname, 'calls'), JSON.stringify([process.argv.slice(2), input]));
-      console.log(JSON.stringify({ messageId: 'answer' }));
-    `);
-    const postJson = mcp.postJson;
-    mcp.postJson = async (...args) => {
-      if (completed && JSON.parse(args[2]).params?.arguments?.action === 'list') {
-        db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
-      }
-      return postJson(...args);
-    };
-    const response = await post('answer', '/api/runtime-requests/thread-one/request-one/respond');
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({ resolved: completed, stillPending: !completed });
-    expect(state()).toBe(completed ? 'done' : 'open');
-    if (completed) expect(server!.store.getCardById('card-one')?.metadata.t3RuntimeRequest).toMatchObject({ status: 'completed' });
-    await open(mcp, dbPath);
-    expect((await post()).statusCode).toBe(409);
-    expect((await post('second-tab')).statusCode).toBe(409);
-    expect(calls).toEqual(['read', 'respond', 'list']);
-    expect(JSON.parse(fs.readFileSync(file('calls'), 'utf8'))).toEqual([['thread', 'send', '--json', threadId, '-'], 'test']);
-  });
-
-  it('refuses an untargeted fallback when a second prompt appeared during MCP, then releases the reservation', async () => {
-    const db = fixtureProjection();
-    const insert = db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, 'user_input_request', ?, ?, ?)");
-    insert.run(turnItemId, threadId, 'waiting', now, JSON.stringify({ requestId, questions }));
-    insert.run('unrelated', 'thread-two', 'waiting', now, '{}');
-    const { post, lookup, mcp, state } = await pending({ respond: modeDenied, list: modeDenied });
-    lookup.mockRestore();
-    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
-    const postJson = mcp.postJson;
-    mcp.postJson = async (...args) => {
-      if (JSON.parse(args[2]).params?.arguments?.action === 'respond') {
-        insert.run('uncached', threadId, 'pending', now, JSON.stringify({ requestId: 'other', questions }));
-        mcp.postJson = postJson;
-      }
-      return postJson(...args);
-    };
+  it.each([
+    ['read', { isError: true, content: [{ type: 'text', text: denialCode }] }],
+    ['respond', textResult({ ok: false, error: { code: denialCode } })],
+  ])('sends no message in place of an answer when T3 refuses to %s, and says where to answer', async (step, refusal) => {
+    const { post, results, state } = await pending({ [step]: refusal });
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread');
     const denied = await post();
-    expect(denied.statusCode).toBe(409);
+    expect(denied.statusCode).toBe(403);
     expect(denied.json()).toEqual({
-      error: `Multiple native T3 prompts are waiting on this thread, so ${BRAND.name} cannot target one safely via CLI. Open the thread in T3 to answer.`,
+      error: 'T3 takes no answer to this from here. Answer it in T3, or connect this device in Connections.',
       requiresT3Action: true, threadLink: 't3-thread://v2/test/thread-one', dispatchFailedBeforeDelivery: true,
     });
-    expect(send).not.toHaveBeenCalled();
     expect(state()).toBe('open');
-    db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed' WHERE turn_item_id = 'uncached'");
+    // The same answer goes out under the same ID once T3 takes it.
+    Object.assign(results, { read: textResult(read), respond: sequenceResult });
     expect((await post()).statusCode).toBe(200);
-    expect(send).toHaveBeenCalledOnce();
-    expect(send.mock.calls[0].slice(1)).toEqual([threadId, 'test']);
-  });
-
-  it('keeps CLI fallback disabled when the live prompt count cannot be verified', async () => {
-    const { post, lookup } = await pending({ respond: modeDenied });
-    lookup.mockResolvedValueOnce(active).mockResolvedValueOnce({ found: false, error: 'SQLITE_BUSY' });
-    const send = vi.spyOn(dispatch, 'dispatchToT3Thread');
-    const response = await post();
-    expect(response.statusCode).toBe(409);
-    expect(response.json()).toMatchObject({ requiresT3Action: true, threadLink: 't3-thread://v2/test/thread-one' });
-    expect(send).not.toHaveBeenCalled();
-  });
-
-  const multiQuestionRefusal = {
-    error: 'T3 requires answering multi-question prompts on full-access threads directly in T3. Open the thread in T3 to answer.',
-    requiresT3Action: true, threadLink: 't3-thread://v2/test/thread-one', dispatchFailedBeforeDelivery: true,
-  };
-
-  it('leaves multiple questions for T3 after a scoped refusal and releases the ID for a targeted MCP answer', async () => {
-    const multiple = [...questions, { id: 'time', question: 'When to start' }];
-    const questionsHash = hash(multiple);
-    const db = fixtureProjection();
-    db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, 'user_input_request', 'waiting', ?, ?)")
-      .run(turnItemId, threadId, now, JSON.stringify({ requestId, questions: multiple }));
-    const { lookup, calls, results, state } = await pending({
-      read: textResult({ ...read, questions: multiple }),
-      respond: { structuredContent: { error: denialCode } },
-    });
-    lookup.mockRestore();
-    server!.store.updateCardMetadata('card-one', { t3RuntimeRequest: { ...read, questions: multiple, questionsHash } });
-    const send = vi.spyOn(dispatch, 'dispatchToT3Thread');
-    const submit = (answers: Record<string, string>) => server!.app.inject({
-      method: 'POST', url: '/api/runtime-requests/thread-one/request-one/respond',
-      payload: { answers, expectedQuestionsHash: questionsHash, clientRequestId: 'multiple' },
-    });
-    const submissions: Record<string, string>[] = [{ target: 'Blue' }, { time: 'Later', target: 'Blue' }];
-    for (const answers of submissions) {
-      const response = await submit(answers);
-      expect(response.statusCode).toBe(403);
-      expect(response.json()).toEqual(multiQuestionRefusal);
-      expect(state()).toBe('open');
-    }
-    expect(send).not.toHaveBeenCalled();
-    results.respond = sequenceResult;
-    expect((await submit({ time: 'Later', target: 'Blue' })).statusCode).toBe(200);
-    expect(send).not.toHaveBeenCalled();
-    expect(calls).toEqual(['read', 'respond', 'read', 'respond', 'read', 'respond', 'list']);
     expect(state()).toBe('done');
-  });
-
-  it('accepts only one matching answer key on the single-question CLI path', async () => {
-    const { post, lookup } = await pending({ respond: modeDenied });
-    lookup.mockResolvedValue(active);
-    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
-    const submit = (answers: Record<string, string>) => server!.app.inject({
-      method: 'POST', url: '/api/runtime-requests/thread-one/request-one/respond',
-      payload: { answers, expectedQuestionsHash, clientRequestId: 'answer' },
-    });
-    expect((await submit({ other: 'Later' })).statusCode).toBe(400);
-    const extra = await submit({ target: 'Blue', other: 'Later' });
-    expect(extra.statusCode).toBe(403);
-    expect(extra.json()).toEqual(multiQuestionRefusal);
     expect(send).not.toHaveBeenCalled();
-    expect((await post()).statusCode).toBe(200);
-    expect(send).toHaveBeenCalledOnce();
-    expect(send.mock.calls[0].slice(1)).toEqual([threadId, 'test']);
   });
 
   it.each([
-    "console.error('Thread is waiting on 2 questions.')",
-    "console.log(JSON.stringify({ error: 'Answer them in T3 Code.' }))",
-  ])('releases the answer reservation when the CLI reports more questions via %s', async (diagnostic) => {
-    const { post, lookup, state } = await pending({ respond: modeDenied });
-    lookup.mockResolvedValue(active);
-    fixtureCli(diagnostic + '; process.exitCode = 1;');
-    const refusal = await post();
-    expect(refusal.statusCode).toBe(403);
-    expect(refusal.json()).toEqual(multiQuestionRefusal);
-    expect(state()).toBe('open');
-    fixtureCli("console.log(JSON.stringify({ messageId: 'answer' }));");
-    expect((await post()).statusCode).toBe(200);
-    expect((await post()).statusCode).toBe(409);
-  });
-
-  it('keeps an answer reserved if a CLI refusal conflicts with a receipt', async () => {
-    const { post, lookup } = await pending({ respond: modeDenied });
-    lookup.mockResolvedValue(active);
-    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({
-      ok: false, stdout: '{"messageId":"echo"}', stderr: 'Answer them in T3 Code.',
-    });
-    expect((await post()).statusCode).toBe(502);
-    expect((await post()).statusCode).toBe(409);
-    expect(send).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    [{ found: false }, 409],
     [{ ...active, type: 'secret_request' }, 400],
     [{ ...active, type: 'approval_request' }, 400],
     [{ ...active, terminal: true }, 409],
-    [{ ...active, status: 'unknown' }, 409],
     [{ ...active, questionsHash: hash(['Changed']) }, 409],
     [{ ...active, requestId: 'different' }, 409],
-  ] as const)('never sends a native answer without a matching live question %j', async (row, status) => {
-    const { lookup, post, calls, state } = await pending({ read: modeDenied, respond: modeDenied });
+  ] as const)('never answers a question that the history reader shows as another one, or as over %j', async (row, status) => {
+    const { lookup, post, calls, state } = await pending({});
     lookup.mockResolvedValue(row);
     const send = vi.spyOn(dispatch, 'dispatchToT3Thread');
     expect((await post()).statusCode).toBe(status);
     expect(calls).not.toContain('respond');
     expect(send).not.toHaveBeenCalled();
-    expect(state()).toBe('open');
-  });
-
-  it.each([
-    { ...active, terminal: true }, { ...active, type: 'approval_request' as const },
-    { ...active, turnItemId: 'different' }, { ...active, questionsHash: hash(['Changed']) }, { found: false },
-  ])('rechecks the live question after a refusal before sending to the thread %j', async (row) => {
-    const { lookup, post, state } = await pending({ respond: modeDenied, list: modeDenied });
-    lookup.mockResolvedValueOnce(active).mockResolvedValueOnce(row).mockResolvedValue(active);
-    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
-    expect((await post()).statusCode).toBe(409);
-    expect(send).not.toHaveBeenCalled();
-    expect((await post()).json()).toMatchObject({ stillPending: true });
-    expect(send).toHaveBeenCalledOnce();
-    expect(state()).toBe('open');
-  });
-
-  it('releases a refused CLI attempt but retains an uncertain one across client IDs', async () => {
-    const { lookup, post, state } = await pending({ read: modeDenied, respond: modeDenied });
-    lookup.mockResolvedValue(active);
-    const send = vi.spyOn(dispatch, 'dispatchToT3Thread')
-      .mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'ECONNREFUSED', failedBeforeDelivery: true })
-      .mockResolvedValueOnce({ ok: false, stdout: '', stderr: '', timedOut: true });
-    expect((await post()).json().dispatchFailedBeforeDelivery).toBe(true);
-    expect((await post()).statusCode).toBe(504);
-    expect((await post()).statusCode).toBe(409);
-    expect((await post('other')).statusCode).toBe(409);
-    expect(send).toHaveBeenCalledTimes(2);
     expect(state()).toBe('open');
   });
 
@@ -353,27 +184,20 @@ describe('pending request validation across MCP representations', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('recognizes a scoped refusal in an RPC error and requires a matching live hash for cached question text', async () => {
-    const { post, mcp, calls } = await pending({ respond: modeDenied, list: modeDenied });
-    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+  it('recognizes the refusal of a thread in an RPC error too', async () => {
+    const { post, mcp, calls, state } = await pending({});
     const postJson = mcp.postJson;
     mcp.postJson = async (...args) => {
       const rpc = JSON.parse(args[2]);
-      if (rpc.params?.arguments?.action === 'read') {
-        const error = { code: -32603, message: denialCode };
-        return { status: 200, headers: {}, body: JSON.stringify({ jsonrpc: '2.0', id: rpc.id, error }) };
-      }
-      return postJson(...args);
+      if (rpc.params?.arguments?.action !== 'read') return postJson(...args);
+      const error = { code: -32603, message: denialCode };
+      return { status: 200, headers: {}, body: JSON.stringify({ jsonrpc: '2.0', id: rpc.id, error }) };
     };
-    server!.store.updateCardMetadata('card-one', {
-      t3RuntimeRequest: { ...read, questions: ['Other'], questionsHash: expectedQuestionsHash },
-    });
-    expect((await post()).statusCode).toBe(409);
-    expect(send).not.toHaveBeenCalled();
-    server!.store.updateCardMetadata('card-one', { t3RuntimeRequest: { ...read, questionsHash: expectedQuestionsHash } });
-    expect((await post()).json()).toMatchObject({ stillPending: true });
-    expect(send).toHaveBeenCalledOnce();
-    expect(calls).toEqual(['respond', 'list']);
+    const denied = await post();
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json()).toMatchObject({ requiresT3Action: true, dispatchFailedBeforeDelivery: true });
+    expect(calls).toEqual([]);
+    expect(state()).toBe('open');
   });
 
   it.each(['projection', 'card', 'unknown'])('accepts distinct request and turn IDs with turn ID from %s', async (source) => {

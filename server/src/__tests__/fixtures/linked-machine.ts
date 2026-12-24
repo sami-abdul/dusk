@@ -131,8 +131,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     says: Promise.resolve() as Promise<void> | null,
     /** The connection breaks before an answer to a question gets to T3. */
     loses: false,
-    /** Why T3 takes no answer to a question that still waits. */
-    refuses: null as string | null,
+    /** Why T3 takes no answer to a question that still waited when Dusk read it. */
+    refuses: null as string | (() => string) | null,
   };
   const server = createServer(async (req, res) => {
     if (state.away) return void req.socket.destroy();
@@ -245,7 +245,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     if (receipts.has(commandId)) return receipts.get(commandId)!;
     const request = (requests.get(threadId) as Pending[] | undefined)?.find((one) => one.id === requestId);
     const refusal = !request ? `Runtime request ${requestId} was not found.`
-      : request.status !== 'pending' ? `Runtime request ${requestId} is ${request.status}.` : state.refuses;
+      : request.status !== 'pending' ? `Runtime request ${requestId} is ${request.status}.`
+      : typeof state.refuses === 'function' ? state.refuses() : state.refuses;
     receipts.set(commandId, refusal);
     if (!refusal) close(threadId, requestId, { status: 'resolved', answers });
     return refusal;

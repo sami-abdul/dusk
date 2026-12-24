@@ -752,8 +752,9 @@ export class EnvironmentAggregator {
     for (const ask of this.asks.unclear(environmentId, threadId)) {
       const end = ends.get(ask.askId);
       if (!end) continue;
-      const tried = this.store.answers.get(this.keyOf(environmentId, threadId), ask.askId);
-      this.asks.over(ask.id, howItEnded(end, tried), told(ask.content.question?.questions ?? [], end.answers ?? {}));
+      const key = this.keyOf(environmentId, threadId);
+      this.asks.over(ask.id, howItEnded(end, this.store.answers.get(key, ask.askId)), told(ask.content.question?.questions ?? [], end.answers ?? {}));
+      this.store.answers.settle(key, ask.askId);
     }
     ends.clear();
   }

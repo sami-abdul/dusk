@@ -1,5 +1,6 @@
 import type { T3Drafts } from '@dusk/shared/t3-asks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as dispatch from '../actions/t3-dispatch.js';
 import { T3McpClient } from '../services/t3-mcp.js';
 import { questionOf } from '../t3-host/questions.js';
 import type { InboxCard } from '../types.js';
@@ -18,6 +19,7 @@ const PARTS = { id: 'parts', header: 'Pages', question: 'Which pages get it?', m
 const WORDS = { id: 'words', header: '', question: 'What should the button say?', options: [] };
 const own = (text: string) => ({ picks: [], own: text });
 const picks = (...places: number[]) => ({ picks: places, own: null });
+const SECRET = 'sk-ant-api03-' + 'a1B2c3D4'.repeat(6);
 
 /** A thread whose agent waits for an answer to these questions. */
 function asks(t3: Machine, questions: object[] = [COLOUR], request: object = {}) {
@@ -36,6 +38,8 @@ async function press(d: Dusk, on: InboxCard, answers: T3Drafts, change: object =
   const { status, body } = await d.call('POST', `/cards/${encodeURIComponent(on.id)}/answer`, { requestId, mark, answers, ...change });
   return { status, error: body.error as string | undefined, mayHaveArrived: body.mayHaveArrived as boolean | undefined };
 }
+/** What Dusk keeps of the answers that set out. */
+const noted = (d: Dusk) => d.store.db.prepare('SELECT command_id AS id, drafts_json AS typed, answers FROM t3_answers').all() as { id: string; typed: string; answers: string }[];
 /** Waits until the card is closed, and returns why, and what it says was answered. */
 const closed = (d: Dusk) => vi.waitFor(async () => {
   const found = await card(d);
@@ -203,9 +207,9 @@ describe('An answer to a question whose fate is not known', () => {
     expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409,
       error: 'Another answer to this may have arrived already. Only that one can be sent again.' });
     expect(t3.state.responds).toEqual([]);
-    const ids = d.store.db.prepare('SELECT command_id AS id FROM t3_answers').all() as { id: string }[];
+    const [{ id }] = noted(d);
     expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 200 });
-    expect(t3.state.responds.map(({ commandId, answers }) => [commandId, answers])).toEqual([[ids[0].id, { colour: 'Green' }]]);
+    expect(t3.state.responds.map(({ commandId, answers }) => [commandId, answers])).toEqual([[id, { colour: 'Green' }]]);
     expect(await closed(d)).toMatchObject({ note: 'Green' });
     expect(questionOf(await card(d))!.tried).toBeUndefined();
   }, 20_000);
@@ -240,6 +244,86 @@ describe('An answer to a question whose fate is not known', () => {
     expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 409, error: 'This was already answered in T3.' });
     expect(await closed(d)).toEqual({ note: 'answered_in_t3', told: [{ question: COLOUR.question, answer: ['Blue'] }] });
   }, 20_000);
+
+  it('counts as arrived when T3 refuses its second try because it has that very answer by then', async () => {
+    const t3 = await anotherMachine();
+    const { d, found } = await lost(t3, false);
+    await vi.waitFor(async () => expect((await d.feed()).environments[0].status).toBe('online'), { timeout: 8000 });
+    t3.state.refuses = () => {
+      t3.closes('header', 'request-header', { status: 'resolved', answers: { colour: 'Green' } });
+      return 'Runtime request request-header is resolved.';
+    };
+    expect(await press(d, found, { colour: picks(1) })).toEqual({ status: 200, error: undefined, mayHaveArrived: undefined });
+    expect((await closed(d)).told).toEqual([{ question: COLOUR.question, answer: ['Green'] }]);
+  }, 20_000);
+
+  it('did not count when T3 waits for an answer to other words by now, so the card is free for one to these', async () => {
+    const t3 = await anotherMachine();
+    const { d, found } = await lost(t3, false);
+    const [{ id }] = noted(d);
+    await vi.waitFor(async () => expect((await d.feed()).environments[0].status).toBe('online'), { timeout: 8000 });
+    t3.rewords('header', [{ ...COLOUR, question: 'Which colour should the footer have?' }]);
+    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 409, error: 'The agent changed this question. Read it again, then answer.' });
+    const now = await vi.waitFor(async () => {
+      const one = await card(d);
+      expect(questionOf(one)!.questions[0].question).toBe('Which colour should the footer have?');
+      return one;
+    }, { timeout: 5000 });
+    expect(now.status).toBe('open');
+    expect(questionOf(now)!.tried).toBeUndefined();
+    expect(await press(d, now, { colour: picks(0) })).toMatchObject({ status: 200 });
+    expect(t3.state.responds.map(({ answers }) => answers)).toEqual([{ colour: 'Blue' }]);
+    expect(t3.state.responds[0].commandId).not.toBe(id);
+    expect((await closed(d)).told).toEqual([{ question: 'Which colour should the footer have?', answer: ['Blue'] }]);
+  }, 20_000);
+});
+
+describe('What a person typed for an answer', () => {
+  const typed = { words: own(`Use ${SECRET}`) };
+  const forgotten = [{ id: expect.any(String), typed: 'null', answers: expect.stringMatching(/^[0-9a-f]{64}$/) }];
+  const everywhere = (d: Dusk) => JSON.stringify(d.store.db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE '%fts%'").all()
+    .map(({ name }) => d.store.db.prepare(`SELECT * FROM "${name}"`).all()));
+
+  it('is not kept once T3 took it, and what is told of it hides tokens', async () => {
+    const t3 = await anotherMachine();
+    asks(t3, [WORDS]);
+    const d = await dusk(t3);
+    expect(await press(d, await shown(d), typed)).toMatchObject({ status: 200 });
+    expect(t3.state.responds.map(({ answers }) => answers)).toEqual([{ words: `Use ${SECRET}` }]);
+    expect(noted(d)).toEqual(forgotten);
+    expect((await closed(d)).told).toEqual([{ question: WORDS.question, answer: ['Use [masked:token]'] }]);
+    expect(everywhere(d)).not.toContain(SECRET);
+  });
+
+  it('is kept while nobody knows whether it arrived, and not after T3 says so', async () => {
+    const t3 = await anotherMachine();
+    asks(t3, [WORDS]);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    t3.state.loses = true;
+    expect(await press(d, found, typed)).toMatchObject({ status: 503, mayHaveArrived: true });
+    expect(noted(d)).toMatchObject([{ typed: JSON.stringify(typed) }]);
+    t3.state.loses = false;
+    await vi.waitFor(async () => expect((await d.feed()).environments[0].status).toBe('online'), { timeout: 8000 });
+    t3.closes('header', 'request-header', { status: 'resolved', answers: { words: `Use ${SECRET}` } });
+    expect((await closed(d)).note).toBe('answered_in_dusk');
+    expect(noted(d)).toEqual(forgotten);
+    expect(everywhere(d)).not.toContain(SECRET);
+  }, 20_000);
+
+  it('goes nowhere while it still holds what stands for a hidden token', async () => {
+    const t3 = await anotherMachine();
+    asks(t3, [{ ...WORDS, initialAnswer: `Use ${SECRET}` }]);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    expect(questionOf(found)!.questions[0].initialAnswer).toBe('Use [masked:token]');
+    expect(await press(d, found, { words: own('Use [masked:token] twice') })).toEqual({ status: 400, mayHaveArrived: undefined,
+      error: 'Your answer says [masked:token], which stands for something that is hidden here. Write it out, or answer in T3.' });
+    expect(t3.state.responds).toEqual([]);
+    // What the agent began with goes back as the agent wrote it.
+    expect(await press(d, found, { words: own('Use [masked:token]') })).toMatchObject({ status: 200 });
+    expect(t3.state.responds.map(({ answers }) => answers)).toEqual([{ words: `Use ${SECRET}` }]);
+  });
 });
 
 describe('A question of a machine that takes no answer now', () => {
@@ -317,14 +401,18 @@ describe('An approval that nobody gave', () => {
 });
 
 describe('A question on this computer', () => {
-  const SECRET = 'sk-ant-api03-' + 'a1B2c3D4'.repeat(6);
   /** T3's own tool on this computer. It knows `real` words where the history reader hides something. */
   function here(history: ReturnType<typeof ownHistory>, real?: object[]) {
     const calls: Record<string, unknown>[] = [];
-    const tool = { answers: (_answers: Record<string, unknown>): object => ({ ok: true, data: { sequence: 3 } }) };
+    const tool = {
+      answers: (_answers: Record<string, unknown>): object => ({ ok: true, data: { sequence: 3 } }),
+      /** What T3 does not let this tool do, as for a thread with full access. */
+      refuses: null as 'read' | 'respond' | null,
+    };
     vi.spyOn(T3McpClient.prototype, 'callTool').mockImplementation(async (_name, args) => {
       calls.push(args);
       const { action, threadId, requestId, answers } = args as { action: string; threadId: string; requestId: string; answers: Record<string, unknown> };
+      if (action === tool.refuses) return { ok: false, rejected: true, runtimeModeEscalationDenied: true, error: 'T3 denied the requested runtime mode.' } as never;
       if (action === 'list') return { ok: true, data: { threadId, requestIds: history.open(threadId) } } as never;
       if (action === 'read') return { ok: true, data: { threadId, requestId, questions: real ?? history.questions(requestId) } } as never;
       return tool.answers(answers) as never;
@@ -379,14 +467,65 @@ describe('A question on this computer', () => {
   });
 
   it('offers only the same answer again when T3 did not say whether it took it', async () => {
-    const { d, t3, found } = await asked();
+    const { history, d, t3, found } = await asked();
     t3.tool.answers = () => ({ ok: false, unavailable: true, timedOut: true, error: 'T3 MCP connection failed' });
     expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 503, mayHaveArrived: true });
     expect(questionOf(await card(d))!.tried).toEqual({ colour: picks(1) });
-    t3.tool.answers = () => ({ ok: true, data: { sequence: 3 } });
+    t3.tool.answers = (answers) => { history.answered('request-1', answers); return { ok: true, data: { sequence: 3 } }; };
     expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409, error: expect.stringContaining('Only that one can be sent again.') });
     expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 200 });
     expect(t3.responds()).toEqual([{ colour: 'Green' }, { colour: 'Green' }]);
+  });
+
+  it('stays open while T3 still lists it after it took the answer, and closes once T3 is done with it', async () => {
+    const { history, d, t3, found } = await asked();
+    t3.tool.answers = () => ({ ok: true, data: { sequence: 3 } });
+    expect(await press(d, found, { colour: picks(1) })).toEqual({ status: 504, mayHaveArrived: true,
+      error: 'T3 took your answer and still shows the question. This card closes once T3 is done with it.' });
+    const open = await card(d);
+    expect(open.status).toBe('open');
+    expect(questionOf(open)).toMatchObject({ tried: { colour: picks(1) } });
+    expect(questionOf(open)!.told).toBeUndefined();
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409, error: expect.stringContaining('Only that one can be sent again.') });
+    history.answered('request-1', { colour: 'Green' });
+    await d.sync.syncNow();
+    expect(await closed(d)).toEqual({ note: 'answered_in_dusk', told: [{ question: COLOUR.question, answer: ['Green'] }] });
+    expect(noted(d)).toMatchObject([{ typed: 'null' }]);
+  });
+
+  it.each(['read', 'respond'] as const)('leaves the answer to T3 when its tool refuses to %s, and sends no message in its place', async (step) => {
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread');
+    const words = (label: string) => [{ ...COLOUR, options: [{ label, description: '' }, { label: 'Use none', description: '' }] }];
+    const { d, t3, found } = await asked(words('Use [masked:api-key]'), words(`Use ${SECRET}`));
+    const refused = { status: 403, error: 'T3 takes no answer to this from here. Answer it in T3, or connect this device in Connections.', mayHaveArrived: undefined };
+    t3.tool.refuses = step;
+    expect(await press(d, found, { colour: picks(0) })).toEqual(refused);
+    expect(await card(d)).toMatchObject({ status: 'open' });
+    expect(questionOf(await card(d))!.tried).toBeUndefined();
+    // The same after an answer whose fate nobody knows: that one stays the only one.
+    t3.tool.refuses = null;
+    t3.tool.answers = () => ({ ok: false, unavailable: true, timedOut: true, error: 'T3 MCP connection failed' });
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 503, mayHaveArrived: true });
+    t3.tool.refuses = step;
+    expect(await press(d, found, { colour: picks(0) })).toEqual(refused);
+    expect(await card(d)).toMatchObject({ status: 'open' });
+    expect(questionOf(await card(d))).toMatchObject({ tried: { colour: picks(0) } });
+    expect(send).not.toHaveBeenCalled();
+    for (const answers of t3.responds()) expect(answers).toEqual({ colour: `Use ${SECRET}` });
+  });
+
+  it('takes an answer to other words after one whose fate is not known', async () => {
+    const { history, d, t3, found } = await asked();
+    t3.tool.answers = () => ({ ok: false, unavailable: true, timedOut: true, error: 'T3 MCP connection failed' });
+    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 503, mayHaveArrived: true });
+    history.asks('header', 'request-1', [{ ...COLOUR, question: 'Which colour should the footer have?' }]);
+    await d.sync.syncNow();
+    const now = await card(d);
+    expect(questionOf(now)).toMatchObject({ questions: [{ question: 'Which colour should the footer have?' }] });
+    expect(questionOf(now)!.tried).toBeUndefined();
+    t3.tool.answers = (answers) => { history.answered('request-1', answers); return { ok: true, data: { sequence: 3 } }; };
+    expect(await press(d, now, { colour: picks(0) })).toMatchObject({ status: 200 });
+    expect(t3.responds()).toEqual([{ colour: 'Green' }, { colour: 'Blue' }]);
   });
 
   it('goes over the link when this computer is connected with itself, whichever of the two filed the card', async () => {

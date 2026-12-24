@@ -182,6 +182,26 @@ A question or an approval that T3 waits on SHALL show what is asked in the agent
 - **WHEN** the connection breaks while an answer is on its way
 - **THEN** the card says on every page that it is not known yet whether the answer arrived, offers only the same answer again, and T3 takes it once
 
+#### Scenario: Asked anew after an answer whose fate is not known
+- **WHEN** the fate of an answer is not known, and T3 then waits for an answer to other words
+- **THEN** the card shows these words and takes an answer to them
+
+#### Scenario: This computer without a link
+- **WHEN** this computer is not connected with itself, and T3's own tool takes no answer for the thread
+- **THEN** nothing is sent, and the card stays open and says to answer in T3 or to connect this computer
+
+#### Scenario: Still listed after the answer
+- **WHEN** T3 took an answer and still lists the question
+- **THEN** the card stays open with that answer, and closes once T3 is done with the question
+
+#### Scenario: Token in an own answer
+- **WHEN** an own answer still holds the mark that the card shows in place of a token
+- **THEN** nothing is sent, and the card says that the mark stands for something hidden
+
+#### Scenario: What a person typed for an answer
+- **WHEN** T3 is done with the question
+- **THEN** Dusk keeps no copy of the typed words, and hides every token in what it tells of the answer
+
 #### Scenario: Link that may only read, or a machine that is asleep
 - **WHEN** the link may read but not answer, or the machine cannot be reached
 - **THEN** the card shows the question, says why it cannot be answered from here, keeps what was chosen, and sends nothing by itself later

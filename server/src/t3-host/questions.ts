@@ -86,6 +86,15 @@ export function choicesFor(shown: readonly T3Question[], now: readonly T3Questio
   }));
 }
 
+/**
+ * What still stands for a hidden token in a person's own words, or null. The agent would get that in place of the token.
+ * It happens where an answer starts with one and the person changed something next to it.
+ */
+export function maskIn(shown: readonly T3Question[], chosen: T3Drafts): string | null {
+  const typed = shown.map(({ id, initialAnswer }) => (Object.hasOwn(chosen, id) && chosen[id].own !== initialAnswer ? chosen[id].own : null));
+  return typed.map((own) => own?.match(HIDDEN)?.[0]).find(Boolean) ?? null;
+}
+
 /** How T3 ended a question or an approval without an answer. */
 export const REQUEST_ENDS = { expired: 't3_request_expired', cancelled: 't3_request_cancelled' } as const;
 

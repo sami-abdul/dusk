@@ -1,4 +1,4 @@
-import { answersFor, answersMark, type T3Drafts, type T3Question, type ToldAnswer } from '@dusk/shared/t3-asks';
+import { answersFor, answersMark, type T3Drafts, type ToldAnswer } from '@dusk/shared/t3-asks';
 import type { QuestionNow, T3HostAdapter } from './adapter.js';
 import { NOT_PENDING, REWORDED } from './asks.js';
 import { whyClosed } from './linked-cards.js';
@@ -35,16 +35,13 @@ export async function answerQuestion(way: QuestionWay, chosen: T3Drafts): Promis
   const { adapter, machine, threadId, cardThreadId, question, byReader, tried, news } = way;
   const { requestId, itemId } = question;
   const earlier = tried.get(cardThreadId, requestId);
-  let got = null as { questions: readonly T3Question[]; answers: Record<string, unknown> } | null;
+  let got: ToldAnswer[] = [];
   let isNew = false;
   let isOut = false;
 
   /** The request is over: with the answer that set out from here before, or else in a way that keeps this one back. */
-  const over = (now: QuestionNow | null) => {
-    if (now?.answers && earlier && answersMark(now.answers) === earlier.answers) {
-      got = { questions: now.item?.questions ?? question.questions, answers: now.answers };
-      return;
-    }
+  const over = (now: QuestionNow | null): ToldAnswer[] => {
+    if (now?.answers && earlier && answersMark(now.answers) === earlier.answers) return told(now.item?.questions ?? question.questions, now.answers);
     // It is news for the card too, which the person looks at next.
     if (now) news({ type: 'runtime-request.updated', threadId, request: now });
     throw new HostError(whyClosed(now ? howItEnded(now, earlier) : NOT_PENDING, machine), 409);
@@ -52,7 +49,7 @@ export async function answerQuestion(way: QuestionWay, chosen: T3Drafts): Promis
   try {
     await adapter.respond(threadId, requestId, itemId, (now) => {
       if (now?.status !== 'pending') {
-        over(now);
+        got = over(now);
         return null;
       }
       if (now.responseCapability?.type === 'not_resumable') throw new HostError("The agent's session has ended, so it takes no answer any more.", 409);
@@ -63,11 +60,11 @@ export async function answerQuestion(way: QuestionWay, chosen: T3Drafts): Promis
       }
       const answers = answersFor(questions, choicesFor(question.questions, questions, chosen));
       if (!answers) throw new HostError('A question still needs an answer.', 400);
-      const noted = tried.note(cardThreadId, requestId, chosen, answersMark(answers));
+      const noted = tried.note(cardThreadId, question, chosen, answersMark(answers));
       if (!noted) throw new HostError(ANOTHER_ON_ITS_WAY, 409);
       isNew = noted.isNew;
       isOut = true;
-      got = { questions, answers };
+      got = told(questions, answers);
       return { commandId: noted.commandId, answers };
     });
   } catch (error) {
@@ -77,8 +74,8 @@ export async function answerQuestion(way: QuestionWay, chosen: T3Drafts): Promis
     if (isNew || isRefused) tried.forget(cardThreadId, requestId);
     if (!isRefused) throw error;
     const now = await adapter.question(threadId, requestId, itemId).catch(() => undefined);
-    if (now !== undefined && now?.status !== 'pending') over(now);
-    throw new HostError(notTaken(machine), 409);
+    if (now === undefined || now?.status === 'pending') throw new HostError(notTaken(machine), 409);
+    got = over(now);
   }
-  return got ? told(got.questions, got.answers) : [];
+  return got;
 }

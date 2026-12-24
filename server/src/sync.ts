@@ -2241,11 +2241,12 @@ export class SyncEngine {
     this.announce();
   }
 
-  /** The card of a question says what set out for it while nobody knows whether that arrived. */
+  /** The card of a question says what set out for these very words while nobody knows whether that arrived. */
   private withTriedAnswer(card: InboxCard): InboxCard {
     const question = card.status === 'open' || card.status === 'snoozed' ? questionOf(card) : null;
     const tried = question && card.threadId ? this.store.answers.get(card.threadId, question.requestId) : null;
-    return tried ? { ...card, metadata: { ...card.metadata, t3Question: { ...question, tried: tried.drafts } } } : card;
+    return tried?.drafts && tried.mark === question?.mark
+      ? { ...card, metadata: { ...card.metadata, t3Question: { ...question, tried: tried.drafts } } } : card;
   }
 
   /**

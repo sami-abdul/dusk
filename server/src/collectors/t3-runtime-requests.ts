@@ -295,8 +295,6 @@ export function isValidRuntimeRequestId(id: unknown): id is string {
 
 export interface LiveRuntimeRequestLookup {
   found: boolean;
-  /** Counted in the same SQLite snapshot as the question used for CLI fallback. */
-  activeInputCount?: number;
   turnItemId?: string;
   requestId?: string;
   type?: RequestType;
@@ -327,7 +325,6 @@ export async function lookupT3RuntimeRequest(
     status: string;
     questions_json: string | null;
     answers_json: string | null;
-    active_input_count: number;
     archived: number;
   }>(
     config,
@@ -338,9 +335,6 @@ export async function lookupT3RuntimeRequest(
         i.status,
         json_extract(i.payload_json, '$.questions') AS questions_json,
         ${ANSWERS_SQL} AS answers_json,
-        (SELECT COUNT(*) FROM orchestration_v2_projection_turn_items p
-          WHERE p.thread_id = i.thread_id AND p.type = 'user_input_request'
-            AND p.status IN ${ACTIVE_STATES}) AS active_input_count,
         (t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL) AS archived
       FROM orchestration_v2_projection_turn_items i
       JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
@@ -363,7 +357,6 @@ export async function lookupT3RuntimeRequest(
     const questions = normalizeRuntimeQuestions(row.questions_json);
     return {
       found: true,
-      activeInputCount: row.active_input_count,
       turnItemId: row.turn_item_id,
       requestId: validItemId(row.request_id) ? row.request_id : row.turn_item_id,
       type,
@@ -538,6 +531,7 @@ export async function resolveFinishedRuntimeRequests(
         t3RuntimeRequest: { ...record(fresh.metadata.t3RuntimeRequest), status, ...(status === 'removed' ? { before } : {}) },
       });
       store.updateCardStatus(card.id, 'done', { resolutionNote: note });
+      if (question && TERMINAL_RUNTIME_STATES.has(status)) store.answers.settle(card.threadId!, question.requestId);
     }
   }
   return readAgain;

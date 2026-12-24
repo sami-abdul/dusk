@@ -23,7 +23,7 @@
 ## 3. Questions and approvals
 
 - [ ] 3.1 Questions: show them in the agent's words with T3's own choices, on every machine, with and without the history reader
-- [ ] 3.2 Questions: answer them over the link, and through the `t3` command where this computer is not paired with itself
+- [ ] 3.2 Questions: answer them over the link, and through T3's own tool where this computer is not paired with itself
 - [ ] 3.3 Name both as they are, and stop saying that the agent works while it waits
 - [ ] 3.4 Show a request for a secret on this computer as the same kind of card, in place of what `SecretRequestBanner.tsx` can say
 - [ ] 3.5 Add the T3 command that answers a question or an approval to rule 4 of `CLAUDE.md`
