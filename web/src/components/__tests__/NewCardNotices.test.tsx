@@ -137,6 +137,21 @@ describe('a new card while the page is open', () => {
     expect(opened).toHaveBeenCalledExactlyOnceWith('a');
   });
 
+  it('is the card of the tasks when the agent at work on them asks', async () => {
+    const request = { words: 'Close the first', askedAt: '', press: 'p', messageId: 'm', machine: 'Studio', project: 'Website', state: 'asks', ask: card('ask') } as const;
+    cards = [card('tasks', { kind: 'tracker_triage', title: '3 tracker items due', summary: '3 tracker items due', request })];
+    await open();
+    await comes('ask');
+    expect(seen()).toEqual([['3 tracker items due', 'The agent asks you · Northwind', 'Open']]);
+    queues.own.shown[0].action.onAction();
+    expect(opened).toHaveBeenCalledExactlyOnceWith('tasks');
+    // On the screen it needs neither a notice nor a sound.
+    chooseAlerts('sound');
+    await turn({ openCardId: 'tasks' });
+    await comes('ask');
+    expect([seen(), answers.at(-1)?.sound]).toEqual([[], 'off']);
+  });
+
   it('is one notice with the others that come with it or soon after, and says how many there are', async () => {
     cards[1] = card('b', { threadTitle: 'Invoices' });
     await open();

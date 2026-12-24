@@ -93,6 +93,15 @@ describe('queue order', () => {
     expect(level('connect-machine', { priority: 'low', dueAt: at(1) })).toBe('high');
   });
 
+  it('ranks the card of a tool as what its agent asks, when that is more pressing', () => {
+    const withAsk = (id: string, ask?: Partial<InboxCard>) =>
+      card({ id, kind: 'tracker_triage', items: [], dueAt: at(9), request: { words: 'Close them', state: 'asks', ask: ask && card(ask) } as InboxCard['request'] });
+    const [quiet, low, failed, urgent] = [withAsk('quiet'), withAsk('low', { priority: 'low' }), withAsk('failed', { kind: 'failed_run', items: [] }), withAsk('urgent', { priority: 'urgent', dueAt: at(9) })];
+    expect([quiet, low, failed, urgent].map((one) => getUrgencyLevel(one, NOW, 'UTC'))).toEqual(['normal', 'normal', 'high', 'urgent']);
+    expect(sortOpenCards([low, urgent], NOW, 'UTC').map(({ id }) => id)).toEqual(['urgent', 'low']);
+    expect([quiet, urgent].map((one) => computeRailBadges(snapshot({ cards: [one] }), 'all', NOW, 'UTC').inbox.tone)).toEqual(['amber', 'crimson']);
+  });
+
   it('counts answers again once the ask itself changes', () => {
     const reasked = card({
       askMessageId: 'ask-2', metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 0: {} } } },
