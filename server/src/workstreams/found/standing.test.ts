@@ -71,6 +71,7 @@ describe('how a workstream stands', () => {
     ['a task that was blocked today', [omars('Draw the icons', { ...blocked, moved: 0 })], [], 'Everything waits for Omar\'s blocked task “Draw the icons”.', ['Omar']],
     ['two people, beside a task that somebody has put down', [omars('Draw the icons', late), ['NW-2', 'Order the signs', { by: 'Mia Chen', moved: 3 }]], [startPage], 'It waits for Theo\'s review of “New start page” and Omar\'s late task “Draw the icons”.', ['Omar', 'Theo']],
     ['two of the same kind', [], [startPage, inReview(5, 'New footer', 'ohaddad')], 'Everything waits for Theo and Omar\'s two reviews.', ['Theo', 'Omar']],
+    ['four people', [], [inReview(5, 'New footer', 'tlindqvist', 'ohaddad', 'mchen', 'afaris')], 'Everything waits for Theo, Omar, mchen and afaris\'s review of “New footer”.', ['Theo', 'Omar', 'mchen', 'afaris']],
     ['one with a long name', [omars(`**Icons** for ${'all the pages and '.repeat(5)}more`, late)], [], 'Everything waits for Omar\'s late task “Icons for all the pages and all the pages and all the pages…”.', ['Omar']],
   ])('waits when all of it stands still for somebody else: %s', (_which, issues, pulls, status, waitsOn) => {
     const said = stand(issues, { pulls });
@@ -85,6 +86,7 @@ describe('how a workstream stands', () => {
     ['another pull request waits for no review', [], { pulls: [startPage, pull('northwind/app', 5, 'New footer')] }, 'quiet', 'Theo still has one review to do.'],
     ['its checks failed too, for whoever made it', [omars('Start page', { pulls: [startPageAnd('checks_failing')] })], { pulls: [] }, 'moving', 'Theo still has one review to do.'],
     ['the late task of the person has a merge conflict too', [['NW-1', 'Start page', { ...own, ...late, pulls: [startPageAnd('conflicts')] }]], { pulls: [] }, 'needs_you', 'One task is late.'],
+    ['the late task of the person is not begun, and a pull request only names it', [['NW-1', 'Order the signs', { ...own, ...late, state: 'unstarted', pulls: [startPage] }]], { pulls: [] }, 'needs_you', 'One task is late.'],
     ['the person has to review it too', [['NW-1', 'Start page', { ...own, ...late, pulls: [startPageAnd('review_by_you')] }]], { pulls: [] }, 'needs_you', 'One review waits for you, and one task is late.'],
     ['somebody moved another task since yesterday', [['NW-1', 'Draw the icons', { by: 'Omar Haddad', moved: 1 }]], {}, 'moving', 'Theo still has one review to do.'],
     ['somebody moved the late one since yesterday', [omars('Draw the icons', { ...late, moved: 1 })], {}, 'moving', "Theo still has one review to do, and one task of Omar's is late."],

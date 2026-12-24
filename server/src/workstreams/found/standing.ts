@@ -84,13 +84,16 @@ export function waitsIn(share: Pick<Share, 'tasks' | 'pulls'>, { me, people, tod
   return waits.sort((a, b) => order(a) - order(b) || (a.since ?? '9').localeCompare(b.since ?? '9'));
 }
 
-/** The pull requests that wait for nothing but the review of others, and the tasks that wait with all of theirs. One whose checks failed too is for whoever made it. */
+const isBegun = ({ open, issue }: Task) => open && issue.stateGroup === 'started';
+/**
+ * The pull requests that wait for nothing but the review of others, and the tasks in progress that wait with all of
+ * theirs. One whose checks failed too is for whoever made it, and one can name a task that nobody has begun.
+ */
 function inReview({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>, me: Now['me']): ReadonlySet<Pull | Task> {
   const those = new Map(pulls.filter(({ shown, review }) => !review && reviewersOf(shown, me).length && !has(shown, ...YOUR_TURN)).map((pull) => [pull.id, pull]));
-  return new Set([...those.values(), ...tasks.filter((task) => task.pulls.size && [...task.pulls].every((id) => those.has(id)))]);
+  return new Set([...those.values(), ...tasks.filter((task) => isBegun(task) && task.pulls.size && [...task.pulls].every((id) => those.has(id)))]);
 }
 
-const isBegun = ({ open, issue }: Task) => open && issue.stateGroup === 'started';
 /** Whether something there goes on: a pull request that needs more than a review, or a task in progress that somebody moved lately. One that is held up goes on in no case. */
 const goesOn = ({ tasks, pulls }: Share, waiting: ReadonlySet<Pull | Task>, now: number) => pulls.some((pull) => !waiting.has(pull))
   || tasks.some((task) => isBegun(task) && !waiting.has(task) && !HELD_UP.test(task.issue.stateName) && timeOf(task.issue.updatedAt) > now - ON_IT_MS);
@@ -100,7 +103,7 @@ function heldUpBy(waits: readonly WorkstreamWait[]): string {
   return listed(([['review', 'review of', 'reviews'], ['late', 'late task', 'late tasks'], ['answer', 'blocked task', 'blocked tasks']] as const).flatMap(([kind, one, many]) => {
     const those = waits.filter((wait) => wait.kind === kind);
     const [things, people] = [new Set(those.map(({ about }) => about)).size, [...new Set(those.map(({ on }) => on))]];
-    return things ? [`${listed(people.slice(0, 3))}'s ${things === 1 ? `${one} “${cut(those[0].text, TITLE_CHARS)}”` : `${spelled(things)} ${many}`}`] : [];
+    return things ? [`${listed(people)}'s ${things === 1 ? `${one} “${cut(those[0].text, TITLE_CHARS)}”` : `${spelled(things)} ${many}`}`] : [];
   }));
 }
 
