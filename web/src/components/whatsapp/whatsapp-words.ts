@@ -119,7 +119,7 @@ export function stateWords(status: Pick<WhatsAppStatusResponse, 'state' | 'selec
       if (!noChats) {
         return {
           title: `Choose the chats ${dusk} reads`,
-          lines: chosen ? [] : [`${dusk} can read WhatsApp now. It reads only what you choose here, and looks up the people in it.`],
+          lines: chosen ? [] : [`${dusk} can read WhatsApp now. It reads only what you choose here, the contacts of the people in it, and your own number.`],
           next: null,
         };
       }

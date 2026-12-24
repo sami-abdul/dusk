@@ -64,6 +64,9 @@ describe('what the WhatsApp panel says', () => {
       expect(said).toContain('reads only the chats you choose next.');
       expect(said).toContain("To name the people in them, it looks them up in WhatsApp's contacts, and reads your own number in its settings.");
     }
+    // The connectors connect at the first press, so these are the first words there.
+    expect(stateWords({ state: 'ready', selection: none }, true).lines)
+      .toEqual(['Dusk can read WhatsApp now. It reads only what you choose here, the contacts of the people in it, and your own number.']);
   });
 
   it('asks for the sign-in, and does not say that WhatsApp was never opened, while it has no chats file', () => {
