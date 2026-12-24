@@ -75,7 +75,7 @@ describe('the words of a task and a pull request', () => {
 
   it('says how a pull request stands, whose turn it is first, by the names of the page', () => {
     const own = pull(209, 'Gift cards', [waitsOn('theolindqvist'), pill('checks_failing'), pill('review_by_you')]);
-    const wait = { kind: 'review' as const, text: own.title, ref: '#209', since: ago(72), url: own.url };
+    const wait = { kind: 'review' as const, text: own.title, ref: '#209', since: ago(72), url: own.url, about: null };
     expect(pullWords(own, [{ ...wait, on: 'you' }, { ...wait, on: 'Theo' }], NOW)).toBe("Waiting on your review, waiting on Theo's review, tests failing, last moved on Monday");
     // Nothing that waits says a name, so the one from GitHub has to do
     expect(pullWords(own, [], NOW)).toBe("Waiting on your review, waiting on theolindqvist's review, tests failing");
@@ -85,7 +85,7 @@ describe('the words of a task and a pull request', () => {
   });
 
   it('says how something stands that waits, in a line of its own and beside its title', () => {
-    const wait = { text: 'Gift cards', ref: '#209', url: null };
+    const wait = { text: 'Gift cards', ref: '#209', url: null, about: null };
     const both = (more: Partial<WorkstreamWait>) => {
       const one: WorkstreamWait = { ...wait, on: 'you', kind: 'review', since: ago(2), ...more };
       return [waitLineWords(one, NOW), briefWaitWords(one, NOW)];

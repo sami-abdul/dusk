@@ -304,6 +304,23 @@ export function contentsOf({ tasks, pullRequests }: WorkInside, today: string, o
   };
 }
 
+/** What the panel shows of a workstream, in the order of its switch. */
+export const PANEL_PARTS = ['needs', 'pulls', 'about'] as const;
+export type PanelPart = (typeof PANEL_PARTS)[number];
+
+/** How many things there need the person: questions, reviews, and late or due tasks. */
+export const needsIn = ({ asks }: Pick<FoundWorkstream, 'asks'>, detail: Pick<FoundWorkstreamDetail, 'waits'> | undefined) =>
+  asks + (detail?.waits ?? []).filter(({ on }) => on === 'you').length;
+
+/** The parts that have something in them. Until it is read, the row knows whether something needs the person. */
+export function partsOf(row: Pick<FoundWorkstream, 'asks' | 'standing' | 'counts'>, detail: Pick<FoundWorkstreamDetail, 'waits'> | undefined): PanelPart[] {
+  const needs = needsIn(row, detail) > 0 || (!detail && row.standing === 'needs_you');
+  return PANEL_PARTS.filter((part) => (part === 'needs' ? needs : part === 'pulls' ? row.counts.pullRequests > 0 : true));
+}
+
+/** The part that shows: the one that was asked for, or else the first that has something in it. */
+export const partShown = (parts: readonly PanelPart[], asked: PanelPart | null): PanelPart => (asked && parts.includes(asked) ? asked : parts[0]);
+
 const PLACE_ORDER: readonly WorkPlace['kind'][] = ['repository', 'linear', 'plane', 't3_project'];
 /** Repositories first. With `each`, no more than so many of a kind. */
 export function placesInOrder(places: readonly WorkPlace[], each = Infinity): WorkPlace[] {

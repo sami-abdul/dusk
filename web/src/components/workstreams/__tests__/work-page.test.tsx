@@ -224,7 +224,8 @@ describe('the panel', () => {
     expect(about).toContain('|Next step|Review the checkout|');
   });
 
-  it('has no switch where there is only one thing to see, and shows About for a part that is gone', () => {
+  it('begins with the pull requests when nothing needs the person, has no switch where there is only one thing to see, and never shows an empty part', () => {
+    expect(shownIn(panelOf({ row: { ...busy, asks: 0, standing: 'moving' } }))).toBe('pulls');
     const quiet = row('stores', 'north', { standing: 'quiet' });
     expect([tabsIn(panelOf({ row: quiet })), shownIn(panelOf({ row: quiet }))]).toEqual([[], 'about']);
     const merged = panelOf({ row: { ...busy, asks: 0, standing: 'moving', counts: { threads: 1, tasks: 2, pullRequests: 0 } }, part: 'pulls' });
@@ -250,7 +251,7 @@ describe('the panel', () => {
   it('lists every pull request, what needs something first, with who reviews it and the task it is for', () => {
     const [cards, tools, texts] = [pull(209, 'Gift cards', [waitsOn('theolindqvist')]), pull(88, 'Newer library', [pill('checks_failing')]), pull(58, 'New texts', [pill('ready_to_merge')])];
     const detail = detailOf(busy, {
-      waits: [{ on: 'Theo', kind: 'review', text: cards.title, ref: '#209', since: ago(72), url: cards.url }],
+      waits: [{ on: 'Theo', kind: 'review', text: cards.title, ref: '#209', since: ago(72), url: cards.url, about: null }],
       tasks: [task('NW-138', 'Gift cards', { pullRequests: [cards] })], pullRequests: [texts, cards, tools, { ...pull(7, 'No page'), url: 'javascript:alert(1)' }],
     });
     const html = panelOf({ row: busy, detail, part: 'pulls' });

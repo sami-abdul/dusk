@@ -35,11 +35,13 @@ export function WorkPulls({ detail, count, failed, onRetry, nowMs, beside }: Wor
       </div>
     );
   }
+  const { pullRequests } = contentsOf(detail, todayKey(nowMs));
   const taskOf = (url: string) => detail.tasks.find(({ pullRequests }) => pullRequests.some((pull) => pull.url === url));
   return (
     <>
+      {pullRequests.length === 0 && <p className="px-2 pt-3 text-[13px] leading-[19px] text-[var(--ink-tertiary)]">No pull request is open any more.</p>}
       <ul className="pt-1.5">
-        {contentsOf(detail, todayKey(nowMs)).pullRequests.map((pull) => {
+        {pullRequests.map((pull) => {
           const href = safeHttpUrl(pull.url);
           const turn = pullTurn(pull);
           const people = reviewersOf(pull, detail.waits);

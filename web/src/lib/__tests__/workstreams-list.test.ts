@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { FoundWorkstream } from '@/lib/types';
 import {
-  contentsOf, countWork, firstToShow, groupsNamed, listWork, otherPlaces, otherWork, partWith, pillsInOrder, placesInOrder, pullTurn, rowsInOrder, shownWork,
-  type ListedWork, type WorkSection,
+  contentsOf, countWork, firstToShow, groupsNamed, listWork, otherPlaces, otherWork, partShown, partsOf, partWith, pillsInOrder, placesInOrder, pullTurn, rowsInOrder,
+  shownWork, type ListedWork, type WorkSection,
 } from '@/lib/workstreams-list';
 import { group, pill, place, pull, row, task, waitsOn } from './work-builders';
 
@@ -83,7 +84,7 @@ describe('a search', () => {
   });
 
   it('finds somebody who has something to do there, and says what, also where the row does not name them', () => {
-    const wait = { on: 'Theo', kind: 'review' as const, text: 'Checkout in one step', ref: '#214', since: null, url: null };
+    const wait = { on: 'Theo', kind: 'review' as const, text: 'Checkout in one step', ref: '#214', since: null, url: null, about: null };
     const holds = (id: string) => (id === 'shop' ? { ...inside(id)!, waits: [{ ...wait, on: 'you' }, wait, { ...wait, kind: 'late' as const, text: 'Return policy page', ref: 'NW-131' }] } : undefined);
     const by = (query: string) => list({ query, inside: holds }).flatMap(({ rows: hits }) => hits.map((hit) => hit.found));
     expect(by('theo')).toEqual([{ kind: 'pull_request', ref: '#214', text: 'Theo: Checkout in one step' }]);
@@ -201,6 +202,15 @@ describe('what a workstream holds', () => {
     }, today);
     expect(tasks.map(({ issueKey }) => issueKey)).toEqual(['A-3', 'A-4', 'A-2', 'A-1']);
     expect(done.map(({ issueKey }) => issueKey)).toEqual(['A-5', 'A-6']);
+  });
+
+  it('begins the panel with the first part that has something in it, and takes a part that was asked for while there is one', () => {
+    const at = (more: Partial<FoundWorkstream>, on: string | null = null) => partsOf(row('shop', 'north', more), on === null ? undefined : { waits: [{ on, kind: 'late', text: 'x', ref: null, since: null, url: null, about: null }] });
+    const pulls = { counts: { threads: 1, tasks: 0, pullRequests: 2 } };
+    expect([at({ asks: 1, ...pulls }), at(pulls, 'you'), at(pulls, 'Theo'), at({}, 'Theo')]).toEqual([['needs', 'pulls', 'about'], ['needs', 'pulls', 'about'], ['pulls', 'about'], ['about']]);
+    // Before it is read, the row is all that is known
+    expect([at({ standing: 'needs_you' }), at({ standing: 'needs_you' }, 'Theo')]).toEqual([['needs', 'about'], ['about']]);
+    expect([partShown(['pulls', 'about'], null), partShown(['pulls', 'about'], 'about'), partShown(['pulls', 'about'], 'needs')]).toEqual(['pulls', 'about', 'pulls']);
   });
 
   it('puts the pull requests that need something first, also those of a task', () => {

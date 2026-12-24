@@ -11,7 +11,7 @@ import { fullMoment } from '@/lib/comms-words';
 import type { FoundWorkstream, FoundWorkstreamDetail, WorkstreamWait } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { placeName } from '@/lib/workstreams-changes';
-import { placesInOrder } from '@/lib/workstreams-list';
+import { needsIn, partShown, partsOf, placesInOrder, type PanelPart } from '@/lib/workstreams-list';
 import { PLACE_TOOLS, briefWaitWords, counted, movedWords, partWords, statusLine, waitLineWords } from '@/lib/workstreams-words';
 import { NameField, type NameFieldProps } from './NameField';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
@@ -75,9 +75,6 @@ export function PanelTitle({ name, under, onMenu, moves = false, renaming = null
   );
 }
 
-/** What the panel shows, in the order of its switch. */
-export const PANEL_PARTS = ['needs', 'pulls', 'about'] as const;
-export type PanelPart = (typeof PANEL_PARTS)[number];
 const PART_WORDS: Record<PanelPart, string> = { needs: 'Needs you', pulls: 'Pull requests', about: 'About' };
 const PART_PREFIX = 'work-part';
 
@@ -236,7 +233,7 @@ export interface WorkPanelProps {
   failed: boolean;
   onRetry: () => void;
   nowMs: number;
-  /** The part that was asked for. Without one it begins with what needs the person, or else with what it is about. */
+  /** The part that was asked for. Without one it begins with what needs the person, and never with a part that is empty. */
   part: PanelPart | null;
   onPart: (part: PanelPart) => void;
   /** Opens a question of its threads in Needs you. */
@@ -255,15 +252,13 @@ export interface WorkPanelProps {
 export function WorkPanel({ title, part, onPart, onOpenCard, ...about }: WorkPanelProps) {
   const { row, detail, failed, onRetry, nowMs, page = false } = about;
   const tabSize = useTabSize();
-  const needs = row.asks + (detail?.waits ?? []).filter(({ on }) => on === 'you').length;
+  const needs = needsIn(row, detail);
   /** Something here needed the person, so the panel says when nothing is left. */
   const [needed, setNeeded] = useState(false);
   if (needs > 0 && !needed) setNeeded(true);
   const counts: Record<PanelPart, number> = { needs, pulls: row.counts.pullRequests, about: 0 };
-  // Until it is read, the row knows whether something needs the person
-  const there: Record<PanelPart, boolean> = { needs: needs > 0 || (!detail && row.standing === 'needs_you'), pulls: counts.pulls > 0, about: true };
-  const parts = PANEL_PARTS.filter((one) => there[one]);
-  const shown = part && there[part] ? part : there.needs ? 'needs' : 'about';
+  const parts = partsOf(row, detail);
+  const shown = partShown(parts, part);
   const at = parts.indexOf(shown);
   return (
     <div data-work-panel={row.id} data-work-part={shown} className="flex min-h-0 flex-1 flex-col">
@@ -282,19 +277,15 @@ export function WorkPanel({ title, part, onPart, onOpenCard, ...about }: WorkPan
         aria-labelledby={parts.length > 1 ? `${PART_PREFIX}-tab-${at}` : undefined}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5"
       >
+        {needed && !parts.includes('needs') && part !== 'pulls' && part !== 'about' && (
+          <p role="status" data-work-none-left className="flex items-center gap-2 px-2 pt-3 pb-1 text-[13px] leading-[18px] text-[var(--ink-secondary)]">
+            <Check className="size-3.5 shrink-0 text-[var(--ok)]" strokeWidth={2.2} aria-hidden />
+            Nothing waits on you here.
+          </p>
+        )}
         {shown === 'needs' && <NeedsPart row={row} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} onOpenCard={onOpenCard} />}
         {shown === 'pulls' && <WorkPulls detail={detail} count={counts.pulls} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}
-        {shown === 'about' && (
-          <>
-            {needed && !there.needs && (
-              <p role="status" data-work-none-left className="flex items-center gap-2 px-2 pt-3 pb-1 text-[13px] leading-[18px] text-[var(--ink-secondary)]">
-                <Check className="size-3.5 shrink-0 text-[var(--ok)]" strokeWidth={2.2} aria-hidden />
-                Nothing waits on you here.
-              </p>
-            )}
-            <AboutPart {...about} page={page} />
-          </>
-        )}
+        {shown === 'about' && <AboutPart {...about} page={page} />}
       </div>
     </div>
   );
