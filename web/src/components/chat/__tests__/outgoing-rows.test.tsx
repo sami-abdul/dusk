@@ -102,6 +102,15 @@ describe('the messages under a conversation', () => {
     expect(rows(page)).toEqual([]);
   });
 
+  it('leave the browser once the conversation has one that stopped, so the next one goes out', async () => {
+    const id = write('Red');
+    write('And bold');
+    change(id, (message) => ({ ...message, stopped: true, mayHaveArrived: true, reason: 'Connect Studio again.' }));
+    const page = await open({ shown: [{ id: 't3-red', dispatchedRequestId: id }] });
+    await settle();
+    expect([rows(page), outgoing().map(({ text }) => text)]).toEqual([[['And bold', 'Sending']], ['And bold']]);
+  });
+
   it('wait for no message of another ask that is held back itself', async () => {
     const page = await open();
     let id = '';
@@ -147,7 +156,8 @@ describe('the messages under a conversation', () => {
     props = { ...props, card: { ...shown, body: 'Red or green?' } };
     await later(id, { reason: 'The agent asks something else.' });
     expect(rows(page)).toEqual([['Red', 'Not sent', 'The agent asks something else.', 'Edit', 'Remove']]);
-    props = { ...props, card: { ...shown, status: 'done' } as InboxCard };
+    // A closed card has no box to change it in.
+    props = { ...props, card: { ...shown, status: 'done' } as InboxCard, onEdit: undefined };
     await later(id, { reason: 'This card is no longer open.' });
     expect(rows(page)).toEqual([['Red', 'Not sent', 'This card is no longer open.', 'Copy', 'Remove']]);
   });
