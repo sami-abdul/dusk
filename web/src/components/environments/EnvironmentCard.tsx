@@ -221,6 +221,8 @@ export function EnvironmentCard({ card, comms = NO_DRAFTS, stamp = '', onBack, o
       {message && <DraftComposer key={draftConfirmKey(message)} item={message} waiting={waiting} to={message.contact} account={null}
         offline={!online} stamp={stamp} onSnapshot={onSnapshot} onConfirmed={nothing} onUnsaved={nothing} />}
       {state === 'sent' ? <p role="status">Reply sent to {source.environmentName}.</p>
+        : source.readOnly ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
+          <a className="text-brand-ink" href="?view=settings&tab=connections">Allow replies in Connections</a></p>
         : <div className="mt-auto space-y-3">
           {state === 'stays open' && <p role="status">Sent to {source.environmentName}. This card stays open.</p>}
           {draft.askChanged && <AskChangedLine mark={mayHaveArrived ? 'reply' : draft.askChanged} />}

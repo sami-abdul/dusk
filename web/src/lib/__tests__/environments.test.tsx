@@ -1,255 +1,317 @@
 import { act, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { REPLY_MAX_CHARS } from '@dusk/shared';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AddEnvironmentModal, expectedMachine } from '@/components/environments/AddEnvironmentModal';
-import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
+import { REPLY_MAX_CHARS, type PairRequest, type SetupMapMachine } from '@dusk/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
+import { EnvironmentsListView, MachineButton, type Controls } from '@/components/environments/EnvironmentsListView';
+import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
 import { draftStorageKey } from '@/components/decision/logic';
 import { CardDetail } from '@/components/inbox/CardDetail';
+import * as toastModule from '@/components/liquid-glass/glass-toast';
+import { linkedMachine, machine, setupMap } from '@/components/onboarding/__tests__/fixtures';
+import {
+  byAttr, byType, call, click, findAll, json, mount, reply, settle, stubWindow, type, unmountAll, type Mounted, type Props,
+} from '@/components/onboarding/__tests__/harness';
+import { Tabs } from '@/components/ui/tabs';
+import { MACHINES_MOVING_MS } from '@/hooks/use-machines';
 import { clearAllScopedDrafts, hasUnsentComposerInput, writeCardDraft } from '@/lib/draft-store';
+import type { MachineList, Machine, Source } from '@/lib/environments-api';
+import { FluidProvider } from '@/lib/fluid-provider';
 import { unreachable } from '@/lib/reach';
 import type { CommsItem, DashboardSnapshot, InboxCard } from '@/lib/types';
-import { FluidProvider } from '@/lib/fluid-provider';
-import * as toastModule from '@/components/liquid-glass/glass-toast';
-import {
-  byAttr, click, findAll, json, mount, stubWindow, type, unmountAll, type Mounted, type Props,
-} from '@/components/onboarding/__tests__/harness';
-import { discoveredMachines, discoveredMatches, listMatches, type MachineList, type Machine, type Source } from '@/lib/environments-api';
 import { draft } from './comms-builders';
 
-const route = {
-  health: 'healthy', mode: 'rpc', successes: 3, latencyMs: 12, checkedAt: null, lastSuccessAt: null,
-} as const;
-const host: Machine = {
-  id: 'workstation-alpha', name: 'Studio', enabled: true, status: 'online', kind: 'desktop',
+const route = { health: 'healthy', mode: 'rpc', successes: 3, latencyMs: 12, checkedAt: null, lastSuccessAt: null } as const;
+const connected = { state: 'connected', route: 'tailscale', reason: null, fix: null } as const;
+const studio: Machine = {
+  id: 'env-studio', name: 'Studio', enabled: true, status: 'online', connection: connected, kind: 'desktop',
   activeRoute: 'tailscale', preferredRoute: 'lan', localFallback: false, linkOut: 'app', addedAt: '',
-  t3Version: null, switchedAt: 0, lastSyncedAt: null, suggestedRoutes: [], linkedEnvironments: [], thisDevice: false, routes: [
-    { ...route, kind: 'lan', origin: 'http://workstation.local:3773', health: 'offline', latencyMs: null },
-    { ...route, kind: 'tailscale', origin: 'https://dev-laptop.example.ts.net' },
+  t3Version: null, switchedAt: 0, lastSyncedAt: null, linkedEnvironments: [], thisDevice: false, routes: [
+    { ...route, kind: 'tailscale', origin: 'https://studio.example.ts.net' },
+    { ...route, kind: 'lan', origin: 'https://studio.local:3773', health: 'offline', latencyMs: null },
   ],
 };
-const initialData: MachineList = {
-  environments: [host], connectAvailable: true, profile: { state: 'bound', boundEnvironmentId: host.id, message: null }, links: [
-    { environmentId: host.id, route: 'lan', active: false, health: 'offline' },
-    { environmentId: host.id, route: 'tailscale', active: true, health: 'healthy' },
-  ],
-  summary: { total: 1, online: 1, links: 2, degraded: 0, disabled: 0, discovered: 0 },
+const laptop: Machine = {
+  ...studio, id: 'env-here', name: 'Laptop', thisDevice: true, activeRoute: 'local', preferredRoute: null,
+  connection: { ...connected, route: 'local' }, routes: [{ ...route, kind: 'local', origin: 'http://127.0.0.1:3773' }],
 };
-const linked = {
-  environmentId: 'build-box', label: 'Build box', status: 'reachable' as const,
-  routeHints: [{ kind: 'tailscale' as const, origin: 'https://build-box.example.ts.net' }],
-};
-const withLinks: MachineList = {
-  ...initialData,
-  environments: [{ ...host, linkedEnvironments: [linked] }],
-  summary: { ...initialData.summary, discovered: 1 },
-};
+const here = machine();
+const paired = machine({ environmentId: 'env-studio', label: 'Studio', source: 'paired', connection: connected });
+const attic = linkedMachine('Attic');
+const asleep = linkedMachine('Barn', { state: 'asleep', reason: 'Asleep or offline. Wake it, then try again.' });
+
+const listOf = (...environments: Machine[]): MachineList => ({
+  environments, links: [], profile: { state: 'bound', boundEnvironmentId: laptop.id, message: null },
+  summary: { total: environments.length, online: environments.length, links: 0, degraded: 0, disabled: 0, discovered: 0 },
+});
 const render = (child: React.ReactNode) => renderToStaticMarkup(<FluidProvider>{child}</FluidProvider>);
+const controls = (over: Partial<Controls> = {}): Controls => ({ busy: false, add: vi.fn(), connect: vi.fn(), run: vi.fn(), say: vi.fn(), ...over });
+/** Where the person ends this app's access in the T3 of a machine they disconnected. */
+const REVOKE = "To end Dusk's access there too, open Settings, Sharing & access in T3 on Studio and revoke Dusk, or Inbox from an earlier version.";
 
 describe('Connections', () => {
-  it('keeps the report of a linked machine that says how to reach it when several machines report it', () => {
-    const bare = { ...linked, status: 'unknown' as const, routeHints: [] };
-    const first: Machine = { ...host, linkedEnvironments: [bare] };
-    const second: Machine = { ...host, id: 'home-lab', name: 'Home lab', linkedEnvironments: [linked] };
-    expect(discoveredMachines([first, second])).toEqual([{ link: linked, via: second }]);
-    // An equal report keeps the first one listed.
-    expect(discoveredMachines([second, { ...first, linkedEnvironments: [linked] }])).toEqual([{ link: linked, via: second }]);
-    // A paired machine is never offered again.
-    expect(discoveredMachines([first, { ...second, id: linked.environmentId }])).toEqual([]);
-  });
+  const http = vi.fn<typeof fetch>();
+  /** What the server says, and what it was asked to do. */
+  let state: { machines: SetupMapMachine[]; list: MachineList };
+  let asked: string[];
 
-  it('finds a machine linked in T3 in the list, under the machine that links to it', () => {
-    const other = { ...linked, environmentId: 'render-box', label: 'Render box', routeHints: [] };
-    const machines = [{ ...host, linkedEnvironments: [linked, other] }];
-    expect(listMatches(machines, '')).toEqual(machines);
-    expect(listMatches(machines, 'studio')).toEqual(machines);
-    expect(listMatches(machines, ' BUILD ')).toEqual([{ ...host, linkedEnvironments: [linked] }]);
-    expect(listMatches(machines, 'nothing')).toEqual([]);
-  });
-
-  it('lists a machine two machines report once, under the report that says how to reach it, as the map does', () => {
-    const bare = { ...linked, status: 'unknown' as const, routeHints: [] };
-    const first: Machine = { ...host, linkedEnvironments: [bare] };
-    const second: Machine = { ...host, id: 'home-lab', name: 'Home lab', linkedEnvironments: [linked] };
-    expect(listMatches([first, second], '')).toEqual([{ ...first, linkedEnvironments: [] }, second]);
-    expect(listMatches([first, second], 'build')).toEqual([second]);
-    const data = { ...initialData, environments: [first, second] };
-    for (const mode of [0, 1] as const) {
-      const html = render(<EnvironmentsMapView initialMode={mode === 0 ? 'map' : 'list'} initialData={data} />);
-      expect(html.match(/aria-label="Pair Build box"/g)).toHaveLength(1);
-    }
-    const list = render(<EnvironmentsMapView initialMode="list" initialData={data} />);
-    expect(list).toContain('aria-label="Linked in T3 from Home lab"');
-    expect(list).not.toContain('aria-label="Linked in T3 from Studio"');
-  });
-
-  it('shows the same machines linked in T3 in the map and the list for a search', () => {
-    const other = { ...linked, environmentId: 'render-box', label: 'Render box', routeHints: [] };
-    const machines = [{ ...host, linkedEnvironments: [linked, other] }];
-    const shown = (search: string) => ({
-      map: discoveredMatches(machines, search).map(({ link }) => link.label),
-      list: listMatches(machines, search).flatMap((m) => (m.linkedEnvironments ?? []).map((link) => link.label)),
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('fetch', http);
+    stubWindow();
+    asked = [];
+    state = { machines: [here, paired, attic, asleep], list: listOf(laptop, studio) };
+    http.mockImplementation(async (url, init) => {
+      const name = `${init?.method ?? 'GET'} ${String(url).replace('/api/environments', '')}`;
+      if (name === 'GET /setup-map') return reply(setupMap(state.machines));
+      if (name === 'GET ') return reply(state.list);
+      asked.push(`${name} ${String(init?.body ?? '')}`);
+      if (name === 'POST /connect') {
+        const ids = (JSON.parse(String(init?.body)) as { environmentIds: string[] }).environmentIds;
+        state.machines = state.machines.map((m) => ids.includes(m.environmentId)
+          ? { ...m, connection: { state: 'connecting', route: null, reason: null, fix: null } } : m);
+      }
+      if (name === 'DELETE /env-studio') return reply({ disconnected: true, note: REVOKE });
+      return reply(name === 'POST /pair' ? { environment: { name: 'Barn' }, canReply: true } : setupMap(state.machines));
     });
-    // A search for the machine that reports them shows all it reports, in both.
-    expect(shown('studio')).toEqual({ map: ['Build box', 'Render box'], list: ['Build box', 'Render box'] });
-    expect(shown('render')).toEqual({ map: ['Render box'], list: ['Render box'] });
-    expect(shown('nothing')).toEqual({ map: [], list: [] });
   });
 
-  it('pairs this device with its own ID, and a linked machine only on the tabs that reach it', () => {
-    const discovered = { link: linked, via: host };
-    expect(expectedMachine(0, undefined, discovered)).toBeUndefined();
-    expect(expectedMachine(1, undefined, discovered)).toBe('build-box');
-    expect(expectedMachine(2, undefined, discovered)).toBe('build-box');
-    expect(expectedMachine(1, host)).toBe(host.id);
-    expect(expectedMachine(1)).toBeUndefined();
+  afterEach(async () => {
+    await unmountAll();
+    http.mockReset();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
-  it('shows the server\'s message when the T3 on this computer is another profile, and nothing otherwise', () => {
-    const message = 'This data folder belongs to the T3 profile dev-laptop. The T3 on this computer is a different profile.';
-    const refused = render(<EnvironmentsMapView initialData={{ ...initialData,
-      profile: { state: 'mismatch', boundEnvironmentId: host.id, message } }} />);
-    expect(refused).toMatch(/role="alert"[^>]*data-profile-mismatch[^>]*>[^<]*This data folder belongs to the T3 profile dev-laptop/);
-    expect(render(<EnvironmentsMapView initialData={initialData} />)).not.toContain('data-profile-mismatch');
-  });
+  const open = async (mode: 'map' | 'list' = 'map') => {
+    const screen = await mount(() => EnvironmentsMapView());
+    await settle();
+    if (mode === 'list') await call(byType(screen.view(), Tabs).onSelect, 1);
+    await settle();
+    return screen;
+  };
+  const listRows = (screen: Mounted) => byType(screen.view(), EnvironmentsListView) as unknown as Parameters<typeof EnvironmentsListView>[0];
 
-  it('shows the actual links in the map, highlights only active routes and names the machine controls', () => {
-    const html = render(<EnvironmentsMapView initialData={initialData} />);
-    for (const label of ['This app', 'This device', 'LAN', 'Tailscale', 'T3 Connect', 'Studio', 'Find a machine',
-      'Map', 'List', 'Update all', 'Add environment', 'Link several', 'Enable Studio', 'Add a route to Studio']) {
-      expect(html).toContain(label);
+  it('maps every machine with how it stands, and only the routes some machine has', async () => {
+    const html = (await open()).markup();
+    for (const text of ['Your T3 machines', '2 of 4 connected', 'Laptop', 'This device', 'Studio', 'Connected over Tailscale',
+      'Attic', 'Not connected yet', 'Barn', 'Asleep or offline. Wake it, then try again.', 'A green line is the route in use.']) {
+      expect(html).toContain(text);
     }
+    expect(html).toContain('aria-label="Connect, Attic"');
+    expect(html).toContain('aria-label="Try again, Barn"');
     expect(html).toMatch(/env-route" data-active="true"[^>]*>.*?Tailscale/);
-    expect(html).toContain('2 links');
-    expect(html).not.toContain('Preferred route');
-    // A machine with no links in T3 shows nothing extra.
-    expect(html).not.toContain('Linked in T3');
-    expect(html).not.toContain('data-linked');
+    expect(html).toMatch(/env-route" data-active="false"[^>]*><svg[^>]*>(?:(?!<\/svg>).)*<\/svg>LAN/);
+    // No machine has T3 Connect, so the map does not draw it. The machines not connected have no line.
+    expect(html).not.toContain('T3 Connect');
+    expect(html.match(/data-loose="true"/g)).toHaveLength(2);
   });
 
-  it('shows machines a paired machine links to in T3, in the map and under that machine in the list, each with Pair', () => {
-    const map = render(<EnvironmentsMapView initialData={withLinks} />);
-    expect(map).toContain('1 more linked in T3');
-    expect(map).toContain('class="env-machine" data-linked="true"');
-    expect(map).toContain('Build box');
-    expect(map).toContain('Reachable · via Studio');
-    expect(map).toContain('aria-label="Pair Build box"');
-    const list = render(<EnvironmentsMapView initialMode="list" initialData={withLinks} />);
-    expect(list).toContain('aria-label="Linked in T3 from Studio"');
-    expect(list).toContain('Reachable · Tailscale');
-    expect(list).toContain('aria-label="Pair Build box"');
-    // The address the linked machine was reported at is a hint, never a pairing secret.
-    expect(list).not.toContain('build-box.example.ts.net');
+  it('draws no routes and counts none while nothing is connected', async () => {
+    state = { machines: [machine({ paired: false, connection: { state: 'ready', route: null, fix: 'press' } })], list: listOf() };
+    const html = (await open()).markup();
+    expect(html).toContain('0 of 1 connected');
+    expect(html).toContain('aria-label="Connect, Laptop"');
+    expect(html).not.toContain('class="env-route"');
+    expect(html).not.toMatch(/\d+ links?\b/);
   });
 
-  it('shows latency, failover and controls for the same machine in list view', () => {
-    const html = render(<EnvironmentsMapView initialMode="list" initialData={initialData} />);
-    expect(html).toContain('Using Tailscale until LAN is stable.');
-    expect(html).toContain('12 ms');
-    expect(html).toContain('Preferred route');
-    expect(html).toContain('Automatic');
-    expect(html).toContain('Test reply access');
-    expect(html).toContain('Disconnect');
-    expect(html).not.toContain('data-environments-map');
-  });
-
-  it('offers local history only on this device, never on another T3 reached over its loopback', () => {
-    const local = { ...route, kind: 'local' as const, origin: 'http://127.0.0.1:3773' };
-    const here: Machine = { ...host, id: 'env-here', name: 'Here', thisDevice: true, routes: [local], activeRoute: 'local', preferredRoute: null };
-    const other: Machine = { ...here, id: 'env-other-profile', name: 'Other profile', thisDevice: false };
-    const list = (machines: Machine[]) => render(<EnvironmentsMapView initialMode="list"
-      initialData={{ ...initialData, environments: machines }} />);
-    expect(list([here])).toContain('Use local history and CLI if offline');
-    expect(list([other])).not.toContain('Use local history and CLI if offline');
-  });
-
-  it('names the loopback route after the server\'s flag, as the local history switch does', () => {
-    const local = { ...route, kind: 'local' as const, origin: 'http://127.0.0.1:3773', health: 'offline' as const, latencyMs: null };
-    const here: Machine = {
-      ...host, id: 'env-here', name: 'Here', status: 'degraded', thisDevice: true, routes: [local], activeRoute: 'local', preferredRoute: null,
+  it('connects a machine from its row, follows it, and then shows its settings', async () => {
+    vi.useFakeTimers();
+    const screen = await open('list');
+    expect(listRows(screen).rows.find((row) => row.machine === attic)?.view).toBeUndefined();
+    await act(async () => listRows(screen).controls.connect('env-attic'));
+    await settle();
+    expect(asked).toEqual(['POST /connect {"environmentIds":["env-attic"]}']);
+    expect(screen.markup()).toContain('Connecting…');
+    const joined: Machine = { ...studio, id: 'env-attic', name: 'Attic' };
+    state = {
+      machines: state.machines.map((m) => m.environmentId === 'env-attic' ? { ...m, source: 'paired', paired: true, connection: connected } : m),
+      list: listOf(laptop, studio, joined),
     };
-    const other: Machine = { ...here, id: 'env-other-profile', name: 'Other profile', thisDevice: false };
-    const list = (machines: Machine[]) => render(<EnvironmentsMapView initialMode="list"
-      initialData={{ ...initialData, environments: machines }} />);
-    expect(list([here])).toContain('This device · Active · offline');
-    const elsewhere = list([other]);
-    expect(elsewhere).toContain('Local address · Active · offline');
-    expect(elsewhere).not.toMatch(/This device ·/);
+    await act(async () => vi.advanceTimersByTime(MACHINES_MOVING_MS));
+    await settle();
+    expect(listRows(screen).rows.find((row) => row.machine.environmentId === 'env-attic')?.view).toEqual(joined);
+    expect(screen.markup()).toContain('3 of 4 connected');
   });
 
-  it('offers a first connection without rendering sample machines', () => {
-    const html = render(<EnvironmentsMapView initialData={{ ...initialData, environments: [],
-      summary: { online: 0, total: 0, disabled: 0, degraded: 0, links: 0, discovered: 0 } }} />);
-    expect(html).toContain('No machines linked');
-    expect(html).not.toContain('Studio');
+  it('says after a disconnect where to end the access in T3 itself, until the next press', async () => {
+    const screen = await open('list');
+    // The settings of Studio, as its row shows them.
+    const list = await mount(() => EnvironmentsListView(listRows(screen)));
+    const settings = findAll(list.view(), (el) => el.props.view === studio)[0];
+    const own = await mount(() => (settings.type as (props: unknown) => React.ReactNode)(settings.props));
+    await click(byAttr(own.view(), 'aria-label', 'Disconnect Studio'));
+    await click(findAll(own.view(), (el) => el.props.children === 'Disconnect machine')[0].props);
+    await settle();
+    expect(asked).toEqual(['DELETE /env-studio {}']);
+    const said = () => findAll(screen.view(), (el) => el.props.role === 'status' && el.props.children === REVOKE);
+    expect(said()).toHaveLength(1);
+    await act(async () => listRows(screen).controls.connect('env-attic'));
+    await settle();
+    expect(said()).toHaveLength(0);
   });
 
-  const props = { onClose() {}, onLinked() {}, connectAvailable: true };
-  it('separates discovery from consent and requires a configured account for sign-in', () => {
-    const local = render(<AddEnvironmentModal {...props} />);
-    expect(local).toContain('Auto-detect');
-    expect(local).not.toContain('type="submit"');
-    expect(render(<AddEnvironmentModal {...props} initialTab={1} />)).toContain('Sign in with T3 Connect');
-    // Without a client ID the sign-in tab is left out, with no note that sign-in is off, and the
-    // dialog opens on direct pairing instead.
-    const off = render(<AddEnvironmentModal {...props} initialTab={1} connectAvailable={false} />);
-    expect(off).not.toContain('sign-in is off');
-    expect(off).not.toContain('Sign in with T3 Connect');
-    expect(off).not.toContain('id="pair-tab-2"');
-    expect(off).toContain('aria-selected="true" aria-controls="pair-panel-1"');
-    expect(off).toContain('Use a code instead');
-    expect(render(<AddEnvironmentModal {...props} connectAvailable={false} />)).toContain('Auto-detect');
-  });
-  it('masks direct credentials, supports per-machine route suggestions and multiple links', () => {
-    const link = render(<AddEnvironmentModal {...props} initialTab={2} />);
-    expect(link).toContain('type="password"');
-    expect(link).toContain('Use a code instead');
-    const pair = render(<AddEnvironmentModal {...props} machine={host} suggestion={{ kind: 'lan', origin: 'http://workstation.local:3773' }} />);
-    expect(pair).toContain('Add a link to Studio');
-    expect(pair).toContain('Server address');
-    expect(pair).toContain('Pairing code');
-    expect(pair).toContain('type="password"');
-    expect(render(<AddEnvironmentModal {...props} several />)).toContain('one T3 pairing link per line');
-    // The example address is https, the scheme a machine across the network should use.
-    const code = render(<AddEnvironmentModal {...props} machine={host} suggestion={{ kind: 'lan', origin: 'https://studio.example.ts.net' }} />);
-    expect(code).toContain('placeholder="https://workstation.example.ts.net"');
-    expect(code).not.toContain('placeholder="http://');
-  });
-  it('opens a machine linked in T3 on direct pairing, with its name and reported address filled in', () => {
-    const html = render(<AddEnvironmentModal {...props} discovered={{ link: linked, via: host }} />);
-    expect(html).toContain('Pair Build box');
-    expect(html).toContain('Studio links to Build box in T3.');
-    expect(html).toContain('value="https://build-box.example.ts.net"');
-    expect(html).toMatch(/<option value="tailscale" selected="">/);
-    expect(html).toContain('value="Build box"');
-    expect(html).toContain('Pairing code');
-    expect(html).toContain('type="password"');
-  });
-  describe('a reported address and a pairing link', () => {
-    afterEach(async () => {
-      await unmountAll();
-      vi.unstubAllGlobals();
+  it('says it checks the machines only while it does', async () => {
+    const screen = await open('list');
+    let done!: () => void;
+    const held = () => new Promise<void>((resolve) => { done = resolve; });
+    await act(async () => listRows(screen).controls.run(held));
+    expect(screen.markup()).not.toContain('Checking…');
+    await act(async () => done());
+    await settle();
+    const answer = http.getMockImplementation()!;
+    http.mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/probe-all')) await held();
+      return answer(url, init);
     });
-    const routeOf = (view: unknown) => findAll(view, (el) => el.props.name === 'route')[0]?.props.value;
-
-    it('lets a pairing link read its own route instead of keeping the one another machine reported', async () => {
-      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-      stubWindow();
-      const modal = await mount(() => AddEnvironmentModal({ ...props, discovered: { link: linked, via: host } }));
-      expect(routeOf(modal.view())).toBe('tailscale');
-      await click(byAttr(modal.view(), 'data-env-pair-form', true));
-      expect(modal.markup()).toContain('Pairing link');
-      // A .local link on Tailscale is refused by the server; Automatic reads the route from the link.
-      expect(routeOf(modal.view())).toBe('');
-      expect(modal.markup()).toMatch(/<select name="route"><option value="" selected="">Automatic<\/option>/);
-      // Back on the code form, the reported address and its route come back together.
-      await click(byAttr(modal.view(), 'data-env-pair-form', true));
-      expect(modal.markup()).toContain('value="https://build-box.example.ts.net"');
-      expect(routeOf(modal.view())).toBe('tailscale');
-    });
+    await click(findAll(screen.view(), (el) => el.props.children === 'Check again')[0].props);
+    expect(screen.markup()).toContain('Checking…');
+    await act(async () => done());
+    await settle();
+    expect(screen.markup()).toContain('Check again');
   });
 
+  it('puts a machine that can only be read right with one button', async () => {
+    const connection = { state: 'read_only', route: 'tailscale', reason: 'It can be read, but not answered.', fix: 'press' } as const;
+    state = { machines: [here, { ...paired, connection }], list: listOf(laptop, { ...studio, connection }) };
+    const html = (await open('list')).markup();
+    expect(html).toContain('It can be read, but not answered.');
+    expect(html).toContain('aria-label="Allow replies, Studio"');
+    expect(html).toContain('1 of 2 connected');
+    // The route it is read over is still the one in use.
+    expect(html).toContain('Tailscale · in use · 12 ms');
+  });
+
+  it('shows the routes, the settings and what each does in the list', async () => {
+    const html = (await open('list')).markup();
+    for (const text of ['Tailscale · in use · 12 ms', 'LAN · no answer', 'Uses Tailscale until LAN answers steadily.', 'The best that answers',
+      'Use this machine. Turned off, its threads leave the inbox and nothing is sent to it.', 'Test replies', 'Check now',
+      'Add another address', 'aria-label="Disconnect Studio"']) {
+      expect(html).toContain(text);
+    }
+    expect(html).not.toContain('data-environments-map');
+    // Only this device has T3 history here to fall back on, and only it is reached without an address.
+    expect(html.match(/Keep showing its threads while T3 is closed/g)).toHaveLength(1);
+    expect(html).toContain('This device · in use · 12 ms');
+    const other: Machine = { ...laptop, id: 'env-studio', name: 'Studio', thisDevice: false };
+    const near = { ...paired, connection: { ...connected, route: 'local' } } as const;
+    const elsewhere = render(<EnvironmentsListView rows={[{ machine: near, view: other }]} controls={controls()} />);
+    expect(elsewhere).toContain('Local address · in use');
+    expect(elsewhere).not.toContain('Keep showing its threads');
+  });
+
+  it('says what the server says about this device, and when it does not say how the machines stand', async () => {
+    const reason = 'This T3 is not the one Dusk was set up with.';
+    state = { machines: [machine({ connection: { state: 'refused', route: null, reason, fix: null } })], list: listOf() };
+    const screen = await open('list');
+    expect(screen.markup()).toContain(reason);
+    // No answer came at all, which the line on top of the page says. Here only the press says how it ended.
+    http.mockImplementation(async () => { throw new TypeError('fetch failed'); });
+    await act(async () => listRows(screen).controls.run(async () => { throw new TypeError('fetch failed'); }));
+    await settle();
+    expect(screen.markup()).toContain('Dusk did not answer. Try again.');
+    expect(screen.markup()).not.toContain('Dusk does not answer.');
+    expect(screen.markup()).not.toContain('fetch failed');
+    http.mockImplementation(async () => json({ error: 'It broke.' }, 500));
+    await act(async () => listRows(screen).controls.run(async () => undefined));
+    await settle();
+    expect(screen.markup()).toContain('Dusk does not answer.');
+  });
+
+  it('finds a machine by name in both views', async () => {
+    const screen = await open();
+    await call(byAttr(screen.view(), 'type', 'search').onChange, { target: { value: 'atti' } });
+    expect(screen.markup()).toContain('Attic');
+    expect(screen.markup()).not.toContain('Barn');
+    await call(byAttr(screen.view(), 'type', 'search').onChange, { target: { value: 'nothing' } });
+    expect(screen.markup()).toContain('No machine has that name.');
+  });
+
+  it('opens the dialog for the machine whose row asked for a link', async () => {
+    const found = machine({ environmentId: 'env-found', label: 'Shelf', source: 'tailnet', paired: false, connection: { state: 'ready', route: null, fix: 'link' } });
+    const on = controls();
+    const button = await mount(() => MachineButton({ machine: found, controls: on }));
+    await click(byAttr(button.view(), 'data-env-connect', 'env-found'));
+    expect(on.add).toHaveBeenCalledWith({ machine: found });
+    expect(on.connect).not.toHaveBeenCalled();
+
+    const screen = await open();
+    await click(byAttr(screen.view(), 'data-add-environment'));
+    const dialog = byType(screen.view(), AddEnvironmentModal) as unknown as Parameters<typeof AddEnvironmentModal>[0];
+    await call(dialog.pair, { mode: 'direct', link: 'https://barn.example/pair#token=abc' });
+    expect(asked).toContain('POST /pair {"mode":"direct","link":"https://barn.example/pair#token=abc"}');
+    await call(dialog.onClose, true);
+    expect(findAll(screen.view(), (el) => el.type === AddEnvironmentModal)).toHaveLength(0);
+  });
+
+  describe('the pairing dialog', () => {
+    /** Submits the form with these fields filled in. */
+    const submit = async (dialog: Mounted, fields: Record<string, { value: string }>) =>
+      call(findAll(dialog.view(), (el) => el.type === 'form')[0].props.onSubmit, {
+        preventDefault() {}, currentTarget: { elements: { namedItem: (name: string) => fields[name] } },
+      });
+
+    it('takes a link first, hides what is typed, and says where to make it', async () => {
+      const pair = vi.fn(async () => 'Connected Studio.');
+      const onClose = vi.fn();
+      const dialog = await mount(() => AddEnvironmentModal({ pair, onClose }));
+      const html = dialog.markup();
+      expect(html).toContain('Add a machine');
+      expect(html).toContain('open Settings, Sharing &amp; access, and create a pairing link with Standard permissions. Paste it here.');
+      expect(html).toContain('type="password"');
+      expect(html).not.toContain('Machine address');
+      await submit(dialog, { link: { value: ' https://studio.example/pair#token=abc ' } });
+      expect(pair).toHaveBeenCalledWith({ mode: 'direct', environmentId: undefined, link: 'https://studio.example/pair#token=abc' });
+      expect(onClose).toHaveBeenCalledWith(true);
+
+      await click(byAttr(dialog.view(), 'data-env-pair-form'));
+      expect(dialog.markup()).toContain('Machine address');
+      // The example address is https, the scheme a machine across the network should use.
+      expect(dialog.markup()).toContain('placeholder="https://');
+      await submit(dialog, { url: { value: 'https://studio.example' }, code: { value: 'K7Q2-9XPA' } });
+      expect(pair).toHaveBeenLastCalledWith({ mode: 'direct', environmentId: undefined, code: 'K7Q2-9XPA', url: 'https://studio.example' });
+    });
+
+    it('expects the machine it was opened for, and stays open with the reason when it fails', async () => {
+      const pair = vi.fn(async (): Promise<string> => { throw new Error('That link belongs to another machine.'); });
+      const onClose = vi.fn();
+      const dialog = await mount(() => AddEnvironmentModal({ machine: attic, pair, onClose }));
+      expect(dialog.markup()).toContain('Pair Attic');
+      expect(dialog.markup()).toContain('In T3 on Attic, open Settings');
+      await submit(dialog, { link: { value: 'https://studio.example/pair#token=abc' } });
+      expect(pair).toHaveBeenCalledWith(expect.objectContaining({ environmentId: 'env-attic' }));
+      expect(dialog.markup()).toContain('That link belongs to another machine.');
+      expect(onClose).not.toHaveBeenCalled();
+      const more = await mount(() => AddEnvironmentModal({ machine: paired, pair, onClose }));
+      expect(more.markup()).toContain('Add another address for Studio');
+      // One whose T3 ended the connection is paired again, which no other address would do.
+      const ended = { ...paired, connection: { state: 'refused', route: null, reason: 'Its T3 ended this connection.', fix: 'link' } } as const;
+      const again = await mount(() => AddEnvironmentModal({ machine: ended, pair, onClose }));
+      expect(again.markup()).toContain('Pair Studio');
+      expect(again.markup()).not.toContain('only when it is missing');
+    });
+
+    it('keeps the links that failed, with the first reason', async () => {
+      const pair = vi.fn(async (request: PairRequest): Promise<string> => {
+        if (request.mode !== 'direct' || request.link !== 'good') throw new Error('That code has expired.');
+        return 'Connected Studio.';
+      });
+      const onClose = vi.fn();
+      const dialog = await mount(() => AddEnvironmentModal({ several: true, pair, onClose }));
+      const links = { value: 'old\n\n good \nolder' };
+      await submit(dialog, { links });
+      expect(links.value).toBe('old\nolder');
+      expect(dialog.markup()).toContain('Connected 1 of 3. That code has expired.');
+      expect(onClose).not.toHaveBeenCalled();
+      await submit(dialog, { links: { value: ' ' } });
+      expect(dialog.markup()).toContain('Paste one to twelve pairing links, one per line.');
+    });
+  });
+});
+
+describe('a card from another machine', () => {
   const askCard = (source: Partial<Source> = {}, change: object = {}) => ({
     id: '@workstation-alpha/shared/first-ask', title: 'Colours of the sh', threadTitle: 'Colours of the shop', summary: 'Choose a colour', body: 'Choose a colour',
     threadLink: 't3-thread://v2/workstation-alpha/shared', status: 'open' as const, priority: 'high' as const, askMessageId: 'second-ask', items: [],
@@ -264,7 +326,8 @@ describe('Connections', () => {
     return { ok: true, snapshot: { ...Object.fromEntries(none.map((list) => [list, []])), counts: {}, pushStatus: {}, voiceStatus: {},
       syncedAt: '2026-12-01T09:05:00.000Z', cards: [{ ...card, updatedAt: '2026-12-01T09:05:00.000Z' }] } };
   };
-  it('takes a reply also while the machine is away, and none to a request that T3 has to answer', () => {
+
+  it('takes a reply also while the machine is away, and none to one that may only be read or to a request that T3 has to answer', () => {
     const detail = (source: Partial<Source>) => render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source)} />);
     expect(detail({})).toContain('Review reply');
     expect(detail({})).toContain('https://app.t3.codes/threads/workstation-alpha/shared');
@@ -273,6 +336,11 @@ describe('Connections', () => {
     expect(detail({ stale: true })).toContain('<textarea');
     expect(detail({ request: true })).not.toContain('<textarea');
     expect(detail({ signIn: true })).toContain('Manage connections');
+    const readOnly = detail({ readOnly: true });
+    expect(readOnly).toContain('Studio can be read, but not answered from here.');
+    expect(readOnly).toContain('Allow replies in Connections');
+    expect(readOnly).toContain('Choose a colour');
+    expect(readOnly).not.toContain('<textarea');
   });
 
   it('has for a draft what Comms has for it, beside the box for an answer', () => {

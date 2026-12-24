@@ -75,19 +75,25 @@ export class EnvironmentStore {
       .run(host.id, JSON.stringify(environment.parse(host)));
   }
 
-  /** `operator` marks a pairing the operator asked for, which alone takes back a disconnect of the machine. */
-  pair(host: Environment, kind: RouteKind, session: AuthSession | null, operator = false) {
-    const label = this.label(host, kind);
-    const sealed = session && this.seal(label, authSession.parse(session));
+  /**
+   * Stores a machine and the session its routes of these kinds use, all together or not at all.
+   * `operator` marks a pairing the operator asked for, which alone takes back a disconnect of the machine.
+   */
+  pair(host: Environment, kind: RouteKind | readonly RouteKind[], session: AuthSession | null, operator = false) {
+    const kinds: readonly RouteKind[] = typeof kind === 'string' ? [kind] : kind;
+    const checked = session && authSession.parse(session);
+    const sealed = kinds.map((k) => ({ kind: k, value: checked && this.seal(this.label(host, k), checked) }));
     this.db.exec('SAVEPOINT pair_environment');
     try {
       this.save(host);
-      this.db.prepare('DELETE FROM t3_route_sessions WHERE environment_id=? AND kind=?').run(host.id, kind);
-      if (sealed) this.db.prepare('INSERT INTO t3_route_sessions VALUES (?,?,?)').run(host.id, kind, sealed);
+      for (const { kind: k, value } of sealed) {
+        this.db.prepare('DELETE FROM t3_route_sessions WHERE environment_id=? AND kind=?').run(host.id, k);
+        if (value) this.db.prepare('INSERT INTO t3_route_sessions VALUES (?,?,?)').run(host.id, k, value);
+      }
       // Pairing a machine again is the operator taking back a disconnect of it. The server's own checks never are.
       if (operator) this.db.prepare('DELETE FROM t3_environment_settings WHERE key = ?').run('removed:' + host.id);
       // Pairing this device takes back a disconnect of its placeholder too, which stood for this device.
-      if (operator && kind === 'local') this.db.prepare("DELETE FROM t3_environment_settings WHERE key = 'removed:local'").run();
+      if (operator && kinds.includes('local')) this.db.prepare("DELETE FROM t3_environment_settings WHERE key = 'removed:local'").run();
       this.db.exec('RELEASE pair_environment');
     } catch (error) {
       this.db.exec('ROLLBACK TO pair_environment; RELEASE pair_environment');
