@@ -35,11 +35,13 @@ export const shortTitle = (title: string): string => cutText(title, 1_000);
 
 /** Where a line ended, one still does, and the line after it keeps its indent. */
 function fewerBlanks(blanks: string): string {
-  const lines = blanks.split(LINE_BREAK);
-  if (lines.length === 1) return blanks.slice(0, MAX_BLANKS);
+  // Three line ends at most are kept, so no more are looked for: there can be a million.
+  const ends = blanks.split(LINE_BREAK, 4).length - 1;
+  if (ends === 0) return blanks.slice(0, MAX_BLANKS);
   // JSON may hold U+2028 inside a string, and no line feed.
   const lineBreak = /[\n\r]/.test(blanks) ? '\n' : '\u2028';
-  return lineBreak.repeat(Math.min(lines.length - 1, 3)) + lines.at(-1)!.slice(0, MAX_BLANKS / 2);
+  const lastLine = Math.max(...['\n', '\r', '\u2028', '\u2029'].map((end) => blanks.lastIndexOf(end))) + 1;
+  return lineBreak.repeat(ends) + blanks.slice(lastLine, lastLine + MAX_BLANKS / 2);
 }
 
 /**

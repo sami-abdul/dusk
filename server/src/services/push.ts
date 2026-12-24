@@ -11,6 +11,7 @@ import type { LetInAs } from '../own-devices.js';
 import { stands } from '../t3-host/asks.js';
 import { linkedSource } from '../t3-host/linked-source.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
+import { PageAlerts } from './page-alerts.js';
 
 /**
  * Who a push service can write to about these alerts, as its standard asks. Apple refuses every alert
@@ -197,6 +198,8 @@ export class PushService {
   /** The last alert each browser's push service refused, until one gets through. */
   private readonly refusals = new Map<string, AlertRefusal>();
   private readonly nobodyLeftOutSince: string;
+  /** The open pages, which hear of a card first. */
+  readonly openPages = new PageAlerts((card) => this.stillWaits(card));
 
   constructor(
     private readonly store: Store,
@@ -325,6 +328,7 @@ export class PushService {
 
   /** The browsers these cards alert: the ones signed up when one of them came, so a new one gets no old cards. */
   private browsersFor(...cards: readonly InboxCard[]) {
+    if (!this.keys) return [];
     return this.devices().filter((sub) => cards.some((card) => {
       const cameBefore = (time: string) => Date.parse(card.askCreatedAt) < Date.parse(time);
       // What was left out until the update stays so while it waits, or all of it rings at once.
@@ -333,15 +337,42 @@ export class PushService {
     }));
   }
 
+  /** Whether anybody would hear of one of these cards: a browser that gets alerts, or a page that is open. */
+  private reachesSomebody(cards: readonly InboxCard[]): boolean {
+    return this.browsersFor(...cards).length > 0 || cards.some((card) => this.openPages.hears(card));
+  }
+
   /** Whether the person wants alerts for a card like this. */
   protected allows(_card: InboxCard): boolean { return true; }
 
+  /** Whether nobody heard yet of what a card asks. What the person opened again themself is no news to them. */
+  private isNews(card: InboxCard): boolean {
+    if (card.reopenedAt && Date.parse(card.reopenedAt) >= Date.parse(card.askCreatedAt)) return false;
+    return !alertKeys(card, this.config.t3EnvironmentId).some((key) => this.store.hasPushBeenSent(key));
+  }
+
+  /** Notes that the person knows what a card asks now, because they brought it back or raised it themself. It alerts for the next ask. */
+  markTold(card: InboxCard): void {
+    this.store.markPushSent(pushKey(card), card.id);
+  }
+
+  /** Whether a card still asks what it asked when it was read. One that is made anew for each page is not in the store. */
+  private stillWaits({ id, askCreatedAt }: Pick<InboxCard, 'id' | 'askCreatedAt'>): boolean {
+    const now = this.store.getCardById(id);
+    return !now || (now.status === 'open' && now.askCreatedAt === askCreatedAt);
+  }
+
+  /** Whether an alert that arrives now may ring, such as on a computer that slept: not for a card somebody dealt with, and not in the quiet hours. */
+  mayRing(cardId: string, nowDate = new Date()): boolean {
+    const card = this.store.getCardById(cardId);
+    return (!card || card.status === 'open') && !isQuietAt(this.quietHours(), nowDate);
+  }
+
   /** Whether `notifyForCard` would send for this card now, without claiming or sending anything. */
   wouldNotify(card: InboxCard, nowDate = new Date(), quietHours = this.quietHours()): boolean {
-    if (!this.keys || !this.allows(card)) return false;
+    if (!this.allows(card)) return false;
     if (!isTier1PushWorthy(card, nowDate, quietHours).shouldSend) return false;
-    if (alertKeys(card, this.config.t3EnvironmentId).some((key) => this.store.hasPushBeenSent(key))) return false;
-    return this.browsersFor(card).length > 0;
+    return this.isNews(card) && this.reachesSomebody([card]);
   }
 
   private grouped(): string[] {
@@ -400,25 +431,26 @@ export class PushService {
     return this.send([card], nowDate);
   }
 
-  /** Sends one alert that opens the first of these cards. When there are more, it says how many their machine brought. */
+  /**
+   * Sends one alert that opens the first of these cards. When there are more, it says how many their machine brought.
+   * The open pages hear of it first: one that the person works in shows the card itself, and its browser gets no
+   * notification.
+   */
   private async send(cards: readonly InboxCard[], nowDate: Date): Promise<boolean> {
     const [card] = cards;
-    if (!this.keys || !this.allows(card)) return false;
+    if (!this.allows(card)) return false;
     const verdict = isTier1PushWorthy(card, nowDate, this.quietHours());
-    if (!verdict.shouldSend) return false;
+    if (!verdict.shouldSend || !this.isNews(card)) return false;
 
     // The caller reads a card again only when `wouldNotify` says yes. When it said no, the card goes
     // with a later sync, also if that changes while this one waits.
-    const keysOf = (one: InboxCard) => alertKeys(one, this.config.t3EnvironmentId);
-    if (keysOf(card).some((key) => this.store.hasPushBeenSent(key))) return false;
-    const reachedNobody = this.browsersFor(...cards).length === 0;
+    const reachedNobody = !this.reachesSomebody(cards);
     await this.recheck();
-    if (reachedNobody) return false;
+    if (reachedNobody || !this.reachesSomebody(cards)) return false;
 
     // The same ask can reach the inbox from this device's store and from its paired stream, at the
     // same moment. Only one of them gets the claim.
-    const subs = this.browsersFor(...cards);
-    if (subs.length === 0) return false;
+    const keysOf = (one: InboxCard) => alertKeys(one, this.config.t3EnvironmentId);
     const claimed = cards.filter((one) => this.store.claimPush(keysOf(one), one.id));
     // Nothing reached a device, so the claims are given back for a later pass.
     const giveBack = () => { for (const one of claimed) this.store.releasePush(keysOf(one), one.id); };
@@ -427,8 +459,31 @@ export class PushService {
       return false;
     }
 
-    const [title, body] = claimed.length > 1 ? [`${linkedSource(card)?.environmentName}: ${claimed.length} cards need you`, card.title] : [card.title, card.summary];
-    const payload = JSON.stringify({
+    const mayRing = !isQuietAt(this.quietHours(), nowDate);
+    const pages = await this.openPages.tell(claimed, mayRing);
+    // Somebody can deal with a card while the pages answer.
+    const due = claimed.filter((one) => this.stillWaits(one));
+    if (due.length === 0) {
+      giveBack();
+      return false;
+    }
+    const subs = this.browsersFor(...due);
+    const outcomes = await Promise.all(subs.filter(({ endpoint }) => !pages.inUse.has(endpoint)).map(async (sub) => {
+      const rings = sub.sound && mayRing && this.openPages.takesTurn(sub.endpoint, due);
+      const outcome = await this.deliver(sub, this.alertFor(due, !rings));
+      if (rings && outcome !== 'sent') this.openPages.givesTurnBack(sub.endpoint, due);
+      return outcome;
+    }));
+    const reached = outcomes.includes('sent') || pages.inUse.size > 0 || (subs.length === 0 && pages.answered);
+    if (!reached) giveBack();
+    return reached;
+  }
+
+  /** What a browser is sent. `silent` is always named: Safari on a Mac rings only when it is told not to be, and others ring when it is left out. */
+  private alertFor(cards: readonly InboxCard[], silent: boolean): string {
+    const [card] = cards;
+    const [title, body] = cards.length > 1 ? [`${linkedSource(card)?.environmentName}: ${cards.length} cards need you`, card.title] : [card.title, card.summary];
+    return JSON.stringify({
       // A push service refuses an alert of more than about 4,000 bytes.
       title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${lineOf(title, 180)}`,
       body: lineOf(body, 180),
@@ -436,11 +491,8 @@ export class PushService {
       // Relative, so each browser opens the card at the address it uses itself.
       url: `/?card=${encodeURIComponent(card.id)}`,
       tag: card.fingerprint,
+      silent,
     });
-
-    const delivered = (await Promise.all(subs.map((sub) => this.deliver(sub, payload)))).includes('sent');
-    if (!delivered) giveBack();
-    return delivered;
   }
 
   /** Sends a test, again and again while the push service does not know the browser yet. */
@@ -462,6 +514,8 @@ export class PushService {
       body: 'Alerts work in this browser. A card that needs you looks like this.',
       url: '/',
       tag: TEST_ALERT_TAG,
+      // The page that sent it rings itself, so a person hears what their cards will sound like.
+      silent: true,
     });
     const outcomes = await Promise.all(subs.map((sub) => this.deliverTest(sub, payload)));
     const sent = outcomes.filter((outcome) => outcome === 'sent').length;

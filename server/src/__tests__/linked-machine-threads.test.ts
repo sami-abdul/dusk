@@ -599,6 +599,7 @@ describe('A failed run on another machine', () => {
     const { t3, inbox } = await watched();
     const first = failedNow().row;
     t3.live('import', 'run.updated', { id: 'run:import:1', status: 'failed', startedAt: at(0), completedAt: first.latestRunCompletedAt });
+    await vi.waitFor(() => expect(inbox.alerts).toEqual(['@studio/import/failed:run:import:1']), { timeout: 5000 });
     const before = t3.state.sequence;
     t3.live('import', 'run.updated', { id: 'run:import:2', status: 'running', startedAt: first.updatedAt, completedAt: null });
     const { row } = failedNow();
@@ -1203,7 +1204,8 @@ describe('The scan in setup', () => {
 
   it.each([['unknown', 'sending'], ['healthy', 'sending'], ['offline', 'signed_out']])(
     'counts a machine whose other route is %s as %s after one route refused the pairing', (health, state) => {
-      const machines = new EnvironmentAggregator({} as RuntimeConfig, {} as EnvironmentAskStore, { listCards: () => [] as InboxCard[] } as Store);
+      const store = { bringDraftsBack: () => 0, listCards: () => [] as InboxCard[] } as unknown as Store;
+      const machines = new EnvironmentAggregator({} as RuntimeConfig, {} as EnvironmentAskStore, store);
       const routes = [{ kind: 'lan', health: 'unauthorized' }, { kind: 'tailnet', health }];
       machines.attach({ status: 'sign_in', host: { id: 'studio', name: 'Studio', enabled: true, routes } } as unknown as T3HostAdapter);
       expect(machines.threadLists()).toEqual([{ environmentId: 'studio', label: 'Studio', state, threads: [], waiting: 0, unread: 0 }]);
