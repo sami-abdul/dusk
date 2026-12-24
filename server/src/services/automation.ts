@@ -724,7 +724,7 @@ export class AutomationService {
 }
 
 /** Why a plan cannot serve, to finish a sentence that starts with its name. `saved` is the plan the person picked. */
-function planProblem(c: MaintenanceModelCandidate, saved: string): string {
+export function planProblem(c: MaintenanceModelCandidate, saved: string): string {
   if (c.quota.note === 'Signed out in T3') return 'is signed out in T3';
   if (c.quota.note === 'Turned off in T3') return 'is turned off in T3';
   if (c.quota.note === 'T3 cannot find its program') return 'has no program that T3 can find';
