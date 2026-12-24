@@ -334,6 +334,11 @@ describe('the line that says the ask changed', () => {
   it('goes when the person sends the text, which goes to the newer ask as shown', async () => {
     const page = await keptText();
     const reply = vi.spyOn(page.api, 'replyCard').mockResolvedValue({ snapshot: { cards: [] }, keptOpen: false } as never);
+    // The newer ask came in the moment before the press, so that one was for the ask before it.
+    await act(page, () => page.seen.reply!.submit());
+    expect(reply).not.toHaveBeenCalled();
+    expect(page.seen.reply!.note).toBe('Blue, and make it bold.');
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1_600);
     await act(page, () => page.seen.reply!.submit());
     expect(reply).toHaveBeenCalledTimes(1);
     expect(reply.mock.calls[0][1]).toBe('Blue, and make it bold.');

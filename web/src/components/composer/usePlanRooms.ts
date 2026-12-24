@@ -44,16 +44,16 @@ export function planRooms(quotas: Readonly<Record<string, PlanQuota>>): PlanRoom
 }
 
 /**
- * The room left in the plans of this computer. It is read each time the list opens and each minute it
- * stays open, because agents use it up as they work, and a full plan gets room again. Null until the
- * answer is here, not the words from before, and empty when it cannot be read.
+ * The room left in the plans of a machine, or of this computer when none is named. It is read each time
+ * the list opens and each minute it stays open, because agents use it up as they work, and a full plan
+ * gets room again. Null until the answer is here, not the words from before, and empty when it cannot be read.
  */
-export function usePlanRooms(open: boolean): PlanRooms | null {
+export function usePlanRooms(open: boolean, environmentId?: string): PlanRooms | null {
   const [rooms, setRooms] = useState<PlanRooms | null>(null);
   useEffect(() => {
     if (!open) return;
     let here = true;
-    const read = () => void pr11Api.getPlanRooms().then(planRooms).catch(() => NOTHING_KNOWN).then((said) => {
+    const read = () => void pr11Api.getPlanRooms(environmentId).then(planRooms).catch(() => NOTHING_KNOWN).then((said) => {
       if (here) setRooms(said);
     });
     read();
@@ -63,6 +63,6 @@ export function usePlanRooms(open: boolean): PlanRooms | null {
       clearInterval(again);
       setRooms(null);
     };
-  }, [open]);
+  }, [open, environmentId]);
   return rooms;
 }

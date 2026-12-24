@@ -181,8 +181,19 @@ Once setup was finished or skipped, the server SHALL file one card for each mach
 - **WHEN** the person links Attic in T3 a week after setup
 - **THEN** one card offers Attic
 
+### Requirement: T3 Lists Dusk By Its Own Name And Its Computer
+T3 lists every client that may use it. Each session Dusk has in a T3 SHALL say there that it is Dusk and which computer it runs on, such as `Dusk on Laptop`, whichever way it was made: that of this device, the one it asks for a machine's code with, the one for T3's tools, that of a linked machine and that of a pasted pairing link. T3 puts the name of a link before the one a client brings, so with a pasted link Dusk SHALL also give its name as what it runs on, which T3 shows in the line below. The server SHALL keep that name with the connection, because the computer can get another one.
+
+#### Scenario: Connected with one press
+- **WHEN** Dusk on Laptop connects Studio with one press
+- **THEN** T3 on Studio lists `Dusk on Laptop · via Laptop`
+
+#### Scenario: Connected with a link that has a name
+- **WHEN** the person connects Studio with a link that `t3 pair` made there
+- **THEN** T3 on Studio lists `t3 pair`, as it does the person's browsers, and `Dusk on Laptop` in the line below
+
 ### Requirement: A Disconnect Ends Access And Says What Is Left
-Disconnecting a machine SHALL stop a press on it that runs, and that press SHALL store nothing afterwards. The server SHALL end this device's own sessions in T3 with T3's command, also one that a pairing cut off by the disconnect had just made, and also the earlier ones when this device is paired again. T3 lets no session end itself and none end one on another machine, so for another machine the answer to a disconnect and Connections SHALL say in one sentence where in its T3 the person revokes Dusk. They SHALL say the same for this device when T3's command did not end the session in time. The sentence SHALL name both entries T3 may show: Dusk, and Inbox for a pairing of an earlier version. The sentence SHALL stay until the next press, and SHALL NOT show when nothing is left. The server SHALL NOT end sessions of other clients.
+Disconnecting a machine SHALL stop a press on it that runs, and that press SHALL store nothing afterwards. The server SHALL end this device's own sessions in T3 with T3's command, also one that a pairing cut off by the disconnect had just made, and also the earlier ones when this device is paired again. T3 lets no session end itself and none end one on another machine, so for another machine the answer to a disconnect and Connections SHALL say in one sentence where in its T3 the person revokes Dusk. They SHALL say the same for this device when T3's command did not end the session in time. The sentence SHALL name the entries as T3 lists them: every one with the name the connection was made with, also after this computer got another name, and that of every other session it was given there that is not over, such as one a newer connection took the place of. What an earlier disconnect named it need not name again. A connection of an earlier version has no name, so there it SHALL say that Dusk can stand under Inbox or under the name of its link. The removal of Dusk SHALL name the entries by this computer's name, and say that older ones can have another. The sentence SHALL stay until the next press, and SHALL NOT show when nothing is left. The server SHALL NOT end sessions of other clients.
 
 #### Scenario: This device
 - **WHEN** the person disconnects this device
@@ -190,7 +201,15 @@ Disconnecting a machine SHALL stop a press on it that runs, and that press SHALL
 
 #### Scenario: Another machine
 - **WHEN** the person disconnects another machine, awake or asleep
-- **THEN** it leaves the list, and Connections says to open Settings, Sharing & access in T3 on that machine and to revoke Dusk there, or Inbox from an earlier version
+- **THEN** it leaves the list, and Connections says to open Settings, Sharing & access in T3 on that machine and to revoke every entry there that says `Dusk on Laptop`
+
+#### Scenario: Put right with a press
+- **WHEN** a connection of an earlier version could only be read, one press put it right, and the person disconnects the machine a day later
+- **THEN** Connections names both entries, and only the older one when the person had already revoked the newer one in T3
+
+#### Scenario: This computer got another name
+- **WHEN** Dusk connected Studio while this computer was called Laptop, it is called Workshop now, and the person disconnects Studio
+- **THEN** Connections says to revoke every entry that says `Dusk on Laptop`
 
 #### Scenario: Disconnect during a press
 - **WHEN** the person disconnects a machine while a press on it runs

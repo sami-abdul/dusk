@@ -7,6 +7,7 @@ import {
   useCardOutboxBadges,
   type CardOutboxBadge,
 } from '@/components/composer/useMessageQueue';
+import { useOutboxBadges } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { SectionLabel, type SectionTone } from '@/components/SectionLabel';
@@ -125,6 +126,7 @@ function QueueRow({
         ? getRemainingDecisionItems(card).length
         : card.items.length;
   const outboxUnconfirmed =
+    outboxBadge?.status === 'unconfirmed' ||
     (outboxBadge?.status === 'failed' &&
       getCardOutboxItems(card.id).some((item) => item.delivery === 'failed' && item.timedOut)) ||
     (!outboxBadge && hasPersistedUnconfirmedSend(card));
@@ -494,7 +496,8 @@ export function InboxQueue({
   onBatch,
   onOpenCard,
 }: InboxQueueProps) {
-  const outboxBadges = useCardOutboxBadges();
+  const olderBadges = useCardOutboxBadges();
+  const outboxBadges = useOutboxBadges();
   const touch = useFinger();
   const noneSelected = batchBusy || selectedCount === 0;
   const filter = `${threadFilter?.threadId ?? ''}|${query.trim().toLowerCase()}`;
@@ -511,7 +514,7 @@ export function InboxQueue({
       selectMode={selectMode}
       checked={selectedIds.has(card.id)}
       workspaceLabel={workspaceLabelFor ? workspaceLabelFor(card) : null}
-      outboxBadge={outboxBadges.get(card.id) ?? null}
+      outboxBadge={outboxBadges.get(card.id) ?? olderBadges.get(card.id) ?? null}
       registerItem={registerItem}
       onSelect={() => (selectMode ? onToggleSelected(card.id) : onOpenCard(card.id))}
     />

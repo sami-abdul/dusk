@@ -1,5 +1,6 @@
 import { parseT3RuntimeRequest } from '@/components/inbox/SecretRequestBanner';
 import { tomorrowMorningIso } from '@/lib/api';
+import type { Source } from '@/lib/environments-api';
 import type { InboxCard, Priority, TrackerItem } from '@/lib/types';
 
 export const PRIORITIES: Priority[] = ['urgent', 'high', 'normal', 'low'];
@@ -23,10 +24,19 @@ export function trackersOf({ kind, metadata }: InboxCard, trackers: TrackerItem[
 }
 
 /**
- * Whether a card has its questions below it, each to decide by itself. A draft has a bar of its own, what T3 itself
- * asks has its form, tracker items have their rows, a linked account's item is answered at its service, and a card
- * that comes over a link has one box for its whole answer.
+ * The machine of a card that is answered somewhere else, or null: T3 asks this one by itself, or that machine may
+ * only be read. What is typed for it already stays in reach.
+ */
+export function answeredElsewhere({ metadata }: InboxCard, typed: boolean): Source | null {
+  const source = metadata.environment as Source | undefined;
+  return source && (source.request || (source.readOnly && !typed)) ? source : null;
+}
+
+/**
+ * Whether a card that is answered here has its questions below it, each to decide by itself. A draft has a bar of
+ * its own, what T3 itself asks has its form, tracker items have their rows, and a linked account's item is answered
+ * at its service.
  */
 export const listsDecisions = (card: InboxCard, trackers: TrackerItem[]): boolean =>
   card.status === 'open' && card.items.length > 0 && card.kind !== 'outbound_draft' && card.kind !== 'linked_item' &&
-  !card.metadata.environment && !parseT3RuntimeRequest(card.metadata) && trackersOf(card, trackers).length === 0;
+  !parseT3RuntimeRequest(card.metadata) && trackersOf(card, trackers).length === 0;
