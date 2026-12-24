@@ -5,10 +5,10 @@ running launchd, and is thrown away after its job. This check does there what a 
 what that person would see.
 
 ```sh
-pnpm check:mac                      # every part, on the branch you are on
-pnpm check:mac readme,tests         # only these parts
-pnpm check:mac --branch main
-pnpm check:mac --mac macos-26       # Apple silicon. The wait for one can be long
+node scripts/mac-check/run.mjs                      # every part, on the branch you are on
+node scripts/mac-check/run.mjs readme,tests         # only these parts
+node scripts/mac-check/run.mjs --branch main
+node scripts/mac-check/run.mjs --mac macos-26       # Apple silicon. The wait for one can be long
 ```
 
 You need the [GitHub CLI](https://cli.github.com), signed in as someone who may write to the
@@ -42,7 +42,7 @@ another `report.point(...)`. A part that breaks off, or says nothing for 20 minu
 is stopped with all it started, and the parts after it still run.
 
 The parts share machines as `lib/machines.mjs` says, since an account gets five Macs at once. When no
-Mac comes for 13 minutes the run is cancelled, and `pnpm check:mac` starts those parts again.
+Mac comes for 13 minutes the run is cancelled, and the command above starts those parts again.
 
 ## Everything is public
 
