@@ -6,7 +6,7 @@ import { questionsMark, readQuestions, REPLY_MAX_CHARS, type CardQuestion, type 
 import { installSessionStorage } from '@/components/composer/__tests__/card-harness';
 import { QuestionForm, ToldAnswers, type QuestionFormProps } from '@/components/inbox/QuestionForm';
 import { ApiError } from '@/lib/api';
-import { clearAllScopedDrafts } from '@/lib/draft-store';
+import { clearAllScopedDrafts, writeScopedDraft } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
 
 // As in refused-answer.test.tsx: the suite runs under Node, so the form runs with its state on a root without a
@@ -115,6 +115,13 @@ describe('a question that T3 waits on', () => {
     expect(looks()).toContain('The agent changed this question. Choose again.');
   });
 
+  it('starts anew without a word of a change where a page from before an update kept something', async () => {
+    writeScopedDraft('draft', JSON.stringify({ selected: { colour: ['Blue'] }, custom: {} }), 'an older name');
+    await open(ask(COLOUR));
+    expect(question('colour').draft).toEqual({ picks: [], own: null });
+    expect(looks()).not.toContain('The agent changed this question');
+  });
+
   it('forgets it once it was sent', async () => {
     await open(ask(COLOUR));
     await choose('colour', [0]);
@@ -164,9 +171,24 @@ describe('an answer that does not go through', () => {
     const tried = { colour: { picks: [0], own: null } };
     await open({ ...ask(COLOUR), tried });
     expect(question('colour')).toMatchObject({ draft: tried.colour, locked: true });
+    expect(looks()).toContain('Not known yet whether your answer arrived');
     expect(looks()).toContain('Send the same answer again');
     await press();
     expect(sent).toEqual([tried]);
+  });
+
+  it('is not in doubt once T3 took it, also on a page that is opened later', async () => {
+    const taken = { ...ask(COLOUR), tried: { colour: { picks: [0], own: null } }, taken: true };
+    await open(taken);
+    expect(looks()).toContain('T3 took your answer');
+    expect(looks()).toContain('This card closes once T3 is done with the question.');
+    expect(looks()).not.toContain('Not known yet');
+    expect(question('colour').locked).toBe(true);
+    // Sent once more, it is in doubt again.
+    answer = () => Promise.reject(new TypeError('Failed to fetch'));
+    await press();
+    expect(looks()).toContain('Not known yet whether your answer arrived');
+    expect(looks()).not.toContain('T3 took your answer');
   });
 });
 

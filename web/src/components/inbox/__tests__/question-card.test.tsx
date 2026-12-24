@@ -177,6 +177,17 @@ describe('an answer from the card', () => {
     expect(shown).toHaveBeenCalledExactlyOnceWith(after);
   });
 
+  it('that T3 took and still lists stays on its card, which says so', async () => {
+    const after = snapshotOf([askCard('reader', {}, { question: { ...ASKED, tried: CHOSEN, taken: true } })]);
+    answers = [json({ ok: true, snapshot: after })];
+    const told = vi.spyOn(toastModule.toast, 'success').mockReturnValue('toast-1');
+    const shown = vi.fn();
+    await form(askCard('reader'), { onSnapshot: shown }).onSend(CHOSEN);
+    expect(told.mock.calls.map(([title]) => title)).toEqual(['Answer sent']);
+    expect(shown).toHaveBeenCalledExactlyOnceWith(after);
+    expect(words(bubble(await page(after.cards[0])))).toContain('T3 took your answer');
+  });
+
   it('that comes too late, or may have arrived, shows how the card stands now', async () => {
     for (const refusal of [json({ error: 'This was already answered in T3.' }, 409), json({ error: 'T3 did not answer.', mayHaveArrived: true }, 503)]) {
       const now = snapshotOf([askCard('link', { status: 'done' })]);

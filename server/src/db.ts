@@ -883,13 +883,13 @@ export class Store {
     return out;
   }
 
-  hasWaitingNativePrompt(threadId: string, targetCardId = ''): boolean {
+  hasWaitingNativePrompt(threadId: string): boolean {
     return Boolean(this.db.prepare(
-      `SELECT 1 FROM cards WHERE thread_id = ? AND id != ? AND status IN ('open', 'snoozed', 'hidden')
+      `SELECT 1 FROM cards WHERE thread_id = ? AND status IN ('open', 'snoozed', 'hidden')
          AND COALESCE(json_extract(metadata_json, '$.t3RuntimeRequest.type'),
                       json_extract(metadata_json, '$.t3RuntimeRequest.kind')) = 'user_input_request'
        LIMIT 1`
-    ).get(threadId, targetCardId));
+    ).get(threadId));
   }
 
   // The route holds its in-memory lock. Check a different worker's liveness

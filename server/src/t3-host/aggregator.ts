@@ -589,7 +589,7 @@ export class EnvironmentAggregator {
     for (const threadId of new Set(ids)) {
       const held = host.threads.get(threadId);
       if (!held) {
-        for (const ask of this.asks.open(environmentId, threadId)) this.asks.resolve(ask.id, LEFT_LIST);
+        for (const ask of this.asks.open(environmentId, threadId)) this.leave(ask);
         continue;
       }
       // What a person sent from this inbox without answering, such as a question back, closes nothing.
@@ -725,6 +725,7 @@ export class EnvironmentAggregator {
         if (current.has(ask.id)) continue;
         if (ask.kind === 'request') {
           if (state.finished.has(ask.askId) || (state.requestsKnown && !state.requests.has(ask.askId))) {
+            this.forgetTyped(ask);
             if (this.asks.over(ask.id, NOT_PENDING)) this.onUnclear?.(environmentId, threadId, ask.askId, ask.content.question?.itemId ?? null);
           }
           continue;
@@ -763,9 +764,20 @@ export class EnvironmentAggregator {
     }
     if (listed) {
       for (const ask of this.asks.open(environmentId)) {
-        if (!listed.has(ask.nativeThreadId)) this.asks.resolve(ask.id, LEFT_LIST);
+        if (!listed.has(ask.nativeThreadId)) this.leave(ask);
       }
     }
+  }
+
+  /** The thread of an open ask is no longer in T3's list. */
+  private leave(ask: StoredAsk) {
+    this.asks.resolve(ask.id, LEFT_LIST);
+    this.forgetTyped(ask);
+  }
+
+  /** T3 no longer waits for an answer to this ask. What a person typed for one goes. */
+  private forgetTyped({ environmentId, nativeThreadId, kind, askId }: StoredAsk) {
+    if (kind === 'request') this.store.answers.settle(this.keyOf(environmentId, nativeThreadId), askId);
   }
 
   /** The agent went on after an open ask that is not its last word. The answers to it quote it from then on. */
@@ -795,9 +807,9 @@ export class EnvironmentAggregator {
     for (const ask of this.asks.unclear(environmentId, threadId)) {
       const end = ends.get(ask.askId);
       if (!end) continue;
-      const key = this.keyOf(environmentId, threadId);
-      this.asks.over(ask.id, howItEnded(end, this.store.answers.get(key, ask.askId)), told(ask.content.question?.questions ?? [], end.answers ?? {}));
-      this.store.answers.settle(key, ask.askId);
+      const tried = this.store.answers.get(this.keyOf(environmentId, threadId), ask.askId);
+      this.asks.over(ask.id, howItEnded(end, tried), told(ask.content.question?.questions ?? [], end.answers ?? {}));
+      this.forgetTyped(ask);
     }
     ends.clear();
   }

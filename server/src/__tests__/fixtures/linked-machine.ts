@@ -131,8 +131,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     says: Promise.resolve() as Promise<void> | null,
     /** The connection breaks before an answer to a question gets to T3. */
     loses: false,
-    /** Why T3 takes no answer to a question that still waited when Dusk read it. */
-    refuses: null as string | (() => string) | null,
+    /** Why T3 takes no answer to a question that still waited when Dusk read it. A function runs right before T3 would take it. */
+    refuses: null as string | (() => string | null) | null,
   };
   const server = createServer(async (req, res) => {
     if (state.away) return void req.socket.destroy();

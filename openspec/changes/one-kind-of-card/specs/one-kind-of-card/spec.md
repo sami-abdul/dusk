@@ -188,21 +188,37 @@ A question or an approval that T3 waits on SHALL show what is asked in the agent
 - **WHEN** the fate of an answer is not known, and T3 then waits for an answer to other words
 - **THEN** the card shows these words and takes an answer to them
 
+#### Scenario: Asked the same again after an answer whose fate is not known
+- **WHEN** T3 took an answer, Dusk did not hear so, and T3 then asks the same again
+- **THEN** a second try of that answer does not close the card, the card says that T3 asks the same again, and the next press answers that
+
 #### Scenario: This computer without a link
 - **WHEN** this computer is not connected with itself, and T3's own tool takes no answer for the thread
 - **THEN** nothing is sent, and the card stays open and says to answer in T3 or to connect this computer
 
+#### Scenario: This computer connected only to read
+- **WHEN** this computer is connected with itself only to read, and T3's own tool takes no answer for the thread
+- **THEN** nothing is sent, and the card says to answer in T3 or to allow answers in Connections
+
+#### Scenario: T3 on this computer does not answer
+- **WHEN** an answer goes through T3's own tool, and T3 is off or slow or does not accept the sign-in
+- **THEN** nothing is sent, and the card says which of these it is and stays open
+
 #### Scenario: Still listed after the answer
 - **WHEN** T3 took an answer and still lists the question
-- **THEN** the card stays open with that answer, and closes once T3 is done with the question
+- **THEN** the card stays open, says that T3 took the answer, offers only that one again, and closes once T3 is done with the question
 
 #### Scenario: Token in an own answer
 - **WHEN** an own answer still holds the mark that the card shows in place of a token
 - **THEN** nothing is sent, and the card says that the mark stands for something hidden
 
 #### Scenario: What a person typed for an answer
-- **WHEN** T3 is done with the question
+- **WHEN** T3 is done with the question, or its thread is archived or gone, also after the person closed the card
 - **THEN** Dusk keeps no copy of the typed words, and hides every token in what it tells of the answer
+
+#### Scenario: Page from before an update
+- **WHEN** a page that was open before an update sends a text as the answer to a question of T3
+- **THEN** nothing reaches the agent, and the page says to load it again
 
 #### Scenario: Link that may only read, or a machine that is asleep
 - **WHEN** the link may read but not answer, or the machine cannot be reached

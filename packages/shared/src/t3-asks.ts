@@ -49,6 +49,8 @@ export interface CardQuestion {
   questions: T3Question[];
   /** What a person chose, when that set out and nobody knows whether it arrived. Only this can be sent again. */
   tried?: T3Drafts;
+  /** Whether T3 took that. It is not done with the question yet. */
+  taken?: boolean;
   /** What was answered, once it was. */
   told?: ToldAnswer[];
 }
@@ -189,9 +191,12 @@ const listed = (answer: unknown): string[] => {
   return (Array.isArray(values) ? values : [values]).filter(isText);
 };
 
-/** Names the answers to a request, in every form T3 keeps them, so that they can be told apart without being kept. */
-export const answersMark = (answers: Readonly<Record<string, unknown>>): string => sha256Hex(JSON.stringify(Object.keys(answers).sort()
-  .map((id) => [id, listed(answers[id])] as const).filter(([, values]) => values.some(Boolean))));
+/** The answers to a request as one text, whichever form T3 keeps them in. */
+export const answersText = (answers: Readonly<Record<string, unknown>>): string => JSON.stringify(Object.keys(answers).sort()
+  .map((id) => [id, listed(answers[id])] as const).filter(([, values]) => values.some(Boolean)));
+
+/** Names the answers to a request, so that they can be told apart without being kept. */
+export const answersMark = (answers: Readonly<Record<string, unknown>>): string => sha256Hex(answersText(answers));
 
 /** One question with the answer that T3 got to it, in the words of the form. */
 export interface ToldAnswer {

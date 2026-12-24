@@ -8,6 +8,10 @@ import { HostError, UnknownOutcome, type StreamEvent } from './types.js';
 
 /** What a person reads when an earlier answer may have arrived and they send another one. */
 export const ANOTHER_ON_ITS_WAY = 'Another answer to this may have arrived already. Only that one can be sent again.';
+/** What a person reads when T3 did not say what became of an answer. */
+export const NO_WORD = 'T3 did not answer, so it is not known whether your answer arrived.';
+/** What a person reads when T3 took their answer before and waits for one to the same words again. */
+const ASKED_AGAIN = 'T3 took this answer before and now asks the same again. Send it once more to answer that.';
 /** What a person reads when T3 takes no answer to a question that still waits. */
 export const notTaken = (machine: string) => `T3 on ${machine} did not take this answer. Open the thread in T3 and answer there.`;
 
@@ -67,6 +71,15 @@ export async function answerQuestion(way: QuestionWay, chosen: T3Drafts): Promis
       got = told(questions, answers);
       return { commandId: noted.commandId, answers };
     });
+    // T3 says yes to an ID that it took before too, and does nothing then. Only its own record tells whether it still waits.
+    if (isOut && !isNew) {
+      const now = await adapter.question(threadId, requestId, itemId).catch(() => { throw new UnknownOutcome(NO_WORD, 503); });
+      if (now?.status === 'pending') {
+        tried.settle(cardThreadId, requestId);
+        throw new HostError(ASKED_AGAIN, 409);
+      }
+      got = over(now);
+    }
   } catch (error) {
     if (error instanceof UnknownOutcome) throw error;
     // T3 takes an ID once, so when it refuses this one, no earlier try with it arrived either.

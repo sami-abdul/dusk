@@ -2616,10 +2616,6 @@ describe('Rule 4: an action goes to the card\'s own machine or it is refused', (
     const settle = await app.inject({ method: 'POST', url: '/api/threads/' + row.id + '/settle' });
     expect(settle.statusCode).toBe(403);
     expect(settle.json()).toMatchObject({ error: T3_FOLDER_ACTION, requiresT3Action: true });
-    const answer = await app.inject({ method: 'POST', url: '/api/threads/' + row.id + '/requests/request-1/respond',
-      payload: { answers: { colour: 'blue' }, expectedQuestionsHash: 'a'.repeat(64) } });
-    expect(answer.statusCode).toBe(503);
-    expect(answer.json()).toMatchObject({ error: T3_FOLDER_ACTION, requiresT3Action: true });
     expect(existsSync(calls)).toBe(false);
   });
 });

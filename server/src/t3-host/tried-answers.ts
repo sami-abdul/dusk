@@ -10,6 +10,8 @@ export interface TriedAnswer {
   commandId: string;
   /** What was chosen on the card. Null once T3 is done with the request, as it is not kept for longer than it takes. */
   drafts: T3Drafts | null;
+  /** Whether T3 took it. It still listed the question right after that. */
+  taken: boolean;
   /** Names what T3 got. */
   answers: string;
 }
@@ -26,6 +28,7 @@ export class TriedAnswers {
       mark TEXT NOT NULL,
       command_id TEXT NOT NULL,
       drafts_json TEXT NOT NULL,
+      taken INTEGER NOT NULL DEFAULT 0,
       answers TEXT NOT NULL,
       sent_at TEXT NOT NULL,
       PRIMARY KEY (thread_id, request_id)
@@ -33,9 +36,10 @@ export class TriedAnswers {
   }
 
   get(threadId: string, requestId: string): TriedAnswer | null {
-    const row = this.db.prepare('SELECT mark, command_id, drafts_json, answers FROM t3_answers WHERE thread_id = ? AND request_id = ?')
-      .get(threadId, requestId) as { mark: string; command_id: string; drafts_json: string; answers: string } | undefined;
-    return row ? { mark: row.mark, commandId: row.command_id, drafts: JSON.parse(row.drafts_json) as T3Drafts | null, answers: row.answers } : null;
+    const row = this.db.prepare('SELECT mark, command_id, drafts_json, taken, answers FROM t3_answers WHERE thread_id = ? AND request_id = ?')
+      .get(threadId, requestId) as { mark: string; command_id: string; drafts_json: string; taken: number; answers: string } | undefined;
+    return row ? { mark: row.mark, commandId: row.command_id, drafts: JSON.parse(row.drafts_json) as T3Drafts | null, taken: row.taken === 1, answers: row.answers }
+      : null;
   }
 
   /**
@@ -47,15 +51,26 @@ export class TriedAnswers {
     const commandId = randomUUID();
     this.db.prepare(`INSERT INTO t3_answers (thread_id, request_id, mark, command_id, drafts_json, answers, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (thread_id, request_id) DO UPDATE SET mark = excluded.mark, command_id = excluded.command_id, drafts_json = excluded.drafts_json,
-        answers = excluded.answers, sent_at = excluded.sent_at WHERE t3_answers.mark <> excluded.mark OR t3_answers.drafts_json = 'null'`)
+        taken = 0, answers = excluded.answers, sent_at = excluded.sent_at WHERE t3_answers.mark <> excluded.mark OR t3_answers.drafts_json = 'null'`)
       .run(threadId, requestId, mark, commandId, JSON.stringify(drafts), answers, new Date().toISOString());
     const noted = this.get(threadId, requestId)!;
     return noted.answers === answers ? { commandId: noted.commandId, isNew: noted.commandId === commandId } : null;
   }
 
+  /** T3 took the answer to a request, and still lists that. */
+  take(threadId: string, requestId: string): void {
+    this.db.prepare('UPDATE t3_answers SET taken = 1 WHERE thread_id = ? AND request_id = ?').run(threadId, requestId);
+  }
+
   /** T3 is done with a request. What a person typed goes, and what tells their answer from another one stays. */
   settle(threadId: string, requestId: string): void {
     this.db.prepare("UPDATE t3_answers SET drafts_json = 'null' WHERE thread_id = ? AND request_id = ?").run(threadId, requestId);
+  }
+
+  /** The requests of which it is still kept what a person typed. */
+  typed(): { threadId: string; requestId: string }[] {
+    return (this.db.prepare("SELECT thread_id, request_id FROM t3_answers WHERE drafts_json <> 'null'").all() as { thread_id: string; request_id: string }[])
+      .map((row) => ({ threadId: row.thread_id, requestId: row.request_id }));
   }
 
   forget(threadId: string, requestId: string): void {

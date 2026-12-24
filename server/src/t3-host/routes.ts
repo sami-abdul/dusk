@@ -1018,6 +1018,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
      * it goes through the `t3` command, which gives it an ID of T3's own.
      */
     namesReplies: () => localAdapter()?.takesReplies === true,
+    /** Whether this device is connected with its own T3, but only to read there. */
+    onlyReads: () => { const own = localAdapter(); return own?.paired === true && !own.canReply; },
     /**
      * Whether T3 has the message with this ID, or null when only the person can find out: the machine was
      * disconnected, turned off or signed out since. Fails while T3 cannot be asked. `key` names the thread as

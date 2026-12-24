@@ -459,7 +459,8 @@ const missingRequestReads = new Map<string, number>();
  * database rebuilt or replaced for a moment does not close every request; a card closed this way returns
  * to the state it had when T3 lists the same request as active. Absence from the list of open requests can mean a failed read
  * or a pagination race, so each one is confirmed by ID first; a row missing from a read by ID that
- * worked is gone. Returns true when a lookup failed or a first miss waits for its second read, so the
+ * worked is gone. What a person typed as an answer goes with it, also when they closed the card themselves
+ * before T3 was done. Returns true when a lookup failed or a first miss waits for its second read, so the
  * caller reads again on its next tick.
  */
 export async function resolveFinishedRuntimeRequests(
@@ -468,7 +469,9 @@ export async function resolveFinishedRuntimeRequests(
   let readAgain = false;
   const pending = new Map<string, InboxCard>();
   const unresolved: InboxCard['status'][] = ['open', 'snoozed', 'hidden'];
-  for (const card of unresolved.flatMap((status) => store.listCards(status))) {
+  const typed = new Set(store.answers.typed().map(({ threadId, requestId }) => `${threadId}\0${requestId}`));
+  const answered = typed.size ? store.listCards('done').filter((card) => typed.has(`${card.threadId}\0${questionOf(card)?.requestId}`)) : [];
+  for (const card of [...answered, ...unresolved.flatMap((status) => store.listCards(status))]) {
     const id = record(card.metadata.t3RuntimeRequest).turnItemId;
     if (card.threadId && validItemId(id) && !activeIds.has(id)) pending.set(id, card);
   }
@@ -515,6 +518,9 @@ export async function resolveFinishedRuntimeRequests(
         else if (TERMINAL_RUNTIME_STATES.has(row.status)) status = row.status;
         else continue;
       }
+      const asked = questionOf(card)?.requestId;
+      const tried = asked === undefined ? null : store.answers.get(card.threadId!, asked);
+      if (asked !== undefined) store.answers.settle(card.threadId!, asked);
       const fresh = store.getCardById(card.id);
       if (!fresh || !unresolved.includes(fresh.status) || fresh.threadId !== card.threadId ||
           record(fresh.metadata.t3RuntimeRequest).turnItemId !== id) continue;
@@ -523,7 +529,7 @@ export async function resolveFinishedRuntimeRequests(
       const question = questionOf(fresh);
       const answers = question && status === 'completed' ? readAnswers(row?.answers_json) : null;
       // T3 writes "cancelled" on an approval that a person declined too, so here it says no more than that it is over.
-      const note = question && answers ? howItEnded({ status: 'resolved', answers }, store.answers.get(card.threadId!, question.requestId))
+      const note = question && answers ? howItEnded({ status: 'resolved', answers }, tried, question.questions)
         : !question && /^cancell?ed$/.test(status) ? NOT_PENDING : `t3_request_${status}`;
       store.updateCardMetadata(card.id, {
         ...fresh.metadata,
@@ -531,7 +537,6 @@ export async function resolveFinishedRuntimeRequests(
         t3RuntimeRequest: { ...record(fresh.metadata.t3RuntimeRequest), status, ...(status === 'removed' ? { before } : {}) },
       });
       store.updateCardStatus(card.id, 'done', { resolutionNote: note });
-      if (question && TERMINAL_RUNTIME_STATES.has(status)) store.answers.settle(card.threadId!, question.requestId);
     }
   }
   return readAgain;

@@ -2257,7 +2257,7 @@ export class SyncEngine {
     const question = card.status === 'open' || card.status === 'snoozed' ? questionOf(card) : null;
     const tried = question && card.threadId ? this.store.answers.get(card.threadId, question.requestId) : null;
     return tried?.drafts && tried.mark === question?.mark
-      ? { ...card, metadata: { ...card.metadata, t3Question: { ...question, tried: tried.drafts } } } : card;
+      ? { ...card, metadata: { ...card.metadata, t3Question: { ...question, tried: tried.drafts, ...(tried.taken && { taken: true }) } } } : card;
   }
 
   /**

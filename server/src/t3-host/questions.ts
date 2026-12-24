@@ -1,4 +1,4 @@
-import { answersMark, questionsMark, toldAnswers, type CardQuestion, type T3Drafts, type T3Question, type ToldAnswer } from '@dusk/shared/t3-asks';
+import { answersFor, answersMark, answersText, questionsMark, toldAnswers, type CardQuestion, type T3Drafts, type T3Question, type ToldAnswer } from '@dusk/shared/t3-asks';
 import { NOT_PENDING } from './asks.js';
 import type { TriedAnswer } from './tried-answers.js';
 import { hide } from './types.js';
@@ -98,9 +98,16 @@ export function maskIn(shown: readonly T3Question[], chosen: T3Drafts): string |
 /** How T3 ended a question or an approval without an answer. */
 export const REQUEST_ENDS = { expired: 't3_request_expired', cancelled: 't3_request_cancelled' } as const;
 
-/** How a request ended, by the note that its card closes with. `tried`: the answer that set out from here. */
-export function howItEnded({ status, answers }: { status?: string | null; answers?: Record<string, unknown> | null }, tried: Pick<TriedAnswer, 'answers'> | null): string {
+/**
+ * How a request ended, by the note that its card closes with. `tried`: the answer that set out from here. `shown`: the
+ * questions as the history reader shows them. It hides tokens in the answers too, in its own way, so those are compared
+ * with what was chosen, but for what is hidden.
+ */
+export function howItEnded({ status, answers }: { status?: string | null; answers?: Record<string, unknown> | null },
+  tried: Pick<TriedAnswer, 'answers' | 'drafts'> | null, shown?: readonly T3Question[]): string {
   if (status === 'expired' || status === 'cancelled') return REQUEST_ENDS[status];
   if (!answers) return NOT_PENDING;
-  return tried?.answers === answersMark(answers) ? 'answered_in_dusk' : 'answered_in_t3';
+  const sent = shown && tried?.drafts ? answersFor(shown, tried.drafts) : null;
+  const isOurs = tried?.answers === answersMark(answers) || (sent !== null && shownAs(answersText(answers), answersText(sent)));
+  return isOurs ? 'answered_in_dusk' : 'answered_in_t3';
 }

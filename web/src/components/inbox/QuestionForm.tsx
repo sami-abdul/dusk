@@ -29,7 +29,8 @@ export function ToldAnswers({ told }: { told: readonly ToldAnswer[] }) {
 function kept({ questions, mark }: CardQuestion, draftKey: string): { drafts: T3Drafts; changed: boolean } {
   const fresh = () => Object.fromEntries(questions.map((q) => [q.id, startDraft(q)]));
   const saved = readScopedDraft(draftKey, mark);
-  if (!saved || saved.sourceChanged) return { drafts: fresh(), changed: Boolean(saved) };
+  // What a page from before an update kept under this name has another form, and says nothing of the question.
+  if (!saved || saved.sourceChanged) return { drafts: fresh(), changed: Boolean(saved?.value.includes('"picks":')) };
   try {
     return { drafts: { ...fresh(), ...(JSON.parse(saved.value) as T3Drafts) }, changed: false };
   } catch {
@@ -119,13 +120,14 @@ export function QuestionForm(props: QuestionFormProps) {
 }
 
 function Form({ question, draftKey, blocked, waits = false, onSend }: QuestionFormProps) {
-  const { questions, mark, tried } = question;
+  const { questions, mark, tried, taken } = question;
   const [start] = useState(() => kept(question, draftKey));
   const [drafts, setDrafts] = useState(start.drafts);
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<ReplyFailure | null>(null);
   // While nobody knows whether an answer arrived, only that one can go out again.
   const unsure = tried ?? (failure?.mayHaveArrived ? drafts : null);
+  const isTaken = taken && !failure?.mayHaveArrived;
   const shown = unsure ?? drafts;
   const locked = sending || Boolean(unsure) || (Boolean(blocked) && !waits);
   const alive = useRef(true);
@@ -159,10 +161,12 @@ function Form({ question, draftKey, blocked, waits = false, onSend }: QuestionFo
   return <div data-question-form className="space-y-4">
     {start.changed && !tried && <p role="status" className="text-[12px] leading-[17px] text-[var(--u-high-ink)]">The agent changed this question. Choose again.</p>}
     {questions.map((q) => <Question key={q.id} q={q} draft={shown[q.id] ?? startDraft(q)} locked={locked} onDraft={(next) => change(q.id, next)} />)}
-    {(unsure && !sending) ? <Banner role="alert" status="warning" size="compact" data-answer-unsure>
-      <BannerTitle>Not known yet whether your answer arrived</BannerTitle>
-      <BannerDescription>{failure ? failure.error + ' ' : ''}You can send the same answer again. It arrives only once.</BannerDescription>
-    </Banner> : failure && <Banner role="alert" status="warning" size="compact" data-answer-failed>
+    {(unsure && !sending) ? <Banner status={isTaken ? 'info' : 'warning'} size="compact" className="mb-4" data-answer-unsure>
+      <BannerTitle>{isTaken ? 'T3 took your answer' : 'Not known yet whether your answer arrived'}</BannerTitle>
+      <BannerDescription>{failure ? failure.error + ' ' : ''}{isTaken
+        ? 'This card closes once T3 is done with the question. If it stays, you can send the same answer again.'
+        : 'You can send the same answer again. It arrives only once.'}</BannerDescription>
+    </Banner> : failure && <Banner role="alert" status="warning" size="compact" className="mb-4" data-answer-failed>
       <BannerTitle>Not sent</BannerTitle>
       <BannerDescription>{failure.error}</BannerDescription>
     </Banner>}
