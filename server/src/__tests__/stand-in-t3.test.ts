@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ask, date, inSight, installCommand, row, standInT3 } from './stand-in-t3.js';
+import { asSent, ask, date, inSight, installCommand, onlyWhatT3Sends, row, rowOf, standInT3 } from './stand-in-t3.js';
 import { SHELL, SHORT_LIST, WATCH, contract, onLine, type T3UnderTest } from './t3-contract.js';
 
 /*
@@ -140,5 +140,13 @@ describe('The stand-in sends nothing that T3 never sends', () => {
   it('nothing at all to nobody', async () => {
     const t3 = await standInT3('laptop', cleanup);
     expect(() => t3.update(SHELL, { kind: 'thread.updated', thread: row })).toThrow('Nobody follows');
+  });
+
+  it('nor may the smaller ones: the test in which one did fails once it is over', () => {
+    const thinking = { kind: 'thread.updated', sequence: 1, location: 'active', thread: { ...rowOf({ told: row, runs: [] }), status: 'thinking' } };
+    expect(asSent(SHELL, thinking)).toBe(thinking);
+    expect(onlyWhatT3Sends).toThrow('a change of the list: thread.status');
+    // The next test begins with nothing against it.
+    expect(onlyWhatT3Sends).not.toThrow();
   });
 });

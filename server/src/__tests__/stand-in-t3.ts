@@ -175,8 +175,8 @@ const CHECKS: Record<string, (value: Fields) => unknown> = { [SHELL]: listItem, 
 /** What the made-up T3s of `fixtures/` sent that no T3 sends. */
 const neverSent: unknown[] = [];
 /** Looks at what one of those is about to send, and gives it back. A server cannot fail a test, so `cleanUp` does that after it. */
-export function asSent<T extends Fields>(tag: string, value: T): T {
-  try { CHECKS[tag](value); } catch (error) { neverSent.push(error); }
+export function asSent<T>(tag: string, value: T): T {
+  try { CHECKS[tag](value as Fields); } catch (error) { neverSent.push(error); }
   return value;
 }
 /** Fails a test in which one of them sent what no T3 sends. */

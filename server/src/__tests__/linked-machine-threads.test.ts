@@ -550,11 +550,14 @@ describe('A failed run on another machine', () => {
     expect([await words(inbox), inbox.alerts]).toEqual([card, [`@studio/${Object.keys(card)[0]}`]]);
   }, 20_000);
 
-  /** The other machine with a thread that its list calls running, while the thread's own stream opens with these runs. */
+  /**
+   * The other machine with a thread that its list calls running, while the thread's own stream opens with these
+   * runs, the oldest first. Another agent had each of them started, so no person has said anything since.
+   */
   async function opensWith(...runs: { id: string; status: string; startedAt: string | null }[]) {
     const t3 = await anotherMachine();
     const running = listed('import', 'Nightly import', { status: 'running', activeRunId: 'run:import:1', latestRunCompletedAt: null });
-    t3.hold(running, []);
+    t3.hold(running, runs.map((run, i) => ({ ...said(`sent-${i}`, 'user', 'Run it', i), createdBy: 'agent', runId: run.id })));
     t3.state.runs.set('import', runs);
     t3.state.sequence = 14;
     return { t3, inbox: await dusk(t3), running };
@@ -562,8 +565,8 @@ describe('A failed run on another machine', () => {
 
   it('keeps its card when the message that opens the thread\'s stream already says that it failed', async () => {
     // What waits for its turn, or never had one, is no newer run.
-    const { t3, inbox, running } = await opensWith({ id: 'run:import:3', status: 'queued', startedAt: null },
-      { id: 'run:import:2', status: 'cancelled', startedAt: null }, { id: 'run:import:1', status: 'failed', startedAt: at(0) });
+    const { t3, inbox, running } = await opensWith({ id: 'run:import:1', status: 'failed', startedAt: at(0) },
+      { id: 'run:import:2', status: 'cancelled', startedAt: null }, { id: 'run:import:3', status: 'queued', startedAt: null });
     const card = { 'import/failed:run:import:1': 'Run failed' };
     await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
     t3.send(t3.updated({ ...running, title: 'Nightly import, row 12' }, 12));
@@ -577,7 +580,7 @@ describe('A failed run on another machine', () => {
 
   it.each([['is running', 'running'], ['has ended', 'completed']])(
     'has no card when the message that opens the thread\'s stream says that a newer run %s, until T3\'s list says otherwise', async (_which, status) => {
-      const { t3, inbox, running } = await opensWith({ id: 'run:import:2', status, startedAt: at(2) }, { id: 'run:import:1', status: 'failed', startedAt: at(0) });
+      const { t3, inbox, running } = await opensWith({ id: 'run:import:1', status: 'failed', startedAt: at(0) }, { id: 'run:import:2', status, startedAt: at(2) });
       await vi.waitFor(async () => expect((await inbox.feed()).threads.map((t) => t.status)).toEqual([status]), { timeout: 5000 });
       await later();
       expect([await words(inbox), inbox.alerts]).toEqual([{}, []]);

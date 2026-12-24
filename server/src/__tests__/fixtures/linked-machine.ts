@@ -151,9 +151,9 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     slow = { left: Array.from({ length: pieces }, (_, i) => text.slice(i * size, (i + 1) * size)), behind: [] };
   };
   /** Looks at what goes out on a stream, or as a read, and gives it back. */
-  const look = <T extends object>(stream: string, value: T): T =>
+  const look = <T>(stream: string, value: T): T =>
     (state.strange ? value : asSent({ list: SHELL, config: SETTINGS, read: THREAD }[stream] ?? WATCH, value));
-  const chunk = (stream: string, ...values: object[]) => {
+  const chunk = (stream: string, ...values: unknown[]) => {
     const requestId = streams.get(stream);
     if (!requestId) return false;
     put({ _tag: 'Chunk', requestId, values: values.map((value) => look(stream, value)) });
@@ -243,14 +243,14 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       requests.set(row.id, pending);
     },
     /** Sends messages on the thread list stream, in one frame. */
-    send: (...values: object[]) => chunk('list', ...values),
+    send: (...values: unknown[]) => chunk('list', ...values),
     /** Sends news of T3's settings. */
-    sendSettings: (...values: object[]) => chunk('config', ...values),
+    sendSettings: (...values: unknown[]) => chunk('config', ...values),
     /** Starts the same over a slow line. Nothing T3 sends meanwhile gets through before its last piece. */
-    sendSlowly: (pieces: number, ...values: object[]) => putSlowly({ _tag: 'Chunk', requestId: streams.get('list'),
+    sendSlowly: (pieces: number, ...values: unknown[]) => putSlowly({ _tag: 'Chunk', requestId: streams.get('list'),
       values: values.map((value) => look('list', value)) }, pieces),
     /** Sends messages on the thread list stream although an answer is still held back. */
-    sendAnyway: (...values: object[]) => socket!.send(JSON.stringify({ _tag: 'Chunk', requestId: streams.get('list'),
+    sendAnyway: (...values: unknown[]) => socket!.send(JSON.stringify({ _tag: 'Chunk', requestId: streams.get('list'),
       values: values.map((value) => look('list', value)) })),
     piece() {
       const { left, behind } = slow!;
