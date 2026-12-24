@@ -94,8 +94,8 @@ export interface DecisionRowProps {
   taking?: boolean;
   /** What that button says when it was not sent. */
   notSent?: string;
-  /** The ask that the row belongs to. With the next one the button starts over. */
-  askId?: string | null;
+  /** When it changes, that button starts over. */
+  resetKey?: string;
   onChoice: (choice: DecisionChoice) => void;
   onText: (text: string) => void;
   onReopen: () => void;
@@ -114,7 +114,7 @@ const TAKE_PLACE = { sm: 'h-8 min-w-38', md: 'h-10 min-w-44', lg: 'h-12 min-w-50
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, stale = false, staleReason = null, multi, roomy = false, active, disabled, sending = false, onTake, taking = false, notSent = 'Not sent', askId = null, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
+  { row, draft, pending, stale = false, staleReason = null, multi, roomy = false, active, disabled, sending = false, onTake, taking = false, notSent = 'Not sent', resetKey, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
   ref
 ) {
   const touch = useFinger();
@@ -258,7 +258,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                   size={takeSize}
                   data-choice-button={choice}
                   disabled={!taking && (disabled || sending)}
-                  resetKey={askId ?? 'none'}
+                  resetKey={resetKey}
                   pendingLabel="Sending"
                   successLabel="Sent"
                   errorLabel={notSent}

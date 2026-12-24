@@ -664,6 +664,11 @@ describe('an answer to the card of a paired machine', () => {
     await write(page, 'The dark');
     await page.show(plain({}, { readOnly: true }));
     expect(box(page).reply.note).toBe('The dark');
+    // Nothing goes out from here, also not later.
+    await page.show(plain({}, { readOnly: true, stale: true }));
+    expect(words(page.markup())).toContain('Studio cannot be reached right now.');
+    expect(words(page.markup())).not.toContain('An answer waits here');
+    await page.show(plain({}, { readOnly: true }));
     await write(page, '');
     expect(page.markup()).toContain('Studio can be read, but not answered from here.');
     expect(page.markup()).not.toContain('data-prompt-composer');

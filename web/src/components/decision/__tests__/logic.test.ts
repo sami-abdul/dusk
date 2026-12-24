@@ -415,6 +415,8 @@ describe('reply preview', () => {
     expect(previewReply(one, [{ index: 0, choice: 'hold' }])).toBe('Not now. Do not act on this yet.');
     const grant = buildRowModels(card([item('Sign in')], { kind: 'auth_grant' }));
     expect(previewReply(grant, [{ index: 0, choice: 'done' }])).toBe('I did it.');
+    const steps = buildRowModels(card([item('Sign in'), item('Scan the code')], { kind: 'auth_grant' }));
+    expect(previewReply(steps, [{ index: 0, choice: 'done' }])).toBe('1. Done.');
     const approve = buildRowModels(card([item('Drop it', { reversible: false, defaultAction: 'Drop it tonight' })]));
     expect(previewReply(approve, [{ index: 0, choice: 'approve' }])).toBe('Approved: Drop it tonight');
   });

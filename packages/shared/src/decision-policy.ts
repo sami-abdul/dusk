@@ -1,6 +1,13 @@
 // Shared by the T3 collector, cached decision validation and the browser.
 const REFERENCE_ONLY = /^(?:(?:use|take|follow|apply|do|go\s+with|pick|choose|select|keep|proceed\s+with)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:(?:all|both|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:stated|listed|recommended|proposed|earlier|previous|prior|remaining|default)\s+){0,2}(?:defaults?|both|all(?:\s+of\s+them)?|above|below|table\s+above|(?:options?|choices?|items?|steps?|proposals?|recommendations?|actions?|plans?|changes?)(?:\s+(?:above|below|(?:from|in)\s+(?:(?:my|the|our)\s+(?:last|earlier|previous|prior)|(?:that|this))\s+(?:message|note|reply|update|thread|summary|comment|post)|(?:from|in)\s+the\s+(?:message|note|reply|update|comment|post|summary)\s+above|(?:that\s+)?(?:i|we)\s+(?:discussed|proposed|outlined|listed|shared|sent|described|mentioned|suggested|recommended|wrote|posted|noted|stated)(?:\s+\w+){0,4}))?|(?:option|choice|plan|variant|approach|item)\s+[a-z0-9#]+(?:\s+(?:from|in|per)\s+(?:the\s+\w+\s+)?above|\s+above)?)(?:\s+(?:above|below|(?:from|in)\s+(?:(?:my|the|our)\s+(?:last|earlier|previous|prior)|(?:that|this))\s+(?:message|note|reply|update|thread|summary|comment|post)|(?:from|in)\s+the\s+(?:message|note|reply|update|comment|post|summary)\s+above|(?:that\s+)?(?:i|we)\s+(?:discussed|proposed|outlined|listed|shared|sent|described|mentioned|suggested|recommended|wrote|posted|noted|stated)(?:\s+\w+){0,4}))?|see\s+(?:the\s+)?(?:\w+\s+){0,3}(?:above|below)|as\s+(?:noted|stated|described|shown|listed|above|below)(?:\s+(?:above|below))?|same\s+as\s+above)\.?$/i;
 
+/** The "as" before a reason, and not the one in "as agreed", "as soon as it is green" or "as a draft". */
+const REASON_AS =
+  /as(?!\s+(?:(?:soon|long|far|much|many|well|per|of|in|is|if|before|usual|always|follows|\w+ed)\b|an?\s+\w+\s*(?:[.,;)]|$)))/.source;
+const WAITS_WITH_A_REASON = new RegExp(
+  `^(?:(?:i|we)\\s+)?(?:hold(?:ing)?|paus(?:e|ing)|stop(?:ping)?)(?:[\\s,;:(\u2013\u2014-]+(?:because|since)|\\s*[,;:(]\\s*${REASON_AS})\\b`
+);
+
 /** The line in lower case, without "please" and "I will" before the action. */
 const bareAction = (text: string) =>
   text.toLowerCase().replace(/\s+/g, ' ').replace(/’/g, "'")
@@ -21,7 +28,7 @@ export function proposedDefaultAction(raw: string | null | undefined): string {
     /^(?:none(?!\s+(?:but|except|other\s+than)\b)|nothing(?!\s+(?:but|except|other\s+than)\b)|n\s*\/\s*a|not applicable|no[- ]?op|tbd|to\s+be\s+(?:decided|determined)|undecided|no (?:default|(?:further |additional |more )?(?:actions?|changes?))|take no (?:further |additional |other )?action|make no (?:further |additional |other )?changes?|do nothing)\b/.test(action) ||
     /^(?:(?:i|we)\s+)?(?:wait(?:ing)?|await(?:ing)?)\b/.test(action) ||
     /^(?:(?:i|we)\s+)?(?:stop(?:ping)?|paus(?:e|ing))(?=[.!,\s]*$|\s+(?:here|now|for\s+now|work|working|and\s+wait|until\b|till\b|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer)|on\s+(?:this|that|it)\b|(?:this|that|it|everything|all)(?=[.!,\s]*$|\s+(?:one\b|for\s+now|until\b|till\b|open|pending))|(?:the\s+)?(?:ask|card|item|decision|issue|question|request|thread|task|run|work|agent)(?=[.!,\s]*$|\s+(?:open|pending|for\s+now|until\b|till\b))))/.test(action) ||
-    /^(?:(?:i|we)\s+)?(?:hold(?:ing)?|paus(?:e|ing)|stop(?:ping)?)(?:[\s,;:(\u2013\u2014-]+(?:because|since)|\s*[,;:(]\s*as)\b/.test(action) ||
+    WAITS_WITH_A_REASON.test(action) ||
     /^(?:(?:i|we)\s+)?hold(?:ing)?(?=[.!,\s]*$|\s+(?:off\b|on(?=[.!,\s]*$|\s+(?:this|that|it|for\s+now|until\b|till\b))|here|now|for\s+now|until\b|till\b|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer)|(?:this|that|it|everything|all)(?=[.!,\s]*$|\s+(?:one\b|for\s+now|until\b|till\b|open|pending|off\b))|(?:the\s+)?(?:ask|card|item|decision|issue|question|request|thread|task|action|change|changes)(?=[.!,\s]*$|\s+(?:open|pending|for\s+now|until\b|till\b))))/.test(action) ||
     /^(?:(?:i|we)\s+)?(?:hold(?:ing)?|paus(?:e|ing)|stop(?:ping)?)\s+[^.!?;]{1,45}\b(?:until\s+(?:you|i\s+hear|approved|confirmed|further\s+notice)|for\s+your\s+(?:approval|confirmation|decision|reply|input|answer|choice))\b/.test(action) ||
     /^(?:(?:i|we)\s+)?(?:hold(?:ing)?|paus(?:e|ing)|stop(?:ping)?)\s+(?:(?:the|this|that|my|our)\s+)?(?:deploy(?:ment|ing)?|release|releasing|merge|merging|ship(?:ping)?|publish(?:ing)?|push(?:ing)?|rollout|rolling\s+out|cutover|migration|migrating|send(?:ing)?|launch(?:ing)?|posting|applying|execution|update|updating|pr|pull\s+request|build)(?:(?:\s+(?:for\s+now|here|now|open|pending))?[.!,\s]*|\s+(?:until|till|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer))\b[^.!?;]*(?:[.!][.!,\s]*)?)$/.test(action) ||
@@ -38,7 +45,10 @@ const WAITING =
   /^(?:(?:please|kindly|just|simply|i|we|the|agent|will|shall|am|are|is|i'll|we'll|i'm|we're)\s+)*(?:wait|waits|waiting|await|awaiting|hold|holds|holding|pause|pausing|stop|stops|stopping|none|nothing|no default|n\s*\/\s*a|not applicable|no[- ]?op|tbd|undecided|do nothing|keep|leave|stay|remain|not|do not|don't|won't)(?![\w-])(.*)$/i;
 const ONLY_WAITS = /\b(?:you|your|operator|i hear|further notice|for now)\b/i;
 const NAMES_A_TIME = /\d|\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|noon|midnight|then)\b/i;
-const BEFORE_A_REASON = /[,.;:]\s+(?:(?:because|since|as)\s+)?|\s+[\u2013\u2014-]+\s+(?:because\s+)?|\s+\((?:because\s+)?|\s+(?:because|since)\s+/i;
+const BEFORE_A_REASON = new RegExp(
+  `[,.;:]\\s+(?:(?:because|since|${REASON_AS})\\s+)?|\\s+[\u2013\u2014-]+\\s+(?:because\\s+)?|\\s+\\((?:because\\s+)?|\\s+(?:because|since)\\s+`,
+  'i'
+);
 // "I use the small plan" is something the agent does. "I cannot do this without you" is why it waits.
 const GOES_ON = /^(?:and|then|until|till|or|otherwise|unless|if)\b/i;
 const AGENT_ACTS =

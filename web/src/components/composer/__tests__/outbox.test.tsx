@@ -29,14 +29,14 @@ const kept = new Map<string, string>();
 let root: Root;
 /** The pane of a card, with everything it does with an answer. */
 let pane: {
-  decision: DecisionDraftState; reply: CardReplyState; edit: (id: string, attach: (files: File[]) => void) => void; take: ReturnType<typeof useSendAtOnce>;
-};
+  decision: DecisionDraftState; reply: CardReplyState; edit: (id: string, attach: (files: File[]) => void) => void;
+} & ReturnType<typeof useSendAtOnce>;
 
 function Pane({ shown }: { shown: InboxCard }) {
   const decision = useDecisionDraft(useAnswersOnTheirWay(shown));
   const { queue, edit } = useOutbox(shown, decision);
   const reply = useCardReply({ card: shown, decision, onSnapshot: () => undefined, queue });
-  pane = { decision, reply, edit, take: useSendAtOnce(shown, () => undefined, reply) };
+  pane = { decision, reply, edit, ...useSendAtOnce(shown, () => undefined, reply) };
   return null;
 }
 const show = (shown: InboxCard) => act(async () => root.render(<Pane key={shown.id} shown={shown} />));
@@ -173,7 +173,8 @@ describe('answers on their way', () => {
 });
 
 describe('The default, taken at one press', () => {
-  const take = () => on(() => pane.take([{ index: 0, choice: 'default', expectedDefaultAction: 'Blue', expectedAsk: 'Red or blue?', expectedPriorAnsweredAt: null }]));
+  const take = (expectedPriorAnsweredAt: string | null = null) => on(() =>
+    pane.sendAtOnce([{ index: 0, choice: 'default', expectedDefaultAction: 'Blue', expectedAsk: 'Red or blue?', expectedPriorAnsweredAt }]));
   const stop = (more: Partial<Outgoing> = {}) => on(() => change(outgoing()[0].id, (message) => ({ ...message, stopped: true, ...more })));
   const row = () => pane.decision.rows[0].answered?.onItsWay;
 
@@ -191,6 +192,28 @@ describe('The default, taken at one press', () => {
     await take();
     await stop({ mayHaveArrived: true });
     expect([await take(), outgoing()]).toEqual(['Not confirmed', [expect.objectContaining({ stopped: true })]]);
+    await write('And tell Dana.');
+    expect([await take(), outgoing().length]).toEqual(['Not confirmed', 1]);
+    expect(cardToast.warning).toHaveBeenCalledWith('Nothing was sent', expect.objectContaining({ description: expect.stringContaining('may have arrived') }));
+  });
+
+  // The server refuses it for good then, so the same message must not go out again and again.
+  it('is a new message once its question was answered elsewhere, unless words of the person go with the old one', async () => {
+    const since = '2026-12-20T02:00:00.000Z';
+    await show(one());
+    await take();
+    const [{ id }] = outgoing();
+    await stop();
+    expect(await take(since)).toBeUndefined();
+    expect(outgoing()).toMatchObject([{ request: { options: { decisions: [{ choice: 'default', expectedPriorAnsweredAt: since }] } } }]);
+    expect(outgoing()[0].id).not.toBe(id);
+    await edit(outgoing()[0]);
+    await write('And tell Dana.');
+    await press();
+    await stop();
+    const before = outgoing();
+    expect([await take(since), outgoing()]).toEqual(['Not sent', before]);
+    expect(cardToast.warning).toHaveBeenCalledWith('Nothing was sent', expect.objectContaining({ description: expect.stringContaining('Press Edit') }));
   });
 
   it('stays back when something was written since, until both are brought together', async () => {
@@ -212,6 +235,10 @@ describe('The default, taken at one press', () => {
     await stop();
     expect([await take(), row(), outgoing().map(({ request }) => request.to)]).toEqual(['Waiting', 'held', ['reply', 'decide']]);
     expect(cardToast.warning).toHaveBeenCalledWith('Waiting for an earlier message', expect.anything());
+    // Its button says so until the message is gone.
+    expect(pane.gone).toBe(0);
+    await edit(outgoing()[1]);
+    expect([pane.gone, outgoing().length]).toEqual([1, 1]);
   });
 });
 

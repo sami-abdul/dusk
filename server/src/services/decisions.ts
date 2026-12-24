@@ -425,7 +425,8 @@ export function validateAndComposeDecisions(
       line = multi ? `${numPrefix}Answer: ${storedText}` : storedText;
     } else if (d.choice === 'done') {
       storedText = 'I did it.';
-      line = `${numPrefix}${storedText}`;
+      // Another Dusk that reads the thread takes "I did it" for all steps of a card, and this can be one of them.
+      line = multi ? `${numPrefix}Done.` : storedText;
     } else if (d.choice === 'hold') {
       storedText = 'Not now. Do not act on this yet.';
       line = `${numPrefix}${storedText}`;

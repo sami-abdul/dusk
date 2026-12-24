@@ -21,6 +21,8 @@ describe('what a default says when it proposes no action', () => {
     ['Hold because the key is missing.', 'the key is missing'],
     ['I will pause (because the quota is used up).', 'the quota is used up'],
     ['stop, as the refund goes out at once', 'the refund goes out at once'],
+    ['Hold, as a merge to main deploys at once', 'a merge to main deploys at once'],
+    ['wait, as agreed', 'as agreed'],
   ])('keeps the reason in "%s"', (line, reason) => {
     expect(readDefaultNote(line)).toEqual({ waits: true, text: reason });
   });
@@ -43,6 +45,7 @@ describe('what a default says when it proposes no action', () => {
     'wait. At 22:00 PKT I use the small plan.',
     'none, I decide at 22:05 PKT',
     "hold for now, we'll go on at 22:05 PKT",
+    'wait, as soon as CI is green I merge',
   ])('keeps the agent\'s own words when they are more than waiting: "%s"', (line) => {
     expect(readDefaultNote(line)).toEqual({ waits: false, text: line });
   });
@@ -50,6 +53,7 @@ describe('what a default says when it proposes no action', () => {
   it.each([
     'yes', 'use the small plan at 22:05', 'nothing but the header changes', 'Stop the old server and start the new one',
     'hold, and ship the old build instead', 'pause, then restart the worker', 'hold as a draft',
+    'Stop, as agreed, the nightly job', 'Hold, as a draft, the release notes', 'Hold: as soon as CI is green, I merge and deploy',
   ])('leaves the proposal "%s" alone', (line) => {
     expect(proposedDefaultAction(line)).toBe(line);
     expect(readDefaultNote(line)).toBeNull();

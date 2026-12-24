@@ -10,7 +10,7 @@ For an open card with decision items the Inbox SHALL show one row per item with 
 #### Scenario: The default of the only open item
 - **WHEN** one item is open, its default can be undone, and the operator presses `Take default`
 - **THEN** the answer goes out at that press, and the button says `Sent` once it is out
-- **AND** when it did not go out the button says `Not sent`, and the next press sends the same message again
+- **AND** when it did not go out the button says `Not sent`, and the next press sends the same message again, or a new one in its place when the item was answered elsewhere since
 
 #### Scenario: The default behind a message that was not sent
 - **WHEN** an earlier message of the card was not sent and the operator presses `Take default`
@@ -27,6 +27,7 @@ For an open card with decision items the Inbox SHALL show one row per item with 
 #### Scenario: A step of the operator
 - **WHEN** an agent asks the operator to sign in somewhere
 - **THEN** the row offers `I did it`, `Answer` and `Not now`, and nothing to approve
+- **AND** the agent reads `I did it.`, or `1. Done.` for one of several steps, which no other server takes for all of them
 
 #### Scenario: Draft survives leaving the card
 - **WHEN** the operator selects choices on a card, opens another card, and returns

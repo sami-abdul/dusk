@@ -460,9 +460,7 @@ export function CardDetail({
         refreshedCard: freshCard,
       });
       decisionRef.current.replaceDraft(reconciled);
-      if (submittedFiles.length > 0 && freshCard.status === 'open') {
-        restoreStagedRef.current(submittedFiles);
-      }
+      if (freshCard.status === 'open') restoreStagedRef.current(submittedFiles, { lane: failedConflict.payload.lane });
       messageQueue.cancelQueued(failedConflict.id);
       const keptUnansweredCount = Object.values(reconciled.rows).filter(
         (row) => row.choice !== null || row.text.trim().length > 0
@@ -524,7 +522,7 @@ export function CardDetail({
   };
   unconfirmedFromQueueRef.current = reply.recordUnconfirmedFromQueue;
   deliveredFromQueueRef.current = reply.recordDeliveredFromQueue;
-  const sendAtOnce = useSendAtOnce(card, messageQueue.retryItem, reply);
+  const { sendAtOnce, gone } = useSendAtOnce(card, messageQueue.retryItem, reply);
 
   // ── Outbound draft: edited here, persisted across card/tab/workspace switches, never sent by the app ──
   const originalDraft = typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';
@@ -1075,6 +1073,7 @@ export function CardDetail({
       previewText={reply.previewText}
       onSend={() => void reply.submit()}
       onSendSelections={sendAtOnce}
+      gone={gone}
       keysEnabled={keysEnabled}
       phone={phone}
       sendSlot={sendSlot}
@@ -1274,7 +1273,7 @@ export function CardDetail({
       </div>
 
       {away && (timeline.error || (open && away.missed)) ? (
-        <MachineAway away={away} answers={open && linked && !elsewhere} nowMs={nowMs} />
+        <MachineAway away={away} answers={open && linked && !elsewhere && !source?.readOnly} nowMs={nowMs} />
       ) : timeline.error && (
         <div
           role="alert"
@@ -1588,9 +1587,9 @@ export function CardDetail({
         </div>
       )}
 
-      {/* Row 3: decisions and the reply field, docked — bounded height keeps header, chat & Send visible. It is gone
-          when nothing is in it: a question of T3 has its form in the conversation, and without an agent nobody
-          reads an answer. */}
+      {/* Row 3: decisions and the reply field, docked, no higher than leaves the head, the chat and Send in view.
+          It is gone when nothing is in it: a question of T3 has its form in the conversation, and without an agent
+          nobody reads an answer. */}
       <div
         data-detail-dock
         className={

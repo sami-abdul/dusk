@@ -51,6 +51,8 @@ export interface DecisionPanelProps {
   onSend: () => void;
   /** Send these answers at once, without going through the per-row choices. Ends when they are out, or with the word for where they stand. */
   onSendSelections: (selections: DecisionSelection[]) => Promise<string | undefined>;
+  /** Counts the messages that did not go out and are gone since, so that a button stops speaking of them. */
+  gone?: number;
   /** False while another surface owns the keyboard (batch select, the palette). */
   keysEnabled: boolean;
   /**
@@ -77,6 +79,7 @@ export function DecisionPanel({
   previewText,
   onSend,
   onSendSelections,
+  gone = 0,
   keysEnabled,
   phone = false,
   sendSlot = null,
@@ -108,6 +111,8 @@ export function DecisionPanel({
   /** What it says when that did not get them out. */
   const [notSent, setNotSent] = useState('Not sent');
   const busy = sending || atOnce;
+  /** A button that sends at once is as new when this changes. */
+  const resetKey = `${draft.askMessageId ?? 'none'}/${gone}`;
   const safeUnset = useMemo(
     () => safeDefaultRows(rows, draft).filter((row) => !(draft.rows[String(row.index)] ?? EMPTY_ROW).choice),
     [rows, draft]
@@ -321,7 +326,7 @@ export function DecisionPanel({
             <GlassActionButton
               size={phone ? 'lg' : touch ? 'md' : 'sm'}
               disabled={!atOnce && (disabled || sending || staleRows.length > 0)}
-              resetKey={draft.askMessageId ?? 'none'}
+              resetKey={resetKey}
               pendingLabel="Sending"
               successLabel="Sent"
               errorLabel={notSent}
@@ -391,7 +396,7 @@ export function DecisionPanel({
             onTake={allSafe && pending.length === 1 ? takeDefaults : undefined}
             taking={atOnce}
             notSent={notSent}
-            askId={draft.askMessageId}
+            resetKey={resetKey}
             onChoice={(choice) => choose(row, choice)}
             onText={(text) => setText(row.index, text)}
             onReopen={() => {

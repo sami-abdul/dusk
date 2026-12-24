@@ -283,16 +283,28 @@ describe('the default of the only question, taken at one press', () => {
     expect([second.says, ids().length]).toEqual(['Not confirmed', 1]);
   });
 
-  it('is back in its row, chosen, when the server refuses it', async () => {
+  it('is back in its row, chosen, when the server refuses it, and so is the lane that went with it', async () => {
     const { answers } = server();
     const seen = look();
     await open(one);
+    await act(async () => composer().setLane('max'));
     const press = await take();
+    expect(composer().lane).toBeNull();
     await answers[0].refuses(new ApiError('Question 1 was answered or changed meanwhile.', 409, true, true));
     await seen.shows(one);
     expect(press.says).toBe('Not sent');
     expect(questions().state.draft.rows['0']).toMatchObject({ choice: 'default', baseDefaultAction: 'Keep it' });
-    expect(getCardOutboxItems('card-1')).toEqual([]);
+    expect([getCardOutboxItems('card-1'), composer().lane]).toEqual([[], 'max']);
+  });
+
+  it('is no longer called not sent once the person took it out of the queue', async () => {
+    const { answers } = server();
+    await open(one);
+    const press = await take();
+    await answers[0].refuses(down);
+    expect([press.says, questions().gone]).toEqual(['Not sent', 0]);
+    await act(async () => rows().onCancelQueued(rows().items[0].id));
+    expect([queue(), questions().gone]).toEqual([[], 1]);
   });
 
   it('waits behind an earlier message that was not sent, says so, and goes out after that one', async () => {

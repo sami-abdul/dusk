@@ -874,7 +874,7 @@ function decisionLine(row: RowModel, selection: DecisionSelection, multi: boolea
     case 'override':
       return multi ? `${prefix}Answer: ${(selection.overrideText ?? '').trim()}` : (selection.overrideText ?? '').trim();
     case 'done':
-      return `${prefix}I did it.`;
+      return multi ? `${prefix}Done.` : 'I did it.';
     case 'hold':
       return `${prefix}Not now. Do not act on this yet.`;
   }

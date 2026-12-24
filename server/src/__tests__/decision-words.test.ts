@@ -27,14 +27,15 @@ describe('the words of an answer, read in the thread by another Dusk', () => {
     }
   });
 
-  it('"I did it" closes a sign-in', () => {
+  it('"I did it" closes a sign-in, and one step of several leaves the others open', () => {
     const one = sent('auth_grant', ['Sign in to the registry'], [{ index: 0, choice: 'done' }]);
     expect(one).toBe('I did it.');
-    const both = sent('auth_grant', ['Sign in to the registry', 'Sign in to the bank'], [{ index: 0, choice: 'done' }, { index: 1, choice: 'done' }]);
-    expect(both).toBe('1. I did it.\n2. I did it.');
-    for (const words of [one, both]) expect(isExplicitAuthCompletion(words)).toBe(true);
-    const half = sent('auth_grant', ['Sign in to the registry', 'Sign in to the bank'], [{ index: 0, choice: 'done' }, { index: 1, choice: 'hold' }]);
-    expect(isExplicitAuthCompletion(half)).toBe(false);
+    expect(isExplicitAuthCompletion(one)).toBe(true);
+    const steps = ['Sign in to the registry', 'Sign in to the bank'];
+    const first = sent('auth_grant', steps, [{ index: 0, choice: 'done' }]);
+    expect(first).toBe('1. Done.');
+    const half = sent('auth_grant', steps, [{ index: 0, choice: 'done' }, { index: 1, choice: 'hold' }]);
+    for (const words of [first, half]) expect(isExplicitAuthCompletion(words)).toBe(false);
   });
 
   it('an answer is one, also when it sounds like a wait or a question', () => {
