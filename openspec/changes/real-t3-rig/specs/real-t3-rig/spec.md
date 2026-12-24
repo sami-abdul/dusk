@@ -106,8 +106,12 @@ The repository SHALL hold one list of checks for what Dusk relies on in T3's own
 - **THEN** the point is skipped and says so
 
 ### Requirement: Stand-In As Strict As T3
-The stand-in T3 server in the tests SHALL refuse a method the session's permissions do not cover, and SHALL send its messages in the real server's order.
+The stand-in T3 server in the tests SHALL pass the list of checks that real T3 servers are asked: it refuses what they refuse, in their words, and sends its messages in their order. It SHALL refuse to send what T3 never sends.
 
 #### Scenario: Missing permission
 - **WHEN** a test calls a method without the permission the real server asks for
 - **THEN** the stand-in answers with the real server's refusal
+
+#### Scenario: A test of something T3 never does
+- **WHEN** a test lets the stand-in send a value, a state or an order of messages that T3 does not have
+- **THEN** that test fails there, and says what is wrong with it

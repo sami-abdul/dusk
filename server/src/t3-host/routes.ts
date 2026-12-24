@@ -28,7 +28,7 @@ import { buildSetupMap, scanTailnet, tailnetOrigins, TAILNET_PROBE_MS, type Foun
 import { tailnetPeers } from '../adapters/tailscale.js';
 import { badCode } from './address.js';
 import { describe, directTarget, exchange, verifySession, type Target } from './transport.js';
-import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, UnknownOutcome, environment, environmentId,
+import { BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, UnknownOutcome, environment, environmentId,
   pairRequest, patchRequest, routeOrder, threadId, type AuthSession, type Descriptor, type Environment, type PairRequest, type Route,
   type StreamEvent } from './types.js';
 
@@ -506,15 +506,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       session = await trade(to, credentials.credential, to.kind === 'local' ? BASE_SCOPES : MACHINE_SCOPES);
     } else if (to) {
       // This device's own T3 also lets this app read where the machines it links to can be reached.
+      // A T3 that will not allow that leaves it out of the session it gives.
       const scopes = local?.info.capabilities?.peerLinks ? LOCAL_SCOPES : BASE_SCOPES;
-      try {
-        session = await trade(to, await mint(scopes, abort, auto), scopes);
-      } catch (error) {
-        // A T3 that offers linked machines may still refuse to let this app read them. The code may be
-        // spent, so a fresh one pairs with the usual scopes.
-        if (!(error instanceof AuthError) || scopes === BASE_SCOPES) throw error;
-        session = await trade(to, await mint(BASE_SCOPES, abort), BASE_SCOPES);
-      }
+      session = await trade(to, await mint(scopes, abort, auto), scopes);
     }
     try {
       if (to && session) session.scopes = await verifySession(to, session, abort);

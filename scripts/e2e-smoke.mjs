@@ -738,6 +738,11 @@ async function main() {
       equal(replies[0].body.message, 'Signed in again, carry on.', 'the reply carries the typed words');
       equal(replies[0].body.markDone, true, 'a reply closes the card');
       await waitBadge('inbox', FIXTURE.openCardCount - 3);
+      // The field went with its card. The person had sent their text, so the next key is meant for the list.
+      const openRow = `document.querySelector('[data-queue-row][aria-current="true"]')?.getAttribute('data-card-id')`;
+      const next = await js(openRow);
+      await cdp.press('j');
+      await until(`${openRow} !== ${q(next)}`, 'J opens another card right after an answer');
     });
 
     // ── 8. Rich content inside the ask ──
