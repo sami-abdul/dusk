@@ -13,7 +13,7 @@ import { ImageGallery, resolveImage, type RichImage } from './ImageCard';
 import { MdTable, MdTbody, MdTd, MdTh, MdThead, MdTr } from './MdTable';
 import { localPathFromUrl, remarkLocalMedia } from './remarkLocalMedia';
 import { TABLE_FRAME } from './tableStyles';
-import { fileNameOf, isTooMuchMarkdown, looksLikeHtmlDocument, normalizeTypedBullets } from './text';
+import { fileNameOf, isTooMuchMarkdown, looksLikeHtmlDocument, normalizeTypedBullets, separateDefaults } from './text';
 
 export const csvTableChunk = createRetryableLazy(() => import('./CsvTable'), {
   chunkName: 'CsvTable',
@@ -330,7 +330,7 @@ export interface RichContentProps {
  */
 export const RichContent = memo(function RichContent({ content, className, compact = false }: RichContentProps) {
   const text = content.replace(/\r\n?/g, '\n');
-  const source = normalizeTypedBullets(text);
+  const source = separateDefaults(normalizeTypedBullets(text));
   return (
     <div
       data-rich-content

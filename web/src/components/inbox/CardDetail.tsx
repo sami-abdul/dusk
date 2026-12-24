@@ -37,7 +37,7 @@ import { TimelineSkeleton } from '@/components/LoadingSkeleton';
 import { Menu, MenuContent } from '@/components/Menu';
 import { PhoneSheet } from '@/components/PhoneSheet';
 import { FilesOn } from '@/components/rich/RichContent';
-import { stripClosingBlock, stripDraftBlock } from '@/components/rich/text';
+import { askWords, stripDraftBlock } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
@@ -105,13 +105,13 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
 /**
  * The conversation as the detail pane shows it: the thread's recent messages with the ask
  * marked, or the ask alone from the card when the thread cannot be read. The ask is found by
- * its message id, then by the nearest agent message in time, and its closing status block is
- * dropped because the decision list below already carries it. On a draft card the draft has a
- * bubble of its own, so the ask does not repeat that text.
+ * its message id, then by the nearest agent message in time. Its closing lines are left out when the
+ * list of decisions (`listed`) says all of them. On a draft card the draft has a bubble of its own,
+ * so the ask does not repeat that text.
  *
  * The card of a paired machine (`linked`) names no message for what T3 asks by itself or a run that
  * failed, and is then found by its words. An answer to it is for the words of the card, so its ask says
- * those, whatever the thread says by now. Without a decision list (`listed`) its closing block stays.
+ * those, whatever the thread says by now.
  *
  * What T3 itself asks (`inT3`) is no message of the agent, so it always stands on its own.
  */
@@ -120,19 +120,15 @@ export function buildCardChat(
   items: ThreadMessageItem[],
   opts: {
     askFullText?: string | null; draftText?: string | null; originalDraft?: string | null;
-    linked?: boolean; listed?: boolean; inT3?: boolean;
+    linked?: boolean; listed?: InboxCard['items']; inT3?: boolean;
   } = {}
 ): ChatMessage[] {
   const out = items.map(toChatMessage);
   const showsDraft = card.kind === 'outbound_draft' && typeof opts.draftText === 'string';
   const askText = (raw: string) => {
-    const stripped = opts.linked && !opts.listed ? raw : stripClosingBlock(raw);
-    const withoutDraft = showsDraft && opts.originalDraft ? stripDraftBlock(stripped, opts.originalDraft) : stripped;
-    if (withoutDraft.trim()) return withoutDraft;
-    // A closing-block-only message has no prose above NEEDS YOU; keep the raw/summary text so
-    // the ask bubble never renders empty.
-    const fallback = raw.trim() || card.summary.trim();
-    return showsDraft && opts.originalDraft ? stripDraftBlock(fallback, opts.originalDraft) : fallback;
+    const text = showsDraft && opts.originalDraft ? stripDraftBlock(raw, opts.originalDraft) : askWords(raw, opts.listed ?? []);
+    // An ask that is nothing but its closing lines keeps them, so the bubble is never empty.
+    return text.trim() ? text : raw.trim() || card.summary.trim();
   };
   let askIndex = card.askMessageId
     ? items.findIndex((m) => m.id === card.askMessageId)
@@ -673,7 +669,7 @@ export function CardDetail({
         draftText: isDraftCard ? draftText : null,
         originalDraft: isDraftCard ? originalDraft : null,
         linked,
-        listed: showDecisions,
+        listed: showDecisions ? card.items : [],
         inT3,
       }),
     [card, timeline.messages, answerId, askFullText, isDraftCard, draftText, originalDraft, linked, showDecisions, inT3]

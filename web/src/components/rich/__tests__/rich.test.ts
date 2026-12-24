@@ -13,6 +13,7 @@ import {
   toNumber,
 } from '../csv';
 import {
+  askWords,
   buildPreviewDocument,
   classifyLocalPath,
   exceedsLineBudget,
@@ -21,7 +22,6 @@ import {
   looksLikeDiff,
   looksLikeHtmlDocument,
   splitLocalMedia,
-  stripClosingBlock,
   stripDraftBlock,
 } from '../text';
 
@@ -152,56 +152,48 @@ describe('RFC 4180 delimited parser', () => {
 });
 
 describe('agent message text helpers', () => {
-  it('strips the closing status block and keeps everything before it', () => {
-    const body = [
-      'Both options are ready.',
-      '',
-      '| Option | Cost |',
-      '| --- | ---: |',
-      '| A | 10 |',
-      '',
-      'NEEDS YOU',
-      'Needs operator: pick the rollout order',
-      'Default: start with option A at 18:00 PKT',
-      'Needs operator: confirm the budget',
-      'Default: wait',
-    ].join('\n');
-    expect(stripClosingBlock(body)).toBe(
-      ['Both options are ready.', '', '| Option | Cost |', '| --- | ---: |', '| A | 10 |'].join('\n')
-    );
-    expect(stripClosingBlock('All checks passed.\n\nDONE\nNeeds operator: none\nDefault: none\n')).toBe(
-      'All checks passed.'
-    );
+  /** A question as the server reads it. */
+  const item = (ask: string, defaultAction = '', more: { context?: string; defaultNote?: string } = {}) => ({ ask, defaultAction, ...more });
+
+  it('leaves out the closing lines that the list of decisions says', () => {
+    const above = ['Both options are ready.', '', '| Option | Cost |', '| --- | ---: |', '| A | 10 |'].join('\n');
+    const pairs = [item('pick the rollout order', 'start with option A at 18:00 PKT'), item('confirm the budget')];
+    expect(askWords(`${above}\n\nNEEDS YOU\nNeeds operator: pick the rollout order\nDefault: start with option A at 18:00 PKT\nNeeds operator: confirm the budget\nDefault: wait`, pairs)).toBe(above);
+    // A list below the line, with a list of defaults below that, and a line that only counts them.
+    const list = [item('Pick the name of the shop.', 'Keep the old name.'), item('Pick the picture for the top of the page.', '', { context: 'the harbour\nthe workshop' })];
+    expect(askWords(`${above}\n\n**RUNNING**\n**Needs operator:** Two things are yours:\n\n1. Pick the name of the shop.\n2. Pick the picture for the top\n   of the page.\n   - the harbour\n   - the workshop\n\nDefault:\n1. Keep the old name.\n2. None.`, list)).toBe(above);
+    // Several in one line, the reason why the agent waits, and a question the server spells out.
+    expect(askWords(`${above}\nDONE\nNeeds operator: For the shop: (1) pick the name; (2) file the grant above\nDefault: wait, because a sent message\ncannot be taken back`, [
+      item('pick the name', '', { context: 'For the shop:', defaultNote: 'wait, because a sent message cannot be taken back' }),
+      item('File the 2-hour ReleaseReader grant (north)', '', { context: 'For the shop:' }),
+    ])).toBe(above);
   });
 
-  it('leaves a state word inside a code fence alone and only strips the real closing block', () => {
-    const body = [
-      'Here is the template:',
-      '```text',
-      'NEEDS YOU',
-      'Needs operator: example ask',
-      'Default: wait',
-      '```',
-      'Ship it.',
-      '',
-      'NEEDS YOU',
-      'Needs operator: approve the release',
-      'Default: wait',
-    ].join('\n');
-    const stripped = stripClosingBlock(body);
-    expect(stripped).toContain('Needs operator: example ask');
-    expect(stripped).not.toContain('approve the release');
-    expect(stripped.endsWith('Ship it.')).toBe(true);
-
-    const onlyExample = ['Template:', '~~~', 'DONE', 'Needs operator: none', '~~~', 'Thanks.'].join('\n');
-    expect(stripClosingBlock(onlyExample)).toBe(onlyExample);
+  it('leaves out lines that only point to the questions above them', () => {
+    const above = '1. Pick the name.\n   Default: keep the old one\n2. Pick the day.\n   Default: use Monday';
+    const listed = [item('Pick the name.', 'keep the old one'), item('Pick the day.', 'use Monday')];
+    expect(askWords(`${above}\n\nNEEDS YOU`, listed)).toBe(above);
+    expect(askWords(`${above}\n\nNEEDS YOU\nNeeds operator: Decide 1 and 2 above.\nDefault: Use the defaults above.`, listed)).toBe(above);
+    // One more question in that line is not in the list.
+    const more = `${above}\n\nNEEDS YOU\nNeeds operator: Decide 1 and 2 above, and sign in to Paper.\nDefault: Use the defaults above.`;
+    expect(askWords(more, listed)).toBe(more);
   });
 
-  it('does not strip a state word followed by ordinary prose', () => {
-    const prose = 'Status so far:\nDONE\nThe next phase starts tomorrow and covers the import.';
-    expect(stripClosingBlock(prose)).toBe(prose);
-    expect(stripClosingBlock('No closing block here.')).toBe('No closing block here.');
-    expect(stripClosingBlock('')).toBe('');
+  it('keeps all of them when the list says less, and what stands below them in any case', () => {
+    const body = 'The import runs.\n\nRUNNING\nNeeds operator:\n1. Pick the name.\n2. Pick the colour.\n3. Pick the day.\nDefault:\n1. Keep the old name.\n3. Use Monday.';
+    const [name, colour, day] = [item('Pick the name.', 'Keep the old name.'), item('Pick the colour.'), item('Pick the day.', 'Use Monday.')];
+    expect(askWords(body, [name, colour, day])).toBe('The import runs.');
+    for (const listed of [[], [name, day], [name, colour, { ...day, defaultAction: 'Use Friday.' }], [name, colour]]) expect(askWords(body, listed)).toBe(body);
+    expect(askWords(`${body}\n\nAlso, could you look at the March bill?`, [name, colour, day])).toBe('The import runs.\n\nAlso, could you look at the March bill?');
+  });
+
+  it('knows the closing word from one in an example or in the middle of a text', () => {
+    const example = 'Here is the template:\n```text\nNEEDS YOU\nNeeds operator: example ask\nDefault: wait\n```\nShip it.';
+    const release = [item('approve the release')];
+    expect(askWords(`${example}\n\nNEEDS YOU\nNeeds operator: approve the release\nDefault: wait`, release)).toBe(example);
+    for (const text of [example, 'Status so far:\nDONE\nThe next phase starts tomorrow and covers the import.', 'No closing lines here.', '']) {
+      expect(askWords(text, release)).toBe(text);
+    }
   });
 
   it('drops only the draft block a draft card already shows', () => {
@@ -229,6 +221,12 @@ describe('agent message text helpers', () => {
     const onlyDraft = `**Draft for Partner One, WhatsApp**\n${draft}`;
     expect(stripDraftBlock(onlyDraft, draft)).toBe(onlyDraft);
     expect(stripDraftBlock(body, '')).toBe(body);
+    // The closing lines are no part of the draft, whatever their word.
+    for (const word of ['NEEDS YOU', 'RUNNING', '**DONE**']) {
+      const closing = `${word}\nNeeds operator: Send it, and pick the day.\nDefault: none`;
+      expect(stripDraftBlock(`Here it is.\n\n${onlyDraft}\n\n${closing}`, draft), word).toBe(`Here it is.\n\n${closing}`);
+    }
+    expect(stripDraftBlock(`${onlyDraft}\nAnd one more line.`, draft)).toBe(`${onlyDraft}\nAnd one more line.`);
   });
 
   it('finds local media paths in prose and ignores URLs', () => {

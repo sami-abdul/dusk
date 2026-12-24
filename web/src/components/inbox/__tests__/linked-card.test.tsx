@@ -204,7 +204,21 @@ describe('the card of a paired machine', () => {
     expect(askOf(html)[0]).toContain('Draft for Dana Reyes, email Thursday works.');
     expect(html).not.toMatch(/data-draft-editor|data-draft-confirm|data-decision-panel/);
     expect(html).toContain('placeholder="Reply to Studio"');
-    expect(markup({ ...linkedCard({ kind: 'outbound_draft', body }), metadata: draft })).toMatch(/data-draft-editor.*data-draft-confirm/s);
+    // On this computer it has its own bubble and a bar to send it. No list says the closing lines there, so they stay.
+    const own = markup({ ...linkedCard({ kind: 'outbound_draft', body }), metadata: draft });
+    expect(own).toMatch(/data-draft-editor.*data-draft-confirm/s);
+    expect(askOf(own)[0]).toMatch(/The answer is ready\. .*Needs operator: Send it to Dana Reyes\./);
+    expect(askOf(own)[0]).not.toContain('Draft for Dana Reyes, email Thursday works.');
+  });
+
+  it('shows the closing lines of its agent whenever its list does not say all of them', () => {
+    const says = (html: string) => askOf(html)[0].split('data-chat-variant')[0].includes('Needs operator: Which blue do you want?');
+    const [blue] = linkedCard().items;
+    for (const card of [linkedCard(), { ...linkedCard(), metadata: {} }]) {
+      expect(says(markup(card))).toBe(false);
+      expect(says(markup({ ...card, status: 'done' }))).toBe(true);
+      expect(says(markup({ ...card, items: [{ ...blue, defaultAction: 'the dark one' }] }))).toBe(true);
+    }
   });
 
   it('says that its machine is out of reach, keeps what was read, and reads on once it is back', async () => {

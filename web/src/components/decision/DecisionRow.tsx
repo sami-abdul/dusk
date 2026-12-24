@@ -225,7 +225,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
             )}
           </p>
           {row.context && (
-            <p className="mt-1 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
+            <p data-decision-context className="mt-1 whitespace-pre-line text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
               <InlineMarkdown text={row.context} />
             </p>
           )}
