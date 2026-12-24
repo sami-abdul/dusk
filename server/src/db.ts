@@ -3976,11 +3976,11 @@ export class Store {
   }
 
   /**
-   * Lightweight list of up to `limit` newest stored WhatsApp chats that wait on the operator or carry
-   * an own reaction, avoiding full JSON parsing of every stored chat on each poll.
+   * Up to `limit` stored WhatsApp chats without a message since `before` that wait on the operator or carry
+   * an own reaction, newest first. Chats with a newer message are read anyway, so they take none of these places.
    */
   listWhatsAppReactionWatch(
-    prefix: string, limit = 30
+    prefix: string, before: string, limit = 30
   ): { chatId: string; hasOwnReaction: boolean; needsReply: boolean }[] {
     const escaped = prefix.replace(/[\\%_]/g, (m) => `\\${m}`);
     const rows = this.db
@@ -3989,11 +3989,12 @@ export class Store {
                 (wait_reason = 'operator_reacted' OR messages_json LIKE '%"by":"you"%') AS has_own
          FROM comms_items
          WHERE conversation_key LIKE ? ESCAPE '\\'
+           AND COALESCE(last_activity_at, updated_at) < ?
            AND (state = 'needs_reply' OR wait_reason = 'operator_reacted' OR messages_json LIKE '%"by":"you"%')
          ORDER BY updated_at DESC
          LIMIT ?`
       )
-      .all(`${escaped}%`, limit) as { conversation_key: string; state: string; wait_reason: string | null; has_own: number }[];
+      .all(`${escaped}%`, before, limit) as { conversation_key: string; state: string; wait_reason: string | null; has_own: number }[];
     return rows.map((row) => ({
       chatId: row.conversation_key.slice(prefix.length),
       hasOwnReaction: Boolean(row.has_own),

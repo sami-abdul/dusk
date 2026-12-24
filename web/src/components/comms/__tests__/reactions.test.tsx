@@ -99,5 +99,9 @@ describe('WhatsApp reaction display in Comms', () => {
     const person2 = dir2.people[0]!;
     const about2 = aboutFromPage(person2, buildThreads(person2, dir2.items));
     expect(about2.waitingOnYou.map((p) => p.text)).toEqual(['Can you send the contract?']);
+
+    // An emoji that touches the question mark behind a link takes nothing from the question.
+    earlierQuestion.messages![0]!.text = 'Can you check https://northwind.example/doc?🙏';
+    expect(waitingSinceOf(earlierQuestion)).toBe(ago(3 * HOUR));
   });
 });

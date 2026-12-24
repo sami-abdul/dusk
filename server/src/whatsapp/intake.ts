@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { BRAND } from '@dusk/shared/brand';
 import {
   WHATSAPP_MAC_KEY_PREFIX, whatsappMacConversationKey,
   type WhatsAppChat, type WhatsAppChatsResponse, type WhatsAppSelection, type WhatsAppStatusResponse,
@@ -185,14 +186,15 @@ export class WhatsAppIntake {
     const chosenSet = settings.allChats ? null : new Set(settings.chatIds);
     const always: string[] = [];
     const ifReacted: string[] = [];
-    for (const ref of this.store.listWhatsAppReactionWatch(WHATSAPP_MAC_KEY_PREFIX, MAX_OLDER_REACTION_CHATS)) {
+    const since = nowMs - WINDOW_MS;
+    for (const ref of this.store.listWhatsAppReactionWatch(WHATSAPP_MAC_KEY_PREFIX, new Date(since).toISOString(), MAX_OLDER_REACTION_CHATS)) {
       if (chosenSet && !chosenSet.has(ref.chatId)) continue;
       if (ref.hasOwnReaction) always.push(ref.chatId);
       else if (ref.needsReply) ifReacted.push(ref.chatId);
     }
     const olderChecks = always.length > 0 || ifReacted.length > 0 ? { always, ifReacted } : undefined;
     const result = await this.adapter.readConversations(
-      settings.allChats ? null : settings.chatIds, nowMs - WINDOW_MS, MESSAGES_PER_CHAT, olderChecks
+      settings.allChats ? null : settings.chatIds, since, MESSAGES_PER_CHAT, olderChecks
     );
     if (this.settings().connectedAt === null) return { items: [], ok: false };
     if (!result.ok) {
@@ -285,10 +287,11 @@ export class WhatsAppIntake {
       }];
     }
     if (this.reactionsUnreadable && this.lastReadAt) {
+      // Nothing the person does changes this, so it is a note about this computer and counts as no fault of a connector.
       return [{
-        id: 'connector:whatsapp:reactions', category: 'connector', name: 'WhatsApp reactions', state: 'degraded',
-        summary: 'Reactions cannot be read with this version of WhatsApp',
-        detail: 'schema_mismatch', repairHint: null,
+        id: 'connector:whatsapp:reactions', category: 'host', name: 'Emoji reactions in WhatsApp', state: 'degraded',
+        summary: `${BRAND.name} cannot read them with this version of WhatsApp. A chat you answer only with an emoji keeps waiting on you.`,
+        detail: null, repairHint: null,
         lastCheckedAt: this.lastReadAt, lastSuccessAt: this.lastReactionsReadAt,
       }];
     }

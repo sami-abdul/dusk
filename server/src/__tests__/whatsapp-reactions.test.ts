@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { FULL_DISK_ACCESS_SETTINGS_URL, type FullDiskAccessHelp } from '@dusk/shared/whatsapp';
+import { hasQuestionMark } from '@dusk/shared/comms-people';
+import { getActionableHealthSummary } from '@dusk/shared/sorting';
+import { FULL_DISK_ACCESS_SETTINGS_URL, type FullDiskAccessHelp, whatsappMacConversationKey } from '@dusk/shared/whatsapp';
 import { createWhatsAppMacAdapter, type WhatsAppMacOptions, type WhatsAppMacPaths } from '../adapters/whatsapp-mac.js';
 import {
   MAX_REACTIONS_PER_MESSAGE,
@@ -12,7 +14,6 @@ import {
 } from '../adapters/whatsapp-mac-reactions.js';
 import { classifyCommsAttention, openMessages } from '../collectors/comms.js';
 import { aboutPerson } from '../comms/about.js';
-import { dealtWithUpTo, unsettledByOwnReaction } from '../comms/first-look.js';
 import { LinkedWork } from '../comms/linked-work.js';
 import { CommsPeople } from '../comms/people.js';
 import { CommsSummaries } from '../comms/summaries.js';
@@ -208,8 +209,6 @@ describe('first-look reaction rules (Finding 1: earlier questions stay open)', (
         { emoji: '🔥', by: 'you', at: '2026-12-24T19:30:00.000Z' },
       ]),
     ];
-    expect(dealtWithUpTo(messages)).toBe(1);
-    expect(unsettledByOwnReaction(messages)).toEqual([]);
     const result = classifyCommsAttention({
       channel: 'WhatsApp',
       operatorNames: ['Operator'],
@@ -226,8 +225,6 @@ describe('first-look reaction rules (Finding 1: earlier questions stay open)', (
         { emoji: '✅', by: 'you', at: '2026-12-24T19:40:00.000Z' },
       ]),
     ];
-    expect(dealtWithUpTo(groupMsgs)).toBe(-1);
-    expect(unsettledByOwnReaction(groupMsgs).map((m) => m.id)).toEqual(['g1']);
     expect(
       classifyCommsAttention({
         channel: 'WhatsApp',
@@ -270,22 +267,84 @@ describe('first-look reaction rules (Finding 1: earlier questions stay open)', (
     ).toEqual({ direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' });
   });
 
-  it('settles a later reacted message when an earlier question was already answered by an operator reply', () => {
-    const messages: CommsMessage[] = [
+  const judge = (messages: CommsMessage[], teamMemberNames: string[] = []) => {
+    const last = messages.at(-1)!;
+    return classifyCommsAttention({
+      channel: 'WhatsApp', operatorNames: ['Operator'], teamMemberNames,
+      parsed: { lastSender: last.sender, lastLine: last.text, tailBlock: '', isOperatorLast: last.isOperator, messages },
+    });
+  };
+  const openIds = (messages: CommsMessage[]) => openMessages({
+    id: 'c', workspace: 'studio', channel: 'WhatsApp', direction: 'inbound', state: 'needs_reply',
+    contact: 'Mira Holt', subject: 'Mira Holt', preview: '', fullText: '', messages,
+    sourceFile: null, threadId: null, threadLink: null, createdAt: '2026-12-24T19:00:00.000Z', updatedAt: '2026-12-24T19:45:00.000Z',
+  }, ['Operator']).map(({ message }) => message.id);
+  const heart: CommsMessage['reactions'] = [{ emoji: '❤️', by: 'you', at: '2026-12-24T19:30:00.000Z' }];
+  const waits = { direction: 'inbound', state: 'needs_reply', waitReason: null };
+  const reacted = { direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' };
+
+  it('settles a later reacted message when an operator reply answered the earlier question', () => {
+    const chat = (reply: string) => [
       msg('m1', 'Mira Holt', false, 'Should we publish the release notes this afternoon?'),
-      msg('m2', 'Operator', true, 'Go ahead once the final build is green.'),
-      msg('m3', 'Mira Holt', false, 'The release notes went live https://northwind.example/search?q=release', [
-        { emoji: '🔥', by: 'you', at: '2026-12-24T19:30:00.000Z' },
-      ]),
+      msg('m2', 'Operator', true, reply),
+      msg('m3', 'Mira Holt', false, 'The release notes went live https://northwind.example/search?q=release', heart),
     ];
-    expect(dealtWithUpTo(messages)).toBe(2);
-    expect(
-      classifyCommsAttention({
-        channel: 'WhatsApp',
-        operatorNames: ['Operator'],
-        parsed: { lastSender: 'Mira Holt', lastLine: messages[2]!.text, tailBlock: '', isOperatorLast: false, messages },
-      })
-    ).toEqual({ direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' });
+    expect(judge(chat('Yes, publish the release notes this afternoon.'))).toEqual(reacted);
+    // A reply with a condition leaves the question open without the emoji too, and an emoji on a later message is no answer to it.
+    expect(judge(chat('Go ahead once the final build is green.'))).toEqual(waits);
+  });
+
+  it('keeps a question open that the operator wrote past, whatever later message has the emoji', () => {
+    const contract = msg('m1', 'Mira Holt', false, 'Can you send me the contract?');
+    const call = (reactions?: CommsMessage['reactions']) => msg('m2', 'Mira Holt', false, 'And what time is the call?', reactions);
+    const thanked = [contract, call(), msg('m3', 'Operator', true, 'At 3pm.'), msg('m4', 'Mira Holt', false, 'Thanks', heart)];
+    expect(judge(thanked)).toEqual(waits);
+    expect(openIds(thanked)).toEqual(['m1']);
+
+    const promised = [contract, msg('m2', 'Operator', true, "I'll check and get back to you."), msg('m3', 'Mira Holt', false, 'Thanks!', heart)];
+    expect(judge(promised)).toEqual(waits);
+    expect(openIds(promised)).toEqual(['m1']);
+
+    // The reply is about the call, although an emoji stands on that question too.
+    const both = [contract, call(heart), msg('m3', 'Operator', true, 'At 3pm.')];
+    expect(judge(both)).toEqual(waits);
+    expect(openIds(both)).toEqual(['m1']);
+  });
+
+  it('never opens a chat again that is closed without the emoji', () => {
+    const team = ['Dana Reyes'];
+    const asked = msg('m1', 'Mira Holt', false, 'Can you send the invoice?');
+    for (const [sender, text, reason] of [
+      ['Dana Reyes', 'Sent the invoice just now.', 'handled_by_team'],
+      ['Mira Holt', 'Never mind, found it.', 'acknowledged'],
+    ] as const) {
+      const closed = { direction: 'inbound', state: 'waiting', waitReason: reason };
+      expect(judge([asked, msg('m2', sender, false, text)], team), text).toEqual(closed);
+      expect(judge([asked, msg('m2', sender, false, text, heart)], team), text).toEqual(closed);
+    }
+  });
+
+  it('settles a statement of a teammate, and lets what came after the emoji decide', () => {
+    const team = ['Dana Reyes'];
+    const uploaded = msg('m1', 'Dana Reyes', false, 'I uploaded the screenshots.', heart);
+    expect(judge([{ ...uploaded, reactions: undefined }], team)).toEqual(waits);
+    expect(judge([uploaded], team)).toEqual(reacted);
+    expect(judge([uploaded, msg('m2', 'Dana Reyes', false, 'The printer is broken again.')], team)).toEqual(waits);
+    // The operator asks back: now the other side has the next move.
+    const asked = msg('m1', 'Mira Holt', false, 'Can you approve the deck?', heart);
+    expect(judge([asked, msg('m2', 'Operator', true, 'Can you send me the logo?')]))
+      .toEqual({ direction: 'waiting_external', state: 'waiting', waitReason: 'operator_replied' });
+  });
+
+  it('finds a question mark right behind a link, and none inside it', () => {
+    for (const mark of ['?🙏', '?”', '?', '?)', '？']) {
+      const text = `Can you check https://northwind.example/doc${mark}`;
+      expect(hasQuestionMark(text), text).toBe(true);
+      expect(judge([msg('m1', 'Mira Holt', false, text), msg('m2', 'Mira Holt', false, 'Lunch was great.', heart)]), text).toEqual(waits);
+    }
+    for (const text of ['See https://northwind.example/doc?id=7', 'See www.northwind.example/?q=ä&n=1.', 'All done.']) {
+      expect(hasQuestionMark(text), text).toBe(false);
+    }
   });
 
   it('keeps messages arriving after an old reaction waiting and omits settled earlier messages from openMessages', () => {
@@ -293,7 +352,6 @@ describe('first-look reaction rules (Finding 1: earlier questions stay open)', (
       msg('m1', 'Dana Reyes', false, 'Sent the updated draft.', [{ emoji: '👍', by: 'you', at: '2026-12-24T19:10:00.000Z' }]),
       msg('m2', 'Dana Reyes', false, 'Also, what time works tomorrow?'),
     ];
-    expect(dealtWithUpTo(messages)).toBe(0);
     expect(
       classifyCommsAttention({
         channel: 'WhatsApp',
@@ -325,7 +383,6 @@ describe('first-look reaction rules (Finding 1: earlier questions stay open)', (
       msg('m1', 'Operator', true, 'Sending now.', [{ emoji: '🔥', by: 'you', at: null }]),
       msg('m2', 'Dana Reyes', false, 'Can we shift Friday?', [{ emoji: '👀', by: 'other', name: 'Mira Holt', at: null }]),
     ];
-    expect(dealtWithUpTo(ignored)).toBe(-1);
     expect(
       classifyCommsAttention({
         channel: 'WhatsApp',
@@ -503,11 +560,13 @@ describe('WhatsApp desktop reactions end-to-end', () => {
     expect(health1).toHaveLength(1);
     expect(health1[0]).toMatchObject({
       id: 'connector:whatsapp:reactions',
-      category: 'connector',
-      state: 'degraded',
-      summary: 'Reactions cannot be read with this version of WhatsApp',
+      name: 'Emoji reactions in WhatsApp',
+      detail: null,
     });
-    expect(JSON.stringify(health1[0])).not.toMatch(/ZWA|ZRECEIPT/i);
+    expect(health1[0].summary).toContain('cannot read them with this version of WhatsApp');
+    // Nothing the person does takes it away, so it is a note and no number on Health.
+    expect(getActionableHealthSummary({ health: health1, subscriptions: [] })).toMatchObject({ count: 0, severity: 'ok' });
+    expect(JSON.stringify(health1[0])).not.toMatch(/ZWA|ZRECEIPT|schema/i);
 
     // 2. One valid row + one bplist row -> valid row KEEPS its reaction, bplist row loses only its own, Health is empty
     createDb({
@@ -607,5 +666,32 @@ describe('WhatsApp desktop reactions end-to-end', () => {
     const retracted = await mac.collect(NOW + 120_000);
     for (const item of retracted.items) store.upsertCommsItem(item);
     expect(store.getCommsById(groupRow.id)).toMatchObject({ state: 'needs_reply', waitReason: null });
+  });
+
+  it('looks at an older chat however many chats of this week wait', async () => {
+    createDb({ oldChatDays: 10 });
+    const mac = makeIntake();
+    await mac.connect();
+    await mac.setSelection({ allChats: true, chatIds: [] });
+    const seeded = await mac.collect(NOW - 5 * 24 * 3600_000);
+    for (const item of seeded.items) store.upsertCommsItem(item);
+    const older = store.listComms().find((c) => c.contact === 'Launch Crew')!;
+    const recentAt = new Date(NOW - 3600_000).toISOString();
+    for (let i = 0; i < 35; i += 1) {
+      const chatId = `1555001${1000 + i}@s.whatsapp.net`;
+      store.upsertCommsItem({
+        ...older, id: `recent-${i}`, conversationKey: whatsappMacConversationKey(chatId), contact: `Guest ${i}`,
+        lastInboundAt: recentAt, lastActivityAt: recentAt, updatedAt: recentAt,
+      });
+    }
+
+    const db = new DatabaseSync(paths.dbPath);
+    db.prepare('INSERT INTO ZWAMESSAGEINFO VALUES (2, ?)').run(encodeReceiptField7(encodeOwnEntry('👍', { keyId: '3EB0F1' })));
+    db.prepare('UPDATE ZWAMESSAGE SET ZMESSAGEINFO = 2 WHERE Z_PK = 2').run();
+    db.close();
+    const later = new Date(Date.now() + 6000);
+    fs.utimesSync(paths.dbPath, later, later);
+    for (const item of (await mac.collect(NOW)).items) store.upsertCommsItem(item);
+    expect(store.getCommsById(older.id)).toMatchObject({ state: 'waiting', waitReason: 'operator_reacted' });
   });
 });

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { labelTellsApart, mailSender } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
-import { lastOwnReactionIndex, unsettledByOwnReaction } from '../comms/first-look.js';
+import { answeredByOwnReaction, lastOwnReactionIndex } from '../comms/first-look.js';
 import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
 import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
@@ -1389,38 +1389,33 @@ export function classifyCommsAttention(input: CommsAttentionInput): CommsAttenti
   return { direction, state, waitReason };
 }
 
-function classifyConversation(input: CommsAttentionInput): CommsAttention & { pending?: PendingAsk[] } {
+type Verdict = CommsAttention & { pending?: PendingAsk[] };
+
+/** What the words say, and then what the operator's own emoji answer of it. */
+function classifyConversation(input: CommsAttentionInput): Verdict {
+  const { open = [], ...verdict } = classifyByWords(input);
+  const { messages } = input.parsed;
+  const lastReacted = lastOwnReactionIndex(messages);
+  // An emoji closes only what is open without it. It never opens a conversation again.
+  if (verdict.state !== 'needs_reply' || lastReacted < 0) return verdict;
+  const isAnswered = answeredByOwnReaction(messages);
+  const waits = { ...verdict, pending: verdict.pending?.filter(({ messageIndex }) => !isAnswered(messageIndex)) };
+  if (open.some((index) => !isAnswered(index))) return waits;
+  // What came after the emoji has the last word, such as a question of the operator.
+  const later = messages.slice(lastReacted + 1);
+  if (later.length === 0) return { direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' };
+  const { direction, state, waitReason } = classifyByWords({ ...input, parsed: { ...input.parsed, messages: later } });
+  return state === 'needs_reply' ? waits : { direction, state, waitReason };
+}
+
+/** The verdict without a look at reactions. `open` holds the indexes of the messages for which it waits. */
+function classifyByWords(input: CommsAttentionInput): Verdict & { open?: number[] } {
   const { channel, parsed } = input;
   if (channel === 'Calls') {
     return { direction: 'inbound', state: 'waiting', waitReason: 'call' };
   }
   if (parsed.archiveBackfill || archiveBackfill(input.sourceFile ?? '', parsed.tailBlock)) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'archive_backfill' };
-  }
-  // An own reaction on somebody else's message answers its own message and earlier non-question messages;
-  // earlier open messages with a question mark (and anything written after the reaction) stay open.
-  const reactedAt = lastOwnReactionIndex(parsed.messages);
-  if (reactedAt >= 0) {
-    const remaining = unsettledByOwnReaction(parsed.messages);
-    if (remaining.length === 0) {
-      return { direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' };
-    }
-    const tail = remaining[remaining.length - 1];
-    const verdict = classifyConversation({
-      ...input,
-      parsed: {
-        ...parsed,
-        messages: remaining,
-        lastSender: tail.sender,
-        lastLine: tail.text,
-        isOperatorLast: tail.isOperator,
-        attentionText: undefined,
-      },
-    });
-    if (verdict.state === 'waiting' && reactedAt === parsed.messages.length - 1) {
-      return { direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' };
-    }
-    return verdict;
   }
   const last = parsed.messages.at(-1);
   const newestRaw = (parsed.attentionText || last?.text || parsed.lastLine).trim();
@@ -1536,7 +1531,12 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
     return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
   }
 
-  return { direction: 'inbound', state: 'needs_reply', waitReason: null, pending };
+  const open = [...pending.map(({ messageIndex }) => messageIndex), ...statements];
+  return {
+    direction: 'inbound', state: 'needs_reply', waitReason: null, pending,
+    // A teammate's statement is on neither list, and the conversation waits all the same.
+    open: open.length > 0 ? open : run.filter((_, i) => !isClosingAcknowledgment(runTexts[i], nameFillers, true)).map((m) => parsed.messages.indexOf(m)),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -2649,12 +2649,12 @@ export function withOwnMessages(item: CommsItem, config: Who & Pick<RuntimeConfi
 export function openMessages(
   item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
 ): { message: CommsMessage; asks: string[] }[] {
-  const all = messagesForAttention(item.conversationKey, item.messages ?? []);
-  const messages = unsettledByOwnReaction(all);
+  const messages = messagesForAttention(item.conversationKey, item.messages ?? []);
+  const isAnswered = answeredByOwnReaction(messages);
   const { pending, statements } = conversationReplies(messages, teamMemberNames, operatorNames);
   const open = new Map<number, string[]>(statements.map((index) => [index, []]));
   for (const { messageIndex, text } of pending) open.set(messageIndex, [...(open.get(messageIndex) ?? []), text]);
-  return [...open].sort(([a], [b]) => a - b).map(([index, asks]) => {
+  return [...open].filter(([index]) => !isAnswered(index)).sort(([a], [b]) => a - b).map(([index, asks]) => {
     const whole = messages[index].text;
     const text = ownWords(whole);
     const asksItself = ACTIVE_ASK_RE.test(text) || TEAM_DECISION_REQUEST_RE.test(text);

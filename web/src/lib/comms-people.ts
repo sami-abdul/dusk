@@ -6,6 +6,7 @@ import {
   countCommsPeople,
   findCommsPerson,
   groupCommsPeople,
+  hasQuestionMark,
   inGroup,
   isOnItsWay,
   isPendingDraft,
@@ -758,8 +759,6 @@ export function personInFilter(
   return { ...person, conversations: [...active], next, waitingSince };
 }
 
-const URL_RE = /\b(?:https?:\/\/|www\.)\S*[^\s?？؟!.,;:)\]]/gi;
-
 /**
  * Inbound messages at the end of a conversation that still wait on the operator:
  * stops at the last operator message and removes messages settled by the operator's own reactions
@@ -783,7 +782,7 @@ export function openInboundMessages(item: CommsItem): CommsMessage[] {
   return run.filter((message, index) => {
     if (index > lastReacted) return true;
     if (message.reactions?.some((reaction) => reaction.by === 'you')) return false;
-    return /[?？؟]/.test(message.text.replace(URL_RE, ''));
+    return hasQuestionMark(message.text);
   });
 }
 
