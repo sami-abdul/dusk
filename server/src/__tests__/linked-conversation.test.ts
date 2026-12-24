@@ -344,12 +344,15 @@ describe('The conversation of a thread on this computer', () => {
     }
   });
 
-  it('is the same from its history reader and over the link, when the reader stops and when it works again', async () => {
+  // With a rule for titles, Dusk first asks the reader whether it may show the thread.
+  it.each([
+    ['', []], [', also with threads that a rule keeps out', ['^Secret']],
+  ])('is the same from its history reader and over the link, when the reader stops and when it works again%s', async (_, excludeThreadTitlePatterns) => {
     const t3 = await anotherMachine();
     const { messages } = hold(t3, 'launch', 7);
     const own = ownHistory();
     own.hold(t3.rows.get('launch')!, messages);
-    const d = await dusk(t3, database(), own.config);
+    const d = await dusk(t3, database(), { ...own.config, excludeThreadTitlePatterns });
     await d.shows('Launch the site');
     // Each page begins with a message of the agent, whose ID the next page is asked by.
     const whole = async () => (await readBack(d, 'launch')).messages.map(({ id, role, createdBy, createdAt, text, deliveryState }) =>

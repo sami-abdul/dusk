@@ -139,9 +139,17 @@ describe('the card of a paired machine', () => {
     expect(own).not.toContain('This file is on');
   });
 
-  it('says that a run failed after its ask', () => {
+  it('says that a run failed after its ask, or after the last words of its agent', () => {
     expect(markup(linkedCard())).not.toContain('data-run-failed');
     expect(askOf(markup(linkedCard({}, {}, { runFailed: true })))[0]).toContain('The run failed after this message.');
+    // Without a report it has the agent's last words, or none at all.
+    const failed = (body: string, change: Partial<InboxCard> = {}) =>
+      markup({ ...linkedCard({ kind: 'failed_run', askMessageId: null, summary: 'Run failed', body }), ...change });
+    expect(askOf(failed('I start the import.'))[0]).toMatch(/I start the import\. .*The run failed after this message\./);
+    expect(failed('Run failed')).not.toContain('data-run-failed');
+    // Its own report tells of it, and so does what this computer's history reader found.
+    expect(failed('The import stopped.', { askMessageId: 'message-ask' })).not.toContain('data-run-failed');
+    expect(failed('The import stopped.', { metadata: {} })).not.toContain('data-run-failed');
   });
 
   it('sends a question of T3 to T3, and offers no box for it', () => {
@@ -151,7 +159,7 @@ describe('the card of a paired machine', () => {
     expect(askOf(html)[0]).toContain('Input requested in T3');
     expect(html.slice(html.indexOf('data-linked-reply'))).toMatch(/Answer this one in T3\..*href="https:\/\/app\.t3\.codes\/threads\/studio\/colours".*Open in T3/s);
     expect(html).not.toContain('<textarea');
-    expect(html).not.toContain('data-runtime-request');
+    expect(html).not.toMatch(/data-runtime-request|data-run-failed/);
     expect(actions(html)).toEqual(['done', 'snooze', 'priority', 'hide']);
   });
 

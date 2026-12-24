@@ -1558,7 +1558,9 @@ export function CardDetail({
             renderFooter={(message) => {
               if (message.variant !== 'ask') return undefined;
               const blocks: ReactNode[] = [];
-              if (card.metadata.runFailed) {
+              // A failed run without a report has the agent's last words, and those do not tell of it.
+              const lastWords = source && card.kind === 'failed_run' && !card.askMessageId && card.body !== card.summary;
+              if (card.metadata.runFailed || lastWords) {
                 blocks.push(
                   <p key="run-failed" data-run-failed className="mt-2 text-[12.5px] leading-[18px] text-[var(--u-urgent-ink)]">
                     The run failed after this message.

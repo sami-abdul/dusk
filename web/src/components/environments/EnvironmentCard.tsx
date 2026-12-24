@@ -76,7 +76,7 @@ export function LinkedReply({ card, decision, threadUrl }: {
       : state === 'uncertain' ? <p role="alert">{reply?.error} Check the thread in T3 before sending again.</p>
       : <div className="space-y-2">
         <label className="block font-medium">Reply to {source.environmentName}
-          <textarea className="mt-1.5 block w-full rounded-xl border border-hairline-strong bg-surface p-3 font-normal"
+          <textarea className="mt-1.5 block w-full rounded-xl border border-hairline-strong bg-surface p-3 font-normal pointer-coarse:text-[16px]"
             rows={3} maxLength={64000} value={text} readOnly={reviewing}
             onChange={(e) => replaceDraft(withTypedText(draft, e.target.value))} />
         </label>
