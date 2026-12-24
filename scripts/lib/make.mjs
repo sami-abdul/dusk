@@ -99,8 +99,10 @@ export async function makeVersion(p, { name, put, changes }) {
     await put(folder);
     linkShared(folder);
     // Packages that are outside already stay in use there. A second folder would leave them behind, and nobody would know of them.
-    const store = storesOutside(p).length ? [] : ['--store-dir', path.join(p.packages, 'pnpm')];
-    await step('Fetching its packages', () => run(pnpm, [...before, 'install', '--frozen-lockfile', ...store], { cwd: folder, env }));
+    const [outside] = storesOutside(p);
+    // pnpm puts a folder with the number of its format into this one, and notes that one.
+    const store = outside ? path.dirname(outside) : path.join(p.packages, 'pnpm');
+    await step('Fetching its packages', () => run(pnpm, [...before, 'install', '--frozen-lockfile', '--store-dir', store], { cwd: folder, env }));
     // The files there do not tell all of them, such as one that is gone.
     await step('Building it', () => run(pnpm, [...before, 'build'], { cwd: folder, env: { ...env, COMMAND_INBOX_CHANGES: changes } }));
     if (!buildOf(folder)) throw new Error('The build ended without a result.');

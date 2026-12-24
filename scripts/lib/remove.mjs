@@ -8,7 +8,7 @@ import { megabytes, PNPM, rightsProblem, roomProblem, storesOutside } from './ma
 import { again, APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { howItRuns, keepRunning, LOG, logOf, MAC, otherCopy, quit, refuseServiceByHand, servicesOf } from './running.mjs';
 import { SETTINGS, settingsFolders } from './settings.mjs';
-import { run, tail } from './shell.mjs';
+import { find, run, tail } from './shell.mjs';
 import { agree, helpOf, inWords, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { alone, currentVersion, folderOf, places, readJson } from './versions.mjs';
 
@@ -81,6 +81,15 @@ function theirsIn(root) {
 
 // ---- The command ----
 
+/** What is in a folder of another program. One that this user may not read must not end a removal. */
+function pathsIn(folder) {
+  try {
+    return fs.readdirSync(folder).map((name) => path.join(folder, name));
+  } catch {
+    return [];
+  }
+}
+
 /** How big folders are together, to go behind their name, or nothing when some of it cannot be read. */
 function sizeInWords(...folders) {
   try {
@@ -94,12 +103,11 @@ function sizeInWords(...folders) {
 function packagesOutside(p) {
   const stores = storesOutside(p);
   if (!stores.length) return [];
-  const programs = path.join(HOME, '.npm', '_npx');
   const isPnpm = (folder) => String(readJson(path.join(folder, 'package.json'))?._npx?.packages) === PNPM;
-  const fetched = namesIn(programs).map((name) => path.join(programs, name)).filter(isPnpm);
-  // Without one this person has a pnpm of their own. Most of the packages can be theirs then, and counting them takes long.
-  const size = fetched.length ? sizeInWords(...stores, ...fetched) : '';
-  return [`  The packages it fetched${size}: ${inWords([...stores, ...fetched].map(typed))}`, `    ${APP} cannot tell whether other projects here use them too.`];
+  const folders = [...stores, ...pathsIn(path.join(HOME, '.npm', '_npx')).filter(isPnpm)];
+  // With a pnpm of their own most of it can be a person's, and counting it takes long.
+  const size = find('pnpm') ? '' : sizeInWords(...folders);
+  return [`  The folders with the packages it fetched${size}: ${inWords(folders.map(typed))}`, `    ${APP} cannot tell whether other projects here use them too.`];
 }
 
 /** What other programs fetched for this one and may use elsewhere too. */
@@ -108,8 +116,7 @@ function sharedFolders(p) {
   return [
     ...packagesOutside(p),
     ...(fs.existsSync(path.join(p.root, 'voice', '.venv')) && fs.existsSync(packages) ? [`  The packages that uv keeps for every project: ${packages}`] : []),
-    ...namesIn(models).filter((name) => /faster-whisper/.test(name)).map((name) => path.join(models, name))
-      .map((folder) => `  The speech model of dictation${sizeInWords(folder)}: ${folder}`),
+    ...pathsIn(models).filter((folder) => /faster-whisper/.test(path.basename(folder))).map((folder) => `  The speech model of dictation${sizeInWords(folder)}: ${folder}`),
   ];
 }
 
