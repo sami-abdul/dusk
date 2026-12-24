@@ -160,6 +160,11 @@ export default async function run(report, { repo, out, home, temp }) {
     const now = await holding();
     check(now === wanted, `It held:\n${wanted}\nNow it holds:\n${now}\n${said(answer)}`);
   };
+  /**
+   * For the moments in which a new install, or a version from before the machines, takes the place of what the page
+   * shows. It cannot know the threads the open page asks about, and nobody looks at that page meanwhile.
+   */
+  const leavePage = () => page.goto('about:blank');
   /** Opens the page anew: it has to be the inbox, with cards in it, and not setup. */
   const opens = async (name) => {
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
@@ -289,7 +294,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   let place = folder;
   /** The README's command that runs that script, for the folder it is in now. */
-  const leaving = (script) => there(text.commandsOf(`Start over, move or remove ${APP}`).flat().find((command) => command.includes(script)), place);
+  const leaving = (script) => there(text.commandsOf(`Stop, start over, move or remove ${APP}`).flat().find((command) => command.includes(script)), place);
   let last;
   await report.point('Move it to another folder', async () => {
     last = await holding();
@@ -303,21 +308,30 @@ export default async function run(report, { repo, out, home, temp }) {
     return `$ ${command}\n${said(answer)}\n${runsHere(place)}`;
   }, { needs: ready });
 
-  await report.point('Start over with an empty inbox, and take the old one back', async () => {
+  const startOver = 'Start over with an empty inbox';
+  let undo;
+  await report.point(startOver, async () => {
     const command = leaving('start-over.sh');
+    const met = faults.length;
     const answer = await agree(terminal, command);
     check(answer.status === 0, `$ ${command}\n${said(answer)}`);
+    undo = /run: (sh \S*scripts\/start-over\.sh --with \S+)/.exec(answer.output)?.[1];
+    check(undo, `It does not say how to take the old inbox back.\n${said(answer)}`);
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+    // The page was open until now, and an empty inbox does not know the thread it asked about. That is no fault.
+    faults.push(...faults.splice(met).filter((one) => !/^404 GET \/api\/threads\/|status of 404 /.test(one)));
     await page.locator('[data-onboarding]').waitFor({ timeout: 20_000 });
     await shot('8-started-over');
-    const undo = /run: (sh \S*scripts\/start-over\.sh --with \S+)/.exec(answer.output)?.[1];
-    check(undo, `It does not say how to take the old inbox back.\n${said(answer)}`);
+    return `$ ${command}\n${said(answer)}`;
+  }, { needs: ready });
+
+  await report.point('Take the old inbox back', async () => {
     const again = await agree(terminal, undo);
     check(again.status === 0, `$ ${undo}\n${said(again)}`);
     await holdsStill(last, again);
     await opens('9-took-it-back');
-    return `$ ${command}\n${said(answer)}\n$ ${undo}\n${said(again)}`;
-  }, { needs: ready });
+    return `$ ${undo}\n${said(again)}`;
+  }, { needs: undo ? ready : startOver });
 
   const removed = 'Remove it, and keep what is mine';
   let kept;
@@ -337,6 +351,7 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: ready });
 
   await report.point('Install it again, with that inbox', async () => {
+    await leavePage();
     receive('this');
     await comeBack('again');
     const { unpack, install } = installing();
@@ -359,6 +374,7 @@ export default async function run(report, { repo, out, home, temp }) {
     let was;
     let held;
     await report.point(old, async () => {
+      await leavePage();
       await takeAway(home);
       fs.rmSync(folder, { recursive: true, force: true });
       threads = { ...threads, 'one-ask': await t3.thread({ title: 'Pick the picture for the home page', project: 'Website', text: 'Two pictures, please.', steps: [{ say: 'Both are ready.\n\nNEEDS YOU\nNeeds operator: Pick picture 1 or picture 2\nDefault: picture 1' }] }) };
@@ -390,10 +406,12 @@ export default async function run(report, { repo, out, home, temp }) {
       return `$ ${command}\n${said(answer)}\nafter ${answer.seconds.toFixed(0)} s, of which ${APP} did not answer for ${away} s. ${runsHere(place)}`;
     }, { needs: old });
     await report.point(`${kind}: go back`, async () => {
+      await leavePage();
       const answer = await agree(terminal, back(place));
       check(answer.status === 0, said(answer));
       check((await build()) === was, `Another version runs.\n${said(answer)}`);
       await holdsStill(held, answer);
+      await opens(`${name}-went-back`);
       return `${said(answer)}\n${runsHere(place)}`;
     }, { needs: renewed });
   };

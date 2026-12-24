@@ -1081,7 +1081,7 @@ describe('This computer, while its history reader stops and comes back', () => {
     expect((await d.board()).Open).toMatchObject({ id: card.id, status: 'open' });
   });
 
-  it('closes another machine\'s card that was opened again although its ask is closed, also when the reader just read', async () => {
+  it('keeps another machine\'s card that was opened again although its ask is closed, also when the reader just read', async () => {
     const { t3, history } = await studio(waiting('own', 'Own'));
     const attic = await anotherMachine('attic', 'Attic');
     const ask = waiting('header', 'Website header');
@@ -1097,17 +1097,19 @@ describe('This computer, while its history reader stops and comes back', () => {
     await check(d);
     await press(d, (await d.board())['Website header'], 'open');
     await d.environments.checkLocal();
-    expect((await d.board())['Website header']).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
+    expect((await d.board())['Website header'].status).toBe('open');
+    expect(await d.answer('header', 'The plain one after all.')).toEqual([200, undefined]);
+    expect((await d.board())['Website header']).toMatchObject({ status: 'done', resolutionNote: 'The plain one after all.' });
   });
 
   it('keeps what the reader read of a question that T3 waits on', async () => {
     const { t3, history } = await studio();
     const row = listed('header', 'Website header', { status: 'waiting' });
     const messages = [said('header-start', 'user', 'Please begin.', 0)];
-    const request = { id: 'request-1', kind: 'user_input', status: 'pending', createdAt: at(1) };
-    t3.hold({ ...row, pendingRuntimeRequest: request }, messages, [request]);
+    const questions = [{ id: 'q1', header: 'Header', question: 'Which header do you want?', options: [{ label: 'The photo' }, { label: 'The plain one' }] }];
+    t3.asks(row, questions, { id: 'request-1', createdAt: at(1) }, messages);
     history.hold(row, messages);
-    history.ask('header', 'request-1', 'Which header do you want?', ['The photo', 'The plain one']);
+    history.asks('header', 'request-1', questions);
     const dbPath = database();
     pair(dbPath, { local: t3 });
     let d = await dusk(null, dbPath, history.config);
@@ -1133,9 +1135,9 @@ describe('This computer, while its history reader stops and comes back', () => {
     const { t3, history } = await studio();
     const row = listed('header', 'Website header', { status: 'waiting' });
     const messages = [said('header-start', 'user', 'Please begin.', 0)];
-    const request = { id: 'request-1', kind: 'user_input', status: 'pending', createdAt: at(1) };
+    const questions = [{ id: 'q1', header: 'Header', question: 'Which header do you want?', options: [{ label: 'The photo' }, { label: 'The plain one' }] }];
     history.hold(row, messages);
-    history.ask('header', 'request-1', 'Which header do you want?', ['The photo', 'The plain one']);
+    history.asks('header', 'request-1', questions);
     const dbPath = database();
     pair(dbPath, { local: t3 });
     const d = await dusk(null, dbPath, history.config);
@@ -1144,10 +1146,9 @@ describe('This computer, while its history reader stops and comes back', () => {
     d.store.updateCardStatus(id, 'done', { resolutionNote: 't3_request_archived' });
     history.breaks();
     await check(d);
-    t3.hold({ ...row, pendingRuntimeRequest: request }, messages, [request]);
+    t3.asks(row, questions, { id: 'request-1', createdAt: at(1) }, messages);
     t3.drop();
-    await d.shows('Website header');
-    expect((await d.board())['Website header']).toMatchObject({ id, status: 'open' });
+    await vi.waitFor(async () => expect((await d.board())['Website header']).toMatchObject({ id, status: 'open' }), { timeout: 5000 });
     expect(stored(d)).toHaveLength(1);
   });
 

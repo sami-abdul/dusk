@@ -6,7 +6,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureT3Thread, dispatchToT3Thread, getT3ThreadMessages, startT3Thread } from '../actions/t3-dispatch.js';
 import { T3_FOLDER_ACTION, T3_FOLDER_UNREACHABLE, t3CliBaseArgs } from '../adapters/t3-cli.js';
-import { T3_COMMAND_MISSING, T3_NOT_INSTALLED, T3_NOT_OPENED, T3_NOT_RUNNING, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
+import { T3_COMMAND_MISSING, T3_NOT_INSTALLED, T3_NOT_OPENED, T3_NOT_RUNNING, t3AppInstalled, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { localHistoryPresent, localHistoryReadable, localHistoryState, recordLocalHistoryCheck, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { checkLocalHistory, runT3Sql } from '../collectors/t3.js';
 import { findT3Cli, isExecutableFile, loadConfig, readEnvironmentId, resolveT3Cli, resolveT3DataDir } from '../config.js';
@@ -15,6 +15,7 @@ import { createDefaultT3McpTransport } from '../services/t3-mcp.js';
 import { MIN_NODE_MAJOR, nodeVersionProblem } from '../start.js';
 import { localCredential, t3BaseDir } from '../t3-host/adapter.js';
 import { HostError } from '../t3-host/types.js';
+import { clientName } from '../this-computer.js';
 import type { RuntimeConfig } from '../types.js';
 import { readFixturesAsProcesses } from './fixtures/in-process-reader.js';
 
@@ -218,6 +219,37 @@ describe('How far T3 is set up here', () => {
     expect(t3InstallState({ t3DataDir: linuxData, t3CliBin: '' }, {}, linux, 'linux')).toBe('ready');
   });
 
+  it('knows T3\'s app on a Mac by its name in a folder for apps', () => {
+    const home = temporary();
+    mkdirSync(path.join(home, 'Applications', 'T3 Code (Nightly).app'), { recursive: true });
+    expect(['darwin', 'linux', 'win32'].map((system) => t3AppInstalled({}, home, system as NodeJS.Platform))).toEqual([true, false, false]);
+  });
+
+  it('knows T3\'s app on Linux by the file it writes for links, as long as the app itself is there', () => {
+    const home = temporary();
+    const app = put(path.join(home, 'apps'), 'T3 Code.AppImage', '', 0o755);
+    const data = path.join(home, '.local', 'share');
+    const entry = (exec: string, folder = data) =>
+      put(path.join(folder, 'applications'), 'com.t3tools.T3Code.desktop', `[Desktop Entry]\nType=Application\nExec=${exec} %U\nMimeType=x-scheme-handler/t3code;\n`);
+    const installed = (env = {}) => t3AppInstalled(env, home, 'linux');
+    expect(installed()).toBe(false);
+    for (const exec of [put(home, 't3code'), `"${app}"`]) {
+      entry(exec);
+      expect(installed(), exec).toBe(true);
+    }
+    // The script of an AppImage stays when the person deletes the app.
+    entry(put(path.join(data, 'com.t3tools.T3Code'), 'open-url', `#!/bin/sh\napp='${app}'\nexe='/tmp/.mount/t3code'\n`, 0o755));
+    expect(installed()).toBe(true);
+    rmSync(app);
+    expect(installed()).toBe(false);
+    entry(path.join(home, 'gone'));
+    expect(installed()).toBe(false);
+    // A person's own folder for such files is read in place of the usual one.
+    const own = path.join(home, 'own');
+    entry(put(home, 't3code'), own);
+    expect([installed(), installed({ XDG_DATA_HOME: own })]).toEqual([false, true]);
+  });
+
   it('says what to do for each, in words a newcomer can act on', () => {
     expect(t3NotAnsweringMessage('not_installed')).toBe(T3_NOT_INSTALLED);
     expect(t3NotAnsweringMessage('not_opened')).toBe(T3_NOT_OPENED);
@@ -367,6 +399,9 @@ else process.stdout.write('{}');
       expect(args[at + 1]).toBe(base);
     }
     expect(ran.at(-1)).toContain('revoke');
+    // T3 lists the session for its tools under the same name as every other one of this app.
+    const issued = ran.at(-2)!;
+    expect(issued[issued.indexOf('--label') + 1]).toBe(clientName());
   });
 });
 

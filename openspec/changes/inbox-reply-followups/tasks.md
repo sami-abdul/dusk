@@ -22,14 +22,18 @@
 - [x] 2.14 The same words from a second window are one message also while the first waits behind a run that goes on
 - [x] 2.15 Own words that name their ask go out for an ask that T3 no longer returns
 - [x] 2.16 A refused choice comes back with the number of its question after a reload too
+- [x] 2.17 An ask counts from when the agent finished it, so one answered in the middle of its run closes, and one that still waits stays
+- [x] 2.18 Own words go out, with a quote, also while the agent only uses tools in a later run
+- [x] 2.19 A run that T3 calls failed has a card, also when a person wrote to it before it failed
 
 ## 3. One place, in the browser
 
-- [ ] 3.1 One store for the box and the messages, shared by every window
-- [ ] 3.2 One loop that sends and repeats, for every card
+- [x] 3.1 One store for the messages, shared by every window
+- [x] 3.2 One loop that sends and repeats, whichever view or card is open
 - [ ] 3.3 The card's pane on the store; the old queue, unconfirmed record and check-then-retry go
-- [ ] 3.4 The linked machine's card on the same box and messages, where every answer names the text its page showed
+- [x] 3.4 The linked machine's card on the same box and messages, where every answer names the text its page showed
 - [ ] 3.5 Text of a closed card moves to the next ask or shows under "Not sent"
+- [ ] 3.6 The text in the box shared by every window
 
 ## 4. Proof
 

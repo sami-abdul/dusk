@@ -40,6 +40,8 @@ const thread = z.object({
   delegatedFrom: z.object({ environmentId: id, threadId: id, title: text }).optional(),
   createdAt: moment, updatedAt: moment, archivedAt: moment.nullable(), settledAt: moment.nullable(),
   snoozedUntil: moment.nullable(), deletedAt: moment.nullable(),
+  /** The branch it works on, and its worktree when it has one of its own. */
+  branch: id.nullable(), worktreePath: id.nullable(),
 });
 export const isSubagent = ({ lineage }: Json): boolean => lineage.relationshipToParent === 'subagent';
 
@@ -65,10 +67,10 @@ export const wholeList = z.object({
   kind: z.literal('snapshot'), snapshot: shell.extend({ eventLogId: id.optional(), threads: z.array(listRow) }),
   resolvedRepositoryIdentityRoots: z.undefined(),
 });
-/** What T3 learned about the repositories behind some projects. It has the list's kind, and names no threads. */
+/** What T3 learned about the repositories behind some projects. It has the list's kind, and names those projects alone and no threads. */
 export const repositoryDetails = z.object({
   kind: z.literal('snapshot'), snapshot: shell.extend({ threads: z.array(z.never()) }), resolvedRepositoryIdentityRoots: z.array(id),
-});
+}).refine(({ snapshot, resolvedRepositoryIdentityRoots: read }) => snapshot.projects.every((one) => read.includes(one.workspaceRoot)), 'names a project whose repository it did not read');
 const listChange = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('thread.updated'), sequence: count, location: z.literal('active'), thread: listRow }),
   z.object({ kind: z.literal('thread.removed'), sequence: count, location: z.literal('active'), threadId: id }),
@@ -86,9 +88,27 @@ export const threadRun = z.object({
   id, threadId: id, ordinal: count, status: z.enum(RUN_STATES), userMessageId: id,
   requestedAt: moment, startedAt: moment.nullable(), completedAt: moment.nullable(),
 });
+/** What a person answered, by T3's ID of each question. */
+const answers = z.record(id, z.union([text, z.array(text)]));
 export const threadRequest = z.object({
   id, kind: requestKind, status: z.enum(['pending', 'resolved', 'expired', 'cancelled']), createdAt: moment, resolvedAt: moment.nullable(),
+  /** Whether an answer still finds the agent that asked, or starts a new turn with a message, or does nothing at all. */
+  responseCapability: z.discriminatedUnion('type', [
+    z.object({ type: z.literal('live') }), z.object({ type: z.literal('message') }), z.object({ type: z.literal('not_resumable'), reason: text }),
+  ]),
+  answers: answers.optional(),
 });
+/** The words of a question, which are an entry of the thread. Once a person answered, it holds that too. */
+export const threadForm = z.object({
+  id, threadId: id, type: z.literal('user_input_request'), requestId: id, status: id,
+  questions: z.array(z.object({
+    id, header: text, question: text, options: z.array(z.object({ label: text, description: text, value: text.optional(), preview: text.optional() })),
+    multiSelect: z.boolean().optional(), minSelections: count.optional(), allowCustomAnswer: z.boolean().optional(),
+    initialAnswer: text.optional(), required: z.boolean().optional(),
+  })).min(1),
+  questionAnswer: z.object({ requestId: id, answers }).optional(),
+});
+const isForm = (one: Json): boolean => one?.type === 'user_input_request';
 /**
  * Whether messages stand as T3 lists them: turn by turn, and in a turn by when each was begun. A message
  * that waited for its turn stands after the turn it waited for, though it was written before that was over.
@@ -122,6 +142,15 @@ const threadSnapshot = z.object({
   kind: z.literal('snapshot'), snapshotSequence: count, projection: threadRead,
   historyCursor: id.nullable(), hasMoreHistory: z.boolean(), latestLocalTurnOrdinal: count.nullable(),
 });
+const isSaid = (one: { type: string }) => one.type === 'user_message' || one.type === 'assistant_message';
+/** One thing in a thread as T3's parts of it list it: something that was said, or what an agent did between that. T3 numbers them. */
+const threadThing = z.object({ item: z.object({
+  id, threadId: id, ordinal: count, type: id, status: id, runId: id.nullable(), messageId: id.nullish(), createdBy: creator.nullish(), text: text.nullish(),
+  startedAt: moment.nullable(), completedAt: moment.nullable(), updatedAt: moment,
+}).refine((one) => !isSaid(one) || (one.messageId && typeof one.text === 'string' && one.startedAt), 'says which message was said, its words and when') });
+/** The newest part of a thread, and a part before it. Each names the place of the part before, or none at the beginning. */
+export const newestPart = z.object({ projection: z.object({ visibleTurnItems: z.array(threadThing) }), historyCursor: id.nullable() });
+export const partBefore = z.object({ items: z.array(threadThing), nextCursor: id.nullable() });
 /** The events this app reads, and what they carry. */
 const EVENTS: Record<string, z.ZodTypeAny> = {
   'message.updated': threadMessage, 'run.created': threadRun, 'run.updated': threadRun, 'runtime-request.updated': threadRequest,
@@ -150,16 +179,26 @@ export const provider = z.object({
   auth: z.object({ status: z.enum(['authenticated', 'unauthenticated', 'unknown']) }), checkedAt: moment,
   models: z.array(z.object({ slug: id, name: id, isCustom: z.boolean() })),
 });
+const plan = z.object({ instanceId: id, model: id, options: z.array(z.object({ id, value: z.union([text, z.boolean()]) })).optional() });
+/** What a new thread starts with. A project can have a choice of its own for each of these. */
+const startsWith = z.object({
+  defaultModelSelection: plan.nullable(), fallbackModelSelection: plan.nullable(),
+  defaultRuntimeMode: z.enum(['approval-required', 'auto-accept-edits', 'auto', 'full-access']),
+  /** Left out until a person picks one. */
+  defaultThreadEnvMode: z.enum(['local', 'worktree']).optional(), newWorktreesStartFromOrigin: z.boolean(),
+});
+export const settings = startsWith.extend({ projectSettingsOverrides: z.record(id, startsWith.partial()), projectSettingsFolded: z.boolean() });
 /** What T3 answers when it is asked to look at its plans again. */
 export const refreshed = z.object({ providers: z.array(provider) });
 export const serverConfig = z.object({
-  environment: descriptor, providers: z.array(provider),
+  environment: descriptor, providers: z.array(provider), settings,
   directEndpoints: z.array(z.object({ kind: z.enum(['lan', 'tailnet']), httpBaseUrl: z.string().url() })),
 });
 /** What the stream of the settings sends: all of them at first, and later what changed. */
 const settingsChange = z.discriminatedUnion('type', [
   z.object({ type: z.literal('snapshot'), config: serverConfig }),
   z.object({ type: z.literal('providerStatuses'), payload: z.object({ providers: z.array(provider) }) }),
+  z.object({ type: z.literal('settingsUpdated'), payload: z.object({ settings }) }),
 ]);
 /** A machine as `peerLinks.list` gives it. `peerLinks.names` gives its first two fields alone. */
 export const linkedMachine = z.object({
@@ -197,6 +236,7 @@ export function threadItem(value: Json) {
   const { event } = fits(threadEvent, value, 'an event of a thread');
   if (EVENTS[event.type]) fits(EVENTS[event.type], event.payload, event.type);
   else assert.ok(OTHER_EVENTS.has(event.type), `T3 has no event ${event.type}`);
+  if (event.type === 'turn-item.updated' && isForm(event.payload)) fits(threadForm, event.payload, 'the words of a question');
   return value;
 }
 
@@ -216,7 +256,7 @@ export type AgentStep = { say: string } | { fail: string } | { ask: { question: 
 export interface T3UnderTest {
   /** Where it answers, for example `http://127.0.0.1:3773`. */
   origin: string;
-  /** Makes a pairing code for exactly these scopes, as `t3 auth pairing create` does. */
+  /** Makes a pairing code for exactly these scopes, with the label `Contract`, as `t3 auth pairing create` does. */
   code(scopes: readonly string[]): Promise<string>;
   /** A thread in the list that a person started and that is done, one in the archive, and one that was deleted. */
   threads: { open: string; archived: string; deleted: string };
@@ -226,6 +266,8 @@ export interface T3UnderTest {
   script(threadId: string, steps: AgentStep[]): Promise<void>;
   /** Answers the question that a thread waits on, as a person does in T3. */
   answer(threadId: string, text: string): Promise<void>;
+  /** Changes T3's settings, as a person does there. Null takes a choice back. */
+  set(change: { defaultThreadEnvMode?: 'local' | 'worktree' | null; defaultRuntimeMode?: z.infer<typeof settings>['defaultRuntimeMode'] }): Promise<void>;
   /** Goes back in a thread to before its last turns, as a person does in T3 to write something else there. */
   goBack(threadId: string, turns: number): Promise<void>;
   /** Makes T3 read its repositories again, which it tells everybody who has the list open. */
@@ -239,15 +281,20 @@ const OPERATE = 'orchestration:operate';
 export const SHELL = 'orchestration.subscribeShell';
 export const WATCH = 'orchestration.subscribeThread';
 export const THREAD = 'orchestration.getThreadProjection';
+export const ENTRY = 'orchestration.getTurnItem';
 export const COMMAND = 'orchestration.dispatchCommand';
+export const LAUNCH = 'orchestration.launchThread';
+export const FOLDER = 'vcs.refreshStatus';
 export const SETTINGS = 'subscribeServerConfig';
 export const REFRESH = 'server.refreshProviders';
+/** Who may use a T3, as its page lists them. This app does not ask for it: a person finds this app in it. */
+export const CLIENTS = 'subscribeAuthAccess';
 /** What this app asks T3 to leave out of its list. A T3 that does not know these leaves nothing out. */
 export const SHORT_LIST = { omitIdleSubagents: true, omitOlderSettled: true };
-/** The methods this app uses, and the scope each needs. Another scope is not enough, and the refusal names this one. */
+/** The methods this app and these checks use, and the scope each needs. Another scope is not enough, and the refusal names this one. */
 export const SCOPE_FOR: Record<string, string> = {
-  'server.getConfig': READ, [SETTINGS]: READ, [REFRESH]: READ, [SHELL]: READ, [WATCH]: READ, [THREAD]: READ, 'peerLinks.names': READ,
-  [COMMAND]: OPERATE, 'peerLinks.list': 'access:read', 'peerLinks.pairClient': 'access:write',
+  'server.getConfig': READ, [SETTINGS]: READ, [REFRESH]: READ, [SHELL]: READ, [WATCH]: READ, [THREAD]: READ, [ENTRY]: READ, 'peerLinks.names': READ,
+  [FOLDER]: READ, [COMMAND]: OPERATE, [LAUNCH]: OPERATE, 'peerLinks.list': 'access:read', [CLIENTS]: 'access:read', 'peerLinks.pairClient': 'access:write',
 };
 const GRANT = {
   grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
@@ -404,9 +451,17 @@ const message = (threadId: string, words: string, more: object = {}) => ({
   type: 'message.dispatch', commandId: randomUUID(), messageId: randomUUID(), threadId, text: words, attachments: [],
   createdBy: 'user', creationSource: 'web', dispatchMode: { type: 'start_immediately' }, ...more,
 });
+/** What starts a thread in the project of another one, on the same plan. */
+const start = ({ projectId, modelSelection }: Json, words: string, workspaceStrategy: object = { type: 'root' }) => ({
+  commandId: randomUUID(), threadId: randomUUID(), creationSource: 'web', projectId, title: words, generateTitle: true, modelSelection,
+  runtimeMode: 'full-access', interactionMode: 'default', workspaceStrategy, initialMessage: { messageId: randomUUID(), text: words, attachments: [] },
+});
+const worktree = (baseRef: string, branch?: string) => ({ type: 'worktree', baseRef, ...(branch && { branch }), startFromOrigin: false });
 /** What a request has to say, for T3 to look at who asks at all. */
 const ASKED: Record<string, object> = {
-  [REFRESH]: { instanceId: 'any' }, [WATCH]: { threadId: 'any' }, [THREAD]: { threadId: 'any' }, [COMMAND]: message('any', 'Hello'), 'peerLinks.pairClient': { environmentId: 'any' },
+  [REFRESH]: { instanceId: 'any' }, [WATCH]: { threadId: 'any' }, [THREAD]: { threadId: 'any' }, [ENTRY]: { threadId: 'any', itemId: 'any' },
+  [COMMAND]: message('any', 'Hello'), 'peerLinks.pairClient': { environmentId: 'any' },
+  [FOLDER]: { cwd: '/any', localOnly: true }, [LAUNCH]: start({ projectId: 'any', modelSelection: { instanceId: 'any', model: 'any' } }, 'Hello'),
 };
 
 /** Waits until the turn that a message started is over, and says how it ended. The one before it can still have news then. */
@@ -423,6 +478,17 @@ async function follow(line: Line, threadId: string) {
   return { rows, stream };
 }
 const says = (...texts: string[]): AgentStep[] => texts.map((say) => ({ say }));
+/** Lets the agent of the open thread ask for a colour with T3's form. Returns its words as T3 tells who follows the thread, and the message that began it. */
+async function question(t3: T3UnderTest, line: Line, stream: string, then: AgentStep[]) {
+  const { open } = t3.threads;
+  const before = line.values(stream).length;
+  await t3.script(open, [{ ask: { question: 'Which colour?', options: ['Blue', 'Green'], then } }]);
+  const sent = message(open, 'Paint it, please.');
+  await line.value(COMMAND, sent);
+  const words = await line.until('the words of the question', () => line.values(stream).slice(before)
+    .find(({ event }) => event?.type === 'turn-item.updated' && isForm(event.payload)), 60_000);
+  return { form: fits(threadForm, words.event.payload, 'the words of a question'), sent };
+}
 /** More steps than T3 looks at when it is asked about a thread. */
 const LONG_WORK: AgentStep[] = Array.from({ length: 80 }, (_, i) => ({ command: `ls shelf-${i}` }));
 
@@ -461,6 +527,22 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       assert.deepEqual([known.data.authenticated, known.data.scopes], [true, [READ]]);
       const none = await exchange(t3, await t3.code([READ]), 'access:write');
       assert.deepEqual([none.status, none.data.code, none.data.reason], [400, 'invalid_request', 'scope_not_granted']);
+    },
+  },
+  {
+    name: 'lists a client by the name of its code, and by what it says it runs on',
+    async check(t3) {
+      const own = `Check ${randomUUID()}`;
+      const { data } = await http(t3, '/oauth/token', {
+        form: { ...GRANT, client_label: own, client_os: own, subject_token: await t3.code([READ]), scope: READ },
+      });
+      const { sessionId } = (await http(t3, '/api/auth/session', { token: data.access_token })).data;
+      await onLine(t3, await session(t3, READ, 'access:read'), async (line) => {
+        const stream = line.request(CLIENTS);
+        const { payload } = await line.until('the list of clients', () => line.values(stream)[0]);
+        const { client } = payload.clientSessions.find((one: Json) => one.sessionId === sessionId);
+        assert.deepEqual([client.label, client.os], ['Contract', own]);
+      });
     },
   },
   {
@@ -760,6 +842,66 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
     }),
   },
   {
+    name: 'gives the words of a question that waits to everybody who follows its thread, and one by one to who asks for them',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { open } = t3.threads;
+      const { stream } = await follow(line, open);
+      const { form, sent } = await question(t3, line, stream, says('Then it is blue.'));
+      const [{ question: words, options }] = form.questions;
+      assert.deepEqual([words, options.map(({ label }) => label), form.status], ['Which colour?', ['Blue', 'Green'], 'waiting']);
+      const late = line.request(WATCH, { threadId: open, acceptBoundedSnapshot: true });
+      const { projection } = threadItem(await line.until('the thread for somebody who follows it later', () => line.values(late)[0]));
+      const forms = projection.turnItems.filter(isForm).filter((one: Json) => one.requestId === form.requestId);
+      assert.deepEqual(forms.map((one: Json) => fits(threadForm, one, 'the words for somebody who comes later')), [form]);
+      assert.deepEqual(fits(threadForm, (await line.value(ENTRY, { threadId: open, itemId: form.id })).item, 'the words alone'), form);
+      assert.deepEqual(await line.value(ENTRY, { threadId: open, itemId: 'nothing' }), { item: null });
+      await t3.answer(open, 'Blue');
+      await over(line, stream, sent.messageId);
+    }),
+  },
+  {
+    name: 'takes the answers to a question that waits from a client once, and says from then on what they are',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { open } = t3.threads;
+      const { stream } = await follow(line, open);
+      const { form: { id: itemId, requestId, questions: [{ id: asked }] }, sent } = await question(t3, line, stream, says('Green it is.'));
+      const inThread = async () => fits(threadRead, await line.value(THREAD, { threadId: open, fields: ['runtimeRequests', 'runs'], omitCheckpointFiles: true }),
+        'a thread with what it asks').runtimeRequests.find((one) => one.id === requestId)!;
+      assert.deepEqual([(await inThread()).status, (await inThread()).responseCapability.type], ['pending', 'live']);
+
+      const answer = (more: object = {}) => ({ type: 'runtime-request.respond', commandId: randomUUID(), threadId: open, requestId, answers: { [asked]: 'Green' }, ...more });
+      const refused = async (command: object, words: string) => {
+        const { _tag, error } = await line.refusal(COMMAND, command);
+        assert.deepEqual([_tag, error._tag], ['Fail', 'OrchestrationV2DispatchCommandError']);
+        assert.ok(error.message.includes(words), error.message);
+      };
+      await refused(answer({ requestId: 'nobody-asked' }), 'was not found');
+      await refused(answer({ answers: { other: 'Green' } }), 'No question has the id "other"');
+      assert.equal((await inThread()).status, 'pending', 'an answer that is refused leaves the question open');
+
+      const first = answer();
+      const { sequence } = await line.value(COMMAND, first);
+      assert.ok(Number.isInteger(sequence) && sequence > 0);
+      const ended = await inThread();
+      assert.deepEqual([ended.status, ended.answers], ['resolved', { [asked]: 'Green' }], 'it is over once T3 has taken the answer');
+      assert.deepEqual(await line.value(COMMAND, { ...first, answers: { [asked]: 'Blue' } }), { sequence }, 'a second one with that ID changes nothing');
+      await refused(answer({ answers: { [asked]: 'Blue' } }), 'is resolved');
+      assert.equal((await over(line, stream, sent.messageId)).status, 'completed');
+
+      assert.deepEqual((await inThread()).answers, { [asked]: 'Green' });
+      const { item } = await line.value(ENTRY, { threadId: open, itemId });
+      assert.deepEqual([item.status, fits(threadForm, item, 'the words after the answer').questionAnswer], ['completed', { requestId, answers: { [asked]: 'Green' } }]);
+      const steps = line.values(stream).slice(1).map((value) => threadItem(value).event);
+      const told = (type: string) => steps.filter((one) => one.type === type).map((one) => one.payload);
+      assert.deepEqual(told('runtime-request.updated').findLast((one) => one.id === requestId).answers, { [asked]: 'Green' });
+      assert.deepEqual(told('turn-item.updated').findLast((one) => one.id === itemId).questionAnswer.answers, { [asked]: 'Green' });
+      assert.ok(told('message.updated').some((one) => one.text === 'Green it is.'), 'the agent goes on with it');
+      const { messages } = fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread after the answer');
+      assert.deepEqual(messages.filter((one) => one.id === `async-answer:${requestId}`).map((one) => [one.role, one.createdBy, one.text]),
+        [['user', 'user', 'Which colour?\nGreen']], 'the answer is a message of the person too');
+    }),
+  },
+  {
     name: 'takes a command once, whatever a second one with its ID says',
     check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
       const { open } = t3.threads;
@@ -771,6 +913,52 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       await over(line, stream, sent.messageId);
       const said = (await line.value(THREAD, readOf(open))).messages.map((one: Json) => one.text);
       assert.deepEqual(said.slice(-2), ['Only once, please.', 'Once.']);
+    }),
+  },
+  {
+    name: 'starts a thread once, whatever a second start with its two IDs says, and names it both times',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { open } = t3.threads;
+      const { rows } = await follow(line, open);
+      const { thread: other } = await line.value(THREAD, readOf(open));
+      const sent = start(other, 'Count the pots, please.');
+      await t3.script(sent.threadId, says('Nine.'));
+      const first = await line.value(LAUNCH, sent);
+      const again = await line.value(LAUNCH, { ...start(other, 'Twice?'), commandId: sent.commandId, threadId: sent.threadId });
+      assert.deepEqual([first, again].map((one) => [one.threadId, one.resumed]), [[sent.threadId, false], [sent.threadId, true]]);
+      await over(line, line.request(WATCH, { threadId: sent.threadId, acceptBoundedSnapshot: true }), sent.initialMessage.messageId);
+      const { thread: made, messages } = fits(threadRead, await line.value(THREAD, readOf(sent.threadId)), 'the new thread');
+      assert.deepEqual([made.projectId, made.createdBy, made.creationSource, made.worktreePath], [other.projectId, 'user', 'web', null]);
+      assert.deepEqual(messages.map((one) => one.text), ['Count the pots, please.', 'Nine.']);
+      await line.until('the new thread in the list', () => rowsOf(line, rows, sent.threadId).at(-1)?.status === 'completed');
+    }),
+  },
+  {
+    name: 'gives a new thread a worktree of its own from the branch its project is on, and makes no thread where that or its plan cannot be',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { thread: other } = await line.value(THREAD, readOf(t3.threads.open));
+      const list = line.request(SHELL, SHORT_LIST);
+      const { snapshot } = await line.until('the list', () => line.values(list)[0]);
+      const { workspaceRoot: cwd } = snapshot.projects.find((one: Json) => one.id === other.projectId);
+      const { refName } = fits(z.object({ refName: id }), await line.value(FOLDER, { cwd, localOnly: true }), 'the branch of a project');
+      const noPlan = { ...other, modelSelection: { instanceId: 'no-such-plan', model: 'any' } };
+      for (const [refused, words] of [
+        [start(other, 'Paint the pots, please.', worktree('no-such-branch')), 'Base ref "no-such-branch" does not resolve to a commit in project '],
+        [start(other, 'Paint the pots, please.', worktree(refName, refName)), `Branch "${refName}" already exists in project `],
+        [start(other, 'Paint the pots, please.', worktree(refName, `${refName}/pots`)), `Branch "${refName}/pots" cannot be created in project `],
+        [start(noPlan, 'Paint the pots, please.'), 'Provider instance "no-such-plan" is disabled for project '],
+      ] as const) {
+        const { _tag, error } = await line.refusal(LAUNCH, refused);
+        assert.deepEqual([_tag, error._tag], ['Fail', 'OrchestrationV2ThreadLaunchError']);
+        assert.ok(error.message.startsWith(words), error.message);
+        assert.equal((await line.refusal(THREAD, readOf(refused.threadId))).error._tag, 'OrchestrationV2GetThreadProjectionError');
+      }
+      const sent = start(other, 'Paint the pots, please.', worktree(refName));
+      await t3.script(sent.threadId, says('They are blue.'));
+      assert.equal((await line.value(LAUNCH, sent)).threadId, sent.threadId);
+      await over(line, line.request(WATCH, { threadId: sent.threadId, acceptBoundedSnapshot: true }), sent.initialMessage.messageId);
+      const { thread: made } = fits(threadRead, await line.value(THREAD, readOf(sent.threadId)), 'the new thread');
+      assert.ok(made.worktreePath && made.worktreePath !== cwd && made.branch && made.branch !== refName, JSON.stringify(made));
     }),
   },
   {
@@ -794,6 +982,63 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
         await line.until('more after the acknowledgement', () => chunks() > held);
       }, { acknowledges: false });
     },
+  },
+  {
+    name: 'lists all messages of a long turn while it runs, then the newest ones without a gap, and gives the whole thread part by part',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { open } = t3.threads;
+      const { stream } = await follow(line, open);
+      const heard = (text: string) => line.until(`"${text}"`, () => line.values(stream).some(({ event }) => event?.payload.text === text), 60_000);
+      /** What this app asks T3 for: messages without a hole between them. It puts them in order by their times. */
+      const newest = async () => fits(threadRead, await line.value(THREAD, { ...readOf(open), acceptPrunedOffWindowMessages: undefined }), 'the newest messages');
+
+      // More than the 500 things that T3 gives at once.
+      const chairs = Array.from({ length: 520 }, (_, i) => `Chair ${i + 1}.`);
+      await t3.script(open, [{ say: 'One by one.' }, { wait: 2000 }, ...says(...chairs), { wait: 3000 }]);
+      await line.value(COMMAND, message(open, 'Name each chair, please.'));
+      await heard('One by one.');
+      await t3.script(open, says('Nobody.'));
+      const waits = message(open, 'And who sits on them?', { dispatchMode: { type: 'queue_after_active' } });
+      await line.value(COMMAND, waits);
+      await heard(chairs.at(-1)!);
+      const turn = ['Name each chair, please.', 'One by one.', ...chairs];
+      const working = await newest();
+      const [running, waiting] = working.runs.slice(-2);
+      const written = new Map(working.messages.filter((one) => one.runId === running.id).map((one) => [one.text, one.createdAt]));
+      assert.deepEqual([...written.keys()].sort(), [...turn].sort(), 'all that was said in the turn that runs');
+      assert.ok(turn.every((one, i) => i === 0 || written.get(turn[i - 1])! <= written.get(one)!), 'their times go up as they were said');
+      assert.deepEqual([waiting.status, waiting.startedAt, waiting.userMessageId], ['queued', null, waits.messageId]);
+      const queued = working.messages.find((one) => one.id === waits.messageId)!;
+      assert.equal(queued.runId, waiting.id);
+      assert.ok(queued.createdAt < written.get(chairs.at(-1)!)!, 'the one that waits has the time it was written');
+      await over(line, stream, waits.messageId);
+
+      const part = async (rest: string) => {
+        const { status, data } = await http(t3, `/api/orchestration/threads/${encodeURIComponent(open)}/${rest}`, { token: await session(t3, READ) });
+        assert.equal(status, 200, `a part of a thread is given, not ${status}: ${JSON.stringify(data).slice(0, 300)}`);
+        return data;
+      };
+      const end = fits(newestPart, await part('bounded?compactTurnItems=1&compactItemBodies=1'), 'the newest part');
+      const things = [...end.projection.visibleTurnItems];
+      let [cursor, parts] = [end.historyCursor, 1];
+      for (; cursor && parts < 50; parts++) {
+        const { items, nextCursor } = fits(partBefore, await part(`history?${new URLSearchParams({ cursor, view: 'conversation' })}`), 'a part before');
+        things.unshift(...items);
+        cursor = nextCursor;
+      }
+      assert.ok(cursor === null && parts > 1, `a long thread comes in more than one part, and has a beginning: ${parts} parts`);
+      const said = things.map(({ item }) => item).filter(isSaid);
+      assert.deepEqual(said.slice(-turn.length - 2).map((one) => one.text), [...turn, 'And who sits on them?', 'Nobody.']);
+      const ids = said.map((one) => one.messageId!);
+      assert.equal(new Set(ids).size, ids.length, 'each message comes once');
+      assert.deepEqual(working.messages.filter((one) => !ids.includes(one.id)), [], 'none that was listed before is missing');
+      assert.ok(said.every((one, i) => i === 0 || said[i - 1].startedAt! <= one.startedAt!), 'they stand in the order of their time');
+      assert.ok(said.every((one, i) => one.threadId === open && (i === 0 || said[i - 1].ordinal <= one.ordinal)), 'and of their numbers in the thread');
+
+      const after = (await newest()).messages.map((one) => one.id);
+      assert.ok(after.length > 1 && after.length < ids.length, `a part of the messages are the newest ones: ${after.length} of ${ids.length}`);
+      assert.deepEqual(after, ids.slice(-after.length));
+    }),
   },
   {
     name: 'has the newest message of either side in a read, however many steps came after them, also while the turn runs',
@@ -872,6 +1117,26 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       assert.equal(config.environment.environmentId, environmentId);
       const stream = line.request(SETTINGS, { omitKeybindings: true, workspaceSnapshotsOnDemand: true });
       assert.equal(settingsItem(await line.until('the settings', () => line.values(stream)[0])).type, 'snapshot');
+    }),
+  },
+  {
+    name: 'says what a new thread starts with, and sends all of it when a person changes something',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { settings: before } = fits(serverConfig, await line.value('server.getConfig'), 'the settings');
+      const stream = line.request(SETTINGS, { omitKeybindings: true, workspaceSnapshotsOnDemand: true });
+      await line.until('the settings', () => line.values(stream)[0]);
+      const [defaultThreadEnvMode, defaultRuntimeMode] = [before.defaultThreadEnvMode === 'worktree' ? 'local' as const : 'worktree' as const, 'auto-accept-edits' as const];
+      // With the first change T3 also moves in what its projects were set to by themselves, and says so.
+      const after = { ...before, defaultThreadEnvMode, defaultRuntimeMode, projectSettingsFolded: true };
+      await t3.set({ defaultThreadEnvMode, defaultRuntimeMode });
+      try {
+        const changed = await line.until('the change', () => line.values(stream).slice(1).map(settingsItem)
+          .find((one) => one.type === 'settingsUpdated' && one.payload.settings.defaultRuntimeMode === defaultRuntimeMode && one.payload.settings.defaultThreadEnvMode === defaultThreadEnvMode));
+        assert.deepEqual(changed.type === 'settingsUpdated' && changed.payload.settings, after);
+        assert.deepEqual(fits(serverConfig, await line.value('server.getConfig'), 'the settings after that').settings, after);
+      } finally {
+        await t3.set({ defaultThreadEnvMode: before.defaultThreadEnvMode ?? null, defaultRuntimeMode: before.defaultRuntimeMode });
+      }
     }),
   },
   {

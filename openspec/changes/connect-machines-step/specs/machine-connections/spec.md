@@ -8,11 +8,11 @@ The server SHALL give this device, each paired machine and each machine this dev
 
 #### Scenario: Fresh install with two linked machines
 - **WHEN** step 2 opens before anything is connected and this device's T3 links to two machines
-- **THEN** it lists this device and both machines, each as not connected yet
+- **THEN** it lists this device as not connected yet, and both machines with the way each will be reached
 
 #### Scenario: Machine asleep
-- **WHEN** a linked machine answers at none of its addresses
-- **THEN** its row says it is asleep or offline and to wake it and try again
+- **WHEN** a linked machine answers at none of its addresses, because it sleeps, has no network or its T3 is closed
+- **THEN** its row names all three and says to check it and try again, and that Tailscale may be off there when only Tailscale leads to it
 
 #### Scenario: Reload during a press
 - **WHEN** the page is reloaded while a machine is connecting, or after it failed
@@ -26,16 +26,20 @@ The server SHALL give this device, each paired machine and each machine this dev
 - **WHEN** T3 on this device is closed, a history reader reads its threads, and the person presses `Connect this device` or `Try again`
 - **THEN** its row says that its threads show and cannot be answered yet and to open T3, setup stays on step 2, and the device is connected once T3 is open
 
-#### Scenario: Tailscale off on this device
-- **WHEN** T3 gives only Tailscale addresses for a machine and Tailscale is off on this device
-- **THEN** its row says to turn on Tailscale on this device, or T3 Connect on that machine
-
 ### Requirement: One Press Connects Every Machine It Can
-Step 2's main button SHALL connect this device and every listed machine that this device's T3 can connect and does not report asleep, and SHALL say so, such as `Connect 2 machines`. Enter SHALL do the same, and so SHALL the marker of any later step. After such a press setup SHALL move on by itself once this device and every machine this device's T3 links to are connected, to the step whose marker was pressed or else to the next one, and only while step 2 is open. The server SHALL run at most ten presses at a time, and the others SHALL wait for their turn. A machine that fails SHALL keep its reason on screen with `Try again`. Going on without a machine SHALL be a button of its own that names what is left out, and SHALL NOT follow from any other press. Each machine SHALL also connect from its own row, in any order, from setup and from Connections, without moving setup on, and the import step SHALL read T3 again after it.
+Step 2's main button SHALL connect this device and every listed machine that this device's T3 can connect and does not report asleep, and SHALL say so, such as `Connect 2 machines`, also while another machine is still connecting. Enter SHALL do the same, and so SHALL the marker of any later step. After such a press setup SHALL move on by itself once this device and every machine this device's T3 links to are connected, to the step whose marker was pressed or else to the next one, and only while step 2 is open. The server SHALL run at most ten presses at a time, and the others SHALL wait for their turn. A machine that fails SHALL keep its reason on screen with `Try again`, and one that refused SHALL keep it also when T3 then finds that it answers. What a press said SHALL count no more once T3 on this device has started again, such as that it is too old or does not link machines. Going on without a machine SHALL be a button of its own that names what is left out, and SHALL NOT follow from any other press. Each machine SHALL also connect from its own row, in any order, from setup and from Connections, without moving setup on, and the import step SHALL read T3 again after it.
 
 #### Scenario: Two machines, one refuses
 - **WHEN** the person presses the main button, one linked machine connects and another refuses
 - **THEN** setup stays on step 2, the refused machine shows its reason and `Try again`, and a separate button offers to go on without it by name
+
+#### Scenario: One is still connecting
+- **WHEN** Attic is connecting by itself or from its own row, and Studio is ready to connect
+- **THEN** the main button says `Connect Studio` and connects it
+
+#### Scenario: T3 on this device is updated
+- **WHEN** Studio's row says that T3 on this device is too old, and the person updates T3 there
+- **THEN** the row offers `Connect` again as soon as the new T3 runs, whether or not this device is connected
 
 #### Scenario: All connected
 - **WHEN** the main button was pressed and the last machine connects while step 2 is open
@@ -56,6 +60,49 @@ Step 2's main button SHALL connect this device and every listed machine that thi
 #### Scenario: Many linked machines
 - **WHEN** this device's T3 links to 60 machines and the person presses the main button
 - **THEN** step 2 lists all 60, and all are connected with that press
+
+### Requirement: The Way To A Machine Is Said Before And After The Press
+Before a machine that this device's T3 links to is connected, its row SHALL say over which routes the press goes, from the addresses T3 has for it and not from those a look through Tailscale found. When T3 Connect is not among them, it SHALL also say that T3 Connect works too after that, if it is on there, because T3 does not say whether it is. When only Tailscale leads to a machine that does not answer and Tailscale does not run on this device, the row SHALL say to turn it on, or where to get it when it is not on this device, and nothing else. It SHALL say that Tailscale is needed once for a machine that was not connected before. For one that was, it SHALL say the same words for every such machine, so Health can name the cause once. No row SHALL tell the person to turn on T3 Connect. Tailscale SHALL count as on only while this device has an address in it. When it comes on or goes off here, T3 SHALL be asked for its machines again at once, or right after a question that is out, and a press that got no answer before from a machine with an address on Tailscale SHALL say nothing any more. Once Tailscale came on, that such a machine did not answer T3 before SHALL count no more, nor that it does not in the first twenty seconds, in which Tailscale still looks for its machines, unless it goes off again. Until then its row SHALL offer `Connect`, T3 SHALL be asked every few seconds while a screen shows the machines, and a press SHALL go on until the machine answers or that time is over, while presses that wait for their turn go first. By itself it SHALL hand a machine one code and no more. A machine that Tailscale does not lead to SHALL stay as it was. A machine that was connected before SHALL be tried again at once, also with no page open, and SHALL say that it is connecting for as long. An address on Tailscale that the person enters while Tailscale does not run here and nothing answers SHALL be answered with that reason within five seconds.
+
+A connected machine SHALL say which routes take over when the one in use stops, which are those that answer, and which better one it switches to: one that answers before one that does not, and also one that never answered so far. Setup and Connections SHALL say so in the same words, and Connections SHALL mark each address as in use or in reserve. For a machine that can be read and not answered, Connections SHALL say the same beside its settings. The map in Connections SHALL give each machine the room its line needs.
+
+#### Scenario: Only Tailscale is known
+- **WHEN** T3 has only a Tailscale address for Studio and Studio is not connected yet
+- **THEN** its row says `Connects over Tailscale. After that, T3 Connect works too, if it is on there.`
+
+#### Scenario: T3 Connect is known
+- **WHEN** T3 has a Tailscale and a T3 Connect address for Studio
+- **THEN** its row says `Connects over Tailscale or T3 Connect.`
+- **AND** it connects with Tailscale off, and then says `Connected over T3 Connect. Switches to Tailscale when that answers.`
+
+#### Scenario: Tailscale off on this device
+- **WHEN** T3 has only a Tailscale address for Studio and Tailscale is off on this device
+- **THEN** its row says `Turn on Tailscale once to connect Studio. After that, T3 Connect works too, if it is on there.`, and offers no pairing link
+
+#### Scenario: Tailscale is turned on
+- **WHEN** the person turns Tailscale on while that row is on screen
+- **THEN** the row says how Studio is reached and offers `Connect`, and T3 is asked again at once
+- **AND** when Studio still does not answer T3 twenty seconds later, the row says that it is asleep, offline, or that T3 or Tailscale is off there
+
+#### Scenario: Pressed right after Tailscale came on
+- **WHEN** the person presses `Connect` for Studio while Tailscale still looks for its machines
+- **THEN** the row says that it is connecting, and Studio connects with that press as soon as Tailscale has found it
+
+#### Scenario: Tailscale is turned on again
+- **WHEN** Studio was connected over Tailscale, Tailscale is off on this device, and the person turns it on
+- **THEN** Dusk tries Studio at once and its row says that it is connecting, until it is connected or twenty seconds have passed
+
+#### Scenario: Tailscale is not on this device
+- **WHEN** T3 has only a Tailscale address for Studio and this device has no Tailscale
+- **THEN** its row says where to get it and to sign in with the same account as on Studio
+
+#### Scenario: A route in reserve
+- **WHEN** Studio is connected over Tailscale and answers over T3 Connect too
+- **THEN** setup and Connections say `Connected over Tailscale. T3 Connect takes over if that stops.`
+
+#### Scenario: The route in reserve takes over
+- **WHEN** Tailscale stops
+- **THEN** they say `Connected over T3 Connect. Switches to Tailscale when that answers.`
 
 ### Requirement: A Machine Connected With One Press Can Be Answered
 The server SHALL ask this device's T3 for a machine's pairing code on a session that may read threads, send replies, pair clients and read T3 Connect's state, and SHALL end that session in T3 when the code came or failed to. It SHALL then ask the machine for reading, replies and `relay:read` only. A second press while one runs SHALL join it, and a press on a connected machine SHALL make nothing new in T3.
@@ -99,7 +146,7 @@ The server SHALL keep as routes of a machine the addresses T3 gives for it: thos
 - **THEN** T3 Connect is checked at most once a minute
 
 ### Requirement: Codes And Sessions Go Only Where T3 Said
-A T3 Connect address SHALL count as one only over https, without a port, when the whole host name is `prod-`, hexadecimal digits and `.t3coderelay.com`, and it resolves to a public address. A code or a session SHALL be sent only to an address T3 gave, in a link or from the machine's own T3, or one the person entered, in a pairing link or beside a code. What was entered and cannot be used SHALL be refused with where to get a good one. Plain http SHALL be used on this device, and on a Tailscale address only while the connection leaves over this device's own Tailscale, checked before anything is sent. Elsewhere it SHALL be refused unless insecure LAN is allowed. An address that cannot be used SHALL be said, not dropped in silence, when the machine has no other.
+A T3 Connect address SHALL count as one only over https, without a port, when the whole host name is `prod-`, hexadecimal digits and `.t3coderelay.com`, and it resolves to a public address. A code or a session SHALL be sent only to an address T3 gave, in a link or from the machine's own T3, or one the person entered, in a pairing link or beside a code. What was entered and cannot be used SHALL be refused with where to get a good one. A link or an address on the loopback works only on its own machine. Its code SHALL go to T3 on this device only when it may be meant for that: it was given for this device, or nothing but a link connects this device, also because T3 refused the last press on it. Any other SHALL be named as that before anything is tried, with what connects the machine: T3's own link between the two, or a new link after Tailscale HTTPS was turned on there. While this device is not connected either, the answer SHALL also say what connects it, because the link may be its own. Plain http SHALL be used on this device, and on a Tailscale address only while the connection leaves over this device's own Tailscale, checked before anything is sent. Elsewhere it SHALL be refused unless insecure LAN is allowed. An address that cannot be used SHALL be said, not dropped in silence, when the machine has no other.
 
 #### Scenario: Look-alike host
 - **WHEN** a link or a pasted pairing link names `prod-0a1b.t3coderelay.com.example.net`, `t3coderelay.com` alone, or a host with a port or a user name
@@ -113,8 +160,40 @@ A T3 Connect address SHALL count as one only over https, without a port, when th
 - **WHEN** the person pastes a pairing link whose address is a machine's T3 Connect address
 - **THEN** the machine is paired over T3 Connect
 
+#### Scenario: Pairing link that works only on its own machine
+- **WHEN** this device is connected and the person pastes a link that T3 on another machine made with the address `http://127.0.0.1:3773`
+- **THEN** T3 on this device never sees its code
+- **AND** the answer says that the link only works on the machine it was made on, to link that machine in T3 here, or to turn on Tailscale HTTPS there and make a new link
+
+### Requirement: A Machine That Was Left Out Is Offered Once
+Once setup was finished or skipped, the server SHALL file one card for each machine that this device's T3 links to, that is not connected and that one press can connect, as soon as T3 finds that it answers. The card SHALL be an offer and no alert. It SHALL name the machine and what connecting it brings, hold the press that connects it with what that press said, stand among the cards of low priority unless a rule of the person says otherwise, go to no phone, and offer Done and Snooze. A machine SHALL be offered once: after Done, a restart or a year no other card SHALL name it. None SHALL be filed for a machine the person disconnected in Dusk, nor for one that takes a pairing link. The card SHALL close by itself and say why once the machine is connected, wherever that was pressed, once the person disconnects it in Dusk, or once T3 links to it no more. A list T3 gave before this device last connected SHALL NOT close it. A press that gave reading alone, or whose machine went to sleep, SHALL leave it open with what helps.
+
+#### Scenario: Left out in setup
+- **WHEN** the person went on in setup without Studio because its T3 was closed, and that T3 is opened later
+- **THEN** one card says `Studio can be connected`, and nothing goes to a phone
+- **AND** its button `Connect` connects Studio, and the card closes and says that Studio is connected
+
+#### Scenario: The person does not want it
+- **WHEN** the person presses Done on that card, and Studio then sleeps and wakes up, or Dusk starts again
+- **THEN** no card names Studio again, and Connections still offers it
+
+#### Scenario: Linked after setup
+- **WHEN** the person links Attic in T3 a week after setup
+- **THEN** one card offers Attic
+
+### Requirement: T3 Lists Dusk By Its Own Name And Its Computer
+T3 lists every client that may use it. Each session Dusk has in a T3 SHALL say there that it is Dusk and which computer it runs on, such as `Dusk on Laptop`, whichever way it was made: that of this device, the one it asks for a machine's code with, the one for T3's tools, that of a linked machine and that of a pasted pairing link. T3 puts the name of a link before the one a client brings, so with a pasted link Dusk SHALL also give its name as what it runs on, which T3 shows in the line below. The server SHALL keep that name with the connection, because the computer can get another one.
+
+#### Scenario: Connected with one press
+- **WHEN** Dusk on Laptop connects Studio with one press
+- **THEN** T3 on Studio lists `Dusk on Laptop · via Laptop`
+
+#### Scenario: Connected with a link that has a name
+- **WHEN** the person connects Studio with a link that `t3 pair` made there
+- **THEN** T3 on Studio lists `t3 pair`, as it does the person's browsers, and `Dusk on Laptop` in the line below
+
 ### Requirement: A Disconnect Ends Access And Says What Is Left
-Disconnecting a machine SHALL stop a press on it that runs, and that press SHALL store nothing afterwards. The server SHALL end this device's own sessions in T3 with T3's command, also one that a pairing cut off by the disconnect had just made, and also the earlier ones when this device is paired again. T3 lets no session end itself and none end one on another machine, so for another machine the answer to a disconnect and Connections SHALL say in one sentence where in its T3 the person revokes Dusk. They SHALL say the same for this device when T3's command did not end the session in time. The sentence SHALL name both entries T3 may show: Dusk, and Inbox for a pairing of an earlier version. The sentence SHALL stay until the next press, and SHALL NOT show when nothing is left. The server SHALL NOT end sessions of other clients.
+Disconnecting a machine SHALL stop a press on it that runs, and that press SHALL store nothing afterwards. The server SHALL end this device's own sessions in T3 with T3's command, also one that a pairing cut off by the disconnect had just made, and also the earlier ones when this device is paired again. T3 lets no session end itself and none end one on another machine, so for another machine the answer to a disconnect and Connections SHALL say in one sentence where in its T3 the person revokes Dusk. They SHALL say the same for this device when T3's command did not end the session in time. The sentence SHALL name the entries as T3 lists them: every one with the name the connection was made with, also after this computer got another name, and that of every other session it was given there that is not over, such as one a newer connection took the place of. What an earlier disconnect named it need not name again. A connection of an earlier version has no name, so there it SHALL say that Dusk can stand under Inbox or under the name of its link. The removal of Dusk SHALL name the entries by this computer's name, and say that older ones can have another. The sentence SHALL stay until the next press, and SHALL NOT show when nothing is left. The server SHALL NOT end sessions of other clients.
 
 #### Scenario: This device
 - **WHEN** the person disconnects this device
@@ -122,7 +201,15 @@ Disconnecting a machine SHALL stop a press on it that runs, and that press SHALL
 
 #### Scenario: Another machine
 - **WHEN** the person disconnects another machine, awake or asleep
-- **THEN** it leaves the list, and Connections says to open Settings, Sharing & access in T3 on that machine and to revoke Dusk there, or Inbox from an earlier version
+- **THEN** it leaves the list, and Connections says to open Settings, Sharing & access in T3 on that machine and to revoke every entry there that says `Dusk on Laptop`
+
+#### Scenario: Put right with a press
+- **WHEN** a connection of an earlier version could only be read, one press put it right, and the person disconnects the machine a day later
+- **THEN** Connections names both entries, and only the older one when the person had already revoked the newer one in T3
+
+#### Scenario: This computer got another name
+- **WHEN** Dusk connected Studio while this computer was called Laptop, it is called Workshop now, and the person disconnects Studio
+- **THEN** Connections says to revoke every entry that says `Dusk on Laptop`
 
 #### Scenario: Disconnect during a press
 - **WHEN** the person disconnects a machine while a press on it runs

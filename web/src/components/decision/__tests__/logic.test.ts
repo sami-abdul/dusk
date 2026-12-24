@@ -434,6 +434,25 @@ describe('stored drafts', () => {
     expect(parseStoredDraft(null, null)).toEqual(emptyDraft(null));
   });
 
+  it('restores the choices of a question only while it has the same words', () => {
+    const draft: DecisionDraft = { ...emptyDraft('msg_1'), rows: { 0: { choice: 'override', text: 'Blue' } }, note: 'Thanks', question: 'words' };
+    const stored = storedDraft(draft, [item('Pick a colour')]);
+    expect(parseStoredDraft(stored, 'msg_1', 'words')).toEqual(draft);
+    expect(parseStoredDraft(stored, 'msg_1', 'other words')).toEqual({ ...emptyDraft('msg_1'), note: 'Blue\nThanks', askChanged: 'text' });
+    // A closed card has no words to compare, and an older draft names none.
+    expect(parseStoredDraft(stored, 'msg_1')).toEqual(draft);
+    const { question: _, ...older } = draft;
+    expect(parseStoredDraft(storedDraft(older, []), 'msg_1', 'words')).toEqual(older);
+  });
+
+  it('keeps the mark that it may have reached the agent already, also for a choice alone', () => {
+    const chosen: DecisionDraft = { ...emptyDraft('msg_1'), rows: { 0: { choice: 'default', text: '' } }, askChanged: 'again' };
+    expect(parseStoredDraft(storedDraft(chosen, []), 'msg_1')).toEqual(chosen);
+    // For a newer ask it is an earlier reply, and a choice is for the ask it was made for.
+    expect(parseStoredDraft(storedDraft({ ...chosen, note: 'Thanks' }, []), 'msg_2')).toEqual({ ...emptyDraft('msg_2'), note: 'Thanks', askChanged: 'reply' });
+    expect(parseStoredDraft(storedDraft(chosen, []), 'msg_2')).toEqual(emptyDraft('msg_2'));
+  });
+
   describe('text typed for a question of an older ask', () => {
     const draftOf = (rows: DecisionDraft['rows'], note = ''): DecisionDraft => ({ ...emptyDraft('msg_1'), rows, note });
     const reopened = (draft: DecisionDraft, items: InboxCard['items']) => parseStoredDraft(storedDraft(draft, items), 'msg_2');

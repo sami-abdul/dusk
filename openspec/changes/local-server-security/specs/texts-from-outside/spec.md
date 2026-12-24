@@ -19,3 +19,55 @@ The page draws texts that other people and their agents wrote. An error in the d
 
 - **WHEN** a message holds lists in lists, quotes in quotes, tables, dividers and code as people and agents write them
 - **THEN** it is drawn as before
+
+### Requirement: One text never holds up the server
+
+The server reads texts that other people, their agents and linked machines wrote, and it answers nobody else while it reads. A message SHALL be shortened where it comes in: it keeps its first 10,000 and its last 13,500 characters, at most 200 blanks in a row and at most 8,192 characters of one word. A name, a title and the words of an alert SHALL keep as much as a person reads of them. A chat or a mail SHALL say when a part of it is missing. Each rule SHALL read what is kept in a time that grows no faster than the text, whatever it is made of, and SHALL read a question once, however many others it is compared with. An ordinary text SHALL stay word for word.
+
+#### Scenario: A message of several megabytes
+
+- **WHEN** an agent ends a message of several megabytes with a question
+- **THEN** its card shows the question, and the person can answer it
+- **AND** the other cards and pages go on meanwhile
+
+#### Scenario: A mail made of one character
+
+- **WHEN** a mail, a chat, a note or a name repeats one character or one mark thousands of times
+- **THEN** it is listed like any other, and the inbox is read as fast as before
+
+#### Scenario: A hundred open questions
+
+- **WHEN** a thread holds a hundred open questions, or a chat goes on for thousands of messages
+- **THEN** each question is still compared with the others, and is read once for that
+
+#### Scenario: An ordinary long message
+
+- **WHEN** a message has no more than 24,000 characters, and holds blanks and links as people write them
+- **THEN** every character of it stays
+
+### Requirement: One broken value costs only itself
+
+Dusk reads dates and numbers that other programs keep in their files. A date that no calendar has, a date more than a day ahead on something that already came, and a number that is too large to hold SHALL count as missing. The message, the chat or the note around it SHALL still be read, and so SHALL everything next to it.
+
+#### Scenario: A date in WhatsApp that no calendar has
+
+- **WHEN** one message or one chat in WhatsApp's file has such a date
+- **THEN** every chat that the person chose is still listed
+- **AND** a later message is still the newest of its chat
+- **AND** the chat goes by its own date, or by the newest date in it that can be read
+
+#### Scenario: No date in WhatsApp's file can be read
+
+- **WHEN** neither a chat nor a message in it has a date that can be read
+- **THEN** Dusk says that the chats cannot be read, and does not show an empty list
+
+#### Scenario: A mail without a time
+
+- **WHEN** the note on a shared mailbox gives one mail a time that is none
+- **THEN** that mail and the others of its conversation are still listed
+- **AND** it keeps its place between them, so a later answer closes it and an earlier one does not
+
+#### Scenario: A message dated years ahead
+
+- **WHEN** a conversation was stored with a time that is still to come
+- **THEN** the next message in it still comes in

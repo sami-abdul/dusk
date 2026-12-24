@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns';
 import { BlockList, connect, isIPv4, type LookupFunction, type Socket } from 'node:net';
 import { BRAND } from '@dusk/shared/brand';
+import { T3_ON_THE_WEB } from '@dusk/shared/types';
 import { tailscaleAddresses } from '../adapters/tailscale.js';
 import { HostError, pairingCredential, type PairRequest, type RouteKind } from './types.js';
 
@@ -116,7 +117,8 @@ export function safeLookup(kind: RouteKind): LookupFunction {
   };
 }
 
-const TAILSCALE_OFF = 'Tailscale is off on this device. Turn it on, then try again.';
+/** Tailscale does not run on this device, and the address is on it. */
+export const TAILSCALE_OFF = 'That address is on Tailscale, which does not run on this device. Turn it on or install it, then try again.';
 
 /**
  * A plain http connection to a Tailscale address. It is private only inside Tailscale: with
@@ -140,7 +142,7 @@ export function socketOptions(to: Target): { family: 4; lookup: LookupFunction; 
 }
 
 /** Where T3's hosted pairing page runs, for released and nightly builds. Its links name the machine in `host`. */
-const HOSTED_PAGES = ['https://app.t3.codes', 'https://nightly.app.t3.codes'];
+const HOSTED_PAGES = [T3_ON_THE_WEB, 'https://nightly.app.t3.codes'];
 
 /** The machine's address and the code in a pairing link T3 made, as T3's own pages read one. */
 function readLink(raw: string): { url: string; code: string } {

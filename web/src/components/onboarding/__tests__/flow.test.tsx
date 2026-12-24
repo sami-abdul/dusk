@@ -25,7 +25,7 @@ import { TidyingStep } from '../TidyingStep';
 import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
 import { useOnboardingController, type OnboardingController } from '../useOnboardingController';
 import { claudePick, codexPick, scanResult, setupMap, stateDto } from './fixtures';
-import { byAttr, byType, call, click, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted } from './harness';
+import { byAttr, byType, call, click, comeBack, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted } from './harness';
 
 const http = vi.fn<typeof fetch>();
 let win: ReturnType<typeof stubWindow>;
@@ -116,7 +116,7 @@ describe('the setup flow', () => {
   }
   /** A first run left on the screen that shows what came in. */
   const atWork = stateDto({ status: 'in_progress', currentStep: savedStep('workstreams') });
-  const agreedTo = (plan = codexPick, profile = 'env-A') => ({ maintenanceModel: plan, maintenanceConsent: { plan, profile } });
+  const agreedTo = (plan = codexPick, profile = 'env-A') => ({ maintenanceModel: plan, maintenanceConsent: { plan, profile, sorting: true as const } });
   const agreedState = (currentStep: number, plan = codexPick) =>
     stateDto({ status: 'in_progress', currentStep, preferences: { ...defaultOnboardingPreferences(), ...agreedTo(plan) } });
 
@@ -1343,6 +1343,9 @@ describe('when setup opens', () => {
     await call(ctl.finish, { outcome: 'closed', state: null });
     expect(ctl.mode).toBeNull();
     expect(win.history.replaceState).toHaveBeenCalledWith(null, '', '/inbox');
+    // The page then goes back to the entry that setup was opened on, which has the flag too.
+    win.listeners.get('popstate')!.forEach((heard) => heard({}));
+    expect(win.history.replaceState).toHaveBeenCalledTimes(2);
     expect(http).toHaveBeenCalledTimes(1);
   });
 
@@ -1380,6 +1383,47 @@ describe('when setup opens', () => {
     });
   });
 
+  describe('a skip that did not reach Dusk', () => {
+    const SKIP = 'POST /api/onboarding/complete';
+    let there: boolean;
+    beforeEach(async () => {
+      there = false;
+      const skipped = stateDto({ status: 'skipped', shouldAutoStart: false, mobile: { paired: false, nudgeDismissed: false, showPill: true } });
+      route({
+        'GET /api/health': () => reply({ ok: true }),
+        'GET /api/onboarding/state': () => reply({ ok: true, state: stateDto() }),
+        'POST /api/onboarding/reset': () => reply({ ok: true, state: stateDto() }),
+        [SKIP]: () => (there ? reply({ ok: true, state: skipped, applied: true, applyError: null }) : reply({ ok: false, error: 'Closing' }, 503)),
+      });
+      await mountController();
+      await settle();
+      await call(ctl.finish, { outcome: 'skipped', state: null });
+      await settle();
+    });
+
+    it('shuts setup all the same, and is sent again once Dusk is back, until it arrives', async () => {
+      expect(ctl.mode).toBeNull();
+      expect(ctl.showPill).toBe(false);
+      await comeBack();
+      expect(sent(SKIP)).toHaveLength(2);
+      there = true;
+      await comeBack();
+      expect(sent(SKIP)).toEqual([{ skipped: true }, { skipped: true }, { skipped: true }]);
+      expect(ctl.showPill).toBe(true);
+      await comeBack();
+      expect(sent(SKIP)).toHaveLength(3);
+    });
+
+    it('is not sent any more once the person started setup again', async () => {
+      there = true;
+      await call(ctl.restart);
+      await settle();
+      await comeBack();
+      expect(sent(SKIP)).toHaveLength(1);
+      expect(ctl.mode).toBe('first-run');
+    });
+  });
+
   it('hides the mobile reminder at once and restores it if saving fails', async () => {
     const withPill = stateDto({ shouldAutoStart: false, mobile: { paired: false, nudgeDismissed: false, showPill: true } });
     route({
@@ -1414,13 +1458,14 @@ describe('when setup opens', () => {
     });
     await mountController();
     await settle();
-    expect(ctl.mode).toBeNull();
+    expect(ctl).toMatchObject({ mode: null, fromSettings: false });
     await call(ctl.openPreview);
-    expect(ctl.mode).toBe('preview');
+    expect(ctl).toMatchObject({ mode: 'preview', fromSettings: true });
     await call(ctl.finish, { outcome: 'closed', state: null });
+    expect(ctl).toMatchObject({ mode: null, fromSettings: false });
     await call(ctl.restart);
     expect(sent('POST /api/onboarding/reset')).toEqual([{}]);
-    expect(ctl.mode).toBe('first-run');
+    expect(ctl).toMatchObject({ mode: 'first-run', fromSettings: true });
     expect(ctl.state).toEqual(fresh);
   });
 });

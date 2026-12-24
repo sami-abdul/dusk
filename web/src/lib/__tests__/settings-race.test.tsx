@@ -27,7 +27,7 @@ const snapshot: DashboardSnapshot = {
   voiceStatus: { available: false, model: '' },
 };
 const initial: AutomationSettingsState = {
-  enabled: true, intervalMinutes: 30, provider: '', model: '', effort: null, updatedAt: null, providerNote: null, suggestedPlan: null, profile: 'local',
+  enabled: true, intervalMinutes: 30, provider: '', model: '', effort: null, updatedAt: null, providerNote: null, suggestedPlan: null, profile: 'local', sorting: false,
   tasks: ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health'].map((id) => ({
     id, label: id, enabled: true, description: 'What it does', lastStatus: 'idle',
     lastRunAt: null, lastSummary: null, lastError: null, lastDurationMs: null,
@@ -217,11 +217,42 @@ describe('settings request order', () => {
 
   it.each(['all', 'single'])('names what ran and leaves the result to say what came of it (%s)', async (which) => {
     await mount();
-    const nothing = { ...run, summary: 'Tidying is off, so no summary was written.' };
+    const nothing = { ...run, summary: 'No old asks to clear.' };
     http.mockResolvedValueOnce(Response.json({ ...ran, runs: [nothing], run: nothing, summary: nothing.summary }));
     if (which === 'all') await press('data-run-all-automation', true);
     else await press('data-run-task', run.taskId);
     expect(toast.success).toHaveBeenCalledWith(which === 'all' ? 'Tidying' : 'reconcile_cards', { description: nothing.summary });
+  });
+
+  it('says on the row of a part that can do nothing what it waits for, and nothing of its runs', async () => {
+    const waitsFor = 'Pick a plan to get summaries.';
+    const tasks = initial.tasks.map((task) => (task.id !== run.taskId ? task
+      : { ...task, waitsFor, lastStatus: 'error' as const, lastRunAt: snapshot.syncedAt, lastSummary: 'Wrote 2 summaries.', lastError: 'It stopped.' }));
+    await mount(Response.json({ settings: { ...initial, tasks } }));
+    const row = () => markup().split('data-automation-task="').find((part) => part.startsWith(run.taskId))!;
+    expect(row()).toContain(waitsFor);
+    expect(row()).not.toMatch(/Failed|Last run|Wrote 2|It stopped|Run now|urgent-edge/);
+    expect(row()).toContain(`task:${run.taskId}`);
+    expect(markup().match(/Run now/g)).toHaveLength(2);
+    // Switched off by the person, it waits for nothing.
+    http.mockResolvedValueOnce(Response.json(saved({ ...initial, tasks: tasks.map((task) => ({ ...task, enabled: task.id !== run.taskId })) })));
+    await press('dataAttr', `task:${run.taskId}`);
+    expect(row()).not.toMatch(/Pick a plan|Failed|Run now/);
+  });
+
+  it.each(['all', 'single'])('says what a part waits for that an older window started (%s)', async (which) => {
+    const info = vi.spyOn(toast, 'info').mockReturnValue('info');
+    await mount();
+    const waitsFor = 'Pick a plan to get summaries.';
+    const settings = { ...initial, tasks: initial.tasks.map((task) => (task.id === run.taskId ? { ...task, waitsFor } : task)) };
+    const waited = { ...run, status: 'skipped', summary: waitsFor };
+    const runs = which === 'all' ? [] : [waited];
+    http.mockResolvedValueOnce(Response.json({ ok: true, settings, runs, run: runs[0], summary: waitsFor, snapshot }));
+    if (which === 'all') await press('data-run-all-automation', true);
+    else await press('data-run-task', run.taskId);
+    expect(info).toHaveBeenCalledWith(which === 'all' ? 'Tidying' : 'reconcile_cards', { description: waitsFor });
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(control('data-run-task', run.taskId)).toBeUndefined();
   });
 
   it('refreshes a task still marked running without interrupting a newer save', async () => {

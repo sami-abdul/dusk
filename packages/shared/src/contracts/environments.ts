@@ -35,7 +35,7 @@ export type RouteMode = (typeof ROUTE_MODES)[number];
 export const MACHINE_KINDS = ['desktop', 'server', 'cloud'] as const;
 export type MachineKind = (typeof MACHINE_KINDS)[number];
 
-/** Where a thread opens: the T3 desktop app or T3 on the web. */
+/** Where a thread opens: in T3's app or on T3's own page, whichever is there, or on T3's page on the web. */
 export const LINK_OUT_TARGETS = ['app', 'web'] as const;
 export type LinkOutTarget = (typeof LINK_OUT_TARGETS)[number];
 
@@ -128,6 +128,10 @@ export interface MachineConnection {
   state: MachineState;
   /** The route in use, or null while none is. */
   route: RouteKind | null;
+  /** The routes that answer too and take over when the one in use stops, best first. Missing when none does. */
+  reserve?: RouteKind[];
+  /** The better route it switches to by itself, once that answers steadily. It may answer already. Missing when none is better. */
+  better?: RouteKind;
   /** Why it is not connected, or what is missing, in words the person can act on. Null when nothing is. */
   reason: string | null;
   /**
@@ -190,7 +194,30 @@ export interface MachineHealth extends Pick<MachineConnection, 'state' | 'route'
 export const T3_LINK_STATES = ['connected', 'connecting', 'offline', 'missing'] as const;
 export type T3LinkState = (typeof T3_LINK_STATES)[number];
 
-/** How T3 stands, for Health, its badge and the strip over the other pages. */
+/** T3's page on the web. It leads on to T3's app, and shows a thread itself where the browser is connected to its machine there. */
+export const T3_ON_THE_WEB = 'https://app.t3.codes';
+
+/** Where the threads of one machine open in a browser. */
+export interface ThreadPages {
+  /** What the person chose in Connections. */
+  linkOut: LinkOutTarget;
+  /** The addresses of this machine's own T3 page, the one in use first. None while it has not answered for a minute or more. */
+  pages: RouteHint[];
+  /** T3 on this computer links to the machine and reached it when it looked last, so its page shows the machine's threads too. */
+  linked: boolean;
+}
+
+/** What a page has to know to open a thread in T3, on this computer or on another. */
+export interface OpenInT3 {
+  /** T3's own ID of the T3 on this computer. */
+  here: string;
+  /** T3's desktop app is installed on this computer and takes links to threads. */
+  app: boolean;
+  /** By the ID of the machine. The T3 on this computer is always one of them. */
+  machines: Record<string, ThreadPages>;
+}
+
+/** How T3 stands, for Health, its badge and the strip over the other pages, and how a thread opens there. */
 export interface T3Health {
   /**
    * `connected` while a machine answers, or while this computer's T3 is read through its history.
@@ -202,6 +229,8 @@ export interface T3Health {
   otherProfile: boolean;
   /** This computer first, then the others by name. */
   machines: MachineHealth[];
+  /** Missing in a state from a server that did not say it yet. */
+  openIn?: OpenInT3;
 }
 
 export interface EnvironmentLink {
@@ -268,9 +297,13 @@ export interface EnvironmentSource {
   /** The environment is unreachable, so the card may be out of date and takes no reply. */
   stale: boolean;
   linkOut: LinkOutTarget;
+  /** This computer's own T3, so the files an agent names are on this computer. */
+  thisDevice?: boolean;
   threadId?: string;
   /** The assistant message, runtime request or failed run the card answers. */
   askId?: string;
+  /** For a very long question, of which the card has only the start and the end: a hash of all its words. */
+  textHash?: string;
   /**
    * For a failed run, T3's ID of that run. Until the agent's own report on it arrives, its card has the
    * ID `<thread>/failed:<run>`, and the run's one alert may link to that.

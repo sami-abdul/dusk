@@ -2,9 +2,12 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CardDetail } from '@/components/inbox/CardDetail';
+import { ThreadRows } from '@/components/inbox/PhoneCardHead';
 import { waitsBelow } from '@/components/inbox/WaitsBelow';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
+import { pages, t3State } from '@/lib/__tests__/t3-state';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { T3State } from '@/lib/open-in-t3';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
 const question = (ask: string) => ({ ask, defaultAction: 'Use the first one', hasDefault: true, reversible: true, deadlinePkt: null });
@@ -31,10 +34,11 @@ const snapshot = (cards: InboxCard[]) =>
     voiceStatus: { available: false, model: 'none' },
   }) as unknown as DashboardSnapshot;
 
-const screen = (phone: boolean) => {
+const screen = (phone: boolean, hostname = '127.0.0.1') => {
   const entries = new Map<string, string>();
   vi.stubGlobal('window', {
     HTMLIFrameElement: class {},
+    location: { hostname },
     innerHeight: 844,
     matchMedia: (query: string) => ({ matches: phone && query === PHONE_QUERY, addEventListener() {}, removeEventListener() {} }),
     addEventListener() {},
@@ -43,15 +47,15 @@ const screen = (phone: boolean) => {
   });
 };
 
-const html = (c: InboxCard, extra: Record<string, unknown> = {}) =>
+const html = (c: InboxCard, extra: Record<string, unknown> = {}, t3 = t3State()) =>
   renderToStaticMarkup(
-    <FluidProvider>
+    <T3State.Provider value={t3}><FluidProvider>
       {(
         <CardDetail card={c} snapshot={snapshot([c])} nowMs={Date.parse('2026-12-20T03:00:00.000Z')} workspaceLabel="Alpha"
           threadCount={3} threadFilterActive={false} onToggleThreadFilter={vi.fn()} keysEnabled={false} onSnapshot={vi.fn()}
           onOpenHealth={vi.fn()} onBack={vi.fn()} {...extra} />
       ) as ReactNode}
-    </FluidProvider>
+    </FluidProvider></T3State.Provider>
   );
 
 const nudges = {
@@ -125,6 +129,40 @@ describe('a card on a computer', () => {
     expect(page).not.toContain('aria-label="More"');
     const other = html(draft);
     expect(other.indexOf('data-draft-confirm')).toBeGreaterThan(other.indexOf('data-detail-dock'));
+  });
+});
+
+describe('the way from a card to its thread', () => {
+  const context = (page: string) => page.match(/data-card-context.*?<\/p>/s)?.[0].replace(/<[^>]*>/g, '');
+
+  it('leads to T3\'s own page in a tab of its own, so the page with the card stays', () => {
+    screen(false);
+    const page = html(card());
+    const link = page.match(/<a [^>]*aria-label="Open in T3"[^>]*>/)?.[0];
+    for (const part of ['href="http://127.0.0.1:3773/threads/laptop/th-1"', 'target="_blank"', 'rel="noopener noreferrer"']) expect(link).toContain(part);
+    expect(page).not.toContain('In T3 on');
+  });
+
+  it('names T3\'s app and T3 in the browser on a phone or a tablet that reaches both', () => {
+    screen(false, 'laptop.example.ts.net');
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)', maxTouchPoints: 5 });
+    const page = html(card());
+    expect(page.match(/<a [^>]*aria-label="Open in T3&#x27;s app"[^>]*>/)?.[0]).toContain('href="https://app.t3.codes/threads/laptop/th-1"');
+    expect(page.match(/<a [^>]*aria-label="Open T3 in the browser"[^>]*>/)?.[0]).toContain('href="https://laptop.example.ts.net/threads/laptop/th-1"');
+    const rows = (inBrowser: { href: string } | null) => renderToStaticMarkup(<ThreadRows link={{ href: '#app' }} inBrowser={inBrowser} onPick={vi.fn()} />).replace(/<svg.*?<\/svg>/g, '');
+    expect(rows(null)).toMatch(/^<a href="#app"[^>]*>Open in T3<\/a>$/);
+    expect(rows({ href: '#browser' })).toMatch(/^<a href="#app"[^>]*>Open in T3&#x27;s app<\/a><a href="#browser"[^>]*>Open T3 in the browser<\/a>$/);
+  });
+
+  it('is not there when nothing would open the thread, and the card says where it is', () => {
+    const away = t3State({ machines: { laptop: pages(), studio: pages() } });
+    for (const phone of [false, true]) {
+      screen(phone);
+      expect(html(card(), {}, away)).not.toContain('Open in T3');
+      expect(context(html(card(), {}, away))).toContain('In T3 on this computer');
+      expect(context(html(card({ threadLink: 't3-thread://v2/studio/th-1' }), {}, away))).toContain('In T3 on Studio');
+      expect(context(html(card({ threadLink: null }), {}, away))).not.toContain('In T3');
+    }
   });
 });
 

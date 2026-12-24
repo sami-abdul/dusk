@@ -318,7 +318,7 @@ describe('Authenticated RPC and environment routes', () => {
     for (const url of ['http://169.254.169.254', 'http://127.0.0.1:1700', 'http://user:pw@localhost']) {
       expect((await call('POST', '/pair', { ...data, url })).status).toBe(400);
     }
-    expect((await call('POST', '/pair', { ...data, url: host.origin, environmentId: 'another' })).status).toBe(409);
+    expect((await call('POST', '/pair', { ...data, url: host.origin, environmentId: 'another' })).status).toBe(400);
     expect((await call('POST', '/pair', { ...data, url: host.origin, code: randomUUID() })).status).toBe(403);
     expect((await app.inject({ method: 'POST', url: '/api/environments/pair', headers: { origin: 'https://example.invalid' }, payload: data })).statusCode).toBe(403);
     expect((await call('GET')).body.environments).toEqual([]);
@@ -2551,7 +2551,9 @@ describe('Rule 2: the history reader never fails a pairing', () => {
         // A new install: nothing pairs on its own, so the operator's pairing is the only one.
         const { call, machines } = await boot(path.join(t3.root, 'new.sqlite'), t3, { t3EnvironmentId: host.id });
         const started = Date.now();
-        const res = await call('POST', '/pair', mode === 'local' ? { mode: 'local' } : { mode: 'direct', url: host.origin, code: host.code });
+        // T3's command works here, so a link is taken for this device's own row alone.
+        const res = await call('POST', '/pair', mode === 'local' ? { mode: 'local' }
+          : { mode: 'direct', url: host.origin, code: host.code, environmentId: host.id });
         expect(res.status).toBe(200);
         expect(Date.now() - started).toBeLessThan(PAIRING_MS);
         expect(await machines()).toMatchObject([{ id: host.id, localFallback: name === 'reads', routes: [{ kind: 'local', mode: 'rpc' }] }]);
@@ -2616,10 +2618,6 @@ describe('Rule 4: an action goes to the card\'s own machine or it is refused', (
     const settle = await app.inject({ method: 'POST', url: '/api/threads/' + row.id + '/settle' });
     expect(settle.statusCode).toBe(403);
     expect(settle.json()).toMatchObject({ error: T3_FOLDER_ACTION, requiresT3Action: true });
-    const answer = await app.inject({ method: 'POST', url: '/api/threads/' + row.id + '/requests/request-1/respond',
-      payload: { answers: { colour: 'blue' }, expectedQuestionsHash: 'a'.repeat(64) } });
-    expect(answer.statusCode).toBe(503);
-    expect(answer.json()).toMatchObject({ error: T3_FOLDER_ACTION, requiresT3Action: true });
     expect(existsSync(calls)).toBe(false);
   });
 });
@@ -3113,7 +3111,7 @@ describe('How T3 stands, for Health', () => {
     writeFileSync(path.join(t3.dir, 'server-runtime.json'), JSON.stringify({ port: (silent.address() as AddressInfo).port }));
     const { sync } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
     const before = sync.buildSnapshot();
-    expect(before.t3).toEqual({ state: 'connecting', otherProfile: false, machines: [] });
+    expect(before.t3).toMatchObject({ state: 'connecting', otherProfile: false, machines: [] });
     expect(before.counts.healthIssues).toBe(0);
     const told: string[] = [];
     cleanup.push(sync.subscribe(() => { told.push(sync.buildSnapshot().t3!.state); }));
@@ -3127,7 +3125,9 @@ describe('How T3 stands, for Health', () => {
       t3EnvironmentId: 'local', t3DataDir: temporary(), t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     } });
     cleanup.push(async () => { await app.close(); });
-    await vi.waitFor(() => expect(sync.buildSnapshot().t3).toEqual({ state: 'missing', otherProfile: false, machines: [] }));
+    await vi.waitFor(() => expect(sync.buildSnapshot().t3).toMatchObject({
+      state: 'missing', otherProfile: false, machines: [], openIn: { here: 'local', machines: { local: { pages: [], linked: false } } },
+    }));
   });
 
   it('names a machine with its state, and calls this computer\'s T3 a fault once it was gone for a minute', async () => {
@@ -3136,7 +3136,8 @@ describe('How T3 stands, for Health', () => {
     const t3 = () => f.sync.buildSnapshot().t3!;
     const issues = () => f.sync.buildSnapshot().counts.healthIssues;
     const row = { id: f.host.id, name: f.host.id, kind: 'desktop', thisDevice: true };
-    expect(t3()).toEqual({
+    const { openIn: _, ...stands } = t3();
+    expect(stands).toEqual({
       state: 'connected', otherProfile: false, machines: [{ ...row, state: 'connected', route: 'local', reason: null, silent: false, lastSuccessAt: null }],
     });
     const before = issues();

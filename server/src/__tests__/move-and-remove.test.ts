@@ -2,6 +2,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it as test, type TestContext } from 'vitest';
+import { BRAND } from '@dusk/shared/brand';
+import { clientName } from '../this-computer.js';
 import { line, SmallProduct, until } from './fixtures/small-product.js';
 
 /** These start real programs and wait for them, so they run side by side and each gets a minute. */
@@ -252,6 +254,9 @@ describe('Removing', () => {
     const said = await product.works(folder, 'remove', '--yes');
     expect(said).toContain(`These files did not come with Small and are still in ${folder}:\n  dist\n  ${own.slice(1).join('\n  ')}\n`);
     expect(said).toContain(`\n  The packages it fetched, which your own projects share if you use pnpm: ${store}\n`);
+    // T3 lists the server under the name it gives itself, which is this one.
+    expect(said).toContain(`every entry that says ${clientName().replace(BRAND.name, 'Small')} under Settings, Sharing & access\n` +
+      '    An older one can say another name this computer had, or only Small, Inbox or t3 pair.\n');
     const copy = fs.readdirSync(product.home).find((name) => name.startsWith('small-copy-'))!;
     expect(files(product.home).filter((name) => !name.startsWith(`${copy}/`))).toEqual(own.map((name) => `my copy/${name}`));
     expect(await product.answers()).toBe(false);
@@ -336,8 +341,9 @@ describe('Removing', () => {
     const product = await begin(t, 'Linux');
     const folder = product.get('archive');
     await product.works(folder, 'install', '--yes');
-    await product.works(folder, 'keep-running', 'uninstall');
-    await product.works(folder, 'start-over', '--yes');
+    await product.works(folder, 'keep-running', 'stop');
+    expect(await product.works(folder, 'start-over', '--yes')).toContain(
+      `Start it with: ${line(folder, 'start.sh')}\nTo start it whenever you log in, run: ${line(folder, 'keep-running.sh start')}\n`);
     const [old] = copies(folder) as [string];
     // Another copy, under a login service with a name of its own.
     const other = product.get('git');
@@ -445,10 +451,20 @@ describe('The address for other devices', () => {
   });
 
   it('is kept for the next start when nothing runs', async (t) => {
-    const product = await begin(t);
+    const product = await begin(t, 'Linux');
     const folder = product.get('git');
-    await product.works(folder, 'install', '--yes');
-    expect(await product.works(folder, 'address', 'https://laptop.example.ts.net')).toContain(`Start it with: ${line(folder, 'start.sh')}\n`);
+    await product.works(folder, 'install', '--yes', '--no-service');
+    const howToStart = async () => (await product.works(folder, 'address', 'https://laptop.example.ts.net')).split('as soon as it runs. ')[1];
+    const here = `Start it with: ${line(folder, 'start.sh')}\n`;
+    const atLogin = (words: string) => `${here}To start it whenever you log in, run: ${line(folder, words)}\n`;
+    expect(await howToStart()).toBe(atLogin('keep-running.sh start'));
     expect(read(product.home, SETTINGS)).toContain('"tailscaleUrl": "https://laptop.example.ts.net"');
+    // A second login service would want the same inbox, so it names the one that is there.
+    await product.works(folder, 'keep-running', 'start', '--name', 'mine');
+    execFileSync(path.join(product.dir, 'bin/systemctl'), ['--user', 'stop', 'mine.service'], { env: product.env });
+    expect(await howToStart()).toBe(atLogin('keep-running.sh start --name mine'));
+    const unit = path.join(product.home, '.config/systemd/user/mine.service');
+    fs.writeFileSync(unit, read(unit).replace('Written by scripts/keep-running.sh', 'Made by hand'));
+    expect(await howToStart()).toBe(here);
   });
 });

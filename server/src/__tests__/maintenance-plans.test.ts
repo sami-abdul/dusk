@@ -51,7 +51,7 @@ function setup(t3: () => T3ProviderLimits[] | null, store = new Store(':memory:'
     getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')] }),
     t3Limits: async () => t3(),
     listSubscriptions: () => [],
-    canRun: () => true,
+    problem: () => null,
     t3TtlMs: 0,
   });
   const automation = new AutomationService(store, config(), () => ({}) as never, planner);
@@ -175,7 +175,7 @@ describe('tidying plan at run time', () => {
     const store = new Store(':memory:');
     const planner = new MaintenancePlanner({
       getCatalog: async () => ({ live: true, providers: names.map((name) => ({ ...entry(name, 'codex', 'gpt-mini'), displayName: name })) }),
-      t3Limits: async () => names.map((name) => limits(name, 100)), listSubscriptions: () => [], canRun: () => true, t3TtlMs: 0,
+      t3Limits: async () => names.map((name) => limits(name, 100)), listSubscriptions: () => [], problem: () => null, t3TtlMs: 0,
     });
     await new AutomationService(store, config(), () => ({}) as never, planner).choosePlan();
     for (const name of names) expect(store.getCardById(PLAN_CARD_ID)?.summary).toContain(`${name} is out of room`);
@@ -249,6 +249,61 @@ describe('tidying plan at run time', () => {
     expect(store.getCardById(PLAN_CARD_ID)?.summary).toBe('None of your plans can tidy right now.');
   });
 
+  it('says of the summaries what they wait for, and keeps no record of a run that could do nothing', async () => {
+    let state = [limits('claude-main', 40), limits('codex-main', 100)];
+    const { automation } = setup(() => state);
+    const summaries = () => automation.settings.tasks.find(({ id }) => id === 'summarize_comms')!;
+    const ids = (records: readonly { taskId: string }[]) => records.map(({ taskId }) => taskId);
+    const others = ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health'];
+    const doesNothing = async (waitsFor: string) => {
+      expect(summaries()).toMatchObject({ waitsFor, lastStatus: 'idle', lastRunAt: null, lastSummary: null });
+      const all = await automation.run();
+      expect(ids(all.runs)).toEqual(others);
+      expect(all.summary).not.toContain('summaries');
+      // As an older window asks, whose row still has the button.
+      expect(await automation.run('summarize_comms')).toMatchObject({ ok: true, summary: waitsFor, run: { status: 'skipped', summary: waitsFor } });
+      expect(ids(automation.settings.recentRuns)).not.toContain('summarize_comms');
+      for (const { waitsFor: none, id } of automation.settings.tasks) if (id !== 'summarize_comms') expect(none).toBeUndefined();
+    };
+    await doesNothing('Pick a plan to get summaries.');
+    // With nothing else to do either, that is what a run says.
+    automation.update({ tasks: Object.fromEntries(others.map((id) => [id, false])) });
+    expect(await automation.run()).toMatchObject({ ok: true, runs: [], summary: 'Pick a plan to get summaries.' });
+    automation.update({ tasks: Object.fromEntries(others.map((id) => [id, true])) });
+
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
+    automation.update({ enabled: false });
+    await doesNothing('Turn tidying on to get summaries.');
+    automation.update({ enabled: true });
+    state = [limits('claude-main', 100), limits('codex-main', 100)];
+    await automation.choosePlan();
+    await doesNothing('None of your plans can write summaries right now.');
+
+    // The next run finds that a plan has room again.
+    state = [limits('claude-main', 40)];
+    expect(ids((await automation.run()).runs)).toEqual([...others, 'summarize_comms']);
+    expect(summaries()).toMatchObject({ lastStatus: 'ok', lastRunAt: expect.any(String) });
+    expect(summaries().waitsFor).toBeUndefined();
+    expect(automation.settings.recentRuns[0].taskId).toBe('summarize_comms');
+  });
+
+  it('forgets what an earlier version kept of summaries that had only waited', () => {
+    const { store } = setup(() => null);
+    const saved = JSON.parse(store.getMeta('automation_settings')!);
+    const ran = { lastRunAt: '2026-12-23T08:00:00.000Z', lastStatus: 'ok', lastDurationMs: 3 };
+    for (const waited of ['Pick a plan to get summaries.', 'Tidying is off, so no summary was written.']) {
+      store.setMeta('automation_settings', JSON.stringify({
+        ...saved, tasks: saved.tasks.map((task: { id: string }) =>
+          ({ ...task, ...ran, enabled: false, lastSummary: task.id === 'summarize_comms' ? waited : 'No old asks to clear.' })),
+        recentRuns: [{ id: 'waited', taskId: 'summarize_comms', summary: waited }, { id: 'ran', taskId: 'reconcile_cards', summary: 'No old asks to clear.' }],
+      }));
+      const { tasks, recentRuns } = setup(() => null, store).automation.settings;
+      expect(tasks.at(-1)).toMatchObject({ id: 'summarize_comms', enabled: false, lastStatus: 'idle', lastRunAt: null, lastSummary: null, lastDurationMs: null });
+      expect(tasks[0]).toMatchObject({ ...ran, lastSummary: 'No old asks to clear.' });
+      expect(recentRuns.map(({ id }) => id)).toEqual(['ran']);
+    }
+  });
+
   it('says in today\'s words why an earlier version\'s run failed, and passes over what is no run', () => {
     const { store } = setup(() => null);
     const said = [
@@ -301,7 +356,7 @@ describe('tidying plan at run time', () => {
       },
       t3Limits: async () => [limits('claude-main', 70), limits('codex-main', 20)],
       listSubscriptions: () => [],
-      canRun: () => true,
+      problem: () => null,
       t3TtlMs: 0,
     });
     const automation = new AutomationService(store, config(), () => ({}) as never, planner);
@@ -339,7 +394,7 @@ describe('the list of plans setup and Settings show', () => {
     const planner = new MaintenancePlanner({
       getCatalog: async (fresh) => { catalogReads.push(fresh); return { live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }; },
       t3Limits: async () => [limits('claude-main', 30, signedIn ? {} : { auth: 'unauthenticated' })],
-      listSubscriptions: () => [], canRun: () => true, now: () => now,
+      listSubscriptions: () => [], problem: () => null, now: () => now,
     });
     const note = async (fresh: boolean) => (await planner.candidates({ fresh })).candidates[0].quota.note;
     expect(await note(false)).toBe('Signed out in T3');
@@ -358,7 +413,7 @@ describe('the list of plans setup and Settings show', () => {
     const planner = new MaintenancePlanner({
       getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
       t3Limits: async () => answers ? [limits('claude-main', 30)] : null,
-      listSubscriptions: () => [], canRun: () => true, now: () => now,
+      listSubscriptions: () => [], problem: () => null, now: () => now,
     });
     const room = async () => (await planner.candidates({ fresh: true })).candidates[0].quota.headroomPct;
     expect(await room()).toBe(70);
@@ -386,7 +441,7 @@ function planOf(driver: string, models: string[], used: Record<string, number> =
     const id = name.replace('*', '');
     return { id, label: id, options, ...(id === name ? {} : { isDefault: true as const }) };
   }) }];
-  return buildMaintenanceCandidates({ providers, t3, subscriptions: [], canRun: () => true, inUse, now: TEN })[0];
+  return buildMaintenanceCandidates({ providers, t3, subscriptions: [], problem: () => null, inUse, now: TEN }).candidates[0];
 }
 const CLAUDE = ['claude-fable-5-2', 'claude-opus-5-6*', 'claude-sonnet-5-6', 'claude-haiku-5-5'];
 
@@ -465,7 +520,7 @@ describe('the room of the model tidying would run', () => {
       getCatalog: async () => ({ live: true, providers: [
         { ...entry('claude-main', 'claudeAgent', ''), models: ['claude-fable-5-2', 'claude-opus-5-6'].map((id) => ({ id, label: id, options: [] })) },
         entry('codex-main', 'codex', 'gpt-6.3-astra')] }),
-      t3Limits: async () => said(), listSubscriptions: () => [], canRun: () => true, t3TtlMs: 0,
+      t3Limits: async () => said(), listSubscriptions: () => [], problem: () => null, t3TtlMs: 0,
     });
     const store = new Store(':memory:');
     const automation = new AutomationService(store, config(), () => ({}) as never, planner);
@@ -508,7 +563,7 @@ describe('the plans Health shows', () => {
         limits('cursor-main', null, { driver: 'cursor' }), limits('claude-main', 70), limits('codex-main', 5),
         limits('off-main', 5, { enabled: false }),
       ],
-      listSubscriptions: () => [], canRun: () => true,
+      listSubscriptions: () => [], problem: () => null,
     });
     const { plans, live } = await planner.plans();
     expect(live).toBe(true);
@@ -523,7 +578,7 @@ describe('the plans Health shows', () => {
     const note = async (driver: string) => {
       const planner = new MaintenancePlanner({
         getCatalog: async () => ({ live: true, providers: [entry('agent', driver, 'any')] }),
-        t3Limits: async () => [limits('agent', null, { driver, limits: null })], listSubscriptions: () => [], canRun: () => true,
+        t3Limits: async () => [limits('agent', null, { driver, limits: null })], listSubscriptions: () => [], problem: () => null,
       });
       return (await planner.plans()).plans[0].quota.note;
     };
@@ -549,7 +604,7 @@ describe('the plans Health shows', () => {
         ...saidOf('claudeAgent', { seven_day: 45, seven_day_fable: 100 }, 'claude-main'),
         ...saidOf('cursor', { autoPercentUsed: 100, apiPercentUsed: 100 }, 'cursor-main'),
       ],
-      listSubscriptions: () => [], canRun: () => true, now: () => at,
+      listSubscriptions: () => [], problem: () => null, now: () => at,
     });
     let at = TEN;
     const rooms = async () => (await planner.plans()).plans.map(({ quota }) => [quota.headroomPct, quota.exhausted, quota.someLess]);
@@ -564,7 +619,7 @@ describe('the plans Health shows', () => {
     const ask = vi.fn(async () => [limits('claude-main', 10)]);
     const planner = new MaintenancePlanner({
       getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
-      t3Limits: ask, t3Sent: () => sent, listSubscriptions: () => [], canRun: () => true,
+      t3Limits: ask, t3Sent: () => sent, listSubscriptions: () => [], problem: () => null,
     });
     const room = async (fresh = false) => (await planner.plans({ fresh })).plans[0].quota.headroomPct;
     expect(await room()).toBe(30);
@@ -587,7 +642,7 @@ describe('the plans Health shows', () => {
   it('gives no plans for a T3 of another profile, and says when T3 did not answer', async () => {
     const deps = {
       getCatalog: async () => ({ live: false, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
-      t3Limits: async () => null, listSubscriptions: () => [], canRun: () => true,
+      t3Limits: async () => null, listSubscriptions: () => [], problem: () => null,
     };
     expect(await new MaintenancePlanner(deps).plans()).toMatchObject({ live: false, plans: [{ providerInstanceId: 'claude-main' }] });
     expect(await new MaintenancePlanner({ ...deps, profileProblem: () => 'another profile' }).plans()).toEqual({ plans: [], live: false });
@@ -613,8 +668,9 @@ describe('the plans Health shows', () => {
 
 describe('the plan picked for tidying, on Health', () => {
   const picked = { enabled: true, intervalMinutes: 15, provider: 'claude-main', model: 'small-haiku', tasks: [{ enabled: true }] as AutomationTaskConfig[] };
-  const fault = (t3: T3ProviderLimits[] | null, { settings = {}, canRun = () => true }: { settings?: Partial<typeof picked>; canRun?: () => boolean } = {}) =>
-    tidyingFault({ settings: { ...picked, ...settings }, t3, subscriptions: [], canRun, now: TEN });
+  const cannot = { reason: 'It cannot.', advice: null };
+  const fault = (t3: T3ProviderLimits[] | null, { settings = {}, problem = null }: { settings?: Partial<typeof picked>; problem?: typeof cannot | null } = {}) =>
+    tidyingFault({ settings: { ...picked, ...settings }, t3, subscriptions: [], problem: () => problem, now: TEN });
   const full = limits('claude-main', 100, { displayName: 'Work' });
   const codex = (extra: Partial<T3ProviderLimits> = {}) => limits('codex-main', 20, { driver: 'codex', ...extra });
 
@@ -643,7 +699,7 @@ describe('the plan picked for tidying, on Health', () => {
   it('is covered only by a plan that tidying can run on now', () => {
     expect(fault([full, codex({ auth: 'unauthenticated' })])).toMatchObject({ covered: false });
     expect(fault([full, limits('cursor-main', 20, { driver: 'cursor' })])).toMatchObject({ covered: false });
-    expect(fault([full, codex()], { canRun: () => false })).toMatchObject({ covered: false });
+    expect(fault([full, codex()], { problem: cannot })).toMatchObject({ covered: false });
   });
 
   it('is no fault while it can run, while T3 is not there to say, or while nothing runs on a schedule', () => {
@@ -660,7 +716,7 @@ describe('the plan picked for tidying, on Health', () => {
   it('is worked out again only once T3 or the person changed something, because every state for a page asks', () => {
     let t3 = [full, codex()];
     const planner = new MaintenancePlanner({
-      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], canRun: () => true,
+      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], problem: () => null,
     });
     const automation = new AutomationService(new Store(':memory:'), config(), () => {}, planner);
     automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
@@ -677,11 +733,27 @@ describe('the plan picked for tidying, on Health', () => {
     expect(now()).toBeNull();
   });
 
+  it('is looked at again after a minute, since what keeps another plan from starting is on the disk', () => {
+    let at = TEN;
+    let problem: typeof cannot | null = null;
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], problem: () => problem, now: () => at,
+    });
+    const t3 = [full, codex()];
+    const now = () => planner.fault({ settings: picked, changes: 0 }, []);
+    expect(now()).toMatchObject({ covered: true });
+    problem = cannot;
+    at += 59_000;
+    expect(now()).toMatchObject({ covered: true });
+    at += 1000;
+    expect(now()).toMatchObject({ covered: false });
+  });
+
   it('ends by itself once the limit has reset, before T3 says so', () => {
     let at = TEN;
     const t3 = saidOf('claudeAgent', { seven_day: 100 }, 'claude-main');
     const planner = new MaintenancePlanner({
-      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], canRun: () => true, now: () => at,
+      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], problem: () => null, now: () => at,
     });
     const now = () => planner.fault({ settings: picked, changes: 0 }, []);
     expect(now()).toMatchObject({ plan: { quota: { exhausted: true, resetsAt: '2026-12-24T09:00:00.000Z' } } });
@@ -695,7 +767,7 @@ describe('the plan picked for tidying, on Health', () => {
     let at = TEN;
     const t3 = [limits('claude-main', 10, { auth: 'unauthenticated' }), ...saidOf('codex', { secondary: 100 }, 'codex-main')];
     const planner = new MaintenancePlanner({
-      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], canRun: () => true, now: () => at,
+      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], problem: () => null, now: () => at,
     });
     const now = () => planner.fault({ settings: picked, changes: 0 }, []);
     expect(now()).toMatchObject({ covered: false });
@@ -710,7 +782,7 @@ describe('the plan picked for tidying, on Health', () => {
   it('is no fault while another T3 profile is on disk, because tidying is paused then', () => {
     let problem: string | null = null;
     const planner = new MaintenancePlanner({
-      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], canRun: () => true,
+      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], problem: () => null,
       profileProblem: () => problem,
     });
     const t3 = [full, codex()];
@@ -721,9 +793,21 @@ describe('the plan picked for tidying, on Health', () => {
   });
 });
 
+describe('a plan that cannot be checked', () => {
+  it('stands in the list with a reason, and is no card to pick', async () => {
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
+      t3Limits: async () => [limits('claude-main', 30)], listSubscriptions: () => [], problem: () => { throw new Error('made-up'); },
+    });
+    expect(await planner.candidates()).toMatchObject({
+      candidates: [], leftOut: [{ providerInstanceId: 'claude-main', reason: "T3's settings do not say how it starts." }],
+    });
+  });
+});
+
 describe('the room in every plan', () => {
   const rooms = (t3Limits: () => Promise<T3ProviderLimits[] | null>, extra: object = {}) => new MaintenancePlanner({
-    getCatalog: async () => ({ live: false, providers: [] }), canRun: () => false, t3Limits,
+    getCatalog: async () => ({ live: false, providers: [] }), problem: () => ({ reason: 'It cannot.', advice: null }), t3Limits,
     listSubscriptions: () => [{ providerId: 'opencode', fiveHourPct: 100, sevenDayPct: 40, quotaExhausted: true } as SubscriptionStatus],
     ...extra,
   });

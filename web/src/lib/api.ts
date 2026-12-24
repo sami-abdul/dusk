@@ -1,6 +1,6 @@
 import { pr11Api } from './pr11-api';
 import { NoAnswerError, reach } from './reach';
-import type { DecisionSelection, HealthResponse, ReplyFailure } from '@dusk/shared';
+import type { CardQuestion, DecisionSelection, HealthResponse, ReplyFailure, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
@@ -55,6 +55,7 @@ export class ApiError extends Error {
 export function failureText(err: unknown): string {
   const message = err instanceof NoAnswerError || (err instanceof Error && !(err instanceof TypeError)) ? err.message : '';
   if (/^HTTP \d+$/.test(message)) return `${BRAND.name} answered with an error, ${message}.`;
+  if (err instanceof ApiError && err.status < 400 && !err.isServerJsonError) return `The answer of ${BRAND.name} did not arrive in full.`;
   return message || `${BRAND.name} did not answer.`;
 }
 
@@ -252,14 +253,14 @@ export function assertStartThreadResult<
     throw new ApiError(
       typeof data.error === 'string' && data.error.trim()
         ? data.error
-        : 'Workstream launch was rejected',
+        : 'The thread did not start.',
       200,
       true,
       false
     );
   }
   if (data.ok !== true || typeof data.threadId !== 'string' || !data.threadId.trim()) {
-    throw new ApiError('Server did not confirm a new workstream ID', 200, false, false);
+    throw new ApiError(`${BRAND.name} did not say which thread it started.`, 200, false, false);
   }
   return data as T & { ok: true; threadId: string };
 }
@@ -419,7 +420,7 @@ export interface CardStateSnapshot {
   expectedStatus?: CardStatus;
   expectedSnoozedUntil?: string | null;
   expectedResolutionNote?: string | null;
-  expectedUpdatedAt?: string | null;
+  expectedAskMessageId?: string | null;
 }
 
 export interface ExpectedCardState {
@@ -440,6 +441,13 @@ export const api = {
     apiFetch<DashboardSnapshot>('/api/sync', { method: 'POST', body: JSON.stringify(options) }).then(
       assertSnapshotResult
     ),
+
+  /** Answers the questions of a card that T3 itself waits on. */
+  answerCard: (id: string, { requestId, mark }: CardQuestion, answers: T3Drafts) =>
+    apiFetch<{ ok: true; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/answer`, {
+      method: 'POST',
+      body: JSON.stringify({ requestId, mark, answers }),
+    }).then(assertMutationResult),
 
   /**
    * Free-text reply to the card's thread. Always pass `expectedAskMessageId` from the card the
@@ -466,10 +474,12 @@ export const api = {
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
       clientRequestId?: string;
+      signal?: AbortSignal;
     }
   ) =>
     apiFetch<CardReplyResult>(`/api/cards/${encodeURIComponent(id)}/reply`, {
       method: 'POST',
+      signal: opts.signal,
       body: JSON.stringify({
         message,
         markDone: opts.markDone ?? true,
@@ -511,19 +521,24 @@ export const api = {
     payload: {
       decisions: DecisionSelection[];
       expectedAskMessageId: string | null;
+      /** The hash of the text a linked machine's card showed. */
+      expectedTextHash?: string;
       note?: string;
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
       markDone?: boolean;
       confirmNotDelivered?: boolean;
       clientRequestId?: string;
+      signal?: AbortSignal;
     }
   ) =>
     apiFetch<CardDecideResult>(`/api/cards/${encodeURIComponent(id)}/decide`, {
       method: 'POST',
+      signal: payload.signal,
       body: JSON.stringify({
         decisions: payload.decisions,
         expectedAskMessageId: payload.expectedAskMessageId,
+        expectedTextHash: payload.expectedTextHash,
         note: payload.note?.trim() ? payload.note.trim() : undefined,
         lane: payload.lane ?? null,
         attachments: payload.attachments ?? [],
@@ -630,37 +645,6 @@ export const api = {
       body: JSON.stringify({ entries }),
     }).then(assertMutationResult),
 
-  startThread: (payload: {
-    projectId: string;
-    message: string;
-    title?: string;
-    provider?: string;
-    model?: string;
-    worktree?: string;
-    branch?: string;
-    clientRequestId?: string;
-    confirmNotDelivered?: boolean;
-  }) =>
-    apiFetch<{
-      ok: boolean;
-      threadId: string | null;
-      threadLink: string | null;
-      snapshot: DashboardSnapshot;
-    }>('/api/threads/start', {
-      method: 'POST',
-      body: JSON.stringify({
-        projectId: payload.projectId,
-        message: payload.message,
-        title: payload.title,
-        provider: payload.provider,
-        model: payload.model,
-        worktree: payload.worktree,
-        branch: payload.branch,
-        ...(payload.clientRequestId ? { clientRequestId: payload.clientRequestId } : {}),
-        ...(payload.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
-      }),
-    }).then(assertStartThreadResult),
-
   /** Oldest first. `before` is an ISO time: pass the oldest loaded message's time to page back. */
   getThreadMessages: (threadId: string, limit = 16, before?: string, beforeId?: string) =>
     apiFetch<{
@@ -668,6 +652,8 @@ export const api = {
       threadId: string;
       messages: ThreadMessageItem[];
       activeRun?: ActiveRunInfo | null;
+      /** What was said before these did not come, so nobody knows yet whether there is more. */
+      more?: boolean;
     }>(
       `/api/threads/${encodeURIComponent(threadId)}/messages?limit=${limit}${
         before ? `&before=${encodeURIComponent(before)}` : ''

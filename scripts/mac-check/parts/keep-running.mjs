@@ -6,6 +6,7 @@ import { APP } from '../../lib/product.mjs';
 import { ADDRESS, answers, api, BASE, buildApp, INSTALL, job, listener, SERVICE, UNINSTALL, waitFor } from '../lib/app.mjs';
 import { said, takeAway } from '../lib/commands.mjs';
 import { BREW, BREW_PROFILE, installNodeFromItsSite, NVM_VERSION } from '../lib/node.mjs';
+import { installWith } from '../lib/outside.mjs';
 import { check } from '../lib/report.mjs';
 import { tryToLook } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
@@ -48,12 +49,10 @@ export default async function run(report, { repo, out, home, temp }) {
         fs.rmSync(zprofile, { force: true });
         fs.writeFileSync(zshrc, '');
         const terminal = await openWindow('get-nvm');
-        const got = await terminal.run(`curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh | bash`, { timeoutMs: 180_000 });
-        check(got.status === 0, said(got));
+        await installWith(terminal, `curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh | bash`, { timeoutMs: 180_000 });
         await terminal.close();
         const next = await openWindow('nvm-install');
-        const node = await next.run('nvm install --lts', { timeoutMs: 300_000 });
-        check(node.status === 0, said(node));
+        await installWith(next, 'nvm install --lts', { timeoutMs: 300_000 });
         await next.close();
       },
       program: /\/\.nvm\/versions\/node\/v\d+\.\d+\.\d+\/bin\/node$/,
@@ -265,9 +264,14 @@ export default async function run(report, { repo, out, home, temp }) {
       check(seconds !== null, `${said(installed)}\nNo answer. launchd says ${JSON.stringify(job())}\n${logText().slice(-1500)}`);
       const page = await fetch(`${BASE}/`);
       check(page.ok && (await page.text()).includes('<div id="root"'), 'The page is not served from that folder.');
+      // What an open page shows once nobody answers, typed where a new window opens.
+      const { command } = await api('/api/restart');
       const removed = await window.run(UNINSTALL, { timeoutMs: 90_000 });
       check(removed.status === 0 && job() === null, said(removed));
-      return `It answers after ${seconds.toFixed(1)} s, and it can be removed again.`;
+      const again = await window.run(`(cd && ${command})`, { timeoutMs: 90_000 });
+      const back = await waitFor(true, { seconds: 60 });
+      check(again.status === 0 && back !== null && job(), `The page says: ${command}\n${said(again)}`);
+      return `It answers after ${seconds.toFixed(1)} s. Once it is stopped and out of the login, the page's own command brings it back: ${command}`;
     } finally {
       if (job()) await window.run(UNINSTALL, { timeoutMs: 90_000 });
       await window?.close();

@@ -1,0 +1,206 @@
+import { WORKSTREAM_STANDINGS } from '@dusk/shared';
+import type {
+  ContextVisibilityEntry, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
+  WorkstreamsAnswer, WorkstreamStanding,
+} from './types';
+
+/** Which workstreams the page shows, and in which order. No screen, no words. */
+
+export const WORK_TABS = ['all', 'needs_you', 'moving', 'waiting'] as const;
+export type WorkTab = (typeof WORK_TABS)[number];
+
+/** What a search found inside a workstream, when what the row shows does not hold the words. */
+export interface WorkFound {
+  kind: 'task' | 'pull_request' | 'place';
+  ref: string | null;
+  text: string;
+}
+
+export interface WorkHit {
+  row: FoundWorkstream;
+  found: WorkFound | null;
+}
+
+/** One part of the list: the pinned ones, or a group. */
+export interface WorkSection {
+  /** The group's ID, or `pinned`. */
+  id: string;
+  name: string;
+  pinned: boolean;
+  /** How many stand in it, the quiet ones too. */
+  count: number;
+  rows: WorkHit[];
+  /** Those that one line stands for until it is pressed. */
+  quiet: WorkHit[];
+  /** What belongs to the group and to none of its workstreams. */
+  loose: WorkGroup['loose'] | null;
+}
+
+export const PINNED = 'pinned';
+
+const rank = (standing: WorkstreamStanding) => WORKSTREAM_STANDINGS.indexOf(standing);
+/** The one that needs the person first. The server's order stands among equals. */
+const byStanding = (a: WorkHit, b: WorkHit) => rank(a.row.standing) - rank(b.row.standing);
+
+/**
+ * The group that the app's own filter means. A group from the settings file has the ID of its context,
+ * and the filter names one of the context's workspaces.
+ */
+export function pickedGroup(filter: string, contexts: readonly ContextVisibilityEntry[] = []): string | null {
+  if (!filter || filter === 'all') return null;
+  return contexts.find((context) => context.workspaceIds.includes(filter))?.contextId ?? filter;
+}
+
+export interface ShownWork {
+  groups: WorkGroup[];
+  rows: FoundWorkstream[];
+}
+
+/** The groups that are not hidden and their workstreams, of one group or of all. */
+export function shownWork({ groups: all, workstreams }: Pick<WorkstreamsAnswer, 'groups' | 'workstreams'>, groupId: string | null = null): ShownWork {
+  const groups = all.filter((group) => !group.hidden && (groupId === null || group.id === groupId));
+  const ids = new Set(groups.map(({ id }) => id));
+  return { groups, rows: workstreams.filter((row) => ids.has(row.groupId)) };
+}
+
+const inTab = (row: FoundWorkstream, tab: WorkTab) => tab === 'all' || row.standing === tab;
+
+export const countWork = (rows: readonly FoundWorkstream[]): Record<WorkTab, number> =>
+  Object.fromEntries(WORK_TABS.map((tab) => [tab, rows.filter((row) => inTab(row, tab)).length])) as Record<WorkTab, number>;
+
+/** Letters without their accents, so "cafe" finds "Cafés". */
+const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+export const searchWords = (query: string): string[] => plain(query).split(/\s+/).filter(Boolean);
+/** Whether every word stands in one of the texts. */
+const holds = (words: readonly string[], texts: readonly (string | null | undefined)[]) => {
+  const all = texts.map((text) => plain(text ?? ''));
+  return words.every((word) => all.some((text) => text.includes(word)));
+};
+
+const taskTexts = (task: FoundTask) => [task.issueKey, task.title, task.assigneeName, ...task.labels];
+const pullTexts = ({ title, repository, number, reviewers }: TrackerPullRequest) => [title, repository, `#${number}`, ...reviewers];
+
+/** A search among the tasks and pull requests of one list. */
+export const tasksWith = (query: string, tasks: readonly FoundTask[]) => tasks.filter((task) => holds(searchWords(query), taskTexts(task)));
+export const pullsWith = (query: string, pulls: readonly TrackerPullRequest[]) => pulls.filter((pull) => holds(searchWords(query), pullTexts(pull)));
+
+/** What a workstream holds beyond its row, once it is read. */
+export type WorkInside = Pick<FoundWorkstreamDetail, 'tasks' | 'pullRequests'>;
+
+/** Null when the words stand nowhere in it. */
+function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[], inside: WorkInside | undefined): WorkHit | null {
+  if (words.length === 0) return { row, found: null };
+  const seen = [row.name, groupName, row.status, row.next?.text, ...row.waitsOn];
+  if (holds(words, seen)) return { row, found: null };
+  const behind = [row.about, ...row.places.map(({ name }) => name)];
+  const tasks = inside?.tasks ?? [];
+  const pulls = inside?.pullRequests ?? [];
+  if (!holds(words, [...seen, ...behind, ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
+  // The thing that explains it best: one that holds every word the row does not show
+  const missing = words.filter((word) => !holds([word], seen));
+  const task = tasks.find((one) => holds(missing, taskTexts(one)));
+  if (task) return { row, found: { kind: 'task', ref: task.issueKey, text: task.title } };
+  const pull = pulls.find((one) => holds(missing, pullTexts(one)));
+  if (pull) return { row, found: { kind: 'pull_request', ref: `#${pull.number}`, text: pull.title } };
+  const place = row.places.find(({ name }) => holds(missing, [name]));
+  return { row, found: place ? { kind: 'place', ref: null, text: place.name } : null };
+}
+
+export interface ListedWork {
+  tab: WorkTab;
+  query: string;
+  /** The tasks and pull requests of a workstream, as far as they are read. */
+  inside?: (id: string) => WorkInside | undefined;
+}
+
+/** The parts of the page in their order. */
+export function listWork({ groups, rows }: ShownWork, { tab, query, inside }: ListedWork): WorkSection[] {
+  const words = searchWords(query);
+  const names = new Map(groups.map(({ id, name }) => [id, name]));
+  const hits = rows
+    .filter((row) => inTab(row, tab))
+    .flatMap((row) => hitFor(row, names.get(row.groupId) ?? '', words, words.length > 0 ? inside?.(row.id) : undefined) ?? []);
+  // Somebody who looks for something sees it at once. So does somebody whose whole work rests.
+  const whole = tab === 'all' && words.length === 0;
+  const folds = whole && hits.some(({ row }) => row.standing !== 'quiet');
+
+  const sections = groups.flatMap((group): WorkSection[] => {
+    const own = hits.filter(({ row }) => row.groupId === group.id && !row.pinned).sort(byStanding);
+    const loose = whole && (group.loose.tasks > 0 || group.loose.pullRequests > 0) ? group.loose : null;
+    if (own.length === 0 && !loose) return [];
+    const quiet = folds ? own.filter(({ row }) => row.standing === 'quiet') : [];
+    return [{
+      id: group.id, name: group.name, pinned: false, count: own.length, rows: own.filter((hit) => !quiet.includes(hit)), quiet, loose,
+    }];
+  });
+  const best = ({ rows: shown, quiet }: WorkSection) =>
+    Math.min(WORKSTREAM_STANDINGS.length, ...[...shown, ...quiet].map(({ row }) => rank(row.standing)));
+  sections.sort((a, b) => best(a) - best(b));
+
+  const pinned = hits.filter(({ row }) => row.pinned).sort(byStanding);
+  return pinned.length === 0 ? sections : [
+    { id: PINNED, name: 'Pinned', pinned: true, count: pinned.length, rows: pinned, quiet: [], loose: null }, ...sections,
+  ];
+}
+
+/** The rows as they stand on the page, with the folded ones where their fold is open. */
+export const rowsInOrder = (sections: readonly WorkSection[], unfolded: ReadonlySet<string>): FoundWorkstream[] =>
+  sections.flatMap(({ id, rows, quiet }) => [...rows, ...(unfolded.has(id) ? quiet : [])].map(({ row }) => row));
+
+/** The one to show when nobody chose: the first that needs the person, or else the most pressing one. */
+export function firstToShow(sections: readonly WorkSection[]): string | null {
+  const hits = sections.flatMap(({ rows, quiet }) => [...rows, ...quiet]);
+  return [...hits].sort(byStanding)[0]?.row.id ?? null;
+}
+
+// ---- What one workstream holds ----
+
+export const isOpenTask = ({ stateGroup }: Pick<FoundTask, 'stateGroup'>) => stateGroup !== 'completed' && stateGroup !== 'cancelled';
+
+const PILL_ORDER: readonly ReviewPill['kind'][] = [
+  'review_by_you', 'blocked_on_reviewer', 'review_required', 'changes_requested', 'checks_failing', 'conflicts', 'ready_to_merge', 'approved', 'draft', 'open',
+];
+/** What the person has to do stands before what others have to. */
+export const pillsInOrder = (pills: readonly ReviewPill[]): ReviewPill[] =>
+  [...pills].sort((a, b) => PILL_ORDER.indexOf(a.kind) - PILL_ORDER.indexOf(b.kind));
+
+const hasPill = (pulls: readonly TrackerPullRequest[], ...kinds: ReviewPill['kind'][]) =>
+  pulls.some(({ pills }) => pills.some(({ kind }) => kinds.includes(kind)));
+
+/** `today` as `2026-12-24`, on the person's calendar. */
+export const isLate = (task: Pick<FoundTask, 'stateGroup' | 'dueDate'>, today: string) =>
+  isOpenTask(task) && task.dueDate !== null && task.dueDate < today;
+
+/** The person's own first, then what moves or is stuck, then what is still to begin. */
+function pressing(task: FoundTask, today: string): number {
+  if (hasPill(task.pullRequests, 'review_by_you') || (task.mine && task.dueDate !== null && task.dueDate <= today && isOpenTask(task))) return 0;
+  if (task.stateGroup === 'started' || isLate(task, today) || task.pullRequests.length > 0) return 1;
+  return task.stateGroup === 'backlog' ? 3 : 2;
+}
+
+export interface WorkContents {
+  /** Open ones, and those whose pull request is still open. */
+  tasks: FoundTask[];
+  done: FoundTask[];
+  /** Pull requests that belong to none of these tasks. By time all of them, since that list names none beside its task. */
+  pullRequests: TrackerPullRequest[];
+}
+
+/** What a workstream or a group holds, sorted for reading. `newest` keeps the order of the server, which is by time. */
+export function contentsOf({ tasks, pullRequests }: WorkInside, today: string, order: 'pressing' | 'newest' = 'pressing'): WorkContents {
+  const shown = tasks.filter((task) => isOpenTask(task) || task.pullRequests.length > 0);
+  const under = new Set(tasks.flatMap((task) => task.pullRequests.map(({ url }) => url)));
+  const alone = pullRequests.filter(({ url }) => !under.has(url));
+  const first = ({ pills }: TrackerPullRequest) => Math.min(PILL_ORDER.length, ...pills.map(({ kind }) => PILL_ORDER.indexOf(kind)));
+  return {
+    tasks: order === 'newest' ? shown : [...shown].sort((a, b) => pressing(a, today) - pressing(b, today)),
+    done: tasks.filter((task) => !shown.includes(task)),
+    pullRequests: order === 'newest' ? [...pullRequests] : [...alone].sort((a, b) => first(a) - first(b)),
+  };
+}
+
+const PLACE_ORDER: readonly WorkPlace['kind'][] = ['repository', 'linear', 'plane', 't3_project'];
+/** Repositories first. With `each`, no more than so many of a kind. */
+export function placesInOrder(places: readonly WorkPlace[], each = Infinity): WorkPlace[] {
+  return PLACE_ORDER.flatMap((kind) => places.filter((place) => place.kind === kind).slice(0, each));
+}

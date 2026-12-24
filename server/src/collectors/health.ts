@@ -3,6 +3,7 @@ import { asksForSignIn } from '@dusk/shared/alerts';
 import { createSourceAdapters, type SourceAdapters, type UsageRouting } from '../adapters/index.js';
 import { hostMemory, type HostMemory } from '../adapters/memory.js';
 import { alertCard } from '../services/alert-cards.js';
+import { computerName } from '../this-computer.js';
 import type { HealthCheck, InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 
 export interface VaultStatusClassification {
@@ -457,7 +458,7 @@ export async function collectHealthAndUsage(
   adapters: SourceAdapters = createSourceAdapters(config)
 ): Promise<HealthAndUsageResult> {
   const now = new Date().toISOString();
-  const hostName = os.hostname();
+  const hostName = computerName();
   const health: HealthCheck[] = [];
   const subscriptions: SubscriptionStatus[] = [];
   const alertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];

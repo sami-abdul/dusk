@@ -7,7 +7,7 @@ import { ConversationColumn } from '@/components/comms/ConversationColumn';
 import { PeopleColumn } from '@/components/comms/PeopleColumn';
 import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
 import { useArchive } from '@/components/comms/useArchive';
-import { useAskedConversation, type Asked } from '@/components/comms/useAskedConversation';
+import { useAskedConversation, type Asked, type CommsJump } from '@/components/comms/useAskedConversation';
 import { hasTwoColumns, useCommsLayout } from '@/components/comms/useCommsLayout';
 import { useCommsKeys } from '@/components/comms/useCommsKeys';
 import { useNextUp } from '@/components/comms/useNextUp';
@@ -18,7 +18,7 @@ import { useShownAbout } from '@/components/comms/useShownAbout';
 import { useStoredItems } from '@/components/comms/useStoredItems';
 import { useWholePeople } from '@/components/comms/useWholePeople';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { useBackLayer } from '@/hooks/useBackLayer';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { useAgainWhenBack } from '@/lib/away';
 import { isPendingDraft } from '@/lib/comms';
@@ -44,6 +44,7 @@ import {
 } from '@/lib/comms-people';
 import { pruneStaleUncertainCommsRevisions } from '@/lib/comms-revision';
 import { aboutLine, shortName } from '@/lib/comms-words';
+import type { CommsPlace } from '@/lib/location-links';
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
@@ -55,7 +56,7 @@ export interface CommsViewProps {
   /** The conversation the app remembers as open: a `CommsItem.id`. */
   selectedId?: string | null;
   initialTab?: PeopleTab;
-  jumpRequest?: { commsId: string; nonce: number } | null;
+  jumpRequest?: CommsJump | null;
   onJumpHandled?: () => void;
   onSelectId?: (id: string | null) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
@@ -72,6 +73,8 @@ export interface CommsViewProps {
   onLeave?: () => void;
   /** On a phone the conversation covers the app's own bars. */
   onCover?: (covered: boolean) => void;
+  /** Hears what is on the screen, so that a page that is loaded anew comes back to it. */
+  onShown?: (place: CommsPlace) => void;
 }
 
 /** How many conversations of one flow are read when it opens, and with each step back. */
@@ -115,6 +118,7 @@ export function CommsView({
   onOpenConnectors,
   onLeave,
   onCover,
+  onShown,
 }: CommsViewProps) {
   const layout = useCommsLayout();
   const twoColumns = hasTwoColumns(layout);
@@ -141,7 +145,7 @@ export function CommsView({
     for (const [itemId, { unheard }] of holds) if (!unheard && known.items.get(itemId)?.state === 'approved') endDraft(itemId);
   }, [known, holds]);
   const [tab, setTab] = useState<PeopleTab>(() =>
-    jumpRequest && !lostConversation(directory, jumpRequest.commsId) ? 'all' : initialTab
+    jumpRequest && !lostConversation(directory, jumpRequest.commsId) ? jumpRequest.tab ?? 'all' : initialTab
   );
   const [channel, setChannel] = useState<ChannelFilter>('all');
   const [sort, setSort] = usePeopleSort();
@@ -170,10 +174,10 @@ export function CommsView({
 
   /** A card, a link or a point about the person named a conversation, and it is here. */
   const onFound = useCallback(
-    ({ itemId, messageId, from }: Asked) => {
+    ({ itemId, messageId, from, tab: list = 'all' }: Asked) => {
       const at = (nonce.current += 1);
       if (from === 'link') {
-        setTab('all');
+        setTab(list);
         setChannel('all');
         setQuery('');
       }
@@ -363,12 +367,15 @@ export function CommsView({
     },
   }), []);
   const aboutLayerOpen = aboutOpen && layout !== 'wide' && view !== null && !lost && (twoColumns || detailShown);
-  useBackLayer(0, !twoColumns && Boolean(onLeave), () => onLeave?.());
-  useBackLayer(1, detailShown, closeDetail);
-  useBackLayer(2, aboutLayerOpen, closeAbout);
+  useBackLayer(BACK.detail, detailShown, closeDetail);
+  // On a phone the panel is a sheet, which has an entry of its own.
+  useBackLayer(BACK.about, aboutLayerOpen && !phone, closeAbout);
   const covered = phone && detailShown;
   useEffect(() => onCover?.(covered), [covered, onCover]);
   useEffect(() => () => onCover?.(false), [onCover]);
+  const shownId = lost ? lost.itemId : twoColumns || detailShown ? open.itemId : null;
+  useEffect(() => onShown?.({ tab, itemId: shownId }), [tab, shownId, onShown]);
+  useEffect(() => () => onShown?.({ itemId: null }), [onShown]);
   const area = useVisualViewport(covered);
   useEffect(() => {
     if (!detailShown) return;
@@ -502,7 +509,7 @@ export function CommsView({
                 className={cn(
                   'flex min-h-0 min-w-0 flex-col overflow-clip outline-none',
                   phone
-                    ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] [container:comms/size]'
+                    ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] pt-[var(--edge-top,env(safe-area-inset-top))] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] [container:comms/size]'
                     : 'relative flex-1'
                 )}
               >

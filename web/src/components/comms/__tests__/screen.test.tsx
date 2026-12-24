@@ -78,6 +78,14 @@ describe('the Comms screen', () => {
     expect(markup).toContain('data-comms-id="mira"');
   });
 
+  it('opens an archived conversation for an entry of Recent activity, while a link says that it is over', () => {
+    const items = [dana, closed('kim', 'Kim Lund', 5, false)];
+    const led = (jump: { tab?: 'all' }) => drawn(items, { selectedId: 'kim', jumpRequest: { commsId: 'kim', nonce: 1, ...jump } }).markup;
+    expect(led({ tab: 'all' })).toContain('data-comms-detail="true" data-comms-id="kim"');
+    expect(led({ tab: 'all' })).not.toContain('data-comms-missing');
+    expect(led({})).toContain('data-comms-missing="archived"');
+  });
+
   it('offers the next person once the open one was answered from here, also under All', () => {
     const kim = chat({ id: 'kim', contact: 'Kim Lund', lines: [[3 * HOUR, 'them', 'Any news?']] });
     const offered = (first: CommsItem) => drawn([first, kim], { initialTab: 'all' }).markup.match(/data-open-next[^>]*>[\s\S]*?(Next: \w+)/)?.[1];
@@ -108,6 +116,28 @@ describe('the Comms screen', () => {
     await screen.again(show({ ...state, syncedAt: ago(0) }));
     expect([readReply(answered), readReplyLock('dana')]).toEqual(['', null]);
     await screen.unmount();
+  });
+
+  it('names what is on the screen, and comes back to it on the same list', async () => {
+    const onShown = vi.fn();
+    const show = (more: Partial<ComponentProps<typeof CommsView>>) => () =>
+      CommsView({ snapshot: snapshotOf([dana, mira, tom]), workspaceFilter: 'all', onShown, onSnapshot: () => {}, nowMs: NOW, ...more });
+    installBrowser();
+    // Next to the list, also the one that opened without a press.
+    const wide = await mount(show({ initialTab: 'drafts' }));
+    expect(onShown).toHaveBeenLastCalledWith({ tab: 'drafts', itemId: 'tom' });
+    await wide.again(show({ selectedId: 'mira', jumpRequest: { commsId: 'mira', nonce: 1, tab: 'waiting_on_you' } }));
+    expect(onShown).toHaveBeenLastCalledWith({ tab: 'waiting_on_you', itemId: 'mira' });
+    await wide.unmount();
+    expect(onShown).toHaveBeenLastCalledWith({ itemId: null });
+
+    // One column, in a window that is no phone.
+    Object.assign(window, { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), history: { state: null, pushState() {}, back() {} } });
+    const narrow = await mount(show({ selectedId: 'mira' }));
+    expect(onShown).toHaveBeenLastCalledWith({ tab: 'waiting_on_you', itemId: null });
+    await narrow.again(show({ selectedId: 'mira', jumpRequest: { commsId: 'mira', nonce: 2 } }));
+    expect(onShown).toHaveBeenLastCalledWith({ tab: 'all', itemId: 'mira' });
+    await narrow.unmount();
   });
 
   describe('with a draft that closed after it was copied', () => {

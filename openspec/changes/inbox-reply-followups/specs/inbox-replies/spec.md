@@ -19,8 +19,16 @@ Text a person typed for an Inbox card SHALL be either in that card's reply box o
 - **WHEN** the same card is open in two windows and the person types or sends in one
 - **THEN** the other shows the same text in the box and the same messages with the same lines
 
+#### Scenario: Edit of a message with others behind it
+- **WHEN** three messages for one ask wait, and the person presses Edit on the second
+- **THEN** the words of the second and the third are in the box in that order, next to what was typed there since, and only the first goes out by itself
+
+#### Scenario: Remove by mistake
+- **WHEN** a person removes a message that waits and presses Undo
+- **THEN** it is back in its place and goes out as before
+
 ### Requirement: One Send Is One Message In T3
-A message SHALL get its ID when the person presses Send and SHALL keep it in T3. Sending it again, by the person, by the browser on its own, after a reload or from a second window, SHALL NOT make a second message or a second turn. A message SHALL count as sent when T3 holds its ID, and only then leave the browser. While T3 or Dusk cannot be reached or gives no answer, the browser SHALL say so at the message and SHALL send it again on its own with the same ID. A message Dusk sent SHALL be recognised in T3 by its ID, and text typed by hand in T3 SHALL NOT be taken for it, whatever its words.
+A message SHALL get its ID when the person presses Send and SHALL keep it in T3. Sending it again, by the person, by the browser on its own, after a reload or from a second window, SHALL NOT make a second message or a second turn. A message SHALL count as sent when T3 holds its ID, and only then leave the browser. While T3 or Dusk cannot be reached or gives no answer, the browser SHALL say so at the message and SHALL send it again on its own with the same ID, and at once when the machine or Dusk is back. A message Dusk sent SHALL be recognised in T3 by its ID, and text typed by hand in T3 SHALL NOT be taken for it, whatever its words.
 
 #### Scenario: T3 took the message but its answer was lost
 - **WHEN** T3 stores a message and the connection breaks before Dusk gets the answer
@@ -29,6 +37,10 @@ A message SHALL get its ID when the person presses Send and SHALL keep it in T3.
 #### Scenario: T3 answers slowly
 - **WHEN** T3 takes longer to answer than Dusk waits
 - **THEN** the message says that T3 has not answered yet, is sent again on its own, and arrives once
+
+#### Scenario: The machine is back
+- **WHEN** an answer waits for a machine that was away for an hour, and Dusk reaches that machine again
+- **THEN** the answer goes out then, and not only after the time between two tries
 
 #### Scenario: The ask moves while T3 is slow
 - **WHEN** a try got no answer, T3 does not show the message, and the ask moves before it can go out again
@@ -45,6 +57,10 @@ A message SHALL get its ID when the person presses Send and SHALL keep it in T3.
 #### Scenario: Sent through the `t3` command without an answer
 - **WHEN** this device has no connection to its own T3 for more than a minute and the `t3` command gives no answer
 - **THEN** the message, or the default, says that it may have arrived and to check the thread, and is sent again only when the person says so
+
+#### Scenario: One message stops in front of others
+- **WHEN** T3 refuses a message, and behind it wait one for the same ask and one for a newer ask of that card
+- **THEN** the one for the newer ask goes out, and the other says that it waits for the one above
 
 #### Scenario: Dusk stops while a default is under way
 - **WHEN** Dusk is stopped after a person took a default and before it went to T3, and the person takes it again
@@ -81,15 +97,47 @@ A message SHALL carry the ask that was on the card when the person pressed Send,
 - **WHEN** the person presses Edit on a message whose ask changed
 - **THEN** its text is in the box with the line that the ask changed, and nothing is sent until the person sends it
 
+#### Scenario: Edit of a message that may have arrived
+- **WHEN** a message stopped after a try that got no answer, and the person presses Edit
+- **THEN** its words and choices are in the box with the line that they may have reached the agent already, also after a reload
+
+#### Scenario: The ask changes under a press
+- **WHEN** the open card shows another ask, and the person presses Send within a second and a half
+- **THEN** nothing is sent, and the text stays with the line that the ask changed
+
+#### Scenario: An answer that is on its way
+- **WHEN** a person answered one of three questions, and T3 does not have the answer yet
+- **THEN** that question shows the answer as given and offers no other, also after a reload, and the other two can be answered
+
 ### Requirement: Text Of A Closed Card Is Kept
-When a card closes while it holds unsent text, the text SHALL move to the box of the same thread's next open ask, with the line that the ask changed. Without one, it SHALL show in the Inbox under "Not sent" with the thread's title, Copy and Delete. A card that is open on screen with text in its box SHALL stay on screen when it closes, and say that it is closed.
+When a card closes while it holds unsent text, the text SHALL move to the box of the same thread's next open ask, with the line that the ask changed. Without one, it SHALL show in the Inbox under "Not sent" with the thread's title, Copy and Delete. A card that is open on screen with text in its box SHALL stay on screen when it closes, and say that it is closed. Done, Snooze and Hide SHALL leave a card open while a message is on its way to it, and say so.
 
 #### Scenario: The ask is answered elsewhere while the person types
 - **WHEN** a person is typing on a card and the ask is answered in T3
 - **THEN** the card stays on screen with the text and the line that the ask is closed, and no key press reaches another card
 
+#### Scenario: Done while a message waits for its machine
+- **WHEN** the person presses Done on a card whose answer waits for a machine that is away
+- **THEN** the card stays open with a notice that the reply is on its way, and closes by itself once T3 there has the answer
+
 ### Requirement: Cards Of Linked Machines Use The Same Reply Box
-A card of a linked machine SHALL have the same reply box, messages and lines as a card of this device, and its text SHALL survive a change of card and a reload. Its replies, choices and defaults SHALL go through the same routes, over that machine's link alone, and SHALL reach T3 there once. Before each send the thread SHALL be read on that machine, and nothing SHALL go out when a person answered the ask there, the agent asked something newer, or T3 waits on a question or an approval of its own. An ask older than the messages T3 returns SHALL still take an answer in the person's own words, which quotes it, while nothing later answers it. It SHALL take no approval and no default, because the agent may wait for something else by then.
+A card of a linked machine SHALL have the same reply box, decisions, messages and lines as a card of this device, and its text SHALL survive a change of card and a reload. The card SHALL name the machine that the answer goes to. It SHALL offer no plan, model or lane, which are set in the T3 of that machine, and it SHALL take files only for an agent on this device. Its replies, choices and defaults SHALL go through the same routes, over that machine's link alone, and SHALL reach T3 there once. Before each send the thread SHALL be read on that machine, and nothing SHALL go out when a person answered the ask there, the agent asked something newer, or T3 waits on a question or an approval of its own. An ask older than the messages T3 returns SHALL still take an answer in the person's own words, which quotes it, while nothing later answers it. It SHALL take no approval and no default, because the agent may wait for something else by then.
+
+#### Scenario: Three questions of a linked machine
+- **WHEN** the card of a linked machine asks three things, two of them with a default
+- **THEN** each has a row of its own with its default, and one press sends all answers as one message
+
+#### Scenario: A file for another computer
+- **WHEN** a person pastes or drops a file on the card of another computer
+- **THEN** nothing is attached, the page says that files stay on this computer, and the typed text stays
+
+#### Scenario: A plan or a lane for a linked thread
+- **WHEN** a page asks to change the plan, the model or the lane of a linked thread
+- **THEN** nothing changes, and the answer says that they are set in T3, on the computer that runs the thread
+
+#### Scenario: The link becomes read-only while the person types
+- **WHEN** a machine takes no more answers from here, and the box of one of its cards holds typed text
+- **THEN** the text stays in reach on that card until it is sent or cleared
 
 #### Scenario: Machine offline
 - **WHEN** a person sends a reply on a card of a machine that is offline
@@ -102,6 +150,10 @@ A card of a linked machine SHALL have the same reply box, messages and lines as 
 #### Scenario: An ask that a long run followed
 - **WHEN** the agent wrote so much after an ask that T3 no longer returns the message with it, and nobody answered
 - **THEN** the card stays and takes an answer in the person's own words, and that answer goes out once, with a quote of the ask unless the words name the ask themselves
+
+#### Scenario: The agent works for somebody else and says nothing
+- **WHEN** an ask still waits, another agent sent the message that began the next run, and in that run the agent has only used tools, so many that T3 no longer returns the ask
+- **THEN** an answer in the person's own words goes out once, with a quote of the ask, also while more messages wait for that run to end
 
 #### Scenario: An approval of an ask that T3 no longer returns
 - **WHEN** the agent wrote so much after an ask that T3 no longer returns the message with it, and a person approves it or takes its default
@@ -142,6 +194,33 @@ A card of a linked machine SHALL have the same reply box, messages and lines as 
 #### Scenario: A link that may only read
 - **WHEN** a person answers a card of a machine whose link may only read
 - **THEN** nothing is sent, and the card says that replies are not allowed there and where to allow them
+
+### Requirement: An Ask Counts From When The Agent Finished It
+An agent can ask for something and go on in the same run. An ask of a linked machine SHALL count from when the agent finished writing it, whatever time T3 gives it as the run ends: from when the agent began its next message at the latest. What a person sends after that SHALL answer the ask. What they sent before that, what another agent sends, and what Dusk sent without closing the ask SHALL NOT. A message that was sent before the ask and waits for its run to end SHALL NOT close the ask either, also when T3 no longer returns the ask itself. A failure that T3 reports SHALL count from when its run ended, whatever the agent and a person wrote to each other before that.
+
+#### Scenario: Asked and answered before Dusk was connected
+- **WHEN** a person answered an ask in T3 while the agent went on, its run has ended since, and Dusk sees the thread for the first time
+- **THEN** no card opens for it, and no alert goes out
+
+#### Scenario: Still waiting after its run
+- **WHEN** nobody answered such an ask, or all that was sent went out before the agent had finished asking
+- **THEN** its card stays open, also after the run has ended and Dusk started again
+
+#### Scenario: Answered in T3 a moment ago
+- **WHEN** a person answers a card whose ask was answered in T3 in the middle of its run, and Dusk has not heard of it yet
+- **THEN** nothing is sent, and the card says that it was answered there
+
+#### Scenario: A message that waits for the run
+- **WHEN** a run goes on so long after its ask that T3 no longer returns the ask, and T3 still returns messages that were sent before it and wait for that run to end
+- **THEN** the card stays open, and an answer goes out once
+
+#### Scenario: A run that fails after a person wrote to it
+- **WHEN** the agent reports a failure or asks for something, a person writes to it while the run goes on, and then T3 calls that run failed
+- **THEN** a card tells of the failure until somebody deals with it after that, and an answer goes out once, also while T3 holds what the person wrote
+
+#### Scenario: A card from before the update
+- **WHEN** an earlier version kept such a card open although a person had answered in the middle of the run
+- **THEN** it closes the next time a read of the thread holds the ask
 
 ### Requirement: The Agent Has Finished Only When It Says So
 The question before a draft is sent SHALL name a later DONE only for a message that holds DONE alone on a line, as a closing block writes it. A message that only mentions the word SHALL NOT count, however many there are. When more than a hundred later messages hold such a line and none of the newest hundred closes with it, the question SHALL name the newest of them.

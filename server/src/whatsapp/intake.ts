@@ -10,6 +10,7 @@ import {
 import { classifyCommsAttention, messagesForAttention } from '../collectors/comms.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
+import { readableText } from '../long-texts.js';
 import type { CommsItem, CommsMessage, HealthCheck, RuntimeConfig } from '../types.js';
 
 const SETTINGS_KEY = 'whatsapp_mac_settings';
@@ -200,13 +201,17 @@ export class WhatsAppIntake {
   }
 
   private toItem({ chat, messages }: WhatsAppConversation): CommsItem {
-    const commsMessages: CommsMessage[] = messages.map((message) => ({
-      id: message.id,
-      sender: message.sender,
-      isOperator: message.fromMe,
-      sentAt: message.sentAt,
-      text: message.text,
-    }));
+    const commsMessages: CommsMessage[] = messages.map((message) => {
+      const text = readableText(message.text);
+      return {
+        id: message.id,
+        sender: message.sender,
+        isOperator: message.fromMe,
+        sentAt: message.sentAt,
+        text,
+        ...(text === message.text ? {} : { truncated: true }),
+      };
+    });
     const last = commsMessages.at(-1)!;
     // A photo or voice note is a real message here, not a bridge stub: the same rule as the tidy-up.
     const attentionView = messagesForAttention(whatsappMacConversationKey(chat.id), commsMessages);
@@ -229,7 +234,10 @@ export class WhatsAppIntake {
       teamMemberNames: this.config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [],
     });
     const inbound = commsMessages.findLast((message) => !message.isOperator);
-    const updatedAt = last.sentAt ?? chat.lastMessageAt ?? new Date().toISOString();
+    // One whose date cannot be read goes by the message before it. By a later one, each answer would open an archived chat again.
+    const inboundAt = commsMessages.slice(0, commsMessages.indexOf(inbound!) + 1).findLast((message) => message.sentAt)?.sentAt ?? null;
+    // A message can have a date that cannot be read. Then its chat says when it came, or the message before it.
+    const updatedAt = last.sentAt ?? chat.lastMessageAt ?? commsMessages.findLast((message) => message.sentAt)?.sentAt ?? new Date().toISOString();
     return {
       id: itemId(chat.id),
       workspace,
@@ -238,7 +246,7 @@ export class WhatsAppIntake {
       state: attention.state,
       conversationKey: whatsappMacConversationKey(chat.id),
       sourceMessageId: inbound?.id ?? null,
-      lastInboundAt: inbound?.sentAt ?? null,
+      lastInboundAt: inboundAt,
       lastActivityAt: last.sentAt,
       waitReason: attention.waitReason,
       contact: chat.name,

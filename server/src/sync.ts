@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import os from 'node:os';
 import { planMachine, t3Faults } from '@dusk/shared/sorting';
 import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
@@ -30,9 +29,11 @@ import {
   resolveStoredCardsFromThreadEval,
   T3KeptReads,
   T3_KEPT_READ_MAX_AGE_MS,
+  T3_MARK_TO_COME,
   T3_WATCHED_ROWS_MAX,
   type T3WatchedRows,
   withT3KeptReads,
+  type CardMark,
   type T3CollectionResult,
   type ThreadAskEvalResult,
   type ThreadTimelineResult,
@@ -61,6 +62,8 @@ import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
 import { linkedSource } from './t3-host/linked-source.js';
 import type { PlanReport } from './t3-host/plan-checks.js';
+import { questionOf } from './t3-host/questions.js';
+import { computerName } from './this-computer.js';
 import type { WhatsAppIntake } from './whatsapp/intake.js';
 import type {
   ActiveRunInfo,
@@ -120,6 +123,10 @@ const ACCOUNTS_GRACE_MS = 2000;
 const T3_LIST_PROVES_MS = 2000;
 /** How often T3 is read while accounts are still being read, as with a window open. */
 const T3_DURING_ACCOUNTS_MS = 2000;
+/** While T3 itself says what changes, the history reader looks this often for what it may have left out. */
+const T3_LOOK_MS = 10_000;
+/** What T3 says within this time of an ask, such as that its run has ended, goes into the same look. */
+const T3_JOIN_MS = 250;
 
 export class SyncEngine {
   /** Adds paired machines' threads to a snapshot. It leaves out the same workspaces the snapshot did. */
@@ -140,6 +147,13 @@ export class SyncEngine {
    * or it is silent, so T3 may have changed without a word.
    */
   environmentNews?: () => ((threadId: string) => string | null) | null;
+  /**
+   * For how many milliseconds this computer's T3 still counts as saying whatever a card may rest on. None while
+   * something it said waits for the history reader.
+   */
+  environmentTells?: () => number;
+  /** How often T3's history is looked at while a page is open. Null while none is. */
+  lookEveryMs: number | null = null;
   /** The conversations of this computer's threads that pages have open. */
   readonly conversations = new KeptConversations<ThreadTimelineResult, 'excluded' | 'unavailable' | 'failed'>((threadId) => ({
     files: t3FilesAtRest(this.config), news: this.environmentNews?.()?.(threadId) ?? null,
@@ -194,8 +208,20 @@ export class SyncEngine {
   private liveRequests = new Map<string, RuntimeCard>();
   private activeRunsByThread = new Map<string, ActiveRunInfo>();
   private lastT3DbSignature: string | null = null;
+  /** The last one that pages with an open conversation were told of. */
+  private toldT3DbSignature: string | null = null;
   /** When T3's thread list was last asked for. */
   private t3ListedAt = -Infinity;
+  /** When the last read of T3 began. */
+  private t3ReadFrom = '';
+  /** When the history reader last began to look for changes. */
+  private t3LookedAt = -Infinity;
+  /** When T3 last said that a card may rest on another thing now, and when it last did so in words that can be read here. */
+  private t3ChangedAt = -Infinity;
+  private t3CertainAt = -Infinity;
+  /** The look that T3 asked for by saying so, and the one in case it says nothing more. */
+  private t3Look: NodeJS.Timeout | undefined;
+  private t3Doubt: NodeJS.Timeout | undefined;
   private lastThreadVersions = new Map<string, string>();
   private listeners = new Set<() => void>();
   private timelineListeners = new Set<(event: TimelineUpdatedEvent) => void>();
@@ -461,6 +487,7 @@ export class SyncEngine {
         resolutionNote: string | null;
       }
     >;
+    cardMarksByThread: Map<string, CardMark[]>;
   } {
     const locallyClosedAskKeys = new Set<string>();
     const locallyClosedCardsByFingerprint = new Map<
@@ -474,7 +501,8 @@ export class SyncEngine {
       }
     >();
     const nowMs = Date.now();
-    for (const { fingerprint, snoozedUntil, ...ask } of this.store.listClosedT3Asks()) {
+    const closed = this.store.listClosedT3Asks();
+    for (const { fingerprint, snoozedUntil, ...ask } of closed) {
       if (ask.status === 'snoozed') {
         const snoozeMs = snoozedUntil ? Date.parse(snoozedUntil) : NaN;
         if (!Number.isFinite(snoozeMs) || snoozeMs <= nowMs) continue;
@@ -482,7 +510,7 @@ export class SyncEngine {
       locallyClosedAskKeys.add(fingerprint);
       locallyClosedCardsByFingerprint.set(fingerprint, ask);
     }
-    return { locallyClosedAskKeys, locallyClosedCardsByFingerprint };
+    return { locallyClosedAskKeys, locallyClosedCardsByFingerprint, cardMarksByThread: this.store.cardMarks(closed) };
   }
 
   private collectStoredOpenCardsForCap(): Map<
@@ -645,6 +673,7 @@ export class SyncEngine {
         !c.threadId ||
         !c.askMessageId ||
         c.metadata.t3RuntimeRequest ||
+        c.reopenedAt ||
         // The paired link may have filed it after this pass read the thread, and closes it itself.
         linkedSource(c) ||
         this.settledDuringSync.has(c.threadId) ||
@@ -748,14 +777,6 @@ export class SyncEngine {
     const ruleList = rules.length > 0 ? [...rules] : [];
     for (const [tid, parkedList] of parkedByThread.entries()) {
       if (this.settledDuringSync.has(tid) || !activeThreadIds.has(tid)) continue;
-      const doneAt = t3Res.latestDoneAtByThread.get(tid);
-      const doneMs = doneAt ? Date.parse(doneAt) : NaN;
-      const humanReplyAt = t3Res.latestHumanReplyByThread.get(tid);
-      const humanReplyMs = humanReplyAt ? Date.parse(humanReplyAt) : NaN;
-      const authConfirmAt = t3Res.latestAuthConfirmByThread.get(tid);
-      const authConfirmMs = authConfirmAt ? Date.parse(authConfirmAt) : NaN;
-      const progressAt = t3Res.latestProgressAfterReplyByThread.get(tid);
-      const progressMs = progressAt ? Date.parse(progressAt) : NaN;
 
       const eligible: {
         card: InboxCard;
@@ -766,18 +787,6 @@ export class SyncEngine {
       }[] = [];
 
       for (const c of parkedList) {
-        const askMs = Date.parse(c.askCreatedAt);
-        const resolvedByDone =
-          Number.isFinite(doneMs) && (!Number.isFinite(askMs) || doneMs > askMs);
-        const resolvedByReply =
-          c.kind === 'auth_grant'
-            ? (Number.isFinite(authConfirmMs) && (!Number.isFinite(askMs) || authConfirmMs > askMs)) ||
-              (Number.isFinite(progressMs) && (!Number.isFinite(askMs) || progressMs > askMs))
-            : Number.isFinite(humanReplyMs) && (!Number.isFinite(askMs) || humanReplyMs > askMs);
-        if (resolvedByDone || resolvedByReply) {
-          this.store.updateCardStatus(c.id, 'done', { resolutionNote: 'answered_in_t3' });
-          continue;
-        }
         const evaluated = evaluateCardWithRules(
           { ...c, priority: c.basePriority, status: 'open' },
           ruleList
@@ -845,7 +854,7 @@ export class SyncEngine {
         if (cmp !== 0) return cmp;
         return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
       });
-      const overflow = ranked.slice(PER_THREAD_OPEN_ASK_CAP);
+      const overflow = ranked.filter((card) => !card.reopenedAt).slice(PER_THREAD_OPEN_ASK_CAP - ranked.length);
       for (const card of overflow) {
         this.store.updateCardStatus(card.id, 'done', {
           resolutionNote: 'capped_by_per_thread_limit',
@@ -863,7 +872,9 @@ export class SyncEngine {
     if (t3Res.t3Error) return;
     const omittedByThread = t3Res.omittedAskFingerprintsByThread;
     let actualAsksOmitted = t3Res.coverage.asksOmitted;
+    const onNoCard = new Set<string>();
     if (omittedByThread || cappedByThread.size > 0) {
+      const parked = new Set(this.store.listParkedCards().map((card) => card.fingerprint));
       const storedActiveFingerprints = new Set<string>();
       for (const c of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
         storedActiveFingerprints.add(c.fingerprint);
@@ -882,6 +893,7 @@ export class SyncEngine {
         for (const fp of threadOmitted) {
           if (!storedActiveFingerprints.has(fp)) {
             totalStillOmitted++;
+            if (!parked.has(fp)) onNoCard.add(tid);
           }
         }
       }
@@ -897,6 +909,16 @@ export class SyncEngine {
         actualAsksOmitted > 0,
     };
     this.store.setMeta('t3_coverage', JSON.stringify(reconciledCoverage));
+    const readUntil = this.t3ReadUntil();
+    for (const id of t3Res.readWhole ?? []) readUntil.set(id, Date.parse(this.t3ReadFrom));
+    // What the limit left out is on no card, so the next pass has to find it again.
+    for (const id of readUntil.keys()) if (onNoCard.has(id) || !t3Res.threadVersions.has(id)) readUntil.delete(id);
+    this.store.setMeta('t3_read_until', JSON.stringify(Object.fromEntries(readUntil)));
+  }
+
+  /** When the last pass that read a long thread whole began, for each of them. A restart keeps it. */
+  private t3ReadUntil(): Map<string, number> {
+    return new Map(Object.entries(JSON.parse(this.store.getMeta('t3_read_until') || '{}') as Record<string, number>));
   }
 
   private async reconcileT3AnsweredAndDrafts(
@@ -909,15 +931,7 @@ export class SyncEngine {
       this.store.replaceProjects(t3Res.projects);
     }
     // Positive-evidence pruning: close ONLY open cards whose thread_id T3 explicitly reports as settled or non-user
-    const openThreadIds = this.store.listOpenT3ThreadIds();
-    if (openThreadIds.length > 0) {
-      const inactive = await this.findInactive(t3Res, openThreadIds);
-      for (const threadId of inactive.settled) this.settledDuringSync.add(threadId);
-      this.store.pruneCardsForThreadIds(inactive.settled, 'settled_in_t3');
-      if (inactive.nonUser.size > 0) {
-        this.store.pruneCardsForThreadIds(inactive.nonUser);
-      }
-    }
+    await this.closeInactive(t3Res, this.store.listOpenT3ThreadIds());
     this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
 
     // Re-check ONLY newly reserved dispatched_replies recorded while collectFromT3 was in flight,
@@ -953,14 +967,16 @@ export class SyncEngine {
     }
     for (const id of t3Res.recoveredReplyIds ?? []) this.store.resolveDispatchedReply(id);
 
-    // Evaluate stored open/snoozed T3 cards through the exact same pure evaluator used by
-    // collectFromT3 so cold import and warm sync produce 100% identical per-ask resolutions.
+    // Evaluate stored open/snoozed T3 cards, and those the limit per thread set aside, through the exact
+    // same pure evaluator used by collectFromT3 so cold import and warm sync produce 100% identical
+    // per-ask resolutions.
+    const parked = this.store.listParkedCards();
     const resolvedCardIds = new Map<string, string>();
     const managedThreadIds = new Set<string>();
     const threadEvalInputs = t3Res.threadEvalInputsByThread;
     if (threadEvalInputs && threadEvalInputs.size > 0) {
       const openOrSnoozedByThread = new Map<string, InboxCard[]>();
-      for (const c of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
+      for (const c of [...this.store.listCards('open'), ...this.store.listCards('snoozed'), ...parked]) {
         if (!c.threadId || c.metadata.t3RuntimeRequest) continue;
         const list = openOrSnoozedByThread.get(c.threadId) ?? [];
         list.push(c);
@@ -1008,6 +1024,9 @@ export class SyncEngine {
             messages: evalInput.messages,
             dispatches: mergedDispatches,
             storedCards: cards,
+            doneRuleFrom: evalInput.doneRuleFrom,
+            cardMarks: evalInput.cardMarks,
+            metadataUnavailable: evalInput.metadataUnavailable,
           });
           if (hasNewDispatches) {
             refreshedEvalByThread.set(tid, evalResult);
@@ -1026,6 +1045,11 @@ export class SyncEngine {
       t3Res.latestProgressAfterReplyByThread,
       { resolvedCardIds, managedThreadIds }
     );
+    for (const card of parked) {
+      const resolvedAt = resolvedCardIds.get(card.id);
+      if (!resolvedAt || this.store.isDraftHeld(card.metadata.draftId)) continue;
+      this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3', resolvedAt });
+    }
     return refreshedEvalByThread;
   }
 
@@ -1113,7 +1137,7 @@ export class SyncEngine {
         workspace: primary.workspace,
         title: primary.threadTitle ?? primary.title,
         threadId,
-        threadLink: primary.threadLink ?? `t3-thread://v2/thread/${threadId}`,
+        threadLink: primary.threadLink ?? `t3-thread://v2/${this.config.t3EnvironmentId}/${threadId}`,
         status: hasFailed ? 'failed' : 'needs_you',
         activeProvider,
         activeModel,
@@ -1189,6 +1213,8 @@ export class SyncEngine {
     this.queuedNotifyPush = false;
     if (this.t3Watch) clearInterval(this.t3Watch);
     this.t3Watch = null;
+    clearTimeout(this.t3Look);
+    clearTimeout(this.t3Doubt);
     this.accountReads.halt();
   }
 
@@ -1201,9 +1227,36 @@ export class SyncEngine {
   }
 
   /**
+   * T3 said over the link that a card may rest on another thing now, such as a message that asks for something. While
+   * a page is open the history reader looks at once, and yet no more often than without the link. When it is `certain`
+   * it reads everything, for the fingerprint does not show all that T3 has a word for.
+   */
+  environmentChanged(certain: boolean): void {
+    this.t3ChangedAt = performance.now();
+    if (certain) this.t3CertainAt = this.t3ChangedAt;
+    if (this.lookEveryMs === null || this.closing) return;
+    this.t3Look ??= setTimeout(() => {
+      this.t3Look = undefined;
+      this.lookAtT3();
+    }, Math.max(T3_JOIN_MS, this.t3LookedAt + this.lookEveryMs - this.t3ChangedAt)).unref();
+  }
+
+  private lookAtT3(): void {
+    if (this.lookEveryMs === null) return;
+    void this.syncT3Fast().catch((err) => console.warn('[sync] T3 read between two ticks failed:', err));
+  }
+
+  /** How long nothing has to be read, because T3 says by itself what changes, or is about to be looked at for that. */
+  private canWaitMs(): number {
+    if (performance.now() - this.t3LookedAt >= T3_LOOK_MS) return 0;
+    return this.t3Look || this.t3LookedAt > this.t3ChangedAt ? this.environmentTells?.() ?? 0 : 0;
+  }
+
+  /**
    * Reads T3 again when its database changed. A tick whose fingerprint shows nothing an ask depends
    * on changed reads nothing more, while the answers kept from the last read are under five minutes
-   * old. `force` reads even when the database did not change; `fresh` reads everything again.
+   * old. While T3 says over the link what changes, a tick reads only from time to time. `force` reads
+   * even when the database did not change; `fresh` reads everything again.
    */
   async syncT3Fast(opts?: { force?: boolean; fresh?: boolean; pushAfter?: boolean }): Promise<T3FastWatchResult> {
     if (this.closing || this.inFlight || this.fastInFlight) {
@@ -1234,12 +1287,25 @@ export class SyncEngine {
     if (retryOwed) this.owedRetrySig = currentSig;
 
     const fresh = Boolean(opts?.force || opts?.fresh);
+    const waitMs = fresh || readerChanged || this.t3Kept.owed ? 0 : this.canWaitMs();
+    if (waitMs > 0) {
+      // The link says nothing of a thread it does not hold, so its open conversation is read again as T3 writes.
+      if (dbChanged && currentSig !== this.toldT3DbSignature) this.tellConversations([], true);
+      this.toldT3DbSignature = currentSig;
+      clearTimeout(this.t3Doubt);
+      const lookAt = Math.min(waitMs, this.t3LookedAt + T3_LOOK_MS - performance.now());
+      this.t3Doubt = setTimeout(() => this.lookAtT3(), lookAt).unref();
+      return { ran: false, changed: false, dbChanged, changedThreadIds: [] };
+    }
+    /** T3 said that something changed. So the fingerprint saves no read, and goes along with the first of them. */
+    const known = !fresh && this.t3CertainAt > this.t3LookedAt;
     const pushAfter = Boolean(opts?.pushAfter);
     const alertsChanges = this.alertsDuringAccounts();
     const pass = (async (): Promise<T3FastWatchResult> => {
-      const mark = await this.readT3Mark();
+      const asked = this.readT3Mark(known);
+      const mark = known ? T3_MARK_TO_COME : await asked;
       if (this.closing) return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
-      if (!fresh && this.t3Kept.holds(mark, files)) {
+      if (!fresh && !known && this.t3Kept.holds(mark, files)) {
         // T3 wrote only what asks do not depend on, such as a step of a running thread. An open
         // thread view still hears that T3 changed, so its timeline refreshes.
         if (currentSig !== null) this.lastT3DbSignature = currentSig;
@@ -1248,9 +1314,11 @@ export class SyncEngine {
       }
       this.t3Kept.start(mark, files);
       try {
-        return await withT3KeptReads(this.t3Kept, () =>
+        const result = await withT3KeptReads(this.t3Kept, () =>
           this.runFastT3Pass(currentSig, dbChanged, pushAfter, alertsChanges)
         );
+        if (known) this.t3Kept.named(await asked);
+        return result;
       } catch (err) {
         // A pass that threw filed nothing, so the next tick must not skip on what it kept.
         this.t3Kept.reset();
@@ -1269,7 +1337,13 @@ export class SyncEngine {
   /** What T3's threads wait for and say. The first questions of both go to the history reader in one start. */
   private async readT3(dispatchedReplies: ReturnType<Store['getRecentDispatchedReplies']>) {
     this.t3ListedAt = performance.now();
+    this.t3ReadFrom = new Date().toISOString();
     const requests = collectT3RuntimeRequests(this.config);
+    // What was typed since a question that still waits, and what led to a DONE since, can lie before the newest messages.
+    const readUntil = this.t3ReadUntil();
+    for (const [threadId, askedAt] of this.store.oldestOpenT3Asks()) {
+      if (askedAt < (readUntil.get(threadId) ?? -Infinity)) readUntil.set(threadId, askedAt);
+    }
     const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
     const t3Res = await collectFromT3(
       this.config,
@@ -1284,16 +1358,25 @@ export class SyncEngine {
         rules: this.store.listRules(),
         manualPriorityByFingerprint: this.collectManualPriorityOverrides(),
         storedOpenCardsByFingerprint: this.collectStoredOpenCardsForCap(),
+        doneRuleFrom: this.store.doneRuleFrom(),
+        readUntil,
       }
     );
     return { runtime: await requests, t3Res, autoReconcileEnabled };
   }
 
-  /** Which of these threads T3 says are closed, or not a person's own. A list read a moment ago proves its threads open. */
-  private findInactive(t3Res: T3CollectionResult, threadIds: readonly string[]) {
+  /**
+   * Closes the cards of those threads that T3 says are closed, or not a person's own. A list read a moment ago
+   * proves its threads open.
+   */
+  private async closeInactive(t3Res: T3CollectionResult, threadIds: readonly string[]): Promise<void> {
     const isNew = performance.now() - this.t3ListedAt < T3_LIST_PROVES_MS;
     const listed = new Set(isNew ? t3Res.workstreams.map((workstream) => workstream.threadId) : []);
-    return findInactiveThreadIds(this.config, threadIds.filter((id) => !listed.has(id)));
+    const { settled, nonUser, settledAt = new Map() } =
+      await findInactiveThreadIds(this.config, threadIds.filter((id) => !listed.has(id)));
+    for (const threadId of settled) this.settledDuringSync.add(threadId);
+    this.store.pruneCardsForThreadIds(settled, 'settled_in_t3', settledAt);
+    if (!t3Res.t3Error) this.store.pruneCardsForThreadIds(nonUser, 'non_user_thread_filtered', new Map());
   }
 
   private async runFastT3Pass(
@@ -1524,7 +1607,7 @@ export class SyncEngine {
 
   private async syncAll(notifyPush: boolean, { cached = false, accounts = true } = {}): Promise<void> {
     const startedAt = performance.now();
-    const reads = accounts ? this.accountReads.start({ notify: notifyPush }) : null;
+    const reads = accounts ? this.accountReads.start({ notify: notifyPush, timed: cached }) : null;
     await this.runOrJoinPass(notifyPush, cached);
     if (!reads || this.closing) return;
     this.watchT3During(reads, notifyPush);
@@ -1623,13 +1706,17 @@ export class SyncEngine {
     // While T3 wrote nothing it is the one from last time, and no reader starts. What a reader said
     // before it began to fail files no card: the paired link keeps the cards until it reads again.
     const files = t3FilesAtRest(this.config);
+    const signature = getT3DbChangeSignature(this.config);
     const sameReader = readerProfileKey(this.config) === this.lastReaderKey && localHistoryState(this.config) !== 'unreadable';
-    const mark = (cached && sameReader ? this.t3Kept.markWhile(files) : null) ?? await this.readT3Mark();
+    const lastMark = cached && sameReader ? this.t3Kept.markWhile(files) : null;
+    // The fingerprint does not show all that T3 has a word for, such as an ask taken back in the middle of a run.
+    const told = lastMark === null && this.t3CertainAt > this.t3LookedAt;
+    const mark = lastMark ?? await this.readT3Mark();
     if (this.closing) return;
-    const reusing = cached && this.t3Kept.holds(mark, files);
+    const reusing = cached && !told && this.t3Kept.holds(mark, files);
     if (!reusing) this.t3Kept.start(mark, files);
     try {
-      await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, reusing));
+      await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, signature, reusing));
     } catch (err) {
       // A pass that threw filed nothing, so the fast watch must not skip on what it kept.
       this.t3Kept.reset();
@@ -1646,9 +1733,13 @@ export class SyncEngine {
   }
 
   /** The fingerprint, with the rows open cards and pending drafts rest on, and the reader it was read with. */
-  private readT3Mark(): Promise<string | null> {
+  private readT3Mark(along = false): Promise<string | null> {
     this.lastReaderKey = readerProfileKey(this.config);
-    return readT3ChangeMark(this.config, this.t3WatchedRows());
+    this.t3LookedAt = performance.now();
+    // What T3 said before now is seen by this look.
+    clearTimeout(this.t3Look);
+    this.t3Look = undefined;
+    return readT3ChangeMark(this.config, this.t3WatchedRows(), along);
   }
 
   /** The request items and messages pending drafts and open, snoozed and hidden cards rest on. */
@@ -1691,10 +1782,14 @@ export class SyncEngine {
     this.t3Kept.reset();
   }
 
-  /** The rest of a full pass, with its T3 reads answered from what is kept where that holds. */
+  /**
+   * The rest of a full pass, with its T3 reads answered from what is kept where that holds. `preReadDbSig` names
+   * T3's files as they were before the fingerprint, so what T3 stores after it is read next time.
+   */
   private async runSyncPassReads(
     notifyPush: boolean,
-    reusedKeptReads = false
+    preReadDbSig: string | null,
+    reusedKeptReads: boolean
   ): Promise<void> {
     const todayPkt = getTodayPkt();
     // One transaction, so no read in between sees an item under its new workspace while a card, in any
@@ -1707,7 +1802,6 @@ export class SyncEngine {
     const prevActiveRuns = new Map(this.activeRunsByThread);
     const beforeT3 = this.captureT3StateFingerprints();
     const prevDbSig = this.lastT3DbSignature;
-    const preReadDbSig = getT3DbChangeSignature(this.config);
     const dispatchedReplies = this.store.getRecentDispatchedReplies(14);
     const initialDispatchIds = new Set<string>();
     for (const list of dispatchedReplies.values()) {
@@ -1755,12 +1849,7 @@ export class SyncEngine {
       reportRecovery('wattson:stale', 'Host: fleet-health timer', 'host');
     }
     // Absence from a bounded message scan is never proof of settlement.
-    const inactive = await this.findInactive(t3Res, [
-      ...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId),
-    ]);
-    for (const threadId of inactive.settled) this.settledDuringSync.add(threadId);
-    this.store.pruneCardsForThreadIds(inactive.settled, 'settled_in_t3');
-    if (!t3Res.t3Error) this.store.pruneCardsForThreadIds(inactive.nonUser);
+    await this.closeInactive(t3Res, [...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId)]);
     // Without the history reader there is nothing to repair: T3 is read through its own interface.
     const historyReader = t3HistoryAvailable(this.config);
     if (runtime.error && historyReader) {
@@ -1983,7 +2072,7 @@ export class SyncEngine {
       const builtVault = buildVaultConnectorHealthAndAlerts(
         this.config,
         reconciled.displaySources,
-        os.hostname(),
+        computerName(),
         nowIso
       );
       reconciledVaultHealth = builtVault.health;
@@ -2240,6 +2329,14 @@ export class SyncEngine {
     this.announce();
   }
 
+  /** The card of a question says what set out for these very words while nobody knows whether that arrived. */
+  private withTriedAnswer(card: InboxCard): InboxCard {
+    const question = card.status === 'open' || card.status === 'snoozed' ? questionOf(card) : null;
+    const tried = question && card.threadId ? this.store.answers.get(card.threadId, question.requestId) : null;
+    return tried?.drafts && tried.mark === question?.mark
+      ? { ...card, metadata: { ...card.metadata, t3Question: { ...question, tried: tried.drafts, ...(tried.taken && { taken: true }) } } } : card;
+  }
+
   /**
    * What the app shows. Hidden contexts are left out here and nowhere earlier, so collectors,
    * automation and the stored rows treat them like any other.
@@ -2254,7 +2351,7 @@ export class SyncEngine {
     );
     // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
     const cards = shownCards.map((card) => {
-      const hydrated = ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests));
+      const hydrated = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));
       return hydrated.items.length === 0
         ? hydrated
         : {
@@ -2305,7 +2402,7 @@ export class SyncEngine {
       syncedAt: this.lastSyncedAt,
       snapshotSeq: ++this.snapshotSeq,
       serverBootId: this.serverBootId,
-      hostName: os.hostname(),
+      hostName: computerName(),
       tailscaleUrl: this.config.tailscaleUrl,
       workspaces,
       contextVisibility,

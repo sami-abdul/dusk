@@ -13,6 +13,7 @@
 - [ ] 2.3 Buttons per kind: one Take default, Answer, Something else, Not now, I did it
 - [ ] 2.4 No answer rows, reply box or connect tips where they do not fit
 - [ ] 2.5 Closing lines never show raw, pictures of one message open as one set
+- [x] 2.6 "Open in T3" opens the thread on every device, also for T3 in the browser, or is not there
 
 ## 3. Alerts
 

@@ -112,6 +112,8 @@ export interface InboxCard {
   appliedRuleIds: string[];
   metadata: Record<string, unknown>;
   updatedAt: string;
+  /** When the person opened this card again by hand. Only what came later closes it. */
+  reopenedAt?: string;
 }
 
 export interface OpenPullRequest {
@@ -170,6 +172,11 @@ export interface Workstream {
   runningSummary: string[];
   lastActivityAt: string;
 }
+
+/** The state of a thread in words. */
+export const THREAD_STATES: Readonly<Record<Workstream['status'], string>> = {
+  needs_you: 'Needs you', running: 'Running', waiting_others: 'Waiting on others', failed: 'Failed', idle: 'Quiet',
+};
 
 export interface CommsMessage {
   id: string;
@@ -325,15 +332,28 @@ export interface ThreadMessageItem {
   createdAt: string;
   text: string;
   truncated?: boolean;
+  /** Only for one message with its whole text: a hash of it, to tell whether a card's question has the same words. */
+  textHash?: string;
   deliveryState?: UserMessageDeliveryState;
 }
 
+/** A project a thread can start in. */
 export interface T3Project {
   id: string;
   title: string;
   workspace: string;
+  /** The plan and the model T3 would pick for a new thread, or null when that is not known. */
   defaultProvider: string | null;
   defaultModel: string | null;
+  /** The choices that go with them, such as the effort. */
+  defaultOptions?: Record<string, string>;
+  /**
+   * The machine whose T3 has it, when a thread starts there over the connection. Left out for a project of
+   * the history reader, where one starts through this computer's `t3` command.
+   */
+  environmentId?: string;
+  /** T3 is set to give a new thread here a worktree of its own. */
+  worktree?: boolean;
 }
 
 export type AutomationRunStatus = 'ok' | 'running' | 'error' | 'skipped' | 'idle';
@@ -348,6 +368,8 @@ export interface AutomationTaskConfig {
   lastSummary: string | null;
   lastError: string | null;
   lastDurationMs: number | null;
+  /** Set while it can do nothing: what it waits for, in words that stand where a result would. It is not run until then. */
+  waitsFor?: string;
 }
 
 export interface AutomationRunRecord {
@@ -387,6 +409,8 @@ export interface AutomationSettingsState {
   suggestedPlan: AutomationSuggestedPlan | null;
   /** The T3 profile on disk when these settings were read. A pick made from this page names it back. */
   profile: string;
+  /** The person agreed that the plan in use also sorts their work: see `MaintenanceConsent.sorting`. */
+  sorting: boolean;
 }
 
 export interface AutomationSuggestedPlan {

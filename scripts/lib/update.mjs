@@ -3,12 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   changedInArchive, changedInCheckout, copyFiles, describe, differs, filesOfCommit, isCheckout, moveOn, nameOf, newestArchive,
-  newestOf, newsBetween, PARTS, removeFiles, sourceFiles, unpack, versionIn, versionOf,
+  newestOf, newsBetween, PARTS, removeFiles, sourceFiles, unpack, versionIn, versionOf, withChanges,
 } from './code.mjs';
 import { keepCopy, nameCopy, putBack, removeOldCopies } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
 import { again, APP, CODE, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
-import { answers, canStart, howItRuns, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
+import { answers, canStart, howItRuns, howToStart, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { tryVersion } from './trial.mjs';
@@ -19,7 +19,7 @@ import {
 /** What the command ends with when the old version could not be brought back either. */
 const DOWN = 3;
 /** A page that stays open shows the inbox of the version that runs, with the buttons of the one it came with. */
-const RELOAD = 'If its page is open in your browser, reload it.';
+const PAGE = 'If its page is open in your browser, it follows by itself.';
 
 // ---- The new version, and what a person changed in the files here ----
 
@@ -27,7 +27,7 @@ const RELOAD = 'If its page is open in your browser, reload it.';
 async function fromGit(p) {
   const { version, inTheWay } = await newestOf(p.root);
   return {
-    version, name: nameOf(version), words: describe(version),
+    version, name: nameOf(version), words: describe(version), changes: '',
     put: (into) => filesOfCommit(p.root, version.commit, into),
     changed: await changedInCheckout(p.root), inTheWay, gone: [], unknown: false,
   };
@@ -230,7 +230,8 @@ async function update(p, given) {
   const named = given.rest[0] && whatIsNamed(path.resolve(given.rest[0]));
   const looked = Date.now();
   const next = await step('Looking for the newest version', () => findNext(p, named, given, here && ran));
-  if (now && !build?.changed && now.commit === next.version.commit) {
+  // A build from before the names were kept says only that something was changed.
+  if (now && !build?.changes && !build?.changed && now.commit === next.version.commit) {
     return say(`${named ? `${named} holds the version in use` : `${APP} is already the newest version`}, ${describe(now)}. Nothing was changed.${savedLater(named)}`);
   }
   // One with changes of its own that is brought in twice cannot take over from itself.
@@ -246,9 +247,9 @@ async function update(p, given) {
   }
   const runner = await howItRuns(p);
 
-  const news = isCheckout(p.root) && now ? await newsBetween(p.root, now.commit, next.version.commit) : [];
-  say('', `This updates ${APP} in ${p.root}`, `  from ${now ? describe(now) : 'a version that does not say its date'}`, `  to   ${next.words}`, '');
-  if (news.length) say('What is new:', ...list(news), '');
+  const news = now ? await newsBetween(p.root, now.commit, next.version.commit) : [];
+  say('', `This updates ${APP} in ${p.root}`, `  from ${now ? describe(now) : 'a version that does not say its date'}`, `  to   ${next.words}${withChanges(next.changes)}`, '');
+  if (news.length) say('What is new:', ...news.map((line) => `  ${line}`), '');
   say(
     '  1. fetch and build the new version next to the old one, which takes a few minutes',
     '  2. try it on a copy of your inbox',
@@ -256,7 +257,9 @@ async function update(p, given) {
       : `  3. copy your inbox and settings to backups/, and use the new version from the next start. ${APP} does not run now`, '',
     ...(runner ? ['If the new version does not start, the old one comes back by itself, with your inbox as it was.', ''] : []),
   );
-  if (own.length) say(next.unknown ? 'Nothing says what this copy came with, so its files are copied to backups/ too.\n' : `${own.length === 1 ? 'The file you changed is' : 'The files you changed are'} copied to backups/ too.\n`);
+  // One that is gone leaves nothing to copy.
+  const there = own.filter((name) => fs.existsSync(path.join(p.root, name)));
+  if (there.length) say(next.unknown ? 'Nothing says what this copy came with, so its files are copied to backups/ too.\n' : `${there.length === 1 ? 'The file you changed is' : 'The files you changed are'} copied to backups/ too.\n`);
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
 
   const folder = await makeVersion(p, next);
@@ -265,12 +268,12 @@ async function update(p, given) {
   const seconds = Math.max(45, 3 * (Date.now() - began) / 1000);
   const from = here ?? await step('Keeping the old version', () => adoptOwnBuild(p));
   if (runner && !runner.url && await answers(url)) runner.url = url;
-  const kept = own.length ? setAside(p, own) : null;
+  const kept = there.length ? setAside(p, there) : null;
   const copy = nameCopy(p, 'before-update');
   const dropped = { changed: next.changed, inTheWay: next.inTheWay };
   const at = await toTheEnd(() => takeOver(p, { from, to: next.name, copy, runner, gone: next.gone, dropped, looked }, seconds));
 
-  say('', ...(at ? [`${APP} ${next.words} runs at ${at.url}`, RELOAD] : [`${APP} is now ${next.words}. Start it with: ${command(p.root, 'start.sh')}`]),
+  say('', ...(at ? [`${APP} ${next.words} runs at ${at.url}`, PAGE] : [`${APP} is now ${next.words}. ${await howToStart(p.root)}`]),
     `Your inbox and settings from before are in ${path.join(p.backups, copy)}`);
   if (kept) say(`Your own files are in ${kept}`);
   if (fs.existsSync(path.join(p.root, 'voice', '.venv')) && differs(path.join(folder, 'voice', 'uv.lock'), path.join(folderOf(p, from), 'voice', 'uv.lock'))) {
@@ -285,7 +288,7 @@ async function returnToPrevious(p, given) {
   // A return that was cut off after the switch has just been ended. Doing it again would delete the version in use.
   if (previous && previous.version === to) {
     writeState(p, { previous: null });
-    return say('The version before the last update is already back in place.', RELOAD);
+    return say('The version before the last update is already back in place.', PAGE);
   }
   if (!previous || !buildOf(folderOf(p, previous.version))) throw new Stop(`There is no version to go back to. ${APP} keeps the one before the last update.`);
   if (!fs.existsSync(path.join(p.backups, previous.copy))) {
@@ -298,7 +301,7 @@ async function returnToPrevious(p, given) {
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
   const pending = { from: previous.version, to, copy: previous.copy, runner, reason: 'before-going-back' };
   const at = await toTheEnd(() => goBack(p, pending, 60));
-  say('', ...(at ? [`The version before runs again${at.url ? ` at ${at.url}` : '.'}`, RELOAD] : [`The version before is back. Start it with: ${command(p.root, 'start.sh')}`]));
+  say('', ...(at ? [`The version before runs again${at.url ? ` at ${at.url}` : '.'}`, PAGE] : [`The version before is back. ${await howToStart(p.root)}`]));
 }
 
 await main(async () => {

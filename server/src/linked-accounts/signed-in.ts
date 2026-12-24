@@ -18,7 +18,7 @@ function reader(id: 'jira' | 'gitlab', read: (generation: number) => Promise<Lin
       if (!(error instanceof ServiceError)) throw error;
       return error.problem === 'signed_out'
         ? { items: [], authFailed: true }
-        : { items: [], error: readProblemWords(id, error), why: failedReadWords(id, error) };
+        : { items: [], error: readProblemWords(id, error), why: failedReadWords(id, error), waitMs: error.waitMs };
     }
   };
 }
@@ -79,7 +79,7 @@ const readGitLab = (signIn: SignIn) => reader('gitlab', async (generation) => {
       title, where, url, from, updatedAt,
       urgent: action === 'build_failed' || action === 'unmergeable',
     })),
-    truncated,
+    unsure: truncated,
     scope: 'gitlab.com/',
     ...(note ? { note, partial: true } : {}),
   };

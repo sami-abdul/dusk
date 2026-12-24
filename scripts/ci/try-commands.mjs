@@ -14,6 +14,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
+import '../mac-check/lib/steady-fetch.mjs';
 
 const [results] = process.argv.slice(2);
 if (process.env.GITHUB_ACTIONS !== 'true' || !results) {
@@ -103,6 +104,18 @@ async function startsAgain(after) {
 }
 const restartFromPage = () => fetch(`${url}/api/restart`, { method: 'POST' });
 
+/** An open page listens until the program ends it. Gives whether the last thing it heard was that an update does that. */
+async function heardOfUpdate() {
+  const { body } = await fetch(`${url}/api/events`);
+  let heard = '';
+  try {
+    for await (const part of body.pipeThrough(new TextDecoderStream())) heard = (heard + part).slice(-1_000);
+  } catch {
+    // It was cut off.
+  }
+  return heard.endsWith('event: updating\ndata: {}\n\n');
+}
+
 // ---- Step by step. Each one needs the ones before it, so the first fault ends it. ----
 
 const started = Date.now();
@@ -136,10 +149,24 @@ try {
     await startsAgain(() => process.kill(pid, 'SIGKILL'));
     await startsAgain(restartFromPage);
   });
+  await step('stays off after a stop, until the command from the open page starts it', async () => {
+    const { command } = await ask('/api/restart');
+    await startsAgain(async () => {
+      const update = heardOfUpdate();
+      expect(await type('sh scripts/keep-running.sh stop'), /is stopped, and stays off when you log in/, 'The answer');
+      expect(await update, false, 'Whether an open page hears of an update');
+      expect(await build(), null, 'The build that answers');
+      // A new terminal opens in the home folder.
+      await type(command, { cwd: home });
+    });
+    expect(await type('sh scripts/keep-running.sh status'), /active \(running\)|is loaded/, 'The status');
+  });
   await step('updates, and keeps what is in the inbox', async () => {
     await addRule('before');
     offer('second');
+    const update = heardOfUpdate();
     expect(await type('sh scripts/update.sh --yes'), /runs at http:\/\/127\.0\.0\.1:8470/, 'The end');
+    expect(await update, true, 'Whether an open page hears of the update');
     second = await build();
     expect(second === first, false, 'The same build as before');
     expect(await rules(), 'before', 'What is in the inbox');

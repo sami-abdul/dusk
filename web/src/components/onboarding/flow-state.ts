@@ -1,4 +1,4 @@
-import { agreedPlan, planOffer, planOnScreen, type PlanOffer } from '../tidying/plans';
+import { agreedPlan, leftOutRow, planOffer, planOnScreen, type PlanOffer } from '../tidying/plans';
 import { idleScan, type ScanState } from './import-plan';
 import {
   mergePreferences,
@@ -131,7 +131,8 @@ export type TidyingAnswer =
 export function tidyingAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>): TidyingAnswer {
   const offer = tidyingOffer(state.scan);
   if (offer.kind === 'reading') return null;
-  const agreed = agreedPlan(state.prefs);
+  const before = agreedPlan(state.prefs);
+  const agreed = leftOutRow(offer, before?.providerInstanceId) ? null : before;
   if (offer.kind === 'plans') {
     const on = planOnScreen(offer.plans, state.pick);
     if (on) return { kind: 'agree', key: JSON.stringify(on.consent), ...on };
@@ -144,7 +145,7 @@ export function tidyingAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>)
 
 /**
  * Whether a step dash opens its screen: any screen reached before, except those past the tidying step
- * while the person stands at or before it and the plan on it is not the one agreed to.
+ * while the person stands at or before it and has not agreed to what its button says now.
  */
 export function canOpen(state: FlowState, step: number): boolean {
   if (step > state.furthest) return false;
@@ -152,7 +153,10 @@ export function canOpen(state: FlowState, step: number): boolean {
   const answer = tidyingAnswer(state);
   if (answer?.kind === 'later') return state.later;
   if (state.elsewhere !== null || !samePlan(agreedPlan(state.prefs), state.pick)) return false;
-  if (answer?.kind === 'agree') return answer.consent.profile === state.prefs.maintenanceConsent?.profile;
+  if (answer?.kind === 'agree') {
+    const agreed = state.prefs.maintenanceConsent;
+    return answer.consent.profile === agreed?.profile && answer.consent.sorting === agreed.sorting;
+  }
   return answer?.kind === 'keep' || tidyingOffer(state.scan).kind === 'reading';
 }
 

@@ -1,12 +1,12 @@
 import type { ReactNode } from 'react';
 import type { ToastOptions } from '@ui-sdk/react/toast';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { cardHeadline } from './card-kinds';
 import type { InboxCard } from './types';
 
 /**
- * Payload stored on `toast(..., { data })` so `<CardGlassToaster />` can render a
- * clickable "Open card" jump button alongside any Undo action without modifying
- * stock `liquid-glass/glass-toast.tsx`.
+ * Payload stored on `toast(..., { data })` so `<CardGlassToaster />` can name the card and open it
+ * when the name is pressed, without modifying stock `liquid-glass/glass-toast.tsx`.
  */
 export interface CardToastLinkData {
   cardId: string;
@@ -20,12 +20,20 @@ export type CardToastOptions = Omit<ToastOptions<ReactNode>, 'data'> & {
   data?: Record<string, unknown>;
 };
 
-/** Convenience helper to build the card link fields from an `InboxCard`. */
+/** What the server calls a card whose agent, or T3, gave it no words of its own: how its thread stands. */
+const STATE = /^(Run failed|(Reply|Sign-in|Approval) requested|(Input requested|Review .+) in T3)$/;
+
+/**
+ * The card a toast is about, under the headline its row in the list has. Where that is only a state, as "Run
+ * failed", the thread names the card: under "Reply sent to Laptop" it would read as what became of the reply.
+ */
 export function cardToastRef(
-  card: Pick<InboxCard, 'id' | 'title' | 'summary'>
+  card: Pick<InboxCard, 'id' | 'title' | 'summary'> & Partial<InboxCard>
 ): CardToastLinkData {
-  const title = card.title?.trim() || card.summary?.trim() || undefined;
-  return { cardId: card.id, cardTitle: title };
+  const { kind, source, metadata, threadTitle } = card;
+  const headline = (kind && source && metadata ? cardHeadline({ ...card, kind, source, metadata }) : card.summary)?.trim();
+  const name = (headline && STATE.test(headline) && threadTitle?.trim()) || headline || card.title?.trim();
+  return { cardId: card.id, cardTitle: name || undefined };
 }
 
 /**

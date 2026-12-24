@@ -314,12 +314,15 @@ describe('onboarding store: draft, commit, replay', () => {
 
   it('keeps a finished setup finished when a window opened earlier skips afterwards', () => {
     const { store, onboarding, advance } = clockStore();
-    const draft = onboarding.patch({ currentStep: 4 });
+    const plan = { providerInstanceId: 'slot', model: 'small-model', effort: 'low' };
+    const draft = onboarding.patch({ currentStep: 4, maintenanceModel: plan, maintenanceConsent: { plan, profile: 'A' } });
     const done = onboarding.complete({ expectedVersion: draft.version });
     advance(60_000);
     const late = onboarding.complete({ skipped: true });
     expect(late.record).toMatchObject({ status: 'completed', completedAt: done.record.completedAt });
     expect(late.record.committedPreferences).toEqual(done.committed);
+    // A third window that is still open does not hear of a plan taken away.
+    expect(late.record.preferences.maintenanceConsent).toEqual({ plan, profile: 'A' });
     store.close();
   });
 
@@ -726,7 +729,7 @@ describe('onboarding scan preview', () => {
     expect(sample).toMatchObject({ source: 'synthetic', t3Connected: false, readOnly: true, machines: [] });
     expect(sample.totals).toEqual({ userThreads: 15, buriedAsks: 4, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } });
     // What went wrong with the plans is said on the tidying step, not among the threads.
-    expect(sample.maintenance).toEqual({ candidates: [], inUse: null, profile: expect.any(String), notes: [T3_NO_ANSWER.none] });
+    expect(sample.maintenance).toEqual({ candidates: [], leftOut: [], inUse: null, profile: expect.any(String), notes: [T3_NO_ANSWER.none] });
     expect(sample.notes).toEqual([]);
   });
 
@@ -1116,9 +1119,11 @@ describe('the plans tidying can run on', () => {
     provider('nobin', 'claudeAgent', ['m']),
   ];
   const subs = [subscription('busy', 80, 40), subscription('roomy', 10, 30), subscription('empty', 20, 20, { quotaExhausted: true })];
-  const canRun = (id: string) => id !== 'nobin';
-  const build = (t3: T3ProviderLimits[] | null = null, subscriptions = subs) =>
-    buildMaintenanceCandidates({ providers, t3, subscriptions, canRun, now: NOW.getTime() });
+  const noProgram = { reason: 'Its program is missing.', advice: null };
+  const problem = (id: string) => (id === 'nobin' ? noProgram : null);
+  const list = (t3: T3ProviderLimits[] | null = null, subscriptions = subs) =>
+    buildMaintenanceCandidates({ providers, t3, subscriptions, problem, now: NOW.getTime() });
+  const build = (...read: Parameters<typeof list>) => list(...read).candidates;
 
   it('offers every provider that can run maintenance, with the kit as the fallback for quota', () => {
     const candidates = build();
@@ -1133,6 +1138,14 @@ describe('the plans tidying can run on', () => {
     expect(candidates[1]).toMatchObject({ recommendedModel: 'gpt-large', quota: { headroomPct: 70, healthy: true } });
     expect(candidates[2].quota).toMatchObject({ exhausted: true, healthy: false });
     expect(candidates[3].quota).toMatchObject({ healthy: false, note: 'Signed out in T3', headroomPct: null });
+  });
+
+  it('names the others with the reason, except one that is off while there is a plan to pick', () => {
+    const named = { shortBadge: expect.any(String), accentColor: null };
+    expect(list().leftOut).toEqual([
+      { providerInstanceId: 'other', displayName: 'OTHER', driver: 'antigravity', ...named, reason: 'Tidying runs on Claude and Codex plans only.', advice: null },
+      { providerInstanceId: 'nobin', displayName: 'NOBIN', driver: 'claudeAgent', ...named, ...noProgram },
+    ]);
   });
 
   it('reads quota and health from T3 first', () => {
@@ -1168,13 +1181,13 @@ describe('the plans tidying can run on', () => {
     expect(candidates[0].quota).toMatchObject({ headroomPct: null, exhausted: false, note: 'Connect T3 to see room' });
     expect(build([], [])[0].quota.note).toBe('No usage reading yet');
     // A paired T3 that is only offline is never asked to be paired.
-    const offline = buildMaintenanceCandidates({ providers, t3: null, connected: true, subscriptions: [], canRun });
-    expect(offline[0].quota.note).toBe('No usage reading yet');
+    const { candidates: [offline] } = buildMaintenanceCandidates({ providers, t3: null, connected: true, subscriptions: [], problem });
+    expect(offline.quota.note).toBe('No usage reading yet');
   });
 
   it('lists the thinking levels a program takes for each model, and starts on medium, or else on the model\'s own', () => {
     const levels = (defaultValue: string, ...values: string[]) => [{ id: 'effort', label: 'Effort', defaultValue, values: values.map((value) => ({ value, label: value })) }];
-    const [plan] = buildMaintenanceCandidates({
+    const { candidates: [plan] } = buildMaintenanceCandidates({
       providers: [provider('mixed', 'claudeAgent', [], { models: [
         { id: 'full', label: 'Full', options: levels('high', 'low', 'medium', 'high', 'ultracode', 'ultrathink') },
         { id: 'no-medium', label: 'No medium', options: levels('high', 'low', 'high') },
@@ -1182,7 +1195,7 @@ describe('the plans tidying can run on', () => {
         { id: 'odd', label: 'Odd', options: levels('ultrathink', 'low', 'high', 'ultrathink') },
         { id: 'plain', label: 'Plain', options: [] },
       ] })],
-      t3: null, subscriptions: [], canRun: () => true,
+      t3: null, subscriptions: [], problem: () => null,
     });
     expect(plan).toMatchObject({ recommendedModel: 'full', recommendedEffort: 'medium', effortChoices: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] });
     expect(plan.models.map((m) => [m.id, m.efforts.map((e) => e.value), m.recommendedEffort])).toEqual([

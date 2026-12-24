@@ -37,7 +37,7 @@ Dusk prints its address and runs until you press `Ctrl+C` or close the terminal.
 `sh ~/dusk/scripts/install.sh` does this for you. After a build by hand, stop the `pnpm start` you ran and type:
 
 ```bash
-sh ~/dusk/scripts/keep-running.sh install
+sh ~/dusk/scripts/keep-running.sh start
 ```
 
 On a Mac this writes a launchd agent, on Linux a systemd unit of your user. Neither needs `sudo`. It starts Dusk when you log in and again when it stops. On Linux run `loginctl enable-linger` once if Dusk should go on after you log out.
@@ -46,14 +46,20 @@ A Mac lists it in System Settings, General, **Login Items**, by the name of the 
 
 It keeps the `node` and the `PATH` of the terminal you typed it in, so type it again after you change Node.js. It never replaces a file it did not write. `--name <name>` gives it another name than `command-inbox`.
 
+`stop` takes the file away again, so Dusk stays off until you type `start`, also when you log in. `status` says how it is now.
+
 ```bash
+sh ~/dusk/scripts/keep-running.sh stop
 sh ~/dusk/scripts/keep-running.sh status
-sh ~/dusk/scripts/keep-running.sh uninstall
 ```
+
+Dusk's messages also say `install` and `uninstall`. They do the same as `start` and `stop`.
 
 ## More about updates
 
 `sh ~/dusk/scripts/update.sh` works in the same way for a folder you unpacked and for a git checkout. It copies your inbox and settings to `backups` before it changes over, and keeps the version before for `sh ~/dusk/scripts/update.sh --back`.
+
+**Pages that are open.** For the few seconds without an answer a page says that Dusk is being updated. Then it reloads by itself, once nothing is typed or open. Until then it has a button for that.
 
 **A version you have as a file.** Name it: `sh ~/dusk/scripts/update.sh ~/Downloads/dusk.tar.gz`. Safari saves it as `dusk.tar`, and that name works too. While an older one is still in Downloads, the browser gives the new one another name, such as `dusk-2.tar`. Name that one then.
 

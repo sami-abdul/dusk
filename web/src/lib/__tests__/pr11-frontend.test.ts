@@ -31,9 +31,7 @@ import {
   type QueueDispatchPayload,
 } from '@/components/composer/useMessageQueue';
 import {
-  formatUserInputReply,
   parseT3RuntimeRequest,
-  safeT3Link,
   SecretRequestBanner,
 } from '@/components/inbox/SecretRequestBanner';
 import { ApiError } from '@/lib/api';
@@ -54,6 +52,7 @@ import { NoAnswerError } from '@/lib/reach';
 import type {
   DashboardSnapshot,
   HealthCheck,
+  InboxCard,
   SubscriptionStatus,
   ThreadMessageItem,
 } from '@/lib/types';
@@ -572,6 +571,19 @@ describe('cardToast jump metadata builder and extractor', () => {
       cardTitle: 'Follow up with team',
     });
   });
+
+  it('names a card by its thread where the headline is a state and no name', () => {
+    const title = 'Build the app for the store';
+    const about = (card: Partial<InboxCard>) =>
+      cardToastRef({ id: 'c', title: `${title}: x`, summary: 'Run failed', source: 't3', metadata: {}, threadTitle: title, ...card }).cardTitle;
+    expect(about({ kind: 'failed_run' })).toBe(title);
+    for (const state of ['Reply requested', 'Sign-in requested', 'Approval requested', 'Input requested in T3', 'Review command in T3'])
+      expect(about({ kind: 'decision', summary: state, metadata: { environment: {} } })).toBe(title);
+    // An agent's own words name the card as its row does, also after a run that failed.
+    expect(about({ kind: 'decision', summary: 'Pick a colour' })).toBe('Pick a colour');
+    expect(about({ kind: 'failed_run', summary: 'Which store do I build it for?' })).toBe('Which store do I build it for?');
+    expect(about({ kind: 'failed_run', threadTitle: null })).toBe('Run failed');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -636,11 +648,7 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
     })).toEqual({ accountName: 'Slot', status: 'limited', resetsAt: 'later' });
   });
 
-  it('parses secret_request and user_input_request safely and rejects unsafe URLs', () => {
-    expect(safeT3Link('https://t3.example/thread/1')).toBe('https://t3.example/thread/1');
-    expect(safeT3Link('t3-thread://v2/env/1')).toBe('t3-thread://v2/env/1');
-    expect(safeT3Link('javascript:alert(1)')).toBeNull();
-
+  it('parses secret_request safely and rejects unsafe URLs', () => {
     const secretReq = parseT3RuntimeRequest({
       t3RuntimeRequest: {
         kind: 'secret_request',
@@ -666,17 +674,8 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
     expect(secretHtml).toContain('ABCD-1234');
     expect(secretHtml).toContain('Open in T3 to save securely');
 
-    const inputReq = parseT3RuntimeRequest({
-      t3RuntimeRequest: {
-        kind: 'user_input_request',
-        question: 'Which environment should we deploy?',
-        options: ['Staging', 'Production'],
-      },
-    });
-    expect(inputReq?.kind).toBe('user_input_request');
-    if (inputReq?.kind === 'user_input_request') {
-      expect(formatUserInputReply(inputReq.questions, { 'q-1': ['Staging'] }, {})).toBe('Staging');
-    }
+    // A question has its form in T3Question.tsx, which takes nothing from this record.
+    expect(parseT3RuntimeRequest({ t3RuntimeRequest: { kind: 'user_input_request', question: 'Which environment?' } })).toBeNull();
   });
 
   it('normalizes extensible automation tasks including future backend task ids', () => {

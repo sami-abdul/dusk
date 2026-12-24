@@ -3,7 +3,7 @@ import { Cloud, Laptop, LoaderCircle, Plus, Server } from 'lucide-react';
 import type { EnvironmentRoute, SetupMapMachine } from '@dusk/shared';
 import { Button } from '@/components/ui/button';
 import { environmentsApi as api, routeLabel, type Machine, type Patch, type RouteKind } from '@/lib/environments-api';
-import { isConnecting, machineButton, machineText } from '@/lib/machines';
+import { isConnecting, machineButton, machineText, wayText } from '@/lib/machines';
 import type { PairOptions } from './AddEnvironmentModal';
 
 /** One machine and how it stands, with its routes and settings once it has been connected. */
@@ -65,19 +65,19 @@ function MachineSettings({ machine, view, controls }: { machine: SetupMapMachine
   const [test, setTest] = useState('');
   const { id, name, routes, preferredRoute, enabled, thisDevice } = view;
   const label = (kind: RouteKind) => routeLabel(kind, thisDevice);
-  const inUse = machine.connection.route;
-  const preferred = preferredRoute ?? routes[0]?.kind;
+  const { state, route: inUse, reserve } = machine.connection;
   const patch = (values: Patch) => controls.run(() => api.patch(id, values));
   return <>
     <div className="flex flex-wrap items-center gap-2">
       {routes.map((route) => <span key={route.kind} data-active={route.kind === inUse} className="env-route-badge"
         title={route.origin ?? 'Reads the T3 history on this device'}>
-        {label(route.kind)} · {route.kind === inUse && 'in use · '}{routeText(route)}
+        {label(route.kind)} · {route.kind === inUse ? 'in use · ' : reserve?.includes(route.kind) && 'in reserve · '}{routeText(route)}
       </span>)}
       {!thisDevice && <button className="env-link" type="button" onClick={() => controls.add({ machine })}>
         <Plus size={14} />Add another address</button>}
     </div>
-    {inUse && preferred && inUse !== preferred && <p>Uses {label(inUse)} until {label(preferred)} answers steadily.</p>}
+    {/* The line of a machine that can only be read says that, and not how it is reached. */}
+    {state === 'read_only' && <p>{wayText(machine.connection)}</p>}
     <fieldset className="grid grid-cols-1 gap-3 sm:grid-cols-3" disabled={controls.busy}>
       <label>Name
         <input key={name} maxLength={80} defaultValue={name}
@@ -96,10 +96,11 @@ function MachineSettings({ machine, view, controls }: { machine: SetupMapMachine
       </label>
       <label>Open its threads in
         <select value={view.linkOut} onChange={(e) => patch({ linkOut: e.target.value as Machine['linkOut'] })}>
-          <option value="app">The T3 app</option><option value="web">T3 on the web</option>
+          <option value="app">T3's app or its own page</option><option value="web">T3 on the web (app.t3.codes)</option>
         </select>
       </label>
     </fieldset>
+    {view.linkOut === 'web' && <p>app.t3.codes shows a thread only in a browser that is connected to this machine there. On a phone with T3's app, it opens that app.</p>}
     <label className="env-check"><input type="checkbox" disabled={controls.busy} checked={enabled} data-env-enabled={id}
       onChange={(e) => patch({ enabled: e.target.checked })} />
       <span>Use this machine. Turned off, its threads leave the inbox and nothing is sent to it.</span></label>

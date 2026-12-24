@@ -46,6 +46,27 @@ On a host with a reader for T3's history, the server SHALL start it only after T
 - **WHEN** the reader fails, or cannot say whether an agent works, or the paired link does not hold the thread of a closed card
 - **THEN** nobody gets that answer a second time, and the page asks again as soon as T3 writes anything
 
+#### Scenario: Agents only work
+- **WHEN** a page is open, and T3 says over the paired link only how its agents get on
+- **THEN** the reader looks every ten seconds for what may have changed, and pages with an open conversation hear of T3's writes as before
+
+#### Scenario: Something a card may rest on
+- **WHEN** T3 says over the paired link that an agent asks, answers, drafts or is done, that a person wrote, that a run failed, that a pull request of a thread was merged, that an agent with an open card said anything or began or ended a run, or something that Dusk cannot read
+- **THEN** the reader looks a quarter of a second later, or 2.5 seconds after its last look when that is later, and the card shows, changes or closes no later than before
+- **AND** after something that Dusk cannot read, one start of the reader says whether anything changed
+
+#### Scenario: T3 cannot be heard
+- **WHEN** the paired link is away, or T3 writes for two seconds without a word on it, or does not tell of a thread at work, or has not answered yet what an agent said last, or an ask waits for the reader, or the reader failed or was replaced
+- **THEN** the reader looks every 2.5 seconds after T3 wrote, as on a computer without that link
+
+#### Scenario: T3 leaves something out
+- **WHEN** T3 goes on telling of its threads over the paired link, and does not say that it stored an ask
+- **THEN** the card shows no later than ten seconds after the reader last looked
+
+#### Scenario: Agents hand work on
+- **WHEN** something changes only in threads that T3 keeps for what agents hand on
+- **THEN** one start of the reader finds that nothing in the inbox can have changed
+
 #### Scenario: T3 updates itself
 - **WHEN** T3 comes back with newer tables
 - **THEN** the next read takes the messages of every thread, and a T3 whose numbers went away is read without them in the same pass, with no alert about the reader
@@ -121,6 +142,21 @@ A page SHALL show every new message of an open conversation, however long the co
 #### Scenario: A person does not want to wait
 - **WHEN** the page says that a conversation could not be read, and the person presses "Retry"
 - **THEN** the button shows at once that it reads, and the line goes or stays as that read ends
+
+### Requirement: An Answer Reaches An Older Question
+An answer to an open question SHALL go out also when its agent wrote up to 3,000 messages since, whatever the IDs T3 gave them, as long as nothing in the thread answered, replaced or ended the question.
+
+#### Scenario: An agent that went on
+- **WHEN** a person answers a question after which its agent wrote more than 120 messages, and T3's IDs hold `%3A` and run to hundreds of characters
+- **THEN** the answer reaches the agent
+
+#### Scenario: Somebody else is faster
+- **WHEN** a person answers an older question in T3 or closes its thread there, or the agent ends its work or takes the question back, while Dusk still looks for the question
+- **THEN** no answer goes out from Dusk, and the person is told that nothing was sent
+
+#### Scenario: The agent goes on meanwhile
+- **WHEN** the agent writes more, or one of its helpers reports, while Dusk still looks for an older question
+- **THEN** the answer goes out
 
 ### Requirement: Limits On What Is Kept
 Rows, logs, media and backups that Dusk writes SHALL have a limit by age or number and SHALL be cleaned without a person asking. Open cards, unsent drafts, settings and what tells Dusk's own messages apart SHALL NOT be cleaned.

@@ -10,8 +10,11 @@ import type {
   ProviderModelOption,
   ProviderModelOptionChoice,
 } from '@/lib/pr11-types';
+import { safeArea } from '@/lib/safe-area';
 import { spring } from '@/lib/springs';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useFinger } from '@/hooks/useMediaQuery';
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   inferProviderFamily,
@@ -392,7 +395,7 @@ const cannotServe = (text: string): PlanRoomWords => ({ text, tone: 'none', line
  * reply box says so too. That it found the plan full counts only where T3 does not know the room, so
  * it waits for T3's answer.
  */
-function planWords({ providerId, status }: ProviderCatalogEntry, rooms: PlanRooms | null): PlanRoomWords | null {
+export function planWords({ providerId, status }: ProviderCatalogEntry, rooms: PlanRooms | null): PlanRoomWords | null {
   if (status === 'signed_out') return cannotServe('Signed out');
   return rooms && (rooms[providerId] ?? (status === 'limited' ? cannotServe('Out of room') : null));
 }
@@ -420,15 +423,18 @@ export function shortPlanName(name: string, others: string[]): string {
 const PILL_BOX = 'inline-block min-w-11 max-w-[230px] shrink-[9999] @min-[36rem]/composer:max-w-[320px]';
 
 const PILL_TRIGGER =
-  'inline-flex h-7 max-w-full min-w-11 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
+  'relative inline-flex h-7 max-w-full min-w-11 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 @max-[22rem]/composer:px-2 pointer-coarse:h-9 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
 
 const FIELD_TRIGGER =
-  'flex h-9 w-full items-center justify-between gap-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-3 text-[12.5px] text-[var(--ink)] outline-none transition-colors hover:border-[var(--brand)]/55 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
+  'flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-2.5 text-[13px] text-[var(--ink)] outline-none transition-colors hover:border-[var(--brand)]/55 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-60 pointer-coarse:text-[16px]';
+
+/** What stands for the plan while T3 has the choice and nobody knows what it takes. */
+const T3_DEFAULT = "T3's default";
 
 export interface ModelEffortPickerProps {
   /** Dynamic catalog entries (from `GET /api/providers/catalog` or `buildFallbackProviderCatalog`). */
   entries: ProviderCatalogEntry[];
-  /** Currently selected provider/subscription id (empty string or `'default'` if using project default). */
+  /** The plan in use, by its ID. Empty while none is known. */
   providerId: string;
   /** Currently selected model id. */
   model: string;
@@ -448,10 +454,12 @@ export interface ModelEffortPickerProps {
   onOpenChange?: (open: boolean) => void;
   /** Optional hook to trigger a fresh `/api/providers/catalog` check when the picker opens. */
   onRefreshCatalog?: () => void;
-  /** Optional "Project default" option for NewWorkstreamModal. */
-  allowProjectDefault?: boolean;
-  projectDefaultSelected?: boolean;
-  onSelectProjectDefault?: () => void;
+  /** The room in the plans, for a list of another machine or one read elsewhere. Without it the list reads this computer's. */
+  rooms?: PlanRooms | null;
+  /** For a new thread: a button that leaves the choice to T3. `picked` while it is left to it. The plan, the model and the effort are then those T3 would take, or empty when they are not known. */
+  t3Default?: { picked: boolean; onPick: () => void };
+  /** The first list is on its way. */
+  reading?: boolean;
   /** Close popover automatically once a model or effort is clicked (defaults to false so user can pick both). */
   closeOnSelect?: boolean;
   /** Shows a subtle spinner on the trigger while applying a change. */
@@ -484,9 +492,9 @@ export function ModelEffortPicker({
   open: openProp,
   onOpenChange,
   onRefreshCatalog,
-  allowProjectDefault = false,
-  projectDefaultSelected = false,
-  onSelectProjectDefault,
+  rooms: roomsRead,
+  t3Default,
+  reading = false,
   closeOnSelect = false,
   saving = false,
   disabled = false,
@@ -504,7 +512,10 @@ export function ModelEffortPicker({
     [isControlled, onOpenChange]
   );
 
-  const rooms = usePlanRooms(open);
+  const ownRooms = usePlanRooms(open && roomsRead === undefined);
+  const rooms = roomsRead === undefined ? ownRooms : roomsRead;
+  // Nothing in the list is marked while T3 has the choice and nobody knows what it takes.
+  const unknown = Boolean(t3Default?.picked) && !providerId;
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -567,24 +578,35 @@ export function ModelEffortPicker({
   const updatePopoverPosition = useCallback(() => {
     if (mode !== 'popover' || !open || !triggerRef.current || typeof window === 'undefined') return;
     const rect = triggerRef.current.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
     const margin = 8;
-    const width = Math.max(240, Math.min(640, vw - margin * 2));
-    const maxHeight = Math.max(220, Math.min(420, vh - margin * 2));
+    const free = safeArea()?.getBoundingClientRect() ?? { top: 0, left: 0, bottom: window.innerHeight, right: window.innerWidth };
+    const first = { top: free.top + margin, left: free.left + margin };
+    const last = { bottom: free.bottom - margin, right: free.right - margin };
+    const width = Math.max(240, Math.min(640, last.right - first.left));
+    const maxHeight = Math.max(220, Math.min(420, last.bottom - first.top));
     const measuredH = popoverRef.current?.offsetHeight || Math.min(340, maxHeight);
     const height = Math.min(measuredH, maxHeight);
 
     const desiredLeft = align === 'end' ? rect.right - width : rect.left;
-    const left = Math.max(margin, Math.min(desiredLeft, vw - width - margin));
+    const left = Math.max(first.left, Math.min(desiredLeft, last.right - width));
 
-    const spaceAbove = rect.top - margin;
-    const spaceBelow = vh - rect.bottom - margin;
+    const spaceAbove = rect.top - first.top;
+    const spaceBelow = last.bottom - rect.bottom;
     const placeAbove = side === 'top' ? spaceAbove >= Math.min(height, 220) || spaceAbove >= spaceBelow : spaceBelow < Math.min(height, 220) && spaceAbove > spaceBelow;
     const desiredTop = placeAbove ? rect.top - height - 6 : rect.bottom + 6;
-    const top = Math.max(margin, Math.min(desiredTop, vh - height - margin));
+    const top = Math.max(first.top, Math.min(desiredTop, last.bottom - height));
     setPopoverStyle({ top, left, maxWidth: width, maxHeight });
   }, [mode, open, align, side]);
+
+  // A pick may bring a line to the page around the button, which moves it. The list goes along, and only then:
+  // while a person looks through the plans it stays where it is, whatever height it has.
+  const triggerTop = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const top = open ? triggerRef.current?.getBoundingClientRect().top ?? null : null;
+    const moved = triggerTop.current !== null && top !== null && top !== triggerTop.current;
+    triggerTop.current = top;
+    if (moved) updatePopoverPosition();
+  });
 
   useLayoutEffect(() => {
     if (mode !== 'popover' || !open) return;
@@ -600,6 +622,7 @@ export function ModelEffortPicker({
     };
   }, [mode, open, updatePopoverPosition]);
 
+  useBackLayer(BACK.menu, useFinger() && mode === 'popover' && open, () => setOpen(false));
   // Outside click and Escape dismiss in popover mode (checking both trigger wrapper and portal).
   useEffect(() => {
     if (mode !== 'popover' || !open) return;
@@ -753,11 +776,11 @@ export function ModelEffortPicker({
         className="flex shrink-0 flex-row gap-1 overflow-x-auto border-b border-[var(--hairline)] bg-[var(--surface-subtle)] p-1.5 sm:max-h-[300px] sm:w-[188px] sm:flex-col sm:overflow-x-visible sm:overflow-y-auto sm:border-r sm:border-b-0"
       >
         {entries.length === 0 ? (
-          <span className="px-1.5 py-2 text-[11px] text-[var(--ink-tertiary)]">No plans</span>
+          <span className="px-1.5 py-2 text-[12px] text-[var(--ink-tertiary)]">No plans</span>
         ) : (
           entries.map((entry) => {
-            const active = activeEntry?.providerId === entry.providerId && !projectDefaultSelected;
-            const committed = providerId === entry.providerId && !projectDefaultSelected;
+            const active = activeEntry?.providerId === entry.providerId;
+            const committed = providerId === entry.providerId;
             const words = planWords(entry, rooms);
             return (
               <button
@@ -781,7 +804,7 @@ export function ModelEffortPicker({
                   <span className="block truncate text-[12px] leading-[16px]">{entry.label}</span>
                   {/* One line, so the list keeps its height when these words come. */}
                   {words && (
-                    <span className={cn('block truncate text-[11px] leading-[15px]', words.tone === 'ok' ? 'text-[var(--ok-ink)]' : 'text-[var(--u-high-ink)]')}>
+                    <span className={cn('block truncate text-[12px] leading-[15px]', words.tone === 'ok' ? 'text-[var(--ok-ink)]' : 'text-[var(--u-high-ink)]')}>
                       {words.line}
                     </span>
                   )}
@@ -809,26 +832,29 @@ export function ModelEffortPicker({
               {activeEntry?.label ?? 'Models'}
             </span>
             {openWords?.tone === 'none' && (
-              <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--u-high-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--u-high-ink)]">
+              <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--u-high-soft)] px-1.5 py-0.5 text-[12px] leading-[16px] font-medium text-[var(--u-high-ink)]">
                 {openWords.text}
               </span>
             )}
           </div>
-          {allowProjectDefault && onSelectProjectDefault && (
+          {t3Default && (
             <button
               type="button"
+              aria-pressed={t3Default.picked}
               onClick={() => {
-                onSelectProjectDefault();
+                t3Default.onPick();
                 if (closeOnSelect && mode === 'popover') setOpen(false);
               }}
-              className={cn(
-                'shrink-0 rounded-md px-1.5 py-0.5 text-[11px] transition-colors',
-                projectDefaultSelected
-                  ? 'bg-[var(--brand-soft)] font-medium text-[var(--brand-ink)]'
-                  : 'text-[var(--ink-tertiary)] hover:bg-[var(--hover)] hover:text-[var(--ink)]'
-              )}
+              className="group flex shrink-0 items-center rounded-md outline-none focus-visible:outline-2 focus-visible:outline-[var(--brand)] pointer-coarse:-my-3"
             >
-              Project default
+              <span className={cn(
+                'rounded-md px-1.5 py-0.5 text-[12px] leading-[16px] transition-colors',
+                t3Default.picked
+                  ? 'bg-[var(--brand-soft)] font-medium text-[var(--brand-ink)]'
+                  : 'text-[var(--ink-secondary)] group-hover:bg-[var(--hover)] group-hover:text-[var(--ink)]'
+              )}>
+                {T3_DEFAULT}
+              </span>
             </button>
           )}
         </div>
@@ -846,14 +872,14 @@ export function ModelEffortPicker({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search models..."
               aria-label="Search models"
-              className="h-7 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface)] pr-6 pl-7 text-[12px] text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)]"
+              className="h-7 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface)] pr-6 pl-7 text-[12px] text-[var(--ink)] outline-none pointer-coarse:pr-11 placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)]"
             />
             {searchQuery && (
               <button
                 type="button"
                 aria-label="Clear model search"
                 onClick={() => setSearchQuery('')}
-                className="absolute top-1/2 right-1.5 flex size-4 -translate-y-1/2 items-center justify-center rounded text-[var(--ink-tertiary)] hover:text-[var(--ink)]"
+                className="absolute top-1/2 right-1.5 flex size-4 -translate-y-1/2 items-center justify-center rounded text-[var(--ink-tertiary)] pointer-coarse:right-0 hover:text-[var(--ink)]"
               >
                 <X className="size-3" />
               </button>
@@ -872,10 +898,7 @@ export function ModelEffortPicker({
             </p>
           ) : (
             visibleModels.map((m) => {
-              const isSelected =
-                !projectDefaultSelected &&
-                activeEntry?.providerId === providerId &&
-                m.id === model;
+              const isSelected = activeEntry?.providerId === providerId && m.id === model;
               return (
                 <button
                   key={m.id}
@@ -897,7 +920,7 @@ export function ModelEffortPicker({
                       {m.label || m.id}
                     </div>
                     {m.description && (
-                      <div className="truncate text-[11px] leading-[15px] text-[var(--ink-tertiary)]">
+                      <div className="truncate text-[12px] leading-[15px] text-[var(--ink-tertiary)]">
                         {m.description}
                       </div>
                     )}
@@ -921,7 +944,7 @@ export function ModelEffortPicker({
         data-picker-effort
         className="flex shrink-0 flex-col bg-[var(--surface)] sm:w-[158px]"
       >
-        <div className="border-b border-[var(--hairline)] px-3 py-2 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 600' }}>
+        <div className="border-b border-[var(--hairline)] px-3 py-2 text-[12px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 600' }}>
           {effortOption?.label ?? 'Thinking Level'}
         </div>
         {effortOption ? (
@@ -931,7 +954,7 @@ export function ModelEffortPicker({
             className="flex flex-wrap gap-1 p-1.5 sm:flex-col sm:flex-nowrap"
           >
             {effortOption.choices.map((choice) => {
-              const checked = !projectDefaultSelected && resolvedEffort === choice.value;
+              const checked = !unknown && resolvedEffort === choice.value;
               return (
                 <button
                   key={choice.value}
@@ -951,7 +974,7 @@ export function ModelEffortPicker({
                   <span className="min-w-0 truncate">
                     <span className="block truncate">{choice.label}</span>
                     {choice.description && (
-                      <span className="hidden truncate text-[10.5px] font-normal text-[var(--ink-tertiary)] sm:block">
+                      <span className="hidden truncate font-normal text-[var(--ink-tertiary)] sm:block">
                         {choice.description}
                       </span>
                     )}
@@ -968,7 +991,7 @@ export function ModelEffortPicker({
             })}
           </div>
         ) : (
-          <div className="px-3 py-4 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
+          <div className="px-3 py-4 text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
             Default reasoning for this model.
           </div>
         )}
@@ -980,10 +1003,10 @@ export function ModelEffortPicker({
     return <div className={cn('min-w-0', className)}>{panelBody}</div>;
   }
 
-  const triggerLabel = projectDefaultSelected
-    ? 'Project default'
+  const triggerLabel = unknown
+    ? reading ? 'Reading the plans…' : T3_DEFAULT
     : modelName || committedEntry?.label || 'Choose model';
-  const picked = (projectDefaultSelected ? [triggerLabel] : [model && committedEntry?.label, triggerLabel, effortBadgeLabel])
+  const picked = (unknown ? [triggerLabel] : [model && committedEntry?.label, triggerLabel, effortBadgeLabel])
     .filter(Boolean)
     .join(' · ');
   const pill = triggerVariant === 'pill';
@@ -998,7 +1021,7 @@ export function ModelEffortPicker({
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         title={picked}
-        aria-label={picked}
+        aria-label={pill ? picked : `Plan: ${picked}`}
         data-model-pill
         onClick={() => setOpen(!open)}
         className={cn(
@@ -1009,14 +1032,14 @@ export function ModelEffortPicker({
         <span className="flex min-w-0 items-center gap-1.5">
           {saving ? (
             <Loader2 size={12} className="shrink-0 motion-safe:animate-spin text-[var(--brand-ink)]" aria-hidden />
-          ) : committedEntry && !projectDefaultSelected ? (
+          ) : committedEntry ? (
             <PlanLogo driver={committedEntry.provider} name={committedEntry.label} size={14} />
           ) : (
             <Cpu size={12} className="shrink-0" aria-hidden />
           )}
 
-          {projectDefaultSelected ? (
-            <span className="min-w-0 truncate">Project default</span>
+          {unknown ? (
+            <span className="min-w-0 truncate">{triggerLabel}</span>
           ) : (
             <span className="flex min-w-0">
               {committedEntry && (
@@ -1042,8 +1065,11 @@ export function ModelEffortPicker({
             </span>
           )}
 
-          {effortBadgeLabel && !projectDefaultSelected && (
-            <span className="hidden shrink-0 rounded-full bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] leading-none font-medium text-[var(--ink-tertiary)] sm:inline-flex">
+          {effortBadgeLabel && (
+            <span className={cn(
+              'shrink-0 rounded-full bg-[var(--surface-subtle)] px-1.5 py-0.5 leading-none font-medium text-[var(--ink-tertiary)]',
+              pill ? 'hidden text-[10px] sm:inline-flex' : 'inline-flex text-[12px]'
+            )}>
               {effortBadgeLabel}
             </span>
           )}

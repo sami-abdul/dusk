@@ -1,8 +1,9 @@
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
 import { closingCard, draftLines, readClosingAsk, type ClosingAsk } from '../collectors/closing-card.js';
-import { asCollectedText, parseClosingBlock } from '../collectors/t3.js';
+import { parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
+import { readableText } from '../long-texts.js';
 import { personTimeZone } from '../person-time.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { askPushAlias, pushKey, runKey } from '../services/push.js';
@@ -10,7 +11,8 @@ import type { InboxCard, RuntimeConfig } from '../types.js';
 import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
   REWORDED, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
-import type { Environment } from './types.js';
+import { questionOf, REQUEST_ENDS } from './questions.js';
+import { textHash, type Environment } from './types.js';
 
 /** Why the open cards of a machine closed when a person took the machine out of Connections. */
 export const MACHINE_REMOVED = 'machine_removed';
@@ -24,6 +26,8 @@ const FAILED_RUN = 'Run failed';
 const PUT_AWAY_BY_READER = ['settled_in_t3', 't3_request_archived', 't3_request_removed', 'capped_by_per_thread_limit'];
 /** How long a closed ask is left to a reader that may have just stopped: two of its checks, each with its bound. */
 const READER_CLOSES_MS = 45_000;
+/** How long the card of a question waits for its words, which T3 sends right after it says that one waits. */
+const WORDS_WAIT_MS = 5_000;
 
 /** A paired machine's thread as a card names it. */
 export const scoped = (environmentId: string, threadId: string) => '@' + environmentId + '/' + threadId;
@@ -38,6 +42,8 @@ export function whyClosed(note: string | null, machine: string): string {
     case 'answered_in_dusk': return 'This was already answered.';
     case LEFT_LIST: return 'This thread was archived, settled or deleted in T3.';
     case NOT_PENDING: return 'T3 no longer waits for this.';
+    case REQUEST_ENDS.cancelled: return 'The agent was stopped before it got an answer.';
+    case REQUEST_ENDS.expired: return 'The agent\'s session ended before it got an answer.';
     case RECOVERED: return 'The agent has gone on since this run failed.';
     case OUT_OF_SIGHT: return 'So much happened in this thread since that nothing shows whether somebody answered. Look in T3, and answer there.';
     case MAYBE_ASKED_SINCE:
@@ -81,7 +87,9 @@ export class LinkedCards {
   constructor(private readonly config: RuntimeConfig, private readonly store: Store, private readonly asks: EnvironmentAskStore,
     private readonly machine: (id: string) => Pick<Environment, 'name' | 'kind' | 'addedAt'> | undefined,
     /** T3's run list of the ask's thread, which says when a run known by its ID alone started. */
-    private readonly runs: (ask: StoredAsk) => Iterable<RunStart> = () => []) {}
+    private readonly runs: (ask: StoredAsk) => Iterable<RunStart> = () => [],
+    /** A person opened the card of an ask again, so the ask opens too, where its thread can take an answer. */
+    private readonly reopen: (ask: StoredAsk) => void = () => {}) {}
 
   /** Brings the card of every ask that changed up to date. */
   file(): Filed {
@@ -106,8 +114,10 @@ export class LinkedCards {
   }
 
   /**
-   * Looks at the cards themselves. One that a person opened again though its ask is closed closes again,
-   * since the agent no longer waits for it. After a start, and once the contexts or the person's zone
+   * Looks at the cards themselves. When a person opened one again, its ask opens too, and stays open until
+   * they answer it. While T3 does not list its thread only the card is open, and an answer says why it cannot
+   * go. A question or an approval of T3's own closes again: once T3 no longer waits for it, nothing takes an
+   * answer. After a start, and once the contexts or the person's zone
    * changed, `file` words every open ask again. Once the history reader has failed for a while, `file`
    * does so for this computer: the cards that reader filed become the link's, over which a person can
    * still answer them. Returns whether a card changed.
@@ -121,14 +131,20 @@ export class LinkedCards {
     else if (takesOver && !this.tookOver) this.asks.refile(this.config.t3EnvironmentId);
     this.places = places;
     this.tookOver = takesOver;
-    const over = this.asks.cardsWithoutAsk(this.asks.machines().filter((id) => this.machine(id)));
-    for (const id of over) {
+    let closed = false;
+    for (const id of this.asks.cardsWithoutAsk(this.asks.machines().filter((machine) => this.machine(machine)))) {
       const card = this.store.getCardById(id)!;
       const source = linkedSource(card)!;
-      this.finish(card, this.machine(source.environmentId) ? this.asks.get(shownAsk(source))?.resolutionNote ?? 'superseded_in_t3' : MACHINE_REMOVED);
+      const ask = this.asks.get(shownAsk(source));
+      if (card.reopenedAt && !source.request) {
+        if (ask) this.reopen(ask);
+        continue;
+      }
+      this.finish(card, this.machine(source.environmentId) ? ask?.resolutionNote ?? 'superseded_in_t3' : MACHINE_REMOVED);
+      closed = true;
     }
-    if (over.length) this.store.reconcileWorkstreamsFromOpenCards();
-    return over.length > 0;
+    if (closed) this.store.reconcileWorkstreamsFromOpenCards();
+    return closed;
   }
 
   /** Every open and snoozed card. */
@@ -142,7 +158,8 @@ export class LinkedCards {
    * then nothing would ever close them.
    */
   remove(environmentId: string) {
-    const readerReads = environmentId === this.config.t3EnvironmentId && localHistoryState(this.config) !== 'unreadable';
+    const isLocal = environmentId === this.config.t3EnvironmentId;
+    const readerReads = isLocal && localHistoryState(this.config) !== 'unreadable';
     const link = `t3-thread://v2/${environmentId}/`;
     this.store.transaction(() => {
       for (const card of this.unfinished()) {
@@ -152,6 +169,13 @@ export class LinkedCards {
         if (source ? source.environmentId === environmentId : filed) this.finish(card, MACHINE_REMOVED);
       }
       this.asks.forget(environmentId);
+      this.store.answers.forgetThreads(scoped(environmentId, ''));
+      // The threads of this computer have no machine in their names. From now on only the reader hears how its own questions end.
+      for (const { threadId, requestId } of isLocal ? this.store.answers.typed() : []) {
+        const card = threadId.startsWith('@') ? null : this.store.getCardByAsk(threadId, requestId);
+        const isReaders = readerReads && card !== null && !linkedSource(card);
+        if (!threadId.startsWith('@') && !isReaders) this.store.answers.settle(threadId, requestId);
+      }
     });
     this.store.reconcileWorkstreamsFromOpenCards();
   }
@@ -161,6 +185,10 @@ export class LinkedCards {
     const machine = this.machine(ask.environmentId);
     // An ask of a machine that is not in Connections waits until the machine is back.
     if (!machine) return 0;
+    // One that T3 asks anew has a card that is done, and its words come right after too.
+    const since = !ask.cardId ? ask.createdAt : this.store.getCardById(ask.cardId)?.status === 'done' ? ask.updatedAt : null;
+    const wait = ask.content.question === null && since ? time(since) + WORDS_WAIT_MS - Date.now() : 0;
+    if (wait > 0) return wait;
     const threadId = this.threadOf(ask);
     let card = ask.cardId ? this.store.getCardById(ask.cardId) : null;
     // Its card was finished and is past the time Closed keeps. It never comes back.
@@ -180,7 +208,9 @@ export class LinkedCards {
       if (left > 0) return left;
     }
     const words = this.words(ask, threadId, card);
-    let askedAgain = false;
+    // T3 waits once more on a question that was answered. One that may stay open can go out without any answer to tell.
+    let askedAgain = ask.kind === 'request' && card?.status === 'done' &&
+      (Boolean(questionOf(card)?.told?.length) || card.resolutionNote === 'answered_in_dusk');
     if (!card) {
       card = this.store.getCardByFingerprint(words.fingerprint);
       // The clocks of two machines are never compared: what counts is when this inbox first saw the ask.
@@ -195,7 +225,7 @@ export class LinkedCards {
     // A person finished it, and it still says the same. One that shows an earlier ask, or that the reader
     // filed, takes this ask without coming back, so that it can be answered once a person opens it again.
     else if (card && !askedAgain && (card.status === 'done' || card.status === 'hidden') && card.body === words.body &&
-      linkedSource(card)?.askId === ask.askId) return this.done(ask, card.id);
+      linkedSource(card)?.textHash === linkedSource(words)?.textHash && linkedSource(card)?.askId === ask.askId) return this.done(ask, card.id);
 
     const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
     const alerted = card && !askedAgain && this.store.hasPushBeenSent(pushKey(card));
@@ -205,6 +235,9 @@ export class LinkedCards {
       metadata: { ...(card && !askedAgain && card.askMessageId === words.askMessageId ? otherFacts(card) : {}), ...words.metadata },
     }, { card, askedAgain });
     this.asks.filed(ask.id, filed.card.id);
+    // The agent asked again, in the same words, what a person had opened again: this card shows the new ask alone.
+    const before = card && linkedSource(card);
+    if (before && before.askId !== ask.askId) this.asks.resolve(shownAsk(before), 'superseded_in_t3');
     // An earlier version named the card by its ask. An ask that alerted then, or before this inbox kept
     // every ask, is no news, nor is a card that was worded anew.
     const until = ask.kind === 'closing' && tellsOfFailure(ask) ? this.oldUntil.reports : this.oldUntil.asks;
@@ -222,12 +255,14 @@ export class LinkedCards {
   /** Closes the card of a closed ask, unless it shows another ask by now or a person finished it. */
   private close(ask: StoredAsk, reader: LocalHistoryState, result: Filed): number {
     const card = ask.cardId ? this.store.getCardById(ask.cardId) : this.store.getCardByAsk(this.threadOf(ask), ask.askId);
-    if (!card || (card.status !== 'open' && card.status !== 'snoozed') || !shows(card, ask)) return this.done(ask, null);
+    // T3 can say later than it closed the card how a question ended.
+    const isUnclear = card?.status === 'done' && closedByThread(card)?.note === NOT_PENDING && ask.resolutionNote !== NOT_PENDING;
+    if (!card || (card.status !== 'open' && card.status !== 'snoozed' && !isUnclear) || !shows(card, ask)) return this.done(ask, null);
     if (this.keptByReader(ask, reader) && !linkedSource(card)) {
       const left = time(ask.updatedAt) + READER_CLOSES_MS - Date.now();
       return left > 0 ? left : this.done(ask, null);
     }
-    this.finish(card, ask.resolutionNote ?? 'superseded_in_t3');
+    this.finish(card, ask.resolutionNote ?? 'superseded_in_t3', ask);
     result.changed = true;
     return this.done(ask, null);
   }
@@ -238,15 +273,19 @@ export class LinkedCards {
   }
 
   /** Closes a card for its thread, and keeps how it was. The machine keeps the name it has now. */
-  private finish(card: InboxCard, note: string) {
+  private finish(card: InboxCard, note: string, ask?: StoredAsk) {
     const source = linkedSource(card);
     const machine = source && this.machine(source.environmentId);
+    const question = questionOf(card);
+    const told = ask?.content.question?.told;
+    const before = card.status === 'done' ? closedByThread(card) : null;
     this.store.updateCardMetadata(card.id, {
       ...card.metadata,
       ...(machine ? { environment: { ...source, environmentName: machine.name, environmentKind: machine.kind } } : {}),
-      closedByThread: { note, status: card.status, snoozedUntil: card.snoozedUntil },
+      ...(question && told ? { t3Question: { ...question, told } } : {}),
+      closedByThread: { status: card.status, snoozedUntil: card.snoozedUntil, ...before, note },
     });
-    this.store.updateCardStatus(card.id, 'done', { resolutionNote: note });
+    this.store.updateCardStatus(card.id, 'done', { resolutionNote: note, ...(before && card.resolvedAt ? { resolvedAt: card.resolvedAt } : {}) });
   }
 
   /** How a card that nobody finished comes back once its ask is open again, or null for any other card. */
@@ -354,11 +393,14 @@ export class LinkedCards {
     // What a question or an approval says is known from the history reader. The link knows only that T3 waits on it.
     if (ask.kind === 'request' && card?.metadata.t3RuntimeRequest) {
       return { ...card, threadTitle: content.threadTitle, workspace: classifyWorkspace(this.config, content.threadTitle),
-        priority: card.basePriority, status: 'open', metadata: { environment, closingState: 'NEEDS YOU' } };
+        priority: card.basePriority, status: 'open',
+        metadata: { environment, closingState: 'NEEDS YOU', ...(content.question ? { t3Question: content.question } : {}) } };
     }
     const report = this.untiedReport(ask);
     // Words that turned out to be another run's report are not this run's, which only failed.
-    const text = content.untiedReport && !report ? FAILED_RUN : asCollectedText(content.body);
+    const all = content.untiedReport && !report ? FAILED_RUN : content.body;
+    const text = readableText(all);
+    if (text !== all) environment.textHash = textHash(all);
     const messageId = ask.kind === 'request' ? null : isPlaceholder(ask) ? report : ask.askId;
     const writtenAt = content.writtenAt ?? ask.askAt;
     const block = messageId ? parseClosingBlock(text, writtenAt) : null;
@@ -371,7 +413,9 @@ export class LinkedCards {
         workspace: classifyWorkspace(this.config, content.threadTitle), text, messageId, createdAt: writtenAt,
         buriedTurns: content.buriedTurns ?? 0,
       }),
-      metadata: { environment, closingState: said.state, ...draftLines(said), ...(content.runFailed ? { runFailed: true } : {}) },
+      metadata: { environment, closingState: said.state, ...draftLines(said), ...(content.runFailed ? { runFailed: true } : {}),
+        // Without a value it also takes the words from before off the card, once T3 asks something that no card can show.
+        ...(ask.kind === 'request' ? { t3Question: content.question ?? undefined } : {}) },
     };
   }
 }

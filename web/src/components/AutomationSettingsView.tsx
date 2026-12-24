@@ -32,6 +32,7 @@ import { TidyingPlanSection, type PlanChange } from '@/components/settings/Tidyi
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { api, ApiError, formatLocalTime, formatRelativeTime } from '@/lib/api';
 import { useAgainWhenBack } from '@/lib/away';
@@ -390,7 +391,10 @@ async function runAutomationAction(task?: AutomationTaskConfig): Promise<void> {
     activeView?.setNotice(null);
     activeView?.applySettings(runResult.settings);
     activeView?.onSnapshot(runResult.snapshot);
-    if (runResult.runs.length && runResult.runs.every((run) => run.status === 'skipped')) {
+    if (!runResult.runs.length || (task && runResult.settings.tasks.some(({ id, waitsFor }) => id === task.id && waitsFor))) {
+      // Nothing could run. An older window offers a press on a part that has to wait.
+      toast.info(task?.label ?? 'Tidying', { description: runResult.summary });
+    } else if (runResult.runs.every((run) => run.status === 'skipped')) {
       activeView?.setConfirmation(key, 'Skipped', 'high');
       toast.info('Tidying is running already', { description: runResult.summary });
     } else if (runResult.runs.some((run) => run.status === 'skipped')) {
@@ -441,6 +445,8 @@ export interface AutomationSettingsViewProps {
   intro?: ReactNode;
   /** The tab to open on. Without it, a `?tab=` link in the address decides, then General. */
   initialSection?: SettingsSectionId;
+  /** Hears which section is on the screen. */
+  onSection?: (section: SettingsSectionId) => void;
   /** Bring the tidying plans into view once they are read, as the pick card asks. */
   focusTidyingPlan?: boolean;
   /** The tool whose row Connectors opens at, as a suggestion in the inbox asks. */
@@ -464,6 +470,7 @@ export function AutomationSettingsView({
   onOpenHealth,
   intro,
   initialSection,
+  onSection,
   focusTidyingPlan = false,
   openTool,
 }: AutomationSettingsViewProps) {
@@ -471,6 +478,7 @@ export function AutomationSettingsView({
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
     () => initialSection ?? linkedSection() ?? 'general'
   );
+  useEffect(() => onSection?.(activeSection), [activeSection, onSection]);
   const [settings, setSettings] = useState<AutomationSettingsState | null>(null);
   const [notice, setNotice] = useState<SettingsNotice | null>(null);
   const [slowLoad, setSlowLoad] = useState(false);
@@ -561,6 +569,7 @@ export function AutomationSettingsView({
 
   const runAllBusy = busyKeys.has('run-all');
   const intervalConfirm = actions.getConfirmation('interval');
+  const narrow = useMediaQuery('(max-width: 480px)');
 
   return (
     <div
@@ -617,13 +626,13 @@ export function AutomationSettingsView({
             size="compact"
             idPrefix="settings"
             aria-label="Settings sections"
-            // On a phone they take two lines, so that none is out of sight.
+            // Where even the names alone are too long for one line they take two, so that none is out of sight.
             className="flex-wrap"
           >
-            <TabsItem index={0} label={SETTINGS_AUTOMATION_TAB} icon={SlidersHorizontal} data-settings-tab="general" />
-            <TabsItem index={1} label="Connections" icon={Network} data-settings-tab="connections" />
-            <TabsItem index={2} label="Connectors" icon={Plug} data-settings-tab="connectors" />
-            <TabsItem index={3} label="About" icon={Info} data-settings-tab="about" />
+            <TabsItem index={0} label={SETTINGS_AUTOMATION_TAB} icon={narrow ? undefined : SlidersHorizontal} data-settings-tab="general" />
+            <TabsItem index={1} label="Connections" icon={narrow ? undefined : Network} data-settings-tab="connections" />
+            <TabsItem index={2} label="Connectors" icon={narrow ? undefined : Plug} data-settings-tab="connectors" />
+            <TabsItem index={3} label="About" icon={narrow ? undefined : Info} data-settings-tab="about" />
           </Tabs>
         </div>
 
@@ -826,6 +835,9 @@ export function AutomationSettingsView({
 
               <div className="space-y-2.5" data-automation-task-list>
                 {settings.tasks.map((task) => {
+                  // While it can do nothing, the row says what it waits for and nothing of runs.
+                  const waits = Boolean(task.waitsFor);
+                  const failed = !waits && task.lastStatus === 'error';
                   const statusMeta = RUN_STATUS_META[task.lastStatus] ?? RUN_STATUS_META.idle;
                   const taskRunBusy = busyKeys.has(`run-task:${task.id}`) || task.lastStatus === 'running';
                   const taskToggleBusy = busyKeys.has(`toggle-task:${task.id}`);
@@ -837,7 +849,7 @@ export function AutomationSettingsView({
                       data-automation-task={task.id}
                       className={cn(
                         'rounded-2xl border bg-[var(--surface)] p-4 transition-colors',
-                        task.lastStatus === 'error'
+                        failed
                           ? 'border-[var(--u-urgent-edge)]'
                           : 'border-[var(--hairline)] hover:border-[var(--hairline-strong)]'
                       )}
@@ -851,8 +863,8 @@ export function AutomationSettingsView({
                             >
                               {task.label}
                             </h3>
-                            <ToneBadge tone={statusMeta.tone}>{statusMeta.label}</ToneBadge>
-                            {taskConfirm && (
+                            {!waits && <ToneBadge tone={statusMeta.tone}>{statusMeta.label}</ToneBadge>}
+                            {!waits && taskConfirm && (
                               <ToneBadge
                                 tone="ok"
                                 icon={<Check className="size-2.5" strokeWidth={2.5} aria-hidden />}
@@ -866,7 +878,13 @@ export function AutomationSettingsView({
                             {task.description}
                           </p>
 
-                          {task.lastRunAt && (
+                          {waits && task.enabled && (
+                            <p data-task-waits className="mt-2 text-[12.5px] leading-[18px] text-[var(--ink)]">
+                              {task.waitsFor}
+                            </p>
+                          )}
+
+                          {!waits && task.lastRunAt && (
                             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">
                               <span className="tabular-nums">Last run {formatRelativeTime(task.lastRunAt)}</span>
                               {task.lastSummary && (
@@ -877,26 +895,28 @@ export function AutomationSettingsView({
                             </div>
                           )}
 
-                          {task.lastError && (
+                          {!waits && task.lastError && (
                             <p className="mt-2 rounded-lg bg-[var(--u-urgent-soft)] px-2.5 py-1.5 text-[12px] leading-[17px] text-[var(--u-urgent-ink)]">
                               {task.lastError}
                             </p>
                           )}
                         </div>
 
-                        <div className="flex w-full shrink-0 items-center justify-between gap-2.5 sm:w-auto">
-                          <Button
-                            type="button"
-                            size="compact"
-                            variant="secondary"
-                            leadingIcon={Play}
-                            loading={taskRunBusy}
-                            disabled={runAllBusy}
-                            data-run-task={task.id}
-                            onClick={() => void handleRun(task)}
-                          >
-                            Run now
-                          </Button>
+                        <div className={cn('flex w-full shrink-0 items-center gap-2.5 sm:w-auto', waits ? 'justify-end' : 'justify-between')}>
+                          {!waits && (
+                            <Button
+                              type="button"
+                              size="compact"
+                              variant="secondary"
+                              leadingIcon={Play}
+                              loading={taskRunBusy}
+                              disabled={runAllBusy}
+                              data-run-task={task.id}
+                              onClick={() => void handleRun(task)}
+                            >
+                              Run now
+                            </Button>
+                          )}
                           <ToggleSwitch
                             checked={task.enabled}
                             disabled={taskToggleBusy}
@@ -1078,7 +1098,7 @@ export function AutomationSettingsView({
                           toast.error('Rule update failed', { description: (err as Error).message });
                         }
                       }}
-                      className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] outline-none hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+                      className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] outline-none pointer-coarse:min-w-11 hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
                     >
                       {r.active ? 'On' : 'Off'}
                     </button>
@@ -1094,7 +1114,7 @@ export function AutomationSettingsView({
                           toast.error('Rule delete failed', { description: (err as Error).message });
                         }
                       }}
-                      className="cursor-pointer rounded p-1 text-[var(--ink-tertiary)] outline-none hover:text-[var(--u-urgent-ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+                      className="grid cursor-pointer place-items-center rounded p-1 text-[var(--ink-tertiary)] outline-none pointer-coarse:min-w-11 hover:text-[var(--u-urgent-ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
                     >
                       <Trash2 className="size-3.5" aria-hidden />
                     </button>

@@ -16,6 +16,7 @@
 import assert from 'node:assert/strict';
 import { BRAND, brandPageTitle } from '../packages/shared/dist/brand.js';
 import { dashboardSnapshotSchema, healthResponseSchema } from '../packages/shared/dist/schemas.js';
+import { answersFor, questionsMark, readQuestions, toldAnswers } from '../packages/shared/dist/t3-asks.js';
 import { bootSyntheticApp, FIXTURE, openBrowser, sleep } from './lib/synthetic-app.mjs';
 
 /** The fixture cards by fingerprint. The store issues the ids, so the run reads them once. */
@@ -107,6 +108,15 @@ async function main() {
   const openPerson = async (name) => {
     await js(`(Array.from(document.querySelectorAll('[data-comms-row]')).find((row) => row.innerText.includes(${q(name)}))?.click(), true)`);
     await cdp.waitFor(`document.querySelector('[data-conversation-header] h2')?.innerText === ${q(name)}`, `${name} open in Comms`);
+  };
+  /** Puts the only chat that is answered in Comms itself, one of WhatsApp on this Mac, into the list or takes it out. */
+  const showMacChat = async (state, words = 'Line') => {
+    const chat = synthetic.store.listComms().find((item) => item.contact === 'Contact A');
+    const messages = Array.from({ length: 40 }, (_, i) => ({ ...chat.messages.at(-1), id: `mac-${i}`, text: `${words} ${i + 1}` }));
+    synthetic.store.upsertCommsItem({ ...chat, id: 'comm_e2e_mac', contact: 'Contact Mac', conversationKey: 'whatsapp-mac:900000000001@s.whatsapp.net', messages, state });
+    await browser.navigate(`${synthetic.baseUrl}/?view=comms`);
+    const rows = `Array.from(document.querySelectorAll('[data-comms-row]'))`;
+    await until(`${rows}.length > 0 && ${rows}.some((row) => row.innerText.includes('Contact Mac')) === ${state !== 'archived'}`, `the list with the chat of this Mac ${state}`);
   };
   /** Shows other people in Comms. A tab carries its count in the label, and switches on pointer down. */
   const showPeople = async (tab) => {
@@ -360,14 +370,7 @@ async function main() {
       await until(`Boolean(document.querySelector('[data-about-column]'))`, 'on a wide window the panel is a column again');
 
       // A WhatsApp chat of this Mac: the reply is written here, and WhatsApp sends it.
-      const showChat = async (state) => {
-        const chat = synthetic.store.listComms().find((item) => item.contact === 'Contact A');
-        const messages = Array.from({ length: 40 }, (_, i) => ({ ...chat.messages.at(-1), id: `mac-${i}`, text: `Line ${i + 1}` }));
-        synthetic.store.upsertCommsItem({ ...chat, id: 'comm_e2e_mac', contact: 'Contact Mac', conversationKey: 'whatsapp-mac:900000000001@s.whatsapp.net', messages, state });
-        await browser.navigate(`${synthetic.baseUrl}/?view=comms`);
-        await until(`document.querySelectorAll('[data-comms-row]').length === ${state === 'archived' ? 3 : 4}`, `the list with the chat of this Mac ${state}`);
-      };
-      await showChat('needs_reply');
+      await showMacChat('needs_reply');
       await openPerson('Contact Mac');
       await until(`Boolean(document.querySelector('[data-comms-dock] [data-whatsapp-reply]'))`, 'a WhatsApp chat of this Mac offers a reply in WhatsApp');
       equal(await count('[data-comms-dock] [role="slider"]'), 0, 'nothing on the page itself sends it');
@@ -380,7 +383,7 @@ async function main() {
       await cdp.press('Backspace');
       await until(`document.querySelector('[data-comms-dock] [data-composer-field]').value === ''`, 'the reply is empty again');
       await blurActive();
-      await showChat('archived');
+      await showMacChat('archived');
 
       // Drafts: only the draft that has no card in Needs you. The other one is handled there.
       await showPeople('drafts');
@@ -471,6 +474,19 @@ async function main() {
       await cdp.selectTab('Closed', '[data-inbox-queue]');
       await waitText('Completed staging verification', 'done card');
       check(!(await js(tabRing)), 'a tab clicked with the mouse keeps no focus ring');
+      // A row with a plate in it draws its ring on a layer of its own, because the plate would cover the row's.
+      const ringOf = (layer) => `(() => {
+        const { outlineStyle, outlineWidth } = getComputedStyle(document.activeElement, ${q(layer)});
+        return outlineStyle !== 'none' && parseFloat(outlineWidth) >= 2;
+      })()`;
+      await js(`(document.querySelector('[data-nav="workstreams"]').focus(), true)`);
+      await cdp.press('Tab', { shift: true });
+      equal(await js(`[document.activeElement.dataset.nav, ${ringOf('::after')}]`), ['inbox', true], 'the open entry of the side bar shows its ring when Tab comes to it');
+      for (const [sel, layer] of [['[data-queue-row]', '::after'], ['[data-workspace]', '']]) {
+        await js(`(document.querySelector('${sel}').focus(), true)`);
+        check(await js(ringOf(layer)), `${sel} shows its ring`);
+      }
+      await blurActive();
       await cdp.selectTab('Open', '[data-inbox-queue]');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'open queue again');
 
@@ -519,14 +535,45 @@ async function main() {
         const box = (selector) => document.querySelector(selector).getBoundingClientRect();
         return box('[data-sidebar-rows]').bottom <= box('[data-glass-toast]').top && box('[data-sidebar] [aria-label="Recent activity"]').bottom <= innerHeight;
       })()`, 'the notice covers no row of the sidebar, and its foot stays in view');
-      await cdp.clickText('Undo');
+      await cdp.press('z');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
+      await until(isOpen(ids[2]), 'Z takes Done back and opens the card, with its row in view');
       await cdp.selectTab('Closed', '[data-inbox-queue]');
       await waitText('Completed staging verification', 'done card');
       await cdp.selectTab('Open', '[data-inbox-queue]');
-      await until(isOpen(ids[3]), 'Open comes back with the same card');
+      await until(isOpen(ids[2]), 'Open comes back with the same card');
       await browser.navigate(synthetic.baseUrl);
-      await until(isOpen(ids[3]), 'a reload comes back to the same card');
+      await until(isOpen(ids[2]), 'a reload comes back to the same card');
+      // A menu fades out with the focus still in it, and the very next key is for the page again.
+      await cdp.press('p');
+      await cdp.waitFor(`document.querySelector('[role="menu"]')?.contains(document.activeElement)`, 'the menu of P with the focus');
+      await cdp.press('Escape');
+      await cdp.press('j');
+      await until(isOpen(ids[3]), 'J opens the next card while the menu of P fades out');
+      await cdp.press('k');
+      await until(isOpen(ids[2]), 'and K the card before it');
+      // Once it is gone it gives the focus back to its button, but not out of a reply that has it by then.
+      await cdp.press('p');
+      await cdp.waitFor(`document.querySelector('[role="menu"]')?.contains(document.activeElement)`, 'the menu of P with the focus again');
+      await cdp.press('Escape');
+      await cdp.press('r');
+      await cdp.waitFor(`!document.querySelector('[role="menu"]')`, 'the menu of P gone');
+      await sleep(50);
+      equal(await js(`document.activeElement.tagName`), 'TEXTAREA', 'the caret stays in the reply that R chose while the menu of P faded out');
+      await cdp.press('Escape');
+      // Every action has a notice of its own. Together they fit a low window, and Z goes from the last to the first.
+      await cdp.setViewport({ width: 1280, height: 640, scale: 1 });
+      for (const gone of [1, 2, 3]) {
+        await cdp.press('e');
+        await waitBadge('inbox', FIXTURE.openCardCount - gone);
+      }
+      await cdp.click('[data-glass-toast][data-front]', 'the pile of notices');
+      await until(`document.querySelector('[data-listed] [aria-label="Show less"]')?.getBoundingClientRect().top >= 0`, 'an opened pile of notices stays in the window, with its buttons');
+      for (const gone of [2, 1, 0]) {
+        await cdp.press('z');
+        await waitBadge('inbox', FIXTURE.openCardCount - gone);
+      }
+      await until(isOpen(ids[2]), 'Z has brought back the first of the three last');
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
     });
 
@@ -832,11 +879,35 @@ async function main() {
       await closeWindow();
       await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'palette closed');
 
+      await cdp.press('k', { meta: true });
+      await cdp.waitFor(`Boolean(document.querySelector('[aria-label="Command palette"]'))`, 'palette open again');
+      await cdp.type('staging verification');
+      await until(`document.querySelector('[data-palette-result]')?.innerText.includes('Closed')`, 'search finds a closed card and says so');
+      await cdp.press('Enter');
+      await until(`(() => {
+        const row = document.querySelector('[data-queue-row][aria-current="true"]');
+        return Boolean(row?.innerText.includes('Completed staging verification')) &&
+          row.dataset.cardId === document.querySelector('[data-card-detail]')?.dataset.cardId;
+      })()`, 'Enter opens it in Closed');
+      // Until it is gone, the closing window takes the press that is meant for the tab.
+      await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'palette closed by Enter');
+      await cdp.selectTab('Open', '[data-inbox-queue]');
+      await until(`document.querySelector('[data-card-detail]')?.dataset.cardId === ${q(CARD.draft)}`, 'back in Open the draft is open again');
+
       await cdp.click('[aria-label="Recent activity"]', 'Recent activity');
       await waitText('Synthetic E2E audit entry', 'activity entry');
-      for (const entry of ['Requested revision on draft for Contact C', 'Restored 5 cards from batch action']) {
-        check(await bodyHas(entry), `the activity list records "${entry}"`);
+      const activity = await text('[role="dialog"][aria-label="Recent activity"]');
+      for (const entry of ['Asked for changes to the draft for Contact C', 'Put 5 cards back where they were', 'Done: 5 cards']) {
+        check(activity.includes(entry), `the activity list records "${entry}"`);
       }
+      check(!/\b[a-z]+(_[a-z]+)+\b/.test(activity), `the activity list has no name of the code in it: ${activity}`);
+      await cdp.clickText('Answered: ', '[role="dialog"][aria-label="Recent activity"]');
+      await cdp.waitFor(`document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(CARD.waiting)}`, 'an entry opens its card');
+      await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Recent activity"]')`, 'and the list closes');
+      await cdp.selectTab('Open', '[data-inbox-queue]');
+
+      await cdp.click('[aria-label="Recent activity"]', 'Recent activity');
+      await waitText('Synthetic E2E audit entry', 'activity entry');
       await closeWindow();
       await cdp.waitFor(`!document.body.innerText.includes('Synthetic E2E audit entry')`, 'activity closed');
 
@@ -844,9 +915,10 @@ async function main() {
       await cdp.press('?');
       await cdp.waitFor(`Boolean(document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]'))`, 'shortcuts open');
       const guide = await text('[role="dialog"][aria-label="Keyboard shortcuts"]');
-      for (const label of ['Use every safe default', 'Put the caret in the reply', 'Dictate while held', 'Next card', 'Search and commands']) {
+      for (const label of ['Put the caret in the reply', 'Dictate while held', 'Next card', 'Search and commands']) {
         check(guide.includes(label), `the guide lists "${label}"`);
       }
+      check(!guide.includes('Use every safe default'), 'the guide leaves out the keys for decisions on a draft card');
       await closeWindow();
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
     });
@@ -867,7 +939,7 @@ async function main() {
       for (const label of ['PR open · Review by you', 'PR open · Code review blocked on Morgan', 'Open PRs', 'PR open · Approved']) {
         check(await bodyHas(label), 'expanded workstream shows ' + label);
       }
-      equal(await count('[data-workstream-id] a[href^="t3-thread:"]'), 0, 'no thread links');
+      equal(await count('[data-workstream-id] :is(a[href^="t3code:"], a[href*="/threads/"])'), 0, 'no thread links');
       equal(await count('[data-workstream-id] a[href$="PAY-42"][rel="noopener noreferrer"]'), 1, 'issue has a safe tracker link');
       equal(await count('[data-workstream-id] a[href$="pull/87"][rel="noopener noreferrer"]'), 1, 'review links to the PR');
       check(!(await bodyHas('PAY-45')), 'completed issues start hidden');
@@ -943,7 +1015,7 @@ async function main() {
 
       await cdp.pointerClick('[data-settings-tab="about"]', 'About tab');
       await cdp.waitFor(`(document.querySelector('[data-about-version]')?.innerText ?? '').startsWith('Version ')`, 'the version that runs');
-      check((await text('[data-update-command]')).includes('sh scripts/update.sh'), 'About names the command for an update');
+      check(/\bsh \S*\/scripts\/update\.sh/.test(await text('[data-update-command]')), 'About names the command for an update, with its folder');
       check((await js(`document.querySelectorAll('[data-notice]').length`)) > 15, 'About lists the work of others');
     });
 
@@ -1193,6 +1265,135 @@ async function main() {
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await goTo('inbox');
       await until(QUEUE_ON_SCREEN, 'the queue is back');
+    });
+
+    // ── 15. After an update an open page takes the version that runs ──
+    await section('update: an open page takes the new version by itself, and waits for a press while a reply is half typed', async () => {
+      // Only once, because the page that comes then asks too.
+      cdp.on('Fetch.requestPaused', async ({ requestId }) => {
+        await cdp.send('Fetch.fulfillRequest', {
+          requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+          body: Buffer.from('<script type="module" src="/assets/index-other.js"></script>').toString('base64'),
+        });
+        await cdp.send('Fetch.disable');
+      });
+      /**
+       * For a minute nobody pressed anything. Then the live connection breaks, as when the server starts
+       * again, and it gives out a page that is made of other files.
+       */
+      const update = async () => {
+        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${synthetic.baseUrl}/`, resourceType: 'Fetch' }] });
+        await js(`((now) => { window.olderPage = true; Date.now = () => now() + 60_000; return true; })(Date.now)`);
+        synthetic.app.server.closeAllConnections();
+      };
+      const errors = browser.consoleErrors.length;
+      const comes = async (place, label) => {
+        await until(`!window.olderPage && (${place})`, label);
+        await waitText(`${BRAND.name} runs `, 'the version that runs');
+        equal(await js(`[document.querySelector('[data-away-strip]'), location.search]`), [null, ''], 'no line any more, and nothing left in the address');
+        // The browser reports the connection that broke.
+        browser.consoleErrors.splice(errors);
+      };
+
+      const field = '[data-comms-dock] [data-composer-field]';
+      const withMac = `document.querySelector('[data-conversation-header] h2')?.innerText === 'Contact Mac'`;
+      // It was archived above, and only other messages open it again.
+      await showMacChat('needs_reply', 'Later line');
+      // With room for one column the list would be in front of it.
+      await cdp.setViewport({ width: 900, height: 800, scale: 1 });
+      await openPerson('Contact Mac');
+      await until(`Boolean(document.querySelector(${q(field)}))`, 'a conversation with a reply field');
+      check(await focusOn(field), 'the reply takes the caret');
+      await cdp.type('On Friday');
+      await update();
+      await until(`document.querySelector('[data-away-strip]')?.innerText.includes('runs another version now')`, 'one line says that another version runs');
+      await cdp.clickText('Reload now', '[data-away-strip]');
+      await comes(`${withMac} && document.querySelector(${q(field)})?.value === 'On Friday'`, 'the new page shows the same conversation, with what was typed');
+      check(await focusOn(field), 'the reply takes the caret again');
+      await cdp.press('a', { ctrl: true });
+      await cdp.press('Backspace');
+      await until(`document.querySelector(${q(field)}).value === ''`, 'the reply is empty again');
+
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await showPeople('all');
+      await update();
+      await comes(`${withMac} && Boolean(document.querySelector('[data-comms-tab="all"]'))`, 'the new page comes by itself, with the same list and the same conversation');
+
+      await goTo('settings');
+      await cdp.pointerClick('[data-settings-tab="connectors"]', 'Connectors');
+      await update();
+      await comes(`document.querySelector('[data-settings-tab][aria-selected="true"]')?.dataset.settingsTab === 'connectors'`, 'and with the same section of Settings');
+
+      await goTo('workstreams');
+      const menu = 'select[aria-label="Focus"]';
+      await until(`Boolean(document.querySelector(${q(menu)}))`, 'a menu in Workstreams');
+      check(await focusOn(menu), 'the menu takes the focus');
+      await js(`document.querySelector(${q(menu)}).dispatchEvent(new Event('input', { bubbles: true }))`);
+      await update();
+      await comes(`Boolean(document.querySelector(${q(menu)}))`, 'what a person picked in a menu does not hold the new page back');
+    });
+
+    // ── 16. What an agent asks with T3's own form stands in the card, and one press sends all of it ──
+    await section('a question of T3: its form in the card, by mouse and on a phone', async () => {
+      const questions = readQuestions([
+        { id: 'size', header: 'Size', question: 'Which size should the banner have?',
+          options: [{ label: 'Small', description: 'Fits above the menu' }, { label: 'Large', description: 'Fills the first screen' }] },
+        { id: 'pages', header: 'Pages', question: 'On which pages should it show?', multiSelect: true, minSelections: 2, required: true,
+          options: ['Home', 'Prices', 'Help'].map((label) => ({ label, description: label })) },
+        { id: 'words', header: 'Question 3', question: 'What should it say?', options: [] },
+      ]);
+      const question = { requestId: 'request-e2e', mark: questionsMark('request-e2e', questions), questions };
+      // As once this computer is connected to its T3, which takes the answers.
+      synthetic.environments.namesReplies = () => true;
+      synthetic.environments.answerQuestion = async (_card, _question, drafts) => toldAnswers(questions, answersFor(questions, drafts));
+      const { card } = synthetic.store.upsertCard({
+        ...synthetic.store.listCards('open')[0], id: undefined, fingerprint: 'e2e_question', kind: 'decision', workspace: 'ws-alpha', priority: 'urgent',
+        title: 'Banner for the shop: Which size should the banner have?', summary: 'Which size should the banner have?', body: 'Which size should the banner have?',
+        items: [], recommendedDefault: null, threadId: 'thread-e2e-banner', threadTitle: 'Banner for the shop', sourceRef: null, askMessageId: null,
+        threadLink: 't3-thread://v2/env-e2e/thread-e2e-banner', askCreatedAt: new Date().toISOString(),
+        metadata: { t3Question: question, t3RuntimeRequest: { type: 'user_input_request', requestId: 'request-e2e', turnItemId: 'item-e2e', questions: [], status: 'waiting' } },
+      });
+      await browser.navigate(synthetic.baseUrl);
+      await goTo('inbox');
+      await openCard(card.id);
+      const FORM = '[data-chat-variant="ask"] [data-question-form]';
+      const button = `document.querySelector(${q(`${FORM} [data-send-answers]`)})`;
+      const pick = (label) => js(`(Array.from(document.querySelectorAll(${q(`${FORM} label`)})).find((row) => row.innerText.startsWith(${q(label)})).click(), true)`);
+      const read = (await text(FORM)).replace(/\s+/g, ' ');
+      for (const words of ['Size Which size should the banner have?', 'Large Fills the first screen', 'Pick at least 2.', 'What should it say?']) check(read.includes(words), `the form says "${words}"`);
+      check(!/Question 3|Home Home/.test(read), 'and leaves out a heading that only counts and an explanation that only repeats');
+      equal(await count('[data-prompt-composer], [data-decision-panel]'), 0, 'there is no other way to answer');
+      await pick('Large');
+      await pick('Home');
+      equal(await js(`${button}.disabled`), true, 'the button waits until every question has its answer');
+      await noOverflow('a question on a wide window');
+
+      // On a phone the same choices are there, and a finger reaches the button at the end.
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await browser.navigate(synthetic.baseUrl);
+      if (!(await count(FORM))) await openCard(card.id);
+      await until(`Boolean(${button})`, 'the form on a phone');
+      equal(await js(`Array.from(document.querySelectorAll(${q(`${FORM} input:checked`)})).length`), 2, 'what was picked is still picked');
+      await pick('Help');
+      await focusOn(`${FORM} textarea[aria-label^="Your answer"]`);
+      await cdp.type('Closed on Friday');
+      await until(`!${button}.disabled`, 'the button is on once all is answered');
+      await blurActive();
+      const place = await js(`(() => {
+        ${button}.scrollIntoView({ block: 'nearest' });
+        const box = ${button}.getBoundingClientRect();
+        return { height: box.height, free: ${button}.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)) };
+      })()`);
+      check(place.free && place.height >= 44, `a finger reaches the button (${q(place)})`);
+      await noOverflow('a question on a phone');
+      await cdp.pointerClick(`${FORM} [data-send-answers]`, 'Send answers');
+      const path = `/api/cards/${card.id}/answer`;
+      await waitRequest(path);
+      equal(requestsTo(path).map(({ body }) => body), [{ requestId: 'request-e2e', mark: question.mark, answers: {
+        size: { picks: [1], own: null }, pages: { picks: [0, 2], own: null }, words: { picks: [], own: 'Closed on Friday' },
+      } }], 'one press sends the places of the picks and the own words, for the question that was shown');
+      await until(`!document.querySelector('[data-queue-row][data-card-id="${card.id}"]')`, 'the card is answered');
+      equal(synthetic.store.getCardById(card.id).metadata.t3Question.told.map(({ answer }) => answer), [['Large'], ['Home', 'Help'], ['Closed on Friday']], 'and keeps what the agent got');
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');

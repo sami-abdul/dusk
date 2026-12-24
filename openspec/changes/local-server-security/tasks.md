@@ -35,3 +35,12 @@
 - [x] 5.1 Failing tests: messages whose marks stand thousands deep, a whole log, marks that never close, and an Inbox whose drawing fails
 - [x] 5.2 Keep an error inside its message, and show a text that is too much for Markdown as it was written
 - [x] 5.3 Proof in Chrome with a made-up inbox full of long messages
+- [x] 5.4 Failing tests: each rule that reads a text from outside, with texts made of one of 33 pieces again and again, and messages of several megabytes in T3 here, on a linked machine, in WhatsApp, in a linked account and in the notes
+- [x] 5.5 Shorten a text once, where it comes in, and read the rest without going back over it
+- [x] 5.6 Failing tests and fix: a thread with a hundred open questions, and long mails after questions of the person's own, counted in the characters that are read
+- [x] 5.7 Failing test and fix: an alert of a very long question is small enough to be delivered
+- [x] 5.8 Try every pattern that a text from outside meets with a text made for it, repair the ones that go over it again, and put the slowest into the tests
+
+## 6. Broken values
+
+- [x] 6.1 Failing tests and fix: one date or number that cannot be read, in WhatsApp's file and in the note on a shared mailbox

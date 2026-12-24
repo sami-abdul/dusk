@@ -116,6 +116,7 @@ export const inboxCardSchema = z.object({
   appliedRuleIds: z.array(z.string()),
   metadata: z.record(z.unknown()),
   updatedAt: z.string(),
+  reopenedAt: z.string().optional(),
 }) satisfies z.ZodType<InboxCard>;
 
 // ---- Workstreams ----
@@ -183,6 +184,7 @@ export const threadMessageItemSchema = z.object({
   createdAt: z.string(),
   text: z.string(),
   truncated: z.boolean().optional(),
+  textHash: z.string().optional(),
   deliveryState: z.enum(['queued', 'sent']).optional(),
 }) satisfies z.ZodType<ThreadMessageItem>;
 
@@ -192,6 +194,9 @@ export const t3ProjectSchema = z.object({
   workspace: z.string(),
   defaultProvider: nullableText,
   defaultModel: nullableText,
+  defaultOptions: z.record(z.string(), z.string()).optional(),
+  environmentId: z.string().optional(),
+  worktree: z.boolean().optional(),
 }) satisfies z.ZodType<T3Project>;
 
 export const t3CoverageSchema = z.object({
@@ -342,6 +347,7 @@ export const automationTaskConfigSchema = z.object({
   lastSummary: nullableText,
   lastError: nullableText,
   lastDurationMs: nullableNumber,
+  waitsFor: z.string().optional(),
 }) satisfies z.ZodType<AutomationTaskConfig>;
 
 export const automationRunRecordSchema = z.object({
@@ -374,6 +380,7 @@ export const automationSettingsStateSchema = z.object({
     provider: z.string(), model: z.string(), effort: nullableText, displayName: z.string(), profile: z.string(),
   }).nullable(),
   profile: z.string(),
+  sorting: z.boolean(),
 }) satisfies z.ZodType<AutomationSettingsState>;
 
 // ---- Snapshot and live events ----
@@ -539,6 +546,17 @@ export const cardReplyRequestSchema = z.object({
     .default([]),
 });
 
+/** `POST /api/cards/:id/answer`: what a person chose in T3's own form, for the request and the words their page showed. */
+export const cardAnswerRequestSchema = z.object({
+  requestId: z.string().min(1).max(500),
+  mark: z.string().regex(/^[a-f0-9]{64}$/),
+  // Some agents name a question by all its words.
+  answers: z.record(z.string().min(1).max(60_000), z.object({
+    picks: z.array(z.number().int().min(0)).max(500),
+    own: z.string().max(REPLY_MAX_CHARS).nullable(),
+  }).strict()),
+}).strict();
+
 /** `POST /api/cards/:id/decide`. */
 export const cardDecideRequestSchema = z.object({
   decisions: z
@@ -633,6 +651,7 @@ export const batchCardRestoreRequestSchema = z.object({
         expectedStatus: z.enum(['open', 'snoozed', 'done', 'hidden']).optional(),
         expectedSnoozedUntil: z.string().max(128).nullable().optional(),
         expectedResolutionNote: z.string().max(16000).nullable().optional(),
+        expectedAskMessageId: askMessageId.optional(),
       })
     )
     .min(1)
@@ -668,6 +687,7 @@ export const commsActionRequestSchema = z.object({
 export { LATER_ACTIVITY_CODE } from './later-activity.js';
 
 export type CardReplyRequest = z.output<typeof cardReplyRequestSchema>;
+export type CardAnswerRequest = z.output<typeof cardAnswerRequestSchema>;
 export type CardDecideRequest = z.output<typeof cardDecideRequestSchema>;
 export type TakeDefaultRequest = z.output<typeof takeDefaultRequestSchema>;
 export type CardStatusRequest = z.output<typeof cardStatusRequestSchema>;

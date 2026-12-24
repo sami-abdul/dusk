@@ -325,8 +325,8 @@ async function run(dir, line, cleanups, stopped) {
   note('memory at the end, MB', { now: mb(residentBytes(server.pid).now), peak: mb(residentBytes(server.pid).peak) });
 }
 
-/** Where a person answers a card, and one that came over the link to a machine, whose answer goes out after a second look. */
-const REPLY_BOX = '[data-composer-input] textarea, article label > textarea';
+/** Where a person answers a card. */
+const REPLY_BOX = '[data-composer-input] textarea';
 
 /**
  * Counts what a person feels: the time from each press until the frame that answers it, including
@@ -438,11 +438,8 @@ async function measurePage(baseUrl, work, server, cleanups) {
       note(`typing ${letters.length} letters, ${when}`, { lost: letters.length - typed.length, 'middle letter ms': typing.middle, 'slowest letter ms': typing.slowest, 'longest task ms': typing.longest });
       // The reply is sent: the box empties and the thread shows the words at once, the card closes when T3 has them.
       const open = await js(`document.querySelectorAll('[data-queue-row]').length`);
-      const twice = !(await js(`Boolean(document.querySelector('[data-composer-input]'))`));
-      if (twice) await cdp.clickText('Review reply');
       const sentAt = await js('performance.now()');
-      if (twice) await cdp.clickText('Confirm and send');
-      else await cdp.press('Enter');
+      await cdp.press('Enter');
       await cdp.waitFor(`!document.querySelector('${REPLY_BOX}')?.value`, 'the reply to leave the box', 20_000);
       const left = await js('performance.now()');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length < ${open}`, 'the answered card to close', 60_000);

@@ -10,20 +10,26 @@
 
 ## 2. One page and one reply path
 
-- [ ] 2.1 Show every card with `CardDetail`, with the conversation read over the link
+- [x] 2.1 Show every card with `CardDetail`, with the conversation read over the link
 - [x] 2.2 Send replies, choices and defaults of linked cards through the card routes
 - [x] 2.3 Say sent, not sent or not known yet, and offer the same answer again
-- [ ] 2.4 Say what a sleeping machine or a read-only link cannot do, and keep typed text
+- [x] 2.4 Say what a sleeping machine or a read-only link cannot do, and keep typed text
 - [x] 2.5 Answer an ask that is older than the messages T3 still lists
-- [ ] 2.6 Leave out what works only on this computer: model, lane, files
+- [x] 2.6 Leave out what works only on this computer: model and lane
+- [x] 2.7 Show a file that an agent of another machine names as its path, with the name of that machine
+- [x] 2.8 Give linked cards the reply box of every other card: an answer for each question, the default, dictation and the queue, and files where the agent is on this computer
+- [ ] 2.9 Show a message that waited where the agent began with it with the history reader too, as T3 and the link do
 
 ## 3. Questions and approvals
 
-- [ ] 3.1 Read what T3 asks and offer its own choices
-- [ ] 3.2 Answer questions and approvals over the link, on this computer too
+- [x] 3.1 Questions: show them in the agent's words with T3's own choices, on every machine, with and without the history reader
+- [x] 3.2 Questions: answer them over the link, and through T3's own tool where this computer is not paired with itself
 - [ ] 3.3 Name both as they are, and stop saying that the agent works while it waits
 - [ ] 3.4 Show a request for a secret on this computer as the same kind of card, in place of what `SecretRequestBanner.tsx` can say
 - [ ] 3.5 Add the T3 command that answers a question or an approval to rule 4 of `CLAUDE.md`
+- [x] 3.6 Questions: say how each one ended, show what was answered, and offer the same answer again when its fate is not known
+- [ ] 3.7 Approvals: show whole what the agent wants, with T3's own choices, and answer them over the link
+- [ ] 3.8 Both on two real T3 servers, one of each version, and on a phone-sized screen
 
 ## 4. Failed runs
 

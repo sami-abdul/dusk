@@ -175,8 +175,12 @@ async function remove(p, given) {
     const others = namesIn(folder).filter((name) => !isStuck(path.join(folder, name)));
     if (others.length) say('', `Other files are still in ${folder}:`, ...list(others));
   }
+  // As the server calls itself there: `clientName` in server/src/this-computer.ts.
+  const computer = os.hostname().replace(/[\u0000-\u001f\u007f]+/g, '').trim().replace(/\.local$/i, '').slice(0, 64);
+  const name = computer ? `${APP} on ${computer}` : APP;
   say('', 'Some things only you can remove, if you set them up:',
-    `  In T3 Code, on each computer you connected: the entry ${APP}, or Inbox from an earlier version, under Settings, Sharing & access`,
+    `  In T3 Code, on each computer you connected: every entry that says ${name} under Settings, Sharing & access`,
+    `    An older one can say another name this computer had, or only ${APP}, Inbox or t3 pair.`,
     '  At accounts such as Slack or Google: the access you gave',
     '  In your browser and on your phone: the icon, and the permission to notify you',
     ...(MAC ? ['  In System Settings, under Privacy & Security: Full Disk Access for Node.js'] : []),

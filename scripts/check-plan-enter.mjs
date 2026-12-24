@@ -3,7 +3,7 @@
 // tidying sends and the button that names the plan are fully on screen, and have been for a moment.
 // Otherwise the first Enter brings them into view and focuses the button, and the next one agrees.
 // With nothing picked, Enter does nothing. Runs on a throwaway synthetic app with two fake plans and
-// a scan stubbed to list 2 or 8 of them, at 700 by 600, 390 by 844, 1280 by 860 and 700 by 320.
+// a scan stubbed to list 2 or 8 of them, at 700 by 600, 390 by 844, 800 by 290, 1280 by 860 and 700 by 320.
 // Usage: node scripts/check-plan-enter.mjs (after pnpm build).
 import assert from 'node:assert/strict';
 import { bootSyntheticApp, connectPlans, openBrowser, sleep } from './lib/synthetic-app.mjs';
@@ -16,6 +16,8 @@ const SHORT = { name: '700x320', width: 700, height: 320, scale: 1 };
 const VIEWPORTS = [
   { name: '700x600', width: 700, height: 600, scale: 1 },
   { name: '390x844', width: 390, height: 844, scale: 2, mobile: true },
+  // A phone held sideways, as its browser leaves it.
+  { name: '800x290', width: 800, height: 290, scale: 2, mobile: true },
   WIDE,
   SHORT,
 ];

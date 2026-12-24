@@ -12,8 +12,9 @@ import { api, BASE, job } from '../lib/app.mjs';
 import { installBrowsers, openPage, walkSetup } from '../lib/browsers.mjs';
 import { agree, said, takeAway } from '../lib/commands.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
+import { installWith } from '../lib/outside.mjs';
 import { readme } from '../lib/readme.mjs';
-import { check, Skip } from '../lib/report.mjs';
+import { check } from '../lib/report.mjs';
 import { openT3 } from '../lib/t3-mac.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
@@ -53,10 +54,11 @@ export default async function run(report, { repo, out, home, temp }) {
   // Homebrew has no ready uv for an Intel Mac and would build it for an hour. Its maker has one.
   const tool = 'uv, as its maker says';
   await report.point(tool, async () => {
-    const answer = await terminal.run('curl -LsSf https://astral.sh/uv/install.sh | sh', { timeoutMs: 5 * 60_000 });
-    check(answer.status === 0, said(answer));
+    await installWith(terminal, 'curl -LsSf https://astral.sh/uv/install.sh | sh', { timeoutMs: 5 * 60_000 });
     await openTerminal('terminal-with-uv');
-    return (await terminal.run('whence -p uv && uv --version')).output;
+    const found = await terminal.run('whence -p uv && uv --version');
+    check(found.status === 0, said(found));
+    return found.output;
   }, { needs: installed });
 
   const prepare = () => readme(path.join(repo, 'docs', 'features.md')).commandsOf('Dictation')[0][0];
@@ -166,10 +168,8 @@ export default async function run(report, { repo, out, home, temp }) {
     await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
     await page.locator('[data-card-id]').first().click({ timeout: 15_000 });
     const microphone = page.locator('[data-voice-button]').first();
-    await microphone.or(page.getByLabel(/^Reply to /)).first().waitFor({ timeout: 15_000 });
+    await microphone.waitFor({ timeout: 15_000 });
     await shot('card');
-    // The OpenSpec change one-kind-of-card gives the cards of a connected T3 the full reply field.
-    if ((await microphone.count()) === 0) throw new Skip('The cards of a connected T3 have a plain reply field, without a microphone.');
     const field = page.locator('[data-prompt-composer] textarea').first();
     await microphone.click({ timeout: 10_000 });
     await page.waitForTimeout(6000);

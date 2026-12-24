@@ -60,7 +60,7 @@ describe('how T3 stands', () => {
 
   it('keeps the reason Connections gives, unless it only says that the machine sleeps', () => {
     const reason = (text: string) => health([machine('Studio', 'degraded', { connection: { reason: text } })]).machines[0].reason;
-    expect([reason(SAY.tailscaleOff), reason(SAY.asleep)]).toEqual([SAY.tailscaleOff, null]);
+    expect([SAY.tailscaleOff, SAY.asleep, SAY.asleepOnTailscale].map(reason)).toEqual([SAY.tailscaleOff, null, null]);
   });
 
   it('says of T3 on this computer that it does not answer, whatever keeps it from being paired anew', () => {

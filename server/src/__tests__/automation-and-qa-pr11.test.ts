@@ -130,7 +130,8 @@ describe('Automation API and schedule', () => {
     server.sync.subscribe(emit);
     const all = await run();
     expect(all.ok).toBe(true);
-    expect(all.runs.map((r: { taskId: string }) => r.taskId)).toEqual(['reconcile_cards', 'triage_degraded_health', 'summarize_comms']);
+    // The summaries need a plan, and none is picked here.
+    expect(all.runs.map((r: { taskId: string }) => r.taskId)).toEqual(['reconcile_cards', 'triage_degraded_health']);
     expect(all.run.trigger).toBe('run_all');
     expect(emit).toHaveBeenCalled();
     expect(all.snapshot.snapshotSeq).toEqual(expect.any(Number));
@@ -142,8 +143,11 @@ describe('Automation API and schedule', () => {
     expect(saved.tasks[1]).toMatchObject({ enabled: false, lastStatus: 'ok' });
     await server.app.close();
     server = await start(true, file('data.db'));
-    // The T3 profile is read from the folder, which names none here, not from the stored row.
-    expect(await settings()).toEqual({ ...saved, profile: 'local' });
+    // The T3 profile is read from the folder, which names none here, not from the stored row. Whether a plan
+    // may sort is kept beside it, for each profile. What a task waits for is made of all that.
+    const tasks = saved.tasks.map((task: { id: string }) =>
+      (task.id === 'summarize_comms' ? { ...task, waitsFor: 'Pick a plan to get summaries.' } : task));
+    expect(await settings()).toEqual({ ...saved, tasks, profile: 'local', sorting: false });
   });
 
   it('rejects unknown tasks, invalid effort, model flags and out-of-range intervals', async () => {
@@ -679,7 +683,8 @@ describe('Structured provider checks', () => {
     const validator = z.object({ ids: z.array(z.string()) }).strict();
     expect(await llm.runStructuredLlm(server.config, model, prompt, schema, validator)).toEqual({ ok: true, data });
     const call = invocation();
-    expect(call).toMatchObject({ home: file('profile'), prompt, schema: JSON.stringify(schema) });
+    // The mark goes as its number, which tidying-answers-only.test.ts covers.
+    expect(call).toMatchObject({ home: file('profile'), prompt: prompt.replace('$', '\\u0024'), schema: JSON.stringify(schema) });
     if (driver === 'codex') {
       // tidying-answers-only.test.ts covers the options between these two, which switch the tools off.
       expect(call.args.slice(0, 4)).toEqual(['exec', '--ephemeral', '--sandbox', 'read-only']);
@@ -903,7 +908,7 @@ describe('Final QA hardening regressions', () => {
     );
     expect((await trackers.collectLinearTrackers(cfg)).error).toMatch(/viewer/i);
 
-    // Linear 60+ issues without pageInfo must report incomplete rather than silently dropping older due items.
+    // Linear 60+ issues without pageInfo must say that more may wait rather than silently dropping older due items.
     const sixtyNodes = Array.from({ length: 60 }, (_, idx) => ({
       id: `i-${idx}`, identifier: `TST-${idx}`, title: `Issue ${idx}`, dueDate: null, priority: 3,
       url: 'https://linear.app/t/i', updatedAt: second, state: { name: 'Todo', type: 'unstarted' },
@@ -912,7 +917,8 @@ describe('Final QA hardening regressions', () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ data: { viewer: { id: 'v1', name: 'Operator' }, myIssues: { nodes: sixtyNodes }, teamIssues: { nodes: [] } } }), { status: 200 })
     );
-    expect((await trackers.collectLinearTrackers(cfg)).error).toMatch(/pagination/i);
+    const sixty = await trackers.collectLinearTrackers(cfg);
+    expect({ ...sixty, items: sixty.items.length }).toMatchObject({ items: 60, error: null, cutShort: true });
 
     // Plane empty members list must fail rather than wiping due items.
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 'p1', name: 'Demo', identifier: 'DM' }] }), { status: 200 }));

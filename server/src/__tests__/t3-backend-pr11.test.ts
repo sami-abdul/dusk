@@ -231,17 +231,23 @@ describe('provider catalog', () => {
       relative: { driver: 'codex', config: { homePath: 'profiles/relative' } },
       symlink: { driver: 'codex', config: { homePath: file('escape/new') } },
       unsafe: { driver: 'codex', config: { homePath: file('a'), binaryPath: '~/../cli' } },
-      missing: { driver: 'codex' },
+      unnamed: { driver: 'codex' },
     } });
     const home = (id: string) => resolveProviderHomePath(config, id);
     expect(home('slot-a')).toEqual({ driver: 'claudeAgent', homePath: path.join(os.homedir(), 'profile-a'),
-      namedHome: path.join(os.homedir(), 'profile-a'), binaryPath: path.join(os.homedir(), 'bin/cli') });
-    expect(home('slot-b')).toEqual({ driver: 'codex', homePath: file('account'), namedHome: file('account'), binaryPath: 'codex' });
-    expect(home('slot-c')?.homePath).toMatch(/\/providers\/antigravity\/[0-9a-f]{64}$/);
-    expect(home('codex')).toMatchObject({ homePath: path.join(os.homedir(), '.codex'), namedHome: null });
-    for (const id of ['none', '../bad', 'disabled', 'traversal', 'absolute', 'relative', 'symlink', 'unsafe', 'missing']) {
-      expect(home(id)).toBeNull();
-    }
+      namedHome: path.join(os.homedir(), 'profile-a'), binaryPath: path.join(os.homedir(), 'bin/cli'), variables: {} });
+    expect(home('slot-b')).toEqual({ driver: 'codex', homePath: file('account'), namedHome: file('account'), binaryPath: 'codex', variables: {} });
+    expect(home('slot-c')).toMatchObject({ homePath: expect.stringMatching(/\/providers\/antigravity\/[0-9a-f]{64}$/) });
+    // One that names no folder has the usual one, whatever its ID.
+    for (const id of ['codex', 'unnamed']) expect(home(id)).toMatchObject({ homePath: path.join(os.homedir(), '.codex'), namedHome: null });
+    const reasons = Object.fromEntries(['none', '../bad', 'disabled', 'traversal', 'absolute', 'relative', 'symlink', 'unsafe'].map((id) => [id, home(id)]));
+    const unclear = { reason: "T3's settings do not say how it starts.", advice: expect.any(String) };
+    const outside = { reason: 'Its folder has to be inside your home folder.', advice: expect.any(String) };
+    expect(reasons).toEqual({
+      none: unclear, '../bad': unclear, disabled: { reason: 'It is turned off in T3.', advice: 'Turn it on there.' },
+      traversal: outside, absolute: outside, relative: outside, symlink: outside,
+      unsafe: { reason: 'Its Binary path in T3 is no full path.', advice: expect.any(String) },
+    });
   });
 });
 
@@ -620,7 +626,7 @@ describe('runtime requests', () => {
     const result = await collectT3RuntimeRequests(config);
     expect(result.activeRuntimeRequestIds.size).toBe(405);
     expect(result.cards[0].items).toEqual([]);
-    expect(result.cards[0].summary).toBe('Input requested in T3');
+    expect(result.cards[0].summary).toBe('The agent asks something in T3');
     // Reading 405 requests takes 4 to 7 seconds on a busy host, past the default limit.
   }, 20_000);
 
@@ -660,7 +666,8 @@ describe('runtime requests', () => {
       UPDATE orchestration_v2_projection_turn_items SET updated_at = '2099-01-01' WHERE turn_item_id = 'd'`);
     await sync.syncNow(false);
     expect(store.getCardById(a.id)).toMatchObject({ status: 'done', resolutionNote: 't3_request_completed' });
-    expect(store.getCardById(b.id)).toMatchObject({ status: 'done', snoozedUntil: null, resolutionNote: 't3_request_cancelled' });
+    // Declined by a person or stopped with its run: T3's entry says the same of both.
+    expect(store.getCardById(b.id)).toMatchObject({ status: 'done', snoozedUntil: null, resolutionNote: 't3_request_completed' });
     // One read that misses a row may be a database rebuilt for a moment, so the card stays open.
     expect(store.getCardById(c.id)?.status).toBe('open');
     // A second read in a row that misses it closes the card, as a revert leaves it.

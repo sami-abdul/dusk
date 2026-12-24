@@ -66,7 +66,7 @@ beforeEach(() => {
     providerInstanceId: id, displayName: id === 'claude_work' ? 'Claude (Work)' : 'Codex (Home)', driver: 'claudeAgent', recommendedModel: 'm', recommendedEffort: null,
     models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' },
   }));
-  tidying = new AutomationService(store, config, () => {}, { candidates: async () => ({ candidates: plans, notes: [] }) } as never, comms);
+  tidying = new AutomationService(store, config, () => {}, { candidates: async () => ({ candidates: plans, leftOut: [], notes: [] }) } as never, comms);
 });
 
 afterEach(() => {
@@ -138,7 +138,7 @@ describe('what a run says', () => {
     const asked = plan();
     chat('Dana Reyes', PRICE);
     tidying.update({ enabled: false });
-    expect((await summarize()).run).toMatchObject({ status: 'ok', summary: 'Tidying is off, so no summary was written.' });
+    expect((await summarize()).run).toMatchObject({ status: 'skipped', summary: 'Turn tidying on to get summaries.' });
     expect(asked).toEqual([]);
   });
 
@@ -160,7 +160,7 @@ describe('what goes to a plan', () => {
   it('is nothing until the person picked one, and the panel still says what is open', async () => {
     const asked = plan();
     const item = chat('Dana Reyes', PRICE);
-    expect((await summarize()).run).toMatchObject({ status: 'ok', summary: 'Pick a plan to get summaries.' });
+    expect((await summarize()).run).toMatchObject({ status: 'skipped', summary: 'Pick a plan to get summaries.' });
     await tidying.run();
     expect(asked).toEqual([]);
     expect(about(item)).toMatchObject({ summary: null, waitingOnYou: [{ text: 'Can you send it by Friday?' }] });
