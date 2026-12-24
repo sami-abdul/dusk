@@ -25,18 +25,20 @@
 - [x] 3.1 Questions: show them in the agent's words with T3's own choices, on every machine, with and without the history reader
 - [x] 3.2 Questions: answer them over the link, and through T3's own tool where this computer is not paired with itself
 - [ ] 3.3 Name both as they are, and stop saying that the agent works while it waits
-- [ ] 3.4 Show a request for a secret on this computer as the same kind of card, in place of what `SecretRequestBanner.tsx` can say
+- [x] 3.4 Sign-ins: show all that T3 shows when an agent asks for a sign-in, a key or a password, on every machine, with and without the history reader, and the same for a machine that a linked T3 asks to connect
 - [ ] 3.5 Add the T3 command that answers a question or an approval to rule 4 of `CLAUDE.md`
 - [x] 3.6 Questions: say how each one ended, show what was answered, and offer the same answer again when its fate is not known
 - [ ] 3.7 Approvals: show whole what the agent wants, with T3's own choices, and answer them over the link
 - [ ] 3.8 Both on two real T3 servers, one of each version, and on a phone-sized screen
+- [x] 3.9 Sign-ins: type the answer in Dusk, which hands it to T3 and keeps nothing of it
+- [ ] 3.10 Show a machine that T3 asks to connect also on a computer that is not linked to its own T3
 
 ## 4. Failed runs
 
-- [ ] 4.1 Say that the run failed and why
-- [ ] 4.2 Give one card for a run that failed and ended with an ask, with the failure said on it
+- [x] 4.1 Say that the run failed and why
+- [x] 4.2 Give one card for a run that failed and ended with an ask, with the failure said on it
 - [ ] 4.3 File a card for a failed run on this computer with the history reader
-- [ ] 4.4 Never offer a sign-in with one tap when the run failed
+- [x] 4.4 Never offer a sign-in with one tap when the run failed
 - [ ] 4.5 Keep one card for a failure without words when its thread is renamed
 - [ ] 4.6 Give an open card the time and the alert of a newer run that fails in the same words with the history reader too, as the link does
 - [x] 4.7 File the card of a report that says FAILED on a run that ended well, over the link too

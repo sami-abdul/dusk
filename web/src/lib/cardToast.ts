@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { RUN_STOPPED } from '@dusk/shared';
 import type { ToastOptions } from '@ui-sdk/react/toast';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { cardHeadline } from './card-kinds';
@@ -11,6 +12,14 @@ import type { InboxCard } from './types';
 export interface CardToastLinkData {
   cardId: string;
   cardTitle?: string;
+  offer?: ToastOffer;
+}
+
+/** What a person may want to do next, as a button of its own beside Undo. */
+export interface ToastOffer {
+  label: string;
+  /** The button waits for what this returns. */
+  onPress: () => unknown;
 }
 
 export type CardToastOptions = Omit<ToastOptions<ReactNode>, 'data'> & {
@@ -20,12 +29,12 @@ export type CardToastOptions = Omit<ToastOptions<ReactNode>, 'data'> & {
   data?: Record<string, unknown>;
 };
 
-/** What the server calls a card whose agent, or T3, gave it no words of its own: how its thread stands. */
-const STATE = /^(Run failed|(Reply|Sign-in|Approval) requested|(Input requested|Review .+) in T3)$/;
+/** What the server calls a card whose agent gave it no words of its own: how its thread stands. An earlier version said "Run failed". */
+const STATE = new RegExp(`^(${RUN_STOPPED}(: .+)?|Run failed|(Reply|Sign-in|Approval) requested|(Input requested|Review .+) in T3)$`);
 
 /**
- * The card a toast is about, under the headline its row in the list has. Where that is only a state, as "Run
- * failed", the thread names the card: under "Reply sent to Laptop" it would read as what became of the reply.
+ * The card a toast is about, under the headline its row in the list has. Where that is only a state, as "The
+ * run stopped", the thread names the card: under "Reply sent to Laptop" it would read as what became of the reply.
  */
 export function cardToastRef(
   card: Pick<InboxCard, 'id' | 'title' | 'summary'> & Partial<InboxCard>
@@ -71,7 +80,7 @@ export function extractCardToastData(data: unknown): CardToastLinkData | null {
     typeof record.cardTitle === 'string' && record.cardTitle.trim()
       ? record.cardTitle.trim()
       : undefined;
-  return { cardId, cardTitle };
+  return { cardId, cardTitle, offer: record.offer as ToastOffer | undefined };
 }
 
 type CardToastFn = ((message: ReactNode, options: CardToastOptions) => string) & {

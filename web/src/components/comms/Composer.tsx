@@ -1,3 +1,4 @@
+import { draftWords, isCut } from '@dusk/shared';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ChevronDown, Eye } from 'lucide-react';
 import { MenuContent } from '@/components/Menu';
@@ -12,7 +13,7 @@ import { readDraftText, readReply, replyOpenedWith, writeReply } from '@/lib/com
 import { excerptOf, onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
 import { typedSlotOf } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
-import { ComposerFrame, ComposerWords } from './ComposerFrame';
+import { ComposerFrame, ComposerWords, QUIET_FRAME } from './ComposerFrame';
 import { Button, Menu, MenuItem, useFingers } from './controls';
 import { DraftComposer } from './DraftComposer';
 import { copyWords, LeftTextNotice } from './LeftTextNotice';
@@ -176,7 +177,7 @@ export function Composer({
   const replies = choices.filter(({ kind }) => kind === 'reply');
   const labelOf = (entry: ComposerChoice): string => {
     if (entry.kind === 'draft') {
-      return `${closed.has(entry.item.id) ? 'Closed draft' : 'Draft'} from ${whenWords(entry.item.updatedAt, nowMs)}: “${excerptOf(entry.item.fullText, 40)}”`;
+      return `${closed.has(entry.item.id) ? 'Closed draft' : 'Draft'} from ${whenWords(entry.item.updatedAt, nowMs)}: “${excerptOf(draftWords(entry.item.fullText), 40)}”`;
     }
     if (entry.kind === 'whatsapp') return 'Write your own in WhatsApp';
     return replies.length > 1 ? `Answer “${excerptOf(lastWords(entry.item), 40)}”` : `Write your own ${onChannel(entry.item.channel)}`;
@@ -242,7 +243,8 @@ export function Composer({
   } else {
     // The words of a draft that closed while it was open, with what the operator changed in it
     const closedDraft = status === 'gone' ? thread.drafts[0]?.item : null;
-    const closedWords = closedDraft ? readDraftText(closedDraft).text : '';
+    const closedCut = closedDraft ? isCut(closedDraft.fullText) : false;
+    const closedWords = !closedDraft ? '' : closedCut ? draftWords(closedDraft.fullText) : readDraftText(closedDraft).text;
     composer = (
       <ComposerFrame
         data-comms-next
@@ -250,8 +252,8 @@ export function Composer({
         chip={{ tone: 'neutral', icon: Eye, label: 'Read only here' }}
         to={`${person.name} · ${thread.channel}`}
         hint={readOnlyLine({ person, thread, status, name, answered: answeredAt !== null })}
-        className="border-[var(--hairline)] bg-[var(--surface-subtle)] shadow-none"
-        left={closedWords && <Button type="button" variant="secondary" data-copy-closed onClick={() => void copyWords(closedWords)}>Copy the text</Button>}
+        className={QUIET_FRAME}
+        left={closedWords && !closedCut && <Button type="button" variant="secondary" data-copy-closed onClick={() => void copyWords(closedWords)}>Copy the text</Button>}
       >
         {closedWords && <ComposerWords data-closed-draft>{closedWords}</ComposerWords>}
       </ComposerFrame>

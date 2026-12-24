@@ -6,8 +6,9 @@
  *   node scripts/t3-check/run.mjs                      the commit this folder is on
  *   node scripts/t3-check/run.mjs <branch or commit>   another one
  *   node scripts/t3-check/run.mjs --minutes 10         watches for ten minutes instead of four, as the nightly run does
- *   node scripts/t3-check/run.mjs --with <branch>      with the check as it is on that branch, not on main
+ *   node scripts/t3-check/run.mjs --with <branch>      with the check as it is on that branch
  *
+ * A commit that is the newest of a branch is checked as that branch does it, and any other one as main does.
  * It needs the GitHub CLI, signed in as someone who may write to the repository, and a pushed commit.
  */
 import { spawnSync } from 'node:child_process';
@@ -22,7 +23,7 @@ import { lines, setupOf, verdict } from './lib/jobs.mjs';
 /** GitHub may not answer for this long before the command gives up. */
 const PATIENCE = 300_000;
 const { values: opt, positionals: [wanted = 'HEAD'] } = parseArgs({
-  allowPositionals: true, options: { minutes: { type: 'string', default: '4' }, with: { type: 'string', default: 'main' } },
+  allowPositionals: true, options: { minutes: { type: 'string', default: '4' }, with: { type: 'string' } },
 });
 const stop = (line) => {
   console.error(line);
@@ -66,7 +67,10 @@ const repository = await must('gh', ['repo', 'view', '--json', 'nameWithOwner', 
 const here = wanted === 'HEAD' ? await must('git', ['rev-parse', 'HEAD'], 'This folder has no commit.') : wanted;
 const commit = await must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(here)}`, '--jq', '.sha'], `GitHub does not have ${wanted}. Push it first.`);
 // Asked now, so that a wrong name does not come out only after the wait for another check.
-await must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(opt.with)}`, '--jq', '.sha'], `GitHub does not have the branch ${opt.with}.`);
+if (opt.with) await must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(opt.with)}`, '--jq', '.sha'], `GitHub does not have the branch ${opt.with}.`);
+/** The branches whose newest commit it is. What a branch changed in the check goes with what it changed in the app. */
+const its = opt.with ? [] : (await must('gh', ['api', `repos/${repository}/commits/${commit}/branches-where-head`, '--jq', '.[].name'], 'GitHub does not say which branch the commit is on.')).split('\n');
+const from = opt.with ?? (its.includes('main') ? 'main' : its[0] || 'main');
 
 /** Asks GitHub until `look` is content with the answer. One that does not come is asked for again, for a while. */
 async function until(path, look, problem) {
@@ -95,11 +99,11 @@ await until('workflows/t3.yml/runs?per_page=30', ({ workflow_runs: runs }) => {
   waits = Boolean(other);
   return !other;
 }, 'GitHub does not say whether another check runs.');
-const said = await must('gh', ['workflow', 'run', 't3.yml', '--ref', opt.with, '-f', `commit=${commit}`, '-f', `minutes=${opt.minutes}`], 'It did not start.');
+const said = await must('gh', ['workflow', 'run', 't3.yml', '--ref', from, '-f', `commit=${commit}`, '-f', `minutes=${opt.minutes}`], 'It did not start.');
 const id = /\/runs\/(\d+)/.exec(said)?.[1];
 if (!id) stop('It has started, but this GitHub CLI is too old to say where. Update it, or look at the Actions page of the repository.');
 const url = `https://github.com/${repository}/actions/runs/${id}`;
-tell(`${commit.slice(0, 8)} is on its way: ${url}`);
+tell(`${commit.slice(0, 8)} is on its way, with the check of ${from}: ${url}`);
 
 // The check can come from another branch than this command, so the run says itself which jobs it has.
 const jobsOf = question(`repos/${repository}/actions/runs/${id}/jobs?per_page=100`);

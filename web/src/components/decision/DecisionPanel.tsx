@@ -9,6 +9,7 @@ import { ChatMessage } from '@/components/ui/chat-message';
 import type { DecisionSelection } from '@/lib/api';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { KeyCaps } from '@/lib/key-cap';
+import { keysHere } from '@/lib/keys';
 import { claimDecisionDigits, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
@@ -17,9 +18,10 @@ import {
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
 import { DecisionRow } from './DecisionRow';
-import { PhoneSendRow } from './PhoneSendRow';
+import { DockSendRow } from './DockSendRow';
 import {
   canTakeAllDefaults,
+  choicesFor,
   EMPTY_ROW,
   isPending,
   remainingAfter,
@@ -36,9 +38,8 @@ import type { DecisionDraftState } from './useDecisionDraft';
 
 export interface DecisionPanelProps {
   state: DecisionDraftState;
-  /** The card cannot take answers right now (a send is in flight, or the card is closed). */
+  /** The card cannot take answers right now. */
   disabled: boolean;
-  sending: boolean;
   /** The composer holds text that will ride along as a note. */
   hasNote: boolean;
   /** Files attached in the composer that will ride along. */
@@ -51,24 +52,25 @@ export interface DecisionPanelProps {
   onSendSelections: (selections: DecisionSelection[]) => Promise<void>;
   /** False while another surface owns the keyboard (batch select, the palette). */
   keysEnabled: boolean;
+  /** On a phone everything has the size of a thumb. */
+  phone?: boolean;
   /**
-   * On a phone the list stands in the conversation, under the question, at the size of a thumb.
+   * On a phone and in a narrow column the list stands in the conversation, under the question.
    * The row that sends goes into `sendSlot`, a place in the dock, so it is always in view.
    */
-  phone?: boolean;
+  inTalk?: boolean;
   sendSlot?: HTMLElement | null;
 }
 
 /**
  * The agent's open questions, one row each, docked above the composer. Each row shows the exact
  * ask and the exact default, and takes one choice. Nothing is sent until the operator presses
- * Send, except "Take all defaults", which is offered only when every open row is a reversible
+ * Send, except "Approve all defaults", which is offered only when every open row is a reversible
  * default.
  */
 export function DecisionPanel({
   state,
   disabled,
-  sending,
   hasNote,
   fileCount,
   previewText,
@@ -76,6 +78,7 @@ export function DecisionPanel({
   onSendSelections,
   keysEnabled,
   phone = false,
+  inTalk = phone,
   sendSlot = null,
 }: DecisionPanelProps) {
   const { rows, draft, pending, staleRows, selections, problems, setChoice, setText, reopen, closeReopened, reviewLatest, selectSafe } = state;
@@ -83,9 +86,9 @@ export function DecisionPanel({
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const listId = useId();
-  // The list can fold away so the conversation gets the room. On a phone it is part of the conversation.
+  // The list can fold away so the conversation gets the room, unless it is part of the conversation.
   const [shut, setFolded] = useState(false);
-  const folded = shut && !phone;
+  const folded = shut && !inTalk;
   // Key hints are noise where there is no keyboard.
   const touch = useFinger();
   const rowRefs = useRef(new Map<number, HTMLDivElement>());
@@ -139,7 +142,7 @@ export function DecisionPanel({
 
   useEffect(() => {
     ensureShortcutGuardInstalled();
-    if (!keysEnabled || disabled || sending) return;
+    if (!keysEnabled || disabled) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !isPlainKey(event)) return;
       if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
@@ -176,9 +179,10 @@ export function DecisionPanel({
       }
       // A folded list takes no blind choices: its letter keys wait until it is open again.
       if (event.shiftKey || !activeRow || folded) return;
-      if (letter === 'd' && !activeRow.requiresAnswer) {
+      const [first] = choicesFor(activeRow);
+      if (letter === 'd' && (first === 'default' || first === 'approve')) {
         event.preventDefault();
-        choose(activeRow, activeRow.accept ?? 'approve');
+        choose(activeRow, first);
       } else if (letter === 'o') {
         event.preventDefault();
         choose(activeRow, 'override');
@@ -189,7 +193,7 @@ export function DecisionPanel({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [keysEnabled, disabled, sending, pending, activeRow, safeUnset.length, selectSafe, choose, folded]);
+  }, [keysEnabled, disabled, pending, activeRow, safeUnset.length, selectSafe, choose, folded]);
 
   // The preview closes on Escape and on a click anywhere outside the footer.
   useEffect(() => {
@@ -294,7 +298,7 @@ export function DecisionPanel({
           folded ? 'pb-0.5' : 'pb-2'
         )}
       >
-        {phone ? (
+        {inTalk ? (
           <span className="flex min-w-0 items-center gap-2">{name}</span>
         ) : (
           <button
@@ -315,17 +319,17 @@ export function DecisionPanel({
           </button>
         )}
         {takeAll ? (
-          <div className="ml-auto max-w-full shrink-0">
+          <div data-approve-defaults className="ml-auto max-w-full shrink-0">
             <GlassActionButton
               size={phone ? 'lg' : touch ? 'md' : 'sm'}
-              disabled={disabled || sending || staleRows.length > 0}
+              disabled={disabled || staleRows.length > 0}
               resetKey={draft.askMessageId ?? 'none'}
               pendingLabel="Sending"
               successLabel="Sent"
               errorLabel="Not sent"
               onAction={() => onSendSelections(takeAllSelections())}
             >
-              {pending.length === 1 ? 'Take default' : 'Take all defaults'}
+              {pending.length === 1 ? 'Approve default' : 'Approve all defaults'}
             </GlassActionButton>
           </div>
         ) : (
@@ -334,7 +338,7 @@ export function DecisionPanel({
               type="button"
               size="compact"
               variant="tertiary"
-              disabled={disabled || sending}
+              disabled={disabled}
               aria-keyshortcuts={touch ? undefined : 'Shift+D'}
               data-safe-defaults
               className={cn(
@@ -357,7 +361,7 @@ export function DecisionPanel({
         data-decision-rows
         hidden={folded}
         className={cn(
-          phone
+          inTalk
             ? 'flex-col gap-2'
             : '-mx-1 min-h-0 shrink flex-col gap-1.5 overflow-y-auto px-1 pb-1 max-h-[min(28dvh,320px)] sm:max-h-[min(30dvh,340px)] [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:shrink-0 [@media(max-height:500px)]:overflow-visible max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:shrink-0 max-sm:[@media(max-height:680px)]:overflow-visible',
           folded ? 'hidden' : 'flex'
@@ -385,7 +389,6 @@ export function DecisionPanel({
             roomy={phone}
             active={activeRow?.index === row.index && pending.length > 1}
             disabled={disabled}
-            sending={sending}
             onChoice={(choice) => choose(row, choice)}
             onText={(text) => setText(row.index, text)}
             onReopen={() => {
@@ -404,22 +407,23 @@ export function DecisionPanel({
         })}
       </div>
 
-      {phone && sendSlot && createPortal(
+      {inTalk && sendSlot && createPortal(
         hasChoices && (
-          <PhoneSendRow
+          <DockSendRow
+            roomy={phone}
             outcome={outcome}
             sendLabel={sendLabel}
             previewText={previewText}
             canPreview={selections.length > 0}
             canSend={canSend}
-            sending={sending}
+            keysEnabled={keysEnabled}
             onSend={onSend}
           />
         ),
         sendSlot
       )}
       <AnimatePresence initial={false}>
-        {hasChoices && !phone && (
+        {hasChoices && !inTalk && (
           <motion.div
             ref={footerRef}
             key="footer"
@@ -451,8 +455,7 @@ export function DecisionPanel({
                 variant="primary"
                 data-send-decisions
                 disabled={!canSend}
-                loading={sending}
-                shortcut={touch ? undefined : '⌘↵'}
+                shortcut={touch ? undefined : keysHere('⌘↵')}
                 onClick={onSend}
               >
                 {sendLabel}

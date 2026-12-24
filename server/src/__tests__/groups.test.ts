@@ -283,6 +283,26 @@ describe('another list', () => {
     expect([contexts.groupOf()('services', { machine: HERE, id: 't-1' }), contexts.groupOf()('services', { machine: LAPTOP, id: 't-2' })]).toEqual(['group_n', 'Studio']);
   });
 
+  it('brings the drafts of a machine that was turned off back where they stood, while nobody can say', () => {
+    listed({ threads: { [`${LAPTOP}/t-1`]: 'group_n' } });
+    look();
+    const waits = { ...onLaptop('t-1'), direction: 'outbound_draft', state: 'pending_review' } as const;
+    addComms('draft', waits);
+    store.takeDraftsAway(LAPTOP);
+    listed({ away: [LAPTOP] });
+    look();
+    store.bringDraftsBack(LAPTOP);
+    // The next draft of a thread stands with its others, and so does the thread itself.
+    addComms('next', waits);
+    expect([commsGroup('draft'), commsGroup('next'), contexts.groupOf()('services', { machine: LAPTOP, id: 't-1' })]).toEqual(['group_n', 'group_n', 'group_n']);
+
+    store.takeDraftsAway(LAPTOP);
+    listed({ threads: { [`${LAPTOP}/t-1`]: 'group_h' } });
+    look();
+    store.bringDraftsBack(LAPTOP);
+    expect([commsGroup('draft'), commsGroup('next')]).toEqual(['group_h', 'group_h']);
+  });
+
   it('leaves nothing behind that only its workspace had put somewhere, while nobody can say', () => {
     listed({ threads: { [`${HERE}/t-9`]: 'group_n' } });
     look();
@@ -530,6 +550,32 @@ describe('a rule that hides cards', () => {
     // Its group goes into one that is shown.
     listed({ groups: [ACME, STUDIO, HARBOR], went: { group_n: 'group_h' } });
     expect(inSettings()).toEqual(['northwind-report', 'of-all']);
+  });
+
+  it('about a thread goes where the thread goes, with its line in Recent activity, and stays where it stood last', () => {
+    const [northwind, harbor] = ['group_n', 'group_h'].map((group) => ({ threads: { [`${HERE}/t-1`]: group } }));
+    listed(northwind);
+    look();
+    const { groupId } = addCard('digest', here('t-1'));
+    const { id } = store.addRule({
+      ruleType: 'suppress', workspace: 'services', groupId, matchField: 'thread_id', matchValue: 't-1', matchName: 'Nightly digest',
+      priorityOverride: null, reason: '', active: true,
+    });
+    store.recordAudit({ action: 'rule_hidden', targetType: 'rule', targetId: id, summary: 'Always hide: Nightly digest', detail: null });
+    const shown = () => {
+      const { rules, recentAudit } = engine().buildSnapshot();
+      return [rules.length, recentAudit.length];
+    };
+    listed(harbor);
+    contexts.update({ contextId: 'group_n', hidden: true });
+    expect(shown()).toEqual([1, 1]);
+    contexts.update({ hiddenContextIds: ['group_h'] });
+    expect(shown()).toEqual([0, 0]);
+    // Only the rule is left of the thread.
+    store.db.exec('DELETE FROM cards');
+    expect(shown()).toEqual([1, 1]);
+    contexts.update({ contextId: 'group_n', hidden: true });
+    expect(shown()).toEqual([0, 0]);
   });
 
   it('from before there were groups goes by its workspace', () => {

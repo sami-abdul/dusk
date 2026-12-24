@@ -12,11 +12,19 @@ export type ApiKeyValues = Partial<Record<ApiKeyField['id'], string>>;
 /** Non-secret settings stored beside a key, such as Plane's workspace or Jira's site. */
 export type ApiKeySettings = Partial<Record<Exclude<ApiKeyField['id'], 'apiKey'>, string>>;
 
+/** The person a key belongs to, as the service names them. Comms marks what they wrote as theirs. */
+export interface KeyOwner {
+  name: string | null;
+  address: string | null;
+}
+
 interface ApiKeyService {
   form: ApiKeyForm;
   request(key: string, settings: ApiKeySettings): Omit<HealthProbeRequest, 'timeoutMs'>;
   /** The account the service reported, from the check's answer. Null when it names none. */
   account(body: unknown, settings: ApiKeySettings): string | null;
+  /** The same answer's name and address of the person whose key it is, for a service that says them. */
+  me?(body: unknown): KeyOwner;
   /** Slack answers 200 with `{ ok: false }` for a refused token. */
   okBody?: (body: unknown) => boolean;
 }
@@ -25,6 +33,17 @@ const KEY = (label: string, placeholder: string): ApiKeyField => ({ id: 'apiKey'
 const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 200) : null);
 const rec = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+const owner = (name: unknown, address: unknown): KeyOwner => ({ name: str(name), address: str(address) });
+/** Whose mailbox it is, from Microsoft's answer to `/me`. */
+export function mailboxOwner(text: string | undefined): KeyOwner {
+  const body = rec(parseBody(text));
+  return owner(body.displayName, body.mail ?? body.userPrincipalName);
+}
+const missiveMe = (body: unknown) => {
+  const users = rec(body).users;
+  return Array.isArray(users) ? users.map(rec).find((user) => user.me === true) : undefined;
+};
 
 const USER_AGENT = 'command-inbox-connector-check';
 
@@ -41,6 +60,7 @@ export const API_KEY_SERVICES: Readonly<Record<string, ApiKeyService>> = {
       headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${key}`, 'User-Agent': USER_AGENT },
     }),
     account: (body) => str(rec(body).login),
+    me: (body) => owner(rec(body).name, rec(body).email),
   },
   gitlab: {
     form: {
@@ -57,6 +77,7 @@ export const API_KEY_SERVICES: Readonly<Record<string, ApiKeyService>> = {
       headers: { 'PRIVATE-TOKEN': key },
     }),
     account: (body) => str(rec(body).username),
+    me: (body) => owner(rec(body).name, rec(body).email),
   },
   linear: {
     form: {
@@ -73,6 +94,10 @@ export const API_KEY_SERVICES: Readonly<Record<string, ApiKeyService>> = {
     account: (body) => {
       const viewer = rec(rec(rec(body).data).viewer);
       return str(viewer.email) ?? str(viewer.name);
+    },
+    me: (body) => {
+      const viewer = rec(rec(rec(body).data).viewer);
+      return owner(viewer.name, viewer.email);
     },
     okBody: (body) => Boolean(rec(rec(body).data).viewer) && !rec(body).errors,
   },
@@ -112,6 +137,7 @@ export const API_KEY_SERVICES: Readonly<Record<string, ApiKeyService>> = {
       },
     }),
     account: (body, s) => str(rec(body).emailAddress) ?? str(rec(body).displayName) ?? str(s.email),
+    me: (body) => owner(rec(body).displayName, rec(body).emailAddress),
   },
   missive: {
     form: {
@@ -124,11 +150,8 @@ export const API_KEY_SERVICES: Readonly<Record<string, ApiKeyService>> = {
       method: 'GET',
       headers: { Authorization: `Bearer ${key}` },
     }),
-    account: (body) => {
-      const users = rec(body).users;
-      const me = Array.isArray(users) ? users.map(rec).find((user) => user.me === true) : undefined;
-      return me ? (str(me.email) ?? str(me.name)) : null;
-    },
+    account: (body) => str(missiveMe(body)?.email) ?? str(missiveMe(body)?.name),
+    me: (body) => owner(missiveMe(body)?.name, missiveMe(body)?.email),
   },
   slack: {
     form: {
@@ -224,7 +247,7 @@ export function apiKeyVerdict(
   id: string,
   response: { status: number; body?: string },
   settings: ApiKeySettings
-): { ok: true; account: string | null } | { ok: false; refused: boolean; tooMany?: boolean } {
+): { ok: true; account: string | null; me: KeyOwner | null } | { ok: false; refused: boolean; tooMany?: boolean } {
   const service = apiKeyService(id);
   if (!service) return { ok: false, refused: false };
   const tooMany = response.status === 429 || (response.status === 403 && saysTooMany(response.body));
@@ -233,7 +256,7 @@ export function apiKeyVerdict(
   if (response.status < 200 || response.status >= 300) return { ok: false, refused: false };
   const body = parseBody(response.body);
   if (service.okBody && !service.okBody(body)) return { ok: false, refused: true };
-  return { ok: true, account: service.account(body, settings) };
+  return { ok: true, account: service.account(body, settings), me: service.me?.(body) ?? null };
 }
 
 // ---- Setup list ----

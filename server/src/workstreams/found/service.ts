@@ -103,6 +103,9 @@ export class FoundWorkstreams {
   private readonly filer: Filer;
   /** The list as open windows last heard of it, to tell them only of a change. */
   private told = '';
+  /** The questions that waited when something was new the last time. */
+  private asked = '';
+  private isStopped = false;
   private last: Last | null = null;
 
   constructor(private readonly deps: FoundDependencies) {
@@ -142,7 +145,7 @@ export class FoundWorkstreams {
 
   detail(id: string): FoundWorkstreamDetail {
     const row = this.require(id);
-    return { ...row, ...detailOf(this.finder.now.rows.find(({ one }) => one.id === id)!.share, this.now()) };
+    return { ...row, ...detailOf(this.finder.now.rows.find(({ one }) => one.id === id)!.share, this.now()), modules: [], builds: [], older: null };
   }
 
   /** What belongs to a group and to none of its workstreams. */
@@ -274,10 +277,16 @@ export class FoundWorkstreams {
   /** To call on any news from the machines, the Inbox or the tools. Open windows hear of it when it changed the list. */
   noticed(): void {
     this.finder.noticed();
+    // News comes in bursts and waits a moment. An answer of the person's does not: its row and its number change with the card.
+    const asked = this.isStopped ? this.asked : this.deps.source.asks().map(({ card }) => card).join();
+    if (asked === this.asked) return;
+    this.asked = asked;
+    this.tell();
   }
 
   /** To call before the store closes. A read of the tools may still end after it. */
   stop(): void {
+    this.isStopped = true;
     this.finder.stop();
   }
 
@@ -366,6 +375,7 @@ export class FoundWorkstreams {
   }
 
   private tell(always = false): void {
+    if (!this.isStopped) this.asked = this.deps.source.asks().map(({ card }) => card).join();
     const answer = this.answer();
     const said = JSON.stringify(answer);
     if (said === this.told && !always) return;

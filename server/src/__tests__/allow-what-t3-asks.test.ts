@@ -21,7 +21,7 @@ const NO: ApprovalAnswer = { decision: 'decline', feedback: 'Use the test folder
 
 /** A thread whose agent asks leave for something, and waits. */
 const wants = (t3: Machine, change: object = {}, request: Partial<Pending> = {}) =>
-  t3.wants(listed('header', 'Website header'), { ...WISH, prompt: COMMAND, ...change }, request, START);
+  t3.asksLeave(listed('header', 'Website header'), { ...WISH, prompt: COMMAND, ...change }, request, START);
 const card = async (d: Dusk) => (await d.board())['Website header'];
 const url = (on: InboxCard) => `/cards/${encodeURIComponent(on.id)}/approval`;
 /** Waits until the thread has a card that knows which words its agent used. */
@@ -148,10 +148,10 @@ describe('An approval that T3 waits on, over the link', () => {
   });
 
   it.each<[string, (t3: Machine) => void]>([
-    ['the agent wants something else', (t3) => t3.rewants('header', { prompt: 'pnpm --filter website deploy' })],
-    ['the agent calls it something else', (t3) => t3.rewants('header', { title: 'Files outside of the project' })],
-    ['the agent gives another reason', (t3) => t3.rewants('header', { reason: 'Only this once.' })],
-    ['a choice warns of something', (t3) => t3.rewants('header', { options: [{ decision: 'accept', label: 'Approve', warning: 'It deletes files.' }] })],
+    ['the agent wants something else', (t3) => t3.changesLeave('header', { prompt: 'pnpm --filter website deploy' })],
+    ['the agent calls it something else', (t3) => t3.changesLeave('header', { title: 'Files outside of the project' })],
+    ['the agent gives another reason', (t3) => t3.changesLeave('header', { reason: 'Only this once.' })],
+    ['a choice warns of something', (t3) => t3.changesLeave('header', { options: [{ decision: 'accept', label: 'Approve', warning: 'It deletes files.' }] })],
     ['the agent works in another folder', (t3) => { t3.state.sessions = [{ id: 'session-1', driver: 'claude', status: 'running', cwd: '/work/shop' }]; }],
   ])('sends nothing when %s by now, and takes an answer to that', async (_what, changes) => {
     const t3 = await anotherMachine();
@@ -390,7 +390,7 @@ describe('What was said to an approval while nobody knows whether it arrived', (
     const t3 = await anotherMachine();
     const { d, found, mark } = await lost(t3, false);
     await online(d);
-    t3.rewants('header', { prompt: 'pnpm --filter website deploy' });
+    t3.changesLeave('header', { prompt: 'pnpm --filter website deploy' });
     const now = await read(d, found);
     expect(now).toMatchObject({ approval: { words: 'pnpm --filter website deploy' }, tried: null });
     expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject({ status: 409, error: 'The agent changed what it asks. Read it again, then answer.' });
@@ -427,7 +427,7 @@ describe('The next step of an approval', () => {
       expect(await closed(d)).toBe('allowed_in_dusk');
       await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
       await later();
-      t3.wantsNext('header', change);
+      t3.asksLeaveNext('header', change);
       const again = await is(d, 'open');
       expect(again).toMatchObject({ id: found.id, resolutionNote: null });
       await vi.waitFor(() => expect(d.alerts).toEqual([found.id, found.id]));
@@ -448,12 +448,12 @@ describe('The next step of an approval', () => {
     const found = await shown(d);
     await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
     await closeByHand(d, found);
-    t3.wantsNext('header', {});
+    t3.asksLeaveNext('header', {});
     await later();
     await d.sync.syncNow(true);
     expect((await card(d)).status).toBe('done');
     expect(d.alerts).toHaveLength(1);
-    t3.wantsNext('header', { prompt: DEPLOY });
+    t3.asksLeaveNext('header', { prompt: DEPLOY });
     expect((await read(d, await is(d, 'open'))).approval).toMatchObject({ words: DEPLOY });
     await vi.waitFor(() => expect(d.alerts).toEqual([found.id, found.id]));
   }, 20_000);
@@ -464,7 +464,7 @@ describe('The next step of an approval', () => {
     const d = await dusk(t3);
     const found = await shown(d);
     await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
-    t3.wantsNext('header', { prompt: DEPLOY });
+    t3.asksLeaveNext('header', { prompt: DEPLOY });
     // A page reads the words again when this changes.
     await vi.waitFor(async () => expect(approvalOf(await card(d))!.version).not.toBe(approvalOf(found)!.version), { timeout: 5000 });
     expect((await read(d, found)).approval).toMatchObject({ words: DEPLOY });
@@ -501,7 +501,7 @@ describe('An approval on this computer', () => {
   async function asked(change: object = {}, dbPath = signUp(database())) {
     const history = ownHistory();
     history.hold(listed('header', 'Website header'), START);
-    history.wants('header', 'request-1', { ...WISH, prompt: COMMAND, ...change });
+    history.asksLeave('header', 'request-1', { ...WISH, prompt: COMMAND, ...change });
     const out = silent();
     const d = await dusk(null, dbPath, history.config);
     await d.sync.syncNow();
@@ -554,7 +554,7 @@ describe('An approval on this computer', () => {
       await d.sync.syncNow();
       expect(await closed(d)).toBe('allowed_in_t3');
       // T3 had that before Dusk read that the step before was over.
-      history.wants('header', 'request-1', { ...WISH, prompt: COMMAND, ...change }, 3);
+      history.asksLeave('header', 'request-1', { ...WISH, prompt: COMMAND, ...change }, 3);
       await d.sync.syncNow();
       expect(await card(d)).toMatchObject({ id: found.id, status: 'open', resolutionNote: null });
       expect(await read(d, found)).toMatchObject({ approval: { words: change.prompt ?? COMMAND }, kept: 'not_connected' });
@@ -570,7 +570,7 @@ describe('An approval on this computer', () => {
     await closeByHand(d, found);
     await d.sync.syncNow();
     expect((await card(d)).status).toBe('done');
-    history.wants('header', 'request-1', { ...WISH, prompt: 'pnpm --filter website deploy' }, 3);
+    history.asksLeave('header', 'request-1', { ...WISH, prompt: 'pnpm --filter website deploy' }, 3);
     await d.sync.syncNow();
     expect(await card(d)).toMatchObject({ id: found.id, status: 'open' });
     await vi.waitFor(() => expect(d.alerts).toEqual([found.id, found.id]));
@@ -581,9 +581,9 @@ describe('An approval on this computer', () => {
     history.breaks();
     expect(await d.call('GET', url(found))).toMatchObject({ status: 503, body: { error: 'What the agent wants cannot be read right now.' } });
     history.works();
-    history.wants('header', 'request-1', { ...WISH, prompt: `Fetch: ${'x'.repeat(400)}` });
+    history.asksLeave('header', 'request-1', { ...WISH, prompt: `Fetch: ${'x'.repeat(400)}` });
     expect(await read(d, found)).toEqual({ approval: null, kept: 'not_connected', tried: null });
-    history.wants('header', 'request-1', { ...WISH, requestKind: 'dynamic_tool_call' }, 2);
+    history.asksLeave('header', 'request-1', { ...WISH, requestKind: 'dynamic_tool_call' }, 2);
     await d.sync.syncNow();
     expect(await card(d)).toMatchObject({ status: 'open', summary: 'Waits for your approval in T3' });
     expect((await d.call('GET', url(found))).status).toBe(404);
@@ -624,7 +624,7 @@ describe('An approval on this computer', () => {
   async function connected(scopes = ['orchestration:read', 'orchestration:operate']) {
     const history = ownHistory('studio');
     history.hold(listed('header', 'Website header'), START);
-    history.wants('header', 'request-1', { ...WISH, prompt: COMMAND });
+    history.asksLeave('header', 'request-1', { ...WISH, prompt: COMMAND });
     const t3 = await anotherMachine('studio', 'Studio');
     t3.session.scopes = scopes;
     wants(t3, {}, { id: 'request-1' });
@@ -653,7 +653,7 @@ describe('An approval on this computer', () => {
   it('opens its card again for the next step, although T3 has that before its yes to the answer is here', async () => {
     const { t3, history, d, found } = await connected();
     t3.state.refuses = () => {
-      history.wants('header', 'request-1', { ...WISH, prompt: COMMAND }, (Date.now() - Date.parse(at(0))) / 60_000);
+      history.asksLeave('header', 'request-1', { ...WISH, prompt: COMMAND }, (Date.now() - Date.parse(at(0))) / 60_000);
       return null;
     };
     expect(await press(d, found, { decision: 'accept' })).toMatchObject({ status: 200 });

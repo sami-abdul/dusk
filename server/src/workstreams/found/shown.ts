@@ -1,15 +1,17 @@
-import { WORK_PLACE_KINDS, WORKSTREAM_STANDINGS } from '@dusk/shared/types';
+import { NO_BUILDS, WORK_PLACE_KINDS, WORKSTREAM_STANDINGS } from '@dusk/shared/types';
 import type { FoundTask, FoundWorkstream, FoundWorkstreamDetail, WorkPlace } from '../../types.js';
 import { placeKey } from './kept.js';
 import type { FoundList, Listed, ListedWorkstream } from './look.js';
 import { picks, type PlaceShare, type Share } from './shares.js';
-import { standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
+import { isoOf, standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
 
 /** What the page shows of the list: how each row stands now, where it lives and what is in it. */
 
 type Detail = Pick<FoundWorkstreamDetail, 'waits' | 'tasks' | 'pullRequests'>;
 const HOUR = 3_600_000;
 const NOTHING: Share = { threads: [], tasks: [], pulls: [] };
+/** A row that an earlier version put away has neither of them. */
+const UNTOLD = { progress: null, stages: NO_BUILDS } satisfies Partial<FoundWorkstream>;
 
 /** The asks of a workstream's threads, the most urgent first. */
 function asksOf({ one, share }: Listed, asks: readonly OpenAsk[]): OpenAsk[] {
@@ -39,7 +41,7 @@ function placesOf({ one }: Listed, list: FoundList | null, rows: readonly Listed
 /** One that was never on the screen, until a look says what is in it. */
 function unread(asks: readonly OpenAsk[], now: Now): Omit<FoundWorkstream, 'id' | 'groupId' | 'name' | 'namedBy' | 'context' | 'pinned' | 'backSince'> {
   const { status, ...standing } = standingOf(NOTHING, asks, now);
-  return { about: null, places: [], ...standing, status: asks.length ? status : null };
+  return { about: null, places: [], ...UNTOLD, ...standing, status: asks.length ? status : null };
 }
 
 /** Every news of a machine asks for the whole list, and a row only changes with a look, with its asks or with the hour. */
@@ -49,11 +51,11 @@ function showRow(row: Listed, list: FoundList | null, rows: readonly Listed[], a
   const { one, share } = row;
   const said = { id: one.id, groupId: one.group, name: one.name, namedBy: one.namedBy, context: one.context, pinned: one.pinned, backSince: one.backSince };
   // Until the first look after a start it is as it was last on the screen.
-  if (!share) return { ...(one.shown ?? unread(asks, now)), ...said };
+  if (!share) return { ...UNTOLD, ...(one.shown ?? unread(asks, now)), ...said };
   const at = JSON.stringify([now.today, Math.floor(now.now / HOUR), asks]);
   const before = known.get(row);
   if (before?.at === at) return before.shown;
-  const shown: FoundWorkstream = { ...said, about: null, ...standingOf(share, asks, now), places: placesOf(row, list, rows) };
+  const shown: FoundWorkstream = { ...said, about: null, ...UNTOLD, ...standingOf(share, asks, now), places: placesOf(row, list, rows) };
   known.set(row, { at, shown });
   return shown;
 }
@@ -71,6 +73,10 @@ export const looseOf = (list: FoundList | null, group: string): Share => isOpen(
 /** What is in one, the newest first. */
 export function detailOf(share: Share | null, now: Now): Detail {
   if (!share) return { waits: [], tasks: [], pullRequests: [] };
-  const tasks = share.tasks.map(({ issue, mine }): FoundTask => ({ ...issue, mine })).sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
-  return { waits: waitsIn(share, now), tasks, pullRequests: [...share.pulls].sort((a, b) => b.movedAt - a.movedAt).map(({ shown }) => shown) };
+  const tasks = share.tasks.map(({ issue, mine }): FoundTask => {
+    const { parent = null, createdAt = null, startedAt = null, doneAt = null } = issue;
+    return { ...issue, mine, module: null, parent, createdAt, startedAt, doneAt };
+  }).sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+  const pullRequests = [...share.pulls].sort((a, b) => b.movedAt - a.movedAt).map(({ shown, movedAt }) => ({ ...shown, movedAt: isoOf(movedAt) }));
+  return { waits: waitsIn(share, now), tasks, pullRequests };
 }

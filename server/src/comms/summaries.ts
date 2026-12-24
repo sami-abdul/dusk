@@ -33,9 +33,10 @@ const DAY_MS = 24 * 60 * 60_000;
 const CALLS_A_RUN = 5;
 /** A person may wait for the run they started, so no call starts after this. */
 const RUN_MS = 60_000;
-/** When a call failed, others come first and this one is tried again later. */
+/** When a call failed, others come first and this one is tried again later, or when a person presses for a run. */
 const RETRY_MS = 6 * 60 * 60_000;
 const CALLS_KEY = 'comms_summary_calls';
+const NOT_USABLE = 'The plan gave no usable answer about somebody who waits.';
 
 /** Counted up when the same messages should get another summary. */
 const VERSION = 1;
@@ -232,7 +233,8 @@ export interface KeptSummary extends CommsSummary {
 
 /** The summaries, one for each state, kept in Dusk's own database. A removed conversation takes its summary along. */
 export class CommsSummaries {
-  private readonly failedAt = new Map<string, number>();
+  /** The last call about each state that failed, and the plan it went to. */
+  private readonly failures = new Map<string, { plan: string; at: number }>();
 
   constructor(private readonly store: Store) {
     store.db.exec(`
@@ -250,30 +252,51 @@ export class CommsSummaries {
   /** The summary of someone's messages as they are now, or null when there is none. */
   about(details: PersonDetails, calls: readonly StoredRow[], itemOf: ItemOf): KeptSummary | null {
     const covered = coveredBy(details, calls, itemOf);
-    if (!covered) return null;
-    const row = this.store.db.prepare('SELECT summary_json FROM comms_summaries WHERE state = ?').get(covered.state) as { summary_json: string | null } | undefined;
-    return row?.summary_json ? JSON.parse(row.summary_json) as KeptSummary : null;
+    const kept = covered && this.kept(covered);
+    return typeof kept === 'string' ? null : kept;
   }
 
-  /** Null says that a plan gave no usable answer about these messages, so none is asked again. */
-  keep({ state, chats }: Covered, summary: KeptSummary | null): void {
+  /** The ID of a plan in place of a summary says that it gave no usable answer, so it is not asked about these messages again. */
+  keep({ state, chats }: Covered, summary: KeptSummary | string): void {
     this.store.db.prepare('INSERT OR REPLACE INTO comms_summaries (state, item_ids, summary_json) VALUES (?, ?, ?)')
-      .run(state, JSON.stringify(chats.map(({ item }) => item.id)), summary && JSON.stringify(summary));
+      .run(state, JSON.stringify(chats.map(({ item }) => item.id)), JSON.stringify(summary));
+  }
+
+  /** Null also for what an earlier version kept of an answer it could not use. It did not say whose it was. */
+  private kept({ state }: Covered): KeptSummary | string | null {
+    const row = this.store.db.prepare('SELECT summary_json FROM comms_summaries WHERE state = ?').get(state) as { summary_json: string | null } | undefined;
+    return row?.summary_json ? JSON.parse(row.summary_json) as KeptSummary | string : null;
   }
 
   /** Drops what was written about messages that nobody has to answer any more. */
   keepOnly(states: readonly string[]): void {
     this.store.db.prepare('DELETE FROM comms_summaries WHERE state NOT IN (SELECT value FROM json_each(?))').run(JSON.stringify(states));
-    for (const state of this.failedAt.keys()) if (!states.includes(state)) this.failedAt.delete(state);
+    for (const state of this.failures.keys()) if (!states.includes(state)) this.failures.delete(state);
   }
 
-  isDue({ state }: Covered, now: number): boolean {
-    if (now - (this.failedAt.get(state) ?? -Infinity) < RETRY_MS) return false;
-    return !this.store.db.prepare('SELECT 1 FROM comms_summaries WHERE state = ?').get(state);
+  isMissing(covered: Covered): boolean {
+    const kept = this.kept(covered);
+    return !kept || typeof kept === 'string';
   }
 
-  failed({ state }: Covered, now: number): void {
-    this.failedAt.set(state, now);
+  /** Whether this plan already gave an answer about these messages that could not be used. */
+  gaveUp(covered: Covered, plan: string): boolean {
+    return this.kept(covered) === plan;
+  }
+
+  /** When a call about them last failed, or 0. */
+  lastFailure({ state }: Covered): number {
+    return this.failures.get(state)?.at ?? 0;
+  }
+
+  /** Whether a call to this plan about them failed so recently that a run by the clock leaves them alone. */
+  rests({ state }: Covered, plan: string, now: number): boolean {
+    const last = this.failures.get(state);
+    return last?.plan === plan && now - last.at < RETRY_MS;
+  }
+
+  failed({ state }: Covered, plan: string, now: number): void {
+    this.failures.set(state, { plan, at: now });
   }
 
   /** When something was sent in the last 24 hours, whatever came of it. */
@@ -299,10 +322,14 @@ export class CommsSummaries {
 export interface Plan {
   /** As the person knows it from T3. */
   name: string;
+  /** Tells it and its model from any other, which is asked anew about what this one did not answer. */
+  id: string;
   /** Asks the plan. `allow` runs once more right before the messages go out. */
   ask: <T>(prompt: string, schema: Record<string, unknown>, validator: z.ZodType<T>, allow: SendCheck) => Promise<LlmResult<T>>;
   /** Why nothing may go out now, or null. */
   permit: SendCheck;
+  /** A person pressed for this run, so it also tries again what failed a short while ago. */
+  byHand: boolean;
   /** Whether it may read of someone in this workspace. It never reads what stands in a hidden group. */
   mayRead: (person: Pick<CommsPerson, 'workspace'>) => boolean;
   signal: AbortSignal;
@@ -310,9 +337,9 @@ export interface Plan {
 
 /**
  * Writes a summary for the people who wait and have none for their messages as they are now, the newest
- * first. Its result names nobody.
+ * first and those that failed before last. Its result names nobody, and says why somebody still has none.
  */
-export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, mayRead, signal }: Plan): Promise<{ summary: string; error?: string }> {
+export async function summarizeWhoWaits(comms: AboutDeps, { name, id, ask, permit, byHand, mayRead, signal }: Plan): Promise<{ summary: string; did: string; stopped: string; error?: string }> {
   const { store, people, summaries, linkedWork, hiddenGroups } = comms;
   const start = Date.now();
   const itemOf = (itemId: string) => {
@@ -330,13 +357,26 @@ export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, m
   summaries.keepOnly([...waiting, ...whoWaits()].map(({ covered }) => covered.state));
   let calls = 0;
   let written = 0;
-  const report = () => (written === 0 ? 'No new summary.' : `Wrote ${written} ${written === 1 ? 'summary' : 'summaries'} of who waits.`);
-  for (const { details: { person }, covered } of waiting) {
-    if (!mayRead(person) || !summaries.isDue(covered, start)) continue;
-    if (calls === CALLS_A_RUN || Date.now() - start > RUN_MS) break;
+  /** Why somebody still has none. */
+  const reasons = new Set<string>();
+  const end = (stop?: string) => {
+    if (stop) reasons.add(stop);
+    const did = written === 0 ? '' : `Wrote ${written} ${written === 1 ? 'summary' : 'summaries'} of who waits.`;
+    const stopped = [...reasons].join(' ');
+    return { summary: `${did || 'No new summary.'} ${stopped}`.trim(), did, stopped };
+  };
+  const missing = waiting.filter(({ details: { person }, covered }) => mayRead(person) && summaries.isMissing(covered));
+  const due = missing
+    .filter(({ covered }) => !summaries.gaveUp(covered, id) && (byHand || !summaries.rests(covered, id, start)))
+    // Of those that failed, the one longest ago comes first, so one that fails each time holds up no other.
+    .sort((a, b) => summaries.lastFailure(a.covered) - summaries.lastFailure(b.covered));
+  // Each run says so for as long as they wait.
+  if (missing.some(({ covered }) => summaries.gaveUp(covered, id))) reasons.add(NOT_USABLE);
+  for (const { details: { person }, covered } of due) {
     const stop = permit();
-    if (stop) return { summary: `${report()} ${stop}` };
-    if (summaries.isDayFull(Date.now())) return { summary: `${report()} No more for now: ${CALLS_A_DAY} a day is the limit.` };
+    if (stop) return end(stop);
+    if (summaries.isDayFull(Date.now())) return end(`No more for now: ${CALLS_A_DAY} a day is the limit.`);
+    if (calls === CALLS_A_RUN || Date.now() - start > RUN_MS) return end('A later run goes on with the others.');
     // Null once they wrote again, were answered, hidden or taken out.
     const asBefore = () => {
       const now = mayRead(person) ? look(person.id, hiddenGroups()) : null;
@@ -345,19 +385,33 @@ export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, m
     const details = asBefore();
     if (!details) continue;
     const { prompt: question, schema, validator, toSummary } = questionAbout(covered, people.teamOf(person.workspace), openWith(details, comms));
-    calls++;
     const result = await ask(question, schema, validator, () => permit() ?? (asBefore() ? null : 'These messages changed.'));
-    if (result.ok || result.sent) summaries.countCall(Date.now());
-    if (signal.aborted) return { summary: report(), error: INTERRUPTED };
-    if (!result.ok && !result.unusable && !result.refused) {
+    if (result.ok || result.sent) {
+      calls++;
+      summaries.countCall(Date.now());
+    }
+    if (signal.aborted) return { ...end(), error: INTERRUPTED };
+    if (!result.ok && result.tooLong) {
+      // Nothing went out. Another plan may take them all, so the next run looks again.
+      reasons.add('Somebody wrote more than this plan takes.');
+      continue;
+    }
+    if (!result.ok && result.refused) {
+      // These messages changed, or nothing may go out any more.
+      const why = permit();
+      if (why) return end(why);
+      continue;
+    }
+    if (!result.ok && !result.unusable) {
       // Most likely it is the plan and not these messages. The next run tells: it starts with somebody else.
-      if (result.sent) summaries.failed(covered, Date.now());
-      return { summary: report(), error: result.error };
+      if (result.sent) summaries.failed(covered, id, Date.now());
+      return { ...end(), error: result.error };
     }
     // An answer about messages that are not the newest any more is of no use.
-    if ((!result.ok && result.refused) || !asBefore()) continue;
-    summaries.keep(covered, result.ok ? toSummary(result.data, name, Date.now()) : null);
+    if (!asBefore()) continue;
+    summaries.keep(covered, result.ok ? toSummary(result.data, name, Date.now()) : id);
     if (result.ok) written++;
+    else reasons.add(NOT_USABLE);
   }
-  return { summary: report() };
+  return end();
 }

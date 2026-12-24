@@ -10,6 +10,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { isHostAlert } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 import type { InboxCard } from '@/lib/types';
 import type { Tone } from '@/components/ToneBadge';
 import { getRemainingDecisionItems, type UrgencyLevel } from '@/lib/urgency';
@@ -45,9 +46,9 @@ export function cardHeadline(
   return card.summary;
 }
 
-/** Who the card is from, as the queue and the detail header show it. */
+/** Who the card is from, as the queue and the detail header show it. An agent can name its thread with marks. */
 export function cardSource(card: Pick<InboxCard, 'kind' | 'sender' | 'threadTitle'>): string {
-  return card.sender ?? card.threadTitle ?? KIND_META[card.kind].label;
+  return plainWords(card.sender ?? card.threadTitle ?? KIND_META[card.kind].label);
 }
 
 export const URGENCY_TONE: Record<UrgencyLevel, Tone> = {

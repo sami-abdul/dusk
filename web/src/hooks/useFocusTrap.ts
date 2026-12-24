@@ -77,6 +77,8 @@ export function useFocusTrap(
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       const active = document.activeElement as HTMLElement | null;
+      // A menu that was opened from the dialog hangs outside it, and has its own keys
+      if (active && !container.contains(active) && active.closest('[role="menu"]')) return;
       if (event.shiftKey) {
         if (!active || !container.contains(active) || active === first) {
           event.preventDefault();

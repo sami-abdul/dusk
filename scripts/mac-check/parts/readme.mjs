@@ -6,6 +6,7 @@ import { APP } from '../../lib/product.mjs';
 import { installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
 import { ADDRESS, answers, api, BASE, job, listener } from '../lib/app.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
+import { typeLines } from '../lib/outside.mjs';
 import { readme } from '../lib/readme.mjs';
 import { check } from '../lib/report.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
@@ -17,6 +18,8 @@ export default async function run(report, { repo, out, home, temp }) {
   // The README fetches the newest version of main. This is about the pushed commit.
   const commit = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const list = (folder) => (fs.existsSync(folder) ? fs.readdirSync(folder) : []);
+  // Where pnpm puts what it fetches unless it is told another folder.
+  const packages = ['Library/pnpm', 'Library/Caches/pnpm'].filter((name) => !fs.existsSync(path.join(home, name)));
   let terminal;
   let windows = 0;
 
@@ -38,9 +41,7 @@ export default async function run(report, { repo, out, home, temp }) {
   const typeBlock = async (section, index = 0) => {
     const block = text.commandsOf(section)[index];
     check(block, `The README's section "${section}" has no block ${index + 1}.`);
-    const seen = [];
-    for (const command of block) seen.push(await type(command.replace('refs/heads/main', commit)));
-    return seen.join('\n');
+    return (await typeLines(type, block.map((command) => command.replace('refs/heads/main', commit)))).join('\n');
   };
 
   await report.point('Node.js from the installer on its site', () => installNodeFromItsSite(temp));
@@ -169,7 +170,8 @@ export default async function run(report, { repo, out, home, temp }) {
     const said = await typeBlock(others, 2);
     check(!(await answers()) && job() === null, `It still runs.\n${said}`);
     const left = [
-      ...['dusk', '.config/command-inbox'].filter((name) => fs.existsSync(path.join(home, name))),
+      ...['dusk', '.config/command-inbox', ...packages].filter((name) => fs.existsSync(path.join(home, name))),
+      ...list(path.join(home, '.npm/_npx')).map((name) => `.npm/_npx/${name}/node_modules/pnpm`).filter((name) => fs.existsSync(path.join(home, name))),
       ...['Library/LaunchAgents', 'Library/Logs'].flatMap((folder) => list(path.join(home, folder)).filter((name) => name.includes('command-inbox'))),
     ];
     check(left.length === 0, `This is still there: ${left.join(', ')}\n${said}`);

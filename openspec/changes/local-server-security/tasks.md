@@ -40,7 +40,11 @@
 - [x] 5.6 Failing tests and fix: a thread with a hundred open questions, and long mails after questions of the person's own, counted in the characters that are read
 - [x] 5.7 Failing test and fix: an alert of a very long question is small enough to be delivered
 - [x] 5.8 Try every pattern that a text from outside meets with a text made for it, repair the ones that go over it again, and put the slowest into the tests
+- [x] 5.9 Failing tests and fix: count the work of reading a text as Markdown, and show one that takes too much of it as it was written
+- [x] 5.10 Failing test and fix: a card that cannot be drawn leaves the list in use, on a phone too
+- [ ] 5.11 Proof in Chrome with a made-up inbox: ordinary long messages, one that takes too long, and a card that fails, wide and on a phone
 
 ## 6. Broken values
 
 - [x] 6.1 Failing tests and fix: one date or number that cannot be read, in WhatsApp's file and in the note on a shared mailbox
+- [x] 6.2 Failing tests and fix: one T3 thread that cannot be read, on this computer and on a linked machine

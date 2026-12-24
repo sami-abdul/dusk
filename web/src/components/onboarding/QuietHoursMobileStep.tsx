@@ -3,16 +3,24 @@ import { BRAND, isPhone } from '@dusk/shared';
 import { OnThisPhone } from '@/components/access/HomeScreenSteps';
 import { PhoneCode } from '@/components/access/PhoneCode';
 import { DuskLogo } from '@/components/DuskLogo';
+import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
+import { useAlertChoice } from '@/lib/alert-choice';
 import { thisDevice } from '@/lib/this-device';
+import type { DashboardSnapshot } from '@/lib/types';
+import { BrowserAlertsRow } from './BrowserAlertsRow';
 import { clockValue } from './clock-value';
 import type { OnboardingPreferences, OnboardingPreferencesPatch, QuietHoursConfig } from './onboarding-types';
 import { StepLayout } from './StepLayout';
 
 /**
- * The last screen: what may wake the operator, when to stay quiet, and Dusk on a phone. Routine agent turns
- * are always muted here; only blockers and failures reach the phone. "Open Dusk" saves it all.
+ * The last screen: alerts in this browser, what may wake the operator, when to stay quiet, and Dusk on a
+ * phone. Routine agent turns are always muted here; only blockers and failures reach the phone. "Open
+ * Dusk" saves the picks. Alerts themselves are on once the person chose them in a browser.
  */
 export function QuietHoursMobileStep({
+  live,
+  pushStatus,
+  alerts: renewed,
   prefs,
   timeZone,
   onPrefsChange,
@@ -23,6 +31,10 @@ export function QuietHoursMobileStep({
   onFinish,
   onBack,
 }: {
+  /** False in a replay, which changes nothing. */
+  live: boolean;
+  pushStatus: DashboardSnapshot['pushStatus'];
+  alerts?: RenewedAlerts;
   prefs: OnboardingPreferences;
   /** The browser's zone, written with the times so the server reads them as the operator meant. */
   timeZone: string | null;
@@ -37,6 +49,9 @@ export function QuietHoursMobileStep({
   const quiet = prefs.quietHours;
   const alerts = prefs.alerts;
   const zone = quiet.timezone ?? timeZone;
+  const chosen = useAlertChoice() ?? 'off';
+  // While the app is open, new cards show without a sign-up.
+  const isOff = pushStatus.subscriptionCount === 0 && chosen === 'off';
 
   const setQuiet = (patch: Partial<QuietHoursConfig>) =>
     onPrefsChange({ quietHours: { ...patch, ...(timeZone ? { timezone: timeZone } : {}) } });
@@ -52,7 +67,13 @@ export function QuietHoursMobileStep({
       copy="Only real blockers reach your phone. Routine agent turns stay silent."
       extra={
         <>
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Alerts that reach your phone">
+          <BrowserAlertsRow live={live} pushStatus={pushStatus} alerts={renewed} />
+          {isOff && (
+            <span className="onb-note" data-onb-alerts-wait>
+              These choices count once alerts are on.
+            </span>
+          )}
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Kinds of alert">
             <button
               type="button"
               className="onb-chip"
@@ -117,7 +138,7 @@ export function QuietHoursMobileStep({
           </div>
           <span className="onb-note" data-onb-zone>
             {quiet.enabled
-              ? `${zone ? zone.replace(/_/g, ' ') : 'Server time'}. Urgent blockers still come through.`
+              ? `${zone ? zone.replace(/_/g, ' ') : 'Server time'}. Urgent blockers still come through, without a sound.`
               : 'Alerts can arrive at any hour.'}
           </span>
         </>

@@ -24,7 +24,7 @@ const SAME = [inRun(1, TASK), inRun(1, ASK)];
 const KINDS = [
   ['an answer to its own question', (t3: Machine, row: Listed, words: Said[]) => t3.asks(row, [COLOUR], {}, words),
     { status: 'resolved', answers: { colour: 'Blue' } }, 'answered_in_t3'],
-  ['the reason for a no', (t3: Machine, row: Listed, words: Said[]) => t3.wants(row, WISH, {}, words),
+  ['the reason for a no', (t3: Machine, row: Listed, words: Said[]) => t3.asksLeave(row, WISH, {}, words),
     { status: 'resolved', decision: 'decline', feedback: 'Not today.' }, 'declined_in_t3'],
 ] as const;
 

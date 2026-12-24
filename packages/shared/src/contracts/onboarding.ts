@@ -91,6 +91,9 @@ export interface AlertRefusal {
   at: string;
 }
 
+/** The tag of a test alert, by which the page that sent it knows it again. */
+export const TEST_ALERT_TAG = 'command-inbox-test';
+
 /** `POST /api/push/test`. */
 export interface TestAlertResult {
   sent: number;
@@ -242,8 +245,8 @@ export interface TidyingPlans {
   /** Best first: the order tidying tries them in. */
   candidates: MaintenanceModelCandidate[];
   /**
-   * The plans that are on in T3 and tidying cannot use, in T3's order. Without a candidate, the Claude and
-   * Codex plans that are off there or were never set up follow. Absent from an older server.
+   * The plans that are on in T3 and tidying cannot use, in T3's order. Without a candidate, the ones that are
+   * off there or were never set up follow, if tidying could run on them. Absent from an older server.
    */
   leftOut?: LeftOutPlan[];
   /** The plan the person picked before, which tidying runs on now. Null while none is picked. */
@@ -355,7 +358,7 @@ export const TIDYING_ASK = `${BRAND.name} sorts your work and clears asks that n
 export const TIDYING_DISCLOSURE =
   'The plan you pick gets open asks, failed checks and conversations that wait for you, each message with its sender, channel, subject and day. ' +
   "When it can't run, another of your plans gets them. " +
-  'To sort your work, the plan you pick also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, how much is open in each, and any context you add.';
+  'To sort your work, the plan you pick also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, the account, team or initiative behind them, how much is open in each, and any context you add.';
 
 /** A fresh copy of the defaults: quiet 22:00 to 08:00, Tier-1 alerts on, routine turns muted. */
 export function defaultOnboardingPreferences(): OnboardingPreferences {

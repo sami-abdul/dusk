@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { approvalVersion, type ApprovalAnswer } from '@dusk/shared/t3-approvals';
 import { readQuestions, type T3Answers } from '@dusk/shared/t3-asks';
+import { inOneDirection, type CardSignIn, type SignInField, type SignInForm, type SignInWords } from '@dusk/shared/t3-sign-ins';
 import {
   ROUTE_KINDS, type EnvironmentPatch, type EnvironmentRoute, type HostStatus, type PairRequest, type RouteHealth,
   type RouteKind, type T3Environment,
@@ -10,8 +11,9 @@ import {
   environmentIdSchema, environmentNameSchema, environmentPatchSchema, environmentRouteSchema, machineKindSchema,
   pairingCredentialSchema, pairRequestSchema, routeKindSchema, t3EnvironmentSchema,
 } from '@dusk/shared/schemas';
-import { shortTitle } from '../long-texts.js';
+import { cutText, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import type { T3ProviderLimits } from './provider-limits.js';
+import { codeIn, withoutCodes } from './sign-ins.js';
 
 // The records the browser sees are shared contracts (`@dusk/shared`). The rest of this file models
 // T3's own protocol, which only the server speaks.
@@ -96,6 +98,12 @@ export const hide = (text: string): string => text.replace(SECRETS, (found) => (
     `${to}${hide(name)}${password ? ':[masked:token]' : ''}@`)
   : '[masked:token]'));
 const spoken = z.string().transform(hide);
+/** Why something failed. Of a very long reason, such as a whole page that a service answered with, the start. */
+const reason = spoken.transform((text) => {
+  const all = text.trim();
+  const start = Array.from(all.slice(0, 8_000)).slice(0, 4_000).join('');
+  return start.length < all.length ? `${start.trimEnd()}…` : all;
+});
 /** Marks a text by its very words. The key is new with each start, so the mark tells nobody what is hidden in it. */
 const wordsKey = randomBytes(32);
 const wordsOf = (text: string) => createHmac('sha256', wordsKey).update(text).digest('hex');
@@ -107,17 +115,22 @@ export const pending = z.object({
   id: threadId, kind: z.string().max(100), createdAt: z.string(), userOnly: z.boolean().optional(),
 });
 export const message = z.object({
-  id: threadId, text: z.string(), role: z.enum(['user', 'assistant', 'system']), updatedAt: z.string(),
+  // A newer T3 may name others who write. What they say asks nothing and answers nothing, and the rest of the thread is read.
+  id: threadId, text: z.string(), role: z.enum(['user', 'assistant', 'system']).catch('system'), updatedAt: z.string(),
   createdAt: z.string().optional(), createdBy: z.string().optional(), runId: z.string().nullish(),
   streaming: z.boolean().optional(),
+  /** The scheduled task that wrote it. T3 says that a person did, when a person made the task. */
+  scheduledTaskId: z.string().nullish(),
+  /** The thread whose agent wrote it, on this machine or on a linked one. */
+  senderThreadId: z.string().nullish(), linkedSender: z.unknown().optional(),
   // T3 lists messages with one of these from anywhere in the thread, also from before its newest part.
   delegatedCompletion: z.unknown().optional(), workflowScript: z.unknown().optional(),
 }).transform((said): typeof said & { words?: string } => {
   const text = hide(said.text);
   return text === said.text ? said : { ...said, text, words: wordsOf(said.text) };
 });
-// Who started a thread and where it hangs. The local reader uses the same fields to keep agent-made
-// threads out of the inbox, so a paired machine must not drop them at the wire.
+// Who opened a thread and where it hangs. The local reader goes by the same fields to tell the person's threads
+// from an agent's, so a paired machine must not drop them at the wire.
 export const lineage = z.object({
   parentThreadId: z.string().nullish(), rootThreadId: z.string().nullish(),
   relationshipToParent: z.string().nullish(),
@@ -130,17 +143,25 @@ const pulls = z.array(z.unknown()).transform((all) => all.flatMap((one) => pull.
 export const shellThread = z.object({
   id: threadId, title: spoken.transform(shortTitle), updatedAt: z.string(), status: z.string(),
   providerInstanceId: z.string(), modelSelection: z.object({ model: z.string(), options: z.unknown() }),
-  createdBy: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
-  delegatedFrom: z.unknown().optional(),
+  createdBy: z.string().nullish(), creationSource: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
+  delegatedFrom: z.unknown().optional(), handoff: z.object({ state: z.string() }).nullish().catch(undefined),
   activeRunId: threadId.nullish(), latestRunId: z.string().max(512).nullish(),
   latestRunStartedAt: z.string().nullish(), latestRunCompletedAt: z.string().nullish(),
   latestVisibleMessage: message.nullish(), pendingRuntimeRequest: pending.nullish(),
   latestUserAuthoredMessageAt: z.string().nullish(),
+  /** Why its latest run failed, when that is so. An older T3 leaves this out. */
+  lastError: reason.nullish().catch(undefined), usageLimitResetAt: z.string().nullish().catch(undefined),
+  /** What T3 does by itself once the limit that stopped this run is over. */
+  limitRecovery: z.object({ runId: z.string(), resetAt: z.string(), autoResume: z.boolean() }).nullish().catch(undefined),
   itemCount: z.number().optional(), runningSubagentCount: z.number().optional(),
   archivedAt: z.string().nullish(), settledAt: z.string().nullish(), deletedAt: z.string().nullish(),
   snoozedUntil: z.string().nullish(), pullRequests: pulls.optional().catch(undefined),
 });
-export type ShellThread = z.infer<typeof shellThread>;
+/**
+ * A row of T3's list, with what it does not say itself: whether T3's own command opened the thread, once T3 said so, and
+ * whether the thread is an agent's. The inbox holds one of those only while T3 waits for a person in it.
+ */
+export type ShellThread = z.infer<typeof shellThread> & { byCommand?: boolean; isAgents?: boolean };
 export type Message = z.infer<typeof message>;
 /** Whether a message has these very words, also in what is hidden here. */
 export const says = ({ text, words }: Message, said: string) => (words ? words === wordsOf(said) : text === said);
@@ -209,29 +230,137 @@ export type ApprovalItem = z.infer<typeof approvalItem>;
 /** What an entry of a thread says of a question or an approval, or null for any other entry. */
 export const askedItem = (raw: unknown): QuestionItem | ApprovalItem | null => questionItem.safeParse(raw).data ?? approvalItem.safeParse(raw).data ?? null;
 const session = z.object({ id: z.string(), cwd: z.string() });
+const signInWords = (text: string | null | undefined) => hide(inOneDirection(text ?? '').trim());
+/** What stands beside a field. T3 sets no limit to it, and only its own card shows a longer one. */
+const MAX_LABEL = 300;
+const besideField = z.string().max(MAX_LABEL);
+const signInField = z.object({
+  // T3 names them like this. This server reads no request with `__proto__` in it.
+  name: z.string().regex(/^[A-Za-z][\w.-]{0,99}$/), label: besideField, placeholder: besideField.nullish(), secret: z.boolean().nullish(), optional: z.boolean().nullish(),
+}).transform(({ name, label, placeholder, secret, optional }): SignInField => (
+  { name, label: signInWords(label) || name, placeholder: signInWords(placeholder) || null, isHidden: secret !== false, isOptional: optional === true }));
+/** T3 takes the values by the names of their fields, so two of one name could not both be given. Agents can ask for eight. */
+const signInFields = z.array(signInField).min(1).max(20).refine((all) => new Set(all.map(({ name }) => name)).size === all.length);
+/** The one value of a request that names none. */
+function oneField(label: string, hint: unknown): SignInField[] | undefined {
+  const read = besideField.nullish().safeParse(hint);
+  return read.success ? [{ name: null, label, placeholder: signInWords(read.data) || null, isHidden: true, isOptional: false }] : undefined;
+}
+const maybeText = z.string().nullish().catch(null);
+/** What a part of a request says. Null for one that a newer T3 sends in another form, which nobody can read here. */
+const asText = (part: unknown) => (part == null ? '' : typeof part === 'string' ? part : null);
+const askedFor = {
+  id: threadId, runId: maybeText, reason: z.unknown(), url: z.unknown(), startedAt: maybeText, updatedAt: maybeText, completedAt: maybeText,
+};
+/** A page that a browser can open, and that does not hide behind the name of another one. A reader can have hidden a part of its address. */
+function pageOf(raw: string): string | null {
+  const url = raw.length <= 8_192 && !raw.includes('[masked:') && URL.canParse(raw) ? new URL(raw) : null;
+  return url && /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : null;
+}
+/**
+ * Names every word of a request, in whatever order T3 sends its parts, and whether it leaves an empty one out or not. The
+ * same request has the same mark after a restart.
+ */
+const markOf = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts, (_name, part: unknown) => (
+  !part || typeof part !== 'object' || Array.isArray(part) ? part
+    : Object.fromEntries(Object.entries(part).filter(([, one]) => one != null).sort(([a], [b]) => (a < b ? -1 : 1)))))).digest('hex');
+/**
+ * The entry with a sign-in, a key or a password that an agent asks for, or with a machine that T3 asks to connect. T3's
+ * list names it by its own ID, and T3 keeps no request of it.
+ */
+export const signInItem = z.discriminatedUnion('type', [
+  z.object({ ...askedFor, type: z.literal('secret_request'), secretStatus: z.string(), label: z.string(), placeholder: z.unknown(), fields: z.unknown(),
+    /** `file` when the agent reads what is typed from a file of its own. Otherwise only T3 has it. */
+    delivery: z.unknown() }),
+  z.object({ ...askedFor, type: z.literal('link_request'), linkStatus: z.string(), label: maybeText, hint: maybeText,
+    /** How much the agent wants to be allowed there. T3 has it chosen already in the window that asks for the link. */
+    requestedAccess: maybeText }),
+]).transform((item): SignIn => {
+  const isSecret = item.type === 'secret_request';
+  const [why, page] = [asText(item.reason), asText(item.url)?.trim() ?? null];
+  const url = page ? pageOf(page) : null;
+  const read = readableText(why ?? '');
+  const reason = signInWords(read);
+  const name = signInWords(isSecret ? item.label : item.label ?? item.hint).replace(/\s+/g, ' ');
+  const whole = cutText(name, MAX_LABEL);
+  // Each is read by itself: a reason that ends with "enter the code" says nothing of the name after it.
+  const code = isSecret ? codeIn(reason) ?? codeIn(name) : null;
+  // A list and an alert show this one, and only the open card the whole.
+  const label = withoutCodes(whole, code, url);
+  const fields = !isSecret ? [] : item.fields == null ? oneField(whole, item.placeholder) : signInFields.safeParse(item.fields).data;
+  // A person reads all of it before they answer. Only blanks can be fewer.
+  const isRead = why !== null && read === withoutLongBlanks(why) && page !== null && (!page || url !== null) && name === whole && fields !== undefined;
+  const isHidden = [reason, whole, ...(fields ?? []).flatMap((field) => [field.label, field.placeholder])].some((text) => text?.includes('[masked:'));
+  // A person has to know who gets what they type. Of a way that is new here, only T3 can say it.
+  const isKnown = isSecret ? item.delivery == null || item.delivery === 'file' : !item.requestedAccess;
+  const isWhole = isRead && !isHidden && isKnown;
+  const form = isSecret && isWhole ? { isReadable: item.delivery === 'file' || item.fields != null,
+    mark: markOf([item.id, item.label, item.reason, item.url, item.placeholder, item.delivery, item.fields]) } : null;
+  return {
+    id: item.id, kind: isSecret ? 'secret' : 'machine', label, state: isSecret ? item.secretStatus : item.linkStatus, runId: item.runId ?? null,
+    askedAt: item.startedAt ?? item.updatedAt ?? '', endedAt: item.completedAt ?? null,
+    words: { ...(whole !== label && { label: whole }), reason, url, code, fields: fields ?? [], isWhole }, form,
+  };
+});
+/** Such a request as T3 has it. `state` is `pending` while it waits, and then says how it ended. */
+export type SignIn = Pick<CardSignIn, 'id' | 'kind' | 'label'> & {
+  words: SignInWords; state: string; runId: string | null; askedAt: string; endedAt: string | null;
+  /** Null for what only T3 itself can take an answer to. */
+  form: SignInForm | null;
+};
 export const run = z.object({
   id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),
   /** The message that started the run. T3 lists it after it stopped sending the message itself. */
   userMessageId: z.string().nullish(),
+  /** The run itself among all that belongs to it, such as each tool and each question. */
+  rootNodeId: z.string().nullish(),
   providerInstanceId: z.string().nullish(),
   /** T3 holds it back, as it does with all that waits when a run fails, until a person writes again. */
   queueHeld: z.boolean().nullish(),
 });
 export type Run = z.infer<typeof run>;
+/**
+ * What went wrong in a run and why. That is why the run failed when it is about the run itself, by `nodeId`. It stands
+ * until T3 tries that run again and calls it cancelled.
+ */
+export const failure = z.object({
+  id: z.string(), type: z.literal('error'), status: z.string(), runId: z.string().nullish(), nodeId: z.string().nullish(),
+  failure: z.object({ class: z.string().nullish(), message: reason, resetAt: z.string().nullish() }),
+}).transform(({ id, status, runId = null, nodeId = null, failure: { class: kind, message, resetAt } }) => (
+  { id, stands: status === 'failed', runId, nodeId, reason: message, limitEndsAt: kind === 'usage_limit' ? resetAt ?? null : null }));
+export type Failure = z.infer<typeof failure>;
+/** The step of a message, with whoever sent one that no person wrote: a thread, one of another machine, or a scheduled task. */
+export const messageStep = z.object({
+  item: z.object({ senderThreadId: z.unknown(), linkedSender: z.unknown(), scheduledTaskId: z.unknown() }).nullable(),
+});
 export const projection = z.object({
-  // The origin fields come along so a reply can check, on a fresh read, that a person started the thread.
+  // The origin fields come along so a reply can check, on a fresh read, that no agent works in the thread for another.
   thread: shellThread.pick({
     id: true, title: true, archivedAt: true, settledAt: true, deletedAt: true,
-    createdBy: true, parentThreadId: true, lineage: true, delegatedFrom: true,
+    createdBy: true, parentThreadId: true, lineage: true, delegatedFrom: true, handoff: true,
   }).optional(),
   messages: z.array(message).default([]), runtimeRequests: z.array(runtimeRequest).default([]),
   runs: z.array(run).default([]),
-  // Of the entries of a thread only the questions and approvals are read here. A window always has those that wait.
-  turnItems: z.array(z.unknown()).transform((items) => items.flatMap((one) => askedItem(one) ?? [])).optional().catch(undefined),
   /** The agents' sessions, each with the folder it works in. */
   providerSessions: z.array(z.unknown()).transform((all) => all.flatMap((one) => session.safeParse(one).data ?? [])).optional().catch(undefined),
 });
 export type Projection = z.infer<typeof projection>;
+/**
+ * A thread for who begins to follow it. Of all its entries only what went wrong is read here, and what asks a person:
+ * the words of the questions and of the sign-ins, and which words an approval has. A window always has those that wait.
+ */
+export const followed = projection.extend({
+  turnItems: z.array(z.unknown()).transform((items) => {
+    // The agent's own steps are thousands in a long thread, and trying to read one as something else takes its time.
+    const ofType = (...types: string[]) => items.filter((one) => types.includes(String((one as { type?: unknown } | null)?.type)));
+    return {
+      wrong: ofType('error').flatMap((one) => failure.safeParse(one).data ?? []),
+      questions: ofType('user_input_request').flatMap((one) => questionItem.safeParse(one).data ?? []),
+      approvals: ofType('approval_request').flatMap((one) => approvalItem.safeParse(one).data ?? []),
+      signIns: ofType('secret_request', 'link_request').flatMap((one) => signInItem.safeParse(one).data ?? []),
+    };
+  }).optional().catch(undefined),
+});
 /**
  * One entry of a thread: something that was said, or a tool, a note or a checkpoint between that. A thread that was
  * forked begins with the entries of the thread before it, and in each the entries are numbered in order.
@@ -276,9 +405,13 @@ export const streamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest, sequence }),
   z.object({ type: z.literal('question.updated'), threadId, item: z.custom<QuestionItem>() }),
   z.object({ type: z.literal('approval.updated'), threadId, item: z.custom<ApprovalItem>() }),
+  z.object({ type: z.literal('sign-in.updated'), threadId, item: z.custom<SignIn>(), sequence }),
+  // T3 has no sign-in by that ID any more, so nobody can say how it ended.
+  z.object({ type: z.literal('sign-in.gone'), threadId, id: threadId }),
   z.object({ type: z.literal('run.updated'), threadId, run, sequence }),
   z.object({ type: z.literal('queue.updated'), threadId, run }),
-  z.object({ type: z.literal('projection'), threadId, projection, sequence }),
+  z.object({ type: z.literal('failure.updated'), threadId, failure }),
+  z.object({ type: z.literal('projection'), threadId, projection: followed, sequence }),
   // Something else of the thread that its conversation may show, such as that a message reached the agent.
   // Without a thread, T3 said something that cannot be read, which may be about any of them.
   z.object({ type: z.literal('conversation.updated'), threadId: threadId.optional(), forCards: z.enum(['certain', 'perhaps']).optional() }),
@@ -297,6 +430,8 @@ export class HostError extends Error {
 export const notGiven = () => new HostError('T3 did not give the earlier messages.', 502);
 /** The reply went out and T3 did not say what became of it. After any other error nothing was sent. */
 export class UnknownOutcome extends HostError {}
+/** T3 did not take the answer, because it no longer waits for it: what was asked is over, or is something else by now. */
+export class NoLongerAsked extends HostError {}
 export class AuthError extends HostError {
   constructor(message = 'T3 ended this connection. Connect this machine again.') { super(message, 403); }
 }

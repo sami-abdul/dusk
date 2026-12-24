@@ -2,14 +2,15 @@ import { randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
 import WebSocket from 'ws';
 import { z } from 'zod';
+import type { SignInAnswer } from '@dusk/shared/t3-sign-ins';
 import type { Launch } from './new-thread.js';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
 import { socketOptions } from './address.js';
 import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, UnknownOutcome, approvalItem, dispatchPayload, message, newThreadSettings, notGiven, project, projection, provider,
-  questionItem, run, runtimeRequest, sequence, shellThread, threadId, threadPart, type AuthSession, type Dispatch, type NewThreadSettings,
-  type RequestAnswer, type ShellThread, type StreamEvent,
+  AuthError, HostError, UnknownOutcome, approvalItem, dispatchPayload, failure, followed, message, messageStep, newThreadSettings, notGiven,
+  project, projection, provider, questionItem, run, runtimeRequest, sequence, shellThread, signInItem, threadId, threadPart, type AuthSession,
+  type Dispatch, type NewThreadSettings, type RequestAnswer, type ShellThread, type SignIn, type StreamEvent,
 } from './types.js';
 
 interface Options {
@@ -18,8 +19,10 @@ interface Options {
   session: AuthSession;
   onEvent(event: StreamEvent): void;
   onChange(connected: boolean, authRejected?: boolean): void;
-  /** Whether a thread may raise cards. Agent-made threads, forks and excluded titles stay out. */
-  accepts(thread: ShellThread): boolean;
+  /** Whose a thread is, or null for one that never shows. All of the person's threads come in. An agent's does while T3 waits for a person in it. */
+  owner(thread: ShellThread): 'person' | 'agent' | null;
+  /** Which threads T3's own command opened, as far as T3 was asked. It outlives the connection. */
+  openers?: Map<string, boolean>;
   /** The threads the inbox holds, each with its last row, to keep up with one whose new row cannot be read. */
   held?(): ReadonlyMap<string, { row: ShellThread }>;
   onDiscovery?(hints: { kind: 'lan' | 'tailnet'; httpBaseUrl: string }[]): void;
@@ -33,9 +36,11 @@ const envelope = z.object({
   _tag: z.string(), requestId: z.string().optional(), values: z.array(z.unknown()).optional(),
   exit: z.object({ _tag: z.string(), value: z.unknown(), cause: z.unknown() }).optional(),
 });
-// Why T3 refused a request. A fault of T3's own comes without a sentence that can be used.
-const refusal = z.array(z.object({ error: z.object({ message: z.string() }) }).nullable().catch(null));
-const reasonIn = (cause: unknown) => refusal.safeParse(cause).data?.find((part) => part)?.error.message;
+// Why T3 refused a request, in a sentence or in a name of its own such as `agent_stopped`. A fault of T3's own comes without
+// either, and can quote what was sent.
+const maybeWords = z.string().trim().min(1).optional().catch(undefined);
+const refusal = z.array(z.object({ error: z.object({ message: maybeWords, reason: maybeWords }) }).nullable().catch(null));
+const reasonIn = (cause: unknown) => refusal.safeParse(cause).data?.map((part) => part?.error.message ?? part?.error.reason).find((said) => said !== undefined);
 // A message of T3's thread list stream. A `snapshot` is T3's full list, unless it carries
 // `resolvedRepositoryIdentityRoots`: then it brings details of the projects' repositories, and its
 // thread list is empty on purpose. T3's own client tells the two apart by that field.
@@ -57,7 +62,7 @@ const config = z.object({
 }).catch({});
 const endpoint = z.object({ kind: z.enum(['lan', 'tailnet']), httpBaseUrl: z.string() });
 const detail = z.object({
-  kind: z.string(), projection: projection.optional(), snapshotSequence: sequence,
+  kind: z.string(), projection: followed.optional(), snapshotSequence: sequence,
   event: z.object({ type: z.string(), payload: z.unknown() }).optional(), sequence,
 });
 /** What a thread at work tells of itself that its conversation never shows. */
@@ -67,18 +72,20 @@ const BEHIND_THE_SCENES = new Set([
   'checkpoint-scope.created', 'checkpoint.captured',
 ]);
 const step = z.object({ type: z.string(), status: z.string() });
-/** The steps in which an agent asks a person through T3 itself. Of a sign-in, T3 says nothing else on the thread. */
-const REQUEST_STEPS = new Set(['secret_request', 'user_input_request', 'approval_request']);
+/** The steps in which T3 itself asks a person. Of a sign-in, or of a machine to connect, it says nothing else on the thread. */
+const REQUEST_STEPS = new Set(['secret_request', 'link_request', 'user_input_request', 'approval_request']);
 /** T3 cannot be asked now, so nothing was read or sent. */
 export const offline = () => new HostError('T3 is not answering right now.', 503);
 const READ_AGAIN_MS = [5_000, 15_000];
-// T3 leaves these out of its list: agent-made threads that are idle, and settled ones but the newest.
-// The inbox shows neither, and after months of work they are most of the list.
+// T3 leaves these out of its list: idle threads of subagents, and settled ones but the newest. The inbox
+// shows neither, and after months of work they are most of the list.
 const SHORT_LIST = { omitIdleSubagents: true, omitOlderSettled: true };
 /** How many heartbeats in a row may bring nothing of a first list before it is given up. About a minute. */
 const QUIET_BEATS = 5;
 /** Answers to heartbeats, and what a relay sends of its own to keep a line open, bring less than this in one beat. */
 const PONG_BYTES = 100;
+/** How often T3 may refuse to say who opened a thread before it is left alone, until the next row of the thread. */
+const OPENER_TRIES = 3;
 /** How long a request waits for an answer. */
 const ANSWER_MS = 8_000;
 /** The same for a question that T3 starts another program for. */
@@ -133,6 +140,18 @@ export function reconnectDelay(attempt: number, random = Math.random) {
   return Math.floor(Math.min(30_000, 400 * 2 ** Math.min(attempt, 8)) * (0.75 + random() * 0.25));
 }
 
+/**
+ * Whether T3's list leaves open who opened a thread. Its command, `t3 thread start`, and the tool with which an agent
+ * opens one make the same thread. Only its first message tells them apart, and before the first run there is none.
+ */
+const leavesOpen = ({ id, creationSource, latestRunId }: ShellThread) =>
+  creationSource === 'mcp' && Boolean(latestRunId) && /^mcp:[^:]+$/.test(id);
+
+/** What a row of T3's list says: which thread it is, and `thread` when it belongs in the inbox or `left` when it does not. */
+interface Row { id?: string; thread?: ShellThread; left?: boolean }
+/** A row that leaves open who opened its thread, and how often T3 refused to say so since. */
+interface UnopenedRow { raw: unknown; sequence?: number; refused: number }
+
 let connections = 0;
 
 /** T3 protocol 2 uses Effect RPC JSON frames. Stream chunks require explicit acknowledgement. */
@@ -166,6 +185,11 @@ export class RpcClient {
   private outdated = new Set<string>();
   /** Threads whose last read failed: how many tries that makes, and the timer of the next one. */
   private failed = new Map<string, { tries: number; timer: NodeJS.Timeout }>();
+  /** The newest row of each thread of which T3 has yet to say who opened it. */
+  private unopened = new Map<string, UnopenedRow>();
+  /** Those of them that T3 is asked about now, and those it is asked about again at the next heartbeat. */
+  private asking = new Set<string>();
+  private resting = new Set<string>();
   private requests = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
   /** Each provider's health and quota as T3 sent them last. It sends them again with each change. */
   sentLimits: readonly T3ProviderLimits[] = [];
@@ -221,6 +245,8 @@ export class RpcClient {
     this.watching.clear();
     this.following.clear();
     this.forgetReads();
+    this.unopened.clear();
+    this.resting.clear();
     this.linkListRefused = false;
     for (const pending of this.requests.values()) pending.reject(offline());
     this.requests.clear();
@@ -267,6 +293,8 @@ export class RpcClient {
           if (this.ready ? !this.pong && !this.moving : this.quiet >= QUIET_BEATS) return lost();
           this.pong = false;
           this.send({ _tag: 'Ping' });
+          this.resting.clear();
+          this.askOpeners();
         }, heartbeatMs).unref();
         this.subscribe('orchestration.subscribeShell', SHORT_LIST, (data) => {
           this.spokeAt = Date.now();
@@ -313,6 +341,7 @@ export class RpcClient {
         this.attempt = 0;
         this.options.onChange(true);
       }
+      this.askOpeners();
       this.readIdleThreads();
     } else if (frame._tag === 'Exit') {
       const request = this.requests.get(id);
@@ -376,16 +405,86 @@ export class RpcClient {
   }
 
   /**
-   * Reads a thread row: `thread` when it belongs in the inbox and `left` when it does not. With neither,
-   * the row cannot be read. Then `id` still says which thread it is, unless not even that can be read.
+   * Reads a row of T3's list. With neither `thread` nor `left`, it cannot be read, or T3 has yet to say who opened the
+   * thread. Then `id` still says which one it is, unless not even that can be read.
    */
-  private row(raw: unknown): { id?: string; thread?: ShellThread; left?: boolean } {
-    const thread = shellThread.safeParse(raw).data;
-    const part = thread ?? rowPart.safeParse(raw).data;
-    if (part?.archivedAt || part?.settledAt || part?.deletedAt || (thread && !this.options.accepts(thread))) {
-      return { id: part?.id, left: true };
+  private row(raw: unknown, sequence?: number): Row {
+    const read = shellThread.safeParse(raw).data;
+    const part = read ?? rowPart.safeParse(raw).data;
+    const id = part?.id;
+    if (id) this.unopened.delete(id);
+    if (part?.archivedAt || part?.settledAt || part?.deletedAt) return { id, left: true };
+    if (!read) return { id };
+    const thread = { ...read, byCommand: this.options.openers?.get(read.id) };
+    const owner = this.options.owner(thread);
+    if (owner === 'person') return { id, thread };
+    const open = owner === 'agent' && thread.byCommand === undefined && leavesOpen(thread);
+    if (open) this.unopened.set(read.id, { raw, sequence, refused: 0 });
+    // What T3 itself waits for is for the person, whoever opened the thread.
+    if (owner === 'agent' && thread.pendingRuntimeRequest) return { id, thread: { ...thread, isAgents: true } };
+    return open ? { id } : { id, left: true };
+  }
+
+  /** Takes a single row of T3's list. */
+  private take({ id, thread, left }: Row, sequence?: number) {
+    if (!id) return this.unread();
+    if (left) return this.remove(id);
+    if (!thread) {
+      this.follow(id, true);
+      // It may ask for something, or have another name now.
+      this.options.onEvent({ type: 'conversation.updated', threadId: id, forCards: 'perhaps' });
+      return;
     }
-    return { id: part?.id, thread };
+    this.options.onEvent({ type: 'thread.updated', thread, sequence });
+    this.track(thread);
+  }
+
+  /** Asks T3 who opened the threads whose rows leave it open, a few at a time. */
+  private askOpeners() {
+    if (!this.ready) return;
+    for (const [id, row] of this.unopened) {
+      if (this.asking.size >= 4) return;
+      if (this.asking.has(id) || this.resting.has(id)) continue;
+      this.asking.add(id);
+      void this.askOpener(id, row).finally(() => {
+        this.asking.delete(id);
+        this.askOpeners();
+        this.readIdleThreads();
+      });
+    }
+  }
+
+  /** Asks T3 who opened one thread, and then takes the row that it has by now. */
+  private async askOpener(id: string, asked: UnopenedRow) {
+    const answer = await this.openedByCommand(id).catch((error: Error) => error);
+    if (typeof answer === 'boolean') this.options.openers?.set(id, answer);
+    const row = this.unopened.get(id);
+    // It has left, or a newer row says by itself whose it is.
+    if (!row) return;
+    if (typeof answer === 'boolean') {
+      try { this.take(this.row(row.raw, row.sequence), row.sequence); }
+      // As with any news that cannot be taken in, a new connection brings it again.
+      catch { this.disconnected(); }
+    } else if (answer === null) {
+      // T3 has not written the first message yet. The next row of the thread asks again, also one that came meanwhile.
+      if (row === asked) this.unopened.delete(id);
+    } else {
+      // Asked again at the next heartbeat, as long as T3 gives no answer. One that refuses each time never will.
+      this.resting.add(id);
+      const refused = !(answer instanceof HostError && answer.status === 503);
+      if (row === asked && refused && ++row.refused >= OPENER_TRIES) this.unopened.delete(id);
+    }
+  }
+
+  /**
+   * Whether T3's own command opened a thread, by its first message, which goes by the thread's name. T3 notes the thread
+   * that sent it, or the scheduled task. Without either, somebody typed the command. Null when there is no such message.
+   */
+  private async openedByCommand(id: string): Promise<boolean | null> {
+    const { item } = messageStep.parse(await this.call('orchestration.getTurnItem', {
+      threadId: id, itemId: 'turn-item:message:' + encodeURIComponent(id),
+    }, { waits: SLOW_WAITS }));
+    return item && !item.senderThreadId && !item.linkedSender && !item.scheduledTaskId;
   }
 
   private shell(raw: unknown) {
@@ -408,17 +507,8 @@ export class RpcClient {
         return;
       }
       case 'thread.updated': {
-        const { id, thread, left } = this.row(item.thread);
-        if (!id) return this.unread();
-        if (left || item.location === 'archive') return this.remove(id);
-        if (!thread) {
-          this.follow(id, true);
-          // It may ask for something, or have another name now.
-          this.options.onEvent({ type: 'conversation.updated', threadId: id, forCards: 'perhaps' });
-          return;
-        }
-        this.options.onEvent({ type: 'thread.updated', thread, sequence: item.sequence });
-        return this.track(thread);
+        const row = this.row(item.thread, item.sequence);
+        return this.take(item.location === 'archive' ? { ...row, left: true } : row, item.sequence);
       }
       case 'thread.removed':
         return item.threadId ? this.remove(item.threadId) : this.unread();
@@ -463,6 +553,7 @@ export class RpcClient {
    * it brings the rows it holds, and takes away only the threads it says have left.
    */
   private list(raw: readonly unknown[]) {
+    this.unopened.clear();
     const rows = raw.map((row) => this.row(row));
     const threads = rows.flatMap((row) => row.thread ?? []);
     const unread = rows.flatMap((row) => (row.id && !row.thread && !row.left ? [row.id] : []));
@@ -485,6 +576,7 @@ export class RpcClient {
   }
 
   private remove(id: string) {
+    this.unopened.delete(id);
     this.hydration.delete(id);
     this.reading.delete(id);
     this.outdated.delete(id);
@@ -607,10 +699,14 @@ export class RpcClient {
       if (update) return { type: update.status === 'queued' ? 'queue.updated' : 'run.updated', threadId: id, run: update, sequence };
     }
     if (type === 'turn-item.updated') {
+      const wrong = failure.safeParse(payload).data;
+      if (wrong) return { type: 'failure.updated', threadId: id, failure: wrong };
       const question = questionItem.safeParse(payload).data;
       if (question) return { type: 'question.updated', threadId: id, item: question };
       const approval = approvalItem.safeParse(payload).data;
       if (approval) return { type: 'approval.updated', threadId: id, item: approval };
+      const signIn = signInItem.safeParse(payload).data;
+      if (signIn) return { type: 'sign-in.updated', threadId: id, item: signIn, sequence };
       const update = step.safeParse(payload).data;
       // Of the agent's steps only its messages show, and the text of one that it still writes comes as the message itself.
       if (update?.type === 'user_message' || (update?.type === 'assistant_message' && update.status !== 'running')) {
@@ -744,6 +840,17 @@ export class RpcClient {
     return { live: projection.parse(live), entry: itemId ? z.object({ item: z.unknown() }).parse(entry).item : null };
   }
 
+  /**
+   * What T3 has just now of a sign-in that it asks for: null when the thread has none by that ID, and undefined when what it
+   * has cannot be read here.
+   */
+  async signIn(id: string, itemId: string): Promise<SignIn | null | undefined> {
+    const entry = await this.call('orchestration.getTurnItem', { threadId: threadId.parse(id), itemId }, { waits: SLOW_WAITS });
+    const { item } = z.object({ item: z.unknown() }).parse(entry);
+    const isIt = z.object({ id: z.literal(itemId), threadId: z.literal(id) }).safeParse(item).success;
+    return item === null ? null : isIt ? signInItem.safeParse(item).data : undefined;
+  }
+
   /** Answers a request that T3 waits on, as T3's own page does. An error without an answer from T3 is an `UnknownOutcome`. */
   async respond(id: string, requestId: string, commandId: string, answer: RequestAnswer) {
     if (!this.canReply) throw new HostError('This session cannot answer that thread.', 403);
@@ -751,15 +858,27 @@ export class RpcClient {
   }
 
   /**
-   * T3 takes a command ID once, also after a restart. A T3 that is only slow finishes the command, so it is not
-   * interrupted, and the next try finds what it did.
+   * Hands T3 what a person gives for a sign-in, as T3's own page does. Nothing here keeps it. T3 has no name for such a
+   * try and takes one answer: after an `UnknownOutcome` only the request itself can say whether this one arrived.
+   */
+  async answerSignIn(id: string, itemId: string, answer: SignInAnswer) {
+    if (!this.canReply) throw new HostError('This session cannot answer that thread.', 403);
+    await this.certain('secrets.answerRequest', { threadId: threadId.parse(id), turnItemId: itemId, answer }, 'answer', z.unknown());
+  }
+
+  /**
+   * T3 takes a command ID once, also after a restart. A T3 that is only slow finishes the command, so the next try finds
+   * what it did.
    */
   private async command(command: { commandId: string; type: string; [field: string]: unknown }, what: string): Promise<number> {
+    return (await this.certain('orchestration.dispatchCommand', command, what, z.object({ sequence: z.number() }))).sequence;
+  }
+
+  /** Has T3 do a thing that must not get lost, so nothing interrupts it. An error without an answer from T3 is an `UnknownOutcome`. */
+  private async certain<Answer>(tag: string, payload: object, what: string, answer: z.ZodType<Answer>): Promise<Answer> {
     if (!this.ready) throw offline();
     try {
-      const { sequence } = z.object({ sequence: z.number() })
-        .parse(await this.call('orchestration.dispatchCommand', command, { interrupt: false, waits: SLOW_WAITS }));
-      return sequence;
+      return answer.parse(await this.call(tag, payload, { interrupt: false, waits: SLOW_WAITS }));
     } catch (error) {
       if (error instanceof HostError && error.status === 502) throw error;
       throw new UnknownOutcome(`T3 did not answer, so it is not known whether your ${what} arrived.`, 503);

@@ -7,7 +7,7 @@ import { ApiError } from '@/lib/api';
 import { errorWords } from '@/lib/comms-words';
 import { cn } from '@/lib/utils';
 import { forgetTypedContext, keepTypedContext, typedContext } from '@/lib/work-context-typed';
-import { MORE_IN_PANEL } from './WorkPanel';
+import { MORE_IN_PANEL } from './PanelFailed';
 
 const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
@@ -17,14 +17,24 @@ const NEARLY_FULL = WORK_CONTEXT_MAX - 200;
 const SAVED_MS = 2_500;
 /** The texts on their way to the server, also of a field that was closed since. One that opens meanwhile waits for its own. */
 const underWay = new Map<string, Promise<Sent>>();
-/** Tells the field that stands on the page of such a text, by the same key. */
-const joins = new Map<string, () => void>();
+/** The fields on the page, by the same key: `join` tells one of such a text, `save` sends what stands unsaved in it. */
+const fields = new Map<string, { join: () => void; save: () => void }>();
 
 interface Sent {
   /** Null when it was saved. */
   error: unknown;
   /** What the server has, as far as this window knows. */
   stored: string | null;
+}
+
+/**
+ * For whoever leaves the page: sends what stands unsaved in its fields, and waits until no text is on its way any more.
+ * Resolves with what the server said to those that it did not take, by kind and ID.
+ */
+export async function saveContexts(): Promise<Map<string, unknown>> {
+  for (const { save } of [...fields.values()]) save();
+  const sent = await Promise.all([...underWay].map(async ([own, turn]) => [own, (await turn).error] as const));
+  return new Map(sent.filter(([, error]) => error));
 }
 
 const TEXT = 'text-[13px] leading-[19px] max-md:text-[14px] max-md:leading-[20px]';
@@ -160,7 +170,7 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
     const sent = await turn;
     if (alive.current) settled(sent);
     // The field that took its place says so itself
-    else if (sent.error && !joins.has(own)) toast.error(`The context of “${name}” is not saved`, { description: 'Open it again. What you typed is still there.' });
+    else if (sent.error && !fields.has(own)) toast.error(`The context of “${name}” is not saved`, { description: 'Open it again. What you typed is still there.' });
   };
   // Closed and opened again while its text was on its way. What another one sent as it went is on its way only now.
   useEffect(() => {
@@ -181,10 +191,11 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
       });
     };
     join();
-    joins.set(own, join);
+    const entry = { join, save: () => { if (sends.current) void latest.current(); } };
+    fields.set(own, entry);
     return () => {
       here = false;
-      if (joins.get(own) === join) joins.delete(own);
+      if (fields.get(own) === entry) fields.delete(own);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -193,12 +204,15 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
   latest.current = save;
   const unsent = useRef(false);
   unsent.current = writing && state === 'typing' && (text.trim() || null) !== was;
+  /** Not while it asks which of two texts stays: that is for the person to say. */
+  const sends = useRef(false);
+  sends.current = writing && state !== 'changed';
   // A press on Undo in a note takes the field away while the person is still in it
   useEffect(() => () => {
     if (!unsent.current) return;
     void latest.current();
     // As a window gets wide, the next one stands beside the list before this one has slid away
-    joins.get(own)?.();
+    fields.get(own)?.join();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {

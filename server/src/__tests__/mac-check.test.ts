@@ -17,9 +17,9 @@ const load = (file: string) => import(new URL(`../../../scripts/mac-check/lib/${
 const { commands, readme } = await load('readme.mjs');
 const { BY_ITSELF, PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
-const { download, insist, installWith } = await load('outside.mjs');
-const { openPage } = await load('browsers.mjs');
-const { Report } = await load('report.mjs');
+const { download, insist, installWith, typeLines } = await load('outside.mjs');
+const { openPage, realFaults } = await load('browsers.mjs');
+const { allBack, closes, Report } = await load('report.mjs');
 const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
 
@@ -179,6 +179,18 @@ describe('what the Mac check gets from outside', () => {
     expect(await installWith(window(around), line, { pauseMs: 1 })).toEqual(around);
   });
 
+  it('is asked for again when the line of a guide that downloads it fails, and the other lines are typed once', async () => {
+    const typed: string[] = [];
+    const type = async (line: string) => {
+      typed.push(line);
+      if (line === 'sh install.sh' || typed.length === 2) throw new Error(`$ ${line} ended with 1`);
+      return `$ ${line}`;
+    };
+    expect(await typeLines(type, ['mkdir dusk', 'curl -L it | tar -x'], { pauseMs: 1 })).toEqual(['$ mkdir dusk', '$ curl -L it | tar -x']);
+    await expect(typeLines(type, ['sh install.sh', 'mkdir dusk'], { pauseMs: 1 })).rejects.toThrow('$ sh install.sh ended with 1');
+    expect(typed).toEqual(['mkdir dusk', 'curl -L it | tar -x', 'curl -L it | tar -x', 'sh install.sh']);
+  });
+
   it('is asked for again by a program such as npm, which gives up at once, and the log shows each try', () => {
     const answers = ['', '', 'installed'];
     const npm = () => {
@@ -236,6 +248,51 @@ describe('the parts of the Mac check', () => {
     const { faults } = await openPage({ newContext: async () => ({ newPage: async () => page }) });
     await new Report('A part', folder).point('Start over', () => void page.emit('pageerror', new Error('gone')));
     expect(faults).toEqual(['error on the page: gone, in "Start over"']);
+    fs.rmSync(folder, { recursive: true });
+  });
+
+  it('forgive what a page missed of a machine they had closed, once it reads that machine again', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-page-'));
+    const page = Object.assign(new EventEmitter(), { url: () => 'http://127.0.0.1:8470/' });
+    const { faults } = await openPage({ newContext: async () => ({ newPage: async () => page }) });
+    const answers = (status: number, asked: string) => {
+      const url = `http://127.0.0.1:8470${asked}`;
+      page.emit('request', { url: () => url });
+      page.emit('response', { status: () => status, url: () => url, request: () => ({ method: () => 'GET' }) });
+      if (status >= 400) page.emit('console', { type: () => 'error', text: () => `Failed to load resource: ${status}`, location: () => ({ url }) });
+    };
+    const messages = (machine: string, thread: string) => `/api/threads/%40${machine}%2F${thread}/messages`;
+    const report = new Report('A part', folder);
+
+    await report.point('Its T3 is closed', () => {
+      closes('studio');
+      answers(503, `${messages('studio', 'one')}?limit=16`);
+      answers(502, messages('studio', 'two'));
+      for (const asked of [messages('laptop', 'one'), '/api/snapshot']) {
+        answers(503, asked);
+        answers(200, asked);
+      }
+    });
+    const others = [`503 GET ${messages('laptop', 'one')}, in "Its T3 is closed"`, '503 GET /api/snapshot, in "Its T3 is closed"'];
+    expect(realFaults(faults)).toEqual([
+      `503 GET ${messages('studio', 'one')} while the check had it closed, in "Its T3 is closed"`,
+      `502 GET ${messages('studio', 'two')} while the check had it closed, in "Its T3 is closed"`,
+      ...others,
+    ]);
+    answers(200, messages('studio', 'three'));
+    expect(realFaults(faults)).toEqual(others);
+    expect(faults).toHaveLength(4);
+
+    await report.point('All is back', () => {
+      closes();
+      allBack();
+      answers(503, messages('studio', 'one'));
+      answers(200, messages('studio', 'one'));
+    });
+    expect(realFaults(faults)).toEqual([...others, `503 GET ${messages('studio', 'one')}, in "All is back"`]);
+    // Chrome asks for an icon by itself, and only its console tells.
+    page.emit('console', { type: () => 'error', text: () => 'Failed to load resource: 404', location: () => ({ url: 'http://127.0.0.1:8470/icon.svg' }) });
+    expect(faults.at(-1)).toBe('console: Failed to load resource: 404 at http://127.0.0.1:8470/icon.svg, in "All is back"');
     fs.rmSync(folder, { recursive: true });
   });
 

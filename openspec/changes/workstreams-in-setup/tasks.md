@@ -16,4 +16,9 @@
 
 ## 3. The Workstreams step
 
-- [ ] 3.1 The requirements of the step, once the shared shape is on main
+- [x] 3.1 The requirements of the step, on the shape that the change `find-workstreams` gives
+- [x] 3.2 Web: one place that reads the list, follows it live, holds a newer one back while something is edited, and makes the person's changes. The Workstreams page can use it too. Test: order of answers, a refused change, an edit in hand
+- [x] 3.3 Web: the step in place of the list of threads, with every state above, and the menu for a row and for a group. Test: each state, each change, the keyboard's place afterwards, a replay
+- [ ] 3.4 Remove what only the list of threads used, and the requirements that name it
+- [x] 3.5 README, the scripts that walk through setup, and the picture of setup
+- [ ] 3.6 Browser: every state at 1440x900, 1100x760 and 390x844, light and dark, with the keyboard alone, with slow and failing answers, and against two real T3 servers

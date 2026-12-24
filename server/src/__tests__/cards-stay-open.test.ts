@@ -214,6 +214,77 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
       expect(open()).toEqual([VENUE, MENU]);
     });
 
+  it('keeps every card and every agent at work whatever start of the reader runs out of time, and goes on once there is time', async () => {
+    for (const ask of THREE) await agent.asks(ask);
+    t3.seedThread('th-2');
+    t3.seedRun('run-2', 'th-2', 'running', new Date(last).toISOString(), null);
+    t3.projection.prepare("INSERT INTO orchestration_v2_projection_subagents VALUES ('th-2', 'helper', '{}', 'running', ?)").run(new Date(last).toISOString());
+    await start();
+    const read = vi.mocked(history.runReader).getMockImplementation()!;
+    /** Reads what the agent said while `late` starts run out of time. Returns how many starts there were. */
+    const syncWhile = async (late: (start: number) => boolean) => {
+      let starts = 0;
+      vi.mocked(history.runReader).mockImplementation(async (...asked) =>
+        (late(starts++) ? { code: null, stdout: '', stderr: '', failure: 'timeout' } : read(...asked)));
+      await say('assistant', 'Still at it.');
+      await sync();
+      expect(open()).toEqual(THREE);
+      expect(server.store.listWorkstreams().find(({ threadId }) => threadId === 'th-2')).toMatchObject({ status: 'running', runningWorkersCount: 1 });
+      expect(server.store.getCardById('auto-health:t3:history-reader')?.status).not.toBe('open');
+      return starts;
+    };
+    const usual = await syncWhile(() => false);
+    expect(usual).toBeGreaterThan(3);
+    let reads = 0;
+    for (let first = 0; first < usual; first += 1) {
+      for (let second = first; second < usual; second += 1) {
+        await syncWhile((start) => start === first || start === second);
+        // Never five in a row.
+        if ((reads += 1) % 4 === 0) await syncWhile(() => false);
+      }
+    }
+    // A computer that leaves no time for any of them gets no more to do: what changed, the requests, and whether this T3 numbers its changes.
+    expect(await syncWhile(() => true)).toBe(3);
+    vi.mocked(history.runReader).mockImplementation(read);
+    await agent.asks('Which hall?');
+    await sync();
+    expect(open()).toEqual([...THREE, 'Which hall?']);
+  });
+
+  it('goes on without a question that never ends after five reads, and says so when nothing can be read without it', async () => {
+    for (const ask of THREE) await agent.asks(ask);
+    await start();
+    const read = vi.mocked(history.runReader).getMockImplementation()!;
+    /** From now on the reader runs out of time with whatever holds `part`. */
+    const neverEnds = (part: string) => vi.mocked(history.runReader).mockImplementation(async (...asked) =>
+      (asked[1].at(-1)!.includes(part) ? { code: null, stdout: '', stderr: '', failure: 'timeout' } : read(...asked)));
+    const alarm = () => server.store.getCardById('auto-health:t3:history-reader')?.status;
+    neverEnds('projection_subagents');
+    await agent.asks('Which hall?');
+    for (let n = 0; n < 5; n += 1) {
+      await sync();
+      expect(open()).toEqual(THREE);
+    }
+    await sync();
+    expect([open(), alarm()]).toEqual([[...THREE, 'Which hall?'], undefined]);
+    // The list of threads.
+    neverEnds('AS total_threads');
+    await agent.asks('Which band?');
+    await sync();
+    expect([open(), alarm()]).toEqual([[...THREE, 'Which hall?'], 'open']);
+    vi.mocked(history.runReader).mockImplementation(read);
+    await sync();
+    expect([open(), alarm()]).toEqual([[...THREE, 'Which hall?', 'Which band?'], 'done']);
+    // It takes five again.
+    neverEnds('AS total_threads');
+    for (let n = 0; n < 5; n += 1) {
+      await sync();
+      expect(alarm()).toBe('done');
+    }
+    await sync();
+    expect([open(), alarm()]).toEqual([[...THREE, 'Which hall?', 'Which band?'], 'open']);
+  });
+
   it('keeps a question that is due while T3 does not say who wrote what, and reads on once it does', async () => {
     const clock = Date.now;
     const due = new Date(clock() + 3_600_000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit' });
@@ -342,8 +413,11 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
 
 describe('a card opened again by hand', { timeout: 60_000 }, () => {
   const PR = 'Please review and merge org/repo#4.';
-  const setStatus = async (ask: string, status: string, extra = {}) => {
-    expect((await post(url(ask, 'status'), { status, ...extra })).statusCode).toBe(200);
+  const setStatus = async (ask: string, status: string) => {
+    expect((await post(url(ask, 'status'), { status })).statusCode).toBe(200);
+  };
+  const hideCardsWith = async (matchValue: string) => {
+    expect((await post('/api/rules', { ruleType: 'suppress', matchField: 'keyword', matchValue })).statusCode).toBe(200);
   };
   const settle = async () => {
     t3.projection.prepare("UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.settledOverride', 'settled', '$.settledAt', ?)")
@@ -369,9 +443,7 @@ describe('a card opened again by hand', { timeout: 60_000 }, () => {
     ['answered in T3', VENUE, () => say('user', 'Take the mill.')],
     ['answered in T3, and the agent said DONE', VENUE, async () => { await say('user', 'Take the mill.'); await agent.done(); }],
     ['closed by a DONE that says nothing is left', VENUE, async () => { await say('user', "What's left?"); await agent.done('Nothing.'); }],
-    ['hidden by a rule', VENUE, () => setStatus(VENUE, 'hidden', {
-      rememberRule: { matchField: 'keyword', matchValue: 'venue', reason: 'Not now' },
-    })],
+    ['hidden by a rule', VENUE, () => hideCardsWith('venue')],
     ['settled in T3', VENUE, settle],
     ['closed because its pull request is merged', PR, async () => {
       t3.seedThread('th-1', 20, 'Alpha th-1', { extraPayload: { pullRequests: [{ repository: 'org/repo', number: 4, snapshot: { state: 'MERGED' } }] } });
@@ -387,7 +459,7 @@ describe('a card opened again by hand', { timeout: 60_000 }, () => {
   });
 
   it('stays open also when the agent asks the same again, as the rule that hid it still holds', async () => {
-    await reopened(VENUE, () => setStatus(VENUE, 'hidden', { rememberRule: { matchField: 'keyword', matchValue: 'venue', reason: 'Not now' } }));
+    await reopened(VENUE, () => hideCardsWith('venue'));
     await agent.asks(VENUE);
     await sync();
     await restart();

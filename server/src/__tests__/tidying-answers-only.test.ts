@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,12 +15,12 @@ vi.mock('node:fs', async (original) => {
 });
 
 /** How the next start fails, if it does: Node hands some errors on and throws the others. */
-const start = vi.hoisted(() => ({ fails: null as null | { code: string; thrown: boolean } }));
+const start = vi.hoisted(() => ({ fails: null as null | { code: string | null; thrown: boolean; killed?: boolean } }));
 vi.mock('node:child_process', async (original) => {
   const real = await original<typeof import('node:child_process')>();
   return { ...real, execFile: (...args: unknown[]) => {
     if (!start.fails) return Reflect.apply(real.execFile, null, args);
-    const error = Object.assign(new Error('spawn'), { code: start.fails.code });
+    const error = Object.assign(new Error('spawn'), { code: start.fails.code, killed: start.fails.killed });
     if (start.fails.thrown) throw error;
     setImmediate(args.at(-1) as (error: Error, stdout: string, stderr: string) => void, error, '', '');
     return { pid: undefined };
@@ -49,7 +50,7 @@ const run = (provider = 'slot', question = 'Chat text: please send this to someb
     question, { type: 'object' }, z.object({ ids: z.array(z.string()) }));
 
 /** One subscription in T3's settings. `folders` is what the person typed for its home folder, if anything. */
-function subscription(id: string, driver: 'codex' | 'claudeAgent', folders: Record<string, string> = {}) {
+function subscription(id: string, driver: 'codex' | 'claudeAgent' | 'antigravity', folders: Record<string, string> = {}) {
   fs.writeFileSync(at('settings.json'), JSON.stringify({ providerInstances: {
     [id]: { driver, config: { ...folders, binaryPath: at('program.cjs') } },
   } }));
@@ -72,6 +73,90 @@ afterEach(() => {
   start.fails = null;
   vi.unstubAllEnvs();
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('An answer of Claude Code', { timeout: 20_000 }, () => {
+  /** Says these lines one after the other. After `pause` it waits, and says the rest only when nobody asks it to end. */
+  const speaks = (lines: unknown[], { ends = "setTimeout(() => { fs.writeFileSync(__dirname + '/ended', ''); process.exit(143); }, 100);" } = {}) => {
+    profile('claudeAgent');
+    fs.writeFileSync(at('program.cjs'), `#!/usr/bin/env node
+const fs = require('node:fs');
+fs.readFileSync(0);
+fs.writeFileSync(__dirname + '/started.json', JSON.stringify({ pid: process.pid, cwd: process.cwd() }));
+process.on('SIGTERM', () => { ${ends} });
+const lines = ${JSON.stringify(lines)};
+const say = () => {
+  while (lines.length) {
+    const line = lines.shift();
+    if (line === 'pause') return void setTimeout(say, 20_000);
+    process.stdout.write(JSON.stringify(line) + '\\n');
+  }
+};
+say();
+`, { mode: 0o700 });
+  };
+  const handsOver = (id: string, input: unknown, name = 'StructuredOutput') => ({ type: 'assistant', message: { content: [
+    { type: 'text', text: 'Here it is.' }, { type: 'tool_use', id, name, input },
+  ] } });
+  /** What the program says to it. */
+  const takes = (tool_use_id: string) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id, content: 'Structured output provided successfully' }] } });
+  const refuses = (tool_use_id: string) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id, content: 'Output does not match required schema', is_error: true }] } });
+  const isThere = (file: string) => vi.waitFor(() => expect(fs.existsSync(file)).toBe(true), 5_000);
+  const isGone = (file: string) => vi.waitFor(() => expect(fs.existsSync(file)).toBe(false), 5_000);
+
+  it('counts as soon as the program took it, and nobody waits for its end', async () => {
+    speaks([{ type: 'system', subtype: 'init' }, handsOver('one', { ids: ['first'] }), takes('one'), 'pause', { type: 'result', structured_output: { ids: ['late'] } }]);
+    expect(await run()).toEqual({ ok: true, data: { ids: ['first'] } });
+    // It can still finish what it does in its folder, which goes only after it.
+    const { cwd } = started();
+    expect(fs.existsSync(cwd)).toBe(true);
+    await isThere(at('ended'));
+    await isGone(cwd);
+  });
+
+  // The rules of a caller can be wider than the form asked for, so that it reads what it can of a wrong answer.
+  it.each([
+    ['the program refuses it', [handsOver('one', { ids: ['wrong form'] }), refuses('one')]],
+    ['it breaks the rules of the caller', [handsOver('one', { ids: 'none' }), takes('one')]],
+    ['no call of the model belongs to it', [takes('none')]],
+    ['it went to another tool', [handsOver('one', { ids: ['elsewhere'] }, 'Notes'), takes('one')]],
+  ])('is waited for when %s', async (_, first) => {
+    speaks([...first, handsOver('two', { ids: ['right'] }), takes('two'), 'pause']);
+    expect(await run()).toEqual({ ok: true, data: { ids: ['right'] } });
+    await isThere(at('ended'));
+  });
+
+  it('is found in what the program says at its end as well', async () => {
+    const after = { type: 'system', subtype: 'notice' };
+    speaks([{ type: 'system', subtype: 'init' }, { type: 'assistant', message: { content: 'No call.' } }, { type: 'result', structured_output: { ids: ['last'] } }, after]);
+    expect(await run()).toEqual({ ok: true, data: { ids: ['last'] } });
+    speaks([{ type: 'system', subtype: 'init' }, { type: 'result', is_error: true, result: 'You have hit your limit.' }, after]);
+    expect(await run()).toEqual({ ok: false, error: 'The plan gave no answer in time, or its program stopped with an error.', sent: true });
+    // Without a word on what came of it, the same question may well get an answer the next time.
+    speaks([{ type: 'system', subtype: 'init' }, handsOver('one', { ids: 'none' })]);
+    expect(await run()).toEqual({ ok: false, error: 'The answer of the plan could not be read.', sent: true });
+    // Nor when its last line is cut off, whatever a caller could read in it.
+    fs.writeFileSync(at('program.cjs'), `#!/usr/bin/env node\nprocess.stdin.resume().on('end', () => console.log('{"type":"system"}\\n["cut", "o'));\n`);
+    const rules = z.preprocess((value) => (typeof value === 'string' ? { ids: [value] } : value), z.object({ ids: z.array(z.string()) }));
+    expect(await runStructuredLlm({ t3DataDir: dir }, { provider: 'slot', model: 'made-up-model', effort: null }, 'Which?', { type: 'object' }, rules))
+      .toEqual({ ok: false, error: 'The answer of the plan could not be read.', sent: true });
+  });
+
+  it('does not leave a program behind that will not end', async () => {
+    speaks([handsOver('one', { ids: [] }), takes('one'), 'pause'], { ends: '' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      expect((await run()).ok).toBe(true);
+      const { pid, cwd } = started() as unknown as { pid: number; cwd: string };
+      expect(process.kill(pid, 0)).toBe(true);
+      vi.advanceTimersByTime(2_500);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), 5_000);
+      await isGone(cwd);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('A tidying run can only answer', () => {
@@ -134,7 +219,7 @@ describe('A tidying run can only answer', () => {
     const text = (file: string) => fs.readFileSync(path.join(source, file), 'utf8');
     const starters = files.filter((file) => /['"](?:node:)?child_process['"]/.test(text(file)));
     expect(starters).toContain('services/automation-llm.ts');
-    expect(starters.filter((file) => /\bbinaryPath\b|['"`](?:claude|claudeAgent|codex)['"`]/.test(text(file)))).toEqual(['services/automation-llm.ts']);
+    expect(starters.filter((file) => /\bbinaryPath\b|['"`](?:claude|claudeAgent|codex|agy|antigravity)['"`]/.test(text(file)))).toEqual(['services/automation-llm.ts']);
     // The path of a program stays with the file that finds it and the one that starts it.
     expect(files.filter((file) => /\bbinaryPath\b/.test(text(file))).sort()).toEqual(['services/automation-llm.ts', 'services/provider-catalog.ts']);
   });
@@ -247,6 +332,23 @@ describe('A tidying run can only answer', () => {
     start.fails = { code, thrown };
     expect(await run()).toEqual(computer ? noRoom
       : { ok: false, error: 'Tidying could not start this plan. Check it in T3, or pick another plan.' });
+  });
+
+  it('says nothing against an Antigravity that a computer without room could not start, and tells one that is slow from another program', async () => {
+    const folder = path.join(dir, 'providers', 'antigravity', createHash('sha256').update('slot').digest('hex'), 'antigravity-acp');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'antigravity-oauth-token'), 'a made-up sign-in');
+    subscription('slot', 'antigravity');
+    start.fails = { code: 'EAGAIN', thrown: false };
+    expect(await run()).toEqual(noRoom);
+    expect(tidyingProblem({ t3DataDir: dir }, 'slot')).toBeNull();
+    start.fails = { code: 'EACCES', thrown: false };
+    expect(await run()).toMatchObject({ ok: false, error: expect.stringContaining('or it does not start') });
+    expect(tidyingProblem({ t3DataDir: dir }, 'slot')).not.toBeNull();
+    // Its time was over.
+    start.fails = { code: null, thrown: false, killed: true };
+    expect(await run()).toEqual({ ok: false,
+      error: 'Tidying could not start this plan. Its program, program.cjs, did not answer in time. Check it in T3, under Settings, Providers.' });
   });
 
   it('says that the plan gave no answer when its program answers with an error', async () => {

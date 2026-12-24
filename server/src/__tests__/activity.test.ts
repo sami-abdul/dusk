@@ -49,10 +49,26 @@ it('begins with what the person pressed, keeps the whole title, and shows no nam
   expect(told()).toEqual([`Hidden: ${TITLE}`, null]);
   await press(other, { status: 'hidden', note: 'A weekly report' });
   expect(told()).toEqual([`Hidden: ${TITLE}`, 'A weekly report']);
-  await press(other, {
-    status: 'hidden', note: 'hidden_by_operator', rememberRule: { matchField: 'keyword', matchValue: 'billing', reason: 'Skip items matching "billing"' },
-  });
-  expect(told()).toEqual([`Hidden: ${TITLE}`, 'Cards like it are hidden from now on. The rule is in Settings.']);
+});
+
+it('tells of a rule by the thread, the sender or the words that it goes by, and of the same one only once', async () => {
+  const hide = (rule: object) => post('/api/rules', { ruleType: 'suppress', ...rule });
+  await hide({ matchField: 'thread_id', matchValue: 'thread-1', matchName: 'Nightly billing', workspace: 'work' });
+  expect(told()).toEqual(['Always hide: Nightly billing', 'Cards like it are hidden from now on. The rule is in Settings.']);
+  await hide({ matchField: 'sender', matchValue: 'Dana Reyes', matchName: 'Dana Reyes' });
+  expect(told()[0]).toBe('Always hide: Dana Reyes');
+  for (let twice = 0; twice < 2; twice++) await hide({ matchField: 'keyword', matchValue: 'billing' });
+  expect(told()[0]).toBe('Always hide: “billing”');
+  expect(bench.store.listRecentAudit()).toHaveLength(3);
+});
+
+it('leaves out a rule of a hidden context, also when the rule is deleted', async () => {
+  const { rule } = await post('/api/rules', { ruleType: 'suppress', matchField: 'sender', matchValue: 'Dana Reyes', matchName: 'Dana Reyes', workspace: 'work' });
+  await post('/api/rules', { ruleType: 'suppress', matchField: 'keyword', matchValue: 'digest' });
+  const shown = () => bench.store.listRecentAudit(30, ['work']).map((entry) => entry.summary);
+  expect(shown()).toEqual(['Always hide: “digest”']);
+  bench.store.deleteRule(rule.id);
+  expect(shown()).toEqual(['Always hide: “digest”']);
 });
 
 it('says how many cards a press on several moved, and what taking it back left out', async () => {

@@ -19,7 +19,11 @@ function toSections(rows: ChatRow[]): DaySection[] {
       continue;
     }
     if (sections.length === 0) sections.push({ key: 'undated', label: null, rows: [] });
-    sections[sections.length - 1].rows.push(row);
+    const section = sections[sections.length - 1];
+    section.rows.push(row);
+    // A card that waits since yesterday can ask with a message of today. Its question then goes to another day,
+    // and takes the section along, for a person may be typing in it.
+    if (row.message.variant === 'ask') section.key = 'ask';
   }
   return sections;
 }
@@ -34,6 +38,7 @@ export function ChatThread({
   nowMs,
   channelIcon,
   showSenderNames,
+  renderSender,
   askRef,
   askTone = 'normal',
   askBadge = 'Needs you',
@@ -42,12 +47,15 @@ export function ChatThread({
   renderFooter,
   draftBadge = 'Draft, not sent',
   markedId = null,
+  epoch = 0,
 }: {
   messages: ChatMessage[];
   nowMs?: number;
   channelIcon?: LucideIcon;
   /** Name each inbound group. Defaults to on when more than one person writes on the left. */
   showSenderNames?: boolean;
+  /** Draws a sender's name, where a press on it leads somewhere. */
+  renderSender?: (name: string, message: ChatMessage) => ReactNode;
   /** Receives the ask bubble's row, so the view can bring it on screen. */
   askRef?: Ref<HTMLDivElement>;
   askTone?: Tone;
@@ -59,6 +67,8 @@ export function ChatThread({
   draftBadge?: string;
   /** The message a link led to. It is ringed for a moment, so the eye finds it. */
   markedId?: string | null;
+  /** Another number once history has joined, so that none of it springs in. */
+  epoch?: number;
 }) {
   const rows = useMemo(() => groupChatMessages(messages, nowMs), [messages, nowMs]);
   const sections = useMemo(() => toSections(rows), [rows]);
@@ -68,16 +78,18 @@ export function ChatThread({
   );
   const namesOn = showSenderNames ?? manySenders;
 
-  // History that is there when the thread opens does not animate, nor does older history that
-  // joins above it. What arrives at the end springs in.
-  const seen = useRef<Set<string> | null>(null);
-  if (seen.current === null) seen.current = new Set(messages.map((m) => m.id));
+  // History that is there when the thread opens does not animate, nor does history that joins later.
+  // What arrives at the end springs in. Never put the thread up anew for this: a person may be
+  // writing in one of its bubbles, and the field would lose the caret in the middle of a word.
+  const seen = useRef<{ epoch: number; ids: Set<string> } | null>(null);
+  if (seen.current?.epoch !== epoch) seen.current = { epoch, ids: new Set(messages.map((m) => m.id)) };
+  const { ids } = seen.current;
   let lastSeen = messages.length - 1;
-  while (lastSeen >= 0 && !seen.current.has(messages[lastSeen].id)) lastSeen -= 1;
+  while (lastSeen >= 0 && !ids.has(messages[lastSeen].id)) lastSeen -= 1;
   const arrived = new Set(messages.slice(lastSeen + 1).map((m) => m.id));
   useEffect(() => {
-    for (const m of messages) seen.current?.add(m.id);
-  }, [messages]);
+    for (const m of messages) ids.add(m.id);
+  }, [messages, ids]);
 
   const rootRef = useRef<HTMLDivElement>(null);
   useStuckDatePills(rootRef, sections.length);
@@ -97,6 +109,7 @@ export function ChatThread({
                 first={row.first}
                 last={row.last}
                 showSender={namesOn}
+                renderSender={renderSender}
                 channelIcon={channelIcon}
                 animateIn={arrived.has(row.message.id)}
                 marked={row.message.id === markedId}

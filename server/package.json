@@ -2,6 +2,7 @@
   "name": "command-inbox-server",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "COMMAND_INBOX_DEV_ORIGINS=1 tsx watch src/index.ts",
