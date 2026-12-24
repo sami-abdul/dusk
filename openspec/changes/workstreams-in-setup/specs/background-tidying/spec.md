@@ -33,12 +33,17 @@ An agreement from an earlier build, which did not say it, SHALL go on for tidyin
 - **AND** another window with setup that is finished afterwards does not bring Studio Max back
 
 ### Requirement: Every Plan Can Be Read And Picked On A Small Screen
-On the plan step of setup, a picked plan SHALL stand whole above the sentence and its button, at any width from 280 pixels and however many lines the sentence takes. In a window too low for the plans and that foot together, as on a phone held sideways, the card SHALL scroll as a whole. The sentence and its button SHALL fit on screen together in both.
+On the plan step of setup, a person SHALL be able to read each plan whole and pick it, in any window from 280 pixels wide. On a phone with room for both, the sentence and its button SHALL stay at the bottom of the screen, and a picked plan SHALL stand whole above them, however many lines the sentence takes. On a small phone, or one held sideways, they SHALL come after the last plan instead. The sentence and its button SHALL fit on screen together in both.
 
-#### Scenario: The last plan on a narrow phone
-- **WHEN** the person presses the last of four plans on a phone 320 pixels wide
+#### Scenario: The last plan on a phone
+- **WHEN** the person presses the last of four plans on a phone 360 pixels wide and 740 pixels high
 - **THEN** all of that plan stands above the sentence, with its own button
+- **AND** opening its lists of models and efforts keeps all of it there
+
+#### Scenario: A small phone
+- **WHEN** setup asks for the plan on a phone 320 pixels wide and 568 pixels high
+- **THEN** the first plan is on screen at once, and the sentence with its button comes after the last one
 
 #### Scenario: A phone held sideways
-- **WHEN** setup asks for the plan in a window 844 pixels wide and 390 pixels high
-- **THEN** the person can scroll to every plan and read all of it, and then to the sentence with its button
+- **WHEN** setup asks for the plan in a browser on a phone held sideways, with 800 by 290 pixels for the page
+- **THEN** the person can scroll to every plan and read all of it, and then to the sentence with its button, both on screen at once

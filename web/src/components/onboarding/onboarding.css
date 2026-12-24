@@ -1068,8 +1068,8 @@ input.onb-work-field { display: block; width: calc(100% + 6px); height: 20px; ma
   .onb-skeleton { animation: onb-shimmer 1.6s linear infinite; }
 }
 
-/* Phones and narrow windows: one column, the window fills the screen */
-@media (max-width: 760px) {
+/* On a phone held either way, and in a narrow or a low window, setup fills the screen */
+@media (max-width: 760px), (max-height: 520px) {
   .onb-overlay { padding: 0; }
   .onb-window {
     width: 100%;
@@ -1078,6 +1078,10 @@ input.onb-work-field { display: block; width: calc(100% + 6px); height: 20px; ma
     border: 0;
     padding: var(--edge-top, env(safe-area-inset-top)) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
+}
+
+/* Phones and narrow windows: one column */
+@media (max-width: 760px) {
   .onb-chrome { grid-template-columns: 1fr auto auto; gap: 8px; padding: 10px 10px 6px 14px; }
   .onb-crumb { display: none; }
   .onb-dashes { display: none; }
@@ -1110,7 +1114,7 @@ input.onb-work-field { display: block; width: calc(100% + 6px); height: 20px; ma
   }
   .onb-float .plan-none { padding-bottom: 14px; }
   /* A card or a row brought into view, by a pick or the Tab key, stops above that foot */
-  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: calc(var(--foot-height, 200px) + 6px); }
+  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action, .plan-options select) { scroll-margin-bottom: calc(var(--foot-height, 200px) + 6px); }
   .onb-float[data-onb-work] :is(button, input, textarea) { scroll-margin-block: 12px calc(var(--foot-height, 130px) + 6px); }
   .onb-float[data-onb-work] .onb-float-body { padding-bottom: 14px; }
   .onb-float[data-onb-work] > .onb-float-foot > .onb-btn { justify-content: center; min-height: 40px; }
@@ -1121,8 +1125,18 @@ input.onb-work-field { display: block; width: calc(100% + 6px); height: 20px; ma
   .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 44px; }
 }
 
-/* A phone held sideways: the head and the foot would leave the middle no room, so the whole card scrolls */
+/* A small phone, or one held sideways: that foot would leave the plans no room, so it comes after them */
+@media (max-width: 760px) and (max-height: 640px), (max-width: 340px) {
+  .onb-float[data-onb-tidying] > .onb-float-foot { position: static; }
+  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action, .plan-options select) { scroll-margin-block: 12px; }
+}
+/* A low window, as on a phone held sideways: the list alone would have less than one plan of room, so the whole card
+   scrolls, beside a bar that says so. A browser leaves such a phone 290px, and the sentence with its button needs 180. */
 @media (min-width: 761px) and (max-height: 520px) {
+  .onb-chrome { padding-block: 4px; }
+  .onb-stage { padding-bottom: 10px; }
+  .onb-scenic { padding-block: 10px; }
+  .onb-scenic-content:has([data-onb-tidying], [data-onb-work]) { scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 0.65) transparent; }
   .onb-float:is([data-onb-tidying], [data-onb-work]) { flex: none; max-height: none; }
   .onb-float:is([data-onb-tidying], [data-onb-work]) > .onb-float-body { overflow: visible; -webkit-mask-image: none; mask-image: none; }
   /* A list of work can be long, so the way on stays in sight */

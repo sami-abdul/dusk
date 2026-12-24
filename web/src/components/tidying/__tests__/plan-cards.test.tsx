@@ -179,6 +179,16 @@ describe('a picked card', () => {
     await act(async () => box.show([codex, { ...full }]));
     expect(scroll).toHaveBeenCalledTimes(1);
   });
+
+  it('comes into view whole as its lists open, and stays where it is as they close', async () => {
+    const { screen } = await cards([codex, claude], codexPick);
+    const scroll = vi.fn();
+    (card(screen, codex.providerInstanceId).ref as (el: unknown) => void)({ focus() {}, parentElement: { scrollIntoView: scroll } });
+    await click(byAttr(screen.view(), 'data-plan-change'));
+    expect(scroll.mock.calls).toEqual([[{ block: 'nearest' }]]);
+    await click(byAttr(screen.view(), 'data-plan-change'));
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Change model', () => {

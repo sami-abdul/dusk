@@ -7,7 +7,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 export function useFootHeight() {
   const float = useRef<HTMLDivElement>(null);
   const foot = useRef<HTMLDivElement>(null);
-  const tell = useCallback(() => float.current?.style.setProperty('--foot-height', `${foot.current?.offsetHeight ?? 0}px`), []);
+  const tell = useCallback(() => {
+    float.current?.style.setProperty('--foot-height', `${foot.current?.offsetHeight ?? 0}px`);
+  }, []);
   // What is said in the foot can change with a press, and what was pressed scrolls in an effect that comes after this one.
   useLayoutEffect(tell);
   useEffect(() => {
