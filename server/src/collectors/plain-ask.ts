@@ -302,16 +302,19 @@ export function readPlainAsk(text: string): PlainAsk | null {
   const parts = partsOf(text);
   const sentences = parts.flatMap((part, at) => sentencesOf(part, at));
   if (!sentences.length) return null;
-  sentences.forEach((sentence, at) => {
-    sentence.act = actOf(sentence, sentences[at + 1]?.words ?? '', parts[sentence.part].kind === 'heading', sentences[at - 1]?.act ?? null);
-  });
-
   /** Where the block of each part begins: a list belongs to what stands right above it. */
   const blocks: number[] = [];
   for (const [at, { kind }] of parts.entries()) blocks.push(kind === 'item' && at > 0 ? blocks[at - 1] : at);
   const end = blocks[parts.length - 1];
   const nearEnd = blocks[Math.max(0, end - 1)];
   const lastOf = new Map(sentences.map((sentence) => [sentence.part, sentence]));
+  /** The paragraph or the list right below "The customer wrote:" is not the agent's own words. */
+  const isReported = (part: number) => REPORTED.test(`${lastOf.get(parts[part].kind === 'item' ? blocks[part] : part - 1)?.words} `);
+  sentences.forEach((sentence, at) => {
+    sentence.act = isReported(sentence.part) ? null
+      : actOf(sentence, sentences[at + 1]?.words ?? '', parts[sentence.part].kind === 'heading', sentences[at - 1]?.act ?? null);
+  });
+
   const leadsList = (sentence: Sentence) => parts[sentence.part].kind !== 'item' && parts[sentence.part + 1]?.kind === 'item'
     && sentence === lastOf.get(sentence.part);
 

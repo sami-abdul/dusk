@@ -50,8 +50,10 @@ describe('What an agent asks in plain words', () => {
 
   it('is nothing when the message only tells what somebody else asked', () => {
     expect(not('none', ['The customer wrote: Can you send the invoice again? I sent it.', 'Dana asked in the ticket: Could you make the logo larger? It is larger now.',
-      'On the form a visitor commented: Do you ship to Norway?'])).toEqual([]);
-    expect(read('I asked you above: Should the page go online today?')).toBe('ask');
+      'On the form a visitor commented: Do you ship to Norway?', 'The customer wrote:\n\nCan you send the invoice again? I need it today.\n\nI sent it.',
+      'Dana asked two things in the ticket:\n\n1. Could the logo be larger?\n2. Which font is that?\n\nBoth are answered there.'])).toEqual([]);
+    expect(['I asked you above: Should the page go online today?', 'I asked you above:\n\nShould the page go online today?',
+      'The customer wrote:\n\nCan you send the invoice again?\n\nShould I send it?'].map(read)).toEqual(['ask', 'ask', 'ask']);
   });
 
   it('is nothing in a report, however much that reads like a question', () => {

@@ -3,7 +3,7 @@
 ### Requirement: A Question in Plain Words Is a Card
 When an agent has ended its run with a message that has no closing lines and asks the person for something, the Inbox SHALL show a card for it. A message asks when it puts a question to the person, asks for an answer without a question mark, names what the agent needs from the person before it can go on, or says that it goes on once the person has said or done something. It SHALL count wherever it stands in the message, also above a list of choices or above reasons. The question marks "?", "？" and "؟" count.
 
-Words in code, quotes, links and tables SHALL NOT count. Neither SHALL a question that the message answers itself, a sentence about what an app asks or needs, nor a closing courtesy such as "Let me know if you want pictures too" or "Feel free to ask".
+Words in code, quotes, links and tables SHALL NOT count. Neither SHALL what somebody else asked, such as the paragraph or the list right below "The customer wrote:", a question that the message answers itself, a sentence about what an app asks or needs, nor a closing courtesy such as "Let me know if you want pictures too" or "Feel free to ask".
 
 The card SHALL show what is asked as its title and the whole message below it, and take an answer like every other card. A message that has closing lines SHALL be judged by them alone.
 
