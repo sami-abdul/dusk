@@ -19,7 +19,7 @@ export type KeptApproval = CardApproval & { itemId: string | null };
 const text = z.string().nullish();
 /** What T3's entry says of an approval. Every field that T3 has for it is here, so a card shows all of it or nothing. */
 const entry = z.object({
-  type: z.literal('approval_request'), requestId: z.string(), requestKind: z.string(), prompt: text, reason: text, appName: text,
+  type: z.literal('approval_request'), requestId: z.string(), requestKind: z.string(), title: text, prompt: text, reason: text, appName: text,
   fullAccessOverride: z.enum(['ask_rule', 'provider_check']).nullish(),
   pushHooks: z.object({
     branch: z.string(), files: z.array(z.string()), commands: z.array(z.object({ name: z.string(), command: z.string() })),
@@ -55,11 +55,13 @@ function choicesOf(options: z.infer<typeof entry>['options']): ApprovalChoice[] 
 export function approvalNow(request: Pick<RuntimeRequest, 'id' | 'responseCapability'>, raw: unknown, folder: string | null): Approval | null {
   const said = entry.safeParse(raw).data;
   if (!said || said.requestId !== request.id || !isApprovalKind(said.requestKind) || !said.prompt?.trim() || MAYBE_CUT.test(said.prompt)) return null;
+  const { prompt, title } = said;
   const { responseCapability: can } = request;
   const choices = can?.type === 'live' ? choicesOf(said.options) : [];
   const takesReason = can?.supportsFeedback === true && choices.some(({ decision }) => decision === 'decline');
   const approval = {
-    requestId: request.id, kind: said.requestKind, words: said.prompt, reason: said.reason?.trim() ? said.reason : null,
+    requestId: request.id, kind: said.requestKind, title: title?.trim() && title.trim() !== prompt.trim() ? title : null, words: prompt,
+    reason: said.reason?.trim() ? said.reason : null,
     app: said.appName?.trim() ? said.appName : null, hooks: said.pushHooks ?? null, despite: said.fullAccessOverride ?? null, folder, choices, takesReason,
   };
   const all = JSON.stringify(approval);

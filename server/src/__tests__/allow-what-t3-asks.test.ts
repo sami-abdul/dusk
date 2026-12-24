@@ -89,7 +89,7 @@ describe('An approval that T3 waits on, over the link', () => {
     const t3 = await anotherMachine();
     const words = `  ${COMMAND} \u202e\n\n  && echo done\t`;
     const pushHooks = { branch: 'main', files: ['.hooks/pre-push'], commands: [{ name: 'check', command: 'pnpm test' }] };
-    wants(t3, { prompt: words, reason: ' The page needs its files. ', appName: 'Files', fullAccessOverride: 'ask_rule', pushHooks, options: [
+    wants(t3, { title: 'Files of the page', prompt: words, reason: ' The page needs its files. ', appName: 'Files', fullAccessOverride: 'ask_rule', pushHooks, options: [
       { decision: 'cancel', label: 'Cancel' }, { decision: 'decline', label: 'Deny' }, { decision: 'acceptAlways', label: 'Always allow', scope: 'project' },
       { decision: 'acceptForSession', label: 'Allow every read request this session', warning: 'Other files too.' }, { decision: 'accept', label: 'Run it' }] });
     const d = await dusk(t3);
@@ -97,7 +97,7 @@ describe('An approval that T3 waits on, over the link', () => {
     const answer = await d.app.inject(`/api${url(found)}`);
     expect(answer.headers['cache-control']).toBe('private, no-store');
     expect(answer.json()).toEqual({ kept: null, tried: null, approval: {
-      requestId: 'request-header', mark: expect.stringMatching(/^[a-f0-9]{64}$/), kind: 'command', words, reason: ' The page needs its files. ', app: 'Files',
+      requestId: 'request-header', mark: expect.stringMatching(/^[a-f0-9]{64}$/), kind: 'command', title: 'Files of the page', words, reason: ' The page needs its files. ', app: 'Files',
       hooks: pushHooks, despite: 'ask_rule', folder: '/work/website', takesReason: true, choices: [
         { decision: 'accept', label: 'Run it', warning: null },
         { decision: 'acceptForSession', label: 'Allow every read request this session', warning: 'Other files too.' },
@@ -149,6 +149,7 @@ describe('An approval that T3 waits on, over the link', () => {
 
   it.each<[string, (t3: Machine) => void]>([
     ['the agent wants something else', (t3) => t3.rewants('header', { prompt: 'pnpm --filter website deploy' })],
+    ['the agent calls it something else', (t3) => t3.rewants('header', { title: 'Files outside of the project' })],
     ['the agent gives another reason', (t3) => t3.rewants('header', { reason: 'Only this once.' })],
     ['a choice warns of something', (t3) => t3.rewants('header', { options: [{ decision: 'accept', label: 'Approve', warning: 'It deletes files.' }] })],
     ['the agent works in another folder', (t3) => { t3.state.sessions = [{ id: 'session-1', driver: 'claude', status: 'running', cwd: '/work/shop' }]; }],
@@ -513,7 +514,7 @@ describe('An approval on this computer', () => {
       summary: 'Wants to run a command', body: 'Wants to run a command', recommendedDefault: null, items: [] });
     await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
     const now = await read(d, found);
-    expect(now).toEqual({ kept: 'not_connected', tried: null, approval: { requestId: 'request-1', mark: expect.any(String), kind: 'command', words: COMMAND,
+    expect(now).toEqual({ kept: 'not_connected', tried: null, approval: { requestId: 'request-1', mark: expect.any(String), kind: 'command', title: null, words: COMMAND,
       reason: 'The page needs its files.', app: null, hooks: null, despite: null, folder: '/work/website', choices: [], takesReason: false } });
     expect(await press(d, found, { decision: 'accept' }, now.approval!.mark)).toEqual(LEFT);
     const id = encodeURIComponent(found.id);

@@ -21,18 +21,18 @@ export async function run({ report, rig, scene, dusk }) {
   // The list is a part of the version that is checked, where the packages it needs are installed.
   const file = path.join(dusk.folder, 'server', 'src', '__tests__', 't3-contract.ts');
 
-  const thread = async (machine, name, state) => {
-    const id = await rig.thread(machine, { title: name, project: 'Old work', steps: [{ say: `That is done.\n\n${closing('DONE')}` }] });
+  const thread = async (machine, name, { state, approvals } = {}) => {
+    const id = await rig.thread(machine, { title: name, project: 'Old work', approvals, steps: [{ say: `That is done.\n\n${closing('DONE')}` }] });
     if (state) await rig.mark(machine, id, state);
     return id;
   };
-  const open = (machine) => thread(machine, 'Count the chairs');
+  const open = async (machine) => ({ open: await thread(machine, 'Count the chairs'), careful: await thread(machine, 'Count the doors', { approvals: true }) });
 
   /** The T3 of a machine, as the list asks for it. */
   const t3 = async (machine) => ({
     origin: rig.t3Url(machine),
     code: async (scopes) => (await rig.code(machine, { label: 'Contract', scopes })).credential,
-    threads: { open: await open(machine), archived: await thread(machine, 'Count the tables', 'archived'), deleted: await thread(machine, 'Count the lamps', 'deleted') },
+    threads: { ...await open(machine), archived: await thread(machine, 'Count the tables', { state: 'archived' }), deleted: await thread(machine, 'Count the lamps', { state: 'deleted' }) },
     linked: machine === 'laptop' ? scene.ids.studio : null,
     script: async (threadId, steps) => rig.script(machine, threadId, steps),
     answer: async (threadId, text) => rig.answer(machine, threadId, text),
@@ -72,7 +72,7 @@ export async function run({ report, rig, scene, dusk }) {
         faults.push({ name, saw: error.message });
         // A question or a turn it left open would fail the checks after it too, so those get another
         // thread. A T3 that gives none is not asked for one again, as each try can take a minute.
-        if (another) await open(machine).then((id) => { under.threads.open = id; }, () => { another = false; });
+        if (another) await open(machine).then((next) => { Object.assign(under.threads, next); }, () => { another = false; });
       }
     }
     // All names come first, as the page of a run cuts a long text off.

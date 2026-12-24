@@ -22,9 +22,10 @@ const list = z.array(z.unknown());
 
 const creator = z.enum(['user', 'agent', 'system']);
 const source = z.enum(['web', 'mobile', 'mcp', 'provider', 'server']);
-const requestKind = z.enum([
-  'command', 'file-read', 'file-change', 'mcp-elicitation', 'permission', 'dynamic_tool_call', 'user_input', 'auth_refresh',
-]);
+const approvalKind = z.enum(['command', 'file-read', 'file-change', 'mcp-elicitation', 'permission']);
+const requestKind = z.enum([...approvalKind.options, 'dynamic_tool_call', 'user_input', 'auth_refresh']);
+/** What a person can say to an approval, in T3's words. */
+const approvalDecision = z.enum(['accept', 'acceptForSession', 'acceptAlways', 'decline', 'cancel']);
 export const LIVE_STATES = ['preparing', 'queued', 'starting', 'running', 'waiting'] as const;
 /** What a turn is once a person went back in the thread to before it. T3 deletes no message. */
 export const UNDONE = 'rolled_back';
@@ -94,9 +95,11 @@ export const threadRequest = z.object({
   id, kind: requestKind, status: z.enum(['pending', 'resolved', 'expired', 'cancelled']), createdAt: moment, resolvedAt: moment.nullable(),
   /** Whether an answer still finds the agent that asked, or starts a new turn with a message, or does nothing at all. */
   responseCapability: z.discriminatedUnion('type', [
-    z.object({ type: z.literal('live') }), z.object({ type: z.literal('message') }), z.object({ type: z.literal('not_resumable'), reason: text }),
+    /** An approval waits for one agent's session, and only some of these take a reason with a no. */
+    z.object({ type: z.literal('live'), providerSessionId: id, supportsFeedback: z.boolean().optional() }),
+    z.object({ type: z.literal('message') }), z.object({ type: z.literal('not_resumable'), reason: text }),
   ]),
-  answers: answers.optional(),
+  answers: answers.optional(), decision: approvalDecision.optional(), feedback: text.optional(),
 });
 /** The words of a question, which are an entry of the thread. Once a person answered, it holds that too. */
 export const threadForm = z.object({
@@ -109,6 +112,24 @@ export const threadForm = z.object({
   questionAnswer: z.object({ requestId: id, answers }).optional(),
 });
 const isForm = (one: Json): boolean => one?.type === 'user_input_request';
+/**
+ * What an agent asks leave for, which is an entry of the thread too. A card shows a person all that T3 says of it before
+ * they allow it, so every field that T3 has is named here, and a new one is found.
+ */
+const others = z.unknown();
+export const threadWish = z.object({
+  id, threadId: id, type: z.literal('approval_request'), requestId: id, requestKind: approvalKind, status: id,
+  title: text.nullable(), prompt: text.optional(), reason: text.optional(), appName: text.optional(),
+  fullAccessOverride: z.enum(['ask_rule', 'provider_check']).optional(),
+  pushHooks: z.object({ branch: text, files: z.array(text), commands: z.array(z.object({ name: text, command: text }).strict()) }).strict().optional(),
+  options: z.array(z.object({ decision: approvalDecision, label: id, warning: id.optional(), scope: z.literal('project').optional() }).strict()).optional(),
+  // What any entry has, about T3's own work with it.
+  runId: others, nodeId: others, providerThreadId: others, providerTurnId: others, nativeItemRef: others, parentItemId: others, ordinal: others,
+  startedAt: others, completedAt: others, updatedAt: others, deferredWork: others,
+}).strict();
+const isWish = (one: Json): boolean => one?.type === 'approval_request';
+/** Where an agent works, by the session that an approval names. */
+const agentSession = z.object({ id, cwd: id });
 /**
  * Whether messages stand as T3 lists them: turn by turn, and in a turn by when each was begun. A message
  * that waited for its turn stands after the turn it waited for, though it was written before that was over.
@@ -133,7 +154,7 @@ export const threadRead = z.object({
   thread, runtimeRequests: z.array(threadRequest),
   runs: z.array(threadRun).refine((all) => all.every((run, i) => i === 0 || all[i - 1].ordinal < run.ordinal), 'come in the order they were asked for'),
   messages: z.array(threadMessage).refine(once, 'come once each'),
-  attempts: list, nodes: list, subagents: list, providerSessions: list, providerThreads: list, providerTurns: list, plans: list,
+  attempts: list, nodes: list, subagents: list, providerSessions: z.array(agentSession), providerThreads: list, providerTurns: list, plans: list,
   turnItems: list, checkpointScopes: list, checkpoints: list, contextHandoffs: list, contextTransfers: list, visibleTurnItems: list,
   updatedAt: moment,
 }).refine(asListed, 'lists its messages turn by turn, and in a turn by when each was begun')
@@ -237,6 +258,7 @@ export function threadItem(value: Json) {
   if (EVENTS[event.type]) fits(EVENTS[event.type], event.payload, event.type);
   else assert.ok(OTHER_EVENTS.has(event.type), `T3 has no event ${event.type}`);
   if (event.type === 'turn-item.updated' && isForm(event.payload)) fits(threadForm, event.payload, 'the words of a question');
+  if (event.type === 'turn-item.updated' && isWish(event.payload)) fits(threadWish, event.payload, 'the words of an approval');
   return value;
 }
 
@@ -247,6 +269,8 @@ export const settingsItem = (value: Json) => fits(settingsChange, value, 'the se
 
 /** What an agent does in a turn, one after the other. The agents of the rig in `scripts/t3-rig` take the same steps. */
 export type AgentStep = { say: string } | { fail: string } | { ask: { question: string; options: string[]; then: AgentStep[] } }
+  /** Asks leave to run a command, in a thread whose agent has to. What it does then goes by the answer. */
+  | { approve: { command: string; then: AgentStep[]; otherwise: AgentStep[] } }
   /** Uses a tool. */
   | { command: string }
   /** Works for that many milliseconds. */
@@ -258,8 +282,11 @@ export interface T3UnderTest {
   origin: string;
   /** Makes a pairing code for exactly these scopes, with the label `Contract`, as `t3 auth pairing create` does. */
   code(scopes: readonly string[]): Promise<string>;
-  /** A thread in the list that a person started and that is done, one in the archive, and one that was deleted. */
-  threads: { open: string; archived: string; deleted: string };
+  /**
+   * A thread in the list that a person started and that is done, one like it whose agent asks before it runs a command,
+   * one in the archive, and one that was deleted.
+   */
+  threads: { open: string; careful: string; archived: string; deleted: string };
   /** A machine this T3 links to with full access, or null when there is none. */
   linked: string | null;
   /** Writes down what the agent will do in the next turn of a thread. */
@@ -488,6 +515,17 @@ async function question(t3: T3UnderTest, line: Line, stream: string, then: Agent
   const words = await line.until('the words of the question', () => line.values(stream).slice(before)
     .find(({ event }) => event?.type === 'turn-item.updated' && isForm(event.payload)), 60_000);
   return { form: fits(threadForm, words.event.payload, 'the words of a question'), sent };
+}
+/** Lets the agent that has to ask want to run a command. Returns its words, and the message that began it. */
+async function wish(t3: T3UnderTest, line: Line, stream: string, command: string) {
+  const { careful } = t3.threads;
+  const before = line.values(stream).length;
+  await t3.script(careful, [{ approve: { command, then: says('It ran.'), otherwise: says('I left it alone.') } }]);
+  const sent = message(careful, 'Look at the shelf, please.');
+  await line.value(COMMAND, sent);
+  const words = await line.until('the words of the approval', () => line.values(stream).slice(before)
+    .find(({ event }) => event?.type === 'turn-item.updated' && isWish(event.payload)), 60_000);
+  return { asked: fits(threadWish, words.event.payload, 'the words of an approval'), sent };
 }
 /** More steps than T3 looks at when it is asked about a thread. */
 const LONG_WORK: AgentStep[] = Array.from({ length: 80 }, (_, i) => ({ command: `ls shelf-${i}` }));
@@ -857,6 +895,59 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       assert.deepEqual(await line.value(ENTRY, { threadId: open, itemId: 'nothing' }), { item: null });
       await t3.answer(open, 'Blue');
       await over(line, stream, sent.messageId);
+    }),
+  },
+  {
+    name: 'gives all it knows of what an agent asks leave for, and where that agent works, and takes a yes or a no from a client once',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { careful } = t3.threads;
+      const { rows, stream } = await follow(line, careful);
+      const inThread = async (requestId: string) => {
+        const read = fits(threadRead, await line.value(THREAD, { threadId: careful, fields: ['runtimeRequests', 'providerSessions'], omitCheckpointFiles: true }),
+          'a thread with what its agent asks leave for');
+        return { ...read.runtimeRequests.find((one) => one.id === requestId)!, sessions: read.providerSessions };
+      };
+      const refused = async (command: object, words: string) => {
+        const { _tag, error } = await line.refusal(COMMAND, command);
+        assert.deepEqual([_tag, error._tag], ['Fail', 'OrchestrationV2DispatchCommandError']);
+        assert.ok(error.message.includes(words), error.message);
+      };
+      for (const { decision, status, then } of [
+        { decision: 'decline', status: 'cancelled', then: 'I left it alone.' }, { decision: 'accept', status: 'completed', then: 'It ran.' },
+      ] as const) {
+        const { asked, sent } = await wish(t3, line, stream, `ls shelf-${decision}`);
+        const { id: itemId, requestId } = asked;
+        assert.deepEqual([asked.requestKind, asked.status], ['command', 'waiting']);
+        assert.ok(asked.prompt?.includes(`ls shelf-${decision}`), 'the whole command is in its words');
+        const offered = asked.options?.map((one) => one.decision) ?? approvalDecision.options;
+        assert.ok(offered.includes('accept') && offered.includes('decline'));
+        await line.until('the approval in the list', () => rowsOf(line, rows, careful).at(-1)?.pendingRuntimeRequest?.kind === 'command');
+        const open = await inThread(requestId);
+        assert.ok(open.status === 'pending' && open.kind === 'command' && open.responseCapability.type === 'live');
+        const { providerSessionId } = open.responseCapability;
+        assert.ok(open.sessions.some((one) => one.id === providerSessionId), 'the session it waits for says where the agent works');
+        assert.deepEqual(fits(threadWish, (await line.value(ENTRY, { threadId: careful, itemId })).item, 'the words alone'), asked);
+
+        const answer = (more: object = {}) => ({ type: 'runtime-request.respond', commandId: randomUUID(), threadId: careful, requestId, decision, ...more });
+        await refused(answer({ requestId: 'nobody-asked' }), 'was not found');
+        await refused(answer({ decision: 'accept', feedback: 'Fine.' }), 'Feedback requires a live approval that supports it and a decline decision.');
+        assert.equal((await inThread(requestId)).status, 'pending', 'an answer that is refused leaves the approval open');
+
+        const first = answer();
+        const { sequence } = await line.value(COMMAND, first);
+        const ended = await inThread(requestId);
+        assert.deepEqual([ended.status, ended.decision], ['resolved', decision], 'it is over once T3 has taken the answer, a no as well as a yes');
+        assert.ok(ended.resolvedAt);
+        assert.deepEqual(await line.value(COMMAND, { ...first, decision: 'accept' }), { sequence }, 'a second one with that ID changes nothing');
+        await refused(answer(), 'is resolved');
+        assert.equal((await over(line, stream, sent.messageId)).status, 'completed');
+
+        const { item } = await line.value(ENTRY, { threadId: careful, itemId });
+        assert.equal(fits(threadWish, item, 'the words after the answer').status, status, 'its entry does not tell a no from a stop');
+        const told = line.values(stream).slice(1).map((value) => threadItem(value).event);
+        assert.equal(told.findLast(({ type, payload }) => type === 'runtime-request.updated' && payload.id === requestId).payload.decision, decision);
+        assert.ok(told.some(({ type, payload }) => type === 'message.updated' && payload.text === then), 'the agent goes on with it');
+      }
     }),
   },
   {

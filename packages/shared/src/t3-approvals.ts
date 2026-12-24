@@ -31,7 +31,7 @@ export const isApprovalKind = (kind: unknown): kind is ApprovalKind => typeof ki
 export const approvalLine = (kind: ApprovalKind): string => WANTS[kind];
 
 /** What an entry of T3 says of an approval. */
-const WORDS = ['requestKind', 'prompt', 'reason', 'appName', 'fullAccessOverride', 'pushHooks', 'options'] as const;
+const WORDS = ['requestKind', 'title', 'prompt', 'reason', 'appName', 'fullAccessOverride', 'pushHooks', 'options'] as const;
 
 /** The same value with the fields of each record in one order, and without the empty ones. */
 const inOrder = (value: unknown): unknown => (Array.isArray(value) ? value.map(inOrder)
@@ -58,6 +58,8 @@ export interface Approval {
   /** Names all that stands here, so that an answer goes to nothing else. */
   mark: string;
   kind: ApprovalKind;
+  /** What some agents say on top of the words, such as which of their rules this is about, or the title of their own window. */
+  title: string | null;
   /** What the agent wants to do. */
   words: string;
   reason: string | null;

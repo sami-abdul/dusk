@@ -102,7 +102,9 @@ const written = (threadId: string, message: Fields, runs: Fields[]): Fields => (
 const ran = (threadId: string, run: Fields): Fields => ({
   threadId, userMessageId: 'asked', requestedAt: run.startedAt ?? date, startedAt: null, completedAt: null, ...run,
 });
-const requested = (request: Fields): Fields => ({ status: 'pending', resolvedAt: null, responseCapability: { type: 'live', providerSessionId: 'session-1' }, ...request });
+/** The one session of the agents of a stand-in. */
+const agents = { id: 'session-1', driver: 'acp', status: 'running', cwd: project.workspaceRoot };
+const requested = (request: Fields): Fields => ({ status: 'pending', resolvedAt: null, responseCapability: { type: 'live', providerSessionId: agents.id }, ...request });
 /** Everything T3 says when it is asked about one thread, all of it empty until something is there. */
 const NOTHING = Object.fromEntries(['runs', 'messages', 'runtimeRequests', 'attempts', 'nodes', 'subagents', 'providerSessions',
   'providerThreads', 'providerTurns', 'plans', 'turnItems', 'checkpointScopes', 'checkpoints', 'contextHandoffs', 'contextTransfers',
@@ -509,7 +511,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const { messages, runs } = inSight(held.messages.map((one) => written(threadId, one, turns)), turns, tools, watched, whole);
     const all = { ...NOTHING, thread: { ...own, ...(held === main ? state.thread : {}) }, updatedAt: row.updatedAt,
       ...asked('messages', messages), ...asked('runtimeRequests', requests.map(requested)), ...asked('turnItems', held.forms),
-      ...asked('runs', runs.map((one) => ran(threadId, one))) };
+      ...asked('runs', runs.map((one) => ran(threadId, one))), ...asked('providerSessions', [agents]) };
     fits(threadRead, all, 'a thread');
     return all;
   }
@@ -574,8 +576,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
 
   /** What the agent will do in the next turn of a thread. Until a test writes that down, it goes on working. */
   const scripts = new Map<string, AgentStep[]>();
-  /** Lets an agent go on that asked something, by the ID of what it asked. */
-  const goesOn = new Map<string, () => void>();
+  /** Lets an agent go on that asked something, by the ID of what it asked. An approval says what the person decided. */
+  const goesOn = new Map<string, (decision?: string) => void>();
   /** A second after the last thing that happened in a thread. */
   const next = (held: Held) => new Date(1000 + Math.max(...[rowOf(held), ...held.messages].map((one) => Date.parse(one.updatedAt)))).toISOString();
   /** T3 tells who watches a thread what happened there. */
@@ -631,6 +633,16 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         whole(before);
         happened(held, 'message.updated', { id: messages.at(-1), role: 'assistant', text: step.say, streaming: true, createdAt: at, updatedAt: at });
         whole(before);
+      } else if ('approve' in step) {
+        const { command, then, otherwise } = step.approve;
+        const request = { id: `approval:${id}`, kind: 'command', createdAt: next(held) };
+        happened(held, 'runtime-request.updated', { ...request, status: 'pending' });
+        happened(held, 'turn-item.updated', { id: `words:${id}`, type: 'approval_request', runId: id, requestId: request.id, requestKind: request.kind,
+          title: null, prompt: command, status: 'waiting', options: [
+            { decision: 'decline', label: 'Deny' }, { decision: 'acceptForSession', label: 'Always allow' }, { decision: 'accept', label: 'Allow once' }] });
+        inList(held, request.createdAt, { pendingRuntimeRequest: request });
+        const said = await new Promise<string | undefined>((resolve) => { goesOn.set(request.id, resolve); });
+        steps.unshift(...(said?.startsWith('accept') ? then : otherwise));
       } else {
         const { question, options, then } = step.ask;
         const request = { id: `question:${id}`, kind: 'user_input', createdAt: next(held) };
@@ -638,7 +650,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         happened(held, 'turn-item.updated', { id: `words:${id}`, type: 'user_input_request', runId: id, requestId: request.id, status: 'waiting',
           questions: [{ id: 'answer', header: 'Question', question, options: options.map((label) => ({ label, description: label })) }] });
         inList(held, request.createdAt, { pendingRuntimeRequest: request });
-        await new Promise<void>((resolve) => { goesOn.set(request.id, resolve); });
+        await new Promise<void>((resolve) => { goesOn.set(request.id, () => resolve()); });
         steps.unshift(...then);
       }
     }
@@ -655,19 +667,24 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
 
   /**
    * A person answers what an agent asks. T3 keeps that with the question, with its words, and as a message of the person.
+   * Of an approval it keeps what they decided, and says in its entry no more than that the agent went on or did not.
    */
-  function respond({ threadId, requestId, answers }: Fields) {
+  function respond({ threadId, requestId, answers, decision, feedback }: Fields) {
     const held = threads.get(threadId)!;
     const form = held.forms.find((one) => one.requestId === requestId);
     const resolvedAt = next(held);
-    if (form) {
-      happened(held, 'message.updated', { id: `async-answer:${requestId}`, role: 'user', createdBy: 'user', creationSource: 'server', runId: form.runId,
-        text: form.questions.map(({ id, question }: Fields) => `${question}\n${answers[id]}`).join('\n\n'), updatedAt: resolvedAt });
+    const text = answers ? form?.questions.map(({ id, question }: Fields) => `${question}\n${answers[id]}`).join('\n\n') : feedback;
+    if (form && text) {
+      happened(held, 'message.updated', { id: `${answers ? 'async-answer' : 'approval-feedback'}:${requestId}`, role: 'user', createdBy: 'user',
+        creationSource: 'server', runId: form.runId, text, updatedAt: resolvedAt });
     }
-    happened(held, 'runtime-request.updated', { id: requestId, status: 'resolved', resolvedAt, answers });
-    if (form) happened(held, 'turn-item.updated', { id: form.id, status: 'completed', questionAnswer: { requestId, answers } });
+    happened(held, 'runtime-request.updated', { id: requestId, status: 'resolved', resolvedAt, ...(answers ? { answers } : { decision, ...(feedback && { feedback }) }) });
+    if (form) {
+      happened(held, 'turn-item.updated', { id: form.id, status: decision && !decision.startsWith('accept') ? 'cancelled' : 'completed',
+        ...(answers && { questionAnswer: { requestId, answers } }) });
+    }
     inList(held, resolvedAt, { pendingRuntimeRequest: null });
-    goesOn.get(requestId)?.();
+    goesOn.get(requestId)?.(decision);
   }
 
   /** T3's answer to a request about its links, as the asking session may see them. */
@@ -712,8 +729,11 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       const { status, responseCapability } = requested(request);
       if (status !== 'pending') return refused(`Runtime request ${requestId} is ${status}.`);
       if (responseCapability.type === 'not_resumable') return refused(responseCapability.reason);
+      if (command.feedback !== undefined && !(responseCapability.supportsFeedback && command.decision === 'decline' && command.feedback.trim())) {
+        return refused('Feedback requires a live approval that supports it and a decline decision.');
+      }
       const form = held.forms.find((one) => one.requestId === requestId);
-      const other = form && Object.keys(command.answers).find((id) => !form.questions.some((one: Fields) => one.id === id));
+      const other = form?.questions && Object.keys(command.answers).find((id) => !form.questions.some((one: Fields) => one.id === id));
       if (other) return refused(`No question has the id "${other}". Key each answer by a question id.`);
     }
     state.sent.push(command);
