@@ -62,4 +62,4 @@
 - [x] 9.1 Every session says Dusk's name and this computer's in T3, whichever way it was made, and the server keeps that name with the connection
 - [x] 9.2 A disconnect and the removal name the entries to revoke as T3 lists them
 - [x] 9.3 The stand-in for T3 keeps a client's name as T3 does, and the checks that run on real T3 servers ask for it
-- [ ] 9.4 T3's own list on two linked T3 servers, connected with a press and with a link, before and after
+- [x] 9.4 T3's own list on two linked T3 servers, connected with a press and with a link, before and after

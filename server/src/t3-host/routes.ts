@@ -73,6 +73,17 @@ type Automatic = {
 /** This device's name when T3 does not give one. */
 const deviceName = () => computerName() || 'This device';
 
+/** What T3 lists these sessions by, and those they took the place of, each with the time it ends the last one. Empty for one without a name. */
+function namesInT3(sessions: readonly AuthSession[]): Record<string, number> {
+  const names: Record<string, number> = {};
+  for (const { name = '', expiresAt, earlier } of sessions) {
+    for (const [one, until] of [[name, expiresAt] as const, ...Object.entries(earlier ?? {})]) {
+      if (until > Date.now()) names[one] = Math.max(until, names[one] ?? 0);
+    }
+  }
+  return names;
+}
+
 /** Refuses a link or an address that works only on the machine it belongs to, and says how that one is connected from here. */
 function onlyThere(given: 'link' | 'address', t3Here: boolean, own: string): HostError {
   const what = given === 'link' ? 'This link only works on the machine it was made on.' : 'That address only works on the machine itself.';
@@ -573,10 +584,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
 
   /**
    * No T3 lets a session end itself, and none ends one on another machine. There the operator does it, and finds it by the
-   * name it was made with, `undefined` for one from an earlier version. An entry left by an earlier pairing says the same.
+   * name it was made with, which is empty for one from an earlier version.
    */
-  function whereToRevoke(machine: string, names: readonly (string | undefined)[]) {
-    const entries = names.includes(undefined)
+  function whereToRevoke(machine: string, names: readonly string[]) {
+    const entries = names.includes('')
       ? `${BRAND.name}. It may stand there as Inbox, or under the name of the link it was connected with, such as t3 pair.`
       : `every entry that says ${[...new Set(names)].join(' or ')}.`;
     return `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${machine} and revoke ${entries}`;
@@ -664,7 +675,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const disconnected = (disconnectOf.get(disconnectKey(id)) ?? 0) > began || (auto && (sessions.removed(id) || placeholderRemoved()));
       if (!disconnected && askerStillIn()) return;
       const why = !disconnected ? SIGNED_OUT_UNSAVED : own ? 'This device was disconnected.' : 'That machine was disconnected.';
-      throw new HostError(session && !own ? `${why} ${whereToRevoke(info?.label ?? 'that machine', [session.name])}` : why, 409);
+      throw new HostError(session && !own ? `${why} ${whereToRevoke(info?.label ?? 'that machine', Object.keys(namesInT3([session])))}` : why, 409);
     };
     // Only T3's answer names the session it made, so a disconnect stops this before it begins and not in between.
     const trade = (at: Target, code: string, scopes: readonly string[], theirs?: boolean) => {
@@ -724,7 +735,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     };
     const replies = (session: AuthSession) => session.scopes.includes('orchestration:operate');
     const better = found.session && !replies(found.session) && current?.status === 'online' && current.canReply ? current.session() : null;
-    const session = better ?? found.session;
+    // T3 on another machine keeps the session this one takes the place of until it is over, and a disconnect names both.
+    const earlier = id === config.t3EnvironmentId ? {} : namesInT3(current?.sessions() ?? []);
+    const session = better ?? (found.session && { ...found.session, earlier });
     const others = (prior?.routes ?? []).filter((r) => r.kind !== kind);
     const share = session && !better ? others.filter((r) => r.mode === 'rpc' && r.kind !== 'local') : [];
     const routes = [...others.map((r) => share.includes(r) && r.health === 'unauthorized' ? { ...r, health: 'unknown' as const } : r), route]
@@ -1004,7 +1017,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       aggregate.remove(id);
       offerMachines();
       publish(id);
-      const names = alive.map((session) => session.name);
+      const names = Object.keys(namesInT3(alive));
       if (!here) {
         if (cutOff) names.push(clientName());
         return { disconnected: true, note: names.length ? whereToRevoke(name, names) : null };

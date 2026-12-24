@@ -1583,15 +1583,21 @@ describe('A machine that the person disconnects', () => {
     await settle();
   });
 
-  it('says which names an entry from an earlier version can have', async () => {
+  it.each(['alone', 'beside a newer one', 'and none once T3 ended it'])('says which names an entry from an earlier version can have, %s', async (when) => {
     const d = await desk();
     const studio = await d.link('studio', [TAILSCALE]);
-    stored(d.dbPath, studio, ['orchestration:read', 'orchestration:operate']);
+    studio.auth.expiresAt = Date.now() + 3600_000;
+    stored(d.dbPath, studio, when === 'alone' ? ['orchestration:read', 'orchestration:operate'] : ['orchestration:read']);
     const dusk = await d.open();
+    if (when !== 'alone') {
+      await dusk.until('studio', 'read_only');
+      await dusk.press('studio');
+    }
     await dusk.until('studio', 'connected');
-    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(
-      `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on My studio and revoke ${BRAND.name}. ` +
-      'It may stand there as Inbox, or under the name of the link it was connected with, such as t3 pair.');
+    if (when === 'and none once T3 ended it') later(2 * 3600_000);
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(when === 'and none once T3 ended it' ? revokeOn('My studio')
+      : `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on My studio and revoke ${BRAND.name}. ` +
+        'It may stand there as Inbox, or under the name of the link it was connected with, such as t3 pair.');
   });
 
   it('gets no code when a press on it was still asking for one', async () => {

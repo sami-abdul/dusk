@@ -47,6 +47,8 @@ export const authSession = z.object({
   token, expiresAt: z.number(), scopes: z.array(z.string()),
   /** What T3 lists it by, for the day a person has to find it there. This computer can have another name by then. An earlier version kept none. */
   name: z.string().optional(),
+  /** The same of those it took the place of on another machine, with the time T3 ends the last one of each name. */
+  earlier: z.record(z.string(), z.number()).optional(),
 });
 export type AuthSession = z.infer<typeof authSession>;
 export const ticket = z.object({ ticket: token });
