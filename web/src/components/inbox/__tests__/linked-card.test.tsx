@@ -644,7 +644,7 @@ describe('an answer to the card of a paired machine', () => {
 
   it('names the plan its thread runs on, and sets another in the T3 of its machine', async () => {
     const plan = (providerId: string, label: string, more: object = {}) => ({ providerId, provider: 'codex', label, status: 'ok',
-      models: [{ id: 'gpt-5.6', options: [{ id: 'reasoningEffort', label: 'Effort', choices: ['low', 'high'] }] }], ...more });
+      models: [{ id: 'gpt-5.6', options: [{ id: 'reasoningEffort', label: 'Effort', choices: [{ value: 'low', label: 'Low' }, { value: 'high', label: 'High' }] }] }], ...more });
     const talk = read;
     const asked: string[] = [];
     read = (url) => {
@@ -680,6 +680,8 @@ describe('an answer to the card of a paired machine', () => {
     answer = () => json({ ok: true, snapshot: snapshotOf([card]) });
     await act(async () => list().onSelect({ providerId: 'home', model: 'gpt-5.6', effort: 'low', effortOptionId: 'reasoningEffort' }));
     await settle();
+    // By the names in the list, where this model has none but its ID.
+    expect(told.mock.calls[0][0]).toBe('Model set to Home, gpt-5.6, Low');
     await call(told.mock.calls[0][1]!.action!.onAction);
     expect(sent).toEqual([['home', 'low'], ['shop', 'high']].map(([provider, reasoningEffort]) => ({
       to: '/api/threads/@studio/colours/configure', body: expect.objectContaining({ provider, model: 'gpt-5.6', options: { reasoningEffort } }),

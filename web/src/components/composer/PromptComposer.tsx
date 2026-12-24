@@ -6,6 +6,7 @@ import { ComposerEdgeBanners } from '@/components/composer/ComposerEdgeBanners';
 import {
   buildFallbackProviderCatalog,
   ModelEffortPicker,
+  pickedWords,
   resolveWorkstreamEffort,
 } from '@/components/composer/ModelEffortPicker';
 import { Menu, MenuContent } from '@/components/Menu';
@@ -428,8 +429,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         });
         onSnapshot(res.snapshot);
         setPickerOpen(false);
-        const label = sel.effort ? `${sel.model} (${sel.effort})` : sel.model;
-        cardToast.success(`Model set to ${label}`, {
+        cardToast.success(`Model set to ${pickedWords(catalogEntries, sel)}`, {
           ...toastLink,
           description: 'Applies from the next turn.',
           action: prevModel
@@ -458,7 +458,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         setSavingModel(false);
       }
     },
-    [workstream, resolvedWorkstreamEffort, savingModel, onSnapshot, toastLink]
+    [workstream, resolvedWorkstreamEffort, savingModel, catalogEntries, onSnapshot, toastLink]
   );
 
   const currentLane = workstream && workstream.lane !== 'unknown' ? workstream.lane : null;

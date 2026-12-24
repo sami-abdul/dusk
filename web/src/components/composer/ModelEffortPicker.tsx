@@ -297,6 +297,14 @@ export function reconcileSelectionWithCatalog(
   };
 }
 
+/** What was picked, by the names in the list: "Codex Home, GPT-5.6 Mini, Medium". */
+export function pickedWords(entries: ProviderCatalogEntry[], { providerId, model, effort }: ModelEffortSelection): string {
+  const plan = entries.find((entry) => entry.providerId === providerId);
+  const listed = plan?.models.find(({ id }) => id === model);
+  const choice = effort && (extractEffortOption(listed)?.choices.find(({ value }) => value === effort)?.label ?? normalizeEffortLabel(effort));
+  return [plan?.label ?? providerId, listed?.label ?? model, choice].filter(Boolean).join(', ');
+}
+
 /** Filters models in the middle pane by id, label, or description. */
 export function filterCatalogModels(
   models: ProviderCatalogModel[],

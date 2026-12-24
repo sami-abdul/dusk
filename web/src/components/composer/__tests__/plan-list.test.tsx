@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FluidProvider } from '@/lib/fluid-provider';
-import { ModelEffortPicker, shortPlanName, type ModelEffortPickerProps } from '@/components/composer/ModelEffortPicker';
+import { ModelEffortPicker, pickedWords, shortPlanName, type ModelEffortPickerProps } from '@/components/composer/ModelEffortPicker';
 import { usePlanRooms } from '@/components/composer/usePlanRooms';
 import { planWith } from '@/components/onboarding/__tests__/fixtures';
 import { call, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
@@ -52,6 +52,14 @@ describe('the list of plans', () => {
     const entries = [{ ...plans[0], models: [{ id: 'new', label: 'New', options: [{ id: 'effort', label: 'Effort', choices }] }] }];
     const shows = (model: string) => show({ mode: 'inline', entries, model }).includes('data-picker-effort-choice');
     expect([shows('new'), shows('last-year')]).toEqual([true, false]);
+  });
+
+  it('says what was picked by its names, and by the ID where it has none', () => {
+    const choices = [{ value: 'xhigh', label: 'Extra high' }];
+    const entries = [{ ...plans[0], models: [{ id: 'new', label: 'New', options: [{ id: 'effort', label: 'Effort', choices }] }] }];
+    const says = (providerId: string, model: string, effort: string | null) => pickedWords(entries, { providerId, model, effort });
+    expect([says('claude_work', 'new', 'xhigh'), says('claude_work', 'last-year', 'high'), says('gone', 'new', null)])
+      .toEqual(['Studio Claude, New, Extra high', 'Studio Claude, last-year, High', 'gone, new']);
   });
 });
 
