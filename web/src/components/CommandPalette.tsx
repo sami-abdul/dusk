@@ -1,4 +1,4 @@
-import { isPutAway, THREAD_STATES } from '@dusk/shared';
+import { getActionableHealthSummary, isPutAway, THREAD_STATES } from '@dusk/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { Kbd } from '@/components/FluidLabel';
+import { healthEntries } from '@/components/health/health-words';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
@@ -356,22 +357,20 @@ export function CommandPalette({
       }
     }
 
-    const health: PaletteResult[] = [];
-    for (const h of snapshot.health.filter((x) => x.state !== 'ok')) {
-      if (!q || `${h.name} ${h.summary}`.toLowerCase().includes(q)) {
-        health.push({
-          id: h.id,
-          group: 'Health',
-          label: h.name,
-          sublabel: h.summary,
-          icon: Server,
-          onSelect: () => {
-            onNavigate('health');
-            onClose();
-          },
-        });
-      }
-    }
+    // What Health lists at its top, in the same words, so Enter leads to it.
+    const health = healthEntries(getActionableHealthSummary(snapshot))
+      .filter(({ title, line }) => !q || `${title} ${line}`.toLowerCase().includes(q))
+      .map(({ id, title, line }): PaletteResult => ({
+        id,
+        group: 'Health',
+        label: title,
+        sublabel: line,
+        icon: Server,
+        onSelect: () => {
+          onNavigate('health');
+          onClose();
+        },
+      }));
 
     // What waits comes first and what is over comes last. Cards in Later and Closed show once words are typed.
     const later = q ? cardsThatAre('snoozed') : [];

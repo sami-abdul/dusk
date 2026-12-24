@@ -1,7 +1,9 @@
 import { act, Children, isValidElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getActionableHealthSummary } from '@dusk/shared';
 import { CommandPalette } from '@/components/CommandPalette';
+import { healthEntries } from '@/components/health/health-words';
 import { cardOfThread, cardText } from '@/lib/card-search';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
@@ -32,7 +34,7 @@ async function open(projects: DashboardSnapshot['projects'], threads: string[] =
   const snapshot = {
     workspaces: [{ id: 'work', label: 'Work' }],
     workstreams: threads.map((title) => ({ id: title, title, workspace: 'work' })),
-    projects, cards: [], comms: [], health: [], trackers: [], recentAudit: [], ...more,
+    projects, cards: [], comms: [], health: [], subscriptions: [], trackers: [], recentAudit: [], ...more,
   } as unknown as DashboardSnapshot;
   function Harness() {
     tree = CommandPalette({
@@ -177,6 +179,16 @@ describe('the command palette', () => {
     await open([], [], { workstreams: [thread, { ...thread, id: 'away', stale: true }] as unknown as DashboardSnapshot['workstreams'] });
     await typeWords('tax');
     expect([shown().w.sublabel, shown().away.sublabel]).toEqual(['Studio · Waiting on others · 2h ago', 'Studio · Out of date · 2h ago']);
+  });
+
+  it('names what needs a look as Health does at its top, and nothing else of Health', async () => {
+    const check = { category: 'connector', state: 'broken', name: 'Linear Tracker', summary: 'request failed: 500', detail: null, lastCheckedAt: '2026-12-24T09:00:00.000Z' };
+    const health = [{ ...check, id: 'connector:linear' }, { ...check, id: 'host:disk', category: 'host', state: 'degraded', name: 'Linear disk' }];
+    await open([], [], { health: health as unknown as DashboardSnapshot['health'] });
+    await typeWords('linear');
+    const [entry] = healthEntries(getActionableHealthSummary({ health, subscriptions: [] } as unknown as DashboardSnapshot));
+    expect(Object.values(shown()).filter(({ group }) => group === 'Health').map(({ label, sublabel }) => [label, sublabel])).toEqual([[entry.title, entry.line]]);
+    expect(entry.line).not.toContain('500');
   });
 
   it('opens the first hit with Enter, but not with the Enter that ends a word in an input method', async () => {
