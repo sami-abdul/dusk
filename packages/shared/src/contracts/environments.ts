@@ -303,7 +303,7 @@ export interface EnvironmentSource {
   environmentName: string;
   environmentKind: MachineKind;
   activeRoute: RouteKind | null;
-  /** The environment is unreachable, so the card may be out of date and takes no reply. */
+  /** The environment is unreachable, so the card may be out of date. A reply waits in the browser until it is back. */
   stale: boolean;
   linkOut: LinkOutTarget;
   /** This computer's own T3, so the files an agent names are on this computer. */
