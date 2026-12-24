@@ -1675,30 +1675,34 @@ interface WrittenAt {
 const isoOf = (ms: number): string | null => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 
 /**
- * A clock without a zone is the person's own. `wall` is that clock written as if it were UTC. Earlier
- * versions took it for Pakistan's, and keys still do, so they stay when the person's zone changes.
+ * A clock without a zone is the person's own. `wall` is that clock written as if it were UTC, and
+ * `earlier` the moment earlier versions took it for, which stays the time in keys.
  */
-function onPersonClock(wall: number): WrittenAt {
+function onPersonClock(wall: number, earlier: number): WrittenAt {
   const sentAt = isoOf(momentOf(wall));
-  const keyAt = isoOf(wall - 5 * 3600_000);
+  const keyAt = isoOf(earlier);
   return keyAt === null || keyAt === sentAt ? { sentAt } : { sentAt, keyAt };
 }
 
 function parseWaTimestamp(rawTs: string): WrittenAt {
   const m = rawTs.trim().match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?::(\d{2}))?(?:\s+([+-]\d{2}:\d{2}))?$/);
   if (!m) return { sentAt: null };
-  const wall = `${m[1]}T${m[2]}:${m[3] ?? '00'}`;
-  return m[4] ? { sentAt: isoOf(Date.parse(wall + m[4])) } : onPersonClock(Date.parse(`${wall}Z`));
+  const clock = `${m[1]}T${m[2]}:${m[3] ?? '00'}`;
+  return m[4]
+    ? { sentAt: isoOf(Date.parse(clock + m[4])) }
+    : onPersonClock(Date.parse(`${clock}Z`), Date.parse(`${clock}+05:00`));
 }
 
 /** A clock with an offset or a word behind it, such as `10:22 +0500` or `10:22 am UTC`. */
 const NAMES_ZONE_RE = /\d:\d\d(?::\d\d(?:\.\d+)?)?(?:\s*[ap]m\b)?\s*(?![ap]m\b)(?:[a-z]|[+-]\d)/i;
 
 function parseMailTime(text: string): WrittenAt {
-  if (NAMES_ZONE_RE.test(text)) return { sentAt: isoOf(Date.parse(text)) };
-  // A day alone always counted from midnight on UTC, which is five o'clock on the clock of the keys.
-  if (/^\d{4}-\d\d-\d\d$/.test(text)) return onPersonClock(Date.parse(`${text}T05:00Z`));
-  return onPersonClock(Date.parse(`${text} UTC`) || Date.parse(`${text}Z`));
+  // This takes a clock without a zone for the server's own, and a day alone for midnight on UTC.
+  const read = Date.parse(text);
+  if (NAMES_ZONE_RE.test(text)) return { sentAt: isoOf(read) };
+  // That midnight was five in the morning where Dusk was made. It stays that, on the day the mail names.
+  if (/^\d{4}-\d\d-\d\d$/.test(text)) return onPersonClock(Date.parse(`${text}T05:00Z`), read);
+  return onPersonClock(Date.parse(`${text} UTC`) || Date.parse(`${text}Z`), read);
 }
 
 const MAX_COMMS_MSG_CHARS = 4000;

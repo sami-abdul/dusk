@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { clipLine, commsDisplayName } from '@dusk/shared/comms-people';
 import { ownWords, teamBesides, teamOrMachine } from '../collectors/comms.js';
 import type { Store } from '../db.js';
-import { serverTimeZone } from '../onboarding/quiet-hours.js';
+import { EARLIER_QUIET_ZONE } from '../onboarding/quiet-hours.js';
 import { personOffsetMs, personTimeZone } from '../person-time.js';
 import {
   arrayOf, INTERRUPTED, objectSchema, prompt, stringSchema, withoutLinksAndKeys, type LlmResult, type SendCheck,
@@ -90,7 +90,8 @@ function coveredBy({ person, own }: PersonDetails, calls: readonly StoredRow[], 
   if ([...own, ...calls].some(({ row, lastContact }) => !mayLook.has(row.itemId) && lastContact > newest)) return null;
   const isGroup = person.kind === 'group';
   // Days are counted where the person is, so in another zone the same messages are another question.
-  const zone = personTimeZone() === serverTimeZone() ? [] : [personTimeZone()];
+  // In the zone of earlier builds they were counted before, and those summaries stay.
+  const zone = personTimeZone() === EARLIER_QUIET_ZONE ? [] : [personTimeZone()];
   return { state: createHash('sha256').update(JSON.stringify([VERSION, isGroup, seen, ...zone])).digest('hex'), isGroup, chats };
 }
 

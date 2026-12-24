@@ -11,7 +11,6 @@ import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
-import { serverTimeZone } from '../onboarding/quiet-hours.js';
 import { setPersonTimeZone } from '../person-time.js';
 import * as llm from '../services/automation-llm.js';
 import { AutomationService } from '../services/automation.js';
@@ -190,11 +189,12 @@ describe('what goes to a plan', () => {
 
   it('goes there again when the person saves another zone, because the days are others', async () => {
     agree();
-    setPersonTimeZone(serverTimeZone());
+    setPersonTimeZone('Europe/Berlin');
     const asked = plan();
     chat('Dana Reyes', PRICE);
     await summarize();
-    setPersonTimeZone(null);
+    // Their computer travels, and they still count in their own zone.
+    vi.stubEnv('TZ', 'Asia/Tokyo');
     await summarize();
     expect(asked).toHaveLength(1);
     setPersonTimeZone('Pacific/Auckland');
