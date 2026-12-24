@@ -969,7 +969,7 @@ export function App() {
         >
         {isDesktop ? (
           /* Fog sidebar: brand, search, the four destinations, the workspace, utilities */
-          <aside aria-label="Sidebar" data-sidebar inert={barsCovered || undefined} className="flex w-[236px] shrink-0 flex-col px-2.5 pt-[max(12px,env(safe-area-inset-top))] pb-[max(10px,env(safe-area-inset-bottom))]">
+          <aside aria-label="Sidebar" data-sidebar inert={barsCovered || undefined} className="flex w-[236px] shrink-0 flex-col px-2.5 pt-[max(12px,var(--edge-top,env(safe-area-inset-top)))] pb-[max(10px,env(safe-area-inset-bottom))]">
             <div className="flex h-8 shrink-0 items-center px-1.5">{brand}</div>
 
             {!authRequired && (
@@ -1063,7 +1063,7 @@ export function App() {
           </aside>
         ) : (
           /* Phone: a slim top bar, the workspace switch under it, the tab bar at the foot */
-          <header data-topbar inert={barsCovered || undefined} className="shrink-0 px-2.5 pt-[max(8px,env(safe-area-inset-top))] pb-1.5">
+          <header data-topbar inert={barsCovered || undefined} className="shrink-0 px-2.5 pt-[max(8px,var(--edge-top,env(safe-area-inset-top)))] pb-1.5">
             <div className="flex min-h-8 items-center justify-between gap-2 px-1">
               {brand}
               <span className="flex shrink-0 items-center gap-0.5">
@@ -1090,7 +1090,7 @@ export function App() {
         )}
 
         {/* The inset workspace: one rounded card the views live in */}
-        <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${isDesktop ? 'pt-[max(8px,env(safe-area-inset-top))] pr-2 pb-[max(8px,env(safe-area-inset-bottom))]' : 'px-2'}`}>
+        <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${isDesktop ? 'pt-[max(8px,var(--edge-top,env(safe-area-inset-top)))] pr-2 pb-[max(8px,env(safe-area-inset-bottom))]' : cn('px-2', authRequired && 'pb-[env(safe-area-inset-bottom)]')}`}>
           <main className="ha-workspace" data-workspace-surface>
             <HealthStrip
               snapshot={snapshot}

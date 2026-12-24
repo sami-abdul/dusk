@@ -1251,7 +1251,7 @@ export function NewWorkstreamModal({
           exit={{ opacity: 0, transition: spring.fast.exit }}
           transition={spring.fast}
           onClick={handleClose}
-          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/30 p-3 pb-[max(12px,env(safe-area-inset-bottom))] backdrop-blur-[2px] sm:p-4"
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/30 [--gap:12px] pt-[max(var(--gap),var(--edge-top,env(safe-area-inset-top)))] pr-[max(var(--gap),env(safe-area-inset-right))] pb-[max(var(--gap),env(safe-area-inset-bottom))] pl-[max(var(--gap),env(safe-area-inset-left))] backdrop-blur-[2px] sm:[--gap:16px]"
         >
           <motion.div
             ref={dialogRef}
