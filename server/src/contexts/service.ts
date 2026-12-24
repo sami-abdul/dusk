@@ -170,6 +170,15 @@ export class ContextService {
     return this.store.getCardById(card.id)!;
   }
 
+  /**
+   * The group in which the person sees a card. One of due tasks of several groups stands in none, and they see it under
+   * the group of each task that is shown, so the first of those counts for it.
+   */
+  groupSeen(card: InboxCard): string | null {
+    const { shown } = tasksOn(card, this.hiddenGroups());
+    return card.groupId ?? shown.map((id) => card.taskGroups?.[id]).find(Boolean) ?? null;
+  }
+
   /** The groups in the order of the page, each with the workspaces of the settings file it is made of. */
   private groups() {
     const contexts = new Map(listContexts(this.config.workspaces).map((context) => [context.id, context]));

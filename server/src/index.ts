@@ -3472,7 +3472,7 @@ export async function createApp(opts?: {
       const rule = store.addRule({
         ruleType: 'suppress',
         workspace: card.workspace,
-        groupId: card.groupId,
+        groupId: contexts.groupSeen(card),
         matchField: body.rememberRule.matchField,
         matchValue: body.rememberRule.matchValue,
         priorityOverride: null,

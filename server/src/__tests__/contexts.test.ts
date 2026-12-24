@@ -517,12 +517,25 @@ describe('a card that counts due tasks of a shown and of a hidden group', () => 
     'with others': (id: string) => ({ url: '/api/cards/batch-status', payload: { ids: [id], status: 'done' } }),
   };
 
-  it.each(['alone', 'with others'] as const)('stays closed when the person closed it %s, until that group is shown', async (how) => {
-    // The list has these tasks in another group than the settings file, which files them all under Alpha.
+  // The list has the tasks of the shop in another group than the settings file, which files them all under Alpha.
+  beforeEach(() => {
     vi.spyOn(FoundWorkstreams.prototype, 'filing').mockReturnValue({
       version: 99, groups: [{ id: 'alpha', name: 'Alpha', hidden: false }, { id: 'Studio', name: 'Studio', hidden: false }], went: {},
       groupOf: () => null, groupOfPlace: (place) => (place.kind === 'task' && place.key.startsWith('SHOP') ? 'Studio' : null),
     });
+  });
+
+  it('makes a rule that Settings lists, also when the group of its workspace is the hidden one', async () => {
+    await setHidden('alpha', true);
+    sources.trackers = [tracker('APP-1', 'alpha'), tracker('SHOP-1', 'alpha')];
+    const [card] = (await server.sync.syncNow()).cards;
+    expect(card).toMatchObject({ kind: 'tracker_triage', title: '1 tracker item due (1 overdue)' });
+    const rememberRule = { matchField: 'sender', matchValue: card.sender, reason: 'No due tasks' };
+    const hidden = await server.app.inject({ method: 'POST', url: `/api/cards/${card.id}/status`, payload: { status: 'hidden', rememberRule } });
+    expect(hidden.json().snapshot.rules).toMatchObject([{ reason: 'No due tasks', groupId: 'Studio' }]);
+  });
+
+  it.each(['alone', 'with others'] as const)('stays closed when the person closed it %s, until that group is shown', async (how) => {
     const due = ({ cards }: DashboardSnapshot) => cards.filter(({ kind }) => kind === 'tracker_triage').map(({ status, title }) => [status, title]);
     const read = async (...items: TrackerItem[]) => {
       sources.trackers = items;
