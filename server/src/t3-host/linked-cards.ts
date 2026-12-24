@@ -472,9 +472,11 @@ const wasAnswered = (card: InboxCard) => Boolean(questionOf(card)?.told?.length)
 /**
  * Whether T3 asked for something new under the ID of what a closed card shows, since that card closed. The clock here
  * alone does not say so: a machine that was taken out of Connections and is back brings an ask that a person had put away.
+ * Such an ask has no card noted yet. A sign-in never comes again under its ID, whatever time T3's list gives it.
  */
-const isNewUnderItsId = (ask: StoredAsk, card: InboxCard) => ask.kind === 'request' && card.status === 'done' && ask.cardId === card.id &&
-  card.resolvedAt !== null && time(ask.createdAt) >= time(card.resolvedAt) && time(ask.askAt) > time(card.askCreatedAt);
+const isNewUnderItsId = (ask: StoredAsk, card: InboxCard) => ask.kind === 'request' && ask.content.signIn === undefined &&
+  card.status === 'done' && (ask.cardId === null || ask.cardId === card.id) && card.resolvedAt !== null &&
+  time(ask.createdAt) >= time(card.resolvedAt) && time(ask.askAt) > time(card.askCreatedAt);
 
 /** Whether T3 waits once more on a question or an approval of this card: after an answer, or since the card was closed. */
 const isAskedAnew = (ask: StoredAsk, card: InboxCard) =>

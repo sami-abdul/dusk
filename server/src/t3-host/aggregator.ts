@@ -262,6 +262,9 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const older = sequence < said.requests || Boolean(named && !pending);
   const requests = pending || older ? new Map(existing?.requests) : new Map<string, Pending>();
   const requestsKnown = pending || older ? Boolean(existing?.requestsKnown && (!pending || requests.has(pending.id))) : true;
+  // The words of a form are not those of a later one under its ID. The thread itself brings them.
+  const before = pending && existing?.requests.get(pending.id);
+  if (pending && before && !pending.userOnly && time(pending.createdAt) > time(before.createdAt)) existing?.questions.delete(pending.id);
   if (pending) requests.set(pending.id, pending);
   if (pending && existing?.finished.delete(pending.id)) existing.again.add(pending.id);
   const evidence = existing?.evidence ?? emptyEvidence(row.id);
@@ -371,9 +374,6 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     for (const { id, pendingRuntimeRequest: named } of event.threads) {
       const known = host.threads.get(id);
       if (named && known?.finished.delete(named.id)) known.again.add(named.id);
-      // Nor are the words of a form those of a later one under its ID. The read that follows the list brings them.
-      const before = named && known?.requests.get(named.id);
-      if (named && before && !named.userOnly && time(named.createdAt) > time(before.createdAt)) known?.questions.delete(named.id);
       // A sign-in can have ended meanwhile, and the list never says so of one while the thread waits for something else.
       known?.readSignIns.clear();
     }
@@ -426,7 +426,9 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       if (request.status !== 'pending') close(state, request);
       else if (!isOver(state, request)) waitFor(state, request);
     }
-    for (const item of projection.turnItems ?? []) if ('requestId' in item) hear(state, item);
+    // The words that came with an earlier form are not those of the later one either.
+    const passed = new Set(projection.runtimeRequests.filter(isBefore).map((r) => r.id));
+    for (const item of projection.turnItems ?? []) if ('requestId' in item && !passed.has(item.requestId)) hear(state, item);
     // When a run started does not change, so even a late read says it. Nor does a run come back once it was taken back.
     const older = late || (event.sequence ?? Infinity) < said.run;
     noteRuns(state, projection.runs, older);

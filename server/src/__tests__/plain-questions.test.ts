@@ -551,6 +551,19 @@ describe('A question an agent asks in plain words', () => {
       expect(d.store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['approval']);
     });
 
+    it('also when T3 asked for it while its machine was taken out of Connections', () => {
+      const before = byHand();
+      arrives(before, first, 4);
+      byPerson(before, 'done');
+      before.machines.remove('studio');
+      const d = byHand(before.store);
+      arrives(d, again, 9);
+      d.machines.check();
+      expect(d.asks()).toEqual({ 'shop/approval': 'open', 'shop/shop-1-1': 'behind_another_ask' });
+      expect(d.store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['approval']);
+      expect(d.told.length).toBe(1);
+    });
+
     it('whatever a read from before it says of the first one', () => {
       const d = byHand();
       arrives(d, first, 4);
@@ -596,6 +609,9 @@ describe('A question an agent asks in plain words', () => {
         expect([isOff, said().filter((body) => body.includes('Which colour?'))]).toEqual([isOff, []]);
         d.read(shop, [later], [words('Which font?')]);
         expect([isOff, said()]).toEqual([isOff, [expect.stringContaining('Which font?')]]);
+        // A read from before the later one brings the words of the first one again.
+        d.read(shop, [FORM], [words('Which colour?')]);
+        expect([isOff, said()]).toEqual([isOff, [expect.stringContaining('Which font?')]]);
       }
     });
   });
@@ -606,7 +622,7 @@ describe('A question an agent asks in plain words', () => {
       pendingRuntimeRequest: { id: 'key', kind: 'user_input', userOnly: true, blocking: true, createdAt: at(minute) } });
     for (const isPutAway of [true, false]) {
       const { store, list, row, read, machines, asks, told } = byHand();
-      const signIn = (state: string, endedAt: string | null = null) => machines.update('studio', { type: 'sign-in.updated', threadId: 'page', item: {
+      const signIn = (state: string, endedAt: string | null = null, to = machines) => to.update('studio', { type: 'sign-in.updated', threadId: 'page', item: {
         id: 'key', kind: 'secret', label: 'Shop', words: { reason: 'To read the orders.', url: null, code: null, fields: [], isWhole: true }, askedAt: at(4), state, endedAt, runId: 'run:page:2',
       } } as never);
       list(names(4));
@@ -622,6 +638,15 @@ describe('A question an agent asks in plain words', () => {
       const { length } = told;
       row(names(6));
       expect([isPutAway, store.listCards('open').map((card) => linkedSource(card)!.askId), told.length - length]).toEqual([isPutAway, ['page-1-1'], 0]);
+      if (!isPutAway) continue;
+      // Nor does it hold the question back when its machine was taken out of Connections and is back.
+      machines.remove('studio');
+      const back = byHand(store);
+      back.list(names(7));
+      back.read(page);
+      signIn('pending', null, back.machines);
+      back.machines.check();
+      expect(store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['page-1-1']);
     }
   });
 
