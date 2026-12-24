@@ -308,7 +308,8 @@ export default async function run(report, { repo, out, home, temp }) {
     return `$ ${command}\n${said(answer)}\n${runsHere(place)}`;
   }, { needs: ready });
 
-  const startOver = 'Start over with an empty inbox, and take the old one back';
+  const startOver = 'Start over with an empty inbox';
+  let undo;
   await report.point(startOver, async () => {
     const command = leaving('start-over.sh');
     const answer = await agree(terminal, command);
@@ -316,14 +317,18 @@ export default async function run(report, { repo, out, home, temp }) {
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
     await page.locator('[data-onboarding]').waitFor({ timeout: 20_000 });
     await shot('8-started-over');
-    const undo = /run: (sh \S*scripts\/start-over\.sh --with \S+)/.exec(answer.output)?.[1];
+    undo = /run: (sh \S*scripts\/start-over\.sh --with \S+)/.exec(answer.output)?.[1];
     check(undo, `It does not say how to take the old inbox back.\n${said(answer)}`);
+    return `$ ${command}\n${said(answer)}`;
+  }, { needs: ready });
+
+  await report.point('Take the old inbox back', async () => {
     const again = await agree(terminal, undo);
     check(again.status === 0, `$ ${undo}\n${said(again)}`);
     await holdsStill(last, again);
     await opens('9-took-it-back');
-    return `$ ${command}\n${said(answer)}\n$ ${undo}\n${said(again)}`;
-  }, { needs: ready });
+    return `$ ${undo}\n${said(again)}`;
+  }, { needs: startOver });
 
   const removed = 'Remove it, and keep what is mine';
   let kept;
@@ -403,6 +408,7 @@ export default async function run(report, { repo, out, home, temp }) {
       check(answer.status === 0, said(answer));
       check((await build()) === was, `Another version runs.\n${said(answer)}`);
       await holdsStill(held, answer);
+      await opens(`${name}-went-back`);
       return `${said(answer)}\n${runsHere(place)}`;
     }, { needs: renewed });
   };
