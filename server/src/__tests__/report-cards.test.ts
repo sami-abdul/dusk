@@ -402,7 +402,7 @@ describe('only on a linked machine', { timeout: 60_000 }, () => {
     expect(side.sent()).toEqual([]);
     expect(only()).toMatchObject({ id: card.id, items: [{ ask: DAY_AGAIN }, { ask: LIST }] });
     await decides(only(), DAY_AGAIN, 'Tuesday.');
-    expect(side.sent()).toEqual([`[Re: ${DAY_AGAIN}]\n\n1. Override: Tuesday.`]);
+    expect(side.sent()).toEqual([`[Re: ${DAY_AGAIN}]\n\n1. Answer: Tuesday.`]);
   });
 
   it('takes an answer in words, but no plain yes, once the agent said more than T3 shows while the machine was away', async () => {
