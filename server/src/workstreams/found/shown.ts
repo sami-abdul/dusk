@@ -1,8 +1,8 @@
 import { WORK_PLACE_KINDS, WORKSTREAM_STANDINGS } from '@dusk/shared/types';
 import type { FoundTask, FoundWorkstream, FoundWorkstreamDetail, WorkPlace } from '../../types.js';
 import { placeKey } from './kept.js';
-import type { FoundList, Listed } from './look.js';
-import type { Share } from './shares.js';
+import type { FoundList, Listed, ListedWorkstream } from './look.js';
+import type { PlaceShare, Share } from './shares.js';
 import { standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
 
 /** What the page shows of the list: how each row stands now, where it lives and what is in it. */
@@ -17,10 +17,12 @@ function asksOf({ one, share }: Listed, asks: readonly OpenAsk[]): OpenAsk[] {
   return asks.filter(({ ref }) => refs.has(ref));
 }
 
+/** The ID of a place on the page. Two workstreams can each have picked tasks of one project. */
+export const placeIdOf = (share: PlaceShare, { id }: Pick<ListedWorkstream, 'id'>) => (share.part?.by === 'chosen' ? `${placeKey(share)}:${id}` : placeKey(share));
+
 function placesOf({ one }: Listed, list: FoundList | null, rows: readonly Listed[]): WorkPlace[] {
   return one.places.flatMap((share): WorkPlace[] => {
-    // Two can each have picked tasks of one project.
-    const id = share.part?.by === 'chosen' ? `${placeKey(share)}:${one.id}` : placeKey(share);
+    const id = placeIdOf(share, one);
     const place = list?.work.places.get(share.id);
     const before = one.shown?.places.find((known) => known.id === id);
     const isShared = rows.some((other) => other.one !== one && other.one.places.some((known) => known.id === share.id));
@@ -34,15 +36,13 @@ const known = new WeakMap<Listed, { at: string; shown: FoundWorkstream }>();
 
 function showRow(row: Listed, list: FoundList | null, rows: readonly Listed[], asks: readonly OpenAsk[], now: Now): FoundWorkstream {
   const { one, share } = row;
+  const said = { id: one.id, groupId: one.group, name: one.name, namedBy: one.namedBy, context: one.context, pinned: one.pinned, backSince: one.backSince };
   // Until the first look after a start it is as it was last on the screen.
-  if (!share) return one.shown!;
+  if (!share) return { ...one.shown!, ...said };
   const at = JSON.stringify([now.today, Math.floor(now.now / HOUR), asks]);
   const before = known.get(row);
   if (before?.at === at) return before.shown;
-  const shown: FoundWorkstream = {
-    id: one.id, groupId: one.group, name: one.name, namedBy: one.namedBy, about: null, context: null, pinned: false, backSince: null,
-    ...standingOf(share, asks, now), places: placesOf(row, list, rows),
-  };
+  const shown: FoundWorkstream = { ...said, about: null, ...standingOf(share, asks, now), places: placesOf(row, list, rows) };
   known.set(row, { at, shown });
   return shown;
 }

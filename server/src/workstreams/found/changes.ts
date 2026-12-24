@@ -1,0 +1,67 @@
+import { isTracker, keysOf, placeKey, type Given, type KeptWorkstream, type Things } from './kept.js';
+import type { Listed } from './look.js';
+import type { PlaceShare } from './shares.js';
+
+/*
+ * What each press of the person's makes of what is kept. Nothing here looks at the work: the list is made again after it,
+ * and lays all of this over the rows that were found.
+ */
+
+type Kept = readonly KeptWorkstream[];
+
+/** One with more of the person's words. What is undefined or empty is taken back. */
+export function say(one: KeptWorkstream, more: { [K in keyof Given]?: Given[K] | null }): KeptWorkstream {
+  const { given, ...found } = one;
+  const said = Object.fromEntries(Object.entries({ ...given, ...more }).filter(([, value]) => value));
+  return Object.keys(said).length ? { ...found, given: said } : found;
+}
+export const sayOf = (kept: Kept, id: string, more: Parameters<typeof say>[1]): Kept => kept.map((one) => (one.id === id ? say(one, more) : one));
+
+/** What one has alone: its threads, all of a project or its part of one, and the repositories where nobody else in the list works. */
+function ownOf({ one }: Listed, rows: readonly Listed[], kept: Kept): Things {
+  // What came to it with another one stays that one's, so that it can go back there.
+  const others = new Set(kept.filter(({ id, given }) => id !== one.id && given?.dismissed?.why !== 'wrong').flatMap(({ given }) => [...(given?.own ? keysOf(given.own) : []), ...(given?.brought ?? []).map(placeKey)]));
+  const isShared = ({ id }: PlaceShare) => rows.some((other) => other.one !== one && other.one.places.some((place) => place.id === id));
+  return {
+    threads: one.threads.filter((ref) => !others.has(ref)),
+    places: one.places.filter((place) => place.part?.by !== 'chosen' && !others.has(placeKey(place)) && (isTracker(place) || (place.main && !isShared(place)))),
+  };
+}
+
+/** Takes one out of the list. `of` is what it is a duplicate of. */
+export function dismissed(kept: Kept, rows: readonly Listed[], id: string, { why, of, group }: Pick<NonNullable<Given['dismissed']>, 'why' | 'of' | 'group'>): Kept {
+  const row = rows.find(({ one }) => one.id === id)!;
+  const now = Date.now();
+  // The clocks of the person's machines differ.
+  const until = (row.share?.threads ?? []).reduce((latest, { wroteAt, madeAt }) => Math.max(latest, wroteAt, madeAt), now);
+  return sayOf(kept, id, { pinned: null, stays: null, backSince: null, own: ownOf(row, rows, kept), dismissed: { why, of, group, until, at: new Date(now).toISOString() } });
+}
+
+const without = ({ threads, places }: Things, gone: ReadonlySet<string>): Things => ({ threads: threads.filter((ref) => !gone.has(ref)), places: places.filter((place) => !gone.has(placeKey(place))) });
+
+/** Brings one back with what it had. Nobody who got some of it meanwhile keeps that. */
+export function restored(kept: Kept, id: string): Kept {
+  const its = new Set(kept.flatMap((one) => (one.id === id && one.given?.own ? keysOf(one.given.own) : [])));
+  return kept.map((one) => {
+    if (one.id === id) return say(one, { dismissed: null, stays: true });
+    return one.given?.own && one.given.dismissed?.of !== id ? say(one, { own: without(one.given.own, its) }) : one;
+  });
+}
+
+/** Gives a place to one alone. */
+export function brought(kept: Kept, id: string, { id: at, part, tasks }: PlaceShare): Kept {
+  const place: PlaceShare = { id: at, part, ...(tasks ? { tasks } : {}), ...(part || isTracker({ id: at }) ? {} : { main: true }) };
+  const [key, picked] = [placeKey(place), new Set(part?.by === 'chosen' ? tasks : [])];
+  const left = (all: readonly PlaceShare[] = []) => all.flatMap((one): PlaceShare[] => {
+    if (placeKey(one) !== key) return [one];
+    const others = part?.by === 'chosen' ? one.tasks?.filter((task) => !picked.has(task)) ?? [] : [];
+    return others.length ? [{ ...one, tasks: others }] : [];
+  });
+  return kept.map((one) => {
+    if (one.id === id) return say(one, { brought: [...left(one.given?.brought), place] });
+    const { given } = one;
+    if (!given?.brought && !given?.own) return one;
+    const rest = left(given.brought);
+    return say(one, { brought: rest.length ? rest : null, own: given.own && { ...given.own, places: left(given.own.places) } });
+  });
+}

@@ -30,8 +30,8 @@ export interface Given {
   own?: Things;
   /** They made it or brought it back, so it is in the list also when a look finds nothing of it. */
   stays?: true;
-  /** Nothing that the person did in it was later than `until`. */
-  dismissed?: Pick<DismissedWorkstream, 'why' | 'of' | 'at'> & { until: number };
+  /** `group` is the one that it was in, and nothing that the person did in it was later than `until`. */
+  dismissed?: Pick<DismissedWorkstream, 'why' | 'of' | 'at'> & { group: string; until: number };
   /** When they wrote there again after they dismissed it as out of date. */
   backSince?: string;
 }

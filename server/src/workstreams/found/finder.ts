@@ -2,7 +2,7 @@ import { BRAND } from '@dusk/shared/brand';
 import type { WorkstreamsFinding } from '../../types.js';
 import { foundKey } from './groups.js';
 import type { KeptWorkstream } from './kept.js';
-import { listOf, looking, type FoundList, type Listed } from './look.js';
+import { listOf, looking, rowsOf, type FoundList, type Listed, type Sight } from './look.js';
 import { Memory } from './seen.js';
 import { looseOf } from './shown.js';
 import { inTurns } from './slices.js';
@@ -26,6 +26,8 @@ const ARRIVAL_MS = 60_000;
 const READ_MS = 20_000;
 /** How often the list is written when only its numbers changed, and what the machines and the tools said. */
 const WRITE_MS = 600_000;
+/** Somebody who wrote about one workstream often goes on with the next. */
+const WROTE_MS = 5_000;
 
 export interface FinderDependencies {
   source: WorkSource;
@@ -47,20 +49,32 @@ export interface FinderDependencies {
 
 type Finding = Omit<WorkstreamsFinding, 'missing'>;
 
-export class Finder {
-  /** The list of the last look. Null until the first one after a start, while the rows from before stand. */
-  list: FoundList | null = null;
+/** All that a change of the person's can make another. */
+export interface Stand {
+  /** The last look, for a list that has to be made again. Null until the first one after a start. */
+  sight: Sight | null;
+  /** The list of that look. Until then the rows from before stand. */
+  list: FoundList | null;
   rows: readonly Listed[];
+  /** What is known of each workstream, in the list or not. */
+  kept: readonly KeptWorkstream[];
   /** For a group that left the list, the one that all of its workstreams went to. */
   went: Readonly<Record<string, string>>;
   /** How much stands under each group that something stands in. */
   loose: ReadonlyMap<string, StoredList['groups'][string]>;
+}
+
+export class Finder {
+  /** It is never changed, only another one is put in its place. */
+  now: Stand;
   finding: Finding = { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null };
-  private kept: readonly KeptWorkstream[];
   private timer?: NodeJS.Timeout;
+  private wroteTimer?: NodeJS.Timeout;
   private wakesAt = 0;
   private startedAt = 0;
   private isAsked = false;
+  /** The person wrote something that the look under way may not know of. */
+  private isBehind = false;
   private isLooking = false;
   private isStopped = false;
   /** What was known at the last look, when that ended, and when the next one may begin. */
@@ -76,10 +90,8 @@ export class Finder {
   constructor(private readonly deps: FinderDependencies) {
     this.memory = new Memory(deps.saved, WRITE_MS);
     const stored = deps.saved.list();
-    this.kept = stored?.workstreams ?? [];
-    this.rows = this.kept.filter(({ shown }) => shown).map((one) => ({ one, share: null }));
-    this.went = stored?.went ?? {};
-    this.loose = new Map(Object.entries(stored?.groups ?? {}));
+    const kept = stored?.workstreams ?? [];
+    this.now = { sight: null, list: null, kept, rows: rowsOf(kept), went: stored?.went ?? {}, loose: new Map(Object.entries(stored?.groups ?? {})) };
     if (stored) this.finding = { state: 'done', ...stored.finding };
   }
 
@@ -95,8 +107,9 @@ export class Finder {
   stop(): void {
     this.isStopped = true;
     clearTimeout(this.timer);
+    clearTimeout(this.wroteTimer);
     this.timer = undefined;
-    if (!this.list) return;
+    if (!this.now.list) return;
     this.write(true);
     this.memory.storeNow();
   }
@@ -111,6 +124,32 @@ export class Finder {
     this.isAsked = true;
     this.finding = { ...this.finding, state: 'reading', note: null };
     void this.work();
+  }
+
+  /** Takes what the person changed about their workstreams and groups: makes the list of the last look again with it, and writes it down. */
+  change(kept: readonly KeptWorkstream[]): void {
+    const { sight, list } = this.now;
+    if (sight) this.take(sight, listOf(sight, { kept, groups: this.deps.saved.groups(), rows: this.now.rows, away: list!.away, asked: false }), false);
+    else this.now = { ...this.now, kept, rows: rowsOf(kept) };
+    this.write(true);
+  }
+
+  /** Goes back to how all stood before a change. `kept` has what a look learned since. */
+  back(before: Stand, kept: readonly KeptWorkstream[]): void {
+    if (before.sight !== this.now.sight) return this.change(kept);
+    this.now = before;
+    this.write(true);
+  }
+
+  /** Sorts again after a while, because the person wrote what belongs where. */
+  wrote(): void {
+    clearTimeout(this.wroteTimer);
+    this.wroteTimer = setTimeout(() => {
+      if (this.isStopped) return;
+      this.isBehind = true;
+      this.tell({ state: 'reading', note: null });
+      void this.work();
+    }, WROTE_MS).unref();
   }
 
   private wake(inMs: number): void {
@@ -131,7 +170,7 @@ export class Finder {
     const { source } = this.deps;
     const now = Date.now();
     const waitsUntil = this.startedAt + ARRIVAL_MS;
-    if (!source.isThere() && !this.rows.length) return;
+    if (!source.isThere() && !this.now.rows.length) return;
     // Without a list there is nothing to go on with, and names that half of the work gave would stay.
     if (this.finding.foundAt === null && !source.isRead() && now < waitsUntil) return this.wake(waitsUntil - now);
     if (this.stampNow() === this.stamp && now < this.lookedAt + ANYWAY_MS) return this.wake(this.lookedAt + ANYWAY_MS - now);
@@ -146,7 +185,7 @@ export class Finder {
     do {
       await this.look();
       await this.memory.store(() => this.isStopped).catch((err: unknown) => this.deps.warn?.(err));
-    } while (this.isAsked && !this.isStopped);
+    } while ((this.isAsked || this.isBehind) && !this.isStopped);
     this.isLooking = false;
     this.check();
   }
@@ -165,7 +204,7 @@ export class Finder {
   private async look(): Promise<void> {
     const { source, saved } = this.deps;
     const asked = this.isAsked;
-    this.isAsked = false;
+    this.isAsked = this.isBehind = false;
     const isFirst = this.finding.foundAt === null;
     if (isFirst) this.tell({ state: 'reading' });
     if (asked) await this.readAgain();
@@ -176,10 +215,8 @@ export class Finder {
       const away = source.away();
       const sight = await inTurns(looking(this.memory.complete({ ...source.facts(), hidden: this.hidden() }, away)));
       if (this.isStopped) return;
-      const list = listOf(sight, { kept: this.kept, groups: saved.groups(), away, asked: asked || isFirst });
-      this.keepGroups(list, asked);
-      this.take(list);
-      if (!this.isAsked) {
+      this.take(sight, listOf(sight, { kept: this.now.kept, groups: saved.groups(), rows: this.now.rows, away, asked: asked || isFirst }), asked);
+      if (!this.isAsked && !this.isBehind) {
         this.finding = { state: 'done', by: 'rules', plan: null, reason: null, note: null, foundAt: asked || isFirst ? new Date().toISOString() : this.finding.foundAt };
       }
       this.write(false);
@@ -212,21 +249,22 @@ export class Finder {
     if (news.length) this.deps.saved.keepGroups(news);
   }
 
-  private take(list: FoundList): void {
-    this.list = list;
-    this.rows = list.rows;
-    this.kept = [...list.rows.map(({ one }) => one), ...list.gone];
+  private take(sight: Sight, list: FoundList, asked: boolean): void {
+    this.keepGroups(list, asked);
+    const { rows, kept } = list;
     const counts = [...list.loose.keys()].map((id) => [id, looseOf(list, id)] as const).filter(([, { tasks, pulls }]) => tasks.length + pulls.length)
       .map(([id, { tasks, pulls }]) => [id, { tasks: tasks.length, pullRequests: pulls.length }] as const);
-    const filled = [...list.rows.map(({ one }) => one.group), ...list.heads.values()];
-    this.loose = new Map([...filled.map((id) => [id, { tasks: 0, pullRequests: 0 }] as const), ...counts]);
-    this.went = this.follow(list);
+    // A dismissed one can be brought back into its group, also when nothing else is in there.
+    const filled = [...rows.map(({ one }) => one.group), ...list.heads.values(), ...kept.flatMap(({ given }) => given?.dismissed?.group ?? [])];
+    const loose = new Map([...filled.map((id) => [id, { tasks: 0, pullRequests: 0 }] as const), ...counts]);
+    this.now = { ...this.now, sight, list, rows, kept, loose };
+    this.now = { ...this.now, went: this.follow(list) };
   }
 
   /** Where a group's workstreams went when it is not in the list any more. One that went to several says nothing. */
   private follow({ moved }: FoundList): Record<string, string> {
     const there = new Set(this.deps.groups());
-    const went = new Map(Object.entries(this.went));
+    const went = new Map(Object.entries(this.now.went));
     for (const [from, to] of moved) if (!there.has(from)) to.size === 1 ? went.set(from, [...to][0]) : went.delete(from);
     const endOf = (id: string) => {
       const seen = new Set<string>();
@@ -254,11 +292,13 @@ export class Finder {
     // After a restart the list stands as found, and no longer speaks of a look that failed before it.
     const finding = { ...last, note: state === 'failed' ? null : last.note };
     const plain = ({ shown: _shown, seenAt: _day, ...one }: KeptWorkstream) => one;
-    const said = JSON.stringify([this.rows.map(({ one }) => plain(one)), this.list?.gone.map(plain), this.went, finding]);
+    const { kept, went, loose } = this.now;
+    const said = JSON.stringify([kept.map(plain), went, finding]);
     if (said === this.written && !isLast && Date.now() < this.writtenAt + WRITE_MS) return;
     const shown = this.deps.shown();
-    this.kept = this.kept.map((one) => ({ ...one, shown: shown.get(one.id) ?? null }));
-    this.deps.saved.keepList({ version: 1, workstreams: [...this.kept], groups: Object.fromEntries(this.loose), went: { ...this.went }, finding });
+    const workstreams = kept.map((one) => ({ ...one, shown: shown.get(one.id) ?? null }));
+    this.now = { ...this.now, kept: workstreams };
+    this.deps.saved.keepList({ version: 1, workstreams, groups: Object.fromEntries(loose), went: { ...went }, finding });
     [this.written, this.writtenAt] = [said, Date.now()];
   }
 }
