@@ -16,6 +16,7 @@
 import assert from 'node:assert/strict';
 import { BRAND, brandPageTitle } from '../packages/shared/dist/brand.js';
 import { dashboardSnapshotSchema, healthResponseSchema } from '../packages/shared/dist/schemas.js';
+import { answersFor, questionsMark, readQuestions, toldAnswers } from '../packages/shared/dist/t3-asks.js';
 import { bootSyntheticApp, FIXTURE, openBrowser, sleep } from './lib/synthetic-app.mjs';
 
 /** The fixture cards by fingerprint. The store issues the ids, so the run reads them once. */
@@ -1324,6 +1325,69 @@ async function main() {
       await js(`document.querySelector(${q(menu)}).dispatchEvent(new Event('input', { bubbles: true }))`);
       await update();
       await comes(`Boolean(document.querySelector(${q(menu)}))`, 'what a person picked in a menu does not hold the new page back');
+    });
+
+    // ── 16. What an agent asks with T3's own form stands in the card, and one press sends all of it ──
+    await section('a question of T3: its form in the card, by mouse and on a phone', async () => {
+      const questions = readQuestions([
+        { id: 'size', header: 'Size', question: 'Which size should the banner have?',
+          options: [{ label: 'Small', description: 'Fits above the menu' }, { label: 'Large', description: 'Fills the first screen' }] },
+        { id: 'pages', header: 'Pages', question: 'On which pages should it show?', multiSelect: true, minSelections: 2, required: true,
+          options: ['Home', 'Prices', 'Help'].map((label) => ({ label, description: label })) },
+        { id: 'words', header: 'Question 3', question: 'What should it say?', options: [] },
+      ]);
+      const question = { requestId: 'request-e2e', mark: questionsMark('request-e2e', questions), questions };
+      // As once this computer is connected to its T3, which takes the answers.
+      synthetic.environments.namesReplies = () => true;
+      synthetic.environments.answerQuestion = async (_card, _question, drafts) => toldAnswers(questions, answersFor(questions, drafts));
+      const { card } = synthetic.store.upsertCard({
+        ...synthetic.store.listCards('open')[0], id: undefined, fingerprint: 'e2e_question', kind: 'decision', workspace: 'ws-alpha', priority: 'urgent',
+        title: 'Banner for the shop: Which size should the banner have?', summary: 'Which size should the banner have?', body: 'Which size should the banner have?',
+        items: [], recommendedDefault: null, threadId: 'thread-e2e-banner', threadTitle: 'Banner for the shop', sourceRef: null, askMessageId: null,
+        threadLink: 't3-thread://v2/env-e2e/thread-e2e-banner', askCreatedAt: new Date().toISOString(),
+        metadata: { t3Question: question, t3RuntimeRequest: { type: 'user_input_request', requestId: 'request-e2e', turnItemId: 'item-e2e', questions: [], status: 'waiting' } },
+      });
+      await browser.navigate(synthetic.baseUrl);
+      await goTo('inbox');
+      await openCard(card.id);
+      const FORM = '[data-chat-variant="ask"] [data-question-form]';
+      const button = `document.querySelector(${q(`${FORM} [data-send-answers]`)})`;
+      const pick = (label) => js(`(Array.from(document.querySelectorAll(${q(`${FORM} label`)})).find((row) => row.innerText.startsWith(${q(label)})).click(), true)`);
+      const read = (await text(FORM)).replace(/\s+/g, ' ');
+      for (const words of ['Size Which size should the banner have?', 'Large Fills the first screen', 'Pick at least 2.', 'What should it say?']) check(read.includes(words), `the form says "${words}"`);
+      check(!/Question 3|Home Home/.test(read), 'and leaves out a heading that only counts and an explanation that only repeats');
+      equal(await count('[data-prompt-composer], [data-decision-panel]'), 0, 'there is no other way to answer');
+      await pick('Large');
+      await pick('Home');
+      equal(await js(`${button}.disabled`), true, 'the button waits until every question has its answer');
+      await noOverflow('a question on a wide window');
+
+      // On a phone the same choices are there, and a finger reaches the button at the end.
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await browser.navigate(synthetic.baseUrl);
+      if (!(await count(FORM))) await openCard(card.id);
+      await until(`Boolean(${button})`, 'the form on a phone');
+      equal(await js(`Array.from(document.querySelectorAll(${q(`${FORM} input:checked`)})).length`), 2, 'what was picked is still picked');
+      await pick('Help');
+      await focusOn(`${FORM} textarea[aria-label^="Your answer"]`);
+      await cdp.type('Closed on Friday');
+      await until(`!${button}.disabled`, 'the button is on once all is answered');
+      await blurActive();
+      const place = await js(`(() => {
+        ${button}.scrollIntoView({ block: 'nearest' });
+        const box = ${button}.getBoundingClientRect();
+        return { height: box.height, free: ${button}.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)) };
+      })()`);
+      check(place.free && place.height >= 44, `a finger reaches the button (${q(place)})`);
+      await noOverflow('a question on a phone');
+      await cdp.pointerClick(`${FORM} [data-send-answers]`, 'Send answers');
+      const path = `/api/cards/${card.id}/answer`;
+      await waitRequest(path);
+      equal(requestsTo(path).map(({ body }) => body), [{ requestId: 'request-e2e', mark: question.mark, answers: {
+        size: { picks: [1], own: null }, pages: { picks: [0, 2], own: null }, words: { picks: [], own: 'Closed on Friday' },
+      } }], 'one press sends the places of the picks and the own words, for the question that was shown');
+      await until(`!document.querySelector('[data-queue-row][data-card-id="${card.id}"]')`, 'the card is answered');
+      equal(synthetic.store.getCardById(card.id).metadata.t3Question.told.map(({ answer }) => answer), [['Large'], ['Home', 'Help'], ['Closed on Friday']], 'and keeps what the agent got');
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
