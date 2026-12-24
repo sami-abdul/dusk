@@ -63,7 +63,6 @@ import {
   DISPATCH_MATCH_MS,
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
-  forgetKeptThreads,
   t3DraftCheck,
   type DispatchedReplyRecord,
   type DraftCheck,
@@ -767,6 +766,18 @@ export async function createApp(opts?: {
       store.recordOwnT3Message(threadId, extractDispatchedMessageId(stdout));
     } catch (err) {
       console.warn('[t3] could not note an own message:', err);
+    }
+  }
+
+  /**
+   * Notes that a person answers T3's own question in this thread. From then on the thread is theirs. Call it before
+   * the answer leaves, because T3 may have it without saying so.
+   */
+  function noteAnswered(threadId: string, answeredAt: string): void {
+    try {
+      store.noteAnsweredThread(threadId, answeredAt);
+    } catch (err) {
+      console.warn('[t3] could not note an answered thread:', err);
     }
   }
 
@@ -2388,9 +2399,8 @@ export async function createApp(opts?: {
   // Manual sync trigger
   app.post('/api/sync', async (req) => {
     const { everything } = z.object({ everything: z.boolean().optional() }).parse(req.body ?? {});
-    if (everything) forgetKeptThreads(config);
     catalogService.invalidate();
-    const snap = await sync.syncNow(false);
+    const snap = await sync.syncNow(false, { everything });
     return snap;
   });
 
@@ -2814,6 +2824,7 @@ export async function createApp(opts?: {
             detail: err instanceof Error ? err.message : String(err),
           });
         }
+        if (isNativeRuntimeReq) noteAnswered(card.threadId, sentAt);
         const res = aboutSent
           ? await postNote(card.threadId, finalMessage, dispatchId, openTry(prior))
           : outcomeOf(await environments.localReply(card.threadId, finalMessage, named ? { ids } : {}));
@@ -4475,6 +4486,7 @@ export async function createApp(opts?: {
         releaseClaim();
         return held;
       }
+      noteAnswered(threadId, new Date().toISOString());
       const respondRes = await mcpClient.callTool<Record<string, unknown>>(
         't3_pending_request',
         { action: 'respond', threadId, requestId, answers },

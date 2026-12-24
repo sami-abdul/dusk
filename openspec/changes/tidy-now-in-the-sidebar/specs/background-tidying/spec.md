@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Tidy Now Is Always at Hand
-"Tidy now" SHALL stand in the sidebar over its full width, above the icons at its foot, and at the top of Settings. Where the page has no sidebar, as on a phone, it SHALL be an icon among those at the top, with its name for a screen reader and on hover. Every one of these buttons SHALL start the same run and lead to the same notice, and SHALL say "Tidying…" while tidying runs, whoever started it.
+"Tidy now" SHALL stand in the sidebar over its full width, above the icons at its foot, and at the top of Settings. Where the page has no sidebar, as on a phone, it SHALL be an icon among those at the top, with its name for a screen reader and on hover. Below 380 pixels it MAY be left out while the page reconnects, because no run starts then. Every one of these buttons SHALL start the same run and lead to the same notice, and SHALL say "Tidying…" while tidying runs, whoever started it.
 
 #### Scenario: Press in the sidebar
 - **WHEN** the person presses "Tidy now" in the sidebar while the Inbox is open
