@@ -2,8 +2,8 @@ import { BRAND } from '@dusk/shared/brand';
 import { localDayKey } from '@/components/chat/grouping';
 import { capital, sinceWords, whenWords } from './comms-words';
 import type {
-  DismissedWorkstream, FoundTask, FoundWorkstream, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource, WorkstreamStanding,
-  WorkstreamWait,
+  DismissedWorkstream, FoundPullRequest, FoundTask, FoundWorkstream, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource,
+  WorkstreamStanding, WorkstreamWait,
 } from './types';
 import { isLate, pillsInOrder } from './workstreams-list';
 
@@ -75,23 +75,15 @@ export function taskState(task: Pick<FoundTask, 'dueDate' | 'stateGroup' | 'stat
   return { text: task.stateName, tone: 'plain' };
 }
 
-const PILL_WORDS: Record<Exclude<ReviewPill['kind'], 'blocked_on_reviewer'>, string> = {
-  review_by_you: 'Review by you', review_required: 'Needs a review', changes_requested: 'Changes asked for', checks_failing: 'Checks fail',
-  conflicts: 'Merge conflict', ready_to_merge: 'Ready to merge', approved: 'Approved', draft: 'Draft', open: 'Open',
-};
-/** The names in "PR open · Code review blocked on Theo Marchetti, Mira Olsen" */
-export const reviewersIn = ({ label }: ReviewPill) =>
-  label.replace(/^PR open · /, '').replace(/^(Code review blocked on|Waits on|Blocked on)\s+/i, '').split(/,\s*/).filter(Boolean);
-export const pillWords = (pill: ReviewPill) =>
-  pill.kind === 'blocked_on_reviewer' ? `Waits on ${namesInShort(reviewersIn(pill))}` : PILL_WORDS[pill.kind] ?? pill.label;
-
 // ---- A pull request, and what waits ----
 
+/** The names in "PR open · Code review blocked on Theo Marchetti, Mira Olsen" */
+const reviewersIn = ({ label }: ReviewPill) =>
+  label.replace(/^PR open · /, '').replace(/^(Code review blocked on|Waits on|Blocked on)\s+/i, '').split(/,\s*/).filter(Boolean);
 type Waits = readonly WorkstreamWait[];
-const reviewOf = (url: string, waits: Waits) => waits.filter((wait) => wait.kind === 'review' && wait.url === url);
 /** Everybody else whose review it waits for, called as they are in the rest of the page and not as GitHub has them. */
 export function reviewersOf({ url, pills }: TrackerPullRequest, waits: Waits): string[] {
-  const named = reviewOf(url, waits).filter(({ on }) => on !== 'you').map(({ on }) => on);
+  const named = waits.filter((wait) => wait.kind === 'review' && wait.url === url && wait.on !== 'you').map(({ on }) => on);
   return named.length > 0 ? named : pills.filter(({ kind }) => kind === 'blocked_on_reviewer').flatMap(reviewersIn);
 }
 const PULL_WORDS: Record<Exclude<ReviewPill['kind'], 'blocked_on_reviewer'>, string> = {
@@ -99,14 +91,11 @@ const PULL_WORDS: Record<Exclude<ReviewPill['kind'], 'blocked_on_reviewer'>, str
   conflicts: 'merge conflict', ready_to_merge: 'ready to merge', approved: 'approved', draft: 'draft', open: 'open',
 };
 /** How a pull request stands, what the person has to do first: "Waiting on your review, tests failing, last moved on Monday". */
-export function pullWords(pull: TrackerPullRequest, waits: Waits, nowMs: number): string {
+export function pullWords(pull: FoundPullRequest, waits: Waits, nowMs: number): string {
   const people = reviewersOf(pull, waits);
   const by = people.length === 1 ? `${people[0]}'s review` : `reviews by ${namesInShort(people)}`;
-  const since = reviewOf(pull.url, waits)[0]?.since;
-  return capital([
-    ...pillsInOrder(pull.pills).map(({ kind }) => (kind === 'blocked_on_reviewer' ? `waiting on ${by}` : PULL_WORDS[kind])),
-    since && `last moved ${whenWords(since, nowMs)}`,
-  ].filter(Boolean).join(', ')) || 'Open';
+  const stands = pillsInOrder(pull.pills).map(({ kind }) => (kind === 'blocked_on_reviewer' ? `waiting on ${by}` : PULL_WORDS[kind]));
+  return capital([...(stands.length > 0 ? stands : ['open']), ...(pull.movedAt ? [`last moved ${whenWords(pull.movedAt, nowMs)}`] : [])].join(', '));
 }
 
 /** How something stands that waits, under its title. Its tool only says when it last moved. */

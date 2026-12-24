@@ -202,6 +202,8 @@
 @media (hover: hover) { .work-pull:has(> div > .work-pull-top > a):hover { background: var(--hover); } }
 .work-pull-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .work-pull-top > .work-line-name { font-variation-settings: "wght" 500; }
+.work-pull-top > .work-line-out { max-width: 50%; }
+.work-pull-of { overflow: hidden; margin-right: 4px; text-overflow: ellipsis; white-space: nowrap; }
 .work-pull .work-line-says > b { color: var(--ink-secondary); font-weight: 400; }
 .work-pull .work-line-says > b[data-bad] { color: var(--u-urgent-ink); }
 .work-pull .work-line-says > span { white-space: nowrap; }

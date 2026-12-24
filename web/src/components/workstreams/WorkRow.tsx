@@ -104,7 +104,8 @@ export const WorkRow = memo(function WorkRow({
       className="relative"
     >
       <div ref={ref} className="work-row" draggable={drags && !naming} {...hold} onClick={press} onMouseEnter={() => onNear(row.id)}>
-        {unfolded !== null && row.counts.tasks > 0 && (
+        {/* An open one can be folded, also once the last of its tasks is done */}
+        {unfolded !== null && (row.counts.tasks > 0 || open) && (
           <button
             type="button"
             className="work-arrow"

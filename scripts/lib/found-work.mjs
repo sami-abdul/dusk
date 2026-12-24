@@ -46,12 +46,12 @@ export function foundWork(nowMs = Date.now()) {
   const waits = (on, kind, text, ref, since, url) => ({ on, kind, text, ref, since, url: url ?? `${HOST}/${ref}`, about: null });
   const stream = (id, groupId, name, about, standing, status, next, moved, rest = {}) => {
     const { tasks = [], pullRequests = [], ...more } = rest;
-    const under = tasks.flatMap((one) => one.pullRequests);
+    const under = tasks.flatMap((one) => one.pullRequests.map((its) => ({ ...its, movedAt: one.updatedAt })));
     return {
       id, groupId, name, namedBy: 'plan', about, context: null, backSince: null, pinned: false, standing, status,
       next: next && { text: next[0], url: next[1] ?? null }, waitsOn: [], asks: 0, askCards: [], places: [], movedAt: ago(moved), waits: [],
       counts: { threads: 2, tasks: tasks.length, pullRequests: under.length + pullRequests.length }, ...UNTOLD.row, ...UNTOLD.detail,
-      ...more, tasks, pullRequests: [...under, ...pullRequests],
+      ...more, tasks, pullRequests: [...under, ...pullRequests.map((one) => ({ movedAt: ago(moved), ...one }))],
     };
   };
 
@@ -83,8 +83,8 @@ export function foundWork(nowMs = Date.now()) {
           task('NW-120', 'Say when a coffee is sold out', 'Backlog', null, 10 * DAY, { priority: 'low' }),
         ],
         pullRequests: [
-          pull('northwind/shop-api', 88, 'Update the payment library', 'checks_failing'),
-          pull('northwind/shop-web', 211, 'Shorter order emails', 'ready_to_merge'),
+          { ...pull('northwind/shop-api', 88, 'Update the payment library', 'checks_failing'), movedAt: ago(5 * HOUR) },
+          { ...pull('northwind/shop-web', 211, 'Shorter order emails', 'ready_to_merge'), movedAt: ago(2 * DAY) },
         ],
       }),
     stream('subscriptions', 'northwind', 'Subscriptions', 'Coffee that comes every month, with a pause whenever people want one.', 'moving',
@@ -180,7 +180,7 @@ export function foundWork(nowMs = Date.now()) {
   const loose = {
     northwind: {
       waits: [], tasks: [task('NW-140', 'Renew the certificate for the warehouse', 'To do', 'Kofi Mensah', 5 * DAY)],
-      pullRequests: [pull('northwind/tools', 41, 'Newer version of the build tools', 'approved')],
+      pullRequests: [{ ...pull('northwind/tools', 41, 'Newer version of the build tools', 'approved'), movedAt: null }],
     },
   };
   const group = (id, name, more = {}) => ({ id, name, hidden: false, context: null, ...more });

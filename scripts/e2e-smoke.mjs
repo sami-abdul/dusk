@@ -1042,7 +1042,8 @@ async function main() {
       await untilWork('Accessibility', 'the filter by group leaves out the others');
       await cdp.click('[data-workspace="all"]');
 
-      // The search of the app finds one from any screen
+      // The search of the app finds one from any screen, and shows it where the panel has no place beside the list, too
+      await cdp.setViewport({ width: 1100, height: 760, scale: 1 });
       await goTo('inbox');
       await blurActive();
       await cdp.press('k', { meta: true });
@@ -1050,8 +1051,11 @@ async function main() {
       await cdp.type('accessib');
       await waitText('Beta · One task is open.', 'a workstream with its group beside it');
       await cdp.press('Enter');
-      await until(`${CHOSEN_WORK} === 'Accessibility'`, 'and opens the page with that one chosen');
+      await until(`${CHOSEN_WORK} === 'Accessibility' && Boolean(document.querySelector('[data-work-side="over"] [data-work-panel]'))`, 'and opens the page with that one chosen and in sight');
       await until(`!document.querySelector('[aria-label="Command palette"]')`, 'the search window is gone, or it takes the next press');
+      await cdp.press('Escape');
+      await until(`!document.querySelector('[data-work-side="over"]') && ${FOCUSED_WORK} === 'Accessibility'`, 'Escape closes the panel and goes back to its line');
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
     });
 
     await section('workstreams: context, Dismiss, a drag, and Undo', async () => {
@@ -1062,6 +1066,23 @@ async function main() {
       await cdp.type('The checkout, and everything about invoices.');
       await cdp.press('Escape');
       await until(`document.querySelector('[data-work-context="written"]')?.innerText.includes('Saved')`, 'what was typed saves once the field is left');
+
+      await js(`(() => {
+        const real = window.fetch;
+        window.fetch = (to, init) => (init?.method === 'PATCH' ? Promise.reject(new TypeError('Failed to fetch')) : real(to, init));
+        window.online = () => { window.fetch = real; return true; };
+        return true;
+      })()`);
+      await cdp.press('c');
+      await until(`Boolean(document.activeElement?.matches('[data-work-context-field]'))`, 'C opens it again');
+      await cdp.type(' Taxes too.');
+      await cdp.pointerClick('[data-work-row][aria-label="Accessibility"] .work-name', 'Accessibility');
+      await until(`${CHOSEN_WORK} === 'Accessibility'`, 'another one is open while the text cannot be saved');
+      await cdp.pointerClick(`${PAYMENTS} .work-name`, 'Payments again');
+      await until(`Boolean(document.querySelector('[data-work-panel] [data-work-context-field]')?.value.endsWith(' Taxes too.'))`, 'what could not be saved is the first thing to see once it is opened again');
+      await js('window.online()');
+      await cdp.clickText('Save it', '[data-work-panel]');
+      await until(`document.querySelector('[data-work-context="written"]')?.innerText.includes('Taxes too.')`, 'and it saves from there');
 
       // Whoever dismisses one goes on to the next, without the mouse
       await cdp.pointerClick(`${PAYMENTS} [data-work-dots]`, 'the menu of Payments');

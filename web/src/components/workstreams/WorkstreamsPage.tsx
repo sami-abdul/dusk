@@ -16,6 +16,7 @@ import { isTypingTarget } from '@/lib/key-scope';
 import { spring } from '@/lib/springs';
 import type { ContextVisibilityEntry, DismissedWorkstream, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamsAnswer } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { typedContext } from '@/lib/work-context-typed';
 import {
   describeWork, dismissWork, hideGroup, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
@@ -58,6 +59,8 @@ interface AskedPart {
   of: string;
   part: PanelPart;
 }
+/** One that is opened begins with its first part, unless something was typed about it that is not saved yet. */
+const beginsWith = (id: string): AskedPart | null => (typedContext('work', id) ? { of: id, part: 'about' } : null);
 
 /** How the page was left, so that coming back to it finds it the same. */
 interface Left {
@@ -180,7 +183,9 @@ export function WorkstreamsPage({
   const current = useMemo<Chosen | null>(() => (row || group ? chosen : first ? { kind: 'work', id: first } : null), [row, group, chosen, first]);
   // The one that is shown stays shown, also when the next answer puts another one first
   useEffect(() => {
-    if (current && !same(current, chosen)) setChosen(current);
+    if (!current || same(current, chosen)) return;
+    setChosen(current);
+    setAsked(beginsWith(current.id));
   }, [current, chosen]);
   useEffect(() => {
     left = { ...left, tab, chosen: current, part: asked, open, quiet };
@@ -315,7 +320,7 @@ export function WorkstreamsPage({
   /** Shows one in the panel. Nothing in the list moves. */
   const openWork = useCallback((id: string) => {
     setChosen({ kind: 'work', id });
-    setAsked(null);
+    setAsked(beginsWith(id));
     if (!latest.current.wide) showSide();
   }, []);
   /** Shows its pull requests. A second press goes on to what needs the person there, or else to what it is about. */
@@ -396,8 +401,9 @@ export function WorkstreamsPage({
     setQuery('');
     setTab('all');
     setChosen({ kind: 'work', id });
-    setAsked(null);
-    if (phone) return showSide();
+    setAsked(beginsWith(id));
+    if (!wide) showSide();
+    if (phone) return;
     // Among the quiet ones it would stay behind their line
     if (standing === 'quiet') setQuiet((now) => (now.has(its) ? now : new Set(now).add(its)));
     setArriving(true);
@@ -408,7 +414,8 @@ export function WorkstreamsPage({
     const line = current && lineOf(listRef.current, current);
     if (!line) return;
     setArriving(false);
-    focusLine(listRef.current, current);
+    // Over the page the panel has the focus
+    if (wide) focusLine(listRef.current, current);
     line.scrollIntoView({ block: 'nearest' });
   });
 
@@ -418,7 +425,7 @@ export function WorkstreamsPage({
   const goTo = (id: string) => {
     const one: Chosen = { kind: 'work', id };
     if (!phone) setChosen(one);
-    setAsked(null);
+    setAsked(beginsWith(id));
     focusLine(listRef.current, one);
     lineOf(listRef.current, one)?.querySelector<HTMLElement>('.work-row')?.scrollIntoView({ block: 'nearest' });
   };
@@ -618,7 +625,7 @@ export function WorkstreamsPage({
     fold: (out) => {
       const one = aimed();
       const own = !phone && one?.kind === 'work' ? workOf(one.id) : undefined;
-      if (!own || own.counts.tasks === 0 || out === (open === own.id)) return false;
+      if (!own || (out && own.counts.tasks === 0) || out === (open === own.id)) return false;
       foldWork(own.id);
       return true;
     },

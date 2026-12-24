@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 /** What is typed in it has to have room, and the list beside it too. */
 const [MIN, MAX] = [380, 720];
@@ -35,18 +35,29 @@ export function PanelEdge({ width, setWidth, keep }: ReturnType<typeof usePanelW
   /** A pull, and how wide it has made the panel. The last move and the release can both come before the page is drawn again. */
   const pull = useRef<{ x: number; from: number; to: number | null } | null>(null);
   const now = (edge: Element) => edge.parentElement?.getBoundingClientRect().width ?? MIN;
+  const ref = useRef<HTMLDivElement>(null);
+  /** How wide the panel is, for somebody who hears it. Without a width of its own it goes by the window. */
+  const [drawn, setDrawn] = useState<number>();
+  useEffect(() => {
+    const edge = ref.current;
+    if (!edge?.parentElement || typeof ResizeObserver === 'undefined') return;
+    const seen = new ResizeObserver(() => setDrawn(Math.round(now(edge))));
+    seen.observe(edge.parentElement);
+    return () => seen.disconnect();
+  }, []);
   const letGo = () => {
     if (pull.current?.to) keep(pull.current.to);
     pull.current = null;
   };
   return (
     <div
+      ref={ref}
       role="separator"
       aria-orientation="vertical"
       aria-label="Width of the panel"
       aria-valuemin={MIN}
       aria-valuemax={MAX}
-      aria-valuenow={width ?? undefined}
+      aria-valuenow={drawn ?? width ?? undefined}
       tabIndex={0}
       title="Pull to make it wider. Press twice for the usual width"
       className="work-edge"
