@@ -214,6 +214,34 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
       expect(open()).toEqual([VENUE, MENU]);
     });
 
+  it('keeps a question that is due while T3 does not say who wrote what, and reads on once it does', async () => {
+    const clock = Date.now;
+    const due = new Date(clock() + 3_600_000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit' });
+    await agent.asks(VENUE, { byDefault: `take the mill at ${due} PKT` });
+    await start();
+    vi.spyOn(Date, 'now').mockImplementation(() => clock() + 2 * 3_600_000);
+    const read = vi.mocked(history.runReader).getMockImplementation()!;
+    let failing = 0;
+    vi.mocked(history.runReader).mockImplementation(async (config, args, ms) => {
+      if (!/turn_items/.test(String(args.at(-1)))) return read(config, args, ms);
+      failing += 1;
+      return { code: 1, stdout: '', stderr: 'database is locked', failure: null };
+    });
+    await say('user', 'How many seats does the mill have?');
+    await agent.done('It has 80 seats.');
+    await sync();
+    expect(failing).toBeGreaterThan(0);
+    expect(open()).toEqual([VENUE]);
+    vi.mocked(history.runReader).mockImplementation(read);
+    changed();
+    await sync();
+    expect(open()).toEqual([VENUE]);
+    await say('user', 'Write the report about the harbour.', { by: 'agent' });
+    await agent.done();
+    await sync();
+    expect(open()).toEqual([]);
+  });
+
   it('closes a question with the yes typed in T3, however much the agent wrote after it before', async () => {
     await agent.asks(VENUE);
     for (let i = 0; i < 70; i += 1) await say('assistant', `Room ${i} is swept.`);
@@ -407,6 +435,29 @@ describe('a card opened again by hand', { timeout: 60_000 }, () => {
     expect(res.statusCode, res.body).toBe(200);
     await sync();
     expect([cardOf('Dana Reyes').status, state()]).toEqual(['done', 'approved']);
+  });
+
+  it('closes with the answer that is typed in T3 after that, also when it holds a draft', async () => {
+    await agent.asks('Dana Reyes', { text: draft('Dana Reyes', 'Hi Dana, the venue is booked for Friday.') });
+    await start();
+    await setStatus('Dana Reyes', 'done');
+    await setStatus('Dana Reyes', 'open');
+    await say('user', 'I sent it to Dana Reyes.');
+    await agent.done();
+    // A sync that was reading when the person opened it knows nothing of that, so a card with a draft waits for a few minutes.
+    const clock = Date.now;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock() + 6 * 60_000);
+    await sync();
+    expect(open()).toEqual([]);
+  });
+
+  it('keeps the time a card was hidden at when a rule touches it later', async () => {
+    await agent.asks(VENUE);
+    await start();
+    await setStatus(VENUE, 'hidden');
+    const { resolvedAt } = cardOf(VENUE);
+    expect(Date.parse(resolvedAt!)).toBeGreaterThan(Date.parse(cardOf(VENUE).askCreatedAt));
+    expect(server.store.cardMarks().get('th-1')).toMatchObject([{ at: resolvedAt, open: false }]);
   });
 
   it('stays open when it is opened while a sync reads', async () => {

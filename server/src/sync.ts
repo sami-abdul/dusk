@@ -998,6 +998,7 @@ export class SyncEngine {
             storedCards: cards,
             doneRuleFrom: evalInput.doneRuleFrom,
             cardMarks: evalInput.cardMarks,
+            metadataUnavailable: evalInput.metadataUnavailable,
           });
           if (hasNewDispatches) {
             refreshedEvalByThread.set(tid, evalResult);

@@ -673,8 +673,8 @@ function chronological(marks: readonly MessageMark[]): MessageMark[] {
  * So do people's messages of the closing block's own moment listed just before it: they answered
  * something earlier, and dropping them would let a copy that arrives again later land after the
  * block, as if it answered it. All this holds for the latest block that asks for something too, which a
- * later one can leave open. What `settles` looks at stays with it: the first DONE after it, and the first
- * message that the agent did not write.
+ * later one can leave open. What `settles` looks at stays with it: the first DONE after it, the first
+ * message that the agent did not write, and the last one of a person, which the next DONE may answer.
  */
 function keepLatest(evidence: ThreadEvidence, limit = MAX_MARKS): void {
   const { marks } = evidence;
@@ -691,6 +691,7 @@ function keepLatest(evidence: ThreadEvidence, limit = MAX_MARKS): void {
     pinned.add(dropped.find((m) => m.human));
     pinned.add(dropped.find((m) => m.human && m.at > marks[closing].at));
     pinned.add(dropped.find((m) => !m.agent));
+    pinned.add(dropped.findLast((m) => m.human));
     pinned.add(dropped.find((m) => !m.streaming && m.closing && m.closing.state !== 'RUNNING'));
   }
   evidence.marks = [...marks.slice(0, cut).filter((m) => pinned.has(m)), ...marks.slice(cut)];

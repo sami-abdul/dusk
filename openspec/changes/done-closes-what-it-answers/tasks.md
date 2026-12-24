@@ -18,6 +18,7 @@
 
 - [x] 3.1 A later closing block that asks for nothing closes a question by the same rules
 - [x] 3.2 A card opened again opens its ask again
+- [x] 3.3 The same for the card of a failed run, and for this computer when all its cards come over the connection
 
 ## 4. Checks
 

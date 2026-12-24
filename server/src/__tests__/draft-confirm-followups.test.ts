@@ -831,6 +831,32 @@ describe('a draft and its Inbox card stay together', { timeout: 60_000 }, () => 
     expect([cardOf(draft.id).status, inT3().at(-1)]).toEqual(['done', expect.stringContaining(message)]);
   });
 
+  it('closes a card whose other question was answered on it when its draft is confirmed in Comms', async () => {
+    say('m-em', 'assistant', MAIL_AND_MENU);
+    const [draft] = await start();
+    const { id, askMessageId } = cardOf(draft.id);
+    const picked = await post(`/api/cards/${encodeURIComponent(id)}/decide`, { expectedAskMessageId: askMessageId,
+      decisions: [{ index: 1, choice: 'override', overrideText: 'The second menu.' }] });
+    expect(picked.json()).toMatchObject({ ok: true, allResolved: false });
+    expect((await confirm(draft.id)).statusCode).toBe(200);
+    expect([cardOf(draft.id).status, state(draft.id)]).toEqual(['done', 'approved']);
+  });
+
+  it.each([
+    ['1. Send both drafts to Dana Reyes 2. Pick the menu for the evening'],
+    ['1. Is this all right for Dana Reyes? 2. Pick the menu for the evening'],
+  ])('keeps a card with two drafts that asks for something else too: %s', async (asks) => {
+    say('m-two', 'assistant', draftText('Dana Reyes', 'Email', 'Hello Dana, here is the plan.', asks)
+      .replace('NEEDS YOU', '**Draft for Dana Reyes, WhatsApp**\n\nHi Dana, see the mail.\n\nNEEDS YOU'));
+    await start();
+    const [em, wa] = [draftBy('Email').id, draftBy('WhatsApp').id];
+    for (const id of [em, wa]) expect((await confirm(id)).statusCode).toBe(200);
+    await sync();
+    expect([cardOf(em).status, state(em), state(wa)]).toEqual(['open', 'approved', 'approved']);
+    expect((await onCard(em, { message: 'The second menu.' })).statusCode).toBe(200);
+    expect(cardOf(em).status).toBe('done');
+  });
+
   it('closes a card that asks for the two drafts of its message with the first one, while the second waits in Comms', async () => {
     say('m-two', 'assistant', draftText('Dana Reyes', 'Email', 'Hello Dana, here is the plan.',
       '1. Send the Email draft to Dana Reyes 2. Send the WhatsApp draft to Dana Reyes')

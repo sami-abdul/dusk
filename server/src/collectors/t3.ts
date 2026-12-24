@@ -4195,6 +4195,8 @@ export interface ThreadReadingRules {
    */
   doneRuleFrom?: number;
   cardMarks?: readonly CardMark[];
+  /** T3's data on the runs could not be read, so nothing here tells what people wrote. */
+  metadataUnavailable?: boolean;
 }
 
 export interface StoredCardForEval {
@@ -4237,7 +4239,6 @@ export interface ThreadEvalInput extends ThreadReadingRules {
   dispatches: Map<number, DispatchedReplyRecord>;
   evalResult?: ThreadAskEvalResult;
   hasOlderUnscanned?: boolean;
-  metadataUnavailable?: boolean;
 }
 
 export interface ThreadAskEvalResult {
@@ -5420,8 +5421,9 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       messages[j].run_id && messages[i].run_id ? inOneRun(j, i) : j > before);
     const askedForAll = answered.length > 0 && answered.every((j) =>
       operatorTurn(j) && !dispatches.has(j) && HOW_THINGS_STAND_RE.test(normalizeSpaces(stripReplyEnvelope(operatorText(j)))));
-    // A reading that begins in the middle of what led to this DONE does not show who did.
-    const isCut = answered.length === 0 && (messages[0].run_id && messages[i].run_id ? inOneRun(0, i) : before < 0);
+    // A reading that begins in the middle of what led to this DONE, or lacks what people wrote, does not show who did.
+    const isCut = answered.length === 0 && (args.metadataUnavailable ||
+      (messages[0].run_id && messages[i].run_id ? inOneRun(0, i) : before < 0));
     const onItsOwn = !isCut && !answered.some(operatorTurn);
     for (const ask of [...leftOpen, ...openAsks]) {
       if (!canResolveDone(ask, i, doneMs)) continue;
@@ -7810,7 +7812,11 @@ async function readT3History(
     await new Promise<void>((resolve) => setImmediate(resolve));
     // Evaluate per-ask resolution using the shared pure evaluator so cold import and warm sync
     // produce identical results for both single-ask and multi-ask threads.
-    const reading = { doneRuleFrom, cardMarks: options?.cardMarksByThread?.get(th.thread_id) };
+    const reading: ThreadReadingRules = {
+      doneRuleFrom,
+      cardMarks: options?.cardMarksByThread?.get(th.thread_id),
+      metadataUnavailable: filterMeta.metadataUnavailable || filterMeta.metadataUnavailableThreads.has(th.thread_id),
+    };
     const evalResult = await evaluateT3ThreadAsksAsync({
       threadId: th.thread_id,
       threadTitle: th.title,
@@ -7825,8 +7831,6 @@ async function readT3History(
         ...reading,
         evalResult,
         hasOlderUnscanned,
-        metadataUnavailable:
-          filterMeta.metadataUnavailable || filterMeta.metadataUnavailableThreads.has(th.thread_id),
       });
     }
     if (evalResult.latestHumanReplyAt && evalResult.latestHumanMessage) {

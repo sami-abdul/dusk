@@ -16,7 +16,9 @@ const DONE = `All set.\n\n${block('DONE')}`;
 const RUNNING = `Still at it.\n\n${block('RUNNING')}`;
 const THREE = `Three things are yours.\n\n${block('NEEDS YOU', '1. Pick a colour 2. Pick a size 3. Pick a font', '1. use blue 2. use large 3. use sans')}`;
 
-const cardOf = (inbox: Inbox, ask: string): InboxCard => inbox.store.getCardByAsk('@studio/thread-1', ask)!;
+/** The card of an ask. A thread of this computer goes by T3's own name for it, and one of another machine by that and the machine. */
+const cardOf = (inbox: Inbox, ask: string): InboxCard =>
+  (inbox.store.getCardByAsk('@studio/thread-1', ask) ?? inbox.store.getCardByAsk('thread-1', ask))!;
 const post = (inbox: Inbox, card: InboxCard, route: string, body: object) =>
   inbox.post(`/api/cards/${encodeURIComponent(card.id)}/${route}`, { expectedAskMessageId: card.askMessageId, ...body });
 const answer = async (inbox: Inbox, ask: string, message: string, extra: object = {}) =>
@@ -25,9 +27,10 @@ const answer = async (inbox: Inbox, ask: string, message: string, extra: object 
 /**
  * Dusk, linked to Studio, where one thread asks for something. `rule` is when this inbox first ran with the
  * rule of today, and `addedAt` when a person connected Studio. Both are before all that is said, unless a test
- * says otherwise.
+ * says otherwise. `own`: Studio is this computer, and Dusk cannot read its history, so its cards come over the
+ * connection too.
  */
-async function studio({ text = NEEDS(COLOUR), rule = '2026-01-01T00:00:00.000Z', addedAt = at(0), before = (_t3: FakeT3): void => {} } = {}) {
+async function studio({ text = NEEDS(COLOUR), rule = '2026-01-01T00:00:00.000Z', addedAt = at(0), before = (_t3: FakeT3): void => {}, own = false } = {}) {
   const t3 = await fakeT3('studio', COLOUR, text);
   before(t3);
   const dbPath = path.join(folder(), 'inbox.sqlite');
@@ -35,8 +38,8 @@ async function studio({ text = NEEDS(COLOUR), rule = '2026-01-01T00:00:00.000Z',
   const seed = new Store(dbPath);
   seed.setMeta('done_rule_from', rule);
   seed.close();
-  const inbox = await startInbox(t3, { dbPath });
-  return { t3, inbox };
+  const start = () => startInbox(t3, { dbPath, own, reads: !own });
+  return { t3, inbox: await start(), start };
 }
 
 /** Dusk has read so many messages of the agent after this question, whose card is open all the same. */
@@ -198,38 +201,44 @@ describe('a DONE closes only the card it answers, on a linked machine too', { ti
   });
 });
 
-describe('a card of a linked machine that is opened again by hand', { timeout: 60_000 }, () => {
-  const status = async (inbox: Inbox, ask: string, to: string, extra: object = {}) =>
-    expect(await post(inbox, cardOf(inbox, ask), 'status', { status: to, ...extra })).toMatchObject({ status: 200, ok: true });
-  const reopen = (inbox: Inbox, ask: string) => status(inbox, ask, 'open');
+/** What the page sends when a person presses Done, Hide or Reopen on a card. */
+const status = async (inbox: Inbox, ask: string, to: string, extra: object = {}) => {
+  const { status: expectedStatus, updatedAt: expectedUpdatedAt } = cardOf(inbox, ask);
+  expect(await post(inbox, cardOf(inbox, ask), 'status', { status: to, expectedStatus, expectedUpdatedAt, ...extra })).toMatchObject({ status: 200, ok: true });
+};
+const reopen = (inbox: Inbox, ask: string) => status(inbox, ask, 'open');
 
-  const closings: [string, string, (t3: FakeT3, inbox: Inbox) => Promise<unknown>][] = [
-    ['put away', NEEDS(COLOUR), (t3, inbox) => status(inbox, t3.askId, 'done')],
-    ['put away, and the agent went on', NEEDS(COLOUR), async (t3, inbox) => {
+describe.each([
+  ['a linked machine', false],
+  ['this computer, when all its cards come over the connection', true],
+])('a card of %s that is opened again by hand', { timeout: 60_000 }, (_where, own) => {
+  const closings: [string, (t3: FakeT3, inbox: Inbox) => Promise<unknown>][] = [
+    ['put away', (t3, inbox) => status(inbox, t3.askId, 'done')],
+    ['put away, and the agent went on', async (t3, inbox) => {
       await status(inbox, t3.askId, 'done');
       t3.otherAgent('Go on.');
       t3.agent(NEEDS('Pick a size'));
       await inbox.shows('Pick a size');
     }],
-    ['hidden with a rule', NEEDS(COLOUR), (t3, inbox) => status(inbox, t3.askId, 'hidden',
+    ['hidden with a rule', (t3, inbox) => status(inbox, t3.askId, 'hidden',
       { rememberRule: { matchField: 'keyword', matchValue: 'a colour', reason: 'Colours are not mine' } })],
-    ['answered', NEEDS(COLOUR), (t3, inbox) => answer(inbox, t3.askId, 'Blue')],
-    ['answered, and the agent was done', NEEDS(COLOUR), async (t3, inbox) => {
+    ['answered', (t3, inbox) => answer(inbox, t3.askId, 'Blue')],
+    ['answered, and the agent was done', async (t3, inbox) => {
       await answer(inbox, t3.askId, 'Blue');
       t3.agent(DONE);
       await later();
     }],
-    ['answered in T3', NEEDS(COLOUR), (t3, inbox) => { t3.person('Blue.'); return closes(inbox, t3.askId, 'answered_in_t3'); }],
-    ['replaced by another question', NEEDS(COLOUR), (t3, inbox) => {
+    ['answered in T3', (t3, inbox) => { t3.person('Blue.'); return closes(inbox, t3.askId, 'answered_in_t3'); }],
+    ['replaced by another question', (t3, inbox) => {
       t3.otherAgent('Go on.');
       t3.agent(NEEDS('Pick a size'));
       return closes(inbox, t3.askId, 'superseded_in_t3');
     }],
-    ['closed by the DONE of the same run', NEEDS(COLOUR), (t3, inbox) => { t3.agent(DONE); return closes(inbox, t3.askId, 'superseded_in_t3'); }],
+    ['closed by the DONE of the same run', (t3, inbox) => { t3.agent(DONE); return closes(inbox, t3.askId, 'superseded_in_t3'); }],
   ];
 
-  it.each(closings)('stays open after it was %s, and takes an answer', async (_how, text, close) => {
-    const { t3, inbox: first } = await studio({ text });
+  it.each(closings)('stays open after it was %s, and takes an answer', async (_how, close) => {
+    const { t3, inbox: first, start } = await studio({ own });
     await vi.waitFor(() => expect(cardOf(first, t3.askId)?.status).toBe('open'), { timeout: 5000 });
     await close(t3, first);
     expect(['done', 'hidden']).toContain(cardOf(first, t3.askId).status);
@@ -243,7 +252,7 @@ describe('a card of a linked machine that is opened again by hand', { timeout: 6
     t3.agent(NEEDS('Pick a font'));
     await vi.waitFor(async () => expect(await first.linked()).toContain('Pick a font'), { timeout: 5000 });
     await first.close();
-    const again = await startInbox(t3, { dbPath: first.dbPath });
+    const again = await start();
     await looks(t3, again);
     expect(cardOf(again, t3.askId).status).toBe('open');
     const before = t3.answers().length;
@@ -255,6 +264,43 @@ describe('a card of a linked machine that is opened again by hand', { timeout: 6
     expect(await again.linked()).toEqual(['Pick a font']);
   });
 
+  it.each<[string, (t3: FakeT3) => unknown]>([
+    ['is at work on that', () => {}],
+    ['ended well after that', (t3) => t3.agent('It is in the store.')],
+    ['was done after that', (t3) => t3.agent(DONE)],
+    ['failed again after that', (t3) => t3.fails()],
+  ])('stays open when it told of a failed run that they answered, and the agent %s', async (_what, happens) => {
+    const { t3, inbox: first, start } = await studio({ own, text: 'Ready when you are.' });
+    t3.state.works = true;
+    t3.person('Build the app.');
+    t3.fails();
+    await first.shows('Run failed');
+    const [{ id }] = first.store.listCards('open');
+    const card = (inbox: Inbox) => inbox.store.getCardById(id)!;
+    const press = async (inbox: Inbox, route: string, body: object) => {
+      const { status: expectedStatus, updatedAt: expectedUpdatedAt } = card(inbox);
+      expect(await post(inbox, card(inbox), route, { expectedStatus, expectedUpdatedAt, ...body })).toMatchObject({ status: 200, ok: true });
+    };
+    await press(first, 'reply', { message: 'Build it again.', clientRequestId: randomUUID() });
+    expect(card(first).status).toBe('done');
+    happens(t3);
+    await looks(t3, first);
+    expect(card(first).status).toBe('done');
+    await press(first, 'status', { status: 'open' });
+    await looks(t3, first);
+    expect(card(first).status).toBe('open');
+    await first.close();
+    const again = await start();
+    await looks(t3, again);
+    expect(card(again).status).toBe('open');
+    await press(again, 'reply', { message: 'Use the old key.', clientRequestId: randomUUID() });
+    expect(t3.answers().at(-1)).toContain('Use the old key.');
+    await looks(t3, again);
+    expect(card(again)).toMatchObject({ status: 'done', resolutionNote: 'Use the old key.' });
+  });
+});
+
+describe('a card of a linked machine that is opened again by hand', { timeout: 60_000 }, () => {
   it('takes the answer at once, and closes with one that is given in T3', async () => {
     const { t3, inbox } = await studio();
     await inbox.shows(COLOUR);
@@ -348,13 +394,13 @@ describe('what the messages of a thread say of its question', () => {
   const DUE = block('NEEDS YOU', COLOUR, 'use blue at 14:02 PKT');
   const FAILED = 'The upload broke.\n\nFAILED';
   const messages = (steps: Step[], named: boolean): Message[] => steps.map(([who, run, text = 'Go on.'], i) => ({
-    id: who === 'question back' ? 'back' : `m${i}`, role: who === 'agent' ? 'assistant' : 'user', text,
+    id: who === 'question back' ? `back-${i}` : `m${i}`, role: who === 'agent' ? 'assistant' : 'user', text,
     createdBy: who === 'agent' || who === 'another agent' ? 'agent' : 'user', createdAt: at(i), updatedAt: at(i), ...(named && { runId: `run-${run}` }),
   }));
   /** Whether the question stands, as Dusk holds the thread, as it weighs a card, and as an answer that sets out reads it. */
   const stands = (sent: Message[], { doneRuleFrom = 0, reopenedAt = null as string | null } = {}) => {
     const ask = { kind: 'closing' as const, askId: 'm0', askAt: at(0), reopenedAt };
-    const asides = sent.filter(({ id }) => id === 'back').map(({ id, updatedAt }) => ({ id, at: Date.parse(updatedAt) }));
+    const asides = sent.filter(({ id }) => id.startsWith('back-')).map(({ id, updatedAt }) => ({ id, at: Date.parse(updatedAt) }));
     const evidence = { ...emptyEvidence(), doneRuleFrom };
     noteWindow(evidence, sent);
     const held = withAsides(evidence, asides);
@@ -387,6 +433,12 @@ describe('what the messages of a thread say of its question', () => {
       expect(stands(messages(steps, named))).toEqual(all(stand));
       expect(stands(messages([...steps, ...onAndOn(steps.at(-1)![1])], named))).toEqual(all(stand));
     }
+  });
+
+  it('knows what a DONE answers however long the agent was at it', () => {
+    const steps: Step[] = [['agent', 1, DUE], ['question back', 2], ['agent', 2, DONE], ['question back', 3], ...onAndOn(3), ['agent', 3, DONE]];
+    expect(stands(messages(steps, true))).toEqual(all(true));
+    expect(stands(messages([...steps, ['another agent', 4], ...onAndOn(4), ['agent', 4, DONE]], true))).toEqual(all(false));
   });
 
   it('reads a DONE from before the rule by the old one', () => {

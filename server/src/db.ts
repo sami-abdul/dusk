@@ -10,7 +10,9 @@ import {
   extractSnapshotClock,
   extractVaultFileDate,
 } from './collectors/comms.js';
-import { classifyDefaultAction, fingerprintAsk, withoutClosingLines, type CardMark, type DispatchedReplyRecord } from './collectors/t3.js';
+import {
+  classifyDefaultAction, fingerprintAsk, inferCardKindAndPriority, withoutClosingLines, type CardMark, type DispatchedReplyRecord,
+} from './collectors/t3.js';
 import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { stampOnlyReads, type StoredTrackerRow } from './collectors/trackers.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
@@ -201,6 +203,8 @@ export interface DraftNote {
 
 /** Long enough to look at the thread and at the app the message goes out from. */
 const DRAFT_QUESTION_HOLD_MS = 30 * 60_000;
+/** Longer than a sync takes to read T3. */
+const SYNC_READS_MS = 5 * 60_000;
 
 /** What a conversation is stored with after its ID and the time it was first seen, which never change. */
 const COMMS_COLUMNS = [
@@ -984,10 +988,11 @@ export class Store {
   /**
    * The operator was asked whether to go on with this draft, their note about it did not go out, or they
    * took back their answer to it. Until they had time to answer, a sync leaves the draft and its card alone.
+   * With `forMs` it does so for at least that long.
    */
-  holdDraft(draftId: string): void {
+  holdDraft(draftId: string, forMs = DRAFT_QUESTION_HOLD_MS): void {
     for (const [id, until] of this.heldDrafts) if (until <= Date.now()) this.heldDrafts.delete(id);
-    this.heldDrafts.set(draftId, Date.now() + DRAFT_QUESTION_HOLD_MS);
+    this.heldDrafts.set(draftId, Math.max(this.heldDrafts.get(draftId) ?? 0, Date.now() + forMs));
   }
 
   releaseDraft(draftId: string): void {
@@ -1752,7 +1757,7 @@ export class Store {
     opts?: { resolutionNote?: string | null; snoozedUntil?: string | null; resolvedAt?: string }
   ): InboxCard | null {
     const now = new Date().toISOString();
-    const resolvedAt = status === 'done' ? opts?.resolvedAt ?? now : null;
+    const resolvedAt = status === 'done' ? opts?.resolvedAt ?? now : status === 'hidden' ? now : null;
     this.db
       .prepare(
         `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ? WHERE id = ?`
@@ -2104,6 +2109,21 @@ export class Store {
   }
 
   /**
+   * Whether a card asks for more than the drafts of its message: something that nobody answered and that does
+   * not say it is about a draft, or more that do than there are drafts.
+   */
+  private asksBesideDrafts(card: InboxCard): boolean {
+    const { items: answered } = extractDecisionProgress(card);
+    const left = card.items.filter((_, i) => !answered[i]);
+    const aboutDrafts = left.filter(({ ask }) =>
+      /\bdrafts?\b/i.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask, false).kind === 'outbound_draft');
+    const { drafts } = this.db.prepare(
+      `SELECT count(*) AS drafts FROM comms_items WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
+    ).get(card.threadId ?? null, card.askMessageId ?? null) as { drafts: number };
+    return aboutDrafts.length < left.length || aboutDrafts.length > drafts;
+  }
+
+  /**
    * Closes the Inbox card that shows this draft. One that asks for more than the drafts of its message stays
    * open: nobody answered the rest. With `onlyAsk` it has to ask for this draft alone. `resolvedAt` is when the
    * agent was told, if that was before now.
@@ -2118,9 +2138,6 @@ export class Store {
     ).all(item.threadId, item.workspace);
     const itemBodyNorm = item.fullText.trim().replace(/\s+/g, ' ');
     const itemChannelNorm = item.channel.trim().toLowerCase();
-    const draftsOf = (messageId?: string | null) => Number(this.db.prepare(
-      `SELECT count(*) AS n FROM comms_items WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
-    ).get(item.threadId, messageId ?? null)!.n);
     for (const row of rows) {
       const card = this.rowToCard(row);
       const linkedId = card.metadata.commsId ?? card.metadata.draftId;
@@ -2143,7 +2160,7 @@ export class Store {
         if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
         if (item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId) continue;
       }
-      if (card.items.length > 1 && (onlyAsk || card.items.length > draftsOf(card.askMessageId))) continue;
+      if (card.items.length > 1 && (onlyAsk || this.asksBesideDrafts(card))) continue;
       this.updateCardStatus(card.id, 'done', { resolutionNote, resolvedAt });
     }
     this.reconcileWorkstreamsFromOpenCards();
@@ -2182,7 +2199,7 @@ export class Store {
     for (const id of cardIds) {
       const draftId = note.run(now, id).changes ? this.getCardById(id)!.metadata.draftId : null;
       // A sync that is reading now does not know of it yet.
-      if (typeof draftId === 'string') this.holdDraft(draftId);
+      if (typeof draftId === 'string') this.holdDraft(draftId, SYNC_READS_MS);
     }
   }
 
