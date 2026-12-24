@@ -4,6 +4,7 @@ import {
   OAUTH_COMPLETE_CHANNEL,
   OAUTH_COMPLETE_MESSAGE_TYPE,
   type OAuthCompleteMessage,
+  type ReplyUndone,
 } from '@dusk/shared/types';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -22,6 +23,7 @@ import { accountName, ConnectorSetupError, type ConnectorSetup } from './machine
 import {
   ConfirmationRequiredError,
   ConnectorNotLinkedError,
+  type LinkedAccountState,
   type OutboundSendGuard,
 } from './send-guard.js';
 import type { SignIn } from './sign-in/index.js';
@@ -54,6 +56,8 @@ export interface ConnectorRouteDeps {
   tokenStore: EncryptedTokenStore;
   oauthManager: OAuthPkceManager;
   healthMonitor: ConnectorHealthMonitor;
+  /** Whether something can go out through a tool right now, and as whom. */
+  linkedAccount(connectorId: string, commsId?: string): LinkedAccountState;
   sendGuard: OutboundSendGuard;
   signIn: SignIn;
   /** Ends every sign-in to a tool that is under way. */
@@ -175,6 +179,8 @@ const guardedSendSchema = z
     /** Made with the press. The reply then waits a moment, in which it can be taken back. */
     replyId: replyId.optional(),
     byAgent: z.boolean().optional(),
+    /** The reply that came back and that this one takes the place of. */
+    replaces: replyId.optional(),
   })
   .strict();
 
@@ -616,7 +622,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
   app.post('/api/connectors/:id/send/undo', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const body = undoReplySchema.parse(req.body ?? {});
-    return { fate: deps.outgoing?.undo(body) ?? 'undone' };
+    return deps.outgoing?.undo(body) ?? ({ fate: 'undone' } satisfies ReplyUndone);
   });
 
   // POST /api/connectors/:id/send — hard-guarded outbound send endpoint (rejects unattended sends with 403)

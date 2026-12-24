@@ -242,7 +242,7 @@ export interface OutgoingReply {
   /** Empty once `answer` has the words. */
   text: string;
   at: string;
-  /** Until when it can be taken back. */
+  /** Until when it can be taken back. Once it is on its way to the service, when it left. */
   goesAt: string;
   /** `unsure`: the service did not say whether it has it. `back`: nothing went out. */
   state: 'waiting' | 'going' | 'sent' | 'unsure' | 'back';
@@ -254,6 +254,13 @@ export interface OutgoingReply {
 
 /** What the server says when a reply is taken back: it does not go out, or it is too late for that. */
 export type ReplyFate = 'undone' | 'going' | 'sent' | 'unsure';
+
+/** The answer to an Undo. After `undone` with the words, when the server had them: another window may have written them. */
+export interface ReplyUndone {
+  fate: ReplyFate;
+  text?: string;
+  byAgent?: boolean;
+}
 
 export interface CommsItem {
   /** Set only for messages read from a linked account. The server owns the reply destination. */

@@ -21,6 +21,7 @@ import { askTextHash, matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
 import { isCut } from '@dusk/shared/long-text';
+import { isOnItsWay } from '@dusk/shared/sorting';
 import { answersFor, answersMark, readQuestions, type T3Answers, type T3Drafts, type ToldAnswer } from '@dusk/shared/t3-asks';
 import { consentFor, KEEP_NOTHING_HEADER, type ReplyFailure } from '@dusk/shared/types';
 import {
@@ -4829,6 +4830,9 @@ export async function createApp(opts?: {
     try {
       const item = store.getCommsById(id);
       if (!item) return reply.code(404).send({ error: 'Comms item not found' });
+      if (body.action === 'archive' && isOnItsWay(item.linkedReply?.outgoing)) {
+        return reply.code(409).send({ error: 'Your reply is on its way there. Take it back first, or wait until it is out.', dispatchFailedBeforeDelivery: true });
+      }
 
       const isDraft = item.direction === 'outbound_draft';
       // A draft that a sync or the operator archived can still go out. One the agent knows was sent cannot.
@@ -5597,7 +5601,9 @@ export async function createApp(opts?: {
     store, delivery, changed: () => sync.emitSnapshot(), undoMs: opts?.linkedAccounts?.undoMs,
   });
   connectorRuntime.outgoing = outgoing;
-  outgoing.resume();
+  // Only once the page can reach the server, so that an Undo from before a restart is in time. A server that cannot
+  // listen, because another one runs here, leaves that one's replies alone.
+  app.addHook('onListen', async () => outgoing.resume());
   registerConnectorRoutes(app, connectorRuntime);
   registerSignInRoutes(app, connectorRuntime.signIn);
   registerAccessRoutes(app, {

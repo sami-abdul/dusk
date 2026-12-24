@@ -3838,23 +3838,39 @@ export class Store {
    * The row gets the moment of the answer, which tells it apart from one that was put away.
    */
   markReplySent(id: string, text: string, at = new Date().toISOString()): void {
-    this.updateCommsState(id, 'archived');
-    this.db.prepare(`UPDATE comms_items SET updated_at = ?,
-        linked_reply_json = json_remove(json_set(linked_reply_json, '$.answer', json(?)), '$.outgoing')
-      WHERE id = ? AND linked_reply_json IS NOT NULL`).run(at, JSON.stringify({ text, at }), id);
+    const reply = this.updateCommsState(id, 'archived')?.linkedReply;
+    if (!reply) return;
+    // A page knows a reply by its ID, so that one stays. One that came back never went out.
+    const outgoing: OutgoingReply | undefined = reply.outgoing && reply.outgoing.state !== 'back'
+      ? { ...reply.outgoing, text: '', state: 'sent' } : undefined;
+    this.db.prepare('UPDATE comms_items SET updated_at = ?, linked_reply_json = ? WHERE id = ?')
+      .run(at, JSON.stringify({ ...reply, answer: { text, at }, outgoing }), id);
   }
 
-  /** Says what became of the reply that was sent from here last. Null takes it away. */
-  setOutgoingReply(id: string, reply: OutgoingReply | null): void {
-    const next = reply ? `json_set(linked_reply_json, '$.outgoing', json(?))` : `json_remove(linked_reply_json, '$.outgoing')`;
-    this.db.prepare(`UPDATE comms_items SET linked_reply_json = ${next} WHERE id = ? AND linked_reply_json IS NOT NULL`)
-      .run(...(reply ? [JSON.stringify(reply)] : []), id);
+  /**
+   * Puts `next` in the place of `now`, the reply from here as somebody read it. Null is no reply. Returns false and
+   * stores nothing when another one stands there by now, or the same in another state: two servers can have this
+   * database open, and only one of them may send it or take it back.
+   */
+  replaceOutgoingReply(id: string, now: Pick<OutgoingReply, 'id' | 'state'> | null, next: OutgoingReply | null): boolean {
+    const written = next ? `json_set(linked_reply_json, '$.outgoing', json(?))` : `json_remove(linked_reply_json, '$.outgoing')`;
+    const { changes } = this.db.prepare(`UPDATE comms_items SET linked_reply_json = ${written} WHERE id = ? AND linked_reply_json IS NOT NULL
+        AND json_extract(linked_reply_json, '$.outgoing.id') IS ? AND json_extract(linked_reply_json, '$.outgoing.state') IS ?`)
+      .run(...(next ? [JSON.stringify(next)] : []), id, now?.id ?? null, now?.state ?? null);
+    return Number(changes) === 1;
   }
 
-  /** The conversations with a reply that waits to go out, or that was going out when the server stopped, in the order they go. */
+  /** The conversations with a reply that waits to go out, or that was going out when the server stopped, in the order they were written. */
   commsOnTheirWay(): CommsItem[] {
     const rows = this.db.prepare(`SELECT * FROM comms_items WHERE json_extract(linked_reply_json, '$.outgoing.state') IN ('waiting', 'going')
-      ORDER BY json_extract(linked_reply_json, '$.outgoing.goesAt')`).all() as Record<string, unknown>[];
+      ORDER BY json_extract(linked_reply_json, '$.outgoing.at')`).all() as Record<string, unknown>[];
+    return rows.map((row) => this.rowToComms(row));
+  }
+
+  /** Every stored message of one conversation in a linked account. */
+  commsInLinkedConversation(connectorId: string, conversationKey: string): CommsItem[] {
+    const rows = this.db.prepare('SELECT * FROM comms_items WHERE conversation_key = ? AND id >= ? AND id < ?')
+      .all(conversationKey, ...linkedIdRange(connectorId)) as Record<string, unknown>[];
     return rows.map((row) => this.rowToComms(row));
   }
 
@@ -3869,6 +3885,9 @@ export class Store {
     const current = this.getCommsById(item.id);
     if (!current || current.direction !== 'inbound' || current.state !== 'needs_reply' ||
         current.workspace !== item.workspace || commsEventKey(current) !== commsEventKey(item)) return false;
+    // The person's own reply is on its way there, or they have to look what became of it.
+    const sent = current.linkedReply?.outgoing;
+    if (sent && sent.state !== 'sent') return false;
     this.runInTransaction(() => {
       if (reason === 'resolved_by_reconciler') {
         this.setMeta(suppressionKey(current), commsEventKey(current));
