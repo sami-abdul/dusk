@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getActionableHealthSummary } from '@dusk/shared/sorting';
 import type { ConnectorsOverviewResponse } from '@dusk/shared/types';
-import type { HealthProbeTransport, OAuthHttpTransport, T3McpProvider } from '../connectors/index.js';
+import type { HealthProbeTransport, OAuthHttpTransport } from '../connectors/index.js';
 import { createApp } from '../index.js';
 
 // Checks that span the phases: a fresh host's Health (Phases 1, 2 and 4) and setup choices that
@@ -26,14 +26,8 @@ afterEach(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-const server = (name: string) => ({
-  name, transport: 'sse' as const, endpointSummary: 'https://mcp.example/sse', capabilities: ['read'],
-  status: 'available' as const, source: 't3_api' as const,
-});
-
 type StartOptions = {
   historyReader?: string;
-  t3McpProvider?: T3McpProvider;
   connectorEnv?: Record<string, string>;
   oauthTransport?: OAuthHttpTransport;
   probeTransport?: HealthProbeTransport;
@@ -48,7 +42,7 @@ async function start(options: StartOptions = {}) {
       linearEnvFile: path.join(dir, 'no-linear.env'), planeEnvFile: path.join(dir, 'no-plane.env'),
     },
     connectors: {
-      vaultDir: null, masterKey: crypto.randomBytes(32), t3McpProvider: options.t3McpProvider,
+      vaultDir: null, masterKey: crypto.randomBytes(32),
       env: options.connectorEnv, oauthTransport: options.oauthTransport, probeTransport: options.probeTransport,
     },
   });
@@ -80,16 +74,12 @@ describe('a fresh host', () => {
 });
 
 describe('setup on the tools screen', () => {
-  it('turns on no T3 server and links no account when setup is committed', async () => {
-    const provider: T3McpProvider = {
-      listRegisteredServers: async () => ({ available: true, servers: ['linear'].map(server) }),
-    };
-    const { app } = await start({ t3McpProvider: provider });
+  it('links no account when setup is committed', async () => {
+    const { app } = await start();
     const done = await app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: {} });
     expect(done.statusCode).toBe(200);
     expect(done.json()).toMatchObject({ applied: true, applyError: null });
     const overview = (await app.inject({ method: 'GET', url: '/api/connectors' })).json() as ConnectorsOverviewResponse;
-    expect(overview.t3Bridge.servers.map((entry) => entry.enabled)).toEqual([false]);
     expect(overview.connectors.every((item) => item.status === 'disconnected')).toBe(true);
   });
 
