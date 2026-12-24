@@ -14,7 +14,7 @@ export const CODE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const ROOT = path.basename(path.dirname(CODE)) === '.versions' ? path.resolve(CODE, '..', '..') : CODE;
 
 /** A path or an option as a person can type it, with ~ for the home folder. The same as `typed` in `lib/run.sh`. */
-function typed(word) {
+export function typed(word) {
   const home = `${os.homedir()}/`;
   const inHome = word.startsWith(home) ? word.slice(home.length) : '';
   if (!/^[\w./:=-]+$/.test(inHome || word)) return `"${word.replace(/[\\"$`]/g, '\\$&')}"`;

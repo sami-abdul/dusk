@@ -1,124 +1,82 @@
-import { useEffect, useState, type KeyboardEvent } from 'react';
-import { ArrowLeft, CircleAlert, Merge, Pencil, RefreshCw, Split } from 'lucide-react';
+import { ArrowLeft, CircleAlert, RefreshCw } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import { Led } from './DuskDemoCard';
-import { clusterSummary, mergeCluster, renameCluster, showsMachines, splitCluster, type ScanState } from './import-plan';
+import { WORK_STEP } from './flow-state';
+import { leftOutText, type ScanState } from './import-plan';
 import { MachineLines } from './MachineLines';
-import {
-  applyClusterOverrides,
-  isMachineClusterId,
-  resolveClusterOverrides,
-  type OnboardingPreferences,
-  type OnboardingPreferencesPatch,
-  type WorkspaceCluster,
-} from './onboarding-types';
 import { StepLayout } from './StepLayout';
 
 function bars(count: number): number {
   return Math.min(4, Math.max(0, count));
 }
 
-/** What this screen shows and what to do on it. */
-function editorialCopy(scan: ScanState, clusters: readonly WorkspaceCluster[]): string {
-  if (scan.status === 'error') return 'No threads were read. Nothing is changed.';
-  if (scan.status !== 'ready' || !scan.result || scan.result.connecting) return 'Reading your T3 threads. Nothing is changed.';
-  if (scan.result.source === 'synthetic') {
-    return `Nothing to import yet: ${BRAND.name} cannot reach a T3 on this machine. Below is a sample of what it would find. Set up T3, then scan again.`;
+interface Words {
+  title: string;
+  copy: string;
+  /** What the main button says. It names an import only where there is something to import. */
+  button: 'Import' | 'Continue';
+}
+
+/** What this screen says about a scan, and what to do on it. A replay (`live` false) connects nothing on step 2. */
+function wordsFor(scan: ScanState, live: boolean): Words {
+  const some = (copy: string): Words => ({ title: "Here's what we'll import", copy, button: 'Import' });
+  const nothing = (copy: string): Words => ({ title: 'Nothing to import yet', copy, button: 'Continue' });
+  // Setup waited, and no thread came. Any other error is a read that failed, which says nothing about what is in T3.
+  if (scan.status === 'error' && scan.waited) return nothing('No threads were read. Nothing is changed.');
+  if (scan.status === 'error') return { title: 'Your threads could not be read', copy: 'Press Scan again, or Continue to go on without them for now.', button: 'Continue' };
+  if (scan.status !== 'ready' || !scan.result || scan.result.connecting) return some('Reading your T3 threads. Nothing is changed.');
+  const { source, machines, totals: { userThreads, buriedAsks } } = scan.result;
+  if (source === 'synthetic') {
+    return nothing(`T3 is not connected. The card shows a sample of what ${BRAND.name} would find. Connect T3 ${live ? 'on step 2' : 'in Settings, Connections,'} to see your own threads.`);
   }
-  const buried = scan.result.totals.buriedAsks;
-  const found = !buried ? '' : `${buried} ${buried === 1 ? 'ask was' : 'asks were'} buried under later agent turns. ${BRAND.name} brings ${buried === 1 ? 'it' : 'them'} back to you. `;
-  if (clusters.length === 0) return `${found}Press Import to go on.`;
-  if (clusters.length === 1) return `${found}Your threads are in one workspace. Rename it if you like, then press Import.`;
-  // Not once machines were merged, nor when two of the same name share a workspace.
-  const oneEach = clusters.every((cluster) => isMachineClusterId(cluster.id)) && clusters.length === scan.result.machines.filter((machine) => machine.threads > 0).length;
-  const grouped = oneEach ? 'Each machine is a workspace of its own.' : 'Your threads are grouped by workspace.';
-  return `${found}${grouped} Rename or merge them if you like, then press Import.`;
+  if (userThreads === 0) {
+    return nothing(machines.every(({ state }) => state === 'read')
+      ? `T3 has no open threads to import. ${BRAND.name} picks up new ones by itself.`
+      : !scan.waited && machines.some(({ state }) => state === 'sending')
+        ? 'No threads are here yet. The card says which machine is still sending them.'
+        : 'No threads came in. The card says why.');
+  }
+  const what = !buriedAsks
+    ? `${BRAND.name} looks through these threads for asks that need you.`
+    : buriedAsks === 1
+      ? `1 ask is easy to miss, because newer messages came after it. ${BRAND.name} brings it back to you.`
+      : `${buriedAsks} asks are easy to miss, because newer messages came after them. ${BRAND.name} brings them back to you.`;
+  return some(`${what} Press Import to go on.`);
 }
 
-/** The left-out count: threads an agent started rather than the operator. */
-function leftOutLabel(excluded: { subagents: number; total: number }): string | null {
-  if (excluded.subagents > 0) return `${excluded.subagents} agent ${excluded.subagents === 1 ? 'thread' : 'threads'} left out`;
-  if (excluded.total > 0) return `${excluded.total} ${excluded.total === 1 ? 'thread' : 'threads'} left out`;
-  return null;
-}
-
-/** Screen 3: what the read-only scan found, and the workspaces it grouped, to rename or merge here. */
+/** How many threads the read-only scan found, and which machine each came from. It asks for nothing. */
 export function ImportPreviewStep({
+  live,
   scan,
-  prefs,
-  onPrefsChange,
   onRescan,
   touch,
   onContinue,
   onBack,
 }: {
+  /** False in a replay of setup. */
+  live: boolean;
   scan: ScanState;
-  prefs: OnboardingPreferences;
-  onPrefsChange: (patch: OnboardingPreferencesPatch) => void;
   onRescan: () => void;
   touch: boolean;
   onContinue: () => void;
   onBack: () => void;
 }) {
-  const [editing, setEditing] = useState<string | null>(null);
-  const [draft, setDraft] = useState('');
-  const [mergeOpen, setMergeOpen] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!mergeOpen || typeof window === 'undefined') return;
-    const close = (event: PointerEvent) => {
-      const target = event.target as Element | null;
-      const chip = target?.closest?.('[data-onb-cluster]');
-      if (chip?.getAttribute('data-onb-cluster') !== mergeOpen) setMergeOpen(null);
-    };
-    window.addEventListener('pointerdown', close);
-    return () => window.removeEventListener('pointerdown', close);
-  }, [mergeOpen]);
-
   const result = scan.status === 'ready' ? scan.result : null;
   // A paired machine is still sending its threads: the counts wait for them, and setup reads again.
   const reading = scan.status === 'idle' || scan.status === 'loading' || Boolean(result?.connecting);
-  // Saved choices as they apply to this scan. The list and every edit read the same ones.
-  const overrides = result ? resolveClusterOverrides(result.clusters, prefs.workspaceOverrides) : prefs.workspaceOverrides;
-  const clusters = result ? applyClusterOverrides(result.clusters, overrides) : [];
-  // A choice saved under a machine's old ID is saved again under the machine's own, so it stays with
-  // the machine if a project of that name turns up later. Only from a complete scan that holds machines
-  // alone: T3's history was not read, and a choice under a plain ID there could only be a machine's.
-  // With projects in the scan, a project missing from it this time may own the plain ID, so it waits. It
-  // waits too while this device is turned off, since that only leaves its projects out.
-  const deviceOff = Boolean(result?.machines.some((m) => m.thisDevice && m.state === 'off'));
-  const machinesOnly = !deviceOff && Boolean(result?.clusters.length) && Boolean(result?.clusters.every((c) => isMachineClusterId(c.id)));
-  const moved = !reading && machinesOnly && JSON.stringify(overrides) !== JSON.stringify(prefs.workspaceOverrides);
-  useEffect(() => {
-    if (moved) onPrefsChange({ workspaceOverrides: overrides });
-  });
-  const leftOut = result ? leftOutLabel(result.totals.excluded) : null;
-
-  const commitRename = (cluster: WorkspaceCluster) => {
-    setEditing(null);
-    const next = renameCluster(overrides, cluster, draft);
-    if (JSON.stringify(next) !== JSON.stringify(overrides)) onPrefsChange({ workspaceOverrides: next });
-  };
-
-  const onRenameKey = (event: KeyboardEvent<HTMLInputElement>, cluster: WorkspaceCluster) => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      commitRename(cluster);
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      setEditing(null);
-    }
-  };
+  const { title, copy, button } = wordsFor(scan, live);
+  const busy = scan.status === 'loading';
+  const leftOut = result && !result.connecting ? leftOutText(result.totals.excluded) : null;
 
   return (
     <StepLayout
-      step={3}
-      title="Here's what we'll import"
-      copy={editorialCopy(scan, clusters)}
+      step={WORK_STEP}
+      title={title}
+      copy={copy}
       extra={
-        scan.status === 'ready' ? (
-          <button type="button" className="onb-link" data-onb-rescan onClick={onRescan}>
+        // Not taken away while the scan it started runs, which would take the keyboard's place with it.
+        scan.status === 'ready' || (busy && scan.result) ? (
+          <button type="button" className="onb-link" data-onb-rescan aria-disabled={busy || undefined} onClick={() => !busy && onRescan()}>
             <RefreshCw className="size-3" aria-hidden="true" /> Scan again
           </button>
         ) : undefined
@@ -139,15 +97,6 @@ export function ImportPreviewStep({
               </span>
             )}
           </span>
-          {result && !result.connecting && leftOut && (
-            <span
-              className="onb-note"
-              data-onb-left-out
-              title={`${result.totals.excluded.subagents > 0 ? 'Threads an agent started rather than you. Also left out' : 'Left out'}: ${result.totals.excluded.settled} settled, ${result.totals.excluded.archived} archived and ${result.totals.excluded.filtered} filtered threads.`}
-            >
-              {leftOut}
-            </span>
-          )}
         </div>
 
         <div className="onb-float-body">
@@ -171,130 +120,24 @@ export function ImportPreviewStep({
               {!result.connecting && (
                 <div className="onb-led-strip">
                   <Led tone="emerald" label="Threads" value={String(result.totals.userThreads)} sub="You opened" on={bars(Math.ceil(result.totals.userThreads / 4))} />
-                  {result.totals.buriedAsks !== null && (
-                    <Led tone="coral" label="Buried asks" value={String(result.totals.buriedAsks)} sub="Found now" on={bars(result.totals.buriedAsks)} />
+                  {Boolean(result.totals.buriedAsks) && (
+                    <Led tone="coral" label="Asks" value={String(result.totals.buriedAsks)} sub="Easy to miss" on={bars(result.totals.buriedAsks ?? 0)} />
                   )}
-                  <Led tone="sky" label="Workspaces" value={String(clusters.length)} sub={clusterSummary(clusters)} on={bars(clusters.length)} />
                 </div>
               )}
-              {showsMachines(result.machines) && <MachineLines machines={result.machines} waited={scan.waited} />}
+              {result.machines.length > 0 && <MachineLines machines={result.machines} waited={scan.waited} />}
+              {leftOut && <p className="onb-note mb-2" data-onb-left-out>{leftOut}</p>}
               {result.notes.map((note) => (
                 <p key={note} className="onb-note mb-2" data-onb-scan-note>
                   {note}
                 </p>
               ))}
-
-              {!result.connecting && clusters.length > 0 && (
-                <>
-                  <div className="onb-section-label">Workspaces</div>
-                  <div className="onb-clusters" role="list">
-                    {clusters.map((cluster) => (
-                      <div key={cluster.id} role="listitem" className="onb-cluster" data-onb-cluster={cluster.id}>
-                        {editing === cluster.id ? (
-                          <input
-                            className="onb-cluster-input"
-                            data-onb-rename-input
-                            aria-label={`New name for ${cluster.label}`}
-                            value={draft}
-                            maxLength={40}
-                            autoFocus
-                            onChange={(e) => setDraft(e.target.value)}
-                            onKeyDown={(e) => onRenameKey(e, cluster)}
-                            onBlur={() => commitRename(cluster)}
-                          />
-                        ) : (
-                          <span className="onb-cluster-label" title={cluster.label}>
-                            {cluster.label}
-                          </span>
-                        )}
-                        <span className="onb-cluster-count">
-                          {cluster.threadCount} {cluster.threadCount === 1 ? 'thread' : 'threads'}
-                        </span>
-                        {cluster.buriedAskCount > 0 && (
-                          <span className="onb-cluster-buried">{cluster.buriedAskCount} buried</span>
-                        )}
-                        {cluster.mergedFrom.length > 0 && (
-                          <button
-                            type="button"
-                            className="onb-icon-btn"
-                            data-onb-split={cluster.id}
-                            aria-label={`Split ${cluster.label} back apart`}
-                            onClick={() => onPrefsChange({ workspaceOverrides: splitCluster(overrides, cluster.id) })}
-                          >
-                            <Split aria-hidden="true" />
-                          </button>
-                        )}
-                        {editing !== cluster.id && (
-                          <button
-                            type="button"
-                            className="onb-icon-btn"
-                            data-onb-rename={cluster.id}
-                            aria-label={`Rename ${cluster.label}`}
-                            onClick={() => {
-                              setMergeOpen(null);
-                              setDraft(cluster.label);
-                              setEditing(cluster.id);
-                            }}
-                          >
-                            <Pencil aria-hidden="true" />
-                          </button>
-                        )}
-                        {clusters.length > 1 && (
-                          <button
-                            type="button"
-                            className="onb-icon-btn"
-                            data-onb-merge={cluster.id}
-                            aria-label={`Merge ${cluster.label} into another workspace`}
-                            aria-haspopup="menu"
-                            aria-expanded={mergeOpen === cluster.id}
-                            onClick={() => setMergeOpen((open) => (open === cluster.id ? null : cluster.id))}
-                          >
-                            <Merge aria-hidden="true" />
-                          </button>
-                        )}
-                        {mergeOpen === cluster.id && (
-                          <div
-                            className="onb-merge-menu"
-                            role="menu"
-                            aria-label={`Merge ${cluster.label} into`}
-                            onKeyDown={(e) => {
-                              if (e.key !== 'Escape') return;
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setMergeOpen(null);
-                            }}
-                          >
-                            {clusters
-                              .filter((other) => other.id !== cluster.id)
-                              .map((other, i) => (
-                                <button
-                                  key={other.id}
-                                  type="button"
-                                  role="menuitem"
-                                  data-onb-merge-into={`${cluster.id}>${other.id}`}
-                                  autoFocus={i === 0}
-                                  onClick={() => {
-                                    setMergeOpen(null);
-                                    onPrefsChange({ workspaceOverrides: mergeCluster(overrides, cluster.id, other.id) });
-                                  }}
-                                >
-                                  Into {other.label}
-                                </button>
-                              ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
             </>
           )}
 
           {reading && (
             <div className="flex flex-col gap-2 pb-2" aria-hidden="true">
               <div className="onb-skeleton" style={{ height: 26, width: '70%' }} />
-              <div className="onb-skeleton" style={{ height: 96 }} />
             </div>
           )}
         </div>
@@ -302,7 +145,7 @@ export function ImportPreviewStep({
         <div className="onb-float-foot">
           <span className="onb-note">Nothing in T3 is changed.</span>
           <button type="button" className="onb-btn" data-variant="glow" data-onb-continue aria-keyshortcuts="Enter" onClick={onContinue}>
-            {scan.status === 'error' || result?.source === 'synthetic' ? 'Continue' : 'Import'} {!touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
+            {button} {!touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
           </button>
         </div>
       </div>

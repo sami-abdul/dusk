@@ -8,11 +8,11 @@ import { find, run, tail } from './shell.mjs';
 import { inWords, stopped, Stop } from './talk.mjs';
 
 /**
- * Everything at the top of the repository. The folder a person unpacked it in may hold other things
- * too, and those are never read, copied or deleted.
+ * Everything at the top of an archive. The folder a person unpacked it in may hold other things too, and
+ * those are never read, copied or deleted.
  */
 export const PARTS = [
-  '.agents', '.claude', '.gitattributes', '.github', '.gitignore', 'CLAUDE.md', 'DESIGN.md', 'NOTICES.md', 'PRODUCT.md', 'README.md', 'docs', 'openspec',
+  '.gitignore', 'CLAUDE.md', 'DESIGN.md', 'NOTICES.md', 'PRODUCT.md', 'README.md', 'docs', 'openspec',
   'package.json', 'packages', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'scripts', 'server', 'voice', 'web',
 ];
 
@@ -23,9 +23,17 @@ export const MADE = [
 ];
 
 const VERSION_FILE = 'scripts/lib/version.txt';
-const versionText = ({ commit, tree, time }) => `commit ${commit}\ntree ${tree}\ntime ${time}\n`;
 
-export const isCheckout = (folder) => fs.existsSync(path.join(folder, '.git'));
+/** What the version file says. `git archive` fills it in, on the pages of the repository too. In a checkout it says nothing. */
+function readVersion(folder) {
+  const file = path.join(folder, VERSION_FILE);
+  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  const [commit, time, changed] = ['commit', 'time', 'changed'].map((name) => new RegExp(`^${name} (\\w+)$`, 'm').exec(text)?.[1]);
+  return commit ? { commit, time: Number(time), changed: changed === 'yes' } : null;
+}
+
+/** Whether git brings the versions here. It does not in an unpacked archive that a person keeps in a repository of their own. */
+export const isCheckout = (folder) => fs.existsSync(path.join(folder, '.git')) && !readVersion(folder);
 
 function git(folder, ...args) {
   return run('git', ['-C', folder, ...args]).catch((err) => {
@@ -38,15 +46,25 @@ function git(folder, ...args) {
 
 // ---- Which version a folder holds ----
 
-/** `git archive` fills the version file in, on the pages of the repository too. In a checkout git knows. */
+/** The commit a version is made from, and its time. */
 export async function versionOf(folder) {
-  const file = path.join(folder, VERSION_FILE);
-  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  let [commit, tree, time] = ['commit', 'tree', 'time'].map((name) => new RegExp(`^${name} (\\w+)$`, 'm').exec(text)?.[1]);
-  if (!commit && isCheckout(folder)) {
-    [commit, tree, time] = (await git(folder, 'log', '-1', '--format=%H %T %ct')).trim().split(' ');
-  }
-  return commit ? { commit, tree, time: Number(time) } : null;
+  if (!isCheckout(folder)) return readVersion(folder);
+  const [commit, time] = (await git(folder, 'log', '-1', '--format=%H %ct')).trim().split(' ');
+  return { commit, time: Number(time) };
+}
+
+/**
+ * Whether a person changed one of these files. `git archive` gives every file the time of the commit, the
+ * tools that unpack keep it, and each change sets another. Null when not one file has that time: some
+ * ways to copy a folder lose it, and then nothing here can tell.
+ */
+export async function isChanged(folder, files) {
+  if (isCheckout(folder)) return (await changedInCheckout(folder)).length > 0;
+  const version = readVersion(folder);
+  if (!version) return null;
+  if (version.changed) return true;
+  const asTheyCame = files.filter((name) => fs.statSync(path.join(folder, name)).mtimeMs === version.time * 1000);
+  return asTheyCame.length ? asTheyCame.length < files.length : null;
 }
 
 const day = (time) => new Date(time * 1000).toISOString().slice(0, 10);
@@ -57,20 +75,19 @@ export const nameOf = (version) => `${day(version.time)}-${version.commit.slice(
 /** The version in a folder, the name its own folder gets, and how its files get there. */
 export async function versionIn(folder, only) {
   const version = await versionOf(folder);
-  const checkout = isCheckout(folder);
   const files = sourceFiles(folder, only);
-  const changed = checkout ? (await changedInCheckout(folder)).length > 0 : treeHash(folder, files) !== version?.tree;
-  if (version && !changed) {
-    const put = checkout ? (into) => filesOfCommit(folder, version.commit, into) : (into) => copyFiles(folder, into, files);
+  const changed = await isChanged(folder, files);
+  if (changed === false) {
+    const put = isCheckout(folder) ? (into) => filesOfCommit(folder, version.commit, into) : (into) => copyFiles(folder, into, files);
     return { version, files, name: nameOf(version), words: describe(version), put };
   }
-  // With changes of one's own the files count as they are, under a name that no other version has.
+  // Otherwise the files count as they are, under a name that only the same ones get.
   return {
-    version, files, name: `${day(Date.now() / 1000)}-${treeHash(folder, files).slice(0, 7)}-changed`,
-    words: version ? `${describe(version)} with changes of your own` : 'as it is in this folder',
+    version, files, name: `${version ? nameOf(version) : day(Date.now() / 1000)}-${hashOf(folder, files)}`,
+    words: !version ? 'as it is in this folder' : `${describe(version)}${changed ? ' with changes of your own' : ''}`,
     put: (into) => {
       copyFiles(folder, into, files);
-      if (version) fs.writeFileSync(path.join(into, VERSION_FILE), versionText(version));
+      if (version) fs.writeFileSync(path.join(into, VERSION_FILE), `commit ${version.commit}\ntime ${version.time}\n${changed ? 'changed yes\n' : ''}`);
     },
   };
 }
@@ -114,30 +131,15 @@ export function sourceFiles(folder, only) {
   return files.sort();
 }
 
-/**
- * The hash git gives this set of files. Those that start with `#!` are the programs among them, and some
- * tools lose that mark when they unpack, so it comes from the text.
- */
-export function treeHash(folder, files) {
-  const hash = (type, body) => createHash('sha1').update(`${type} ${body.length}\0`).update(body).digest();
-  const root = new Map();
-  for (const name of files) {
-    const parts = name.split('/');
-    const asCommitted = versionText({ commit: '$Format:%H$', tree: '$Format:%T$', time: '$Format:%ct$' });
-    const body = name === VERSION_FILE ? Buffer.from(asCommitted) : fs.readFileSync(path.join(folder, name));
-    const into = parts.slice(0, -1).reduce((at, part) => at.get(part) ?? at.set(part, new Map()).get(part), root);
-    into.set(parts.at(-1), { mode: body.toString('latin1', 0, 2) === '#!' ? '100755' : '100644', id: hash('blob', body) });
+/** A few letters that stand for these files with what is in them. */
+function hashOf(folder, files) {
+  const hash = createHash('sha256');
+  for (const name of files.filter((one) => one !== VERSION_FILE)) {
+    const body = fs.readFileSync(path.join(folder, name));
+    hash.update(`${name}\0${body.length}\0`).update(body);
   }
-  const tree = (entries) => {
-    const lines = [...entries].map(([name, entry]) =>
-      entry instanceof Map ? { key: `${name}/`, name, mode: '40000', id: tree(entry) } : { key: name, name, ...entry });
-    lines.sort((a, b) => Buffer.compare(Buffer.from(a.key), Buffer.from(b.key)));
-    return hash('tree', Buffer.concat(lines.flatMap(({ mode, name, id }) => [Buffer.from(`${mode} ${name}\0`), id])));
-  };
-  return tree(root).toString('hex');
+  return hash.digest('hex').slice(0, 7);
 }
-
-const isUntouched = (folder, version, only) => Boolean(version) && treeHash(folder, sourceFiles(folder, only)) === version.tree;
 
 export const differs = (a, b) => !fs.existsSync(b) || !fs.readFileSync(a).equals(fs.readFileSync(b));
 
@@ -148,10 +150,11 @@ export const differs = (a, b) => !fs.existsSync(b) || !fs.readFileSync(a).equals
 export async function changedInArchive(folder, known) {
   const version = await versionOf(folder);
   if (!version) return null;
-  if (isUntouched(folder, version, PARTS)) return { came: sourceFiles(folder, PARTS), changed: [] };
-  const original = known && isUntouched(known, version)
-    ? known
-    : await download(`${repositoryOf(folder)}/archive/${version.commit}.tar.gz`).catch(() => null);
+  // What a person changed before the install is in that folder too, so one with changes cannot tell.
+  const tells = known && (await versionOf(known))?.commit === version.commit && (await isChanged(known, sourceFiles(known))) === false;
+  const files = sourceFiles(folder, PARTS);
+  if (!tells && (await isChanged(folder, files)) === false) return { came: files, changed: [] };
+  const original = tells ? known : await download(`${repositoryOf(folder)}/archive/${version.commit}.tar.gz`).catch(() => null);
   if (!original) return null;
   const came = sourceFiles(original);
   // One that came with it and is gone was changed too: the update would bring it back.
@@ -212,8 +215,8 @@ export async function newestOf(folder) {
     throw new Stop(`The branch ${branch} has ${own} ${own === 1 ? 'commit' : 'commits'} of your own that ${follows} does not have. ` +
       'Bring the new version in with git, then run pnpm install and pnpm build.');
   }
-  const [commit, tree, time] = (await git(folder, 'log', '-1', '--format=%H %T %ct', follows)).trim().split(' ');
-  const version = { commit, tree, time: Number(time) };
+  const [commit, time] = (await git(folder, 'log', '-1', '--format=%H %ct', follows)).trim().split(' ');
+  const version = { commit, time: Number(time) };
   const added = (await git(folder, 'diff', '--name-only', '-z', '--diff-filter=A', '--no-renames', 'HEAD', follows)).split('\0').filter(Boolean);
   return { version, inTheWay: added.filter((name) => fs.existsSync(path.join(folder, name))) };
 }
@@ -278,12 +281,46 @@ export async function unpack(given) {
   return found;
 }
 
-/** Copies files between folders, each one whole. */
+/** Copies files between folders, each one whole and with its time, which says with which version it came. */
 export function copyFiles(from, to, files) {
   for (const name of files) {
-    const target = path.join(to, name);
+    const [source, target] = [path.join(from, name), path.join(to, name)];
+    const { atime, mtime } = fs.statSync(source);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(path.join(from, name), `${target}.new`);
+    fs.copyFileSync(source, `${target}.new`);
+    fs.utimesSync(`${target}.new`, atime, mtime);
     fs.renameSync(`${target}.new`, target);
   }
+}
+
+/** Deletes a folder that nothing is in any more, and says whether it is gone. */
+export function removeEmpty(folder) {
+  try {
+    const names = () => (fs.existsSync(folder) ? fs.readdirSync(folder) : []);
+    if (names().join() === '.DS_Store') fs.rmSync(path.join(folder, '.DS_Store'));
+    // A person can keep it on another disk, with a link here, which can lead to nothing by now.
+    if (!names().length && fs.lstatSync(folder).isSymbolicLink()) fs.unlinkSync(folder);
+    else fs.rmdirSync(folder);
+  } catch {
+    // Something else is in it, or it is gone already.
+  }
+  return !fs.existsSync(folder);
+}
+
+/** Deletes every folder in this one that holds nothing, and then this one if nothing is left in it. */
+export function removeAllEmpty(folder) {
+  try {
+    if (!fs.lstatSync(folder).isDirectory()) return;
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) if (entry.isDirectory()) removeAllEmpty(path.join(folder, entry.name));
+  } catch {
+    // It is not there, or nobody may read it.
+  }
+  removeEmpty(folder);
+}
+
+/** Deletes files, and then the folders they leave empty, the deepest ones first. */
+export function removeFiles(root, names, drop = (at) => fs.rmSync(at, { force: true })) {
+  for (const name of names) drop(path.join(root, name));
+  const folders = new Set(names.flatMap((name) => name.split('/').slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join('/'))));
+  for (const name of [...folders].sort((a, b) => b.split('/').length - a.split('/').length)) removeEmpty(path.join(root, name));
 }

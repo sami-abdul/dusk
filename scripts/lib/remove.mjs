@@ -2,10 +2,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { changedInArchive, copyFiles, followedFiles, isCheckout, MADE, onlyHere, PARTS } from './code.mjs';
+import { changedInArchive, copyFiles, followedFiles, isCheckout, MADE, onlyHere, PARTS, removeAllEmpty, removeEmpty, removeFiles } from './code.mjs';
 import { holdsInbox, isCopy, keepCopy, sizeOf, stamp } from './copies.mjs';
 import { rightsProblem, roomProblem } from './make.mjs';
-import { again, APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
+import { again, APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { howItRuns, keepRunning, LOG, logOf, MAC, otherCopy, quit, refuseServiceByHand, servicesOf } from './running.mjs';
 import { SETTINGS, settingsFolders } from './settings.mjs';
 import { run, tail } from './shell.mjs';
@@ -18,11 +18,14 @@ const KEPT = /^(command-inbox\.sqlite.*|vapid\.json|running\.json.*|connectors|u
 const namesIn = (folder) => (fs.existsSync(folder) ? fs.readdirSync(folder) : []);
 const settingsFiles = () => settingsFolders().flatMap((folder) => SETTINGS.map((name) => path.join(folder, name))).filter((file) => fs.existsSync(file));
 
-/** The files that came with this copy, those of them that were changed, and why the code has to stay, if it has to. */
+/**
+ * The files that came with this copy, those of them that were changed, and why the code has to stay, if it
+ * has to. `git` says that the repository in the folder came with it too, and is not one a person made there.
+ */
 async function codeOf(p) {
   if (isCheckout(p.root)) {
     const stays = await onlyHere(p.root);
-    return { came: stays ? [] : await followedFiles(p.root), changed: [], stays };
+    return { came: stays ? [] : await followedFiles(p.root), changed: [], stays, git: true };
   }
   const version = currentVersion(p);
   const was = await changedInArchive(p.root, version && folderOf(p, version));
@@ -47,26 +50,6 @@ function attempt(at, work) {
 
 const drop = (at, recursive = false) => attempt(at, () => fs.rmSync(at, { recursive, force: true }));
 
-/** Deletes a folder that nothing is in any more, and says whether it is gone. */
-function removeEmpty(folder) {
-  try {
-    if (namesIn(folder).join() === '.DS_Store') fs.rmSync(path.join(folder, '.DS_Store'));
-    // A person can keep it on another disk, with a link here.
-    if (!namesIn(folder).length && fs.lstatSync(folder).isSymbolicLink()) fs.unlinkSync(folder);
-    else fs.rmdirSync(folder);
-  } catch {
-    // Something else is in it, or it is gone already.
-  }
-  return !fs.existsSync(folder);
-}
-
-/** Deletes the files, and then the folders they leave empty, the deepest ones first. */
-function removeFiles(root, names) {
-  for (const name of names) drop(path.join(root, name));
-  const folders = new Set(names.flatMap((name) => name.split('/').slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join('/'))));
-  for (const name of [...folders].sort((a, b) => b.split('/').length - a.split('/').length)) removeEmpty(path.join(root, name));
-}
-
 /** Deletes what is the product's in its folder. What it does not know stays. */
 function deleteFrom(p, code) {
   attempt(p.data, () => namesIn(p.data).filter((name) => KEPT.test(name)).forEach((name) => drop(path.join(p.data, name), true)));
@@ -74,8 +57,10 @@ function deleteFrom(p, code) {
   for (const folder of [p.data, p.backups]) removeEmpty(folder);
   for (const at of [p.versions, `${p.data}.restoring`, `${p.data}.restoring.part`, ...MADE.map((name) => path.join(p.root, name))]) drop(at, true);
   if (code.stays) return;
-  removeFiles(p.root, code.came);
-  drop(path.join(p.root, '.git'), true);
+  removeFiles(p.root, code.came, drop);
+  // The update command of an older version left the folders of what it deleted, also of three parts that are no more.
+  for (const name of ['.agents', '.claude', '.github', ...PARTS]) removeAllEmpty(path.join(p.root, name));
+  if (code.git) drop(path.join(p.root, '.git'), true);
   if (!removeEmpty(p.root) && !namesIn(p.root).length) drop(p.root, true);
 }
 
@@ -178,7 +163,7 @@ async function remove(p, given) {
   } else say('', `${APP} is removed.`);
   if (copy) {
     const holder = [copy, ...older.toReversed().map((name) => path.join(copy, 'backups', name))].find(holdsInbox);
-    say(`What is yours is in ${copy}`, ...(holder ? [`To use it again, install ${APP} and run there: sh scripts/start-over.sh --with "${holder}"`] : []),
+    say(`What is yours is in ${copy}`, ...(holder ? [`To use it again, install ${APP} in the same folder and run: ${command(p.root, `start-over.sh --with ${typed(holder)}`)}`] : []),
       'It holds your access to connected accounts too. Delete it when you no longer need it.');
   }
   if (code.stays) say('', `The code is still in ${p.root}, because ${code.stays}.`);

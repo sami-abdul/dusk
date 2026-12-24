@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { machineClusterId, resolveClusterOverrides, SCAN_MACHINE_STATES, type ScanMachine, type WorkspaceCluster } from '@dusk/shared';
+import { BRAND, SCAN_MACHINE_STATES, type ScanMachine } from '@dusk/shared';
 import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
 import { clockValue } from '../clock-value';
 import {
@@ -13,130 +13,36 @@ import {
   preferencesPatch,
   rebasePatch,
   PLAN_SEEN_MS,
+  savedPlace,
   startStep,
   takeNewer,
   tidyingAnswer,
   tidyingOffer,
   TIDYING_STEP,
+  TOOLS_STEP,
+  WORK_STEP,
   withTimeZone,
   type FlowState,
 } from '../flow-state';
-import {
-  cleanClusterLabel,
-  clusterSummary,
-  idleScan,
-  machineHints,
-  machineText,
-  mergeCluster,
-  renameCluster,
-  showsMachines,
-  splitCluster,
-  waitsForThreads,
-  type ScanState,
-} from '../import-plan';
+import { idleScan, leftOutText, machineHints, machineText, waitsForThreads, type ScanState } from '../import-plan';
 import { isOnboardingState } from '../onboarding-api';
 import {
-  applyClusterOverrides,
   combinePatches,
   defaultOnboardingPreferences,
   mergePreferences,
   type MaintenanceModelConfig,
   type OnboardingPreferences,
   type OnboardingStatePatch,
-  type WorkspaceClusterOverride,
 } from '../onboarding-types';
 import { initialMode, previewRequested, withoutPreviewParam } from '../useOnboardingController';
 import { candidates, claudePick, codexPick, scanResult, stateDto } from './fixtures';
-
-const clusters = scanResult().clusters;
-
-describe('workspace renames and merges', () => {
-  it('cleans a name the way the server stores it', () => {
-    expect(cleanClusterLabel('  Payments   Core ')).toBe('Payments Core');
-    expect(cleanClusterLabel('ﬁnance')).toBe('finance');
-    expect(cleanClusterLabel('   ')).toBeNull();
-    expect(cleanClusterLabel('x'.repeat(60))).toHaveLength(40);
-    expect(cleanClusterLabel('bad\u0007name')).toBeNull();
-  });
-
-  it('renames, and drops the rename when the name goes back or goes blank', () => {
-    const renamed = renameCluster([], clusters[0], 'Payments');
-    expect(renamed).toEqual([{ clusterId: 'ws:payments-api', label: 'Payments' }]);
-    expect(renameCluster(renamed, clusters[0], 'Payments API')).toEqual([]);
-    expect(renameCluster(renamed, clusters[0], '  ')).toEqual([]);
-  });
-
-  it('keeps a merge when renaming, and a rename when merging', () => {
-    const merged = mergeCluster([], 'ws:design-system', 'ws:payments-api');
-    const both = renameCluster(merged, clusters[2], 'Design');
-    expect(both).toEqual([{ clusterId: 'ws:design-system', label: 'Design', mergeInto: 'ws:payments-api' }]);
-    expect(mergeCluster(renameCluster([], clusters[0], 'Pay'), 'ws:payments-api', 'ws:mobile-checkout')).toEqual([
-      { clusterId: 'ws:payments-api', label: 'Pay', mergeInto: 'ws:mobile-checkout' },
-    ]);
-  });
-
-  it('refuses a merge into itself or one that would loop', () => {
-    expect(mergeCluster([], 'ws:payments-api', 'ws:payments-api')).toEqual([]);
-    const chain: WorkspaceClusterOverride[] = [
-      { clusterId: 'ws:mobile-checkout', mergeInto: 'ws:design-system' },
-      { clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' },
-    ];
-    expect(mergeCluster(chain, 'ws:payments-api', 'ws:mobile-checkout')).toEqual(chain);
-  });
-
-  it('splits every merge that ends in a workspace and keeps renames', () => {
-    const overrides: WorkspaceClusterOverride[] = [
-      { clusterId: 'ws:mobile-checkout', mergeInto: 'ws:design-system', label: 'Checkout' },
-      { clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' },
-    ];
-    expect(splitCluster(overrides, 'ws:payments-api')).toEqual([{ clusterId: 'ws:mobile-checkout', label: 'Checkout' }]);
-    expect(splitCluster(overrides, 'ws:mobile-checkout')).toEqual(overrides);
-  });
-
-  it('applies overrides like the server: chains, sums, sorting and stale targets', () => {
-    const shown = applyClusterOverrides(clusters, [
-      { clusterId: 'ws:design-system', mergeInto: 'ws:mobile-checkout' },
-      { clusterId: 'ws:mobile-checkout', label: 'Checkout' },
-      { clusterId: 'ws:payments-api', mergeInto: 'ws:gone' },
-    ]);
-    expect(shown.map((c) => [c.id, c.label, c.threadCount, c.buriedAskCount, c.mergedFrom])).toEqual([
-      ['ws:mobile-checkout', 'Checkout', 9, 2, ['ws:design-system']],
-      ['ws:payments-api', 'Payments API', 6, 2, []],
-    ]);
-  });
-
-  it('says what the workspaces tile counts rather than squeezing in one name', () => {
-    expect(clusterSummary(clusters)).toBe('Rename or merge below');
-    expect(clusterSummary(clusters.slice(0, 1))).toBe('Rename it below');
-    expect(clusterSummary([])).toBe('None yet');
-  });
-});
-
-describe('machine workspace choices saved before the upgrade', () => {
-  const row = (id: string): WorkspaceCluster => ({ id, label: id, suggestedLabel: id, threadCount: 1, buriedAskCount: 0, projectCount: 0, mergedFrom: [] });
-  const lab = machineClusterId('ws:lab');
-  const build = machineClusterId('ws:build');
-  const rows = [row(lab), row(build)];
-  // Saved at f656823 by a scan without the history reader, under the machines' plain IDs.
-  const saved = [{ clusterId: 'ws:build', mergeInto: 'ws:lab' }, { clusterId: 'ws:lab', label: 'Old' }];
-
-  it('splits a merge and restores a suggested name, read through the same translation as the list', () => {
-    const read = resolveClusterOverrides(rows, saved);
-    expect(applyClusterOverrides(rows, read)).toHaveLength(1);
-    const split = splitCluster(read, lab);
-    expect(applyClusterOverrides(rows, split)).toHaveLength(2);
-    const restored = renameCluster(split, { id: lab, suggestedLabel: lab }, lab);
-    expect(restored).toEqual([]);
-    expect(applyClusterOverrides(rows, restored).map((c) => c.label)).toEqual([lab, build].sort());
-  });
-});
 
 describe('the machines of a scan', () => {
   const machine = (name: string, state: ScanMachine['state'], threads = 0): ScanMachine => ({ id: `env-${name}`, name, thisDevice: false, threads, state });
 
   it('says how many threads came from a machine, or why there are none', () => {
     expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state)))).toEqual([
-      'No threads yet', 'Still sending its threads', 'Offline', 'Needs connecting again', 'Turned off',
+      'No threads to import', 'Still sending its threads', 'Offline', 'Needs connecting again', 'Turned off',
     ]);
     expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state, 12)))).toEqual([
       '12 threads', '12 threads so far', '12 threads, offline now', '12 threads, needs connecting again', '12 threads, turned off now',
@@ -144,7 +50,7 @@ describe('the machines of a scan', () => {
     expect(machineText(machine('Studio', 'read', 1))).toBe('1 thread');
     // Nobody looks any more, so nothing says that the threads are coming in.
     expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state), true))).toEqual([
-      'No threads yet', 'Threads not here yet', 'Offline', 'Needs connecting again', 'Turned off',
+      'No threads to import', 'Threads not here yet', 'Offline', 'Needs connecting again', 'Turned off',
     ]);
     expect(machineText(machine('Studio', 'sending', 12), true)).toBe('12 threads, not all here yet');
   });
@@ -167,7 +73,7 @@ describe('the machines of a scan', () => {
   });
 
   it('keeps the threads on the screen when a read of its own fails, and says so when the person asked for it', () => {
-    const shown = { ...initialFlowState(defaultOnboardingPreferences(), 3), scan: { status: 'ready', result: scanResult({ machines: [machine('Laptop', 'read', 3), machine('Studio', 'sending')] }), error: null } as ScanState };
+    const shown = { ...initialFlowState(defaultOnboardingPreferences(), WORK_STEP), scan: { status: 'ready', result: scanResult({ machines: [machine('Laptop', 'read', 3), machine('Studio', 'sending')] }), error: null } as ScanState };
     const quiet = flowReducer(shown, { type: 'scan-failed', error: 'down', quiet: true });
     expect(quiet.scan).toEqual(shown.scan);
     // A new object, which is what the next read follows.
@@ -182,12 +88,11 @@ describe('the machines of a scan', () => {
     expect(flowReducer(waited, { type: 'scan-start' }).scan.waited).toBeUndefined();
   });
 
-  it('lists the machines when there is more than one, or when the only one was not read', () => {
-    expect(showsMachines([])).toBe(false);
-    expect(showsMachines([machine('Laptop', 'read', 3)])).toBe(false);
-    expect(showsMachines([machine('Laptop', 'read')])).toBe(false);
-    expect(showsMachines([machine('Laptop', 'read', 3), machine('Studio', 'read', 2)])).toBe(true);
-    for (const state of ['sending', 'offline', 'signed_out', 'off'] as const) expect(showsMachines([machine('Laptop', state)]), state).toBe(true);
+  it('says which threads are not in the number, and why, as far as there are any', () => {
+    const none = { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 };
+    expect(leftOutText(none)).toBeNull();
+    expect(leftOutText({ ...none, subagents: 31, total: 31 })).toBe('Left out: 31 that agents started.');
+    expect(leftOutText({ subagents: 0, settled: 5, archived: 2, filtered: 1, total: 8 })).toBe(`Left out: 5 settled, 2 archived, 1 that ${BRAND.name} skips.`);
   });
 
   it('says what brings in the threads of the machines that are away, once for each reason', () => {
@@ -242,10 +147,14 @@ describe('flow state', () => {
     expect(flowReducer(failed, { type: 'go', step: 5 }).finishError).toBeNull();
   });
 
-  it('resumes a first run where it stopped, and replays from the start', () => {
-    const inProgress = stateDto({ status: 'in_progress', currentStep: 4 });
-    expect(startStep(inProgress, true)).toBe(4);
-    expect(startStep(inProgress, false)).toBe(1);
+  it('resumes a first run where it stopped, also when an earlier order saved it, and replays from the start', () => {
+    const left = (currentStep: number) => stateDto({ status: 'in_progress', currentStep });
+    // 3 was the list of threads, in front of the plan. Every other number is still the screen it was.
+    const places = [1, 2, 3, 4, 5, 6, 7].map((saved) => startStep(left(saved), true));
+    expect(places).toEqual([1, 2, TIDYING_STEP, TIDYING_STEP, TOOLS_STEP, 6, WORK_STEP]);
+    // What this window saves for a screen brings it back to that screen.
+    for (const place of [1, 2, 3, 4, 5, 6]) expect(startStep(left(savedPlace(place)), true)).toBe(place);
+    expect(startStep(left(4), false)).toBe(1);
     expect(startStep(stateDto({ status: 'completed', currentStep: 6 }), true)).toBe(1);
     expect(startStep(null, true)).toBe(1);
   });
@@ -272,7 +181,7 @@ describe('flow state', () => {
     expect(withTimeZone({ ...prefs, quietHours: { ...prefs.quietHours, timezone: 'UTC' } }, 'Asia/Karachi').quietHours.timezone).toBe('UTC');
     expect(withTimeZone(defaultOnboardingPreferences(), null).quietHours.timezone).toBeNull();
     const patch = preferencesPatch(prefs);
-    expect(Object.keys(patch).sort()).toEqual(['alerts', 'maintenanceConsent', 'maintenanceModel', 'quietHours', 'workspaceOverrides']);
+    expect(Object.keys(patch).sort()).toEqual(['alerts', 'maintenanceConsent', 'maintenanceModel', 'quietHours']);
     expect(mergePreferences(defaultOnboardingPreferences(), patch)).toEqual(prefs);
   });
 
@@ -304,8 +213,8 @@ const noPlans = (notes: string[] = []) => ready({ maintenance: { candidates: [],
 const failed: ScanState = { status: 'error', result: null, error: 'down' };
 
 describe('the tidying step', () => {
-  it('sits right after the import', () => {
-    expect(TIDYING_STEP).toBe(4);
+  it('sits right after T3, in front of the tools and the work', () => {
+    expect([TIDYING_STEP, TOOLS_STEP, WORK_STEP]).toEqual([3, 4, 5]);
   });
 
   it('offers the plans, says there are none, or says they could not be read', () => {
@@ -363,8 +272,8 @@ describe('the tidying step', () => {
     expect(tidyingAnswer({ scan: older, pick: codexPick, prefs })).toEqual(keep);
     // A replay picks no card, and the plan in use still stands.
     expect(tidyingAnswer({ scan: older, pick: null, prefs })).toEqual(keep);
-    const past = { ...initialFlowState(prefs, 4, true), furthest: 6, scan: older };
-    expect(canOpen(past, 5)).toBe(true);
+    const past = { ...initialFlowState(prefs, TIDYING_STEP, true), furthest: 6, scan: older };
+    expect(canOpen(past, TOOLS_STEP)).toBe(true);
     // The card that is there answers for itself, once picked.
     expect(tidyingAnswer({ scan: older, pick: claudePick, prefs })).toMatchObject({ kind: 'agree', consent: { plan: claudePick } });
     expect(tidyingAnswer({ scan: older, pick: null, prefs: agreeing(claudePick) })).toBeNull();
@@ -375,37 +284,37 @@ describe('the tidying step', () => {
 
   it('shows a plan as picked on opening only in a setup picked up in the middle that agreed to it', () => {
     const agreed = agreeing(codexPick);
-    expect(initialFlowState(agreed, 4, true)).toMatchObject({ pick: codexPick, later: false });
+    expect(initialFlowState(agreed, TIDYING_STEP, true)).toMatchObject({ pick: codexPick, later: false });
     // A new run and a replay start with nothing picked, whatever was agreed before.
     expect(initialFlowState(agreed)).toMatchObject({ pick: null, later: false });
     // A plan saved without the person's agreement is not theirs.
-    expect(initialFlowState({ ...agreed, maintenanceConsent: null }, 4, true).pick).toBeNull();
+    expect(initialFlowState({ ...agreed, maintenanceConsent: null }, TIDYING_STEP, true).pick).toBeNull();
     // Past the step without a plan: it went on because there was none.
-    expect(initialFlowState(defaultOnboardingPreferences(), 5, true).later).toBe(true);
-    expect(initialFlowState(defaultOnboardingPreferences(), 4, true).later).toBe(false);
+    expect(initialFlowState(defaultOnboardingPreferences(), TOOLS_STEP, true).later).toBe(true);
+    expect(initialFlowState(defaultOnboardingPreferences(), TIDYING_STEP, true).later).toBe(false);
   });
 
   it('keeps the dashes from leading past it until its button was pressed for what it shows', () => {
     const at = (patch: Partial<FlowState>): FlowState =>
-      ({ ...initialFlowState(defaultOnboardingPreferences(), 4), furthest: 6, scan: ready(), ...patch });
-    expect(canOpen(at({}), 3)).toBe(true);
-    expect(canOpen(at({}), 5)).toBe(false);
-    expect(canOpen(at({ pick: codexPick }), 5)).toBe(false);
+      ({ ...initialFlowState(defaultOnboardingPreferences(), TIDYING_STEP), furthest: 6, scan: ready(), ...patch });
+    expect(canOpen(at({}), 2)).toBe(true);
+    expect(canOpen(at({}), TOOLS_STEP)).toBe(false);
+    expect(canOpen(at({ pick: codexPick }), TOOLS_STEP)).toBe(false);
     const agreed = { prefs: agreeing(codexPick), pick: codexPick };
-    expect(canOpen(at(agreed), 5)).toBe(true);
-    expect(canOpen(at({ ...agreed, furthest: 4 }), 5)).toBe(false);
+    expect(canOpen(at(agreed), TOOLS_STEP)).toBe(true);
+    expect(canOpen(at({ ...agreed, furthest: TIDYING_STEP }), TOOLS_STEP)).toBe(false);
     // Another card picked since, or the plan listed under another T3 profile now.
-    expect(canOpen(at({ ...agreed, pick: claudePick }), 5)).toBe(false);
-    expect(canOpen(at({ ...agreed, prefs: agreeing(codexPick, 'env-B') }), 5)).toBe(false);
+    expect(canOpen(at({ ...agreed, pick: claudePick }), TOOLS_STEP)).toBe(false);
+    expect(canOpen(at({ ...agreed, prefs: agreeing(codexPick, 'env-B') }), TOOLS_STEP)).toBe(false);
     // Another window's plan stands until this window's button is pressed.
-    expect(canOpen(at({ ...agreed, elsewhere: { plan: 'codex-main' } }), 5)).toBe(false);
+    expect(canOpen(at({ ...agreed, elsewhere: { plan: 'codex-main' } }), TOOLS_STEP)).toBe(false);
     // From before the step too, while the list is read again.
     expect(canOpen(at({ ...agreed, step: 2, scan: { ...idleScan, status: 'loading' } }), 6)).toBe(true);
     // With no plan to pick, only after going on without one.
-    expect(canOpen(at({ scan: noPlans() }), 5)).toBe(false);
-    expect(canOpen(at({ scan: noPlans(), later: true }), 5)).toBe(true);
+    expect(canOpen(at({ scan: noPlans() }), TOOLS_STEP)).toBe(false);
+    expect(canOpen(at({ scan: noPlans(), later: true }), TOOLS_STEP)).toBe(true);
     // Past the step, every screen reached is open.
-    expect(canOpen(at({ step: 5 }), 6)).toBe(true);
+    expect(canOpen(at({ step: TOOLS_STEP }), 6)).toBe(true);
   });
 });
 
@@ -414,18 +323,18 @@ describe('a plan another window agreed to', () => {
   const theirs = { maintenanceModel: claudePick, maintenanceConsent: { plan: claudePick, profile: 'env-A' } };
 
   it('shows as picked where this window has agreed to none, and leaves the person on their screen', () => {
-    expect(takeNewer(at(3), theirs)).toMatchObject({ step: 3, pick: claudePick, elsewhere: { plan: 'claude-side' }, prefs: theirs });
+    expect(takeNewer(at(2), theirs)).toMatchObject({ step: 2, pick: claudePick, elsewhere: { plan: 'claude-side' }, prefs: theirs });
     // This window went on without a plan. Theirs counts now, so it need not go back.
-    expect(takeNewer(at(5, { later: true }), theirs)).toMatchObject({ step: 5, pick: claudePick, prefs: theirs });
+    expect(takeNewer(at(TOOLS_STEP, { later: true }), theirs)).toMatchObject({ step: TOOLS_STEP, pick: claudePick, prefs: theirs });
   });
 
   it('leaves a card this window has picked and not agreed to yet', () => {
-    expect(takeNewer(at(4, { pick: codexPick }), theirs)).toMatchObject({ step: 4, pick: codexPick, elsewhere: { plan: 'claude-side' } });
+    expect(takeNewer(at(TIDYING_STEP, { pick: codexPick }), theirs)).toMatchObject({ step: TIDYING_STEP, pick: codexPick, elsewhere: { plan: 'claude-side' } });
   });
 
   it('takes a window that agreed to a different plan back to the step, so the person sees which one counts', () => {
     const ours = { prefs: agreeing(codexPick), pick: codexPick };
-    expect(takeNewer(at(6, ours), theirs)).toMatchObject({ step: 4, direction: -1, pick: claudePick, elsewhere: { plan: 'claude-side' }, prefs: theirs });
+    expect(takeNewer(at(6, ours), theirs)).toMatchObject({ step: TIDYING_STEP, direction: -1, pick: claudePick, elsewhere: { plan: 'claude-side' }, prefs: theirs });
     // The same plan on both sides changes nothing.
     const same = takeNewer(at(6, ours), { maintenanceModel: codexPick, maintenanceConsent: { plan: codexPick, profile: 'env-A' } });
     expect(same).toMatchObject({ step: 6, pick: codexPick, elsewhere: null });
@@ -434,10 +343,10 @@ describe('a plan another window agreed to', () => {
   it('or its going on without one, takes a window that agreed to a plan back too, with its own card still picked', () => {
     const none = { maintenanceModel: null, maintenanceConsent: null };
     const back = takeNewer(at(6, { prefs: agreeing(codexPick), pick: codexPick }), none);
-    expect(back).toMatchObject({ step: 4, direction: -1, pick: codexPick, elsewhere: { plan: null }, prefs: none });
+    expect(back).toMatchObject({ step: TIDYING_STEP, direction: -1, pick: codexPick, elsewhere: { plan: null }, prefs: none });
     // One press of the button records it again, and until then no later screen opens.
     expect(tidyingAnswer(back)).toMatchObject({ kind: 'agree', consent: { plan: codexPick } });
-    expect(canOpen({ ...back, furthest: 6 }, 5)).toBe(false);
+    expect(canOpen({ ...back, furthest: 6 }, TOOLS_STEP)).toBe(false);
     // Neither window has a plan: there is nothing to go back for.
     expect(takeNewer(at(6, { later: true }), none)).toMatchObject({ step: 6, elsewhere: null });
   });
@@ -448,8 +357,8 @@ describe('a plan another window agreed to', () => {
   });
 
   it('brings in the other choices without touching the pick', () => {
-    expect(takeNewer(at(4, { pick: codexPick }), { alerts: { urgentFailures: false } }))
-      .toMatchObject({ step: 4, pick: codexPick, elsewhere: null, prefs: { alerts: { urgentFailures: false } } });
+    expect(takeNewer(at(TIDYING_STEP, { pick: codexPick }), { alerts: { urgentFailures: false } }))
+      .toMatchObject({ step: TIDYING_STEP, pick: codexPick, elsewhere: null, prefs: { alerts: { urgentFailures: false } } });
   });
 });
 
@@ -464,20 +373,21 @@ describe('a draft save refused because another window saved first', () => {
   it('names only the choices the other window changed, key by key', () => {
     expect(newerChoices(base, current)).toEqual({ quietHours: { start: '21:00' }, alerts: { urgentFailures: false } });
     expect(newerChoices(base, base)).toEqual({});
-    const model = { ...current, preferences: { ...prefs, workspaceOverrides: [{ clusterId: 'a', label: 'Ops' }] } };
-    expect(newerChoices(base, model)).toEqual({ workspaceOverrides: [{ clusterId: 'a', label: 'Ops' }] });
     // Without the setup this window read, every saved choice counts as newer.
     expect(newerChoices(undefined, current)).toEqual(preferencesPatch(current.preferences));
   });
 
   it('takes the other window\'s choices out of the patch and keeps this window\'s own', () => {
     const patch: OnboardingStatePatch = {
-      expectedVersion: 4, currentStep: 4, mobileNudgeDismissed: true, workspaceOverrides: [],
+      expectedVersion: 4, currentStep: 4, mobileNudgeDismissed: true,
       quietHours: { start: '23:00', end: '06:00' }, alerts: { urgentFailures: true },
     };
     expect(rebasePatch(patch, base, current)).toEqual({
-      currentStep: 4, mobileNudgeDismissed: true, workspaceOverrides: [], quietHours: { end: '06:00' },
+      currentStep: 4, mobileNudgeDismissed: true, quietHours: { end: '06:00' },
     });
+    // Quiet hours are all the other window changed here, so what this one changed of the alerts goes through whole.
+    const quiet = { ...current, preferences: { ...prefs, quietHours: current.preferences.quietHours } };
+    expect(rebasePatch({ alerts: { urgentFailures: true } }, base, quiet)).toEqual({ alerts: { urgentFailures: true } });
   });
 
   it('drops the step when the other window moved it, and keeps nothing without the setup this window read', () => {

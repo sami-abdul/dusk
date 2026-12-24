@@ -26,7 +26,6 @@ import {
   type UploadState,
 } from '@/lib/draft-store';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
-import { unlinkedCardNote } from '@/lib/card-kinds';
 import {
   clearStaleOutboxForAsk,
   resolveUnconfirmedOutboxItems,
@@ -466,6 +465,8 @@ interface UseCardReplyArgs {
   queue?: MessageQueueState;
   /** Optional explicit keep-open override for ongoing live conversation. */
   keepOpen?: boolean;
+  /** The agents know lanes. Where they do not, a lane kept from before stays behind. */
+  lanes?: boolean;
 }
 
 /**
@@ -485,6 +486,7 @@ export function useCardReply({
   siblingAskSummaries = [],
   queue,
   keepOpen = false,
+  lanes = false,
 }: UseCardReplyArgs) {
   const askId = card.askMessageId ?? null;
   const currentQuestionsHash = getNativeUserInputQuestionsHash(card);
@@ -493,7 +495,8 @@ export function useCardReply({
   const readStaged = useCallback(() => getStagedCardAttachments(card.id, askId), [card.id, askId]);
   // Uploads can finish while another card is open or after this one has remounted.
   const staged = useSyncExternalStore(subscribeStagedCards, readStaged, readStaged);
-  const { files = [], uploads = {}, lane = null, missing = [] } = staged ?? {};
+  const { files = [], uploads = {}, missing = [] } = staged ?? {};
+  const lane = lanes ? (staged?.lane ?? null) : null;
   const [sending, setSending] = useState(false);
   /** A question the server asked before a reply on a draft card went to T3. Nothing was sent. */
   const [laterAskState, setLaterAsk] = useState<{
@@ -1163,8 +1166,6 @@ export function useCardReply({
     [card, decision, keepOpen, includeAskContext, onSnapshot, onSent, refresh, clearDraftAfterEnqueue, historyScopeKey, toastLink]
   );
 
-  const noThreadLinked = !card.threadId && (card.kind === 'auth_grant' || card.kind === 'connector_alert');
-
   /**
    * Send what the operator has prepared. With `only`, send exactly those answers (the "Take all
    * defaults" button) together with the note and files. Returns whether it went out.
@@ -1181,7 +1182,7 @@ export function useCardReply({
       if (selections.length === 0 && hasUnavailableReplyDestination(card, text)) {
         cardToast.error('No T3 thread is linked to this card', {
           ...toastLink,
-          description: unlinkedCardNote(card),
+          description: 'No agent waits for an answer here. What you typed is kept.',
         });
         return false;
       }
@@ -1568,7 +1569,6 @@ export function useCardReply({
     setLane,
     sending: effectiveSending,
     open,
-    destinationUnavailable: noThreadLinked,
     canSendText,
     previewText,
     history,

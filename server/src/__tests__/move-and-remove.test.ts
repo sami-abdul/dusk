@@ -139,7 +139,13 @@ describe('Moving', () => {
     expect(await refused('../apps')).toContain(`is there already. Name a folder that is not, such as ${product.home}/apps/my clone. Nothing was changed.`);
     expect(await refused('server/inside')).toContain('is in the folder that moves.');
     expect(await refused('../nowhere/small')).toBe(`There is no folder ${product.home}/nowhere. Make it first, or name another one.\n`);
-    expect(await product.run(other, 'move', '../third', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('is not installed here yet') });
+    expect(await product.run(other, 'move', '../third', '--yes')).toEqual({
+      code: 1, out: `${other} is a second work folder of another git checkout. Git moves it:\n  git -C "${other}" worktree move "${other}" ~/third\n`,
+    });
+    const unpacked = product.get('archive');
+    expect(await product.run(unpacked, 'move', '../third', '--yes')).toEqual({
+      code: 1, out: `Small is not installed here yet. Move the folder and install it there:\n  mv "${unpacked}" ~/third && sh ~/third/scripts/install.sh\n`,
+    });
     // While another copy has the port, the login service could not start again, neither there nor here.
     const copy = path.join(product.home, 'copy');
     for (const part of ['server/dist', 'data']) fs.mkdirSync(path.join(copy, part), { recursive: true });
@@ -300,6 +306,32 @@ describe('Removing', () => {
     expect(fs.readdirSync(product.home).filter((name) => !name.startsWith('.'))).toEqual(['Library']);
   });
 
+  it('leaves the git repository alone that a person made in an unpacked copy, which is updated like any other', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    const mine = (...args: string[]) => git(folder, '-c', 'user.name=Dana Reyes', '-c', 'user.email=dana@example.test', ...args);
+    mine('init', '--quiet');
+    mine('add', '--all');
+    mine('commit', '--quiet', '-m', 'As it came');
+    const commit = mine('rev-parse', 'HEAD');
+    await product.works(folder, 'install', '--yes');
+    product.release(2);
+    await product.works(folder, 'update', '--yes');
+    expect(read(folder, 'README.md')).toBe('Version 2.\n');
+    expect(await product.works(folder, 'remove', '--yes', '--keep-nothing')).toContain(`These files did not come with Small and are still in ${folder}:\n  .git\n`);
+    expect(fs.readdirSync(folder)).toEqual(['.git']);
+    expect(mine('rev-parse', 'HEAD')).toBe(commit);
+  });
+
+  it('takes the empty folders along that the update command of an older version left', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes');
+    for (const name of ['.claude/skills/old', '.github/old', 'openspec/changes/old/specs', 'scripts/old']) fs.mkdirSync(path.join(folder, name), { recursive: true });
+    expect(await product.works(folder, 'remove', '--yes', '--keep-nothing')).not.toContain('did not come with Small');
+    expect(fs.existsSync(folder)).toBe(false);
+  });
+
   it('keeps an inbox that is only in backups, and settings that another copy uses', async (t) => {
     const product = await begin(t, 'Linux');
     const folder = product.get('archive');
@@ -315,8 +347,9 @@ describe('Removing', () => {
 
     const removed = await product.works(folder, 'remove', '--yes');
     expect(removed).toContain(`Your settings stay, because Small in ${other} uses them.`);
-    const kept = /sh scripts\/start-over\.sh --with "(.*)"/.exec(removed)![1]!;
-    expect(kept.endsWith(`/backups/${old}`)).toBe(true);
+    const [, back, kept] = /in the same folder and run: (sh .* --with (.*))\n/.exec(removed)!.map((words) => words.replace('~', product.home));
+    expect(back).toBe(`${line(folder, 'start-over.sh --with')} ${kept}`);
+    expect(kept!.endsWith(`/backups/${old}`)).toBe(true);
     expect(fs.existsSync(folder)).toBe(false);
     expect(fs.existsSync(path.join(product.home, SETTINGS))).toBe(true);
     expect(await product.answers()).toBe(true);

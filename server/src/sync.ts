@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
+import { t3Faults } from '@dusk/shared/sorting';
+import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
 import { classifyStoredCommsItem } from './collectors/comms.js';
@@ -46,12 +48,11 @@ import { getTodayPkt } from './collectors/trackers.js';
 import { CommsPeople } from './comms/people.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
-import { classifyWorkspace, fallbackWorkspaceId, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
+import { classifyWorkspace, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
 import { quietHoursToPkt } from './onboarding/quiet-hours.js';
-import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
+import { alertCard, closeAlertsWithoutCheck, immediateHealthCards, longUnread, resolveRecoveredHealth } from './services/alert-cards.js';
 import { reconcileCards } from './services/card-dedup.js';
-import { connectorAlert } from './services/connector-alert.js';
 import { isDecisionItemSensitive } from './services/decisions.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import type { PushService } from './services/push.js';
@@ -126,8 +127,12 @@ export class SyncEngine {
   environmentAlerts?: () => InboxCard[];
   /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
   environmentThreadWorkspace?: (key: string) => string | null;
+  /** How T3 and each machine in Connections stand now. */
+  environmentHealth?: () => T3Health;
+  /** The plan picked for tidying while it cannot run. */
+  tidyingFault?: (subscriptions: readonly SubscriptionStatus[]) => TidyingFault | null;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
-  whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'>;
+  whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'> & Partial<Pick<WhatsAppIntake, 'health'>>;
   /** Accounts linked in Settings, Connectors. Their items and sign-in alerts reach Needs You. */
   linkedAccounts?: LinkedAccountsProvider;
   /** Told what each read of an account brought, once that is stored. */
@@ -1472,6 +1477,13 @@ export class SyncEngine {
     if (!opts?.cached) return this.buildSnapshot();
   }
 
+  /** Looks again at what one alert is about: at the tool, or at what this computer says of itself. */
+  async checkAgain(checkId: string): Promise<void> {
+    if (!this.accountReads.ownsHealthRow(checkId)) await this.syncAll(false, { accounts: false, cached: true });
+    else if (checkId === 'linked:collection') await this.accountReads.start({ notify: false });
+    else await this.accountReads.lookAgain(checkId.slice(checkId.indexOf(':') + 1));
+  }
+
   /** A sync that nobody waits for. Open pages hear of what it finds, so no state is returned. */
   syncInBackground(when: string): void {
     void this.syncAll(false).catch((err) => console.warn(`[sync] sync ${when} failed:`, err));
@@ -1683,15 +1695,20 @@ export class SyncEngine {
       else this.store.deleteMeta('t3_coverage');
     }
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h, this.adapters);
+    const gone = longUnread(this.store, healthRes.failedSourcePrefixes);
+    if (gone.size > 0) {
+      healthRes.failedSourcePrefixes = healthRes.failedSourcePrefixes.filter((source) => !gone.has(source));
+      healthRes.preserveHealthPrefixes = healthRes.preserveHealthPrefixes?.filter((checks) => !gone.has(`health:${checks}`));
+      if (gone.has('health:sub-auth:')) healthRes.preserveSubscriptions = false;
+    }
     const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
     const whatsappComms = (await this.whatsapp?.collect())?.items ?? [];
     const extraHealth: HealthCheck[] = [];
     const extraAlertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
     const nowIso = new Date().toISOString();
-    const defaultAlertWs = fallbackWorkspaceId(this.config);
 
-    // A missing row can mean collection failed. Only explicit successful probes retire prior alerts.
+    // A missing row can mean collection failed, so an alert whose check is good again is told so.
     const reportRecovery = (id: string, name: string, category: HealthCheck['category']) => {
       if (!this.store.getCardById('auto-health:' + id)) return;
       extraHealth.push({
@@ -1699,6 +1716,11 @@ export class SyncEngine {
         repairHint: null, lastCheckedAt: nowIso, lastSuccessAt: nowIso,
       });
     };
+    // Checks that are up to date again have no row that says so, and a card the person was done with waits for it too.
+    if (!gone.has('health:wattson:') && !healthRes.failedSourcePrefixes.includes('health:wattson:') &&
+        !healthRes.health.some((check) => check.id === 'wattson:stale')) {
+      reportRecovery('wattson:stale', 'Host: fleet-health timer', 'host');
+    }
     // Absence from a bounded message scan is never proof of settlement.
     const inactive = await this.findInactive(t3Res, [
       ...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId),
@@ -1710,12 +1732,12 @@ export class SyncEngine {
     const historyReader = t3HistoryAvailable(this.config);
     if (runtime.error && historyReader) {
       extraHealth.push({
-        id: 't3:runtime-requests', category: 't3', name: 'T3 requests', state: 'degraded',
+        id: 't3:runtime-requests', category: 'connector', name: 'T3 requests', state: 'degraded',
         summary: runtime.error, detail: null, repairHint: 'Check the T3 history reader.',
         lastCheckedAt: nowIso, lastSuccessAt: null,
       });
     } else if (!runtime.error) {
-      reportRecovery('t3:runtime-requests', 'T3 requests', 't3');
+      reportRecovery('t3:runtime-requests', 'T3 requests', 'connector');
       this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
     }
 
@@ -1732,11 +1754,7 @@ export class SyncEngine {
         lastSuccessAt: null,
       };
       extraHealth.push(check);
-      extraAlertCards.push(connectorAlert(check, {
-        title: 'Connector broken: T3 History',
-        ask: 'Check t3-history CLI and local T3 database availability',
-        sender: 'T3 History',
-      }, defaultAlertWs, nowIso));
+      extraAlertCards.push(alertCard(this.config, check));
     } else if (!t3Res.t3Error) {
       reportRecovery('t3:history-reader', 'T3 History Connector', 'connector');
     }
@@ -1778,6 +1796,10 @@ export class SyncEngine {
     const ignoredStaleSignedOutNames = new Set<string>();
     const retainedRealSubIds = new Set<string>();
     const nextSyntheticSubIds = new Set<string>();
+    // A reading that leaves out a signed-out account says nothing about it. After a day of readings
+    // without it, or of none at all, the account is gone, and with it the alert that nobody could close.
+    const newestReadingMs = gone.has('health:sub-auth:') ? Infinity : Math.max(...healthRes.subscriptions
+      .filter((sub) => !syntheticRunsOnlySubIds.has(sub.id)).map((sub) => Date.parse(sub.updatedAt)).filter(Number.isFinite));
     const mergedSubsRaw = healthRes.preserveSubscriptions
       ? [
           ...existingSubs.map((prev) => {
@@ -1835,6 +1857,8 @@ export class SyncEngine {
               retainedRealSubIds.add(fresh.id);
               return [fresh];
             }
+            const named = fresh && !syntheticRunsOnlySubIds.has(fresh.id);
+            if (!named && newestReadingMs - prevMs > 24 * 3600_000) return [];
             // Both `can_serve` AND an explicit quota-limited reading (never unknown/error/empty
             // coerced to limited, and never a synthetic runs.jsonl fallback with null quota fields)
             // prove the account is signed in.
@@ -1995,19 +2019,15 @@ export class SyncEngine {
       this.retireDrafts(t3Res, initialDispatchIds);
     }
 
-    // Resolve stale connector alerts, skipping sources that failed to read.
+    // Most alerts have no Done, so one whose cause is gone closes here, also while no new ones are raised.
+    resolveRecoveredHealth(this.store);
+    const storedIds = new Set(storedHealth.map((check) => check.id));
+    closeAlertsWithoutCheck(this.store, (id) => !clearedExcludedVaultCheckIds.has(id) && (
+      // A check missing from one pass alone can be a file that was just being written.
+      storedIds.has(id) || this.accountReads.ownsHealthRow(id) ||
+      healthRes.failedSourcePrefixes.some((prefix) => `health:${id}`.startsWith(prefix))
+    ));
     const autoHealthTriageEnabled = isAutomationTaskEnabled(this.store, 'triage_degraded_health');
-    if (autoHealthTriageEnabled) {
-      resolveRecoveredHealth(this.store);
-      for (const excludedCheckId of clearedExcludedVaultCheckIds) {
-        const excludedCard = this.store.getCardById(`auto-health:${excludedCheckId}`);
-        if (excludedCard && excludedCard.status === 'open') {
-          this.store.updateCardStatus(excludedCard.id, 'done', {
-            resolutionNote: 'recovered_automatically',
-          });
-        }
-      }
-    }
     const baseAlertCards =
       reconciledVaultAlertCards !== null
         ? [
@@ -2031,6 +2051,7 @@ export class SyncEngine {
         ])
       : [];
     const activeConnectorFingerprints = new Set(allAlertCards.map((c) => c.fingerprint));
+    // Resolve stale connector alerts, skipping sources that failed to read.
     if (autoHealthTriageEnabled) {
       this.store.resolveStaleConnectorAlerts(
         activeConnectorFingerprints,
@@ -2207,8 +2228,10 @@ export class SyncEngine {
       ? filterItemsByVisibleWorkspaces(this.store.listProjects(), hidden)
       : [];
     const comms = this.store.listComms(hiddenIds);
-    const health = this.store.listHealthChecks();
+    const health = [...this.store.listHealthChecks(), ...(this.whatsapp?.health?.() ?? [])];
+    const t3 = this.environmentHealth?.();
     const subscriptions = this.store.listSubscriptions();
+    const tidyingFault = this.tidyingFault?.(subscriptions);
     const trackers = filterItemsByVisibleWorkspaces(this.store.listTrackerItems(), hidden);
     const rules = this.store.listRules().filter((r) => !r.workspace || !isWorkspaceHidden(r.workspace, hidden));
     const recentAudit = this.store.listRecentAudit(30, hiddenIds);
@@ -2221,7 +2244,7 @@ export class SyncEngine {
       workstreams.reduce((sum, w) => sum + w.waitingOnOthersCount, 0) +
       trackers.filter((t) => t.ownerBucket === 'others').length;
 
-    const healthIssues = health.filter(isActionableHealthIssue).length;
+    const healthIssues = health.filter(isActionableHealthIssue).length + t3Faults(t3).length;
     const commsActionableByWorkspace = Object.fromEntries(
       Object.entries(this.store.countActionableCommsByWorkspace()).filter(([id]) => !isWorkspaceHidden(id, hidden))
     );
@@ -2261,6 +2284,8 @@ export class SyncEngine {
       comms,
       people: this.people.list(hiddenIds),
       health,
+      ...(t3 ? { t3 } : {}),
+      ...(tidyingFault ? { tidyingFault } : {}),
       subscriptions,
       trackers,
       rules,
@@ -2274,6 +2299,7 @@ export class SyncEngine {
         refusal: this.push.lastRefusal?.() ?? null,
       },
       voiceStatus: this.adapters.voice.getStatus(),
+      ...(this.adapters.lanes.isAvailable() ? { lanes: true } : {}),
     };
     return this.environmentFeed?.(snapshot, hidden) ?? snapshot;
   }

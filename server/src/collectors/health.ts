@@ -1,9 +1,9 @@
 import os from 'node:os';
-import { fallbackWorkspaceId } from '../config.js';
+import { asksForSignIn } from '@dusk/shared/alerts';
 import { createSourceAdapters, type SourceAdapters, type UsageRouting } from '../adapters/index.js';
-import { hostMemory } from '../adapters/memory.js';
+import { hostMemory, type HostMemory } from '../adapters/memory.js';
+import { alertCard } from '../services/alert-cards.js';
 import type { HealthCheck, InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
-import { fingerprintAsk } from './t3.js';
 
 export interface VaultStatusClassification {
   state: HealthCheck['state'];
@@ -47,19 +47,26 @@ export interface HealthAndUsageResult {
   excludedVaultConnectorCheckIds?: string[];
 }
 
-export function isActionableHealthIssue(check: Pick<HealthCheck, 'id' | 'category' | 'state'>): boolean {
-  if (check.state !== 'broken') return false;
-  if (check.category === 'connector') return true;
-  if (check.id.startsWith('sub-auth:') || check.id === 'wattson:logins') return true;
-  return false;
+// What counts, and what an error text means, is decided once for the server and the page.
+export { isActionableHealthCheck as isActionableHealthIssue, isTrackerAuthError } from '@dusk/shared/sorting';
+
+/** The memory of the computer this server runs on, for the last line of Health. */
+export function hostRow(hostName: string, now: string, { used, short }: HostMemory, total = os.totalmem()): HealthCheck {
+  const gb = (bytes: number) => Math.round(bytes / 1024 ** 3);
+  return {
+    id: 'host:local-resources', category: 'host', name: hostName.replace(/\.local$/i, ''),
+    state: short ? 'degraded' : 'ok',
+    summary: `${gb(used)} of ${gb(total)} GB of memory in use.`,
+    detail: null, repairHint: short ? 'Memory is short. Close programs you do not need.' : null,
+    // An alert says since when from this, so while memory is short it is not now.
+    lastCheckedAt: now, lastSuccessAt: short ? null : now,
+  };
 }
 
-export function isTrackerAuthError(errorMsg: string | null | undefined): boolean {
-  if (!errorMsg) return false;
-  return /\b(?:http\s*(?:401|403)|status\s*(?:401|403)|unauthorized|forbidden|invalid\s+(?:api\s+)?(?:key|token)|(?:token|key|session)\s+expired|revoked|authentication\s+failed|bad\s+credentials)\b/i.test(
-    errorMsg
-  );
-}
+/** The programs that read the plans and this computer write every few minutes. What one wrote longer ago says nothing of now. */
+const OLD_READING_MS = 24 * 3600_000;
+/** The same for the one that fills the agents' notes, which runs once a day. */
+const OLD_SOURCES_MS = 7 * OLD_READING_MS;
 
 export const EXCLUDED_VAULT_SOURCES = new Set(['granola', 'trello', 'slack', 'linear']);
 
@@ -74,11 +81,6 @@ const VAULT_DEGRADED_RE =
 
 const VAULT_OK_RE =
   /\b(?:ok|healthy|success|succeeded|successful|complete|completed|synced|current|no\s+new)\b/i;
-
-// Matches automation.ts's login regex so auth-classified vault connector summaries always produce
-// urgent auth_grant ("Sign in to ...") cards through immediateHealthCards and triageHealth.
-const AUTOMATION_LOGIN_SIGNAL_RE =
-  /\b(?:sign[ -]?in|signed[ _-]?out|401|403|unauthori[sz]ed|invalid_grant|re-?auth(?:entication|enticate)?|log[ -]?in\s+(?:expired|required|failed|needed)|session\s+(?:expired|invalid|revoked)|auth(?:entication)?\s+(?:expired|failed|invalid|required)|(?:access|refresh|oauth|api|auth)\s+token\s+(?:expired|invalid|revoked|missing)|cookie\s+(?:expired|invalid|missing))\b/i;
 
 export function vaultConnectorLabel(prefix: string): string {
   const low = prefix.trim().toLowerCase();
@@ -155,7 +157,7 @@ export function classifyVaultSourceStatus(
 function formatVaultSourceSummary(label: string, rawStatus: string, isAuth: boolean): string {
   const readable = rawStatus.trim().replace(/_/g, ' ') || 'unknown';
   const base = `${label}: ${readable}`;
-  if (isAuth && !AUTOMATION_LOGIN_SIGNAL_RE.test(base)) {
+  if (isAuth && !asksForSignIn(base)) {
     return `${base} (sign-in required)`;
   }
   return base;
@@ -340,9 +342,16 @@ export function reconcileVaultConnectorSources(
   }
 
   // Preserve non-excluded failing/degraded underlying sources omitted from a partial snapshot so
-  // neither a healthy sibling nor a retained unrelated connector can clear an unresolved outage.
+  // neither a healthy sibling nor a retained unrelated connector can clear an unresolved outage. One
+  // that is still left out a day later was removed, and nobody could close its alert.
+  const newestMs = Math.max(...incoming.map((inc) => Date.parse(inc.lastAttemptAt ?? ''))
+    .filter((ms) => ms <= Date.now() + 5 * 60_000));
   for (const [key, prev] of Object.entries(nextWatermarks)) {
     if (incomingKeys.has(key)) continue;
+    if (prev.state !== 'ok' && newestMs - Date.parse(prev.lastAttemptAt ?? '') > OLD_READING_MS) {
+      delete nextWatermarks[key];
+      continue;
+    }
     if (prev.state === 'broken' || prev.state === 'degraded') {
       displaySources.push(prev);
     }
@@ -419,7 +428,7 @@ export function buildVaultConnectorHealthAndAlerts(
     const lastSuccessAt = info.state === 'ok' ? group.newestOkSuccess ?? info.lastSuccessAt : info.lastSuccessAt;
     const lastCheckedAt =
       (info.state === 'ok' ? group.newestOkAttempt ?? info.lastAttemptAt : info.lastAttemptAt) ?? now;
-    health.push({
+    const check: HealthCheck = {
       id,
       category: 'connector',
       name: info.label,
@@ -434,85 +443,12 @@ export function buildVaultConnectorHealthAndAlerts(
           : null,
       lastCheckedAt,
       lastSuccessAt,
-    });
-
-    if (info.state === 'broken') {
-      alertCards.push(
-        makeBrokenAlertCard(config, {
-          id,
-          kind: info.isAuth ? 'auth_grant' : 'connector_alert',
-          title: info.isAuth ? `Sign in to ${info.label}` : `Connector broken: ${info.label}`,
-          summary: info.summary,
-          body: `Connector ${info.label} reported status "${info.summary}".\nLast successful sync: ${lastSuccessAt ?? 'unknown'}.`,
-          ask: info.isAuth
-            ? `Sign in to ${info.label} to restore authentication`
-            : `Repair ${info.label} connector or re-authenticate its token`,
-          sender: info.label,
-          channel: info.isAuth ? 'Auth Monitor' : 'Connector Monitor',
-          checkedAt: lastCheckedAt,
-          score: info.isAuth ? 116 : 112,
-        })
-      );
-    }
+    };
+    health.push(check);
+    if (check.state === 'broken') alertCards.push(alertCard(config, check));
   }
 
   return { health, alertCards };
-}
-
-function makeBrokenAlertCard(
-  config: RuntimeConfig,
-  opts: {
-    id: string;
-    kind?: 'connector_alert' | 'auth_grant';
-    title: string;
-    summary: string;
-    body: string;
-    ask: string;
-    sender: string;
-    channel: string;
-    checkedAt: string;
-    score?: number;
-  }
-): Omit<InboxCard, 'id' | 'updatedAt'> {
-  const kind = opts.kind ?? 'connector_alert';
-  return {
-    fingerprint: fingerprintAsk('health', kind, opts.id),
-    kind,
-    workspace: fallbackWorkspaceId(config),
-    priority: 'urgent',
-    basePriority: 'urgent',
-    score: opts.score ?? 112,
-    status: 'open',
-    title: opts.title,
-    summary: opts.summary,
-    body: opts.body,
-    recommendedDefault: null,
-    defaultDeadlinePkt: null,
-    reversibleDefault: false,
-    items: [
-      {
-        ask: opts.ask,
-        defaultAction: '',
-        hasDefault: false,
-        reversible: false,
-        deadlinePkt: null,
-        deadlineAt: null,
-      },
-    ],
-    threadId: null,
-    threadTitle: null,
-    threadLink: null,
-    sourceRef: `health:${opts.id}`,
-    sender: opts.sender,
-    channel: opts.channel,
-    buriedTurns: 0,
-    askCreatedAt: opts.checkedAt,
-    snoozedUntil: null,
-    resolvedAt: null,
-    resolutionNote: null,
-    appliedRuleIds: [],
-    metadata: { checkId: opts.id },
-  };
 }
 
 export async function collectHealthAndUsage(
@@ -546,7 +482,7 @@ export async function collectHealthAndUsage(
 
   try {
     const reading = adapters.quota.readUsage();
-    if (reading === null) {
+    if (reading === null || Date.now() - Date.parse(reading.at ?? '') > OLD_READING_MS) {
       // Without a readable usage reading, preserve existing re-auth alerts and subscriptions until recovery is confirmed
       failedSourcePrefixes.push('health:sub-auth:');
       preserveHealthPrefixes.push('sub-auth:');
@@ -616,9 +552,8 @@ export async function collectHealthAndUsage(
           });
           if (state === 'signed_out') {
             signedOutSubs.push({ name: accName, provider: accProvider, updatedAt });
-            const checkId = `sub-auth:${accName}`;
-            health.push({
-              id: checkId,
+            const check: HealthCheck = {
+              id: `sub-auth:${accName}`,
               category: 't3',
               name: `Subscription Auth: ${accName}`,
               state: 'broken',
@@ -627,20 +562,9 @@ export async function collectHealthAndUsage(
               repairHint: `Re-authenticate ${accName} on ${hostName} so agents can use it again.`,
               lastCheckedAt: updatedAt,
               lastSuccessAt: null,
-            });
-            alertCards.push(
-              makeBrokenAlertCard(config, {
-                id: checkId,
-                title: `Re-authenticate subscription: ${accName}`,
-                summary: `${accName} (${accProvider}) is signed out and needs re-authentication.`,
-                body: `Subscription **${accName}** (${accProvider}) reported state \`${acc.state ?? 'signed_out'}\` at ${updatedAt}.\n\nRe-authenticate this account so agents can resume serving from it.`,
-                ask: `Re-authenticate ${accName} (${accProvider})`,
-                sender: 'Subscription Auth',
-                channel: 'Auth Monitor',
-                checkedAt: updatedAt,
-                score: 118,
-              })
-            );
+            };
+            health.push(check);
+            alertCards.push(alertCard(config, check));
           }
         }
       }
@@ -708,11 +632,12 @@ export async function collectHealthAndUsage(
           lastSuccessAt: checkedAt,
         });
       }
-      if (!Array.isArray(data.checks) || data.checks.length === 0) {
+      const checks = Array.isArray(data.checks) && Date.now() - checkedMs <= OLD_READING_MS ? data.checks : [];
+      if (checks.length === 0) {
         failedSourcePrefixes.push('health:wattson:');
         preserveHealthPrefixes.push('wattson:');
       }
-      for (const chk of data.checks ?? []) {
+      for (const chk of checks) {
         if (!chk || typeof chk !== 'object') continue;
         const chkName = typeof chk.name === 'string' && chk.name.trim() ? chk.name.trim() : 'unknown';
         const chkState = typeof chk.state === 'string' ? chk.state : 'unknown';
@@ -738,9 +663,8 @@ export async function collectHealthAndUsage(
           : chkName.startsWith('t3.') || isLoginAuthCheck
             ? 't3'
             : 'host';
-        const checkId = `wattson:${chkName}`;
-        health.push({
-          id: checkId,
+        const check: HealthCheck = {
+          id: `wattson:${chkName}`,
           category,
           name: isUpdaterConnector
             ? 'Vault Updater Connector'
@@ -757,7 +681,8 @@ export async function collectHealthAndUsage(
               : null,
           lastCheckedAt: checkedAt,
           lastSuccessAt: mappedState === 'ok' ? checkedAt : null,
-        });
+        };
+        health.push(check);
 
         if (mappedState === 'broken') {
           if (isLoginAuthCheck && Array.isArray(chk.items) && chk.items.length > 0) {
@@ -775,25 +700,7 @@ export async function collectHealthAndUsage(
               }
             }
           }
-          const title = isLoginAuthCheck
-            ? 'Subscription login needs re-authentication'
-            : 'Vault updater connector failed';
-          const ask = isLoginAuthCheck
-            ? 'Re-authenticate the expired subscription login on the host'
-            : `Inspect and repair the vault updater connector on ${hostName}`;
-          alertCards.push(
-            makeBrokenAlertCard(config, {
-              id: checkId,
-              title,
-              summary: chk.line,
-              body: `Detected at ${checkedAt}.\n\n${chk.line}\n\nOpen Health to inspect and resolve.`,
-              ask,
-              sender: isLoginAuthCheck ? 'Subscription Auth' : 'Connector Monitor',
-              channel: isLoginAuthCheck ? 'Auth Monitor' : 'Connector Monitor',
-              checkedAt,
-              score: isLoginAuthCheck ? 116 : 112,
-            })
-          );
+          alertCards.push(alertCard(config, check));
         }
       }
     } else {
@@ -872,7 +779,11 @@ export async function collectHealthAndUsage(
           ? raw.sources
           : null;
       const sourceEntries = sourcesObj ? Object.entries(sourcesObj) : [];
-      if (sourceEntries.length === 0) {
+      const newestMs = Math.max(...sourceEntries.flatMap(([, val]) => [val?.last_attempt_at, val?.last_successful_ingestion])
+        .map((at) => Date.parse(String(at))).filter(Number.isFinite));
+      // A list without any time counts as new.
+      const leftBehind = Number.isFinite(newestMs) && Date.now() - newestMs > OLD_SOURCES_MS;
+      if (sourceEntries.length === 0 || leftBehind) {
         failedSourcePrefixes.push('health:vault-connector:');
         preserveHealthPrefixes.push('vault-connector:');
       } else {
@@ -949,8 +860,7 @@ export async function collectHealthAndUsage(
       // Avoid false broken alerts on quiet days; mark degraded past 24h and broken past 72h
       const state: HealthCheck['state'] =
         ageHours > 72 ? 'broken' : ageHours > 24 ? 'degraded' : 'ok';
-      const lastIso = new Date(newestMs).toISOString();
-      health.push({
+      const check: HealthCheck = {
         id: 'connector:whatsapp-bridge',
         category: 'connector',
         name: 'WhatsApp Bridge',
@@ -965,42 +875,16 @@ export async function collectHealthAndUsage(
             ? 'Check your local WhatsApp bridge service and verify vault git sync.'
             : null,
         lastCheckedAt: now,
-        lastSuccessAt: lastIso,
-      });
-      if (state === 'broken') {
-        alertCards.push(
-          makeBrokenAlertCard(config, {
-            id: 'connector:whatsapp-bridge',
-            title: 'WhatsApp bridge has not synced in over 72 hours',
-            summary: `Last message synced ${ageHours.toFixed(1)}h ago`,
-            body: `No WhatsApp log file updated since ${lastIso}. Verify the desktop bridge and vault sync.`,
-            ask: 'Verify local WhatsApp bridge and vault sync',
-            sender: 'WhatsApp Bridge',
-            channel: 'Connector Monitor',
-            checkedAt: now,
-          })
-        );
-      }
+        lastSuccessAt: new Date(newestMs).toISOString(),
+      };
+      health.push(check);
+      if (state === 'broken') alertCards.push(alertCard(config, check));
     }
   } catch {
     failedSourcePrefixes.push('health:connector:whatsapp-bridge');
   }
 
-  // 5. Local Host resources (uptime, RAM, load)
-  const memTotalGb = os.totalmem() / 1024 ** 3;
-  const memory = await hostMemory();
-  const load1 = os.loadavg()[0];
-  health.push({
-    id: 'host:local-resources',
-    category: 'host',
-    name: `Host: ${hostName}`,
-    state: memory.short ? 'degraded' : 'ok',
-    summary: `RAM ${(memory.used / 1024 ** 3).toFixed(1)}/${memTotalGb.toFixed(0)} GiB · Load ${load1.toFixed(2)} · Up ${(os.uptime() / 3600).toFixed(0)}h`,
-    detail: null,
-    repairHint: memory.short ? 'Memory is short. Close programs you do not need.' : null,
-    lastCheckedAt: now,
-    lastSuccessAt: now,
-  });
+  health.push(hostRow(hostName, now, await hostMemory()));
 
   return {
     health,

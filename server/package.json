@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "COMMAND_INBOX_DEV_ORIGINS=1 tsx watch src/index.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },

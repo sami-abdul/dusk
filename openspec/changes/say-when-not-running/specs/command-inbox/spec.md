@@ -41,8 +41,8 @@ While Dusk does not answer, the page SHALL look for it every two seconds while i
 ### Requirement: No raw error for a request without an answer
 A request that got no answer SHALL be reported with the reason the line gives: "Dusk is not running", "Dusk does not answer" or "This device is offline". The browser's own words, such as "Failed to fetch", SHALL not reach the screen. Such a failure SHALL still count as uncertain where a send may have gone through.
 
-#### Scenario: Sync pressed while Dusk is stopped
-- **WHEN** a person presses Sync now while Dusk is stopped
+#### Scenario: A check asked for while Dusk is stopped
+- **WHEN** a person presses "Check everything now" while Dusk is stopped
 - **THEN** the notice says that Dusk is not running
 
 #### Scenario: A send behind Tailscale Serve
