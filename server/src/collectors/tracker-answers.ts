@@ -17,13 +17,15 @@ export const UNNAMED_MEMBER = 'Member';
 
 /**
  * Linear can send its lists and an error beside them, whose path says what it is about. When that is
- * one issue, all but its ID goes, so it counts as odd and never as an issue without a project. False
- * for an error about anything else.
+ * one issue, only its ID and its state stay, so it counts as odd and never as an issue without a project.
+ * What is in `mayMiss` costs an issue nothing else. False for an error about anything but one issue.
  */
-export function dropOddIssue(data: unknown, path: unknown): boolean {
-  const [name, key, index] = list(path);
+export function dropOddIssue(data: unknown, path: unknown, mayMiss: readonly string[] = []): boolean {
+  const [name, key, index, field] = list(path);
   const nodes = rec(rec(data)[String(name)]).nodes;
   if (key !== 'nodes' || typeof index !== 'number' || !Array.isArray(nodes) || !(index in nodes)) return false;
-  nodes[index] = { id: rec(nodes[index]).id };
+  const issue = rec(nodes[index]);
+  // Empty and not gone, because Linear has something there.
+  nodes[index] = mayMiss.includes(String(field)) ? { ...issue, [String(field)]: {} } : { id: issue.id, state: issue.state };
   return true;
 }

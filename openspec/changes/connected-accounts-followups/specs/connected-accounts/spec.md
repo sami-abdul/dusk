@@ -115,7 +115,7 @@ A read that stopped early or could not name one of its items SHALL show everythi
 - **THEN** its alert comes five minutes later, not fifteen
 
 ### Requirement: Workstreams Shows What A Tracker Could Give
-Workstreams SHALL show every item that Linear or Plane could give, whatever else of that read failed. An open item that cannot be used SHALL be left out, and the page SHALL say how many there are. What only gives names to what is shown, such as labels and the people of a task, SHALL cost no item when it is missing. An item SHALL NOT show in another workspace because the server could not learn where it belongs. When a part of a list did not come, the last whole list SHALL stand in for it for 15 minutes. After that, or when there is none, what came SHALL show. The page SHALL say in both cases that the tracker could not be read. When the key is refused, the tracker asks for a pause or none of the person's projects can be read, the last list SHALL stay.
+Workstreams SHALL show every item that Linear or Plane could give, whatever else of that read failed. An open item that cannot be used SHALL be left out, and the page SHALL say how many there are. What only gives names to what is shown, such as labels, the people of a task and modules that no workspace goes by, SHALL cost no item when it is missing. An item SHALL NOT show in another workspace because the server could not learn where it belongs. When a part of a list did not come, the last whole list SHALL stand in for it for 15 minutes. After that, or when there is none, what came SHALL show. The page SHALL say in both cases that the tracker could not be read. When the key is refused, the tracker asks for a pause or none of the person's projects can be read, the last list SHALL stay.
 
 #### Scenario: A Plane project of others in Workstreams
 - **WHEN** Plane lists a public project the person is not in
@@ -133,9 +133,13 @@ Workstreams SHALL show every item that Linear or Plane could give, whatever else
 - **WHEN** Plane does not show the members to the person
 - **THEN** every item shows, and one that somebody has is not shown as nobody's
 
-#### Scenario: Plane stops answering
-- **WHEN** Plane stops answering in the middle of a read
-- **THEN** the read gives up after three requests without an answer, and what came before shows
+#### Scenario: A long list stops in its middle
+- **WHEN** the third page of the issues in Linear fails, and there is no list from before
+- **THEN** the issues of the first two pages show, and the page says that Linear could not be read just now
+
+#### Scenario: A tracker stops answering
+- **WHEN** Linear or Plane stops answering in the middle of a read
+- **THEN** the read asks for nothing more after three requests without an answer, and what came before shows
 
 ### Requirement: Every Slack Conversation Gets Its Turn
 The Slack reader SHALL ask for one thread at most once per reading window, SHALL keep room for a mention in a channel however busy the direct chats are, SHALL go on after a failed or limited history read where it stopped, and SHALL read group direct messages when the sign-in allows it.

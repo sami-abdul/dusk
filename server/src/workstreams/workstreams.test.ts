@@ -11,7 +11,7 @@ import {
   PAGE_LIMIT, PLANE_MAX_WAIT_MS, PLANE_PACE_MS, PLANE_RATE_RETRIES, PLANE_WAIT_BUDGET_MS,
   readLinear as readLinearSource, readPlane as readPlaneSource,
   retryAfterMs, streamFor,
-  type PlaneReadOptions, type TrackerConfig,
+  type PlaneReadOptions, type TrackerConfig, type TrackerRead,
 } from './sources.js';
 
 // Tests read Plane without the pause between requests, unless they test that pause.
@@ -20,6 +20,11 @@ const quick: PlaneReadOptions = { paceMs: 0, warn: () => undefined };
 const readPlane = async (config: TrackerConfig, key: string, request: typeof fetch, options: PlaneReadOptions = {}) =>
   (await readPlaneSource(config, key, request, { ...quick, ...options })).rows;
 const readLinear = async (config: TrackerConfig, key: string, request: typeof fetch) => (await readLinearSource(config, key, request)).rows;
+/** What came of a read that is not whole, and why that is not all. */
+const partOf = async (read: Promise<TrackerRead>) => {
+  const { rows, partial, fault } = await read;
+  return { rows: rows.map(row => [row.title, row.issues.length]), partial, why: (fault as Error).message };
+};
 
 const config: TrackerConfig = {
   planeBaseUrl: 'https://plane.example.test/', planeWorkspaceSlug: 'studio', planeEnvFile: '',
@@ -738,7 +743,8 @@ describe('Plane reads that used to drop or stop', () => {
     expect(rows.map(r => [r.title, r.issues.map(i => i.issueKey)])).toEqual([['Alerts', ['PAY-4']]]);
     const gone: typeof fetch = async (url, init) => String(url).includes('/module-issues/')
       ? new Response(null, { status: 404 }) : request(url, init);
-    await expect(readPlane(config, readKey(), gone)).rejects.toThrow('Plane module membership unavailable');
+    expect(await partOf(readPlaneSource(config, readKey(), gone, quick)))
+      .toEqual({ rows: [['Studio Core', 1]], partial: true, why: 'Plane module membership unavailable' });
   });
 
   it('reads no membership for a module that says it holds no work items', async () => {
@@ -1033,7 +1039,8 @@ describe('Linear pages that repeat under a new cursor', () => {
         nodes: [linearIssue], pageInfo: { hasNextPage: true, endCursor: 'c' + calls },
       } } });
     };
-    await expect(readLinear(config, readKey(), repeating)).rejects.toThrow('Pagination repeated a page');
+    expect(await partOf(readLinearSource(config, readKey(), repeating)))
+      .toEqual({ rows: [['Invoices', 1]], partial: true, why: 'Pagination repeated a page' });
     expect(calls).toBe(2);
   });
 
@@ -1560,9 +1567,10 @@ describe('Plane module membership and early retries after Codex R10', () => {
     return { seen, request };
   };
 
-  it('fails when every module it reads is gone, though an empty module is listed beside it', async () => {
+  it('is not whole when every module it reads is gone, though an empty module is listed beside it', async () => {
     const { seen, request } = beside(new Response(null, { status: 404 }));
-    await expect(readPlane(config, readKey(), request)).rejects.toThrow('Plane module membership unavailable');
+    expect(await partOf(readPlaneSource(config, readKey(), request, quick)))
+      .toEqual({ rows: [['Studio Core', 1]], partial: true, why: 'Plane module membership unavailable' });
     expect(seen.some(path => path.includes('/modules/e/'))).toBe(false);
   });
 
