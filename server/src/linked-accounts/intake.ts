@@ -15,7 +15,7 @@ import { MAX_ITEMS_PER_ACCOUNT } from './feed.js';
 export type ToolRead = ToolIntake | 'refused' | null;
 
 /** What the last read of one account came to. */
-type StoredRead = Pick<FiledAccount, 'id' | 'generation' | 'health' | 'read'>;
+type StoredRead = Pick<FiledAccount, 'id' | 'generation' | 'health' | 'read' | 'words'>;
 
 export interface ToolReadsDeps {
   /** Moves on with every connect and Disconnect of a tool. */
@@ -26,7 +26,6 @@ export interface ToolReadsDeps {
 }
 
 const some = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`;
-const NOTHING = 'Nothing waits on you now';
 
 /** The kinds of things one account's cards are, from the ids after `linked:<connector>:`. */
 type Kinds = (ids: string[]) => string[];
@@ -71,26 +70,33 @@ export class ToolReads {
     if (!LINKED[id] && !isTracker(id)) return null;
     const last = this.reads.get(id);
     if (last?.generation !== this.deps.generation(id)) return { state: 'reading', line: 'Reading what waits on you…' };
-    if (last.read) return { state: 'read', line: isTracker(id) ? this.assigned(id) : this.waiting(id) };
+    const tracker = isTracker(id);
+    if (last.read) {
+      const count = tracker ? this.assigned(id) : this.waiting(id);
+      // With something missing, nobody can say that nothing waits.
+      if (last.words) return { state: 'read', line: count ? `${count}. ${last.words}` : last.words };
+      return { state: 'read', line: count ?? (tracker ? 'No open issues for you now' : 'Nothing waits on you now') };
+    }
     // One project that refuses says nothing about the key when the others were read.
     const summary = last.health?.summary ?? '';
-    if (isTracker(id) && !/\bpartial\b/i.test(summary) && isTrackerAuthError(summary)) return 'refused';
-    return { state: 'failed', line: `${BRAND.name} could not read ${connectorName(id)} just now. It tries again by itself.` };
+    if (tracker && !/\bpartial\b/i.test(summary) && isTrackerAuthError(summary)) return 'refused';
+    return { state: 'failed', line: last.words ?? `${BRAND.name} could not read ${connectorName(id)} just now. It tries again by itself.` };
   }
 
-  private waiting(id: string): string {
+  /** How much waits there, or null when nothing does. */
+  private waiting(id: string): string | null {
     const prefix = linkedItemFingerprint({ connectorId: id, externalId: '' });
     const ids = this.deps.openFingerprints(prefix).map((fingerprint) => fingerprint.slice(prefix.length));
-    if (ids.length === 0) return NOTHING;
+    if (ids.length === 0) return null;
     const { kinds, on } = LINKED[id];
     // A long list is cut short when it is read, so its count is only the least there is.
     const least = ids.length >= MAX_ITEMS_PER_ACCOUNT ? 'At least ' : '';
     return `${least}${kinds(ids).join(' and ')} ${ids.length === 1 ? 'waits' : 'wait'} on ${on}`;
   }
 
-  private assigned(source: 'linear' | 'plane'): string {
+  private assigned(source: 'linear' | 'plane'): string | null {
     const mine = this.deps.trackerItems().filter((item) => item.source === source && item.ownerBucket === 'me');
-    if (mine.length === 0) return 'No open issues for you now';
+    if (mine.length === 0) return null;
     const due = mine.filter((item) => item.isOverdue || item.isDueToday).length;
     const issues = `${some(mine.length, 'open issue')} ${mine.length === 1 ? 'is' : 'are'} assigned to you`;
     return due > 0 ? `${issues}, ${due} ${due === 1 ? 'is' : 'are'} due` : issues;

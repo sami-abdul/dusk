@@ -83,6 +83,8 @@ export function registerTrackerWorkstreamsRoutes(
   // The server decides when the board is read again, so open windows only fetch what it holds.
   if (refreshMs && refreshMs > 0) {
     let running = false;
+    /** The trackers that waited for the person when the windows last heard of it. */
+    let told = '';
     scheduled = (due = false) => {
       if (running || !listening?.()) return;
       // A tracker that failed with nothing cached asked to be left alone for a while. The schedule
@@ -90,7 +92,12 @@ export function registerTrackerWorkstreamsRoutes(
       if (!due && tracker.coolingDown()) return;
       running = true;
       read(true)
-        .then((snapshot) => broadcast?.({ changed: [], syncedAt: snapshot.syncedAt }))
+        .then(({ syncedAt, signedOut = [] }) => {
+          // One that begins to wait leaves the read time as it was, so windows are asked to read again.
+          const waits = signedOut.join();
+          broadcast?.({ changed: [], syncedAt, ...(waits === told ? {} : { reload: true }) });
+          told = waits;
+        })
         .catch((err) => app.log.warn({ err }, 'scheduled tracker read failed'))
         .finally(() => { running = false; });
     };
