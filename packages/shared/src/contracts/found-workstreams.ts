@@ -297,8 +297,9 @@ export interface WorkBuild {
   reviewers: string[];
   /** Its own thread first. */
   agents: WorkAgent[];
-  /** The `issueKey` of its task, to show. */
+  /** The `issueKey` of its task, to show, and the `id`, to find it by. The task itself is not always in `tasks`. */
   task: string | null;
+  taskId: string | null;
   /** How that is known: the tool says so, its key stands in a name, or the person said it. */
   taskBy: 'tool' | 'name' | 'person' | null;
   /** The ID of the `WorkModule` it is in. */
@@ -310,13 +311,14 @@ export interface WorkBuild {
 
 /** A smaller build inside a workstream. `task` is one with steps, and `thread` one of the person's own that leads others. */
 export interface WorkModule {
+  /** That of a `task` is what `aboutTask` makes of it. */
   id: string;
   kind: 'task' | 'milestone' | 'module' | 'thread';
   name: string;
-  /** The `issueKey` of that task. */
+  /** The `issueKey` of that task, to show. */
   ref: string | null;
   url: string | null;
-  /** Null for a thread. */
+  /** Null for a thread, and where that of a `FoundWorkstream` would be. */
   progress: WorkProgress | null;
   stages: WorkBuildCounts;
 }
@@ -338,8 +340,11 @@ export interface WorkBuildsAnswer {
  */
 export type WorkBuildChange = { task: string | null } | { module: string | null } | { asFound: true };
 
-/** The ID of a pull request's build: its address in small letters, without what stands behind its number. */
-export const pullBuild = (url: string) => `pull:${url.toLowerCase().replace(/(\/(?:pull|pulls|merge_requests|pull-requests)\/\d+)(?!\d).*$/u, '$1')}`;
+/**
+ * The ID of a pull request's build: its address in small letters, without what stands behind its number. That is the last
+ * such number of the path, as an owner can be called "pull" and a repository "123-app".
+ */
+export const pullBuild = (url: string) => `pull:${url.toLowerCase().replace(/^([^?#]*\/(?:pull|pulls|merge_requests|pull-requests|pullrequest)\/\d+)(?!\d).*$/u, '$1')}`;
 /** The ID of the build of a thread that has no pull request yet. `ref` is that of a `WorkAgent`. */
 export const threadBuild = (ref: string) => `thread:${ref}`;
 /** How `about` names a task: by its ID. Two accounts can each have an `ENG-12`, and a key changes when its task moves to another team. */
