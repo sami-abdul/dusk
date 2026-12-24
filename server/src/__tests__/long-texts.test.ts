@@ -374,7 +374,7 @@ describe('what a mail or a chat says', () => {
     });
     const value = [mail('m1', `a@${'.'.repeat(40_000)} `), mail('m2', 'dana@northwind.example')];
     const before = process.cpuUsage();
-    const { items } = await messageReaders(() => 1).readers['outlook-zoho'](
+    const { items } = await messageReaders(() => 1)['outlook-zoho'](
       { connectorId: 'outlook-zoho', via: 'oauth', token: 'made-up', settings: {}, account: null },
       { http: async () => ({ status: 200, body: { value } }), ghApi: async () => null },
     );

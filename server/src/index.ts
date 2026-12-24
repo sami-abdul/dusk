@@ -5134,7 +5134,7 @@ export async function createApp(opts?: {
 
     if (res.changed) {
       // A read with the account now in use replaces the item, so the next try can go through.
-      void sync.accountChanged(item.source);
+      void sync.checkAgain(`linked:${item.source}`);
       return reply.code(409).send({ error: res.detail });
     }
     if (!res.ok) {
@@ -5385,7 +5385,7 @@ export async function createApp(opts?: {
     onChecked: (connectorId) => {
       if (!readsAtOnce) return;
       toolReads.again(connectorId);
-      void sync.accountChanged(connectorId);
+      void sync.checkAgain(`linked:${connectorId}`);
     },
     // Every tool in the old file now asks to be connected again, so all are looked at together.
     onNewFile: () => {

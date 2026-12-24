@@ -1,6 +1,8 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { BRAND } from '@dusk/shared';
-import { CUT_SHORT_WORDS, missingWords } from '../connectors/sign-in/words.js';
+import { askedWaitMs, USUAL_WAIT_MS } from '../connectors/sign-in/http.js';
+import { CUT_SHORT_WORDS, LESS_OFTEN, lessOftenWords, missingWords } from '../connectors/sign-in/words.js';
 import { list, rec } from '../linked-accounts/ask.js';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
 import { readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard, trackerDisconnected } from './tracker-credentials.js';
@@ -126,6 +128,10 @@ export interface TrackerReadResult {
   note?: string;
   /** What could not be read and why, in a few words for Health. */
   unread?: string;
+  /** How long the tracker asks to be left alone. */
+  waitMs?: number;
+  /** How long the reads of the timer leave it alone after this one, so that they stay within its limit. */
+  restMs?: number;
 }
 
 /** Ends a read, or the read of one part. The message says why as it is. */
@@ -237,6 +243,40 @@ function stoppable(send: typeof fetch, outer?: AbortSignal): typeof fetch {
     send(input, { ...init, signal: init?.signal ? AbortSignal.any([outer, init.signal]) : outer })) as typeof fetch;
 }
 
+/** The longest pause that is waited out in the middle of a read. */
+const LONGEST_WAIT_MS = 90_000;
+
+/**
+ * The requests of one read, until the tracker asks to be left alone. Then nothing more goes out, and
+ * every other request gets the same refusal. `waits`: how many such pauses are waited out instead, once
+ * the tracker has answered.
+ */
+class TrackerRequests {
+  sent = 0;
+  pause: { status: number; waitMs: number } | null = null;
+
+  constructor(private readonly send: typeof fetch, private readonly signal?: AbortSignal, private waits = 0) {}
+
+  async ask(url: string, init: RequestInit): Promise<Response> {
+    while (!this.pause) {
+      this.sent++;
+      const res = await this.send(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+      const { status } = res;
+      const waitMs = status === 429 || status >= 500 ? askedWaitMs(res.headers, Date.now()) ?? (status === 429 ? USUAL_WAIT_MS : 0) : 0;
+      if (!waitMs) return res;
+      if (status === 429 && this.sent > 1 && waitMs <= LONGEST_WAIT_MS && this.waits-- > 0) await sleep(waitMs, undefined, { signal: this.signal });
+      else this.pause = { status, waitMs };
+    }
+    return new Response(null, { status: this.pause.status });
+  }
+
+  /** A read as it goes on from here. One that a limit left without anything says so. */
+  told(tracker: 'Linear' | 'Plane', res: TrackerReadResult): TrackerReadResult {
+    const limit = res.error !== null && this.pause?.status === 429;
+    return { ...res, waitMs: this.pause?.waitMs, ...(limit ? { error: `${tracker} ${LESS_OFTEN}`, why: lessOftenWords(tracker) } : {}) };
+  }
+}
+
 interface LinearConnection<T> { nodes?: T[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string | null } }
 interface LinearNode {
   id: string;
@@ -282,7 +322,7 @@ export async function collectLinearTrackers(
   if (!apiKey) return noKey(config, 'linear', 'Linear API key file not configured', linked);
   // Every request of this read is sent for the account it started with, or not at all.
   const guard = trackerAccessGuard(config, 'linear', { fromFile: Boolean(fileKey), key: fileKey, generation: fileKey ? undefined : linked?.generation });
-  const fetch = stoppable(guard.fetch, signal);
+  const linear = new TrackerRequests(stoppable(guard.fetch, signal));
   const account = trackerAccountStamp(config, 'linear', fileKey, fileKey ? null : linked);
 
   const todayPkt = getTodayPkt();
@@ -343,12 +383,10 @@ export async function collectLinearTrackers(
   `;
 
   async function linearQuery<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
-    const res = await fetch('https://api.linear.app/graphql', {
+    const res = await linear.ask('https://api.linear.app/graphql', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: apiKey! },
       body: JSON.stringify({ query, variables }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) throw new BadAnswer(`Linear HTTP ${res.status}`, res.status);
     const json = (await res.json()) as { data?: T; errors?: unknown } | null;
@@ -503,7 +541,7 @@ export async function collectLinearTrackers(
       });
     }
     guard.check();
-    return {
+    return linear.told('Linear', {
       items, error: null, keepIds, account,
       incomplete: unnamed > 0,
       cutShort: cutShort || failed !== null,
@@ -511,9 +549,10 @@ export async function collectLinearTrackers(
       keeps: failed === null ? undefined : () => true,
       note: missingWords(keepIds.length + unnamed, 'open issue') ?? undefined,
       unread: failed ?? undefined,
-    };
+    });
   } catch (err) {
-    if (err instanceof TrackerAccessChangedError || err instanceof BadAnswer) return { items: [], error: err.message };
+    if (err instanceof TrackerAccessChangedError) return { items: [], error: err.message };
+    if (err instanceof BadAnswer) return linear.told('Linear', { items: [], error: err.message });
     const reason = (err as Error).name === 'TimeoutError' ? 'did not answer in time' : `fetch error: ${(err as Error).message}`;
     return { items: [], error: `Linear ${reason}` };
   }
@@ -554,6 +593,13 @@ function planeAccount(
   return trackerAccountStamp(config, 'plane', access.fileKey, access.fileKey ? null : linked, [access.baseUrl, access.workspace]);
 }
 
+/** Plane takes 60 requests a minute for one key, which Workstreams uses too. The reads of the timer stay within a third of that. */
+const PLANE_REQUEST_MS = 3_000;
+/** The timer reads twice a minute, so few requests need no rest. */
+const TIMER_MS = 30_000;
+/** A large workspace takes more requests than that, so its read waits for the next minute this often. */
+const PLANE_WAITS = 4;
+
 export async function collectPlaneTrackers(
   config: RuntimeConfig, linked?: LinkedTrackerAccess | null, signal?: AbortSignal
 ): Promise<TrackerReadResult> {
@@ -567,10 +613,13 @@ export async function collectPlaneTrackers(
   // Every request of this read is sent for the account it started with, or not at all.
   const guard = trackerAccessGuard(config, 'plane', { fromFile: Boolean(access.fileKey), key: access.fileKey, generation: access.fileKey ? undefined : linked?.generation });
   const account = planeAccount(config, access, linked);
+  const plane = new TrackerRequests(stoppable(guard.fetch, signal), signal, PLANE_WAITS);
+  const startedAt = Date.now();
   try {
-    const result = await readPlane(config, access, stoppable(guard.fetch, signal));
+    const result = await readPlane(config, access, plane);
     guard.check();
-    return { ...result, account };
+    const share = plane.sent * PLANE_REQUEST_MS;
+    return { ...plane.told('Plane', result), account, restMs: share > TIMER_MS ? Math.max(0, share - (Date.now() - startedAt)) : 0 };
   } catch (err) {
     if (err instanceof TrackerAccessChangedError) return { items: [], error: err.message };
     throw err;
@@ -616,7 +665,7 @@ const listNames = new Intl.ListFormat('en-GB', { type: 'conjunction' });
 async function readPlane(
   config: RuntimeConfig,
   access: { baseUrl: string; workspace: string; headers: Record<string, string>; linkedKey: boolean },
-  fetch: typeof globalThis.fetch
+  plane: TrackerRequests
 ): Promise<TrackerReadResult> {
   const { baseUrl: planeBaseUrl, workspace: planeWorkspace, headers: accessHeaders, linkedKey } = access;
 
@@ -624,11 +673,8 @@ async function readPlane(
   // Module membership is read only when a workspace claims work items by module.
   const wantsModules = selectorsUse(config.workspaces, 'plane', 'planeModules');
 
-  const headers: Record<string, string> = { ...accessHeaders, Accept: 'application/json' };
+  const get = (url: string) => plane.ask(url, { headers: { ...accessHeaders, Accept: 'application/json' } });
   const base = `${planeBaseUrl.replace(/\/$/, '')}/api/v1/workspaces/${encodeURIComponent(planeWorkspace)}`;
-
-  /** Once Plane asks for a pause, no other project is asked for. */
-  let paused = false;
 
   /**
    * Every row of one paged Plane list that came, and why the rest did not. Pages follow a cursor or a
@@ -645,13 +691,12 @@ async function readPlane(
       const url: string = `${base}/${route}/?per_page=100${next ? `&${next[0]}=${encodeURIComponent(next[1])}` : ''}`;
       let json: T[] | ({ results?: T[] } & PlanePageInfo) | null;
       try {
-        const res = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(10000) });
+        const res = await get(url);
         if (!res.ok) throw new BadAnswer(`Plane HTTP ${res.status}`, res.status);
         json = await res.json();
       } catch (err) {
         const status = err instanceof BadAnswer ? err.status : null;
         if (err instanceof TrackerAccessChangedError || status === 401) throw err;
-        paused ||= status === 429;
         return { rows, error: whyUnread(err), status };
       }
       const results = Array.isArray(json) ? json : json?.results;
@@ -767,9 +812,7 @@ async function readPlane(
     let keyOwnerError: string | null = null;
     if (linkedKey || !named) {
       try {
-        const meRes = await fetch(`${planeBaseUrl.replace(/\/$/, '')}/api/v1/users/me/`, {
-          headers, redirect: 'error', signal: AbortSignal.timeout(10000),
-        });
+        const meRes = await get(`${planeBaseUrl.replace(/\/$/, '')}/api/v1/users/me/`);
         const refused = meRes.status === 401 || meRes.status === 403;
         if (refused && linkedKey) return { items: [], error: `Plane HTTP ${meRes.status}` };
         if (meRes.ok) {
@@ -796,11 +839,7 @@ async function readPlane(
         }
         seenMemUrls.add(memUrl);
         memPages++;
-        const memRes = await fetch(memUrl, {
-          headers,
-          redirect: 'error',
-          signal: AbortSignal.timeout(8000),
-        });
+        const memRes = await get(memUrl);
         // Plane does not show the members to a guest. A guest's own key still says whose it is.
         if (memRes.status === 403 && keyOwnerId) {
           membersMap.set(keyOwnerId, keyOwnerName);
@@ -906,7 +945,7 @@ async function readPlane(
     for (const proj of wanted) {
       const route = `projects/${encodeURIComponent(proj.id)}`;
       const miss = (why: string) => lost.set(proj.id, `${proj.identifier} ${why}`);
-      if (paused) {
+      if (plane.pause) {
         miss('not asked');
         continue;
       }

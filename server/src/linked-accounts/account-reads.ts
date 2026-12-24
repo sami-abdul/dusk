@@ -11,6 +11,7 @@ import {
 } from '../collectors/trackers.js';
 import { classifyWorkspace } from '../config.js';
 import { CLOSED_WHY, SignInsClosedError } from '../connectors/closed.js';
+import { MAX_WAIT_MS } from '../connectors/sign-in/http.js';
 import { CUT_SHORT_WORDS } from '../connectors/sign-in/words.js';
 import type { Store } from '../db.js';
 import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
@@ -52,18 +53,29 @@ interface Clock {
   lastSeen: number;
   account: string | null;
 }
+/** An account whose service wants to be left alone until then, and what the read that heard so came to. */
+interface Pause extends Pick<ReadOutcome, 'read' | 'words'> {
+  until: number;
+  account: string | null;
+}
 /** `failing` runs while reads fail in any way, `fault` only while what stops them is no limit. */
-type Clocks = Record<string, { failing?: Clock; fault?: Clock; incomplete?: Clock }>;
+type Clocks = Record<string, { failing?: Clock; fault?: Clock; incomplete?: Clock; pause?: Pause }>;
 const CLOCKS_KEY = 'account_reads_v1';
 
-/** Moves `prior` on. Another account, or a gap as long as the window, starts it again from now. */
-function tick(prior: Clock | undefined, account: string | null, nowMs: number): Clock {
-  const goesOn = prior && prior.account === account && nowMs >= prior.lastSeen && nowMs - prior.lastSeen < PERSISTENT_MS;
+/** Moves `prior` on. Another account, or a gap as long as the window, starts it again from now. The service's own `pause` is no gap. */
+function tick(prior: Clock | undefined, account: string | null, nowMs: number, pause: Pause | undefined): Clock {
+  const goesOn = prior && prior.account === account && nowMs >= prior.lastSeen &&
+    nowMs - Math.max(prior.lastSeen, pause?.until ?? 0) < PERSISTENT_MS;
   return { since: goesOn ? prior.since : nowMs, lastSeen: nowMs, account };
 }
 const lasts = (clock: Clock, nowMs: number, ms = PERSISTENT_MS) => nowMs - clock.since >= ms;
 /** An account as a clock knows it. */
 const clockAccount = (generation: number | undefined) => (generation === undefined ? null : String(generation));
+/** Whether a time to wait for is still to come. One that is further off than any wait comes from a clock that was set back. */
+function isAhead(until: number): boolean {
+  const left = until - Date.now();
+  return left > 0 && left <= MAX_WAIT_MS;
+}
 
 /** What the person changed at one tracker item, as the tracker accepted it. */
 interface ItemChange {
@@ -84,6 +96,17 @@ interface Visit {
   changes: ItemChange[];
   /** Settles once the visit has filed what it read, or the visit that replaced it has. */
   filed: Promise<void>;
+}
+
+/** How a visit begins. */
+interface Beginning {
+  notify: boolean;
+  /** The read of the visit it replaces, which has to end first. */
+  earlier?: Promise<unknown> | null;
+  /** Puts its own read off. */
+  afterMs?: number;
+  /** The person wants to know, so it asks also while the service wants to be left alone. */
+  pressed?: boolean;
 }
 
 /** What one visit found out, before any of it is stored. */
@@ -134,6 +157,8 @@ export class AccountReads {
   private wasClosed = false;
   /** Whether the service of each connected account answered at all on its last read. */
   private readonly reached = new Map<string, boolean>();
+  /** Until when the timer leaves an account alone whose last read took many requests. */
+  private readonly paced = new Map<string, number>();
   private clocks: Clocks;
   private closing = false;
 
@@ -144,13 +169,13 @@ export class AccountReads {
   /**
    * Starts a read of every account that is not being read now. Settles once each of them, also the ones
    * already under way, has filed what it found. An account whose last read has not ended yet is left
-   * alone, so two never run at once.
+   * alone, so two never run at once. `timed`: the timer starts them, and no person or event.
    */
-  async start({ notify }: { notify: boolean }): Promise<void> {
+  async start({ notify, timed = false }: { notify: boolean; timed?: boolean }): Promise<void> {
     if (this.closing) return;
     await Promise.all(this.ids().map((id) => {
       const visit = this.visits.get(id);
-      if (!visit) return this.begin(id, notify);
+      if (!visit) return timed && isAhead(this.paced.get(id) ?? 0) ? undefined : this.begin(id, { notify });
       visit.notify ||= notify;
       return visit.filed;
     }));
@@ -159,15 +184,15 @@ export class AccountReads {
   /** Asks one account now, because the person wants to know, also when its last read failed a moment ago. */
   async lookAgain(id: string): Promise<void> {
     this.deps.provider()?.askAgain(id);
-    await this.restart(id);
+    await this.restart(id, { pressed: true });
   }
 
   /** Reads one account again, as after a connect or a Disconnect. What an earlier read still brings is dropped. */
-  async restart(id: string, afterMs = 0): Promise<void> {
+  async restart(id: string, how: Pick<Beginning, 'afterMs' | 'pressed'> = {}): Promise<void> {
     if (this.closing || !this.ids().includes(id)) return;
     const earlier = this.visits.get(id);
     earlier?.controller.abort(new DOMException('A newer read replaces this one', 'AbortError'));
-    await this.begin(id, earlier?.notify ?? false, earlier?.running, afterMs);
+    await this.begin(id, { ...how, notify: earlier?.notify ?? false, earlier: earlier?.running });
   }
 
   /**
@@ -183,7 +208,7 @@ export class AccountReads {
     });
     const visit = this.visits.get(source);
     if (visit?.asking) visit.changes.push(change);
-    else void this.restart(source, AFTER_CHANGE_MS);
+    else void this.restart(source, { afterMs: AFTER_CHANGE_MS });
   }
 
   /**
@@ -285,8 +310,8 @@ export class AccountReads {
     return [...new Set([...(this.deps.provider()?.connectorIds() ?? []), ...TRACKERS])];
   }
 
-  /** Starts a visit. One that replaces another waits first until that one's read, `earlier`, has ended. `afterMs` puts its own read off. */
-  private begin(id: string, notify: boolean, earlier: Promise<unknown> | null = null, afterMs = 0): Promise<void> {
+  /** Starts a visit. */
+  private begin(id: string, { notify, earlier = null, afterMs = 0, pressed = false }: Beginning): Promise<void> {
     const visit: Visit = {
       controller: new AbortController(), notify, running: earlier, asking: false, changes: [], filed: Promise.resolve(),
     };
@@ -298,7 +323,11 @@ export class AccountReads {
     visit.filed = (async () => {
       try {
         if (afterMs > 0) await within(new Promise(() => {}), afterMs, visit.controller.signal);
-        if (!visit.controller.signal.aborted) await this.visit(id, visit);
+        if (!visit.controller.signal.aborted) {
+          const pause = pressed ? undefined : this.pauseOf(id);
+          if (pause) this.rest(id, visit, pause);
+          else await this.visit(id, visit);
+        }
       } catch (err) {
         console.warn(`[accounts] ${id} was read but could not be filed:`, err);
       }
@@ -306,7 +335,7 @@ export class AccountReads {
       const newer = this.visits.get(id);
       if (newer && newer !== visit) return newer.filed;
       if (visit.changes.length > 0 && !this.closing) {
-        void this.begin(id, visit.notify, visit.running, AFTER_CHANGE_MS);
+        void this.begin(id, { notify: visit.notify, earlier: visit.running, afterMs: AFTER_CHANGE_MS });
         return;
       }
       // The next read of this account waits until this one has really stopped. One that already has
@@ -315,6 +344,23 @@ export class AccountReads {
       else void within(visit.running, LINE_FREE_MS).then(free);
     })();
     return visit.filed;
+  }
+
+  /** The pause the service of this account asked for, while it lasts. Another account has not been asked to wait. */
+  private pauseOf(id: string): Pause | undefined {
+    const pause = this.clocks[id]?.pause;
+    return pause && isAhead(pause.until) && pause.account === clockAccount(this.deps.provider()?.generation(id)) ? pause : undefined;
+  }
+
+  /** Takes the place of a read during a pause. What is stored stands, and is what is known today, also after a restart. */
+  private rest(id: string, { notify }: Visit, { read, words }: Pause): void {
+    const { store } = this.deps;
+    // Nobody asked its service, so it does not say whether this computer has a network.
+    this.reached.delete(id);
+    const before = store.linkedAccountState(id);
+    if (isTracker(id)) store.transaction(() => this.trackerItemsAre(id, 'kept', getTodayPkt(), new Date().toISOString()));
+    const changed = store.linkedAccountState(id) !== before;
+    this.deps.onFiled({ id, changed, notify, generation: this.deps.provider()?.generation(id), health: undefined, read, words });
   }
 
   private async visit(id: string, visit: Visit): Promise<void> {
@@ -408,9 +454,8 @@ export class AccountReads {
       [this.clocks, rows] = store.transaction(() => this.store(id, found, nowIso));
     }
     const health = rows.find((row) => row.id === (isTracker(id) ? `connector:${id}` : linkedCheckId(id)));
-    const res = found.tracker?.res;
-    const outcome: ReadOutcome = res ? { read: !res.error, words: res.error ? res.why : leftOut(res) }
-      : found.linked?.outcomes.get(id) ?? { read: false };
+    this.paced.set(id, Date.now() + (found.tracker?.res.restMs ?? 0));
+    const outcome = outcomeOf(id, found);
     if (outcome.read && found.generation !== undefined && found.tracker?.linkedKey !== false) {
       this.deps.provider()?.reportRead(id, found.generation);
     }
@@ -418,8 +463,10 @@ export class AccountReads {
   }
 
   /** Everything `file` stores. Returns the clocks as they are once this is committed, and the Health rows. */
-  private store(id: string, { generation, linked, failed, tracker }: Found, nowIso: string): [Clocks, HealthCheck[]] {
+  private store(id: string, brought: Found, nowIso: string): [Clocks, HealthCheck[]] {
     const { store } = this.deps;
+    const { generation, linked, failed, tracker } = brought;
+    const { waitMs, ...outcome } = outcomeOf(id, brought);
     const clocks: Clocks = { ...this.clocks, [id]: { ...this.clocks[id] } };
     const found: HealthCheck[] = linked ? [...linked.health] : failed ? [unreadHealthCheck(id, 'could not be read', nowIso)] : [];
     const alerts: NewCard[] = [...(linked?.alertCards ?? [])];
@@ -446,11 +493,10 @@ export class AccountReads {
       this.trackerItemsAre(id, 'kept', getTodayPkt(), nowIso);
     }
     if (!tracker && (linked || failed)) {
-      const { read, words } = linked?.outcomes.get(id) ?? {};
       const at = found.findIndex(wasNotRead);
-      if (at < 0) this.doesNotFail(id, clocks[id], read === true);
+      if (at < 0) this.doesNotFail(id, clocks[id], outcome.read);
       else if (this.failsForLong(id, clocks[id], found[at].summary, generation, nowIso)) {
-        found[at] = { ...found[at], state: 'broken', detail: words ?? null };
+        found[at] = { ...found[at], state: 'broken', detail: outcome.words ?? null };
         alerts.push(alertCard(this.deps.config, found[at]));
       }
     }
@@ -464,6 +510,9 @@ export class AccountReads {
     this.fileCollectionRow(nowIso);
     if (linked && !tracker) this.fileLinkedItems(id, linked, clocks[id], generation, nowIso);
     this.fileAlerts(id, rows, alerts, linked ? waiting : null);
+    // Last, as the clocks above still measure from the pause before this read.
+    if (waitMs) clocks[id].pause = { until: Date.now() + waitMs, account: clockAccount(generation), ...outcome };
+    else delete clocks[id].pause;
     if (Object.keys(clocks[id]).length === 0) delete clocks[id];
     const text = JSON.stringify(clocks);
     if (text !== JSON.stringify(this.clocks)) store.setMeta(CLOCKS_KEY, text);
@@ -512,7 +561,7 @@ export class AccountReads {
     if (settled.has(id)) delete clocks.incomplete;
     else if (linked.unsureConnectorIds.has(id)) {
       const nowMs = Date.parse(nowIso);
-      clocks.incomplete = tick(clocks.incomplete, clockAccount(generation), nowMs);
+      clocks.incomplete = tick(clocks.incomplete, clockAccount(generation), nowMs, clocks.pause);
       if (lasts(clocks.incomplete, nowMs)) settled = new Set([id]);
     }
     // A list that comes in parts cannot say what waits beyond this one, and nothing of an earlier
@@ -567,7 +616,7 @@ export class AccountReads {
         // issues that really closed. Should the answers stay incomplete past the window, the rows
         // settle anyway, so a closed issue never stays open for good.
         const nowMs = Date.parse(nowIso);
-        clocks.incomplete = tick(clocks.incomplete, account, nowMs);
+        clocks.incomplete = tick(clocks.incomplete, account, nowMs, clocks.pause);
         if (!lasts(clocks.incomplete, nowMs)) {
           for (const row of stored) {
             if (row.account === account && !read.has(row.id) && !res.settled?.has(row.id)) keep.add(row.id);
@@ -629,7 +678,7 @@ export class AccountReads {
     // When not one of several accounts gets an answer, this computer has no network, and no account is at fault.
     const offline = this.reached.size > 1 && ![...this.reached.values()].includes(true);
     const nowMs = Date.parse(nowIso);
-    const goOn = (prior: Clock | undefined) => tick(offline ? undefined : prior, clockAccount(generation), nowMs);
+    const goOn = (prior: Clock | undefined) => tick(offline ? undefined : prior, clockAccount(generation), nowMs, clocks.pause);
     clocks.failing = goOn(clocks.failing);
     // The time a limit took says nothing about a fault that follows it.
     if (isLimit(error)) delete clocks.fault;
@@ -685,9 +734,13 @@ export class AccountReads {
   }
 }
 
-/** What a tracker's read had to leave out, for the tool's own row. */
-const leftOut = ({ note, cutShort }: TrackerReadResult): string | undefined =>
-  [note, cutShort && CUT_SHORT_WORDS].filter(Boolean).join(' ') || undefined;
+/** What a read came to, for the tool's own row and for the next one. */
+function outcomeOf(id: string, { linked, tracker }: Found): ReadOutcome {
+  if (!tracker) return linked?.outcomes.get(id) ?? { read: false };
+  const { error, why, note, cutShort, waitMs } = tracker.res;
+  const leftOut = [note, cutShort && CUT_SHORT_WORDS].filter(Boolean).join(' ') || undefined;
+  return { read: !error, words: error ? why : leftOut, waitMs };
+}
 
 /** The same account, as if it had not answered: an answer the store refused says nothing. */
 function unstorable(id: string, found: Found): Found {
