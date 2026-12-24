@@ -10,6 +10,7 @@ import { expandReplyContextLinks, formatReplyContextSummary } from '../services/
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
 import { closingCard, draftLines, readClosingAsk } from './closing-card.js';
+import { asksNothing, closingRow, inlineNumbered, readClosingPairs, type ClosingPair, type ClosingPoint } from './closing-lines.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { readTogether, type Row } from './t3-joined-reads.js';
@@ -117,37 +118,11 @@ function defaultNote(rawDef: string | null | undefined): Pick<NeedsOperatorItem,
   return readDefaultNote(rawDef) ? { defaultNote: rawDef!.trim().slice(0, 500) } : {};
 }
 
-function splitInlineNumbered(text: string): string[] | null {
-  const trimmed = text.trim();
-  // Never split a single-choice question like "Pick (1) rollback or (2) forward fix"
-  if (
-    /\b(?:pick|choose|select|prefer|either|between|decide\s+between)\b[^.\n]{0,40}(?:\(1\)|1\))/i.test(
-      trimmed
-    ) &&
-    /\bor\b/i.test(trimmed)
-  ) {
-    return null;
-  }
-  const matches = [...trimmed.matchAll(/(?:^|[;\s])(?:\((\d{1,2})\)|(\d{1,2})[.)])\s+/g)];
-  if (matches.length < 2) return null;
-  // Require sequential 1, 2, ...
-  for (let i = 0; i < matches.length; i++) {
-    const num = Number(matches[i][1] ?? matches[i][2]);
-    if (num !== i + 1) return null;
-  }
-  const parts: string[] = [];
-  for (let i = 0; i < matches.length; i++) {
-    const start = (matches[i].index ?? 0) + matches[i][0].length;
-    const end = i + 1 < matches.length ? (matches[i + 1].index ?? trimmed.length) : trimmed.length;
-    const seg = trimmed.slice(start, end).replace(/[;\s]+$/, '').trim();
-    if (seg) parts.push(seg);
-  }
-  // If any intermediate segment ends with "or" / "vs", this is a single-question choice list, not N decisions
-  if (parts.slice(0, -1).some((p) => /\b(?:or|vs\.?)$/i.test(p))) {
-    return null;
-  }
-  return parts.length >= 2 ? parts : null;
-}
+/** Whether an ask speaks of numbered questions in the message: "decisions 1 and 2 above". Never a bare "above", or "5-7". */
+const namesNumberedItems = (ask: string | null) =>
+  /\b(?:items?\s+\d|decisions?\s+\d|numbered\s+(?:items|decisions|options|defaults)|each\s+(?:item|decision|option|default)|(?:items|decisions|options|defaults)\s+above)\b/i.test(
+    ask ?? ''
+  );
 
 function extractBodyNumberedDecisions(
   bodyBeforeClosing: string,
@@ -212,13 +187,7 @@ function extractBodyNumberedDecisions(
   if (currentBlock) currentRun.push(currentBlock);
   if (currentRun.length > 0) runs.push(currentRun);
 
-  // Require an explicit reference to numbered items/decisions/defaults (never bare "above" or PR ranges like "5-7")
-  const referencesNumberedItems = Boolean(
-    closingSummaryAsk &&
-      /\b(?:items?\s+\d|decisions?\s+\d|numbered\s+(?:items|decisions|options|defaults)|each\s+(?:item|decision|option|default)|(?:items|decisions|options|defaults)\s+above)\b/i.test(
-        closingSummaryAsk
-      )
-  );
+  const referencesNumberedItems = namesNumberedItems(closingSummaryAsk);
 
   // Pick the last contiguous numbered run with >= 2 items that either has explicit "Default:" lines
   // OR is explicitly referenced by numbered-item phrasing in the closing summary ask
@@ -2273,6 +2242,12 @@ export function resolveDeicticAskText(
   return out;
 }
 
+const CLOSING_WORDS = new Set<string>(['NEEDS YOU', 'DONE', 'RUNNING', 'FAILED'] satisfies ParsedClosingBlock['state'][]);
+/** How much of the end of a message is searched for the closing word. */
+const CLOSING_CHARS = 3500;
+/** Many long questions below it push the word further up. */
+const LONG_CLOSING_CHARS = 12_000;
+
 export function parseClosingBlock(
   text: string,
   anchorIso?: string,
@@ -2280,91 +2255,61 @@ export function parseClosingBlock(
 ): ParsedClosingBlock | null {
   if (!text || !/(?:NEEDS YOU|DONE|RUNNING|FAILED)/.test(text)) return null;
   const cleaned = stripFencedCodeBlocks(text);
-  const tailOffset = Math.max(0, cleaned.length - 3500);
-  const tail = cleaned.slice(tailOffset);
-  const lines = tail.split(/\r?\n/).map((l) => l.trim()
-    .replace(/^\*\*(NEEDS YOU|DONE|RUNNING|FAILED)\*\*$/, '$1')
-    .replace(/^\*\*(Needs operator|Default)(?::\*\*|\*\*:)\s*/i, '$1: '));
-  let stateIdx = -1;
-  let state: ParsedClosingBlock['state'] | null = null;
+  const block = readClosingBlock(text, cleaned, CLOSING_CHARS, anchorIso, fallbackGrantContext);
+  if (block || cleaned.length <= CLOSING_CHARS || !/Needs operator/i.test(cleaned)) return block;
+  // That far up the word can also be a heading, so it counts only with several questions below it.
+  const long = readClosingBlock(text, cleaned, LONG_CLOSING_CHARS, anchorIso, fallbackGrantContext);
+  return long && long.items.length > 1 ? long : null;
+}
 
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i];
-    if (line === 'NEEDS YOU' || line === 'DONE' || line === 'RUNNING' || line === 'FAILED') {
-      stateIdx = i;
-      state = line;
-      break;
-    }
-  }
-  if (!state || stateIdx === -1) return null;
+function readClosingBlock(
+  text: string,
+  cleaned: string,
+  chars: number,
+  anchorIso?: string,
+  fallbackGrantContext?: string
+): ParsedClosingBlock | null {
+  const tailOffset = Math.max(0, cleaned.length - chars);
+  const lines = cleaned.slice(tailOffset).split(/\r?\n/);
+  const rows = lines.map(closingRow);
+  const stateIdx = rows.findLastIndex((row) => CLOSING_WORDS.has(row.text));
+  if (stateIdx === -1) return null;
+  const state = rows[stateIdx].text as ParsedClosingBlock['state'];
+  // Under these two "none" is the usual word, in many shapes.
+  const goesOn = state === 'RUNNING' || state === 'DONE';
+  const isNothing = (ask: string, said = ask) => (goesOn ? asksNothing(said) : isNoOpAsk(ask));
+
+  const pairs = readClosingPairs(rows.slice(stateIdx + 1));
+  const hadExplicitAskLine = pairs.some((pair) => pair.points.length > 0);
+  const numbers = pairs.flatMap((pair) => pair.points.map((point) => point.number));
+  const keepsNumbers = pairs.length === 1 && !numbers.includes(null) && new Set(numbers).size === numbers.length;
 
   const items: NeedsOperatorItem[] = [];
-  let currentAsk: string | null = null;
-  let currentDef: string | null = null;
-  let hadExplicitAskLine = false;
-
-  const pushAskWithDefault = (rawAsk: string, rawDef: string | null) => {
-    const ask = resolveDeicticAskText(rawAsk, text, fallbackGrantContext);
-    const defInfo = classifyDefaultAction(rawDef, ask);
-    if (!defInfo.hasDefault && isInformationalOnlyAsk(ask)) return;
+  const addPoint = (point: ClosingPoint, { intro, defaultIntro, isChoice }: ClosingPair) => {
+    if (isNothing(point.ask, point.said)) return;
+    const ask = resolveDeicticAskText(point.ask, text, fallbackGrantContext);
+    const defInfo = classifyDefaultAction(point.rawDefault, [ask, ...point.more].join(' '));
+    if (!defInfo.hasDefault && isInformationalOnlyAsk([ask, ...point.more].join('\n'))) return;
+    const context = [intro, ...point.more, defaultIntro && `Default: ${defaultIntro}`].filter(Boolean).join('\n');
+    // A question without a time of its own has the one that stands around it. What one can choose has times of its own.
+    const own = itemDeadline(ask, point.rawDefault, anchorIso);
+    const around = own.deadlinePkt || !context
+      ? own : itemDeadline([...(isChoice ? [] : point.more), intro ?? ''].join('\n'), defaultIntro, anchorIso);
     items.push({
-      itemNumber: items.length + 1,
+      itemNumber: keepsNumbers ? point.number! : items.length + 1,
       ask,
+      ...(context ? { context } : {}),
       defaultAction: defInfo.defaultAction,
       hasDefault: defInfo.hasDefault,
-      ...defaultNote(rawDef),
+      ...defaultNote(point.rawDefault),
       reversible: defInfo.reversible,
-      ...itemDeadline(ask, rawDef, anchorIso),
+      ...(around.deadlinePkt ? around : own),
     });
   };
-
-  const flushCurrent = () => {
-    if (currentAsk && !isNoOpAsk(currentAsk)) {
-      pushAskWithDefault(currentAsk, currentDef);
-    }
-    currentAsk = null;
-    currentDef = null;
-  };
-
-  for (let i = stateIdx + 1; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line) {
-      if (currentDef !== null) flushCurrent();
-      continue;
-    }
-    if (/^---+$/.test(line) || line === 'NEEDS YOU' || line === 'DONE' || line === 'RUNNING' || line === 'FAILED') {
-      flushCurrent();
-      continue;
-    }
-    const askMatch = line.match(/^Needs operator:\s*(.+)$/i);
-    if (askMatch) {
-      hadExplicitAskLine = true;
-      flushCurrent();
-      currentAsk = askMatch[1].trim();
-      continue;
-    }
-    const defMatch = line.match(/^Default:\s*(.+)$/i);
-    if (defMatch) {
-      const defText = defMatch[1].trim();
-      if (currentAsk) {
-        currentDef = currentDef ? `${currentDef} ${defText}` : defText;
-      }
-      continue;
-    }
-    if (currentDef !== null) {
-      // Preserve wrapped continuation lines of Default: (e.g. "Default: Save a draft\nand email the team when ready").
-      currentDef = `${currentDef} ${line}`.trim();
-      continue;
-    }
-    if (currentAsk) {
-      currentAsk = `${currentAsk} ${line}`.trim();
-      continue;
-    }
-  }
-  flushCurrent();
+  for (const pair of pairs) for (const point of pair.points) addPoint(point, pair);
 
   // Upgrade single-summary closing block into granular per-decision items when body or inline text enumerates them
-  if (state === 'NEEDS YOU' && items.length <= 1 && !(hadExplicitAskLine && items.length === 0)) {
+  if (items.length === 1 ? state !== 'FAILED' : state === 'NEEDS YOU' && !items.length && !hadExplicitAskLine) {
     const closingAsk = items[0]?.ask ?? null;
     const closingDef = items[0]?.defaultAction ?? '';
     const closingDeadlinePkt = items[0]?.deadlinePkt ?? null;
@@ -2373,50 +2318,48 @@ export function parseClosingBlock(
     const closingNote = pointsToOtherDefaults(items[0]?.defaultNote) ? undefined : items[0]?.defaultNote;
 
     // 1. Check inline numbered asks like "(1) ...; (2) ..."
-    if (closingAsk) {
-      const inlineAsks = splitInlineNumbered(closingAsk);
-      if (inlineAsks && inlineAsks.length >= 2) {
-        const inlineDefs = closingDef ? splitInlineNumbered(closingDef) : null;
-        const commonDeadline = !inlineDefs && !inlineAsks.some((line) => itemDeadline(line, null).deadlinePkt);
-        const expanded: NeedsOperatorItem[] = [];
-        for (let i = 0; i < inlineAsks.length; i++) {
-          const subAsk = inlineAsks[i];
-          if (isNoOpAsk(subAsk)) continue;
-          const subRawDef = inlineDefs ? (inlineDefs[i] ?? null) : null;
-          const defInfo = classifyDefaultAction(subRawDef, subAsk);
-          if (!defInfo.hasDefault && isInformationalOnlyAsk(subAsk)) continue;
-          const own = itemDeadline(subAsk, subRawDef, anchorIso);
-          const inherit = !own.deadlinePkt && commonDeadline;
-          expanded.push({
-            itemNumber: i + 1,
-            ask: subAsk,
-            defaultAction: defInfo.defaultAction,
-            hasDefault: defInfo.hasDefault,
-            ...defaultNote(subRawDef ?? closingNote),
-            reversible: defInfo.reversible,
-            deadlinePkt: inherit ? closingDeadlinePkt : own.deadlinePkt,
-            deadlineAt: inherit ? closingDeadlineAt : own.deadlineAt,
-          });
-        }
-        if (expanded.length >= 2) {
-          return { state, items: expanded, hadExplicitAskLine };
-        }
+    const inline = closingAsk ? inlineNumbered(closingAsk) : null;
+    if (inline) {
+      const inlineAsks = inline.parts;
+      const inlineDefs = closingDef ? inlineNumbered(closingDef)?.parts ?? null : null;
+      const commonDeadline = !inlineDefs && !inlineAsks.some((line) => itemDeadline(line, null).deadlinePkt);
+      const expanded: NeedsOperatorItem[] = [];
+      for (let i = 0; i < inlineAsks.length; i++) {
+        const subAsk = inlineAsks[i];
+        if (isNothing(subAsk)) continue;
+        const subRawDef = inlineDefs ? (inlineDefs[i] ?? null) : null;
+        const defInfo = classifyDefaultAction(subRawDef, subAsk);
+        if (!defInfo.hasDefault && isInformationalOnlyAsk(subAsk)) continue;
+        const own = itemDeadline(subAsk, subRawDef, anchorIso);
+        const inherit = !own.deadlinePkt && commonDeadline;
+        expanded.push({
+          itemNumber: i + 1,
+          ask: subAsk,
+          ...(inline.lead ? { context: inline.lead } : {}),
+          defaultAction: defInfo.defaultAction,
+          hasDefault: defInfo.hasDefault,
+          ...defaultNote(subRawDef ?? closingNote),
+          reversible: defInfo.reversible,
+          deadlinePkt: inherit ? closingDeadlinePkt : own.deadlinePkt,
+          deadlineAt: inherit ? closingDeadlineAt : own.deadlineAt,
+        });
       }
+      if (expanded.length >= 2) return { state, items: expanded, hadExplicitAskLine };
     }
 
-    // 2. Check numbered decision blocks in the message body before the closing block
-    const beforeLines = tail.split(/\r?\n/).slice(0, stateIdx).join('\n');
-    const bodyBeforeClosing = cleaned.slice(0, tailOffset) + beforeLines;
-    const bodyDecisions = extractBodyNumberedDecisions(
-      bodyBeforeClosing,
-      closingAsk,
-      closingDeadlinePkt,
-      closingDeadlineAt,
-      closingNote,
-      anchorIso
-    );
-    if (bodyDecisions && bodyDecisions.length >= 1) {
-      return { state, items: bodyDecisions, hadExplicitAskLine };
+    // 2. Check numbered decision blocks in the message body before the closing block. An agent that goes on
+    // often numbers what it does, so there the ask has to speak of the numbers.
+    if (!goesOn || namesNumberedItems(closingAsk)) {
+      const bodyBeforeClosing = cleaned.slice(0, tailOffset) + lines.slice(0, stateIdx).join('\n');
+      const bodyDecisions = extractBodyNumberedDecisions(
+        bodyBeforeClosing,
+        closingAsk,
+        closingDeadlinePkt,
+        closingDeadlineAt,
+        closingNote,
+        anchorIso
+      );
+      if (bodyDecisions && bodyDecisions.length >= 1) return { state, items: bodyDecisions, hadExplicitAskLine };
     }
   }
 
@@ -2633,7 +2576,15 @@ const ACTIVE_RUN_STATES = `('queued', 'preparing', 'starting', 'running', 'waiti
 const OPEN_ITEM_STATES = `('pending', 'running', 'waiting')`;
 
 /** Words a published ask, draft or closing block carries. GLOB, unlike LIKE, matches case. */
-const ASK_MARKERS = ['*Draft for*', '*NEEDS YOU*', '*FAILED*', '*DONE*', '*[[]Re: *'];
+const ASK_MARKERS = ['*Draft for*', '*NEEDS YOU*', '*FAILED*', '*DONE*', '*Needs operator*', '*[[]Re: *'];
+
+/**
+ * A message that may ask something of the person. Under RUNNING and DONE only the line says so, and most
+ * of those say "none".
+ */
+const MAY_ASK_SQL = `(payload_json LIKE '%NEEDS YOU%' OR payload_json LIKE '%FAILED%'
+  OR (payload_json GLOB '*Needs operator*' AND payload_json NOT GLOB '*Needs operator: [Nn]o[nt]*'
+    AND payload_json NOT GLOB '*Needs operator:[*][*] [Nn]o[nt]*'))`;
 
 /**
  * Rows an open, snoozed or hidden card or a pending draft rests on, read by key in the fingerprint:
@@ -7290,7 +7241,7 @@ async function readT3History(
         SELECT m.payload_json FROM orchestration_v2_projection_messages m
         WHERE m.thread_id = t.thread_id AND m.role = 'assistant'
         ORDER BY m.created_at DESC, m.message_id DESC LIMIT ${THREAD_DEEP_MSG_CEILING}
-      ) WHERE payload_json LIKE '%NEEDS YOU%' OR payload_json LIKE '%FAILED%') AS has_window_ask,
+      ) WHERE ${MAY_ASK_SQL}) AS has_window_ask,
       EXISTS (SELECT 1 FROM (
         SELECT m.payload_json FROM orchestration_v2_projection_messages m
         WHERE m.thread_id = t.thread_id AND m.role = 'user'
@@ -7320,7 +7271,7 @@ async function readT3History(
       WHEN EXISTS (SELECT 1 FROM (
           SELECT m.payload_json FROM orchestration_v2_projection_messages m
           WHERE m.thread_id = t.thread_id AND m.role = 'assistant' ORDER BY m.created_at DESC, m.message_id DESC LIMIT ${THREAD_DEEP_MSG_CEILING}
-        ) WHERE payload_json LIKE '%NEEDS YOU%' OR payload_json LIKE '%FAILED%') THEN 1
+        ) WHERE ${MAY_ASK_SQL}) THEN 1
       WHEN json_extract(t.payload_json, '$.pinned') OR json_extract(t.payload_json, '$.openPullRequestCount') > 0 THEN 2
       ELSE 3 END, t.updated_at DESC, t.thread_id
     LIMIT ${pageSize}`;

@@ -1,9 +1,9 @@
 ## 1. The closing lines
 
-- [ ] 1.1 Tests that fail on main: a list below an empty `Needs operator:`, numbered, with bullets, as plain lines, with one default and with one for each
-- [ ] 1.2 Read the list, and one summary line under `RUNNING` and `DONE` that names several questions
-- [ ] 1.3 "none until", "none unless" and their like are no question under `RUNNING` and `DONE`
-- [ ] 1.4 Priority and kind under `RUNNING` and `DONE`, for both readers
+- [x] 1.1 Tests that fail on main: a list below an empty `Needs operator:`, numbered, with bullets, as plain lines, with one default and with one for each
+- [x] 1.2 Read the list, and one summary line under `RUNNING` and `DONE` that names several questions
+- [x] 1.3 "none until", "none unless" and their like are no question under `RUNNING` and `DONE`
+- [x] 1.4 Priority and kind under `RUNNING` and `DONE`, for both readers
 
 ## 2. Reports
 

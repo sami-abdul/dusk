@@ -79,6 +79,34 @@ describe('the list below the line', () => {
     expect(items.map((i) => Boolean(i.deadlineAt))).toEqual([true, false]);
   });
 
+  it('takes a default from below its point, and one with a number in its label', () => {
+    expect(points('RUNNING', 'Needs operator:', '1. Pick the name.', '   Default: Keep the old name.', '2. Pick the day.', '   Default: Use Monday.')).toEqual([
+      '1. Pick the name. -> Keep the old name.', '2. Pick the day. -> Use Monday.']);
+    expect(points('RUNNING', 'Needs operator:', '1. Pick the name.', '2. Pick the day.', 'Default 2: Use Monday.', 'Default 1: Keep the old name.')).toEqual([
+      '1. Pick the name. -> Keep the old name.', '2. Pick the day. -> Use Monday.']);
+  });
+
+  it('takes a question with a list of answers for one question', () => {
+    for (const question of ['Which picture fits the page?', 'Pick one of these pictures:']) {
+      const { items } = read('NEEDS YOU', `Needs operator: ${question}`, '1. the harbour', '2. the workshop', 'Default: the harbour');
+      expect(items.map((i) => [i.ask, i.context, i.defaultAction]), question).toEqual([[question, '1. the harbour\n2. the workshop', 'the harbour']]);
+    }
+    // Each line asks for itself here.
+    expect(read('NEEDS YOU', 'Needs operator: Two questions?', '- Which picture fits?', '- Which day is best?').items).toHaveLength(2);
+  });
+
+  it('gives the time that stands above a list to each point without one', () => {
+    const { items } = read('RUNNING', 'Needs operator: Two answers by 18:00 today:', '1. Pick the name.', '2. Pick the day by 16:00 today.');
+    expect(items.map((i) => i.deadlinePkt)).toEqual(['today 18:00', 'today 16:00']);
+  });
+
+  it('keeps every word that belongs to a question', () => {
+    expect(points('RUNNING', 'Needs operator: Pick the name.', 'Default:', '- Keep the old name.')).toEqual(['1. Pick the name. -> Keep the old name.']);
+    expect(read('RUNNING', 'Needs operator: For the shop: (1) pick the name; (2) pick the day').items.map((i) => i.context)).toEqual(['For the shop:', 'For the shop:']);
+    const { items } = read('RUNNING', 'Needs operator:', 'Pick the name.', 'Pick the day.', 'I go on with the import.');
+    expect(items.map((i) => [i.ask, i.context ?? null])).toEqual([['Pick the name.', null], ['Pick the day.', 'I go on with the import.']]);
+  });
+
   it('reads what stands on the line as before', () => {
     expect(points('NEEDS YOU', 'Needs operator: Pick the name', 'of the shop.', 'Default: Keep the old', 'name.')).toEqual([
       '1. Pick the name of the shop. -> Keep the old name.']);
@@ -110,6 +138,8 @@ describe('asks under RUNNING and DONE', () => {
       expect(read('RUNNING', `Needs operator: ${words}`).items, words).toEqual([]);
       expect(read('DONE', `Needs operator: ${words}`).items, words).toEqual([]);
     }
+    // What follows after a blank line is no longer the answer to who is needed.
+    expect(read('RUNNING', 'Needs operator: none', '', 'Please note that the import takes an hour.').items).toEqual([]);
     for (const words of ['none until you say yes to the price', 'None of the pictures fit, pick another.', 'None, but please pick the name.',
       'none if the name is fine, is it?']) {
       expect(read('RUNNING', `Needs operator: ${words}`).items, words).toHaveLength(1);

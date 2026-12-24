@@ -25,6 +25,7 @@ Agents also write `Needs operator:` with nothing behind it and a list on the lin
 ## Impact
 
 - `server/src/collectors/t3.ts`: the parser and the reading of a thread.
+- `server/src/collectors/closing-lines.ts`: new, turns the lines below the closing word into questions with their defaults.
 - `server/src/collectors/reports.ts`: new, the rules for reports that both readers use when they file a card.
 - `server/src/collectors/closing-card.ts`, `server/src/sync.ts`, `server/src/db.ts`: priority, filing, and an ask that is read in other words than before.
 - `server/src/t3-host/asks.ts`, `server/src/t3-host/aggregator.ts`, `server/src/t3-host/linked-cards.ts`: linked machines.

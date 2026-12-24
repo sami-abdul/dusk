@@ -34,6 +34,12 @@ const PRIORITY_SEVERITY: Record<Priority, number> = {
   low: 1,
 };
 
+/** An agent that goes on waits only for a sign-in. One that is done waits for nothing. */
+export function calmPriority(state: ParsedClosingBlock['state'] | undefined, kind: CardKind, priority: Priority): Priority {
+  if (state === 'DONE') return 'low';
+  return state === 'RUNNING' && kind !== 'auth_grant' && PRIORITY_SEVERITY[priority] > PRIORITY_SEVERITY.normal ? 'normal' : priority;
+}
+
 /** What a message asks of the person. */
 export interface ClosingAsk {
   state: ParsedClosingBlock['state'];
@@ -49,13 +55,19 @@ export interface ClosingAsk {
   drafts: ReturnType<typeof extractDraftBlocks>;
 }
 
+/**
+ * Names what an agent asks while it goes on. All that such messages of a thread ask stands on one card,
+ * because an agent that reports every hour words its questions anew each time.
+ */
+export const reportFingerprint = (threadId: string) => fingerprintAsk(threadId, 'report', '');
+
 export function readClosingAsk(
   threadId: string,
   threadTitle: string,
   text: string,
   block: ParsedClosingBlock
 ): ClosingAsk {
-  const state = block.state as 'NEEDS YOU' | 'FAILED';
+  const state = block.state === 'FAILED' ? 'FAILED' : 'NEEDS YOU';
   const summary =
     block.items[0]?.ask ??
     text.split(/\r?\n/).find((line) => line.trim().length > 12)?.trim().slice(0, 160) ??
@@ -77,8 +89,11 @@ export function readClosingAsk(
     return { ...item, itemNumber: item.itemNumber ?? idx + 1, reversible: sensitive ? false : item.reversible };
   });
 
+  priority = calmPriority(block.state, kind, priority);
+
   const askText = items.length > 1 ? items.map((item) => item.ask).join('\n') : summary;
-  const fingerprint = fingerprintAsk(
+  // A draft waits for an answer of its own, whatever the agent does meanwhile.
+  const fingerprint = block.state === 'RUNNING' && !drafts.length ? reportFingerprint(threadId) : fingerprintAsk(
     threadId,
     kind,
     askText.length > 140 ? crypto.createHash('sha256').update(askText).digest('hex') : askText
