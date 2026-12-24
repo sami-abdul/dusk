@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import { BRAND } from '@dusk/shared/brand';
 import { T3_ON_THE_WEB, type OpenInT3, type RouteKind, type T3Health } from '@dusk/shared/types';
 import { onDuskComputer } from './dusk-computer';
 
@@ -69,12 +70,13 @@ export function openThread(
   const [, named, thread] = /^t3-thread:\/\/v2\/([^/]+)\/(.+)$/.exec(url) ?? [];
   if (!thread) return { link: /^https?:\/\/[^/]/i.test(url) ? onAPage(url) : null, place: null };
   if (!t3?.openIn) return { link: null, place: null };
-  // A card from before the T3 on this computer had said who it is.
-  const machine = named === 'local' ? t3.openIn.here : named;
-  const href = threadAddress(machine, thread, t3.openIn, hostname);
+  const { here } = t3.openIn;
+  // A card from before the T3 there had said who it is. Until it does, T3 would not know the thread by this ID.
+  const machine = named === 'local' ? here : named;
+  const href = machine === 'local' ? null : threadAddress(machine, thread, t3.openIn, hostname);
   if (href) return { link: href.startsWith('http') ? onAPage(href) : { href }, place: null };
-  const name = machine === t3.openIn.here ? 'this computer' : t3.machines.find(({ id }) => id === machine)?.name ?? 'another computer';
-  return { link: null, place: `T3 on ${name}` };
+  const home = onDuskComputer(hostname) ? 'this computer' : `the computer that runs ${BRAND.name}`;
+  return { link: null, place: `T3 on ${machine === here ? home : t3.machines.find(({ id }) => id === machine)?.name ?? 'another computer'}` };
 }
 
 /** What the server last said of T3, for every button that opens a thread. */

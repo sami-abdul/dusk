@@ -59,19 +59,19 @@ export async function run({ report, rig, scene, out }) {
       await page.card((await scene.cardOf(name)).id);
       check(await page.link(BUTTON), 'There is no button before T3 is closed.');
       await scene.stop('laptop');
-      const from = Date.now();
+      const closed = Date.now();
+      let told;
       try {
         await cdp.waitFor(says('In T3 on this computer'), 'where the thread is', 120_000);
+        told = seconds(closed);
         check(!(await page.link(BUTTON)), 'The button is still there.');
-        await page.picture('open-closed');
       } finally {
+        await page.picture('open-closed');
         await scene.start('laptop');
       }
-      const took = seconds(from);
-      for (const until = Date.now() + 60_000; !(await page.link(BUTTON)); await sleep(500)) {
-        check(Date.now() < until, 'The button did not come back.');
-      }
-      return `after ${took.toFixed(0)} s`;
+      const back = Date.now();
+      for (; !(await page.link(BUTTON)); await sleep(500)) check(seconds(back) < 60, 'The button did not come back.');
+      return `The card said so after ${told.toFixed(0)} s, and the button was back ${seconds(back).toFixed(1)} s after T3`;
     }, { needs: signedIn });
   } finally {
     await page.close();

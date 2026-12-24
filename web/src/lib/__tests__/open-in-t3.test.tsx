@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { BRAND } from '@dusk/shared/brand';
 import { SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { openThread, T3State, useOpenInT3 } from '@/lib/open-in-t3';
@@ -78,6 +79,12 @@ describe('The link to a thread', () => {
 
   it('takes a card from before T3 here had said who it is for one of this computer', () => {
     expect(openThread('t3-thread://v2/local/one', t3State(), '127.0.0.1')).toEqual(inATab(HERE_ON_T3));
+  });
+
+  it('leads nowhere while nobody knows who T3 here is', () => {
+    const t3 = t3State({ app: true, here: 'local', machines: { local: pages() } });
+    expect(openThread('t3-thread://v2/local/one', t3, '127.0.0.1')).toEqual(nowhere('T3 on this computer'));
+    expect(openThread('t3-thread://v2/local/one', t3, TAILSCALE)).toEqual(nowhere(`T3 on the computer that runs ${BRAND.name}`));
   });
 
   it('writes the IDs as T3 does', () => {

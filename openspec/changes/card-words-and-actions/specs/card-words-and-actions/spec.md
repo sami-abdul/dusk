@@ -36,7 +36,7 @@ A button that opens a thread in T3 SHALL lead to that thread on the device it is
 
 #### Scenario: A thread of a linked machine
 - **WHEN** the T3 on this computer links to Studio and the person opens a thread of Studio
-- **THEN** the page of the T3 on this computer shows it, and asks for no other sign-in
+- **THEN** the page of the T3 on this computer shows it, and nobody has to sign in to Studio to read it
 
 #### Scenario: On a phone
 - **WHEN** the person opens a thread on a phone that came over Tailscale, and T3 answers at an address there
