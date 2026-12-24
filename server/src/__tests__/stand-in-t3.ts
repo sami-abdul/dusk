@@ -106,8 +106,10 @@ function inOrder({ ahead }: Held, messages: Fields[]) {
 const AHEAD = 8;
 
 export interface Session { token: string; scopes: string[]; expiresAt: number; sessionId: string }
-export const session = (scopes = ['orchestration:read', 'orchestration:operate']): Session => {
-  const sessionId = randomUUID(), expiresAt = Date.now() + 60_000;
+/** T3's sessions last 30 days. */
+const A_MONTH = 30 * 24 * 3600;
+export const session = (scopes = ['orchestration:read', 'orchestration:operate'], seconds = A_MONTH): Session => {
+  const sessionId = randomUUID(), expiresAt = Date.now() + seconds * 1000;
   const claims = { v: 1, kind: 'session', sid: sessionId, sub: 'one-time-token', scopes, method: 'bearer-access-token', iat: Date.now(), exp: expiresAt };
   return { token: Buffer.from(JSON.stringify(claims)).toString('base64url') + '.' + randomUUID(), scopes, expiresAt, sessionId };
 };
@@ -196,7 +198,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     /** The most a code of this T3 allows, when a test sets it. T3's "Read only" codes allow reading alone. */
     codesAllow: null as string[] | null,
     /** How long a session it gives lasts, in seconds. */
-    sessionSeconds: 60,
+    sessionSeconds: A_MONTH,
     /** Holds its answer to a pairing code, with the session made, until it settles, when a test sets it. */
     tradeGate: null as Promise<void> | null,
     /** How long it takes to say whether a session is good. */
@@ -230,8 +232,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     codes.delete(code);
     if (data && fromCommand('code', code)) rmSync(path.join(data, code), { force: true });
   };
-  /** The sessions that work: those it gave that neither it nor its command ended. */
-  const live = () => sessions.filter((s) => !data || !existsSync(path.join(data, 'ended-' + s.sessionId)));
+  /** The sessions that work: those it gave that did not run out and that neither it nor its command ended. */
+  const live = () => sessions.filter((s) => s.expiresAt > Date.now() && !(data && existsSync(path.join(data, 'ended-' + s.sessionId))));
   const sessionOf = (authorization: string | undefined): Session | undefined => {
     const token = authorization?.replace(/^Bearer /, '');
     const own = live().find((s) => s.token === token);
@@ -272,7 +274,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       // T3 keeps a code that allows nothing of what was asked.
       if (!granted.length) return respond({ _tag: 'EnvironmentRequestInvalidError', code: 'invalid_request', reason: 'scope_not_granted' }, 400);
       spend(code);
-      const given = { ...session(granted), expiresAt: Date.now() + state.sessionSeconds * 1000 };
+      const given = session(granted, state.sessionSeconds);
       sessions.push(given);
       secrets.push(given.token);
       await state.tradeGate;
@@ -534,6 +536,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
 
   const ws = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, raw, head) => {
+    // Node leaves this socket to us. A client that is gone before it reads a refusal must not end the tests.
+    raw.on('error', () => undefined);
     const url = new URL(req.url!, 'http://localhost');
     const refuse = (status: string, body: object) => raw.end(
       `HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n${JSON.stringify(body)}`);
@@ -552,7 +556,9 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     state.sockets++;
     const streams = new Map<string, Stream>();
     lines.set(client, { asking, streams });
-    client.on('close', () => lines.delete(client));
+    // A timer can end a moment early, and it cannot wait for a whole month. No test lasts as long as it can.
+    const over = setTimeout(hangUp, Math.min(asking.expiresAt - Date.now() + 10, 2 ** 31 - 1));
+    client.on('close', () => { clearTimeout(over); lines.delete(client); });
     client.on('message', (raw) => {
       let frame: Fields;
       try { frame = JSON.parse(raw.toString()); } catch { return client.send(JSON.stringify({ _tag: 'Defect', defect: 'Not JSON' })); }
@@ -585,10 +591,12 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         return exit(die(`${field in payload ? `Expected string, got ${payload[field]}` : 'Missing key'}\n  at ["${field}"]`));
       }
       const requiredScope = SCOPE_FOR[tag];
-      if (!asking.scopes.includes(requiredScope)) return exit(fail('EnvironmentAuthorizationError', { requiredScope }));
+      const mayAsk = () => asking.scopes.includes(requiredScope);
+      const notAllowed = () => fail('EnvironmentAuthorizationError', { requiredScope });
+      if (!mayAsk()) return exit(notAllowed());
       if (tag.startsWith('peerLinks.')) {
-        const answer = async () => exit(await aboutLinks(tag, payload, asking));
-        // A held answer goes out as T3 had it when the read came in.
+        const answer = async () => exit(mayAsk() ? await aboutLinks(tag, payload, asking) : notAllowed());
+        // A held answer goes out with the links T3 had when the read came in, and only to a session that may still ask.
         if (!state.linksGate) return void answer();
         const gate = state.linksGate;
         const asked = state.links;
@@ -655,8 +663,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     /** The session this T3 gave last. Before any, one it already knows. */
     get auth() { return sessions[sessions.length - 1]; },
     /** One more session of this T3, such as that of a route paired on its own. */
-    signIn(scopes: string[]) {
-      const given = session(scopes);
+    signIn(scopes: string[], seconds?: number) {
+      const given = session(scopes, seconds);
       sessions.unshift(given);
       secrets.push(given.token);
       return given;

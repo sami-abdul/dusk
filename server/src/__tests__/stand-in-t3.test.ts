@@ -33,18 +33,18 @@ describe('The stand-in answers as T3 does', () => {
   // Some checks let an agent work for seconds, as long as a real T3 on a busy computer needs.
   for (const { name, check } of contract) it(name, async () => check(await underTest()), 20_000);
 
-  it('ends a session, and its socket, for the `t3` command', async () => {
+  it.each(['its time is up', 'the `t3` command ended it'])('closes the socket of a session once %s', async (when) => {
     const [t3, root] = [await standInT3('laptop', cleanup), mkdtempSync(path.join(os.tmpdir(), 'stand-in-'))];
     cleanup.push(() => rmSync(root, { recursive: true, force: true }));
-    const command = path.join(root, 't3');
+    const [command, runsOut] = [path.join(root, 't3'), when === 'its time is up'];
     installCommand(t3, command, path.join(root, 'args'));
-    const { auth } = t3;
-    await onLine(t3, auth.token, async (line) => {
+    const given = t3.signIn(['orchestration:read'], runsOut ? 1 : 3600);
+    await onLine(t3, given.token, async (line) => {
       await line.value('server.getConfig');
-      execFileSync(command, ['auth', 'session', 'revoke', auth.sessionId]);
+      if (!runsOut) execFileSync(command, ['auth', 'session', 'revoke', given.sessionId]);
       await line.until('the end of the socket', () => line.closed);
     });
-    expect(t3.knows(auth)).toBe(false);
+    expect(t3.knows(given)).toBe(false);
   });
 });
 

@@ -1578,9 +1578,6 @@ describe('This device joins Connections on its own', () => {
     /** A reader whose answers wait until `gate` exists, as a slow first read after a start does. */
     const gated = (gate: string, reads: boolean) => '#!/bin/sh\n' + `while [ ! -f '${gate}' ]; do sleep 0.05; done\n` +
       (reads ? WORKING_READER.replace('#!/bin/sh\n', '') : 'echo "t3-history: SQLite: no such table" >&2\nexit 2\n');
-    const exchange = transport.exchange;
-    vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof exchange>) =>
-      ({ ...(await exchange(...args)), expiresAt: Date.now() + 60 * 60_000 }));
     const notify = vi.spyOn(SyncEngine.prototype, 'notifyCards');
     const recorded = vi.spyOn(EnvironmentAskStore.prototype, 'record');
     for (const reads of [true, false]) {
@@ -1634,10 +1631,7 @@ describe('This device joins Connections on its own', () => {
     const host = await mockServer('dev-laptop');
     const t3 = localT3(host);
     const dbPath = existingDatabase(t3.root);
-    const exchange = transport.exchange;
-    let lifetime = 5 * 60_000;
-    vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof exchange>) =>
-      ({ ...(await exchange(...args)), expiresAt: Date.now() + lifetime }));
+    host.state.sessionSeconds = 5 * 60;
     const pairings = () => t3.args().filter((arg) => arg === 'create').length;
     const online = async (app: Awaited<ReturnType<typeof boot>>) =>
       vi.waitFor(async () => expect((await app.machines())[0]?.status).toBe('online'), { timeout: 5000 });
@@ -1653,7 +1647,7 @@ describe('This device joins Connections on its own', () => {
     // The first session ends within ten minutes, so the next start mints a new one.
     await (await restart()).close();
     expect(pairings()).toBe(1);
-    lifetime = 60 * 60_000;
+    host.state.sessionSeconds = 3600;
     await (await restart()).close();
     expect(pairings()).toBe(2);
 
@@ -1672,11 +1666,12 @@ describe('This device joins Connections on its own', () => {
   it('pairs this device through the t3 command at most once every five minutes on its own, and at once when setup completes', async () => {
     const host = await mockServer('dev-laptop');
     const t3 = localT3(host);
+    // Its sessions last a minute, so every check finds the one in use about to end, or over.
+    host.state.sessionSeconds = 60;
     const { app, machines, environments } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
     await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
     const pairings = () => t3.args().filter((arg) => arg === 'create').length;
     expect(pairings()).toBe(1);
-    // The mock's sessions last a minute, so every check finds this one about to end.
     const now = Date.now.bind(Date);
     const later = (ms: number) => vi.spyOn(Date, 'now').mockImplementation(() => now() + ms);
 
@@ -1697,6 +1692,7 @@ describe('This device joins Connections on its own', () => {
 
   it('leaves this device\'s settings alone when T3 stops before a renewal, and renews once T3 answers', async () => {
     const host = await mockServer('dev-laptop');
+    host.state.sessionSeconds = 60;
     const t3 = localT3(host);
     t3.readable();
     const { machines, environments, call } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
@@ -1729,10 +1725,6 @@ describe('This device joins Connections on its own', () => {
   });
 
   it('starts the history reader to check it only when no read through it worked lately', async () => {
-    // A session with an hour left, so no check renews the pairing, which reads as well.
-    const exchange = transport.exchange;
-    vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof exchange>) =>
-      ({ ...(await exchange(...args)), expiresAt: Date.now() + 60 * 60_000 }));
     const host = await mockServer('dev-laptop');
     // An ask that waits for the reader keeps every check going.
     host.state.lastMessage = { ...ask, text: 'The compact layout is done.' };
@@ -1762,16 +1754,18 @@ describe('This device joins Connections on its own', () => {
 
   it('keeps a disconnect the operator makes while a renewal runs, across a restart', async () => {
     const host = await mockServer('dev-laptop');
+    host.state.sessionSeconds = 60;
     const t3 = localT3(host);
     const dbPath = existingDatabase(t3.root);
     const first = await boot(dbPath, t3, { t3EnvironmentId: host.id });
     await vi.waitFor(async () => expect((await first.machines())[0]?.status).toBe('online'), { timeout: 5000 });
     // The next code takes a while to mint, so the renewal is still running when the operator disconnects.
-    writeFileSync(t3.cli, `#!/bin/sh\nsleep 1\nprintf '{"credential":"${host.code}"}'\n`);
+    const started = path.join(t3.root, 'renewal-started');
+    writeFileSync(t3.cli, `#!/bin/sh\n: > '${started}'\nsleep 1\nprintf '{"credential":"${host.code}"}'\n`);
     const now = Date.now.bind(Date);
     vi.spyOn(Date, 'now').mockImplementation(() => now() + 6 * 60_000);
     const renewal = first.environments.checkLocal();
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 5000 });
     expect((await first.call('DELETE', '/' + host.id)).status).toBe(200);
     await renewal;
     expect(await first.machines()).toEqual([]);
@@ -1859,9 +1853,6 @@ describe('This device joins Connections on its own', () => {
   it('pairs with T3 again when it starts on another port while the session still holds', async () => {
     const first = await mockServer('dev-laptop');
     const t3 = localT3(first);
-    const exchange = transport.exchange;
-    vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof exchange>) =>
-      ({ ...(await exchange(...args)), expiresAt: Date.now() + 60 * 60_000 }));
     const { machines, environments, call } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: first.id });
     await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
     // T3 stops, then starts again on another port with the same identity.
@@ -2589,10 +2580,7 @@ describe('Upgrade from main', () => {
     const seed = new Store(dbPath);
     const { card } = seed.upsertCard(localCard(host.id) as never);
     seed.close();
-    // A session that lasts an hour, so the restart has no reason to renew it.
-    const real = transport.exchange;
-    const exchange = vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof real>) =>
-      ({ ...(await real(...args)), expiresAt: Date.now() + 60 * 60_000 }));
+    const exchange = vi.spyOn(transport, 'exchange');
     const notify = vi.spyOn(SyncEngine.prototype, 'notifyCards');
     const later = new Date(Date.parse(date) + 60_000).toISOString();
     const size = { ...ask, id: 'ask-2', updatedAt: later, text: 'NEEDS YOU\nNeeds operator: Pick a size\nDefault: wait' };
@@ -2746,9 +2734,6 @@ describe('Upgrade from main', () => {
         askMessageId: 'failed-report', title: 'Build a layout: Check the build', summary: 'Check the build', body: report.text,
         askCreatedAt: at(3), metadata: { closingState: 'FAILED' } } as never);
       seed.close();
-      const real = transport.exchange;
-      vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof real>) =>
-        ({ ...(await real(...args)), expiresAt: Date.now() + 60 * 60_000 }));
       const notify = vi.spyOn(SyncEngine.prototype, 'notifyCards');
       const onThread = (c: InboxCard) => c.threadId === row.id || Boolean(c.threadId?.endsWith('/' + row.id));
       const shown = (app: Awaited<ReturnType<typeof boot>>) =>
