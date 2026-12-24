@@ -10,6 +10,6 @@
 
 ## 3. Checks
 
-- [ ] 3.1 Tests: with the kit, without it, installed while Dusk runs, and an empty setting
+- [x] 3.1 Tests: with the kit, without it, installed while Dusk runs, and an empty setting
 - [ ] 3.2 The reply field with and without the button at three sizes and in dark, and the picture in the README taken again
 - [x] 3.3 The table of optional tools in `docs/settings.md`

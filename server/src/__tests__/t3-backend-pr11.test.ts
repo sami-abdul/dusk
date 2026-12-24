@@ -896,6 +896,23 @@ describe('follow-up chat replies', () => {
     expect(store.getCardById(card.id)?.status).toBe('open');
   });
 
+  it.each([
+    ['with', '', 'max lane\n\n'], ['without', 'no-kit', ''],
+  ])('gives the agent a lane with a reply and with a decision only on a computer %s the kit that knows them', async (_, folder, lane) => {
+    config.wattsonDir = file(folder);
+    const { app, card, post, store } = await seeded('decision');
+    store.upsertCard({ ...card, items: [{
+      ask: 'Start the count', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
+    }] });
+    expect((await post({ message: 'Use the blue one.', markDone: false, lane: 'max' })).statusCode).toBe(200);
+    const decided = await app.inject({
+      method: 'POST', url: `/api/cards/${card.id}/decide`,
+      payload: { decisions: [{ index: 0, choice: 'approve', expectedDefaultAction: '' }], expectedAskMessageId: 'ask-one', lane: 'max' },
+    });
+    expect(decided.statusCode).toBe(200);
+    expect(calls().map(({ input }) => input)).toEqual([`${lane}Use the blue one.`, `${lane}Approved. Please proceed.`]);
+  });
+
   it('binds the exact sent text and CLI echo to the selected card even after closure', async () => {
     const { app, post, card, store } = await seeded('decision');
     const sibling = store.upsertCard({

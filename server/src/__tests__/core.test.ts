@@ -2436,6 +2436,8 @@ title: "Contact A on WhatsApp, 18 December 2026"
         disableTimer: true,
         configOverride: {
           mediaRoots: [allowedRoot],
+          // The decision below carries a lane, which an agent gets only where this folder is.
+          wattsonDir: tmpDir,
           // Anchored pattern must STILL block directory segment SecretProject
           excludeThreadTitlePatterns: ['^SecretProject$'],
         },

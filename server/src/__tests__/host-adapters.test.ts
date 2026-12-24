@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSourceAdapters, HostAdapterRegistry, type HostAdapterSet } from '../adapters/index.js';
+import { createLanesAdapter } from '../adapters/lanes.js';
 import { collectHealthAndUsage } from '../collectors/health.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
@@ -128,6 +129,7 @@ describe('a host that has only T3', () => {
     expect(snapshot.comms).toEqual([]);
     expect(snapshot.cards).toEqual([]);
     expect(snapshot.voiceStatus).toMatchObject({ available: false, warm: false });
+    expect(snapshot).not.toHaveProperty('lanes');
     expect(snapshot.health.map((check) => check.id)).toContain('host:local-resources');
     expect(snapshot.health.map((check) => `${check.id} ${check.name} ${check.summary}`).join('\n')).not.toMatch(OPTIONAL_TOOLS);
     expect(logged.flatMap((spy) => spy.mock.calls.flat()).join('\n')).not.toMatch(OPTIONAL_TOOLS);
@@ -172,6 +174,7 @@ describe('a host that has only T3', () => {
         .toEqual([null, null, null, null]);
       await expect(watch.readStatus()).resolves.toBeNull();
       expect(vault.collectComms().items).toEqual([]);
+      expect(createLanesAdapter(config).isAvailable()).toBe(false);
     } finally {
       process.chdir(previous);
     }
@@ -238,6 +241,7 @@ describe('a tool that appears while the server is running', () => {
     );
     expect(snapshot.comms.map((item) => item.channel)).toEqual(['WhatsApp']);
     expect(snapshot.voiceStatus.available).toBe(true);
+    expect(snapshot.lanes).toBe(true);
 
     const dictated = await dictate(app);
     expect(dictated.statusCode).toBe(200);
