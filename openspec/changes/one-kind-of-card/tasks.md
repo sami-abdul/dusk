@@ -11,10 +11,10 @@
 ## 2. One page and one reply path
 
 - [ ] 2.1 Show every card with `CardDetail`, with the conversation read over the link
-- [ ] 2.2 Send replies, choices and defaults of linked cards through the card routes
-- [ ] 2.3 Say sent, not sent or not known yet, and offer the same answer again
+- [x] 2.2 Send replies, choices and defaults of linked cards through the card routes
+- [x] 2.3 Say sent, not sent or not known yet, and offer the same answer again
 - [ ] 2.4 Say what a sleeping machine or a read-only link cannot do, and keep typed text
-- [ ] 2.5 Answer an ask that is older than the messages T3 still lists
+- [x] 2.5 Answer an ask that is older than the messages T3 still lists
 - [ ] 2.6 Leave out what works only on this computer: model, lane, files
 
 ## 3. Questions and approvals

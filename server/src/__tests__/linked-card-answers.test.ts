@@ -1,0 +1,816 @@
+import { randomUUID } from 'node:crypto';
+import { isStateChanges, stateName, withChanges } from '@dusk/shared/state-changes';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { extractValidAnsweredDecisions } from '../services/decisions.js';
+import { T3HostAdapter } from '../t3-host/adapter.js';
+import { closedIn, emptyEvidence, inOrder, noteHuman, noteWindow, OUT_OF_SIGHT, type Aside } from '../t3-host/asks.js';
+import type { DashboardSnapshot, InboxCard } from '../types.js';
+import { at, cleanUp, command, fakeT3, later, NEEDS, pair, startInbox, type FakeT3, type Inbox } from './fixtures/one-thread.js';
+
+afterEach(cleanUp);
+
+const THREAD = '@studio/thread-1';
+/** The card that shows an ask of the thread, whatever became of it. */
+const cardOf = (t3: FakeT3, inbox: Inbox, ask = t3.askId): InboxCard =>
+  inbox.store.getCardByAsk(t3.id === 'studio' ? THREAD : 'thread-1', ask)!;
+const send = (inbox: Inbox, card: InboxCard, route: 'reply' | 'decide' | 'take-default', body: object) =>
+  inbox.post(`/api/cards/${encodeURIComponent(card.id)}/${route}`, { expectedAskMessageId: card.askMessageId, ...body });
+/** An answer to an ask, as the page sends it. The same `requestId` is the same answer. */
+const answer = (t3: FakeT3, inbox: Inbox, message: string, requestId: string = randomUUID(), ask = t3.askId, more: object = {}) =>
+  send(inbox, cardOf(t3, inbox, ask), 'reply', { message, clientRequestId: requestId, ...more });
+
+/** Dusk, linked to Studio, where one thread asks for something. */
+async function studio(options: Parameters<typeof startInbox>[1] = {}, text?: string, ask = 'Pick a colour') {
+  const t3 = await fakeT3('studio', ask, text);
+  const inbox = await startInbox(t3, options);
+  await inbox.shows(ask);
+  return { t3, inbox };
+}
+/** Waits until Dusk has seen in T3 whatever it sent there without answering. */
+const seen = (inbox: Inbox) => vi.waitFor(() =>
+  expect(inbox.store.repliesLeavingAskOpen(THREAD).map((one) => one.writtenAt)).not.toContain(null), { timeout: 5000 });
+const THREE = ['Three things are yours.', '', 'NEEDS YOU', 'Needs operator: 1. Pick a colour 2. Pick a size 3. Pick a font',
+  'Default: 1. use blue 2. use large 3. use sans'].join('\n');
+const PLAN = 'Hello Dana, here is the full plan for Friday.';
+const DRAFT = `**Draft for Dana Reyes, Email**\n\n${PLAN}\n\nNEEDS YOU\nNeeds operator: Send the email to Dana Reyes\nDefault: hold it`;
+
+describe('An answer to another machine is one message in its T3', () => {
+  it('sends the same answer again when T3 took it and the connection broke before it said so, and T3 has it once', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    t3.state.next = 'answer lost';
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    await inbox.online();
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true, askSuperseded: false });
+    expect(t3.answers()).toEqual(['Use blue']);
+    expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: 'Use blue' });
+    // Once more, as a second window would.
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Use blue']);
+    expect(inbox.store.listRecentAudit().filter((entry) => entry.action === 't3_reply').map((entry) => entry.detail)).toEqual(['Use blue']);
+  });
+
+  it('says that the answer arrived when the agent has asked something new since', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    t3.state.next = 'answer lost';
+    await answer(t3, inbox, 'Use blue', requestId);
+    await inbox.online();
+    const next = t3.agent(NEEDS('Pick a size'));
+    await inbox.shows('Pick a size');
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Use blue']);
+    expect(await inbox.linked()).toEqual(['Pick a size']);
+    // The new question takes an answer of its own.
+    expect(await answer(t3, inbox, 'Large', randomUUID(), next)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Use blue', 'Large']);
+  });
+
+  it('finds the answer by the run it started when the thread has gone on far past it', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    t3.state.next = 'answer lost';
+    await answer(t3, inbox, 'Use blue', requestId);
+    t3.state.window = 3;
+    t3.goesOn(5);
+    t3.otherAgent('A note from the agent of another thread.');
+    await inbox.online();
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Use blue', 'A note from the agent of another thread.']);
+  });
+
+  it('sends it when T3 never got it, and says that it may have arrived when the ask moved on before that', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    t3.state.next = 'command lost';
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    await inbox.online();
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Use blue']);
+
+    const next = t3.agent(NEEDS('Pick a size'));
+    await inbox.shows('Pick a size');
+    const second = randomUUID();
+    t3.state.next = 'command lost';
+    await answer(t3, inbox, 'Large', second, next);
+    await inbox.online();
+    t3.agent(NEEDS('Pick a font'));
+    await inbox.shows('Pick a font');
+    const moved = await answer(t3, inbox, 'Large', second, next);
+    expect(moved).toMatchObject({ status: 409, mayHaveArrived: true });
+    expect(moved.repeat).toBeUndefined();
+    expect(t3.answers()).toEqual(['Use blue']);
+  });
+
+  it('is left to the person once the machine is turned off in Connections, until it is turned on again', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    t3.state.next = 'answer lost';
+    await answer(t3, inbox, 'Use blue', requestId);
+    expect((await inbox.turn(false)).statusCode).toBe(200);
+    const left = await answer(t3, inbox, 'Use blue', requestId);
+    expect(left).toMatchObject({ status: 409, mayHaveArrived: true, error: 'Studio is turned off in Connections. Turn it on there, then send again.' });
+    expect(left.repeat).toBeUndefined();
+    await inbox.turn(true);
+    await inbox.online();
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Use blue']);
+  });
+
+  it('still knows the answer after Dusk was restarted', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    t3.state.next = 'answer lost';
+    await answer(t3, inbox, 'Use blue', requestId);
+    await inbox.close();
+    const again = await startInbox(t3, { dbPath: inbox.dbPath });
+    expect(await answer(t3, again, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Use blue']);
+  });
+
+  it('says that nobody knows when it fails after T3 took the answer, and closes the card once it is sent again', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    const update = inbox.store.updateCardStatus.bind(inbox.store);
+    let full = true;
+    vi.spyOn(inbox.store, 'updateCardStatus').mockImplementation((id, status, options) => {
+      if (full && options?.resolutionNote === 'Use blue') throw new Error('database or disk is full');
+      return update(id, status, options);
+    });
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({
+      status: 500, repeat: true, mayHaveArrived: true, error: 'Something went wrong here before the result was saved.' });
+    full = false;
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Use blue']);
+    expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: 'Use blue' });
+  });
+
+  it('marks an answered item when the same request comes again after the disk refused that, and sends nothing more', async () => {
+    const { t3, inbox } = await studio({}, THREE);
+    const card = cardOf(t3, inbox);
+    const update = inbox.store.updateCardMetadata.bind(inbox.store);
+    let full = true;
+    vi.spyOn(inbox.store, 'updateCardMetadata').mockImplementation((id, metadata) => {
+      if (full && metadata.answeredDecisions) throw new Error('database or disk is full');
+      return update(id, metadata);
+    });
+    const decide = () => send(inbox, card, 'decide', { decisions: [{ index: 0, choice: 'default', expectedAsk: card.items[0].ask }], clientRequestId: 'd-1' });
+    expect(await decide()).toMatchObject({ status: 500, repeat: true, mayHaveArrived: true });
+    full = false;
+    expect(await decide()).toMatchObject({ status: 200, ok: true, allResolved: false, askSuperseded: false });
+    expect(Object.keys(extractValidAnsweredDecisions(cardOf(t3, inbox)))).toEqual(['0']);
+    expect(await decide()).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toHaveLength(1);
+  });
+
+  it('never asks for the same answer again when nothing names it', async () => {
+    const { t3, inbox } = await studio();
+    vi.spyOn(inbox.store, 'updateCardStatus').mockImplementation(() => { throw new Error('database or disk is full'); });
+    const failed = await send(inbox, cardOf(t3, inbox), 'reply', { message: 'Use blue' });
+    expect(failed).toMatchObject({ status: 500, mayHaveArrived: true });
+    expect(failed.repeat).toBeUndefined();
+  });
+
+  it('never says that other words were sent because they came under a known ID', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 200 });
+    expect(await answer(t3, inbox, 'Use green', requestId)).toMatchObject({ status: 409 });
+    expect(t3.answers()).toEqual(['Use blue']);
+  });
+
+  it('stops on what T3 refuses, and goes out when it is sent again', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    t3.state.next = 'refused';
+    const refused = await answer(t3, inbox, 'Use blue', requestId);
+    expect(refused).toMatchObject({ status: 502, dispatchFailedBeforeDelivery: true });
+    expect([refused.repeat, refused.mayHaveArrived]).toEqual([undefined, undefined]);
+    expect(cardOf(t3, inbox).status).toBe('open');
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Use blue']);
+  });
+
+  it('says that nobody can tell when T3 does not show the thread any more, and does not ask again and again', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    t3.state.next = 'answer lost';
+    await answer(t3, inbox, 'Use blue', requestId);
+    await t3.stop();
+    // Until T3 can be asked, it may change.
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    await t3.start();
+    await inbox.online();
+    t3.state.gone = true;
+    const gone = await answer(t3, inbox, 'Use blue', requestId);
+    expect(gone).toMatchObject({ status: 502, mayHaveArrived: true });
+    expect(gone.repeat).toBeUndefined();
+  });
+
+  it('has one message for a default, however often and in however many windows it is taken', async () => {
+    const { t3, inbox } = await studio({}, THREE);
+    const card = cardOf(t3, inbox);
+    const take = () => send(inbox, card, 'take-default', {});
+    t3.state.next = 'answer lost';
+    expect(await take()).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    await inbox.online();
+    const [first, second] = await Promise.all([take(), take()]);
+    expect(first).toMatchObject({ status: 200, ok: true });
+    expect(second).toMatchObject({ status: 409, repeat: true });
+    expect(await take()).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toHaveLength(1);
+    expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: expect.stringMatching(/^default: /) });
+    // The same question asked again is another ask, and takes a default of its own.
+    const again = t3.agent(THREE);
+    await inbox.shows('Pick a colour');
+    expect(await send(inbox, cardOf(t3, inbox, again), 'take-default', {})).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toHaveLength(2);
+  });
+
+  it.each([['T3 tells of it a moment later', false], ['T3 tells of it at once', true]])(
+    'takes a second press of a default for the first one when %s', async (_when, tellsAtOnce) => {
+      const { t3, inbox } = await studio({}, THREE);
+      t3.state.tellsAtOnce = tellsAtOnce;
+      const card = cardOf(t3, inbox);
+      const take = () => send(inbox, card, 'take-default', {});
+      expect(await take()).toMatchObject({ status: 200, ok: true });
+      expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: expect.stringMatching(/^default: /) });
+      expect(await take()).toMatchObject({ status: 200, ok: true });
+      await later();
+      expect(await take()).toMatchObject({ status: 200, ok: true });
+      expect(t3.answers()).toHaveLength(1);
+    });
+
+  it('has one message for a draft that is confirmed in two windows, and it names the draft', async () => {
+    const { t3, inbox } = await studio({}, DRAFT, 'Send the email to Dana Reyes');
+    const card = cardOf(t3, inbox);
+    expect(card).toMatchObject({ kind: 'outbound_draft', metadata: { draftContact: 'Dana Reyes', draftChannel: 'Email', draftBody: PLAN } });
+    t3.agent('I wait for your word.');
+    await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBe(1), { timeout: 5000 });
+    const confirm = () => send(inbox, card, 'reply', { message: 'Confirmed sent.', confirmSent: true, clientRequestId: randomUUID() });
+    t3.state.next = 'command lost';
+    expect(await confirm()).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    await inbox.online();
+    t3.state.next = 'answer lost';
+    expect(await confirm()).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    await inbox.online();
+    expect(await confirm()).toMatchObject({ status: 200, ok: true });
+    expect(await confirm()).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual([`Sent message to Dana Reyes. This is about your Email draft that reads "${PLAN}".`]);
+    expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: 'Confirmed sent.' });
+  });
+
+  it('confirms no draft that changed while T3 was asked about the first try', async () => {
+    const { t3, inbox } = await studio({}, DRAFT, 'Send the email to Dana Reyes');
+    const card = cardOf(t3, inbox);
+    const confirm = () => send(inbox, card, 'reply', { message: 'Confirmed sent.', confirmSent: true, clientRequestId: randomUUID() });
+    t3.state.next = 'command lost';
+    expect(await confirm()).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    await inbox.online();
+    const holds = T3HostAdapter.prototype.holds;
+    vi.spyOn(T3HostAdapter.prototype, 'holds').mockImplementationOnce(function (this: T3HostAdapter, ...args) {
+      inbox.store.updateCardMetadata(card.id, { ...card.metadata, draftBody: 'Hello Dana, the plan is off.' });
+      return holds.apply(this, args);
+    });
+    expect(await confirm()).toMatchObject({ status: 409, mayHaveArrived: true, error: expect.stringContaining('changed') });
+    expect([t3.answers(), cardOf(t3, inbox).status]).toEqual([[], 'open']);
+  });
+
+  it('is not sent over the link for a draft that Comms keeps too, which has a way and a record of its own', async () => {
+    const t3 = await fakeT3('laptop', 'Send the email to Dana Reyes', DRAFT);
+    const inbox = await startInbox(t3, { own: true, reads: false });
+    inbox.store.db.prepare('UPDATE environment_asks SET card_due = 1').run();
+    t3.update();
+    await inbox.shows('Send the email to Dana Reyes');
+    const card = cardOf(t3, inbox);
+    inbox.store.updateCardMetadata(card.id, { ...card.metadata, draftId: 'draft-1' });
+    const confirmed = await send(inbox, card, 'reply', { message: 'Confirmed sent.', confirmSent: true, clientRequestId: randomUUID() });
+    expect(confirmed).toMatchObject({ status: 503, error: expect.stringContaining('Nothing was sent') });
+    expect([t3.answers(), cardOf(t3, inbox).status]).toEqual([[], 'open']);
+    // The person asks for a change instead, which goes out like every answer.
+    expect(await answer(t3, inbox, 'Make it shorter.')).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toHaveLength(1);
+  });
+
+  it('is not sent over the link after a try through the `t3` command that may have arrived', async () => {
+    const { cli, sent } = command('echo "socket hang up" >&2; exit 1');
+    const t3 = await fakeT3('laptop', 'Pick a colour');
+    // The link of this computer may only read at first, so the command takes the answer.
+    const first = await startInbox(t3, { own: true, cli, scopes: ['orchestration:read'] });
+    const { card } = first.store.upsertCard({
+      fingerprint: 'ask', kind: 'decision', workspace: 'general', priority: 'normal', basePriority: 'normal', score: 50, status: 'open',
+      title: 'Header colour', summary: 'Pick a colour', body: NEEDS('Pick a colour'), recommendedDefault: null, defaultDeadlinePkt: null,
+      reversibleDefault: false, items: [], threadId: 'thread-1', threadTitle: 'Header colour', threadLink: null, source: 't3', sourceRef: 't3:thread-1',
+      sender: null, channel: 'T3 Thread', buriedTurns: 0, askCreatedAt: new Date().toISOString(), snoozedUntil: null, resolvedAt: null,
+      resolutionNote: null, appliedRuleIds: [], askMessageId: t3.askId, metadata: {},
+    } as never);
+    const same = { message: 'Use blue', clientRequestId: 'r-1' };
+    expect(await send(first, card, 'reply', same)).toMatchObject({ status: 502, mayHaveArrived: true });
+    await first.close();
+    // The history reader stops, and the link takes over its card.
+    pair(t3, first.dbPath);
+    const next = await startInbox(t3, { own: true, reads: false, dbPath: first.dbPath, cli });
+    next.store.db.prepare('UPDATE environment_asks SET card_due = 1').run();
+    t3.agent('Still here.');
+    await next.shows('Pick a colour');
+    expect(cardOf(t3, next).id).toBe(card.id);
+    const again = await send(next, card, 'reply', same);
+    expect(again).toMatchObject({ status: 409, mayHaveArrived: true });
+    expect(again.repeat).toBeUndefined();
+    expect([t3.answers(), sent()]).toEqual([[], ['Use blue']]);
+    // The person looked in the thread, did not find it, and sends it.
+    expect(await send(next, card, 'reply', { ...same, confirmNotDelivered: true })).toMatchObject({ status: 200, ok: true });
+    expect([t3.answers().length, sent()]).toEqual([1, ['Use blue']]);
+  });
+});
+
+describe('The card of a linked machine', () => {
+  it('stays open after a question back, also once T3 sent the question on and after a restart, and closes with the answer', async () => {
+    const { t3, inbox } = await studio();
+    const card = cardOf(t3, inbox);
+    expect(await answer(t3, inbox, 'What does the page look like now?')).toMatchObject({ status: 200, ok: true, keptOpen: true });
+    await later();
+    expect(await inbox.linked()).toEqual(['Pick a colour']);
+    t3.agent('It is all grey.');
+    await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBe(1), { timeout: 5000 });
+    await inbox.close();
+    // So much follows that a read holds neither the ask nor the question back.
+    t3.state.window = 3;
+    t3.goesOn(4);
+    const next = await startInbox(t3, { dbPath: inbox.dbPath });
+    await later();
+    expect(await next.linked()).toEqual(['Pick a colour']);
+    expect(await answer(t3, next, 'Use blue')).toMatchObject({ status: 200, ok: true, keptOpen: false });
+    await later();
+    expect(cardOf(t3, next)).toMatchObject({ id: card.id, status: 'done' });
+    expect(t3.answers()).toHaveLength(2);
+  });
+
+  it('has one message for a question back that two windows send, until the agent has written something to it', async () => {
+    const { t3, inbox } = await studio();
+    t3.state.works = true;
+    const ask = (text: string) => answer(t3, inbox, text);
+    for (let window = 1; window <= 2; window++) {
+      expect(await ask('What does it look like now?')).toMatchObject({ status: 200, ok: true, keptOpen: true });
+      await seen(inbox);
+    }
+    expect(t3.answers()).toEqual(['What does it look like now?']);
+    expect(inbox.store.repliesLeavingAskOpen(THREAD)).toHaveLength(1);
+    expect(await ask('And on a phone?')).toMatchObject({ status: 200, ok: true });
+    t3.agent('It is grey now.');
+    await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBe(1), { timeout: 5000 });
+    // Asked again after that, it is a question of its own.
+    for (let times = 1; times <= 2; times++) expect(await ask('And on a phone?')).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['What does it look like now?', 'And on a phone?', expect.stringMatching(/Pick a colour[\s\S]*And on a phone\?$/)]);
+    expect(cardOf(t3, inbox).status).toBe('open');
+  });
+
+  it('closes when a person answers in T3 after a question back from here', async () => {
+    const { t3, inbox } = await studio();
+    await answer(t3, inbox, 'What does the page look like now?');
+    t3.person('Use blue.');
+    await inbox.shows();
+    expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
+  });
+
+  it('closes with an answer given in T3 that nothing shows any more, also in a thread where something was once asked back', async () => {
+    const { t3, inbox } = await studio();
+    await answer(t3, inbox, 'What does the page look like now?');
+    const size = t3.agent(NEEDS('Pick a size'));
+    await inbox.shows('Pick a size');
+    await inbox.close();
+    t3.person('Large.');
+    t3.otherAgent('A note from the agent of another thread.');
+    t3.state.window = 3;
+    t3.goesOn(4);
+    const next = await startInbox(t3, { dbPath: inbox.dbPath });
+    await next.shows();
+    expect(cardOf(t3, next, size)).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
+  });
+
+  it('stays open when a question back to the ask before it reaches T3 after it, and closes with its own answer', async () => {
+    const { t3, inbox } = await studio();
+    t3.state.next = 'slow';
+    expect(await answer(t3, inbox, 'What does the page look like now?')).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    await inbox.online();
+    const size = t3.agent(NEEDS('Pick a size'));
+    await inbox.shows('Pick a size');
+    t3.finish();
+    // T3's list tells of it, and only then T3 shows it.
+    t3.state.hidesNewest = true;
+    t3.update();
+    await later();
+    expect(await inbox.linked()).toEqual(['Pick a size']);
+    t3.state.hidesNewest = false;
+    t3.update();
+    await seen(inbox);
+    expect(await inbox.linked()).toEqual(['Pick a size']);
+    t3.person('Large.');
+    await inbox.shows();
+    expect(cardOf(t3, inbox, size)).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
+  });
+
+  it('stays open with what is left after one of three items is answered, whatever the agent writes next, and closes with the last', async () => {
+    const { t3, inbox } = await studio({}, THREE);
+    const card = cardOf(t3, inbox);
+    expect(card.items).toHaveLength(3);
+    const decide = (index: number, requestId: string) => send(inbox, card, 'decide', {
+      decisions: [{ index, choice: 'default', expectedAsk: card.items[index].ask }], clientRequestId: requestId });
+    // The link breaks before T3 says that it has the first one.
+    t3.state.next = 'answer lost';
+    expect(await decide(0, 'd-1')).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    await inbox.online();
+    expect(await inbox.linked()).toEqual(['Pick a colour']);
+    expect(await decide(0, 'd-1')).toMatchObject({ status: 200, ok: true, allResolved: false });
+    t3.agent('Blue it is.');
+    await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBe(1), { timeout: 5000 });
+    expect([cardOf(t3, inbox).status, Object.keys(extractValidAnsweredDecisions(cardOf(t3, inbox)))]).toEqual(['open', ['0']]);
+    expect(await decide(1, 'd-2')).toMatchObject({ status: 200, ok: true, allResolved: false });
+    expect(await decide(2, 'd-3')).toMatchObject({ status: 200, ok: true, allResolved: true });
+    await later();
+    expect(cardOf(t3, inbox).status).toBe('done');
+    expect(await decide(2, 'd-3')).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toHaveLength(3);
+  });
+
+  it('quotes the ask in an answer to one that the agent has written past', async () => {
+    const { t3, inbox } = await studio();
+    t3.agent('I tidied the folder meanwhile.');
+    await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBe(1), { timeout: 5000 });
+    expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 200, dispatchedMessage: expect.stringContaining('Pick a colour') });
+    expect(t3.answers()).toEqual([expect.stringMatching(/Pick a colour[\s\S]*Use blue$/)]);
+    expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: 'Use blue' });
+  });
+
+  it('takes an answer of twenty thousand characters as it was typed', async () => {
+    const { t3, inbox } = await studio();
+    const text = 'A long answer. '.repeat(1400).trim();
+    expect(await answer(t3, inbox, text)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual([text]);
+  });
+});
+
+/** An open page. It says which state it has, and is sent what changed since, with its answers and on the live stream. */
+async function openPage(inbox: Inbox) {
+  const origin = await inbox.app.listen({ port: 0, host: '127.0.0.1' });
+  const states: DashboardSnapshot[] = [];
+  const leadsTo = (message: unknown, from: DashboardSnapshot | null) => {
+    if (isStateChanges(message)) expect(message.from).toBe(from && stateName(from));
+    states.push(isStateChanges(message) ? withChanges(from!, message) : message as DashboardSnapshot);
+    return states.at(-1)!;
+  };
+  /** What the page shows: the newest state it was given. */
+  const shown = () => states.reduce((a, b) => (b.snapshotSeq! >= a.snapshotSeq! ? b : a));
+  const stream = (await fetch(origin + '/api/events?changes=1')).body!.pipeThrough(new TextDecoderStream()).getReader();
+  void (async () => {
+    let [text, last] = ['', null as DashboardSnapshot | null];
+    for (let part = await stream.read(); !part.done; part = await stream.read()) {
+      const messages = (text += part.value).split('\n\n');
+      text = messages.pop()!;
+      for (const [, event, data] of messages.map((message) => /^event: (\S+)\ndata: (.*)$/.exec(message) ?? [])) {
+        if (event === 'snapshot' || event === 'changes') last = leadsTo(JSON.parse(data), last);
+      }
+    }
+  })().catch(() => undefined);
+  await vi.waitFor(() => expect(states).not.toEqual([]));
+  const post = async (url: string, body: object) => {
+    const known = shown();
+    const res = await fetch(origin + url, { method: 'POST', body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-State': stateName(known)! } });
+    const { snapshot, ...said } = await res.json() as { snapshot?: unknown };
+    expect(isStateChanges(snapshot)).toBe(true);
+    return { ...said, state: leadsTo(snapshot, known) };
+  };
+  return { shown, post, since: (first: DashboardSnapshot) => states.filter((state) => state.snapshotSeq! >= first.snapshotSeq!) };
+}
+
+describe('A page that was open before a card was answered', () => {
+  it('is without that card from then on, whatever the machine tells next', async () => {
+    const { t3, inbox } = await studio();
+    const page = await openPage(inbox);
+    const card = cardOf(t3, inbox);
+    const status = (state: DashboardSnapshot) => state.cards.find(({ id }) => id === card.id)?.status ?? 'gone';
+    expect(status(page.shown())).toBe('open');
+    const { state } = await page.post(`/api/cards/${encodeURIComponent(card.id)}/reply`,
+      { message: 'Use blue', clientRequestId: 'r-1', expectedAskMessageId: card.askMessageId, markDone: true });
+    expect(status(state)).not.toBe('open');
+
+    // T3 tells of the answer, the agent goes on, the connection breaks and comes back, and the agent asks something else.
+    await later();
+    t3.goesOn(3);
+    await later();
+    await t3.stop();
+    await t3.start();
+    await inbox.online();
+    t3.agent(NEEDS('Pick a size'));
+    await vi.waitFor(() => expect(page.shown().cards.filter((one) => one.status === 'open').map((one) => one.summary)).toEqual(['Pick a size']),
+      { timeout: 5000 });
+    const after = page.since(state);
+    expect(after.length).toBeGreaterThan(2);
+    expect(after.map(status)).not.toContain('open');
+  });
+});
+
+describe('An answer to an ask that a long run followed', () => {
+  const far = async (after: (t3: FakeT3) => void) => {
+    const { t3, inbox } = await studio();
+    t3.state.window = 6;
+    after(t3);
+    await later();
+    return { t3, inbox };
+  };
+
+  it('goes out while nobody answered it, and its card stays until then', async () => {
+    const { t3, inbox } = await far((one) => one.goesOn(20));
+    expect(await inbox.linked()).toEqual(['Pick a colour']);
+    expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual([expect.stringContaining('Use blue')]);
+  });
+
+  it('goes out when only another agent wrote to the thread since', async () => {
+    const { t3, inbox } = await far((one) => { one.otherAgent('A note from another thread.'); one.goesOn(20); });
+    expect(await inbox.linked()).toEqual(['Pick a colour']);
+    expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 200, ok: true });
+  });
+
+  it('goes out after two questions back and for one of three items after the other, whoever writes in between', async () => {
+    const { t3, inbox } = await studio({}, THREE);
+    const card = cardOf(t3, inbox);
+    t3.state.window = 6;
+    const item = (index: number) => () => send(inbox, card, 'decide', { clientRequestId: randomUUID(),
+      decisions: [{ index, choice: 'override', overrideText: 'Whatever you like best.', expectedAsk: card.items[index].ask }] });
+    const ask = (text: string) => () => answer(t3, inbox, text);
+    for (const say of [ask('What does it look like now?'), ask('And on a phone?'), item(0), item(1), item(2)]) {
+      expect(cardOf(t3, inbox).status).toBe('open');
+      expect(await say()).toMatchObject({ status: 200, ok: true });
+      await seen(inbox);
+      t3.otherAgent('A note from another thread.');
+      t3.goesOn(20);
+      await later();
+    }
+    expect(cardOf(t3, inbox).status).toBe('done');
+    expect(t3.answers().filter((text) => !text.startsWith('A note'))).toHaveLength(5);
+  });
+
+  it.each<[string, (t3: FakeT3) => void]>([
+    ['a person answered it in T3', (t3) => { t3.person('Use green.'); t3.goesOn(20); }],
+    ['a person answered it in T3 and another agent wrote after that', (t3) => { t3.person('Use green.'); t3.otherAgent('A note.'); t3.goesOn(20); }],
+  ])('does not go out when %s', async (_what, after) => {
+    // The page still shows the card: its machine was away, and nothing of this has reached Dusk yet.
+    const { t3, inbox } = await studio();
+    t3.state.window = 6;
+    await t3.stop();
+    after(t3);
+    await t3.start();
+    await inbox.online();
+    const refused = await answer(t3, inbox, 'Use blue');
+    expect(refused).toMatchObject({ status: 409, error: 'This was already answered in T3.' });
+    expect([refused.repeat, refused.mayHaveArrived]).toEqual([undefined, undefined]);
+    expect(t3.answers()[0]).toBe('Use green.');
+    expect(t3.state.commands).toEqual([]);
+  });
+
+  it('does not go out when a person may have answered it, which only a row says that Dusk cannot read', async () => {
+    const { t3, inbox } = await studio();
+    t3.state.window = 6;
+    await t3.stop();
+    t3.person('Use green.');
+    t3.otherAgent('A note.');
+    t3.goesOn(20);
+    t3.state.unreadable = true;
+    await t3.start();
+    await inbox.online();
+    expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 409, error: expect.stringContaining('Look in T3') });
+    expect(t3.state.commands).toEqual([]);
+  });
+
+  it('does not go out when T3 has taken the ask out of the thread', async () => {
+    const { t3, inbox } = await studio();
+    t3.agent('Something else.');
+    t3.drops(t3.askId);
+    expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 409, error: 'The agent has moved on from this question.' });
+    expect(t3.answers()).toEqual([]);
+  });
+});
+
+describe('An answer is for the ask that the person read', () => {
+  /** What a person can send to a card: words of their own, the default of its first item, and all its defaults. */
+  const ways: [string, 'reply' | 'decide' | 'take-default', (card: InboxCard) => object][] = [
+    ['in own words', 'reply', () => ({ message: 'Go ahead with all three.', clientRequestId: randomUUID() })],
+    ['as a decision', 'decide', (card) => ({ clientRequestId: randomUUID(),
+      decisions: [{ index: 0, choice: 'default', expectedAsk: card.items[0].ask }] })],
+    ['as a default', 'take-default', (card) => ({
+      expectedItems: card.items.map((item, index) => ({ index, expectedAsk: item.ask, expectedDefaultAction: item.defaultAction })) })],
+  ];
+
+  it.each(ways)('and never for another one that the agent made of it since, when it is given %s', async (_how, route, body) => {
+    const { t3, inbox } = await studio({}, THREE);
+    const card = cardOf(t3, inbox);
+    // Nothing has told Dusk of it, so the card still shows the colour.
+    t3.state.silent = true;
+    t3.edits(t3.askId, THREE.replace('use blue', 'use green'));
+    const refused = await send(inbox, card, route, body(card));
+    expect(refused).toMatchObject({ status: 409, error: 'The agent changed this question. Read it again, then answer.', dispatchFailedBeforeDelivery: true });
+    expect([refused.repeat, refused.mayHaveArrived, t3.answers()]).toEqual([undefined, undefined, []]);
+    // The read that refused it brings the new question to the card, which takes an answer.
+    const now = cardOf(t3, inbox);
+    expect([now.id, now.status, now.items[0].defaultAction]).toEqual([card.id, 'open', 'use green']);
+    expect(await send(inbox, now, route, body(now))).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toHaveLength(1);
+  });
+
+  it.each(ways)('and goes out for one that T3 no longer shows only in words that quote it: %s', async (_how, route, body) => {
+    const { t3, inbox } = await studio({}, THREE);
+    const card = cardOf(t3, inbox);
+    t3.state.window = 6;
+    await t3.stop();
+    // The agent went on by itself, asked something else and wrote on. Neither ask is in what T3 sends.
+    t3.agent(NEEDS('Drop the old table'));
+    t3.goesOn(20);
+    await t3.start();
+    await inbox.online();
+    await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBeGreaterThan(0), { timeout: 5000 });
+    const said = await send(inbox, card, route, body(card));
+    if (route === 'reply') {
+      expect(said).toMatchObject({ status: 200, ok: true });
+      expect(t3.answers()).toEqual([expect.stringMatching(/^\[Re: [\s\S]*Pick a colour[\s\S]*Go ahead with all three\.$/)]);
+    } else {
+      expect(said).toMatchObject({ status: 409, error: expect.stringContaining('Look in T3, or answer in your own words.') });
+      expect(t3.answers()).toEqual([]);
+    }
+  });
+
+  it('and waits for its quote when Dusk had not heard yet that the agent went on', async () => {
+    const { t3, inbox } = await studio();
+    t3.state.window = 6;
+    t3.state.silent = true;
+    t3.goesOn(20);
+    const requestId = randomUUID();
+    expect(await answer(t3, inbox, 'Yes', requestId)).toMatchObject({ status: 409, error: expect.stringContaining('Look in T3') });
+    expect(t3.answers()).toEqual([]);
+    expect(await answer(t3, inbox, 'Yes', requestId)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual([expect.stringMatching(/Pick a colour[\s\S]*Yes$/)]);
+  });
+});
+
+describe('A read of a thread that does not hold the ask', () => {
+  const said = (id: string, minute: number, by: 'agent' | 'person' | 'another agent' = 'agent') => ({
+    id, role: by === 'agent' ? 'assistant' as const : 'user' as const, text: 'Step ' + id, streaming: false,
+    createdBy: by === 'person' ? 'user' : 'agent', createdAt: at(minute), updatedAt: at(minute),
+  });
+  const newest = [said('one', 30), said('two', 31), said('three', 32)];
+  /** What Dusk held before: the messages it saw, and when a person last wrote as T3's list said at `listed`. */
+  const held = (wrote: number, { listed = 40, messages = [] as ReturnType<typeof said>[] } = {}) => {
+    const evidence = emptyEvidence();
+    noteWindow(evidence, messages);
+    noteHuman(evidence, at(wrote), at(listed));
+    return evidence;
+  };
+
+  it('puts the older message that T3 adds at the end where it was written', () => {
+    const ids = (...last: ReturnType<typeof said>[]) => {
+      const { messages, from } = inOrder([...newest, ...last]);
+      return [messages.map((m) => m.id).join(' '), from];
+    };
+    expect(ids(said('begin', 1, 'person'))).toEqual(['begin one two three', 1]);
+    expect(ids(said('note', 1, 'another agent'))).toEqual(['note one two three', 1]);
+    expect(ids(said('answer', 33, 'person'))).toEqual(['one two three answer', 0]);
+    expect(ids(said('same moment', 30, 'person'))).toEqual(['one two three same moment', 0]);
+    expect(ids()).toEqual(['one two three', 0]);
+    expect(inOrder([])).toEqual({ messages: [], from: 0 });
+  });
+
+  const begin = said('begin', 1, 'person');
+  const note = said('note', 14, 'another agent');
+  const back = said('back', 12, 'person');
+  const aside = (id: string, minute: number | null): Aside => ({ id, at: minute === null ? null : Date.parse(at(minute)) });
+  it.each<[string, string | null, ReturnType<typeof said>[], ReturnType<typeof held>?, Aside[]?]>([
+    ['waits while the agent was last sent something before it', null, [...newest, begin]],
+    ['is answered by what a person wrote after it', 'answered_in_t3', [...newest, back]],
+    ['waits when that was a question back from here', null, [...newest, back], held(12), [aside('back', 12)]],
+    ['waits when another agent wrote last and a person did only before it', null, [...newest, note], held(1)],
+    ['is answered when another agent wrote last and a person did after it', 'answered_in_t3', [...newest, note], held(12)],
+    ['waits when another agent wrote last and the person asked back from here', null, [...newest, note], held(12), [aside('back', 12)]],
+    ['is answered when a person wrote in T3 after they had asked back from here', 'answered_in_t3', [...newest, note], held(13), [aside('back', 12)]],
+    ['is answered by a person who wrote after it, whatever they asked back before', 'answered_in_t3', [...newest, note], held(12), [aside('earlier', 5)]],
+    ['is out of sight when another agent wrote last and nobody says when a person did', OUT_OF_SIGHT, [...newest, note]],
+    ['is out of sight when another agent wrote last and the list is from before that', OUT_OF_SIGHT, [...newest, note], held(1, { listed: 13 })],
+    ['waits when the list is as new as what that agent wrote', null, [...newest, note], held(1, { listed: 14 })],
+    ['is out of sight while T3 has not shown the question back that it may speak of', OUT_OF_SIGHT, [...newest, note], held(12), [aside('back', null)]],
+    ['waits when it speaks of one that T3 has shown, whatever became of another', null, [...newest, note], held(12), [aside('lost', null), aside('back', 12)]],
+    ['waits when nobody wrote since, whatever became of a question back', null, [...newest, note], held(9), [aside('lost', null)]],
+    ['is out of sight when the read names nothing the agent was sent', OUT_OF_SIGHT, newest, held(1)],
+  ])('%s', (_what, result, read, before, asides) => {
+    expect(closedIn({ kind: 'closing', askId: 'ask', askAt: at(10) }, read, [], before, asides)).toBe(result);
+  });
+
+  it('was taken out of the thread when the newest messages span its time', () => {
+    expect(closedIn({ kind: 'closing', askId: 'ask', askAt: at(31) }, [...newest, begin])).toBe('superseded_in_t3');
+  });
+});
+
+describe('An answer to a machine that cannot take it now', () => {
+  it('waits while the machine sleeps, also after a restart of Dusk, and goes out once when it is back', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    await t3.stop();
+    const asleep = async (now: Inbox) => {
+      const off = await answer(t3, now, 'Use blue', requestId);
+      expect(off).toMatchObject({ status: 503, repeat: true, dispatchFailedBeforeDelivery: true, error: 'Studio cannot be reached right now.' });
+      expect(off.mayHaveArrived).toBeUndefined();
+    };
+    await asleep(inbox);
+    await inbox.close();
+    const next = await startInbox(t3, { dbPath: inbox.dbPath, asleep: true });
+    expect(await next.linked()).toEqual(['Pick a colour']);
+    await asleep(next);
+    await t3.start();
+    await next.online();
+    expect(await answer(t3, next, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Use blue']);
+  });
+
+  it('is not sent when the ask was answered on that machine while it was away, and says so', async () => {
+    const { t3, inbox } = await studio();
+    const requestId = randomUUID();
+    await t3.stop();
+    expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 503, repeat: true });
+    t3.person('Use green.');
+    await t3.start();
+    await inbox.online();
+    const late = await answer(t3, inbox, 'Use blue', requestId);
+    expect(late).toMatchObject({ status: 409, error: 'This was already answered in T3.' });
+    expect([late.repeat, late.mayHaveArrived]).toEqual([undefined, undefined]);
+    expect(t3.answers()).toEqual(['Use green.']);
+  });
+
+  it('says what became of an ask that waits no longer', async () => {
+    const { t3, inbox } = await studio();
+    const card = cardOf(t3, inbox);
+    t3.agent(NEEDS('Pick a size'));
+    await inbox.shows('Pick a size');
+    expect(await send(inbox, card, 'reply', { message: 'Use blue' })).toMatchObject({ status: 409, error: 'The agent has moved on from this question.' });
+    const size = inbox.store.listCards('open').find((one) => one.threadId === THREAD)!;
+    t3.state.archivedAt = new Date().toISOString();
+    t3.update();
+    await inbox.shows();
+    expect(await send(inbox, size, 'decide', { decisions: [{ index: 0, choice: 'default' }] }))
+      .toMatchObject({ status: 409, error: 'This thread was archived, settled or deleted in T3.' });
+    expect(t3.answers()).toEqual([]);
+  });
+
+  it('says in plain words what is missing when the link may only read, and sends nothing', async () => {
+    const { t3, inbox } = await studio({ scopes: ['orchestration:read'] }, THREE);
+    const card = cardOf(t3, inbox);
+    for (const [route, body] of [['reply', { message: 'Use blue' }], ['take-default', {}],
+      ['decide', { decisions: [{ index: 0, choice: 'default', expectedAsk: 'Pick a colour' }] }]] as const) {
+      const refused = await send(inbox, card, route, body);
+      expect(refused).toMatchObject({ status: 403, dispatchFailedBeforeDelivery: true, error: expect.stringMatching(/^Studio can be read, but not answered/) });
+      expect([refused.repeat, refused.mayHaveArrived]).toEqual([undefined, undefined]);
+    }
+    expect([t3.state.commands, cardOf(t3, inbox).status]).toEqual([[], 'open']);
+  });
+
+  it('keeps files here, since they lie on this computer', async () => {
+    const { t3, inbox } = await studio();
+    const upload = await inbox.app.inject({ method: 'POST', url: '/api/uploads', headers: { 'content-type': 'multipart/form-data; boundary=x' },
+      payload: '--x\r\nContent-Disposition: form-data; name="file"; filename="header.png"\r\nContent-Type: image/png\r\n\r\npixels\r\n--x--\r\n' });
+    const { path } = upload.json();
+    expect(path).toBeTruthy();
+    const refused = await answer(t3, inbox, 'Use this', randomUUID(), t3.askId, { attachments: [{ path }] });
+    expect(refused).toMatchObject({ status: 409, error: 'Files stay on this computer. Send your answer to Studio without them.' });
+    expect(t3.state.commands).toEqual([]);
+  });
+
+  it('waits for a question or an approval that T3 asks itself, which is answered there', async () => {
+    const { t3, inbox } = await studio();
+    const card = cardOf(t3, inbox);
+    t3.state.pending = { id: 'request-1', kind: 'command_approval', status: 'pending', createdAt: new Date().toISOString() };
+    const refused = await send(inbox, card, 'reply', { message: 'Use blue' });
+    expect(refused).toMatchObject({ status: 409, error: expect.stringContaining('T3 waits for') });
+    expect(refused.repeat).toBeUndefined();
+    t3.update();
+    await vi.waitFor(async () => expect(await inbox.linked()).toContain('Review command approval in T3'), { timeout: 5000 });
+    const request = inbox.store.listCards('open').find((one) => one.askMessageId === null)!;
+    for (const [route, body] of [['reply', { message: 'Yes' }], ['decide', { decisions: [] }]] as const) {
+      expect(await send(inbox, request, route, body)).toMatchObject({ status: 409 });
+    }
+    expect(t3.state.commands).toEqual([]);
+  });
+
+  it('is not sent for a card that another window has finished', async () => {
+    const { t3, inbox } = await studio();
+    const card = cardOf(t3, inbox);
+    await inbox.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/status`, payload: { status: 'done' } });
+    expect(await send(inbox, card, 'reply', { message: 'Use blue' })).toMatchObject({ status: 409, error: 'This card is no longer open' });
+    expect(t3.answers()).toEqual([]);
+  });
+
+  it('says what to do on a page from before the update, which still sends to the address that is gone', async () => {
+    const { t3, inbox } = await studio();
+    const old = { cardId: t3.askId, text: 'Use blue', requestId: randomUUID(), threadId: 'thread-1', environmentId: 'studio', confirmed: true };
+    expect(await inbox.post('/api/environments/studio/reply', old))
+      .toMatchObject({ status: 410, error: expect.stringMatching(/^Nothing was sent\. .*Reload this page/) });
+    expect(t3.state.commands).toEqual([]);
+  });
+});

@@ -22,4 +22,4 @@
 ## 5. README
 
 - [x] 5.1 A README for a newcomer, with the rest in `docs/`
-- [ ] 5.2 Every command in it run word for word in a clean container
+- [x] 5.2 Every command in it run word for word in a clean container
