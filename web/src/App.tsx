@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { BRAND, brandPageTitle, findCommsPerson } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -86,10 +87,11 @@ import {
 import { HealthStrip } from '@/components/health/HealthStrip';
 import { allWorkspacesLabel, areAllContextsHidden } from '@/lib/contexts-api';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
-import { openThread, T3State } from '@/lib/open-in-t3';
+import { follow, openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
+import { noteMachines, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
 import { THEME_KEY } from '@/lib/theme';
@@ -370,6 +372,9 @@ export function App() {
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
 
   const letIn = Boolean(snapshot) && !authRequired;
+  // An answered card closes in the same moment as its message leaves the browser, so it never looks open again.
+  useEffect(() => (letIn ? startSending((next) => flushSync(() => setSnapshot(next))) : undefined), [letIn, setSnapshot]);
+  useEffect(() => noteMachines(snapshot?.cards ?? []), [snapshot?.cards]);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
   const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
@@ -829,8 +834,7 @@ export function App() {
         const why = place ? `It is in ${place}.` : 'It has no link to T3, and none of the cards listed here is from it.';
         return void toast.error('This thread cannot be opened from here', { description: why });
       }
-      if (link.target) window.open(link.href, link.target, 'noopener,noreferrer');
-      else window.location.assign(link.href);
+      follow(link);
       toast('Opening in T3', { description: `“${ws.title}”` });
     },
     [snapshot, handleJumpToCard]
@@ -1398,7 +1402,7 @@ export function App() {
             )}
             {(newWorkstreamEverOpened || newWorkstreamOpen) && (
               <ChunkErrorBoundary
-                label="New Workstream dialog"
+                label="the new thread window"
                 inline
                 resetKey={String(newWorkstreamOpen)}
                 onDismiss={() => {
@@ -1411,7 +1415,7 @@ export function App() {
                     newWorkstreamOpen ? (
                       <ViewSkeleton
                         view="modal"
-                        label="New Workstream"
+                        label="Start a new thread"
                         onCancel={() => {
                           setNewWorkstreamOpen(false);
                           setNewWorkstreamEverOpened(false);
