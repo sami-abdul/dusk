@@ -66,7 +66,7 @@ beforeEach(() => {
     providerInstanceId: id, displayName: id === 'claude_work' ? 'Claude (Work)' : 'Codex (Home)', driver: 'claudeAgent', recommendedModel: 'm', recommendedEffort: null,
     models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' },
   }));
-  tidying = new AutomationService(store, config, () => {}, { candidates: async () => ({ candidates: plans, notes: [] }) } as never, comms);
+  tidying = new AutomationService(store, config, () => {}, { candidates: async () => ({ candidates: plans, leftOut: [], notes: [] }) } as never, comms);
 });
 
 afterEach(() => {
