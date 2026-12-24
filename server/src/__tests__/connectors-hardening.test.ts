@@ -249,6 +249,23 @@ describe('OAuth grants stay inside the consented scopes', () => {
     expect(err3).toMatchObject({ code: 'TOKEN_EXCHANGE_FAILED', details: { providerError: 'other' } });
     expect(err3.message).not.toMatch(/weird|attacker/);
   });
+
+  it('a session whose end lies beyond every calendar is kept as one with no known end, and can be renewed', async () => {
+    const { connectorStore, tokenStore } = stores();
+    let given = 'lin_first';
+    const { transport } = scriptedTransport(() => ({
+      status: 200, body: JSON.stringify({ access_token: given, refresh_token: 'lin_ref', scope: 'read', expires_in: 1e300 }),
+    }));
+    const oauth = new OAuthPkceManager({
+      tokenStore, connectorStore, allowedOrigins: new Set([ORIGIN]), env: { DUSK_OAUTH_LINEAR_CLIENT_ID: 'lin' }, transport,
+    });
+    const { state } = oauth.startAuthorization({ connectorId: 'linear', redirectUri: redirectFor('linear') });
+    await oauth.handleCallback({ connectorId: 'linear', code: 'c', state });
+    expect(tokenStore.getToken('linear')).toMatchObject({ accessToken: 'lin_first', expiresAt: null });
+    given = 'lin_second';
+    await oauth.refreshToken('linear');
+    expect(tokenStore.getToken('linear')).toMatchObject({ accessToken: 'lin_second', expiresAt: null });
+  });
 });
 
 describe('Disconnecting a connector', () => {

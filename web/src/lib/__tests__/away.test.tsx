@@ -224,10 +224,10 @@ describe('the live connection', () => {
     }
   }
 
+  /** The state is loaded before each connection. Here it is there at once. */
   const load = vi.fn();
   const stream = {
-    createEventSource: () => new Source(), closedReadyState: 2,
-    onSnapshotData: () => true, onFetchSnapshot: load, onDisconnectedChange: () => {},
+    createEventSource: () => new Source(), onState: () => true, onFetchSnapshot: load, onDisconnectedChange: () => {},
   };
   const last = () => sources.at(-1)!;
   const breaks = () => {
@@ -242,6 +242,7 @@ describe('the live connection', () => {
 
   it('starts anew at once, but not while its first event is on the way', async () => {
     const { again, stop } = startManagedSseStream(stream);
+    await pass(0);
     breaks();
     again(0, Infinity);
     // The next try that was planned is this one.
@@ -252,7 +253,8 @@ describe('the live connection', () => {
     expect([sources.length, last().close.mock.calls.length]).toEqual([2, 0]);
     brings();
     again(0, Infinity);
-    expect([sources.length, load.mock.calls.length]).toEqual([3, 2]);
+    await pass(0);
+    expect([sources.length, load.mock.calls.length]).toEqual([3, 3]);
     stop();
   });
 
@@ -261,6 +263,7 @@ describe('the live connection', () => {
     ['but not one that still loads over a slow network', slow, 0],
   ])('starts anew %s, when its first event never came', async (_, answer, more) => {
     const stop = followDusk(stream);
+    await pass(0);
     last().onopen!();
     await pass(1_000);
     http.mockImplementation(answer);
@@ -273,16 +276,38 @@ describe('the live connection', () => {
     stop();
   });
 
+  it.each([
+    ['one that began before Dusk went', nothing, 2],
+    ['but not one that only takes long over a slow network', slow, 1],
+  ])('loads the state anew, %s', async (_, answer, times) => {
+    load.mockImplementation((comes: () => void) => {
+      comes();
+      return new Promise(() => {});
+    });
+    const stop = followDusk(stream);
+    await pass(1_000);
+    http.mockImplementation(answer);
+    doubtDusk();
+    await pass(12_500);
+    expect(awayNow()).not.toBeNull();
+    http.mockImplementation(status(200));
+    await pass(7_000);
+    expect([awayNow(), load.mock.calls.length, sources.length]).toEqual([null, times, 0]);
+    stop();
+  });
+
   it('is started once when it went silent, though Dusk answers before the new one opens', async () => {
     const stop = followDusk(stream);
+    await pass(0);
     brings();
     await pass(OLD_MS + 10_000);
-    expect([sources.length, load.mock.calls.length]).toEqual([2, 1]);
+    expect([sources.length, load.mock.calls.length]).toEqual([2, 2]);
     stop();
   });
 
   it('is back as soon as Dusk is', async () => {
     const stop = followDusk(stream);
+    await pass(0);
     brings();
     http.mockImplementation(nothing);
     breaks();
