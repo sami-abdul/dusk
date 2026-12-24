@@ -6,7 +6,7 @@ import type { ConnectorHealthEventRow, ConnectorProbeResult, ConnectorRecoveryAl
 
 import { BRAND } from '@dusk/shared/brand';
 import { ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
-import { apiKeyService, apiKeyVerdict, isSetupService } from './api-keys.js';
+import { apiKeyService, apiKeyVerdict, isSetupService, mailboxOwner } from './api-keys.js';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 6_000;
 const MAX_PROBE_BODY_BYTES = 64 * 1024;
@@ -614,6 +614,7 @@ export class ConnectorHealthMonitor {
 
       const ok = (keyVerdict ? keyVerdict.ok : entry.healthProbe.expectedStatuses.includes(response.status)) && verdict.kind === 'ok';
       if (ok) {
+        const me = keyVerdict?.ok ? keyVerdict.me : entry.id === 'outlook-zoho' ? mailboxOwner(response.body) : null;
         this.connectorStore.upsertConnector({
           id: entry.id,
           tier: 'tier_b',
@@ -622,6 +623,7 @@ export class ConnectorHealthMonitor {
           lastProbeOk: true,
           lastProbeLatencyMs: latencyMs,
           lastProbeError: null,
+          ...(me ? { metadata: { ...this.connectorStore.getConnector(entry.id)?.metadata, me } } : {}),
           updatedAt: checkedAt,
         });
         this.connectorStore.recordHealthEvent({

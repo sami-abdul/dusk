@@ -8,6 +8,7 @@ import type {
   CommsAbout, CommsCall, CommsFact, CommsItem, CommsMessage, CommsOpenPoint, CommsPerson, CommsSummary, RuntimeConfig,
 } from '../types.js';
 import type { LinkedWork } from './linked-work.js';
+import { namesOf } from './own-messages.js';
 import { withoutSlackMarks, type CommsPeople, type PersonDetails, type StoredRow } from './people.js';
 import type { CommsSummaries, KeptSummary } from './summaries.js';
 
@@ -167,7 +168,7 @@ export interface AboutDeps {
   people: CommsPeople;
   summaries: CommsSummaries;
   linkedWork: LinkedWork;
-  config: Pick<RuntimeConfig, 'operatorNames'>;
+  config: Pick<RuntimeConfig, 'operatorNames' | 'me'>;
   /** The groups the person hid. Nothing that stands in one of those is said. */
   hiddenGroups: () => ReadonlySet<string>;
 }
@@ -195,7 +196,7 @@ export function openWith({ person, own }: PersonDetails, { store, people, config
   const senderOf = (message: CommsMessage) => (isGroup || !isTheirs(message) ? commsDisplayName(message.sender) || null : null);
   const openIn = new Map(own.map(({ row, open }) => [row.itemId, open]));
   const waitingOnYou = waiting.flatMap(({ itemId }) => toPoints(itemId, openIn.get(itemId) ?? [], senderOf)).sort(oldestFirst);
-  const waitingOnThem = askedOfThem(person, own, items, isTheirs, [person.name, ...config.operatorNames], team);
+  const waitingOnThem = askedOfThem(person, own, items, isTheirs, [person.name, ...namesOf(config)], team);
   return { items, isTheirs, waitingOnYou, waitingOnThem };
 }
 

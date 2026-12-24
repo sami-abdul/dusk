@@ -4,6 +4,7 @@ import { openMessages, teamBesides, teamOrMachine } from '../collectors/comms.js
 import type { Store } from '../db.js';
 import { momentOf } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsPerson, CommsPersonConversation, RuntimeConfig } from '../types.js';
+import { namesOf } from './own-messages.js';
 
 /** Everyone who waits or has a draft is always listed. The rest is cut here, newest first. */
 const LISTED_PEOPLE = 500;
@@ -92,7 +93,7 @@ export class CommsPeople {
 
   constructor(
     private readonly store: Store,
-    private readonly config: Pick<RuntimeConfig, 'operatorNames' | 'workspaces'>
+    private readonly config: Pick<RuntimeConfig, 'operatorNames' | 'me' | 'workspaces'>
   ) {}
 
   private current(hiddenGroups: ReadonlySet<string>): Seen {
@@ -127,7 +128,7 @@ export class CommsPeople {
     const item = withoutSlackMarks(stored);
     const team = this.teamOf(item.workspace);
     const isSomeoneElse = teamOrMachine(teamBesides(team, [item.contact]));
-    const open = isWaitingOnOperator(item) ? openMessages(item, this.config.operatorNames, team) : [];
+    const open = isWaitingOnOperator(item) ? openMessages(item, namesOf(this.config), team) : [];
     const dated = open.map(({ message }) => message).filter((message) => message.sentAt);
     // A question a teammate left for the operator is no word of the person. Alone it still waits.
     const theirs = dated.find((message) => message.external !== false && !isSomeoneElse(message.sender)) ?? dated[0];

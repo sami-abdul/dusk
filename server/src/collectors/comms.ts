@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
+import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
 import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
 import { isoTime, momentOf, personClock } from '../person-time.js';
@@ -2050,6 +2051,7 @@ function parseMissiveBody(
             ...written,
             text: boundedText,
             external: e.external,
+            ...(e.address ? { address: e.address.toLowerCase() } : {}),
             automatedEvidence: e.automatedEvidence || undefined,
             ...(truncated ? { truncated: true } : {}),
             ...(!e.sourceId ? { syntheticId: true } : {}),
@@ -2530,6 +2532,24 @@ export function classifyStoredCommsItem(
 }
 
 /**
+ * A stored conversation with the messages marked that the person wrote, by what is known of them now, and judged
+ * again when that changed a mark. The same object when it changed none.
+ */
+export function withOwnMessages(item: CommsItem, config: Who & Pick<RuntimeConfig, 'workspaces'>): CommsItem {
+  const before: StoredMessage[] = item.messages ?? [];
+  const messages = markOwnMessages(before, config, item.channel);
+  if (messages.every((message, index) => message.isOperator === before[index].isOperator && message.byName === before[index].byName)) return item;
+  const inbound = messages.findLast((message) => !message.isOperator && message.external !== false) ?? messages.findLast((message) => !message.isOperator);
+  const marked: CommsItem = { ...item, messages, sourceMessageId: inbound?.id ?? null, lastInboundAt: inbound?.sentAt ?? null, keyAt: undefined };
+  const { direction, state, waitReason } = classifyStoredCommsItem(
+    // The verdict on the whole conversation rests on the marks that were wrong, so what is left of it decides.
+    { ...marked, messages: messages.map(({ earlierMessagesOmitted: _cut, ...message }) => message) },
+    namesOf(config), config.workspaces.find(({ id }) => id === item.workspace)?.teamMemberNames
+  );
+  return { ...marked, direction, state, waitReason };
+}
+
+/**
  * The stored messages that still wait for the operator, oldest first, by the rules that make the
  * conversation wait. Each comes with its open questions. A message without one counts too: "the login
  * is broken", or a request in a language in which the rules read no questions.
@@ -2916,7 +2936,9 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
           messages = [...prevMessages, ...messages];
         }
       }
-      messages = messages.slice(-MAX_READ_MESSAGES);
+      messages = markOwnMessages(messages.slice(-MAX_READ_MESSAGES), config, channel);
+      const newest = messages.at(-1);
+      const isOperatorLast = parsed.isOperatorLast || (newest?.isOperator === true && newest.sender === parsed.lastSender);
       const cleanMessages = messages.map(({ _hasExplicitSentAt: _ignored, keyAt: _key, ...rest }) => rest);
       const updatedIso = lastActivityIso(cleanMessages, entry.mtimeMs);
       for (const candidate of group) loadedCache.delete(candidate.f);
@@ -2930,7 +2952,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       const trustedWorkspaceHint = `${entry.f} ${fm.account} ${fm.source}`;
       let fallbackWorkspaceHint = `${trustedWorkspaceHint} ${fm.contact} ${fm.title}`;
       if (channel === 'Email') {
-        const counterparty = parsed.isOperatorLast ? (parsed.recipient ?? '') : parsed.lastSender;
+        const counterparty = isOperatorLast ? (parsed.recipient ?? '') : parsed.lastSender;
         if (counterparty && counterparty !== 'Email') {
           contact = senderDisplayName(counterparty) || fm.contact;
           fallbackWorkspaceHint += ` ${counterparty} ${parsed.subjectOverride ?? ''}`;
@@ -2954,9 +2976,9 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
 
       const attention = classifyConversation({
         channel,
-        parsed: { ...parsed, messages: cleanMessages },
+        parsed: { ...parsed, isOperatorLast, messages: cleanMessages },
         sourceFile: entry.f,
-        operatorNames: config.operatorNames,
+        operatorNames: namesOf(config),
         teamMemberNames: config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames,
       });
       if (attention.waitReason === 'handled_by_team' || attention.waitReason === 'operator_replied' ||

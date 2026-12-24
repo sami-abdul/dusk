@@ -204,6 +204,10 @@ export interface CommsMessage {
   truncated?: boolean;
   /** True when `id` was synthesized locally rather than read from an explicit source event ID. */
   syntheticId?: boolean;
+  /** The address a mail in a shared inbox came from. Elsewhere it stands in `sender`. */
+  address?: string;
+  /** With `isOperator`: only the name says that the person wrote it, so they can say that it is somebody else's. */
+  byName?: true;
 }
 
 /**
