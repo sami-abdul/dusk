@@ -1533,12 +1533,10 @@ export function CardDetail({
                         const tracker = trackerName(item);
                         const openUrl = safeHttpUrl(item.url);
                         return (
-                          <li key={item.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-[var(--surface-raised)] px-2.5 py-1.5">
+                          <li key={item.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-lg bg-[var(--surface-raised)] px-2.5 py-1.5">
                             <span className="font-mono text-[11.5px] text-[var(--ink-secondary)]">{item.issueKey}</span>
-                            {/* On a phone the title and the buttons each get a line of their own, or one letter of it is left. */}
-                            <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink)] max-sm:-order-1 max-sm:basis-full max-sm:whitespace-normal">
-                              {item.title}
-                            </span>
+                            {/* The title keeps room for its words, and what does not fit beside it goes on the next line. */}
+                            <span className="min-w-0 flex-[1_1_10rem] text-[12.5px] wrap-anywhere text-[var(--ink)]">{item.title}</span>
                             <span className={`text-[11.5px] ${item.isOverdue ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]'}`}>
                               {item.stateName}
                               {item.dueDate ? ` · due ${item.dueDate}` : ''}
@@ -1560,7 +1558,7 @@ export function CardDetail({
                                 </Button>
                               )
                             ) : (
-                              <span className="flex gap-2 max-sm:basis-full">
+                              <span className="flex gap-2">
                                 <Button
                                   type="button"
                                   size="compact"

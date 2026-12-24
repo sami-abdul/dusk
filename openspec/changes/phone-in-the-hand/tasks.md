@@ -3,7 +3,7 @@
 - [x] 1.1 Return writes a line with a finger, in the replies of cards and of Comms
 - [x] 1.2 No microphone with a finger where dictation is not set up
 - [x] 1.3 No marked row where the card covers the list
-- [x] 1.4 Two lines for a search result, a line of its own for a tracker title
+- [x] 1.4 Two lines for a search result, the whole title in a tracker row
 - [x] 1.5 The tab has the name of its screen, and no "Open card" for the card on the screen
 - [x] 1.6 No pull to load again
 - [x] 1.7 Notices on the part of the page that the keyboard leaves
