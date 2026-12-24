@@ -163,13 +163,12 @@ class Reader {
   private answers(given: PlanAnswer['items'][number]['answers'], message: SentMessage, several: boolean): OfferedAnswer[] {
     const offered = given.map(({ says, effect }) => ({ plain: PLAIN[says.trim().toLowerCase().replace(/[.!]$/, '')], words: this.offered(says, message), effect }));
     // Some of the choices would look like all of them.
-    const isWhole = offered.every(({ plain, words }) => plain || words);
-    const answers = offered.flatMap(({ plain, words, effect }) => {
+    if (!offered.every(({ plain, words }) => plain || words)) return [];
+    return eachOnce(offered.flatMap(({ plain, words, effect }) => {
+      if (!plain) return [answer(short(words!, MOST.label), words!, effect)];
       // One word for several items would answer only the one it stands on.
-      if (plain) return plain.all && several ? [] : [answer(plain.label, plain.says, effect)];
-      return isWhole ? [answer(short(words!, MOST.label), words!, effect)] : [];
-    });
-    return eachOnce(answers);
+      return plain.all && several ? [] : [answer(plain.label, plain.says, effect)];
+    }));
   }
 
   /** For something that the person does themselves: the words that the agent wants to hear then, where it names them. */
