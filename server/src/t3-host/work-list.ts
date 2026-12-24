@@ -59,6 +59,8 @@ export interface WorkThread extends ThreadOrigin {
   settled: boolean;
   createdAt: string | null;
   updatedAt: string | null;
+  /** When the person last wrote in it themself. */
+  saidAt: string | null;
 }
 
 export interface MachineWork {
@@ -98,7 +100,7 @@ const thread = z.object({
   parentThreadId: maybe(text), lineage: maybe(lineage), delegatedFrom: maybe(z.object({ environmentId: text, threadId: text })),
   branch: maybe(text), linkedPullRequest: maybe(pull), branchPullRequest: maybe(pull), pullRequests: each(pull), issues: each(issue),
   group: maybe(z.object({ name: text })), pinnedAt: maybe(text), status: maybe(text), activeRunId: maybe(text),
-  settledAt: maybe(text), archivedAt: maybe(text), deletedAt: maybe(text), createdAt: maybe(text), updatedAt: maybe(text),
+  latestUserAuthoredMessageAt: maybe(text), latestUserMessageAt: maybe(text), settledAt: maybe(text), archivedAt: maybe(text), deletedAt: maybe(text), createdAt: maybe(text), updatedAt: maybe(text),
 });
 const item = z.object({
   kind: z.string(), location: maybe(text), threadId: maybe(text), projectId: maybe(text), thread: z.unknown(), project: z.unknown(),
@@ -120,9 +122,9 @@ export function readWorkThread(raw: unknown): WorkThread | null {
   const { id, title, projectId, createdBy, parentThreadId, creationSource, branch, group, status, activeRunId, createdAt, updatedAt, ...more } = read.data;
   const pulls = new Map<string, WorkPull>();
   for (const one of [...more.pullRequests, more.linkedPullRequest, more.branchPullRequest]) {
-    const repository = one && repositoryAt(`${one.host ?? new URL(one.url, 'https://github.com').host}/${one.repository}`, one.repositoryWebUrl);
+    const repository = one && URL.canParse(one.url) ? repositoryAt(`${one.host ?? new URL(one.url).host}/${one.repository}`, one.repositoryWebUrl) : null;
     // One that the person took off the thread stays in T3's list with this mark.
-    if (!repository || one.source === 'stack-dismissed' || pulls.has(one.url)) continue;
+    if (!one || !repository || one.source === 'stack-dismissed' || pulls.has(one.url)) continue;
     const { state = null, title: name = null, headBranch = null } = one.snapshot ?? {};
     pulls.set(one.url, { repository, number: one.number, url: one.url, title: name, branch: headBranch, open: state === null || state === 'open' });
   }
@@ -132,7 +134,7 @@ export function readWorkThread(raw: unknown): WorkThread | null {
     delegatedFrom: more.delegatedFrom ?? undefined, from: more.delegatedFrom, source: creationSource, pulls: [...pulls.values()],
     issues: more.issues.flatMap(({ key, displayKey, title: name }) => (displayKey ?? key ? { key: (displayKey ?? key)!, title: name } : [])),
     group: group?.name.trim() || null, pinned: more.pinnedAt !== null, settled: more.settledAt !== null,
-    running: activeRunId !== null || status === 'queued',
+    running: activeRunId !== null || status === 'queued', saidAt: more.latestUserAuthoredMessageAt ?? more.latestUserMessageAt,
   };
 }
 

@@ -1,0 +1,86 @@
+import { isOperatorRootThread, STARTING_WORKSPACES } from '../../config.js';
+import { readWorkProject, readWorkThread, type WorkProject, type WorkThread } from '../../t3-host/work-list.js';
+import type { RuntimeConfig, StateGroup, TrackerPullRequest } from '../../types.js';
+import type { BoardRow, WorkFacts } from './facts.js';
+
+/** Made-up lists for the tests, in the shapes that T3 and the trackers send. */
+
+export const NOW = Date.parse('2026-12-24T09:00:00.000Z');
+const ago = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
+
+interface ThreadLine {
+  id?: string;
+  /** `agent` or `system` for one that the person did not start. */
+  by?: string;
+  source?: string;
+  /** Days since it was made, since the person last wrote in it, and since it last moved. */
+  made?: number;
+  said?: number;
+  moved?: number;
+  pinned?: boolean;
+  settled?: boolean;
+  group?: string;
+  branch?: string;
+  issues?: string[];
+  pulls?: [repository: string, number: number, title: string, branch?: string][];
+  /** The thread that it is a subagent of. */
+  under?: string;
+  /** The thread on any machine that handed it its task, as `Studio:t1`. */
+  from?: string;
+}
+
+let count = 0;
+/** A thread as T3 sends it. */
+export function thread(project: string, title: string, line: ThreadLine = {}): WorkThread {
+  const id = line.id ?? `t${++count}`;
+  const { by = 'user', source = by === 'user' ? 'web' : 'mcp', made = 10, moved = 0, said = moved, under, from } = line;
+  return readWorkThread({
+    id, title, projectId: project, createdBy: by, creationSource: source, branch: line.branch ?? null,
+    lineage: { parentThreadId: under ?? null, relationshipToParent: under ? 'subagent' : null, rootThreadId: under ?? id },
+    delegatedFrom: from ? { environmentId: from.split(':')[0], threadId: from.split(':')[1], title: '' } : undefined,
+    pullRequests: line.pulls?.map(([repository, number, name, branch]) => ({
+      host: 'github.com', repository, number, url: `https://github.com/${repository}/pull/${number}`,
+      snapshot: { state: 'open', title: name, headBranch: branch ?? null },
+    })),
+    issues: line.issues?.map((key) => ({ key, displayKey: key, title: key })),
+    group: line.group ? { id: line.group, name: line.group } : null, pinnedAt: line.pinned ? ago(made) : null, status: 'idle', activeRunId: null,
+    settledAt: line.settled ? ago(moved) : null, archivedAt: null, deletedAt: null,
+    createdAt: ago(made), updatedAt: ago(moved), latestUserAuthoredMessageAt: by === 'user' ? ago(said) : null,
+  })!;
+}
+
+/** A T3 project. `repository` is `owner/name`, and `named` says that the person gave it its title. */
+export const project = (id: string, title: string, repository?: string, named = false): WorkProject => readWorkProject({
+  id, title, hasCustomTitle: named, workspaceRoot: '/', repositoryIdentity: repository ? { canonicalKey: `github.com/${repository}` } : null,
+})!;
+
+export const machine = (label: string, projects: WorkProject[], threads: WorkThread[]) => ({ environmentId: label, label, projects, threads });
+
+type IssueLine = [key: string, title: string, more?: { state?: StateGroup; by?: string | null; moved?: number; due?: string; pulls?: TrackerPullRequest[] }];
+
+export const pull = (repository: string, number: number, title: string, forMe = false): TrackerPullRequest => ({
+  repository, number, title, url: `https://github.com/${repository}/pull/${number}`, reviewers: [],
+  pills: [forMe ? { kind: 'review_by_you', label: 'PR open · Review by you' } : { kind: 'open', label: 'PR open' }],
+});
+
+/** A project of a tracker with its tasks. `over` is the team, initiative or project it stands under. */
+export const row = (at: `${'linear' | 'plane'}:${string}`, title: string, over: string | null, issues: IssueLine[], workspace = 'work'): BoardRow => ({
+  id: `${workspace}:${at}:${title.toLowerCase().replace(/\W+/g, '-')}`, workspaceId: workspace, workspaceLabel: workspace, contextId: workspace,
+  tracker: at.split(':')[0] as 'linear' | 'plane', title, parent: over, unmatchedPrs: [],
+  issues: issues.map(([issueKey, name, { state = 'started', by = null, moved = 2, due, pulls = [] } = {}]) => ({
+    id: issueKey, issueKey, title: name, url: `https://example.com/${issueKey}`, stateName: state, stateGroup: state, stateColor: null, priority: 'normal',
+    assigneeName: by, labels: [], updatedAt: ago(moved), dueDate: due ?? null, pullRequests: pulls,
+  })),
+});
+
+/** Pull requests that no task names. */
+export const reviews = (pulls: TrackerPullRequest[], workspace = 'work'): BoardRow => ({
+  id: `${workspace}:github:repositories`, workspaceId: workspace, workspaceLabel: workspace, contextId: workspace,
+  tracker: 'github', title: 'Repository reviews', parent: null, issues: [], unmatchedPrs: pulls,
+});
+
+const config = { excludeThreadTitlePatterns: ['^private'], metaThreadTitlePatterns: ['^Morning brief$'] } as unknown as RuntimeConfig;
+export const facts = (given: Partial<WorkFacts>): WorkFacts => ({
+  workspaces: STARTING_WORKSPACES, ownWorkspaces: false, me: { names: ['Dana Reyes'], logins: ['danareyes'] }, machines: [], board: [], mine: new Set(),
+  started: (one) => isOperatorRootThread(config, one), leftOut: (title) => /^private|^Morning brief$/i.test(title), now: NOW, ...given,
+});
