@@ -334,7 +334,8 @@ describe('An Antigravity plan', () => {
   it.each<[string, object, RegExp]>([
     ['signs in for a company', { config: { authMethod: 'oauth-business' } }, /^Its sign-in method in T3 is not "Google account"\.$/],
     ['signs in with a key', { config: { authMethod: 'gemini-api-key' } }, /^Its sign-in method in T3 is not "Google account"\.$/],
-    ...['HTTPS_PROXY', 'AGY_ADC_AUTH', 'ANTIGRAVITY_PROJECT_ID', 'GEMINI_BASE_URL', 'GOOGLE_GEMINI_BASE_URL', 'GCLOUD_ACCOUNT', 'CLOUDSDK_CORE_ACCOUNT', 'CLOUD_CODE_URL']
+    ...['HTTPS_PROXY', 'AGY_ADC_AUTH', 'ANTIGRAVITY_PROJECT_ID', 'GEMINI_BASE_URL', 'GOOGLE_GEMINI_BASE_URL', 'GCLOUD_ACCOUNT', 'CLOUDSDK_CORE_ACCOUNT', 'CLOUD_CODE_URL',
+      'JETSKI_SERVICE_ENDPOINT_URL', 'BAICODE_USER_TIER', 'CRM_ENDPOINT_URL', 'USER_INFO_OVERRIDE_URL']
       .map((name): [string, object, RegExp] => [`needs the secret ${name}`, secret(name), new RegExp(`^Only T3 can read its secret variable ${name}\\.$`)]),
   ])('is named with the reason when it %s', (_what, instance, reason) => {
     plan(instance);

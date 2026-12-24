@@ -698,7 +698,7 @@ const PROGRAMS: Readonly<Record<string, readonly [folder: string, variable: stri
   claudeAgent: CLAUDE, claude: CLAUDE, codex: ['.codex', 'CODEX_HOME', named(ANY_PROGRAM, /OPENAI|CODEX|CHATGPT/i)],
 };
 /** Those of Antigravity. T3 gives each of its plans a folder, and takes some variables away before it starts one. */
-const GOOGLE = named(ANY_PROGRAM, /^(?:AGY|ANTIGRAVITY|GEMINI|GOOGLE|GCLOUD|CLOUDSDK|CLOUD_CODE)_/i);
+const GOOGLE = named(ANY_PROGRAM, /^(?:AGY|ANTIGRAVITY|JETSKI|B?AICODE|GEMINI|GOOGLE|GCLOUD|CLOUDSDK|CLOUD_CODE)_|_(?:ENDPOINT|OVERRIDE)_URL$/i);
 const ANTIGRAVITY: Names = (name) => GOOGLE(name) && !takenOut(name);
 /** Launch arguments that do the same. */
 const OWN_ROUTE =

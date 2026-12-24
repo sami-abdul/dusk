@@ -57,7 +57,7 @@ describe('the plans that tidying cannot use', () => {
     expect(other).toMatch(/None of your plans can tidy yet.*Set one up in T3, under Settings, Providers\. Then press Check again\..*Cursor/s);
     // T3 names no plan at all.
     const nothing = await shown({ kind: 'none', leftOut: [] });
-    expect(nothing).toMatch(/No plan to pick yet.*Set one up in T3, under Settings, Providers\. Then press Check again\./s);
+    expect(nothing).toMatch(/No plan to pick yet.*on a Claude, Codex or Antigravity plan that is signed in on this computer\. Set one up in T3, under Settings, Providers\. Then press Check again\./s);
     expect(nothing).not.toContain('plan-left');
     const unread = await shown({ kind: 'unread', why: null, leftOut: [] });
     expect(unread).not.toContain('plan-left');
