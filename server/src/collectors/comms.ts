@@ -4,7 +4,7 @@ import path from 'node:path';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { classifyWorkspace } from '../config.js';
 import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
-import { momentOf, personClock } from '../person-time.js';
+import { isoTime, momentOf, personClock } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
 
 export type VaultCommsChannel = 'WhatsApp' | 'Missive' | 'Email' | 'Calls';
@@ -1897,6 +1897,9 @@ function judgedText(whole: string): string {
   return text === whole ? whole : readableText(stripForwardedAndQuoted(whole));
 }
 
+/** A time as Missive writes it, in seconds. Zero, which stands for no time, when no calendar has it. */
+const missiveTime = (seconds: unknown): number => (isoTime(Number(seconds) * 1000) ? Number(seconds) : 0);
+
 function parseMissiveBody(
   body: string,
   operatorNames: string[],
@@ -1961,7 +1964,7 @@ function parseMissiveBody(
         if (!text) continue;
         entries.push({
           sourceId: typeof c.id === 'string' ? c.id : undefined,
-          ts: Number(c.created_at ?? 0),
+          ts: missiveTime(c.created_at),
           sender: c.author?.name?.trim() || 'Teammate',
           text,
           bodyText: text,
@@ -1991,7 +1994,7 @@ function parseMissiveBody(
         const senderForAuto = entryAddress || entrySender;
         entries.push({
           sourceId: typeof m.id === 'string' ? m.id : undefined,
-          ts: Number(m.delivered_at ?? 0),
+          ts: missiveTime(m.delivered_at),
           sender: entrySender,
           text,
           bodyText,

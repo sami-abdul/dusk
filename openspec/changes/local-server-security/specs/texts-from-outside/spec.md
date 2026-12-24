@@ -44,3 +44,18 @@ The server reads texts that other people, their agents and linked machines wrote
 
 - **WHEN** a message has no more than 24,000 characters, and holds blanks and links as people write them
 - **THEN** every character of it stays
+
+### Requirement: One broken value costs only itself
+
+Dusk reads dates and numbers that other programs keep in their files. A date that no calendar has, or a number that is too large to hold, SHALL count as missing. The message, the chat or the note around it SHALL still be read, and so SHALL everything next to it.
+
+#### Scenario: A date in WhatsApp that no calendar has
+
+- **WHEN** one message or one chat in WhatsApp's file has such a date
+- **THEN** every chat that the person chose is still listed
+- **AND** the chat goes by the newest date in it that can be read
+
+#### Scenario: A mail without a time
+
+- **WHEN** the note on a shared mailbox gives one mail a time that is none
+- **THEN** that mail and the others of its conversation are still listed

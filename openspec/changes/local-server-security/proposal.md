@@ -11,6 +11,7 @@ One small pull request for each fault, worst first. Each has a test that fails w
 - **Only Dusk's own page.** No other site can show Dusk in a frame, and no page but Dusk's own gets an answer from the API, also when it comes from another port of the same computer or from another device of the tailnet.
 - **One message cannot take the page away.** Whatever a message holds, the page around it stays in use.
 - **One text cannot hold up the server.** A thread, a mail, a chat or a name of any length, made of any characters, is read in a moment, and everything else goes on meanwhile.
+- **One broken value costs only itself.** A date or a number that cannot be read counts as missing, and everything around it is still listed.
 - **Tidying can only answer.** The model that sorts waiting conversations reads text written by other people. It gets no tools, tool servers, plugins, hooks or connectors of the person, works in an empty folder and keeps no copy of the text. The program starts from the same folder as in T3, so it finds the person's sign-in on a Mac too.
 
 ## Impact
@@ -21,6 +22,7 @@ One small pull request for each fault, worst first. Each has a test that fails w
 - `web/src/components/rich/`: how a message is drawn.
 - `server/src/long-texts.ts`: how much of a text from outside is read.
 - `server/src/collectors/`, `server/src/services/card-dedup.ts` and `packages/shared/src/`: the rules that look for a question, a time or a name in it.
+- `server/src/adapters/whatsapp-mac.ts`, `server/src/whatsapp/intake.ts` and `server/src/person-time.ts`: what a date or a number in a file from outside may be.
 - `server/src/services/push.ts` and `server/src/db.ts`: which browsers an alert goes to.
 - `web/src/hooks/usePushNotifications.ts` and `web/src/components/AutomationSettingsView.tsx`: how a browser keeps its alerts, and what Settings says when they may not come.
 - A new setting `tailscaleUsers`, for people the owner lets in by their Tailscale login.

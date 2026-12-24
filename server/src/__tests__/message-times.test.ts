@@ -47,8 +47,8 @@ const chat = (lines = CHAT) =>
 const mail = (received = '2026-12-17 10:22', text = 'Can you approve the banner?', file = '0900') =>
   write(`2026-12-17-studio-inbox-${file}.md`, '---\nsource: zoho-mail\naccount: studio@northwind.example\n' +
     `title: Team Inbox\n---\n- Sender: Omar Haddad <omar@lumen.example>\n- Subject: Banner\n- Received: ${received}\n\n${text}\n`);
-const teamMail = (at: string) => write('2026-12-17-northwind-missive.md', `---\ntitle: "Northwind Missive comments"\n---\n# Northwind\n\n~~~json\n${JSON.stringify({
-  external_messages: [{ id: 'm1', delivered_at: Date.parse(at) / 1000, from_field: { name: 'Mina Park' }, preview: 'Could you call me tomorrow?' }],
+const teamMail = (at: string, ...more: object[]) => write('2026-12-17-northwind-missive.md', `---\ntitle: "Northwind Missive comments"\n---\n# Northwind\n\n~~~json\n${JSON.stringify({
+  external_messages: [{ id: 'm1', delivered_at: Date.parse(at) / 1000, from_field: { name: 'Mina Park' }, preview: 'Could you call me tomorrow?' }, ...more],
 })}\n~~~\n`);
 
 const read = (): Record<string, CommsItem> => {
@@ -98,6 +98,15 @@ describe('the times of chats and mails', () => {
     expect([WhatsApp.keyAt, Email.keyAt]).toEqual(['2026-12-17T13:30:10.000Z', '2026-12-17T10:22:00.000Z']);
     expect(Missive.fullText).toBe(`[${clock}] Mina Park: Could you call me tomorrow?`);
     expect(times(Missive)).toEqual(['2026-12-17T19:05:00.000Z']);
+  });
+
+  it.each([1e300, 1e12, 253_402_300_800, 'some day'])('are left out for a mail that Missive dates %s, and the others are read', (odd) => {
+    runs('UTC', 'Europe/Berlin');
+    teamMail('2026-12-17T19:05:00.000Z', { id: 'm2', delivered_at: odd, from_field: { name: 'Omar Haddad' }, preview: 'Is the hall free on Monday?' });
+    const { Missive } = read();
+    expect(Missive.fullText).toBe('Omar Haddad: Is the hall free on Monday?\n[20:05] Mina Park: Could you call me tomorrow?');
+    // A mail without a time gets the one of its file.
+    expect(times(Missive)).toEqual(['2026-12-17T19:30:00.000Z', '2026-12-17T19:05:00.000Z']);
   });
 
   it('are read as they say when they name a zone', () => {
