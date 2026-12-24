@@ -48,7 +48,7 @@ import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hove
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
-import { useFinger } from '@/hooks/useMediaQuery';
+import { useFinger, useMediaQuery } from '@/hooks/useMediaQuery';
 import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
@@ -857,6 +857,8 @@ export function App() {
   const windowHeight = useSyncExternalStore(onResize, () => window.innerHeight);
   const noticesThatFit = Math.floor((windowHeight - sidebarFootHeight - 54) / (noticeHeight + 34));
   const touch = useFinger();
+  /** Wide enough for a card beside the list. */
+  const besideList = useMediaQuery('(min-width: 1024px)');
   const NAV_ITEMS: {
     id: ViewId;
     label: string;
@@ -958,6 +960,7 @@ export function App() {
             maxVisible={phone ? undefined : Math.min(3, Math.max(1, noticesThatFit))}
             frontRef={notice}
             onJumpToCard={handleJumpToCard}
+            openCardId={view === 'inbox' && (barsCovered || besideList) ? selectedCardId : null}
           />
         )}
 
