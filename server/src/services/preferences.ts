@@ -95,6 +95,7 @@ export function evaluateCardWithRules(
     | 'channel'
     | 'title'
     | 'summary'
+    | 'reopenedAt'
   > & Partial<Pick<InboxCard, 'metadata'>>,
   rules: PreferenceRule[]
 ): {
@@ -143,7 +144,7 @@ export function evaluateCardWithRules(
   );
 
   const status: CardStatus =
-    suppressed && card.status === 'open' ? 'hidden' : card.status;
+    suppressed && card.status === 'open' && !card.reopenedAt ? 'hidden' : card.status;
 
   return { priority, score, status, appliedRuleIds };
 }

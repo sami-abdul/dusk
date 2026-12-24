@@ -11,6 +11,7 @@ export * from './comms-people.js';
 export * from './decision-policy.js';
 export * from './decisions.js';
 export * from './later-activity.js';
+export * from './long-text.js';
 export * from './reply-context.js';
 export * from './restart.js';
 export * from './sorting.js';
