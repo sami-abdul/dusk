@@ -43,11 +43,11 @@ function pickModel(models: ProviderCatalogEntry['models']): ProviderCatalogEntry
 const finite = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /** Off in T3, by its settings or by its own word. */
-const isOff = (entry: ProviderCatalogEntry, t3: T3ProviderLimits | undefined) =>
+const isOff = (entry: Pick<ProviderCatalogEntry, 'enabled'>, t3: T3ProviderLimits | undefined) =>
   !entry.enabled || t3?.enabled === false || t3?.status === 'disabled';
 
 function quotaFor(
-  entry: ProviderCatalogEntry,
+  entry: Pick<ProviderCatalogEntry, 'enabled' | 'status'>,
   t3: T3ProviderLimits | undefined,
   t3Connected: boolean,
   sub: SubscriptionStatus | undefined
@@ -364,6 +364,17 @@ export class MaintenancePlanner {
     if (!listed && this.deps.settingsUnread?.()) notes.push(T3_SETTINGS_UNREAD);
     else if (!live) notes.push((connected === false ? T3_NOT_CONNECTED : T3_NO_ANSWER)[listed ? 'some' : 'none']);
     return { candidates, notes, live };
+  }
+
+  /**
+   * The room in every plan T3 names, by the plan's ID, those tidying cannot run on too. For a list that
+   * has no place to say that a number may be old, so only T3's own answer counts, from now or the last
+   * minute: not what it said before, and not the kit's readings. Without that answer it is empty.
+   */
+  async rooms(): Promise<Record<string, MaintenanceModelCandidate['quota']>> {
+    if (this.deps.profileProblem?.()) return {};
+    const { answer } = await this.t3(false);
+    return Object.fromEntries((answer ?? []).map((said) => [said.instanceId, quotaFor({ enabled: true, status: 'unknown' }, said, true, undefined)]));
   }
 }
 

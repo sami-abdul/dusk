@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { TidyingPlans } from '@dusk/shared';
 import { planRoom, roomAgain } from '@/components/tidying/plans';
-import { pr11Api } from '@/lib/pr11-api';
+import { pr11Api, type PlanQuota } from '@/lib/pr11-api';
 
 /** What the list of plans says of one: how much is left, or why it cannot run now. */
 export interface PlanRoomWords {
@@ -18,24 +17,28 @@ export type PlanRooms = Readonly<Record<string, PlanRoomWords>>;
 
 const NOTHING_KNOWN: PlanRooms = {};
 
+/** Words of the tidying cards that are too long for one line here. The title has them in full. */
+const SHORTER: Readonly<Record<string, string>> = { 'T3 cannot find its program': 'Program not found' };
+
 /** The time on the clock, such as "03:18", or the day when that is more than a day away. */
 function whenAgain(iso: string): string {
   const withinADay = Date.parse(iso) - Date.now() < 86_400_000;
   return new Intl.DateTimeFormat('en-GB', withinADay ? { hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: 'short' }).format(new Date(iso));
 }
 
-/** The words of the tidying cards, for each plan. One whose room nobody knows has none. */
-export function planRooms({ candidates }: Pick<TidyingPlans, 'candidates'>): PlanRooms {
-  return Object.fromEntries(candidates.flatMap((plan) => {
-    const { text, tone } = planRoom(plan);
+/** The words of the tidying cards, for each plan. One whose room T3 does not know has none. */
+export function planRooms(quotas: Readonly<Record<string, PlanQuota>>): PlanRooms {
+  return Object.fromEntries(Object.entries(quotas).flatMap(([id, quota]) => {
+    const { text: full, tone } = planRoom({ quota });
     if (tone === 'unknown') return [];
+    const text = SHORTER[full] ?? full;
     // A plan that is signed out does not run again when its room is back.
-    const again = plan.quota.note ? null : roomAgain(plan);
-    return [[plan.providerInstanceId, {
+    const again = quota.note ? null : roomAgain({ quota });
+    return [[id, {
       text,
       tone,
-      line: again ? `Room again ${whenAgain(plan.quota.resetsAt!)}` : text,
-      full: again ? `${text}. ${again}` : text,
+      line: again ? `Room again ${whenAgain(quota.resetsAt!)}` : text,
+      full: again ? `${full}. ${again}` : full,
     }]];
   }));
 }
@@ -50,7 +53,7 @@ export function usePlanRooms(open: boolean): PlanRooms {
   useEffect(() => {
     if (!open) return;
     let here = true;
-    void pr11Api.getTidyingPlans().then(planRooms).catch(() => NOTHING_KNOWN).then((read) => {
+    void pr11Api.getPlanRooms().then(planRooms).catch(() => NOTHING_KNOWN).then((read) => {
       if (here) setRooms(read);
     });
     return () => {

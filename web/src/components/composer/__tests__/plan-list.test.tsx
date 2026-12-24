@@ -1,13 +1,12 @@
 import { useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MaintenanceModelCandidate } from '@dusk/shared';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { ModelEffortPicker, shortPlanName, type ModelEffortPickerProps } from '@/components/composer/ModelEffortPicker';
 import { usePlanRooms } from '@/components/composer/usePlanRooms';
 import { planWith } from '@/components/onboarding/__tests__/fixtures';
 import { call, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
-import { pr11Api } from '@/lib/pr11-api';
+import { pr11Api, type PlanQuota } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 
 const plan = (providerId: string, provider: string, label: string, status: ProviderCatalogEntry['status'] = 'ok'): ProviderCatalogEntry => ({
@@ -51,9 +50,10 @@ describe('the list of plans', () => {
 });
 
 describe('the room left in each plan', () => {
-  const asked = vi.spyOn(pr11Api, 'getTidyingPlans');
-  const say = (...candidates: MaintenanceModelCandidate[]) => asked.mockResolvedValueOnce({ candidates, inUse: null, profile: 'local', notes: [] });
-  const room = (providerInstanceId: string, quota: Parameters<typeof planWith>[0]) => planWith(quota, { providerInstanceId });
+  const http = vi.fn<(url: string) => Promise<Response>>();
+  const answer = (rooms: Record<string, Partial<PlanQuota>>) =>
+    Response.json({ rooms: Object.fromEntries(Object.entries(rooms).map(([id, quota]) => [id, planWith(quota).quota])) });
+  const say = (rooms: Record<string, Partial<PlanQuota>>) => http.mockResolvedValueOnce(answer(rooms));
   const full = (hours: number) => ({ headroomPct: 0, exhausted: true, healthy: false, resetsAt: new Date(Date.now() + hours * 3_600_000).toISOString() });
   /** The open list once the room was read. */
   const list = async (entries = plans) =>
@@ -62,7 +62,7 @@ describe('the room left in each plan', () => {
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     stubWindow();
-    asked.mockReset();
+    vi.stubGlobal('fetch', http.mockReset());
   });
   afterEach(async () => {
     await unmountAll();
@@ -70,41 +70,58 @@ describe('the room left in each plan', () => {
   });
 
   it('stands under its name', async () => {
-    say(room('claude_work', { headroomPct: 63 }), room('mystery', { headroomPct: 8 }));
+    say({ claude_work: { headroomPct: 63 }, mystery: { headroomPct: 8 } });
     const html = await list();
     expect(row('claude_work', html).text).toBe('Studio Claude 63% left');
     expect(row('mystery', html).text).toBe('NA Northwind Agent 8% left');
+    expect(http.mock.calls.map(([url]) => url)).toEqual(['/api/providers/room']);
   });
 
   it('says of a full plan when it has room again: the time within a day, else the day', async () => {
-    say(room('claude_work', full(23)), room('codex', full(25)), room('mystery', { ...full(1), resetsAt: null }));
+    say({ claude_work: full(23), codex: full(25), mystery: { ...full(1), resetsAt: null } });
     const html = await list();
     expect(row('claude_work', html).text).toMatch(/^Studio Claude Room again \d{2}:\d{2}$/);
-    expect(row('codex', html).text).toMatch(/^Codex Room again \d{2} \w{3}$/);
-    expect(row('codex', html).html).toMatch(/title="Codex: Out of room\. Room again \d{2} \w{3}, \d{2}:\d{2}"/);
+    // September is "Sept".
+    expect(row('codex', html).text).toMatch(/^Codex Room again \d{2} \w{3,4}$/);
+    expect(row('codex', html).html).toMatch(/title="Codex: Out of room\. Room again \d{2} \w{3,4}, \d{2}:\d{2}"/);
     expect(row('mystery', html).text).toBe('NA Northwind Agent Out of room');
     // Above the models of the plan in view, where the list may have scrolled it away.
     expect(html).toMatch(/Studio Claude<\/span><span class="[^"]*rounded-full[^"]*">Out of room<\/span>/);
   });
 
   it('goes by the numbers when the catalog still says a plan is full', async () => {
-    say(room('codex', { headroomPct: 40 }));
+    say({ codex: { headroomPct: 40 } });
     expect(row('codex', await list()).text).toBe('Codex 40% left');
   });
 
+  it('gives a long reason in fewer words, and in full in the title', async () => {
+    say({ claude_work: { headroomPct: null, healthy: false, note: 'T3 cannot find its program' } });
+    const html = await list();
+    expect(row('claude_work', html).text).toBe('Studio Claude Program not found');
+    expect(row('claude_work', html).html).toContain('title="Studio Claude: T3 cannot find its program"');
+    expect(html).toMatch(/Studio Claude<\/span><span class="[^"]*rounded-full[^"]*">Program not found<\/span>/);
+  });
+
   it('says that a plan is signed out, whatever room it has', async () => {
-    say(room('cursor', { headroomPct: 40 }), room('mystery', { ...full(1), note: 'Signed out in T3' }));
+    say({ cursor: { headroomPct: 40 }, mystery: { ...full(1), note: 'Signed out in T3' } });
     const html = await list();
     expect(row('cursor', html).text).toBe('Cursor Signed out');
     expect(row('mystery', html).text).toBe('NA Northwind Agent Signed out in T3');
   });
 
-  it('says nothing where nobody knows it, or where it could not be read', async () => {
-    say(room('claude_work', { headroomPct: null, note: 'No usage reading yet' }));
+  it('says nothing where T3 does not know it, or where it could not be read', async () => {
+    say({ claude_work: { headroomPct: null, note: 'No usage reading yet' } });
     expect(row('claude_work', await list()).text).toBe('Studio Claude');
-    asked.mockRejectedValueOnce(new Error('away'));
-    const html = await list();
-    expect([row('claude_work', html).text, row('codex', html).text]).toEqual(['Studio Claude', 'Codex Out of room']);
+    const unread = [
+      () => http.mockRejectedValueOnce(new TypeError('Failed to fetch')),
+      () => http.mockResolvedValueOnce(Response.json({ rooms: { claude_work: { headroomPct: 'much' } } })),
+      () => http.mockResolvedValueOnce(Response.json({ error: 'Not Found' }, { status: 404 })),
+    ];
+    for (const fails of unread) {
+      fails();
+      const html = await list();
+      expect([row('claude_work', html).text, row('codex', html).text]).toEqual(['Studio Claude', 'Codex Out of room']);
+    }
   });
 
   it('is read each time the list opens, and an old number is never shown', async () => {
@@ -114,25 +131,23 @@ describe('the room left in each plan', () => {
       open = setOpen;
       return usePlanRooms(isOpen).codex?.text ?? null;
     });
-    expect(asked).not.toHaveBeenCalled();
-    say(room('codex', { headroomPct: 40 }));
+    expect(http).not.toHaveBeenCalled();
+    say({ codex: { headroomPct: 40 } });
     await call(open, true);
     expect(view()).toBe('40% left');
     await call(open, false);
     // T3 answers late this time.
-    let answer!: () => void;
-    asked.mockReturnValueOnce(new Promise((resolve) => {
-      answer = () => resolve({ candidates: [room('codex', { headroomPct: 31 })], inUse: null, profile: 'local', notes: [] });
-    }));
+    let late!: () => void;
+    http.mockReturnValueOnce(new Promise((resolve) => { late = () => resolve(answer({ codex: { headroomPct: 31 } })); }));
     await call(open, true);
     expect(view()).toBeNull();
-    await call(answer);
+    await call(late);
     expect(view()).toBe('31% left');
     await call(open, false);
-    asked.mockRejectedValueOnce(new Error('away'));
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await call(open, true);
     expect(view()).toBeNull();
-    expect(asked).toHaveBeenCalledTimes(3);
+    expect(http).toHaveBeenCalledTimes(3);
   });
 });
 

@@ -258,7 +258,7 @@ A tool SHALL show as connected only with an account, a key or a sign-in that Dus
 - **THEN** Dusk starts, and the made-up account is gone
 
 ### Requirement: Real Logo for Every Tool and Plan
-Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be drawn with the company's own mark wherever it is drawn, readable in light and dark. The source and terms of each mark SHALL be recorded in one file next to them. A test SHALL fail when a tool in the catalog or a plan Dusk knows falls back to letters. The list where a person picks a plan and a model SHALL name each plan in full next to its mark, and SHALL say in words when a plan cannot serve. It SHALL say how much is left in a plan, and when a full plan has room again, as T3 says when the list opens. It SHALL say nothing about the room of a plan where that is not known.
+Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be drawn with the company's own mark wherever it is drawn, readable in light and dark. The source and terms of each mark SHALL be recorded in one file next to them. A test SHALL fail when a tool in the catalog or a plan Dusk knows falls back to letters. The list where a person picks a plan and a model SHALL name each plan in full next to its mark, and SHALL say in words when a plan cannot serve. It SHALL say how much is left in each plan that T3 gives numbers for, whatever program the plan runs, and when a full plan has room again, as T3 says when the list opens or said within the minute before. It SHALL say nothing about the room of a plan where T3 does not know it, and SHALL NOT show an older number, T3's or another reader's.
 
 #### Scenario: A tool is added without a logo
 - **WHEN** a new tool enters the catalog and has no mark
@@ -274,7 +274,7 @@ Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be
 - **AND** "Out of room" stands above the models of the second while the person looks at them
 
 #### Scenario: The room cannot be read
-- **WHEN** the list opens and T3's numbers cannot be read
+- **WHEN** the list opens while T3 does not answer, and T3 gave numbers an hour ago
 - **THEN** the plans can be picked as before, and none shows a number
 
 #### Scenario: T3 answers late

@@ -10,7 +10,7 @@ import { AutomationService, NONE_NOTE, PICK_CARD_ID, PLAN_CARD_ID, WAITING_NOTE 
 import { listTidyingPlans, MaintenancePlanner } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
-import type { RuntimeConfig } from '../types.js';
+import type { RuntimeConfig, SubscriptionStatus } from '../types.js';
 
 let directory: string;
 const file = (name: string) => path.join(directory, name);
@@ -329,6 +329,48 @@ describe('the list of plans setup and Settings show', () => {
     // An answer over a minute old says nothing about now.
     now = 90_000;
     expect(await room()).toBeNull();
+  });
+});
+
+describe('the room in every plan', () => {
+  const rooms = (t3Limits: () => Promise<T3ProviderLimits[] | null>, extra: object = {}) => new MaintenancePlanner({
+    getCatalog: async () => ({ live: false, providers: [] }), canRun: () => false, t3Limits,
+    listSubscriptions: () => [{ providerId: 'opencode', fiveHourPct: 100, sevenDayPct: 40, quotaExhausted: true } as SubscriptionStatus],
+    ...extra,
+  });
+
+  it('is what T3 says of each, those tidying cannot run on too, and nothing the kit read', async () => {
+    const planner = rooms(async () => [
+      limits('claude-main', 30),
+      limits('antigravity', 100, { driver: 'antigravity' }),
+      limits('cursor', null, { driver: 'cursor', auth: 'unauthenticated' }),
+      limits('opencode', null, { driver: 'opencode' }),
+    ]);
+    expect(await planner.rooms()).toMatchObject({
+      'claude-main': { headroomPct: 70, healthy: true, source: 't3' },
+      antigravity: { headroomPct: 0, exhausted: true, healthy: false },
+      cursor: { healthy: false, note: 'Signed out in T3' },
+      opencode: { headroomPct: null, exhausted: false, healthy: true, source: null },
+    });
+  });
+
+  it('is an answer of the last minute, and nothing once T3 is silent, though tidying still lists the plans', async () => {
+    let now = 0;
+    const t3Limits = vi.fn(async (): Promise<T3ProviderLimits[] | null> => [limits('claude-main', 30)]);
+    const planner = rooms(t3Limits, { now: () => now });
+    expect(await planner.rooms()).toHaveProperty('claude-main');
+    now = 50_000;
+    expect(await planner.rooms()).toHaveProperty('claude-main');
+    expect(t3Limits).toHaveBeenCalledOnce();
+    now = 90_000;
+    t3Limits.mockResolvedValue(null);
+    expect(await planner.rooms()).toEqual({});
+  });
+
+  it('is nothing while T3 runs under another profile', async () => {
+    const t3Limits = vi.fn(async () => [limits('claude-main', 30)]);
+    expect(await rooms(t3Limits, { profileProblem: () => 'another profile' }).rooms()).toEqual({});
+    expect(t3Limits).not.toHaveBeenCalled();
   });
 });
 

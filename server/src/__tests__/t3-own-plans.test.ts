@@ -308,6 +308,21 @@ describe('a first setup with a T3 that nobody changed', () => {
     }
   });
 
+  it('gives the list where a person picks a plan the room in each, whatever program it runs', async () => {
+    const antigravity = { ...codex, instanceId: 'antigravity', driver: 'antigravity', displayName: 'Antigravity' };
+    const { app } = await setup(t3Says(codex, antigravity, { ...claude, ...notFound }), true);
+    try {
+      const res = await app.inject({ method: 'GET', url: '/api/providers/room' });
+      expect(res.headers['cache-control']).toBe('private, no-store');
+      expect(res.json().rooms).toMatchObject({
+        codex: { headroomPct: 65, healthy: true }, antigravity: { headroomPct: 65, healthy: true },
+        claudeAgent: { healthy: false, note: 'T3 cannot find its program' },
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
   const screens = async (cases: readonly (readonly [T3ProviderLimits[] | null, boolean, string[]])[], ids: string[]) => {
     for (const [answer, connected, notes] of cases) {
       const { app, plansOnScreen } = await setup(answer, connected);
