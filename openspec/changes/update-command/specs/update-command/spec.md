@@ -150,6 +150,10 @@ Starting, building and the commands above SHALL answer each of these with one li
 - **WHEN** a person runs `install.sh` in a second folder while the login service starts Dusk from the first
 - **THEN** it names the first folder and the command that brings that copy to the version in this one
 
+#### Scenario: Another copy has the port
+- **WHEN** Dusk runs from one folder, and a person installs a copy in another folder with the same port, sets up its login service, or moves a copy that has one
+- **THEN** it names the first folder and how to stop that copy, and changes nothing
+
 #### Scenario: Port in use by Dusk
 - **WHEN** `pnpm start` runs while Dusk already answers on that port
 - **THEN** the line says Dusk is already running and at which address
@@ -159,8 +163,12 @@ Starting, building and the commands above SHALL answer each of these with one li
 - **THEN** the line names the command to run, with no stack trace
 
 ### Requirement: Starting In A Terminal
-`scripts/start.sh` and `pnpm start` SHALL run the version that install, update or a build by hand put in place last, until the person stops it, and SHALL end with the server's own code. While an update holds it, the terminal SHALL wait and then go on with the version the update asks for. When the update itself is gone, it SHALL start what is in place.
+`scripts/start.sh` and `pnpm start` SHALL run the version that install, update or a build by hand put in place last, until the person stops it, and SHALL end with the server's own code. A stop SHALL end the server after ten seconds even when closing never finishes. While an update holds it, the terminal SHALL wait and then go on with the version the update asks for. When the update itself is gone, it SHALL start what is in place.
 
 #### Scenario: The update is cut off
 - **WHEN** an update that stopped Dusk in a terminal is killed before it starts the next version
 - **THEN** the terminal starts the version in place by itself
+
+#### Scenario: Closing never finishes
+- **WHEN** a person presses Ctrl+C and something the server waits for never ends
+- **THEN** the server says so and ends after ten seconds, and the inbox is whole
