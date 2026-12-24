@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { readAnswered } from '@/components/decision/logic';
 import type { DecisionSelection } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { askOf, isHeld, outgoing, sendAgain, take } from '@/lib/outgoing';
@@ -13,11 +14,15 @@ interface Message {
   id: string;
   /** Missing in one that answers nothing. */
   answers?: DecisionSelection[];
+  /** Stopped after an error or refusal. */
+  stopped: boolean;
+  /** Carries a note, attached files, or a staged lane alongside the answers. */
+  hasExtras: boolean;
   /** Why it stands still. Missing while it is on its way. */
   stands?: NotOut;
-  /** Sends it again under its ID. Missing where the agent could get it twice, or where another one goes first. */
+  /** Sends it again under its ID. Missing where the agent could get it twice, or where it carries extra fields. */
   again?: () => void;
-  /** Takes it back for a new one. Missing where the person would lose words or files with it. */
+  /** Takes it back for a new one. Missing where the person would lose words, files, or a lane with it. */
   drop?: () => void;
 }
 
@@ -28,12 +33,15 @@ function messagesOf(card: InboxCard): Message[] {
     const { id, request, stopped, mayHaveArrived } = message;
     const sent = request.to === 'decide' ? request.options : null;
     const failed = stopped && !mayHaveArrived;
+    const hasExtras = Boolean(sent?.note || sent?.attachments?.length || sent?.lane);
     return {
       id,
       answers: sent?.decisions,
+      stopped: Boolean(stopped),
+      hasExtras,
       stands: stopped ? (mayHaveArrived ? 'Not confirmed' : 'Not sent') : isHeld(message, mine) ? 'Waiting' : undefined,
-      again: failed ? () => sendAgain(id) : undefined,
-      drop: failed && !sent?.note && !sent?.attachments?.length ? () => take(id) : undefined,
+      again: failed && !hasExtras ? () => sendAgain(id) : undefined,
+      drop: failed && !hasExtras ? () => take(id) : undefined,
     };
   });
 }
@@ -67,23 +75,55 @@ export function useSendAtOnce(
 
   const sendAtOnce = async (selections: DecisionSelection[]) => {
     const same = said(selections);
+    const wanted = new Set(selections.map(({ index }) => index));
+    const current = messagesOf(card);
     const find = () => messagesOf(card).findLast(({ answers }) => answers && said(answers) === same);
-    const before = find();
-    const outdated = Boolean(before && given(before.answers!) !== given(selections));
-    if (before && (dirty || (outdated && !before.drop))) {
+    const overlapping = current.filter(({ answers }) => answers?.some(({ index }) => wanted.has(index)));
+    const unconfirmed = overlapping.findLast(({ stands }) => stands === 'Not confirmed');
+    const warn = (message: Message) => {
       cardToast.warning('Nothing was sent', {
         ...cardToastRef(card),
-        description: before.stands === 'Not confirmed'
+        description: message.stands === 'Not confirmed'
           ? 'An earlier message already answers this, and it may have arrived. Look at that one first.'
           : 'An earlier message already answers this. Press Edit on it to change it or to add to it.',
       });
-      notOut.current = before.id;
-      return before.stands ?? 'Not sent';
+      notOut.current = message.id;
+      return message.stands ?? 'Not sent';
+    };
+    if (unconfirmed) return warn(unconfirmed);
+    const inFlight = overlapping.findLast(({ stopped }) => !stopped);
+    if (inFlight) {
+      notOut.current = inFlight.stands ? inFlight.id : null;
+      return inFlight.stands;
     }
-    notOut.current = null;
-    if (before && !outdated) before.again?.();
-    else {
-      before?.drop?.();
+
+    const exact = overlapping.length === 1 && said(overlapping[0].answers!) === same ? overlapping[0] : undefined;
+    if (exact) {
+      const outdated = given(exact.answers!) !== given(selections);
+      if (dirty || exact.hasExtras || (outdated && !exact.drop)) return warn(exact);
+      notOut.current = null;
+      if (!outdated) {
+        exact.again?.();
+      } else {
+        exact.drop?.();
+        if (!submit(selections)) return 'Not sent';
+      }
+    } else if (overlapping.length > 0) {
+      // An earlier multi-question message stopped (e.g. another window answered one of its questions). Drop it when
+      // every other question in it is already answered or gone and no note, files, or lane would be lost.
+      const answered = readAnswered(card);
+      const replaceable =
+        !dirty &&
+        overlapping.every(
+          ({ drop, answers }) =>
+            drop && answers!.every(({ index }) => wanted.has(index) || answered[index] !== undefined || !card.items[index])
+        );
+      if (!replaceable) return warn(overlapping.at(-1)!);
+      notOut.current = null;
+      for (const message of overlapping) message.drop?.();
+      if (!submit(selections)) return 'Not sent';
+    } else {
+      notOut.current = null;
       if (!submit(selections)) return 'Not sent';
     }
     const mine = find();

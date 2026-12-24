@@ -831,7 +831,7 @@ async function main() {
       equal(
         await js(`Array.from(document.querySelectorAll('[data-decision-row] [data-choice-button]')).map((b) => b.getAttribute('data-choice-button'))`),
         ['default', 'done', 'override', 'hold'],
-        'a sign-in card offers its default and "I did it"'
+        'a sign-in card offers its default and "Done"'
       );
     });
 

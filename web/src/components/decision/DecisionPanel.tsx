@@ -105,8 +105,9 @@ export function DecisionPanel({
 
   const hasChoices = selections.length > 0 || problems.length > 0;
   const allSafe = canTakeAllDefaults(rows, draft);
-  // Words of the person's own can stand in a row whose field is closed again. They must not be lost at one press.
+  // Words of the person's own can stand in a row whose field is closed again, or in the composer. They must not be lost or sent without preview at one press.
   const written = pending.some((row) => (draft.rows[String(row.index)] ?? EMPTY_ROW).text.trim() !== '');
+  const composerDirty = hasNote || fileCount > 0 || lane !== null;
   // Defaults are on their way out at one press. The button says so itself, and everything else waits.
   const [atOnce, setAtOnce] = useState(false);
   /** What it says when that did not get them out. */
@@ -325,7 +326,7 @@ export function DecisionPanel({
             <span className="sr-only">{folded ? 'Show the list' : 'Hide the list'}</span>
           </button>
         )}
-        {allSafe && !hasChoices && !written && pending.length > 1 ? (
+        {allSafe && !hasChoices && !written && !composerDirty && pending.length > 1 ? (
           <div data-approve-defaults className="ml-auto max-w-full shrink-0">
             <GlassActionButton
               size={phone ? 'lg' : touch ? 'md' : 'sm'}
@@ -396,7 +397,7 @@ export function DecisionPanel({
             roomy={phone}
             active={activeRow?.index === row.index && pending.length > 1}
             disabled={disabled}
-            onTake={allSafe && pending.length === 1 ? takeDefaults : undefined}
+            onTake={allSafe && !written && !composerDirty && pending.length === 1 ? takeDefaults : undefined}
             taking={atOnce}
             notSent={notSent}
             resetKey={resetKey}

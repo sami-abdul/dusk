@@ -20,7 +20,7 @@
 | **Draft to send** | "Send this to Dana Reyes on WhatsApp" | **Copy** | Puts the text on the clipboard. Nothing is sent | "Copied" |
 | | | slide **I sent it** | Tells the agent that it was sent, with the words when they were changed | Closed: "You sent this to Dana Reyes" |
 | | | **Ask for a change** (reply box) | Posts the wish to the agent | The card waits for the new draft |
-| **Sign-in an agent needs** | The step, such as "Sign in to the payments dashboard" | **I did it** | Send tells the agent that the step is done | Closed, with what was told |
+| **Sign-in or task for the person** | The step, such as "Sign in to the payments dashboard" or "File the winter grant tonight" | **Done** | Send tells the agent that the step is done | Closed, with what was told |
 | | | **Answer**, **Not now** | As a question | As a question |
 | **Signed-out plan** | "Sign in to Gemini again". Under it that agents cannot use this plan until then. In the head since when | A link to T3's own page for it, when the web address of T3 is known. Else the card says where that is in T3 | Opens that page | The card stays until the plan works again, then closes by itself and says so |
 | | | **Check again** | Reads the state now | "No change yet", with the time of that look, or the card closes |
@@ -39,7 +39,7 @@ In the head of a card:
 
 | Action | On which cards | What it does | What the person sees |
 |---|---|---|---|
-| **Done** | all but alerts. The card about tidying has it, and so has an alert that says only that nothing new came | Moves the card to Closed. Sends nothing | On an agent's card: "The agent was not told." Undo |
+| **Done** | all but alerts. The card about tidying has it, and so has an alert that says only that nothing new came | Moves the card to Closed. Sends nothing. Its tooltip says so, while a row's **Done** says that the agent is told | On an agent's card: "The agent was not told." Undo |
 | **Snooze** | all but the card of a machine, which is not stored | Moves it to Later until the time picked | The time it comes back. Undo |
 | **Priority** | all but alerts | Changes this card. A switch, off by default: "Also later cards from ..." with the name of the thread or person | The new place in the list |
 | **Hide** | all but alerts | Hides this one card. "Hide later ones too" is a second step that says in words what the rule hides | In Closed. A card hidden by a rule names it, with **Remove rule** and **Show this card** |

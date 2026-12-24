@@ -185,6 +185,107 @@ describe('the defaults, taken at one press', () => {
     // The button is still there, and only chooses them.
     expect(panel()).toMatch(/data-safe-defaults[^>]*>.*Approve all defaults/);
   });
+
+  it('stages instead of sending at once when a note, file, or lane is in the composer', async () => {
+    const one = asked('ask-dirty-1', [question('Which colour for the header?', 1)]);
+    await open(one);
+    for (const extra of [{ hasNote: true }, { fileCount: 1 }, { lane: 'max' as const }]) {
+      const mounted = await mount(() => DecisionPanel({ ...questions(), ...extra }));
+      expect(byType(mounted.view(), DecisionRow).onTake).toBeUndefined();
+      await unmountAll();
+    }
+    await leave();
+    const two = asked('ask-dirty-2');
+    await open(two);
+    for (const extra of [{ hasNote: true }, { fileCount: 1 }, { lane: 'max' as const }]) {
+      const html = renderToStaticMarkup(<FluidProvider><DecisionPanel {...questions()} {...extra} /></FluidProvider>);
+      expect(html).not.toContain('data-approve-defaults');
+      expect(html).toContain('data-safe-defaults');
+    }
+  });
+
+  it('drops a stopped multi-question default once another question is answered elsewhere, and never bypasses Not confirmed or a lane', async () => {
+    const decide = vi.spyOn(api, 'decideCard').mockRejectedValueOnce(refusal(MOVED));
+    const two = asked('ask-two');
+    const at = '2026-12-20T02:30:00.000Z';
+    const oneLeft = asked('ask-two', undefined, {
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'ask-two',
+          items: { 0: { choice: 'default', text: 'Keep it', answeredAt: at } },
+          revisions: { 0: at },
+        },
+      },
+    });
+    vi.spyOn(api, 'getSnapshot').mockResolvedValue(snapshotOf(oneLeft));
+    await open(two);
+    // Queue M1 ([0, 1]) via Approve all defaults; it fails with 409 and stops, and question 0 is now answered.
+    const first = [0, 1].map((index) => ({
+      index, choice: 'default' as const, expectedDefaultAction: 'Keep it',
+      expectedAsk: two.items[index].ask, expectedContext: '', expectedPriorAnsweredAt: null,
+    }));
+    await act(async () => void questions().onSendSelections(first));
+    await stopped(MOVED);
+    await act(async () => show(snapshotOf(oneLeft)));
+
+    // Now only question 1 is open; pressing Approve default drops dead M1 and sends M2 ([1]) right away.
+    decide.mockResolvedValueOnce({ ok: true, messageId: 'm2', askSuperseded: false, allResolved: true, dispatchedMessage: '', snapshot: snapshotOf(oneLeft) });
+    const remaining = [{
+      index: 1, choice: 'default' as const, expectedDefaultAction: 'Keep it',
+      expectedAsk: two.items[1].ask, expectedContext: '', expectedPriorAnsweredAt: null,
+    }];
+    let stands: string | undefined;
+    await act(async () => { stands = await questions().onSendSelections(remaining); });
+    expect(stands).toBeUndefined();
+    await act(async () => vi.waitFor(() => expect(decide).toHaveBeenCalledTimes(2), { interval: 1 }));
+    expect(decide.mock.calls[1][1].decisions).toEqual(remaining);
+    expect(outgoing()).toEqual([]);
+
+    // When M1 stopped with mayHaveArrived, pressing Approve default on question 1 warns and returns Not confirmed.
+    await leave();
+    const warn = vi.spyOn(cardToast, 'warning').mockReturnValue('warn');
+    const uncertain = Object.assign(new ApiError('Timed out', 504), { outcome: { repeat: false, mayHaveArrived: true } });
+    decide.mockRejectedValueOnce(uncertain);
+    await open(two);
+    await act(async () => void questions().onSendSelections(first));
+    await stopped('Timed out');
+    await act(async () => show(snapshotOf(oneLeft)));
+    await act(async () => { stands = await questions().onSendSelections(remaining); });
+    expect(stands).toBe('Not confirmed');
+    expect(warn).toHaveBeenCalled();
+    expect(outgoing()).toHaveLength(1);
+    expect(decide).toHaveBeenCalledTimes(3);
+  });
+
+  it('chooses Done with the D key on a task row, and chooses nothing on a plain question', async () => {
+    const events = new EventTarget();
+    Object.assign(window, {
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      dispatchEvent: events.dispatchEvent.bind(events),
+    });
+    const bare = { defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null };
+    const tasks = asked('ask-tasks', [
+      { ...bare, ask: 'File the winter grant tonight: https://grants.example/apply', itemNumber: 1 },
+      { ...bare, ask: 'Which account should the receipt go to?', itemNumber: 2 },
+    ]);
+    await open(tasks);
+    await mount(() => DecisionPanel({ ...questions(), keysEnabled: true }));
+    await act(async () => {
+      events.dispatchEvent(Object.assign(new Event('keydown'), { key: '1', preventDefault() {} }));
+    });
+    await act(async () => {
+      events.dispatchEvent(Object.assign(new Event('keydown'), { key: 'd', preventDefault() {} }));
+    });
+    expect(questions().state.draft.rows['0']?.choice).toBe('done');
+    await act(async () => {
+      events.dispatchEvent(Object.assign(new Event('keydown'), { key: '2', preventDefault() {} }));
+    });
+    await act(async () => {
+      events.dispatchEvent(Object.assign(new Event('keydown'), { key: 'd', preventDefault() {} }));
+    });
+    expect(questions().state.draft.rows['1']?.choice ?? null).toBeNull();
+  });
 });
 
 describe('a change to a draft that something came after', () => {

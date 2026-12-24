@@ -274,7 +274,13 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                   variant={selected ? 'primary' : 'tertiary'}
                   aria-pressed={selected}
                   data-choice-button={choice}
-                  title={choice === 'hold' ? 'Tells the agent to wait. The card stays open.' : undefined}
+                  title={
+                    choice === 'done'
+                      ? 'Tells the agent this is done.'
+                      : choice === 'hold'
+                        ? 'Tells the agent to wait. The card stays open.'
+                        : undefined
+                  }
                   disabled={disabled || taking}
                   onClick={() => onChoice(choice)}
                 >

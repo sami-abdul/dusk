@@ -98,11 +98,29 @@ export function classifyDefaultAction(
   // Any other default (including "ok", "Approve", "Ship it", "Confirmed", "Proceed") inherits
   // the irreversibility of the ask/context.
   const isExplicitlyPassiveDefault =
-    /^(?:keep\b|leave\b|stay\b|save\b|draft\b|defer\b|postpone\b|reopen\b|label\b|tag\b|skip\b|snooze\b|use\s+option\b|pick\b|select\b|switch\s+theme\b|set\s+priority\b|do\s+not\b|don't\b)/i.test(
+    /^(?:keep\b|leave\b|stay\b|save\b|draft\b|defer\b|postpone\b|reopen\b|label\b|tag\b|skip\b|snooze\b|switch\s+theme\b|set\s+priority\b|do\s+not\b|don't\b)/i.test(
       strippedLead
     );
 
-  if (reversible && lowerHint && !isExplicitlyPassiveDefault) {
+  // "Use option A", "Pick Option 2", "Select A", or "Option A": judge the named option's own text,
+  // and ask once more when that option's text is not found in the ask/context.
+  const optionPick = strippedLead.match(OPTION_PICK_RE);
+  if (reversible && optionPick) {
+    const label = (optionPick[1] ?? optionPick[2] ?? '').toLowerCase();
+    const optText = (lowerHint ? findOptionText(lowerHint, label) : null) ?? findOptionText(lowerDef, label);
+    if (!optText) {
+      reversible = false;
+    } else {
+      const strippedOpt = optText
+        .replace(/^(?:(?:i(?:'ll|\s+will|\s+shall)?|we(?:'ll|\s+will)?|agent\s+will)\s+|auto(?:[- ]+))/i, '')
+        .trim();
+      reversible =
+        !compoundIrreversibleRe.test(optText) &&
+        !nonReversibleRe.test(optText) &&
+        !nonReversibleRe.test(strippedOpt) &&
+        !isIrreversibleDeploy(optText, lowerDef);
+    }
+  } else if (reversible && lowerHint && !isExplicitlyPassiveDefault) {
     const strippedHint = lowerHint
       .replace(
         /^(?:(?:i(?:'ll|\s+will|\s+shall)?|we(?:'ll|\s+will)?|agent\s+will)\s+|auto(?:[- ]+))/i,
@@ -120,6 +138,26 @@ export function classifyDefaultAction(
     defaultAction: defText,
     reversible,
   };
+}
+
+const OPTION_PICK_RE =
+  /^(?:(?:use|pick|select|choose|go\s+with)\s+)?(?:option|choice)\s+([a-z0-9]+)(?=$|[\s.,;:)!—–-])|^(?:use|pick|select|choose|go\s+with)\s+([a-d]|[1-9])(?=$|[.,;:)!—–-]|\s+(?:instead|please|now|for\s+now|by\b|at\b|until\b))/i;
+const OPTION_MARKER_RE =
+  /(?:^|[\s.;,(\n])(?:(?:option|choice)\s+([a-z0-9]+)(?:\s*[:)\-—–.]\s*|\s+\()|\(([a-d]|[1-9])\)\s*|([a-d]|[1-9])\s*[):]\s*)|(?:^|\n)\s*([1-9])\.\s+/gi;
+
+function findOptionText(hint: string, label: string): string | null {
+  const target = label.toLowerCase();
+  const hits: { label: string; start: number; bodyStart: number }[] = [];
+  for (const m of hint.matchAll(OPTION_MARKER_RE)) {
+    const found = (m[1] ?? m[2] ?? m[3] ?? m[4] ?? '').toLowerCase();
+    if (!found) continue;
+    hits.push({ label: found, start: m.index ?? 0, bodyStart: (m.index ?? 0) + m[0].length });
+  }
+  const idx = hits.findIndex((h) => h.label === target);
+  if (idx < 0) return null;
+  const end = idx + 1 < hits.length ? hits[idx + 1].start : hint.length;
+  const raw = hint.slice(hits[idx].bodyStart, end).replace(/\s+\bor\s*$/i, '').trim();
+  return raw || null;
 }
 
 /** The default line as the agent wrote it, when it proposes no step and says more than that there is none. */
@@ -730,6 +768,8 @@ export function isGeneralFollowUp(message: string): boolean {
     return true;
   }
   const unquoted = stripReportedSpeech(text);
+  // Any "Not now. Do not act on this yet." line keeps at least one question open on the card.
+  if (/\bnot\s+now\.\s+do\s+not\s+act\s+on\s+this\s+yet\b/i.test(unquoted)) return true;
   const deferral = evaluateDecisionDeferralUnquoted(unquoted);
   if (deferral.deferred) return true;
   const hasQuestionOrStatusPrompt =
@@ -5226,6 +5266,17 @@ function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): 
   return false;
 }
 
+/** Item numbers marked completed in a numbered reply ("1. Done.\n2. Done."). */
+const NUMBERED_STEP_DONE_RE = /^\s*(\d+)\.\s*(?:done|completed|i\s+did\s+it)\.?$/i;
+function completedStepNumbers(words: string): number[] {
+  const done: number[] = [];
+  for (const line of stripReplyEnvelope(words).split(/\r?\n/)) {
+    const match = line.match(NUMBERED_STEP_DONE_RE);
+    if (match) done.push(Number(match[1]));
+  }
+  return done;
+}
+
 /** Whether an ask no longer waits for the person: each default was due by then, or it failed and asked for nothing. */
 export function isOver(ask: Pick<EvaluatedThreadAsk, 'kind' | 'block' | 'items'>, atMs: number): boolean {
   const items = ask.block?.items ?? ask.items ?? [];
@@ -5528,11 +5579,30 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       new RegExp(`["“]${escapeRegExp(command)}["”]`, 'i').test(ask.askText);
   };
 
+  const doneStepsByAsk = new WeakMap<EvaluatedThreadAsk, Set<number>>();
+  const isAuthAskAnswered = (ask: EvaluatedThreadAsk, i: number, scopedBody?: string): boolean => {
+    const words = scopedBody ?? messages[i].text ?? '';
+    const scoped = scopedBody !== undefined;
+    if (scoped ? isExplicitAuthCompletion(words) : isMsgAuthCompletion(i)) return true;
+    const items = ask.block?.items ?? ask.items ?? [];
+    if (items.length <= 1) return false;
+    const nums = completedStepNumbers(words);
+    if (nums.length === 0) return false;
+    let seen = doneStepsByAsk.get(ask);
+    if (!seen) {
+      seen = new Set<number>();
+      doneStepsByAsk.set(ask, seen);
+    }
+    for (const n of nums) seen.add(n);
+    if (isAuthFollowUp(words)) return false;
+    return items.every((it, idx) => seen!.has(it.itemNumber ?? idx + 1));
+  };
+
   /** Whether words typed for this question answer it. `scopedBody` is what stands under a `[Re: …]` header. */
   const isAnswerTo = (ask: EvaluatedThreadAsk, i: number, scopedBody?: string): boolean => {
     const words = scopedBody ?? messages[i].text ?? '';
     const scoped = scopedBody !== undefined;
-    if (ask.isAuthAsk) return scoped ? isExplicitAuthCompletion(words) : isMsgAuthCompletion(i);
+    if (ask.isAuthAsk) return isAuthAskAnswered(ask, i, scopedBody);
     return (
       isQuotedIn(ask, words) ||
       (!(scoped ? isHousekeepingText(words) : isMsgHousekeeping(i)) &&
@@ -5583,6 +5653,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       const ask = [...openAsks, ...leftOpen, ...resolvedAsks].filter(isMarked).at(-1);
       if (!ask) continue;
       takeOut(ask);
+      doneStepsByAsk.delete(ask);
       Object.assign(ask, { resolvedAt: null, typedUnder: undefined, endedWithDraft: undefined, openedAtMs: mark.atMs });
       addToTalk(ask);
     }
@@ -5654,7 +5725,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             !strippedReplyBody ||
             isHousekeepingText(strippedReplyBody) ||
             isGeneralFollowUp(strippedReplyBody) ||
-            /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now)\b/i.test(
+            /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now|not\s+now\.\s+do\s+not\s+act\s+on\s+this\s+yet)\b/i.test(
               personsWords(strippedReplyBody)
             );
         }
@@ -5740,7 +5811,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
                 cleanCmd.length <= 300 &&
                 new RegExp(`["“]${escapeRegExp(cleanCmd)}["”]`, 'i').test(target.askText);
               const answered = target.isAuthAsk
-                ? isExplicitAuthCompletion(strippedReplyBody)
+                ? isAuthAskAnswered(target, i, strippedReplyBody)
                 : exactQuotedCmd ||
                   (!isKeepOpenScopedReply &&
                     !isUnrelatedCompletionForChoiceAsk(target.askText, strippedReplyBody));

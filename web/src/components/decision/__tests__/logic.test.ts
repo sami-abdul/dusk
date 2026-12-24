@@ -140,7 +140,7 @@ describe('row models', () => {
       waits('Sign in to the bank.', 'wait until 18:00, then I use the old token', plan),
       item('Send the reply to Dana?', { defaultAction: 'Send it at 17:00', ...plan }),
     ], { kind: 'auth_grant' }));
-    for (const row of [signIn, later]) expect(labels(row)).toEqual(['Approve default', 'I did it', 'Something else', 'Not now']);
+    for (const row of [signIn, later]) expect(labels(row)).toEqual(['Approve default', 'Done', 'Something else', 'Not now']);
     expect(labels(message)).toEqual(['Approve default', 'Something else', 'Not now']);
     const pick = (row: typeof signIn, choice: 'default' | 'approve') =>
       buildSelections([row], { ...emptyDraft('msg_1'), rows: { [row.index]: { choice, text: '' } } }).selections;
@@ -242,7 +242,7 @@ describe('row models', () => {
       rowOf('Approve the reply', {}, 'outbound_draft'),
       rowOf('Send the draft to the client', { sensitive: true }),
     ]) {
-      expect(labels(row)).toEqual(['I did it', 'Answer', 'Not now']);
+      expect(labels(row)).toEqual(['Done', 'Answer', 'Not now']);
       // A page from before kept a yes for such a step. It sends nothing.
       expect(buildSelections([row], { ...emptyDraft('msg_1'), rows: { '0': { choice: 'approve', text: '' } } }).selections).toEqual([]);
     }
@@ -251,8 +251,50 @@ describe('row models', () => {
     expect(previewReply([signIn], selections)).toBe('I did it.');
     expect(willResolve([signIn], selections)).toBe(true);
     // A step stays one when it is asked as a question. One that ends with words for the agent has only words as its answer.
-    expect(labels(rowOf('Can you sign in to the registry?', { sensitive: true }))).toEqual(['I did it', 'Answer', 'Not now']);
+    for (const ask of [
+      'Can you sign in to the registry?',
+      'Sign in to AWS?',
+      'Log in to the payments portal?',
+      'Approve the AWS SSO grant?',
+      'Have you signed in to GitHub?',
+      'Signed in to the portal?',
+    ]) {
+      expect(labels(rowOf(ask, { sensitive: true })), ask).toEqual(['Done', 'Answer', 'Not now']);
+    }
+    expect(labels(rowOf('Signed in to the portal?'))).toEqual(['Done', 'Answer', 'Not now']);
     expect(labels(rowOf('Sign in to the registry and send me the code it shows', { sensitive: true }))).toEqual(['Answer', 'Not now']);
+  });
+
+  it('offers Done on every row that asks the person to do something, also beside a default, and hides it on plain questions', () => {
+    const bare = { defaultAction: '', hasDefault: false, reversible: false };
+    // Three requests on one sign-in card where only the third row mentions a login.
+    const three = buildRowModels(card([
+      item('File the winter grant tonight for 25 December, 09:00 PKT: https://grants.example/apply', bare),
+      item('Press Generate at https://ideas.example/draft and tell me if the ideas are any good.', bare),
+      item('By 31 December: take one letter through the studio, and get me the staff login.', { ...bare, sensitive: true }),
+    ], { kind: 'auth_grant' }));
+    for (const row of three) expect(labels(row)).toEqual(['Done', 'Answer', 'Not now']);
+    const firstOnly = buildSelections(three, { ...emptyDraft('msg_1'), rows: { '0': { choice: 'done', text: '' } } }).selections;
+    expect([previewReply(three, firstOnly), willResolve(three, firstOnly), remainingAfter(three, firstOnly)]).toEqual(['1. Done.', false, 2]);
+    const allDone = buildSelections(three, {
+      ...emptyDraft('msg_1'),
+      rows: { '0': { choice: 'done', text: '' }, '1': { choice: 'done', text: '' }, '2': { choice: 'done', text: '' } },
+    }).selections;
+    expect([previewReply(three, allDone), willResolve(three, allDone)]).toEqual(['1. Done.\n2. Done.\n3. Done.', true]);
+
+    // A row with a question mark stays Answer and Not now, beside a task row that gets Done.
+    const mixedQuestion = buildRowModels(card([
+      item('File the winter grant tonight: https://grants.example/apply', bare),
+      item('Which account should the receipt go to?', bare),
+    ]));
+    expect(mixedQuestion.map(labels)).toEqual([['Done', 'Answer', 'Not now'], ['Answer', 'Not now']]);
+
+    // A task with a concrete default or a default to wait offers Approve default, Done, Something else, Not now.
+    const withDefaults = buildRowModels(card([
+      item('File the winter grant tonight: https://grants.example/apply', { defaultAction: 'Remind you tomorrow at 09:00', hasDefault: true, reversible: true }),
+      waits('Upload the signed PDF to the portal', 'wait until Friday'),
+    ]));
+    for (const row of withDefaults) expect(labels(row)).toEqual(['Approve default', 'Done', 'Something else', 'Not now']);
   });
 
   it('calls every choice by what it does on this question', () => {

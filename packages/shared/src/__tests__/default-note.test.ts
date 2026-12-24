@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agreesToWait, ownDefault, proposedDefaultAction, readDefaultNote, stepAsksForWords } from '../index.js';
+import { agreesToWait, isPlainQuestion, ownDefault, proposedDefaultAction, readDefaultNote, stepAsksForWords } from '../index.js';
 
 describe('what a default says when it proposes no action', () => {
   it.each([
@@ -72,6 +72,10 @@ describe('a step that only the person can do', () => {
     'Set the NPM_TOKEN secret in the repository settings', 'Provide access to the staging database',
     'Give the bot access to the repository', 'Give me write access to the repository', 'Send me an invite to the workspace',
     'Send Dana the link', 'Share the link with Dana', 'Send the email to the client',
+    'By 31 December: take one letter through the studio, and get me the staff login.',
+    'Press Generate at https://ideas.example/draft and tell me whether the ideas are any good.',
+    'Sign in to AWS?', 'Log in to the payments portal?', 'Approve the AWS SSO grant?',
+    'Have you signed in to GitHub?', 'Signed in to the portal?',
   ])('is done or not: "%s"', (ask) => {
     expect(stepAsksForWords(ask)).toBe(false);
   });
@@ -85,6 +89,34 @@ describe('a step that only the person can do', () => {
     'Enter the one-time code here', 'Paste the code from the login page in this thread', 'Open the link, sign in, then paste the code below.',
   ])('ends with words for the agent: "%s"', (ask) => {
     expect(stepAsksForWords(ask)).toBe(true);
+  });
+});
+
+describe('an open ask that asks for a task vs a plain question', () => {
+  it.each([
+    'File the winter grant tonight for 25 December, 09:00 PKT: https://grants.example/apply',
+    'Press Generate at https://ideas.example/draft and tell me if the ideas are any good.',
+    'Press Generate at https://ideas.example/draft?tab=1 and tell me whether the ideas are any good.',
+    'By 31 December: take one letter through the studio, and get me the staff login.',
+    'Upload the signed PDF to the portal',
+    'Set the NPM_TOKEN secret in the repository settings',
+    'Press "Generate" or "Refresh" at https://ideas.example/draft',
+  ])('keeps Done available for "%s"', (ask) => {
+    expect(isPlainQuestion(ask)).toBe(false);
+  });
+
+  it.each([
+    'Who is on call during the window?',
+    'Which region should it run in',
+    'Which three texts go live? Reply "accept A, B and C", or "no" to any one.',
+    'Reply "browser" or "email" for the reviews.',
+    'Choose between blue and amber.',
+    'Pick the retry count',
+    'Pick the maintenance banner wording',
+    'Approve the defaults we discussed yesterday.',
+    'File the winter grant tonight. Which account should the receipt go to?',
+  ])('recognises "%s" as a question or choice without Done', (ask) => {
+    expect(isPlainQuestion(ask)).toBe(true);
   });
 });
 

@@ -120,4 +120,23 @@ describe('what a card is and what it has to offer', () => {
   it('says what a reply does to a run that failed', () => {
     expect(page(card({ kind: 'failed_run', items: [] }), false)).toContain('placeholder="A reply starts the agent again"');
   });
+
+  it('tells the card Done apart from a row Done by tooltip, on desktop and phone', () => {
+    const tasks = card({
+      kind: 'auth_grant',
+      items: [
+        item('File the winter grant tonight: https://grants.example/apply'),
+        item('Which account should the receipt go to?'),
+      ],
+    });
+    for (const phone of [false, true]) {
+      const html = page(tasks, phone);
+      expect(html).toContain('title="Closes the card here. Tells the agent nothing."');
+      expect(html).toContain('title="Tells the agent this is done."');
+      const doneRow = html.match(/<button[^>]*data-choice-button="done"[^>]*>.*?<\/button>/s)?.[0];
+      expect(doneRow && text(doneRow)).toBe('Done');
+      expect(html).not.toContain('I did it');
+    }
+    expect(page(linked('GitHub', PULL), false)).toContain('title="Closes the card here."');
+  });
 });

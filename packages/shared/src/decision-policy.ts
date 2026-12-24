@@ -333,13 +333,19 @@ export function requiresExplicitAnswer(ask: string): boolean {
   return !mainClauses.some((clause) => YES_NO_OR_ACTION_ALLOWLIST_RE.test(clause));
 }
 
-/** A step put as a question. "Would you like me to …?" is a real one. */
+/** A step put as a question: "Can you sign in?", "Have you signed in?", "Signed in to the portal?", "Sign in to AWS?". */
 const POLITE_STEP = /^(?:(?:please|kindly)\s+)*(?:can|could|would|will)\s+you\b(?!\s+(?:like|want|prefer|rather)\b)/i;
+const HAVE_YOU_STEP =
+  /^(?:have\s+you\s+|did\s+you\s+|are\s+you\s+)?(?:signed[ -]?in|logged[ -]?in|re-?auth(?:ed|enticated)|granted|approved|completed|finished|filed)\b/i;
+const IMPERATIVE_AUTH_STEP =
+  /^(?:(?:please|kindly)\s+)*(?:sign[ -]?in|log[ -]?in|re-?auth(?:enticate)?|approve\s+(?:the\s+|this\s+|your\s+)?(?:[\w-]+\s+){0,3}(?:grant|sso|login|sign[ -]?in|auth|access)|grant\s+(?:the\s+|this\s+|me\s+|us\s+)?access|complete\s+(?:the\s+|this\s+)?(?:[\w-]+\s+){0,3}(?:grant|sso|oauth|login|sign[ -]?in|auth))\b/i;
+const STEP_QUESTION = (sentence: string) =>
+  POLITE_STEP.test(sentence) || HAVE_YOU_STEP.test(sentence) || IMPERATIVE_AUTH_STEP.test(sentence);
 /** What a person can hand over as text. */
 const HANDED_OVER = '(?:codes?|otp|pin|passcode|passwords?|keys?|tokens?|secrets?|credentials?|ids?|numbers?|address|links?|urls?)';
 const WANTS_WORDS = [
-  // Told or given to the agent, and not "tell me when you are in" or "give me access".
-  /\b(?:tell|give|send|show|forward)\s+(?:me|us)\s+(?!(?:when|once|if|after|that)\b|(?:[\w-]+\s+){0,3}(?:access(?!\s+(?:key|token|code))|permissions?|rights|role|invit\w+)\b)/i,
+  // Told or given to the agent, and not "tell me when you are in", "tell me if it works" or "give me access".
+  /\b(?:tell|give|send|show|forward)\s+(?:me|us)\s+(?!(?:when|once|if|whether|after|that)\b|(?:[\w-]+\s+){0,3}(?:access(?!\s+(?:key|token|code))|permissions?|rights|role|invit\w+)\b)/i,
   /\blet\s+(?:me|us)\s+know\s+(?:which|what|who|where|how|the|your)\b/i,
   // Written into the conversation. A code to "enter here: https://…" or to "enter below" goes elsewhere.
   /\b(?:paste|type|share|enter|provide|send|post|reply)\b.{0,200}\b(?:here(?!\s*:)|in\s+(?:this|the)\s+(?:chat|thread|card|reply)\b)/i,
@@ -354,12 +360,39 @@ const WANTS_WORDS = [
 
 /**
  * Whether a step that only the person can do, such as a sign-in, ends with words for the agent: a code, a key or an
- * answer. "I did it" says nothing then. False where the text leaves it open, since an answer can always be written too.
+ * answer. "Done" says nothing then. False where the text leaves it open, since an answer can always be written too.
  */
 export function stepAsksForWords(ask: string): boolean {
   const sentences = ask.trim().replace(/^[\s>*#_`-]+/, '').replace(/\s+/g, ' ').split(/(?<=[.!?;])\s+/);
   return sentences.some((sentence) =>
-    (sentence.endsWith('?') && !POLITE_STEP.test(sentence)) ||
+    (sentence.endsWith('?') && !STEP_QUESTION(sentence)) ||
     sentence.split(/\s*,\s+(?:(?:and|then)\s+)*|\s+(?:and|then)\s+(?:then\s+)?/i)
       .some((part) => WANTS_WORDS.some((wanted) => wanted.test(part.replace(POLITE_REQUEST_PREFIX, '')))));
+}
+
+/** Choosing a value or picking between options rather than doing a task outside Dusk. */
+const CHOICE_VERB_RE = new RegExp(
+  `^(?:choose|pick|select|decide(?:\\s+on)?)\\s+(?:the\\s+|an?\\s+|one\\b|your\\b|our\\b|between\\b|from\\b|${WH_WORDS}\\b|(?:${SLOT_MODIFIER}\\s+)*${VALUE_SLOT_NOUN}\\b)`,
+  'i'
+);
+const NAMES_ANSWERS_RE =
+  /\b(?:reply|answer|respond|say)\s+(?:with\s+)?["'“”`]|^(?:option\s+)?["'“”`][^"'“”`]{1,60}["'“”`]\s*(?:,|\/|\bor\b)\s*["'“”`]|\b(?:choose|pick|select|decide(?:\s+on)?)\s+(?:between|from)\b|\boptions?\s+[a-z0-9#]+\s+or\s+(?:options?\s+)?[a-z0-9#]+\b/i;
+
+/**
+ * Whether an open ask is plainly a question (ends with `?`, starts with a question word, or names answers to pick
+ * from) rather than a task the person does outside Dusk. When in doubt this returns false so "Done" is not hidden.
+ */
+export function isPlainQuestion(ask: string): boolean {
+  const normalized = ask.trim().replace(/^[\s>*#_`-]+/, '').replace(/\s+/g, ' ');
+  if (!normalized) return false;
+  if (IMPLICIT_REFERENCE_APPROVAL_RE.test(normalized)) return true;
+  const sentences = normalized.split(/(?<=[.!?;])\s+/).filter(Boolean);
+  return sentences.some((sentence) => {
+    if (sentence.endsWith('?') && !/https?:\/\/\S*\?$/.test(sentence) && !HAVE_YOU_STEP.test(sentence) && !IMPERATIVE_AUTH_STEP.test(sentence)) return true;
+    const afterCondition = sentence.replace(SUBORDINATE_CONDITION_PREFIX, '').trim() || sentence;
+    if (NAMES_ANSWERS_RE.test(afterCondition) || UNSPECIFIED_ONE_OF_RE.test(afterCondition)) return true;
+    const body = afterCondition.replace(POLITE_REQUEST_PREFIX, '').trim();
+    if (!body || CONCRETE_SELECTED_THE_PHRASE_RE.test(body)) return false;
+    return WH_LEAD_IN_RE.test(body) || PREP_WH_PREFIX_RE.test(body) || CHOICE_VERB_RE.test(body);
+  });
 }

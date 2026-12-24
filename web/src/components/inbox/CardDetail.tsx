@@ -807,6 +807,7 @@ export function CardDetail({
   // The agent no longer waits for this one, so an opened card would close again at once.
   const over = card.status === 'done' && (card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote;
   const headerDoneBusy = actions.isBusy('header:done');
+  const doneTip = face.agent ? 'Closes the card here. Tells the agent nothing.' : 'Closes the card here.';
   const headerSnoozeBusy = actions.isBusy('header:snooze');
   const headerPriorityBusy = actions.isBusy('header:priority');
   const headerHideBusy = actions.isBusy('header:hide');
@@ -905,6 +906,7 @@ export function CardDetail({
             onMore={setMoreOpen}
             moreRef={moreRef}
             onBack={onBack}
+            doneTip={doneTip}
             onDone={() => void markDone()}
             onSnooze={(until) => void snooze(until)}
             onPriority={(priority) => void setPriority(priority)}
@@ -971,7 +973,7 @@ export function CardDetail({
                   <GlassButtonGroup aria-label="Card actions" size={touch ? 'lg' : 'sm'} className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
                     <GlassButtonGroupItem
                       aria-label="Mark done"
-                      title="Mark done"
+                      title={doneTip}
                       data-action="done"
                       disabled={anyHeaderBusy}
                       onClick={() => void markDone()}

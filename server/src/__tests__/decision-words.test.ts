@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
+import { classifyDefaultAction, evaluateT3ThreadAsks, isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
 import { validateAndComposeDecisions, type DecisionSelectionInput } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
 
@@ -40,15 +40,22 @@ describe('the words of an answer, read in the thread by another Dusk', () => {
     }
   });
 
-  it('"I did it" closes a sign-in, and one step of several leaves the others open', () => {
+  it('"Done" closes a single step, and one step of several leaves the others open', () => {
     const one = sent('auth_grant', ['Sign in to the registry'], [{ index: 0, choice: 'done' }]);
     expect(one).toBe('I did it.');
     expect(isExplicitAuthCompletion(one)).toBe(true);
-    const steps = ['Sign in to the registry', 'Sign in to the bank'];
-    const first = sent('auth_grant', steps, [{ index: 0, choice: 'done' }]);
-    expect(first).toBe('1. Done.');
-    const half = sent('auth_grant', steps, [{ index: 0, choice: 'done' }, { index: 1, choice: 'hold' }]);
-    for (const words of [first, half]) expect(isExplicitAuthCompletion(words)).toBe(false);
+    const steps = [
+      'File the winter grant tonight for 25 December, 09:00 PKT: https://grants.example/apply',
+      'Press Generate at https://ideas.example/draft and tell me if the ideas are any good.',
+      'By 31 December: take one letter through the studio, and get me the staff login.',
+    ];
+    const card = { id: 'card', kind: 'auth_grant', askMessageId: 'ask', items: steps.map(item), metadata: {} } as unknown as InboxCard;
+    const first = validateAndComposeDecisions(card, { expectedAskMessageId: 'ask', decisions: [{ index: 0, choice: 'done' }] }, '');
+    expect(first).toMatchObject({ ok: true, message: '1. Done.', allResolved: false });
+    const all = validateAndComposeDecisions(card, { expectedAskMessageId: 'ask', decisions: [0, 1, 2].map((index) => ({ index, choice: 'done' })) }, '');
+    expect(all).toMatchObject({ ok: true, message: '1. Done.\n2. Done.\n3. Done.', allResolved: true });
+    const half = sent('auth_grant', steps.slice(0, 2), [{ index: 0, choice: 'done' }, { index: 1, choice: 'hold' }]);
+    for (const words of ['1. Done.', half]) expect(isExplicitAuthCompletion(words)).toBe(false);
   });
 
   it('an answer is one, also when it sounds like a wait or a question', () => {
@@ -62,5 +69,69 @@ describe('the words of an answer, read in the thread by another Dusk', () => {
       'Go with your default: Use two retries', '1. Default: Use two retries\n2. Answer: eu-west', '2. Answer: Keep it for now',
     ]);
     for (const words of answers) expect(isGeneralFollowUp(words)).toBe(false);
+  });
+
+  it('keeps a card open on another Dusk when one item is answered and another says Not now, also under [Re: ...]', () => {
+    const mixed = '1. Default: Use two retries\n2. Not now. Do not act on this yet.';
+    expect(isGeneralFollowUp(mixed)).toBe(true);
+    const messages = [
+      {
+        message_id: 'a-1', role: 'assistant' as const, created_by: null, created_at: '2026-12-20T10:00:00.000Z',
+        text: 'NEEDS YOU\nNeeds operator: 1. Retry count? 2. Region?\nDefault: 1. Use two retries 2. Wait',
+      },
+      {
+        message_id: 'a-2', role: 'assistant' as const, created_by: null, created_at: '2026-12-20T10:01:00.000Z',
+        text: 'NEEDS YOU\nNeeds operator: Pick the banner colour?\nDefault: Blue',
+      },
+      {
+        message_id: 'u-1', role: 'user' as const, created_by: 'user', created_at: '2026-12-20T10:02:00.000Z',
+        text: `[Re: Retry count?]\n\n${mixed}`,
+      },
+    ];
+    const evaled = evaluateT3ThreadAsks({ threadId: 'th-1', threadTitle: 'Shop', messages, dispatches: new Map() });
+    expect(evaled.unresolvedAsks.map((a) => a.messageId)).toContain('a-1');
+  });
+
+  it('closes a multi-step sign-in card on another Dusk only once every step is marked Done', () => {
+    const base = {
+      message_id: 'a-1', role: 'assistant' as const, created_by: null, created_at: '2026-12-20T10:00:00.000Z',
+      text: 'NEEDS YOU\nNeeds operator: Sign in to the registry\nDefault: n/a\n\nNeeds operator: Sign in to the billing portal\nDefault: n/a',
+    };
+    const runWith = (...replies: string[]) =>
+      evaluateT3ThreadAsks({
+        threadId: 'th-auth',
+        threadTitle: 'Auth',
+        messages: [
+          base,
+          ...replies.map((text, idx) => ({
+            message_id: `u-${idx + 1}`,
+            role: 'user' as const,
+            created_by: 'user',
+            created_at: `2026-12-20T10:0${idx + 1}:00.000Z`,
+            text,
+          })),
+        ],
+        dispatches: new Map(),
+      }).unresolvedAsks.length;
+    expect(runWith()).toBe(1);
+    expect(runWith('1. Done.')).toBe(1);
+    expect(runWith('1. Done.\n2. Not now. Do not act on this yet.')).toBe(1);
+    expect(runWith('1. Done.\n2. Done.')).toBe(0);
+    expect(runWith('1. Done.', '2. Done.')).toBe(0);
+  });
+
+  it('judges "Use option A / Pick A / Select A" by the named option text and asks once more when absent', () => {
+    const ask = 'Option A: delete the production database. Option B: keep the current layout.';
+    for (const def of ['Use option A', 'Use option A at 22:00', 'Pick Option A', 'Pick Option A at 22:00', 'Select A', 'Option A']) {
+      expect(classifyDefaultAction(def, ask).reversible, def).toBe(false);
+    }
+    for (const def of ['Use option B at 22:00', 'Pick Option B at 22:00', 'Select B', 'Option B']) {
+      expect(classifyDefaultAction(def, ask).reversible, def).toBe(true);
+    }
+    for (const def of ['Use option A at 22:00', 'Select A', 'Option A']) {
+      expect(classifyDefaultAction(def, 'Which option should I run?').reversible, def).toBe(false);
+    }
+    expect(classifyDefaultAction('Pick 1', '1. Delete the production database\n2. Keep it').reversible).toBe(false);
+    expect(classifyDefaultAction('Pick 2', '1. Delete the production database\n2. Keep it').reversible).toBe(true);
   });
 });

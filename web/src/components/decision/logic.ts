@@ -5,6 +5,7 @@ import {
   agreesToWait,
   askedWords,
   isImplicitReferenceApproval,
+  isPlainQuestion,
   itemPrefix,
   offeredWords,
   ownDefault,
@@ -44,8 +45,8 @@ export interface RowModel {
   /** With nothing to agree with: why the agent waits, or what it does by itself. */
   note: DefaultNote | null;
   /**
-   * What one press can answer, the first one first: the default, whatever it does, then a yes to the ask, or "I did it"
-   * for a step of the person. Empty where only words fit.
+   * What one press can answer, the first one first: the default, whatever it does, then a yes to the ask, or "Done"
+   * for a step the person does outside Dusk. Empty where only words fit.
    */
   presses: ('default' | 'approve' | 'done')[];
   /**
@@ -246,13 +247,18 @@ function describeItem(
   const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
   const pointsBack = isImplicitReferenceApproval(item.ask);
-  const wantsWords = (sensitive ? stepAsksForWords : requiresExplicitAnswer)(item.ask) || pointsBack;
+  const yesNo = !sensitive && !requiresExplicitAnswer(item.ask) && !pointsBack;
+  const canDo = sensitive
+    ? !stepAsksForWords(item.ask) && !pointsBack
+    : !yesNo && !isPlainQuestion(item.ask) && !pointsBack;
+  const wantsWords = !yesNo && !canDo;
   const undoable = (reversible || Boolean(own?.rests)) && !sensitive && !humanAction && !card.metadata?.t3RuntimeRequest && !pointsBack;
   const presses: RowModel['presses'] = [];
   if (own && !isOwnPlan({ own, sensitive })) presses.push('default');
   else if (hasDefault || own) presses.push(undoable ? 'default' : 'approve');
-  // A yes to a step of the person would do nothing, so there it is "I did it".
-  if (!wantsWords && (sensitive || !hasDefault)) presses.push(sensitive ? 'done' : 'approve');
+  // A task the person does outside Dusk gets "Done" alongside any default; a yes/no ask gets "Approve" (or "Go ahead") without a concrete default.
+  if (canDo) presses.push('done');
+  else if (yesNo && !hasDefault) presses.push('approve');
   return {
     index,
     number: item.itemNumber ?? index + 1,
@@ -298,7 +304,7 @@ export function choiceLabel(choice: DecisionChoice, row: Pick<RowModel, 'hasDefa
   // Beside "Approve default" a bare "Approve" could be read as the same thing.
   if (choice === 'approve') return row.own ? 'Go ahead' : 'Approve';
   if (choice === 'override') return row.hasDefault || (row.own && !row.requiresAnswer) ? 'Something else' : 'Answer';
-  return { done: 'I did it', hold: 'Not now', offered: 'Answer' }[choice];
+  return { done: 'Done', hold: 'Not now', offered: 'Answer' }[choice];
 }
 
 /** What the person told the agent, on the line of an answered item. */

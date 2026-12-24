@@ -33,8 +33,9 @@ The web app SHALL take the name of a card's kind, who asks, the name of its link
 - **THEN** one button takes the default, and it sends at once
 
 #### Scenario: Sign-in an agent needs
-- **WHEN** an agent asks the person to sign in somewhere
-- **THEN** the card offers "I did it", "Answer" and "Not now", and nothing to approve
+- **WHEN** an agent asks the person to sign in somewhere or do a task outside Dusk
+- **THEN** the card offers "Done", "Answer" and "Not now", and nothing to approve
+- **AND** with a default it offers "Approve default", "Done", "Something else" and "Not now"
 
 #### Scenario: Item from GitHub
 - **WHEN** a card comes from a linked GitHub account
