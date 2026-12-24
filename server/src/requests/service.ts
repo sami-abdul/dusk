@@ -24,6 +24,9 @@ const LISTED_MS = 3 * 60_000;
 /** News of a thread at work can come many times a second. */
 const LOOK_EVERY_MS = 400;
 
+/** The IDs of the tasks on a card. */
+const idsOn = ({ metadata: { trackerItemIds: ids } }: InboxCard): string[] => (Array.isArray(ids) ? ids.map(String) : []);
+
 export interface RequestDeps {
   store: Store;
   config: Pick<RuntimeConfig, 't3EnvironmentId'>;
@@ -42,6 +45,10 @@ export interface RequestDeps {
   readsHistory: () => boolean;
   /** Reads a tool again, by the name of its health check. */
   checkAgain: (checkId: string) => Promise<void>;
+  /** A stored card as a page gets it. */
+  asShown: (card: InboxCard) => InboxCard;
+  /** Says that what the pages show has changed. */
+  announce: () => void;
 }
 
 export class CardRequests {
@@ -58,10 +65,8 @@ export class CardRequests {
 
   /** The tasks on a card, in the order of the app: those that the person saw, or else all but those of a hidden group. */
   tasksOn(card: InboxCard, seen?: readonly string[]): TrackerItem[] {
-    const ids = card.metadata.trackerItemIds;
-    if (!Array.isArray(ids)) return [];
     const hidden = this.deps.hiddenGroups();
-    const shown = new Set(ids.map(String).filter((id) => (seen ? seen.includes(id) : !isHidden({ groupId: card.taskGroups?.[id] }, hidden))));
+    const shown = new Set(idsOn(card).filter((id) => (seen ? seen.includes(id) : !isHidden({ groupId: card.taskGroups?.[id] }, hidden))));
     return this.deps.store.listTrackerItems().filter(({ id }) => shown.has(id));
   }
 
@@ -91,12 +96,16 @@ export class CardRequests {
     return Boolean(machine && machine.projects.find((project) => project.id === id)?.repository);
   }
 
-  /** What the agent gets of later words, with the tasks when some have come to the card since, and all that it knows then. */
-  more(request: KeptRequest, card: InboxCard, words: string, seen?: readonly string[]): { text: string; told: readonly string[] } {
+  /** What the agent gets of later words, with the tasks when some have come to the card since. */
+  more({ told }: KeptRequest, card: InboxCard, words: string, seen?: readonly string[]): string {
     const tasks = this.tasksOn(card, seen);
-    const known = new Set(request.told);
-    return tasks.some(({ id }) => !known.has(id))
-      ? { text: moreWords(words, card, tasks), told: [...new Set([...request.told, ...tasks.map(({ id }) => id)])] } : { text: words, told: request.told };
+    return tasks.some(({ id }) => !told.includes(id)) ? moreWords(words, card, tasks) : words;
+  }
+
+  /** Notes that T3 has words for the agent of a card, which went out with these tasks. */
+  heard(card: InboxCard, seen?: readonly string[]): void {
+    const request = this.kept.of(card.id);
+    if (request) this.kept.tell(card.id, [...new Set([...request.told, ...this.tasksOn(card, seen).map(({ id }) => id)])]);
   }
 
   /**
@@ -143,9 +152,12 @@ export class CardRequests {
       const request = kept.get(card.id);
       const now = request && this.deps.machines.startedThread(request.environmentId, request.threadId);
       if (!request || !now || this.whereabouts(request, now) === 'gone') return card.status === 'open' ? { ...card, start: place(card) } : card;
-      const asks = card.status === 'open' ? this.asksOf(request, state.cards) : [];
+      if (card.status !== 'open') return this.joined(card, request, now, undefined, state);
+      const asks = this.asksOf(request, state.cards);
       for (const ask of asks) folded.add(ask.id);
-      return this.joined(card, request, now, asks[0], state);
+      // The list leaves out an ask when its thread is in a hidden group or snoozed in T3. Here it stands all the same,
+      // or this card would take no words and not say why.
+      return this.joined(card, request, now, asks[0] ?? this.asksOf(request).map(this.deps.asShown)[0], state);
     });
     if (!folded.size) return { ...state, cards: joined };
     const cards = joined.filter(({ id }) => !folded.has(id));
@@ -175,7 +187,6 @@ export class CardRequests {
     return {
       ...card, ...now.machine, threadId: listed?.threadId ?? key, threadTitle: now.title ?? listed?.title ?? project, threadLink,
       metadata: { ...card.metadata, ...(!isHere && { environment: { ...now.machine, threadId, signIn: false } }) },
-      askMessageId: ask?.askMessageId ?? null,
       request: { words, askedAt, press, messageId, machine: now.machine.environmentName || machine, project, state: stands, ...(ask && { ask }) },
     };
   }
@@ -208,10 +219,12 @@ export class CardRequests {
 
   /**
    * Notes which agents started, and reads the tools of a card again once a run is over, as the agent changed what they
-   * say. A request that is under way goes to the next day's card.
+   * say. A request that is under way goes to the next day's card with its tasks.
    */
   look(): void {
-    const { store, machines } = this.deps;
+    const { store, machines, checkAgain, announce } = this.deps;
+    const toRead = new Set<string>();
+    let hasMoved = false;
     for (const request of [...this.kept.all().values()]) {
       const now = machines.startedThread(request.environmentId, request.threadId);
       if (!now || this.whereabouts(request, now) !== 'there') continue;
@@ -220,20 +233,25 @@ export class CardRequests {
       this.runs.set(request.threadId, stands);
       const card = store.getCardById(request.cardId);
       if (!card) continue;
-      if (stands !== before && (before?.startsWith('works') || now.run === 'over' || now.run === 'failed')) {
-        for (const id of this.toolsOf(card)) void this.deps.checkAgain(id).catch((err) => console.warn('[requests] Could not read a tool again:', err));
-      }
+      // After a restart every run looks new. One that is over says nothing about a card that closed since.
+      const isOver = before?.startsWith('works') || ((now.run === 'over' || now.run === 'failed') && (card.status === 'open' || card.status === 'snoozed'));
+      if (stands !== before && isOver) for (const id of this.toolsOf(card)) toRead.add(id);
       const underWay = now.run === 'works' || this.asksOf(request).length > 0;
       if (card.kind !== 'tracker_triage' || card.status !== 'done' || !underWay) continue;
-      const next = store.listCards('open').find((one) => one.kind === 'tracker_triage' && one.sourceRef === card.sourceRef && !this.kept.of(one.id));
-      if (next) this.kept.move(card.id, next.id);
+      const next = store.listCards('open').find((one) => one.kind === 'tracker_triage' && one.sourceRef === card.sourceRef && !this.kept.of(one.id) &&
+        idsOn(one).some((id) => request.told.includes(id)));
+      if (!next) continue;
+      this.kept.move(card.id, next.id);
+      hasMoved = true;
     }
+    for (const id of toRead) void checkAgain(id).catch((err) => console.warn('[requests] Could not read a tool again:', err));
+    if (hasMoved) announce();
   }
 
   /** The tools that say what became of a card, by their health checks. */
   private toolsOf(card: InboxCard): string[] {
     if (card.kind !== 'tracker_triage') return typeof card.metadata.linkedConnectorId === 'string' ? [`linked:${card.metadata.linkedConnectorId}`] : [];
-    const ids = Array.isArray(card.metadata.trackerItemIds) ? card.metadata.trackerItemIds.map(String) : [];
+    const ids = idsOn(card);
     return [...new Set(this.deps.store.listTrackerItems().filter(({ id }) => ids.includes(id)).map(({ source }) => `linked:${source}`))];
   }
 }

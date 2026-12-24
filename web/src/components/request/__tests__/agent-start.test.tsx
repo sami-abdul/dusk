@@ -27,9 +27,9 @@ let kept: Map<string, string>;
 let now: AgentStartChoice | null;
 let draw: (next: { card?: InboxCard; snapshot?: DashboardSnapshot; typed?: boolean; files?: boolean }) => Promise<void>;
 /** Opens the box of a card. `draw` puts later news into it, or what the person did. */
-async function open(card = dueCard(), snapshot = snapshotOf([card], { cardPlans }), files = false) {
+async function open(card = dueCard(), snapshot = snapshotOf([card], { cardPlans }), files = false, typed = files) {
   await mount(() => {
-    const [shown, show] = useState({ card, snapshot, typed: files, files });
+    const [shown, show] = useState({ card, snapshot, typed, files });
     draw = (next) => act(async () => show((before) => ({ ...before, ...next })));
     now = useAgentStart(shown.card, shown.snapshot, shown);
     return null;
@@ -119,6 +119,11 @@ describe('The box of a card without a thread', () => {
     const news = dueCard({ start: { environmentId: 'studio', projectId: 'p-far' } });
     await draw({ typed: true });
     await draw({ card: news });
+    expect(now!.start).toMatchObject({ environmentId: 'laptop', projectId: 'p-shop' });
+    // Also after a look at another card, and with another plan.
+    await on((box) => box.pickPlan(pick('codex', 'gpt', 'high')));
+    await unmountAll();
+    await open(news, snapshotOf([news], { cardPlans }), false, true);
     expect(now!.start).toMatchObject({ environmentId: 'laptop', projectId: 'p-shop' });
     await draw({ typed: false });
     expect(now!.start).toMatchObject({ environmentId: 'studio', projectId: 'p-far' });

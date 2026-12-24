@@ -467,6 +467,12 @@ export class SyncEngine {
     return this.push.notifyForCard(card);
   }
 
+  /** A stored card as a page gets it. It says which items the decide endpoint treats as sensitive, by the same rule. */
+  asShown(card: InboxCard): InboxCard {
+    const shown = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));
+    return shown.items.length === 0 ? shown : { ...shown, items: shown.items.map((item) => ({ ...item, sensitive: isDecisionItemSensitive(item) })) };
+  }
+
   /** Says that what the app shows may have changed. Nothing is built here: nobody may be looking. */
   announce(): void {
     for (const fn of this.listeners) {
@@ -2460,19 +2466,7 @@ export class SyncEngine {
     const allRules = this.store.listRules();
     const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds), hidden).flatMap((card) =>
       card.kind === 'tracker_triage' ? dueCardForView(card, tasks, hidden, allRules) ?? [] : card);
-    // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
-    const cards = shownCards.map((card) => {
-      const hydrated = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));
-      return hydrated.items.length === 0
-        ? hydrated
-        : {
-            ...hydrated,
-            items: hydrated.items.map((item) => ({
-              ...item,
-              sensitive: isDecisionItemSensitive(item),
-            })),
-          };
-    });
+    const cards = shownCards.map((card) => this.asShown(card));
     const workstreams = outsideHidden(this.store.listWorkstreams(), hidden);
     // The page starts a new thread in one of these, and only T3's history reader can check a project for
     // that. So the ones kept from a time with the reader are not sent without it.

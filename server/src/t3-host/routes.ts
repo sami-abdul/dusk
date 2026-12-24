@@ -1339,6 +1339,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       return project ? { machine: hosts.get(environmentId)!.host.name, project } : null;
     },
     startedThread: (environmentId: string, thread: string) => aggregate.startedThread(environmentId, thread),
+    asShown: (card: InboxCard) => aggregate.asShown(card),
     /**
      * Sends more words to a thread that this app started, under IDs of ours, whatever the thread waits on. A settled one
      * opens again. It fails with an `UnknownOutcome` when they may have arrived. After any other error nothing went out.

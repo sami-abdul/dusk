@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { InboxCard } from '@dusk/shared/types';
+import type { InboxCard, T3Project } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CardRequests } from '../requests/service.js';
+import type { StartedThread } from '../t3-host/aggregator.js';
 import { startIds } from '../t3-host/reply-ids.js';
 import { accountsBench, type AccountsBench } from './fakes/bench.js';
 import { make, slackTs } from './fakes/services.js';
@@ -231,10 +232,36 @@ describe('What the agent of a card asks', () => {
     const { counts } = bench.sync.buildSnapshot();
     expect(cards()).toHaveLength(1);
     expect(counts.needsYou).toBe(1);
-    const { request, askMessageId } = card();
-    expect(request?.ask).toMatchObject({ status: 'open', kind: 'decision', askMessageId, items: [{ ask: expect.stringContaining('Pick a colour') }] });
+    const { request } = card();
+    expect(request?.ask).toMatchObject({ status: 'open', kind: 'decision', items: [{ ask: expect.stringContaining('Pick a colour') }] });
     // It has a card of its own in the store, whose buttons work.
     expect(bench.store.getCardById(request!.ask!.id)).toMatchObject({ status: 'open' });
+  });
+
+  it('leaves the buttons of that card working', async () => {
+    await asks();
+    await stands('asks');
+    /** As the page sends it: the card as the person saw it. */
+    const seen = () => { const { status, updatedAt, askMessageId } = card(); return { status, updatedAt, askMessageId }; };
+    const url = `/api/cards/${card().id}`;
+    const { status: expectedStatus, updatedAt: expectedUpdatedAt, askMessageId: expectedAskMessageId } = seen();
+    expect(await ask('POST', `${url}/priority`, { priority: 'high', remember: false, expectedStatus, expectedUpdatedAt, expectedAskMessageId })).toMatchObject({ status: 200 });
+    const { id } = card();
+    expect(await ask('POST', '/api/cards/batch-status', { ids: [id], status: 'snoozed', snoozedUntil: '2999-01-01T00:00:00.000Z', expectedCardStates: { [id]: seen() } }))
+      .toMatchObject({ status: 200 });
+    expect(bench.store.getCardById(id)?.status).toBe('snoozed');
+  });
+
+  it('stands there also when T3 snoozed the thread, so the list has no card for it', async () => {
+    const studio = await asks('I look at them now.');
+    await stands('answered');
+    const updatedAt = '2026-01-02T00:00:00.000Z';
+    studio.update(SHELL, { kind: 'thread.updated', thread: { ...row, id: studio.state.started[0].threadId, title: ORDER, latestRunId: 'next-run', updatedAt,
+      snoozedUntil: '2999-01-01T00:00:00.000Z', latestVisibleMessage: { id: 'next-ask', role: 'assistant', updatedAt, text: 'NEEDS YOU\nNeeds operator: Pick a size\nDefault: wait' } } });
+    await vi.waitFor(() => expect(card().request).toMatchObject({ state: 'asks', ask: { askMessageId: 'next-ask', metadata: { environment: { environmentName: 'Studio' } } } }), PATIENT);
+    expect(cards()).toHaveLength(1);
+    expect((await send('Large.')).status).toBe(200);
+    expect(said(studio)).toEqual(['Large.']);
   });
 
   it('is answered with words on the card, once', async () => {
@@ -398,6 +425,45 @@ describe('A card with an agent', () => {
     expect(said(studio)).toEqual(['How far are you?']);
   });
 
+  it('hears once of a task that came to the card, also when T3 has the words and its answer got lost', async () => {
+    const studio = await machine('studio');
+    await dusk([studio]);
+    await send();
+    await stands('working');
+    bench.services.linear.mine.push(make.linearIssue(3));
+    await bench.tick();
+    await vi.waitFor(() => expect(card().metadata.trackerItemIds).toHaveLength(3), PATIENT);
+    const press = randomUUID();
+    const on = card();
+    studio.state.loses = 'answer';
+    expect(await send('That one too.', { press, on })).toMatchObject({ mayHaveArrived: true });
+    await online(studio);
+    expect((await send('That one too.', { press, on })).status).toBe(200);
+    expect((await send('Thanks.')).status).toBe(200);
+    expect(said(studio)).toEqual([expect.stringMatching(/^That one too\.\n\n---\n[^]*NOR-3/), 'Thanks.']);
+  });
+
+  it('has its tools read again when the agent stops, and after a restart no more once the card is closed', async () => {
+    await dusk([]);
+    const { store } = bench;
+    const { id: cardId } = card();
+    const now = { machine: {}, title: 'Tasks', there: true, run: 'over', runId: 'run-1' } as unknown as StartedThread;
+    const read: string[] = [];
+    /** Dusk as it starts, with its first look at what became of the agents. */
+    const starts = () => {
+      const requests = new CardRequests({ store, config: { t3EnvironmentId: 'laptop' }, hiddenGroups: () => new Set(), threadsFor: () => [], plansFor: () => ({}),
+        readsHistory: () => false, checkAgain: async (id) => void read.push(id), asShown: (one) => one, announce: () => {},
+        machines: { starters: () => [], startsIn: () => ({ machine: 'Laptop', project: { id: 'project-1', title: 'website' } as T3Project }), startedThread: () => now, workLists: () => [] } });
+      requests.kept.keep(requests.kept.of(cardId) ?? requests.begin(store.getCardById(cardId)!, 'press', { words: ORDER, all: ORDER }, { environmentId: 'laptop', projectId: 'project-1' })!);
+      requests.look();
+      requests.look();
+      return read.splice(0);
+    };
+    expect(starts()).toEqual(['linked:linear']);
+    store.updateCardStatus(cardId, 'done');
+    expect(starts()).toEqual([]);
+  });
+
   it('that works past midnight goes on with the card of the next day', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 23, 23, 40) });
     const studio = await machine('studio');
@@ -407,8 +473,11 @@ describe('A card with an agent', () => {
     await stands('working');
     const before = card();
     vi.setSystemTime(new Date(2026, 11, 24, 0, 20));
+    /** Whether the newest state that a page was told of has the agent on the card. */
+    let isTold = false;
+    cleanup.push(bench.sync.subscribe(() => { isTold = card()?.id !== before.id && card()?.request?.words === ORDER; }));
     await bench.tick();
-    await vi.waitFor(() => expect(card()).toMatchObject({ request: { words: ORDER } }), PATIENT);
+    await vi.waitFor(() => expect(isTold).toBe(true), PATIENT);
     expect(card().id).not.toBe(before.id);
     expect(bench.store.getCardById(before.id)?.status).toBe('done');
     // A page that was open since then tries the same press again.
@@ -420,7 +489,7 @@ describe('A card with an agent', () => {
     await dusk([]);
     const { store } = bench;
     const requests = new CardRequests({ store, config: { t3EnvironmentId: 'laptop' }, hiddenGroups: () => new Set(['home']), threadsFor: () => [],
-      plansFor: () => ({}), readsHistory: () => false, checkAgain: async () => {}, machines: { starters: () => [], startsIn: () => null, startedThread: () => null, workLists: () => [] } });
+      plansFor: () => ({}), readsHistory: () => false, checkAgain: async () => {}, asShown: (one) => one, announce: () => {}, machines: { starters: () => [], startsIn: () => null, startedThread: () => null, workLists: () => [] } });
     const ids = ['linear:linear-issue-1', 'linear:linear-issue-2'];
     const one = { ...store.getCardById(card().id)!, taskGroups: { [ids[0]]: 'northwind', [ids[1]]: 'home' } };
     expect(requests.tasksOn(one).map(({ id }) => id)).toEqual([ids[0]]);

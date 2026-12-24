@@ -2566,7 +2566,10 @@ export async function createApp(opts?: {
     const attempt: Attempt = { kind: 'reply', cardId: card.id, clientRequestId: press, messageId: ids.messageId, looked: body.confirmNotDelivered };
     const earlier = await earlierTry(req, reply, attempt);
     if (earlier === 'answered') return reply;
-    if (earlier && earlier.state !== 'absent') return alreadySent(attempt, earlier.sent, message);
+    if (earlier && earlier.state !== 'absent') {
+      cardRequests.heard(card, tasks);
+      return alreadySent(attempt, earlier.sent, message);
+    }
     if (card.status !== 'open') return refuse('This card is no longer open');
     if (isMessageCard(card)) return refuse('Nothing was sent. This is somebody\'s message, and you answer it in Comms.');
 
@@ -2584,12 +2587,12 @@ export async function createApp(opts?: {
       }
       // What it asks has a card of its own here, and the page sends an answer to that one.
       if (cardRequests.asksOf(request).length) return refuse('The agent asked something meanwhile. Look at it, then send again.');
-      const { text, told } = cardRequests.more(request, card, all, tasks);
+      const text = cardRequests.more(request, card, all, tasks);
       const threadId = cardRequests.keyOf(request);
       const done = await sendNamed(req, reply, { card: { ...card, threadId }, attempt, ids, earlier, words: text, openAsk: null },
         () => environments.tell(request.environmentId, request.threadId, text, ids));
       if (!done) return reply;
-      cardRequests.kept.tell(card.id, told);
+      cardRequests.heard(card, tasks);
       store.recordAudit({ action: 't3_reply', targetType: 'card', targetId: card.id, summary: sentFrom.reply(card), detail: message.slice(0, 240) });
       sync.emitTimelineUpdated({ threadIds: [threadId], dbChanged: true, updatedAt: new Date().toISOString() });
       return sent(done.messageId);
@@ -3971,6 +3974,8 @@ export async function createApp(opts?: {
     plansFor: tidyingPlans,
     readsHistory: () => localHistoryState(config) === 'readable',
     checkAgain: (checkId) => sync.checkAgain(checkId),
+    asShown: (card) => environments.asShown(sync.asShown(card)),
+    announce: () => sync.announce(),
   });
   sync.withRequests = (state) => cardRequests.show(state);
   sync.subscribe(() => cardRequests.noticed());

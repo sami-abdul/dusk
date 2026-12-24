@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { takesRequest } from '@dusk/shared/card-requests';
 import { resolveWorkstreamEffort } from '@/components/composer/ModelEffortPicker';
 import type { SendProblem } from '@/components/composer/useCardReply';
@@ -12,6 +12,8 @@ import type { DashboardSnapshot, InboxCard, PlanChoice, T3Project } from '@/lib/
 interface Picked {
   target?: Target;
   plan?: ModelEffortSelection | null;
+  /** The place that stood there when they began to type. */
+  held?: Target;
 }
 
 const KEY = 'ci.start.';
@@ -77,7 +79,7 @@ export function useAgentStart(card: InboxCard, snapshot: DashboardSnapshot, { ty
   const free = card.status === 'open' && takesRequest(card);
   const [picked, setPicked] = useState(() => readPicked(card.id));
   const pick = (next: Picked) => {
-    keepPicked(card.id, next);
+    keepPicked(card.id, { ...next, held: held.current });
     setPicked(next);
   };
 
@@ -87,9 +89,15 @@ export function useAgentStart(card: InboxCard, snapshot: DashboardSnapshot, { ty
     () => (free ? overConnection(listed.current = startPlaces({ projects, t3, contextVisibility }, listed.current)) : []),
     [free, projects, t3, contextVisibility]
   );
-  // The place on the screen stays with the words typed for it, whatever the server suggests meanwhile.
-  const held = useRef<Target>({ machineId: '', projectId: '' });
-  if (!typed || !held.current.projectId) held.current = { machineId: card.start?.environmentId ?? '', projectId: card.start?.projectId ?? '' };
+  // The place on the screen stays with the words typed for it, whatever the server suggests meanwhile, also when the
+  // person looks at another card in between.
+  const held = useRef(picked.held);
+  if (!typed || !held.current?.projectId) held.current = { machineId: card.start?.environmentId ?? '', projectId: card.start?.projectId ?? '' };
+  const { machineId, projectId } = held.current;
+  useEffect(() => {
+    const now = readPicked(card.id);
+    if (free && (typed || now.held)) keepPicked(card.id, { ...now, held: typed ? { machineId, projectId } : undefined });
+  }, [card.id, free, typed, machineId, projectId]);
   const target = picked.target ?? held.current;
   const place = places.find(({ id }) => id === target.machineId) ?? null;
   const project = place?.projects.find(({ id }) => id === target.projectId) ?? null;
