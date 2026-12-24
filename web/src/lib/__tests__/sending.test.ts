@@ -306,6 +306,28 @@ describe('a message from the Inbox', () => {
     expect(page.outgoing()).toEqual([]);
   });
 
+  it('counts that look for one try, until T3 may have it again', async () => {
+    const unsure = () => refused('Check the thread first.', 409, { mayHaveArrived: true });
+    const notNow = () => refused('T3 is not running.', 503, { repeat: true });
+    answers = [unsure, notNow, () => 'silence', unsure];
+    const page = await openWindow();
+    const id = write(page, 'Red');
+    await pass();
+    page.sendAgain(id);
+    await pass(67_000);
+    expect(requests.map(({ confirmNotDelivered }) => confirmNotDelivered)).toEqual([undefined, true, true, undefined]);
+    expect(page.outgoing()).toMatchObject([{ stopped: true, mayHaveArrived: true }]);
+    // The same when nobody heard what became of the try, because its window went away.
+    answers = [() => 'silence', unsure];
+    page.sendAgain(id);
+    await pass();
+    vi.stubGlobal('navigator', { onLine: true, locks: lockManager() });
+    listeners.clear();
+    await openWindow();
+    await pass(250);
+    expect(requests.slice(4).map(({ confirmNotDelivered }) => confirmNotDelivered)).toEqual([true, undefined]);
+  });
+
   it('about a draft that something came after waits for the person, and then names what they saw', async () => {
     const asks = (messageId: string) => () => refused('Something happened in this thread after this draft. Nothing was sent to T3.', 409, {
       code: LATER_ACTIVITY_CODE, laterActivity: { reason: 'user', messageId, excerpt: 'Any news?', at: null },

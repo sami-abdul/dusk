@@ -213,9 +213,9 @@ describe('answers on their way', () => {
     expect(pane.decision.pending.map(({ index }) => index)).toEqual([2]);
   });
 
-  it('are open again once their message stopped', () => {
+  it('are open again once their message stopped, or waits for one that did', () => {
     const message = (more: Partial<Outgoing>) => ({
-      id: 'm', cardId: 'card-1', ask: askOf(linked()), request: { to: 'decide', options: { decisions: [{ index: 1, choice: 'approve' }] } }, ...more,
+      id: 'm', cardId: 'card-1', ask: askOf(linked()), at: 2, request: { to: 'decide', options: { decisions: [{ index: 1, choice: 'approve' }] } }, ...more,
     }) as unknown as Outgoing;
     const revisions = { 0: '2026-12-20T02:00:00.000Z' };
     const before = linked({ metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 0: { choice: 'hold', text: '', answeredAt: revisions[0] } }, revisions } } });
@@ -225,6 +225,7 @@ describe('answers on their way', () => {
       items: { 0: { choice: 'hold', text: '', answeredAt: revisions[0] }, 1: { choice: 'approve', text: '', answeredAt: '', onItsWay: true } },
     });
     expect(withAnswersOnTheirWay(before, [message({ stopped: true }), message({ cardId: 'card-2' })])).toBe(before);
+    expect(withAnswersOnTheirWay(before, [message({ at: 1, stopped: true }), message({})])).toBe(before);
     expect(answered(withAnswersOnTheirWay(before, [message({ ask: 'ask-0/other' })]))).toMatchObject({ items: { 0: { choice: 'hold' } }, revisions });
   });
 });
@@ -367,23 +368,26 @@ it('lets the person decide about what an earlier version of the page had not sen
     id, createdAt: '2026-12-20T02:00:00.000Z', delivery, timedOut: false, outgoingText: 'As the agent gets it',
     payload: { expectedAskMessageId: 'ask-1', lane: null, attachments: [], text: '', itemNumbers: [4, 5, 6], clientRequestId: id, ...more },
   });
+  const choice = (index: number, expectedAsk: string, more: object) => ({ index, expectedAsk, expectedContext: '', expectedPriorAnsweredAt: null, ...more });
   kept.set('command-inbox:outbox:v1', JSON.stringify({ pausedCards: [], itemsByCard: { 'card-1': [
     old('opt-1', 'sending', { kind: 'reply', text: 'Red' }),
     // Entries that cannot be read keep none of the others back.
     null, { id: 'opt-3' },
-    old('opt-2', 'queued', { kind: 'decide', text: 'Thanks', decisions: [{ index: 1, choice: 'override', overrideText: 'Friday' }] }),
+    old('opt-2', 'queued', { kind: 'decide', text: 'Thanks', decisions: [choice(1, 'What day?', { choice: 'override', overrideText: 'Friday' })] }),
+    old('opt-4', 'sending', { kind: 'decide', decisions: [choice(0, 'Red or blue?', { choice: 'default', expectedDefaultAction: 'Blue' })] }),
   ], 'card-2': null } }));
   startSending(() => undefined)();
   expect(outgoing()).toMatchObject([
     { id: 'opt-1', cardId: 'card-1', stopped: true, mayHaveArrived: true, reason: 'Dusk was updated before T3 confirmed it.' },
     { id: 'opt-2', cardId: 'card-1', stopped: true, mayHaveArrived: false, reason: 'Dusk was updated before it went out.' },
+    { id: 'opt-4', cardId: 'card-1', stopped: true, mayHaveArrived: true },
   ]);
   expect(outgoing()[1].at).toBeGreaterThan(outgoing()[0].at);
   expect(kept.has('command-inbox:outbox:v1')).toBe(false);
-  await show(here());
-  // Nobody can tell which words of the card the choice was for, so it comes back as text.
+  await show(here({ items }));
   await edit(outgoing()[0]);
-  expect([outgoing(), box()]).toEqual([[], { note: 'Red\n\n5. Friday\nThanks', choices: [], askChanged: 'reply' }]);
+  // A question that has other words now gets its answer back as text.
+  expect([outgoing(), box()]).toEqual([[], { note: 'Red\n\n5. Friday\nThanks', choices: [[0, 'default', '']], askChanged: 'again' }]);
 });
 
 describe('A card in the list', () => {

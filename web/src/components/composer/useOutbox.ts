@@ -16,7 +16,7 @@ import type { DecisionSelection, ExpectedReplyItem, ReplyAttachment } from '@/li
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { fileKey } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
-import { askOf, filesOf, putBack, send as keepMessage, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
+import { askOf, filesOf, isHeld, putBack, send as keepMessage, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
 import { useCanReach } from '@/lib/reach';
 import type { InboxCard } from '@/lib/types';
 import { FILES_ONLY_MESSAGE } from './reply-matching';
@@ -64,9 +64,13 @@ function withReopened(card: InboxCard, indices: readonly number[]): InboxCard {
   return { ...card, metadata: { ...card.metadata, answeredDecisions: { askMessageId: card.askMessageId ?? null, items, revisions } } };
 }
 
-/** Whether a message is for what the card asks now. A closed card has its text cut short, so there the ID alone says it. */
+/**
+ * Whether a message is for what the card asks now. A closed card has its text cut short, and a message of an earlier
+ * version names no words, so there the ID alone says it.
+ */
 const isForThisAsk = ({ ask, request }: Outgoing, card: InboxCard): boolean =>
-  request.options.expectedAskMessageId === (card.askMessageId ?? null) && (card.status !== 'open' || ask === askOf(card));
+  request.options.expectedAskMessageId === (card.askMessageId ?? null) &&
+  (card.status !== 'open' || ask.endsWith('/') || ask === askOf(card));
 
 /** The reply box with a message back in it, next to what stands there now. */
 export function withMessage(current: DecisionDraft, message: Outgoing, card: InboxCard): DecisionDraft {
@@ -97,11 +101,13 @@ export function withMessage(current: DecisionDraft, message: Outgoing, card: Inb
 }
 
 /**
- * The card with the answers that are on their way to it, so nobody gives them a second time. Words of the person's own
- * leave its questions open, because only the server tells whether they answer one or ask something back.
+ * The card with the answers that are on their way to it, so nobody gives them a second time. One that waits for the
+ * person is not. Words of the person's own leave its questions open, because only the server tells whether they answer
+ * one or ask something back.
  */
 export function withAnswersOnTheirWay(card: InboxCard, messages: readonly Outgoing[]): InboxCard {
-  const going = messages.filter(({ cardId, stopped }) => cardId === card.id && !stopped);
+  const mine = messages.filter(({ cardId }) => cardId === card.id);
+  const going = mine.filter((message) => !isHeld(message, mine));
   if (going.length === 0) return card;
   const ask = askOf(card);
   const items: Record<number, StoredAnswer> = readAnswered(card);

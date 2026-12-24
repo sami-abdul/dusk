@@ -62,6 +62,10 @@ A message SHALL get its ID when the person presses Send and SHALL keep it in T3.
 - **WHEN** this device has no connection to its own T3 for more than a minute and the `t3` command gives no answer
 - **THEN** the message, or the default, says that it may have arrived and to check the thread, and is sent again only when the person says so
 
+#### Scenario: No answer again after the person looked
+- **WHEN** the person sends such a message again, and T3 gives no answer once more
+- **THEN** the message stops again and says to check the thread, because the look counted for that try alone
+
 #### Scenario: One message stops in front of others
 - **WHEN** T3 refuses a message, and behind it wait one for the same ask and one for a newer ask of that card
 - **THEN** the one for the newer ask goes out, and the other says that it waits for the one above

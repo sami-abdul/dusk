@@ -7,7 +7,9 @@ import { RichContent } from '@/components/rich/RichContent';
 import { Button } from '@/components/ui/button';
 import { useMessageScroller } from '@/components/ui/message-scroller';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { askOf, isHeld, noteShown, putBack, sendAgain, take, underWay, useArrived, useOutgoing, type Arrived, type Outgoing } from '@/lib/outgoing';
+import {
+  askOf, isHeld, isUnstored, noteShown, putBack, sendAgain, take, underWay, useArrived, useOutgoing, type Arrived, type Outgoing,
+} from '@/lib/outgoing';
 import { unreachable, useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
 import type { InboxCard, ThreadMessageItem } from '@/lib/types';
@@ -175,6 +177,8 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
     // One that is held back itself keeps nobody waiting who answers another ask.
     const before = mine.findLast((one) => one.at < at && (one.ask === answers || !isHeld(one, mine)));
     const delivery = deliveryOf(message, before, now, online);
+    // The browser had no room for it, and most phones let a page go without a question.
+    if (isUnstored(id)) delivery.why = [delivery.why, 'Keep this page open until it is sent.'].filter(Boolean).join(' ');
     const off = delivery.busy;
     return (
       <Row key={id} id={id} at={at} text={text} delivery={delivery}>

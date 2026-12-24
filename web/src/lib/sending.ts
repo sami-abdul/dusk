@@ -2,7 +2,7 @@ import { api, ApiError, replyFailure, type CardDecideResult, type CardReplyResul
 import { cardToast } from './cardToast';
 import type { Source } from './environments-api';
 import { takeOverOldOutbox } from './old-outbox';
-import { change, LIMIT_MS, nextOf, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, type Outgoing } from './outgoing';
+import { change, LIMIT_MS, nextOf, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, unheard, type Outgoing } from './outgoing';
 import { canReach, subscribeReach } from './reach';
 import type { DashboardSnapshot, InboxCard } from './types';
 import { getRemainingDecisionItems } from './urgency';
@@ -75,7 +75,7 @@ async function tryNext(cardId: string, alone: boolean): Promise<void> {
   let message = nextOf(cardId);
   if (message?.since !== undefined && (alone || !underWay(message))) {
     // The window that made this try went away before an answer came.
-    message = change(message.id, (one) => ({ ...one, since: undefined, mayHaveArrived: true }));
+    message = change(message.id, unheard);
   }
   if (!message || message.since !== undefined || !onSnapshot || !canReach() || message.nextAt > Date.now()) return;
   const { id } = message;
@@ -92,6 +92,7 @@ async function tryNext(cardId: string, alone: boolean): Promise<void> {
       tries: one.tries + 1,
       nextAt: Date.now() + WAITS_MS[Math.min(one.tries, WAITS_MS.length - 1)],
       mayHaveArrived: one.mayHaveArrived || mayHaveArrived,
+      sentAnyway: one.sentAnyway && !mayHaveArrived,
       // Whoever is not let in is asked to sign in, and that says nothing of the message.
       ...(status !== 401 && { reason: error, stopped: !repeat, later: err instanceof ApiError ? err.laterActivity : undefined }),
     }));
