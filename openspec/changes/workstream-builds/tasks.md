@@ -26,6 +26,7 @@
 
 - [ ] 5.1 The bar in the list, and the builds in the panel, on a phone too
 - [ ] 5.2 The modules, open down to a thread
+- [ ] 5.3 A merge shows the progress and the stages of both workstreams before the server has answered
 
 ## 6. Modules
 

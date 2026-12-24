@@ -44,11 +44,15 @@ The module of a task SHALL be its topmost parent in the same workstream, else it
 - **THEN** the module of NW-131 is NW-100, and its number counts NW-131 and not NW-120 or NW-100
 
 ### Requirement: The Task Of A Build
-The task of a build SHALL be the one that T3 itself links to it, else the one whose key stands in the title or the branch of the pull request, else in those of its thread, else in those of the thread above. Only a key that the tracker knows SHALL count. Two accounts can use the same key, so a key SHALL count for the account that the build belongs to, and for none when nobody can tell which that is. What the person says SHALL win over all of these, SHALL hold at every later look, also when the task gets another key, and SHALL be taken back with Undo. A build SHALL say how its task is known.
+The task of a build SHALL be the first of these: the one whose key stands in the title or the branch of the pull request; the one that T3 links to its thread, when that is the only one; the one whose key stands in the title or the branch of its thread; and the same of the thread above. T3 links a task to a thread and never to a pull request, so a link SHALL NOT win over what the pull request says itself. Only a key that the tracker knows SHALL count. Two accounts can use the same key, so a key SHALL count for the account that the build belongs to, and for none when nobody can tell which that is. What the person says SHALL win over all of these, SHALL hold at every later look, also when the task gets another key, and SHALL be taken back with Undo. A build SHALL say how its task is known: by the tool when T3 links it too, by its name, or by the person.
 
 #### Scenario: Two keys
 - **WHEN** a pull request is called "NW-131: Return policy" and its thread is called "NW-90 clean-up"
 - **THEN** its task is NW-131, known by its name
+
+#### Scenario: One thread with several pull requests
+- **WHEN** T3 links NW-131 and NW-140 to a thread with five pull requests, and one of these names NW-140
+- **THEN** that one has the task NW-140, known by the tool, and T3's links give the other four none
 
 #### Scenario: Two clients with the same key
 - **WHEN** two connected Linear accounts each have a task ENG-12, and a message in the channel of one client names ENG-12
@@ -62,7 +66,7 @@ A run that begins or ends, a merge and a new ask SHALL be on an open panel withi
 - **THEN** the second time GitHub gets no question about any of them
 
 ### Requirement: What Is Away Changes No Number
-While a machine or a tool is away, its builds, tasks and messages SHALL stay as they were last known, with their dates, and no number SHALL change because of it. No thread of a machine that is away SHALL be shown as running.
+While a machine or a tool is away, its builds, tasks and messages SHALL stay as they were last known, with their dates, and no number SHALL change because of it. No thread of a machine that is away SHALL be shown as running. T3 leaves out threads that were put away, so what Dusk knew of a build that landed SHALL stay when its thread leaves T3's list.
 
 #### Scenario: A laptop that sleeps
 - **WHEN** the machine "Laptop" goes to sleep with three open builds
