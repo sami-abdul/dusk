@@ -450,6 +450,8 @@ export const api = {
     message: string,
     opts: {
       expectedAskMessageId: string | null;
+      /** The hash of the text a linked machine's card showed. */
+      expectedTextHash?: string;
       expectedQuestionsHash?: string | null;
       expectedItems?: ExpectedReplyItem[];
       expectedDraftId?: string | null;
@@ -476,6 +478,7 @@ export const api = {
         ...(opts.sendAnyway ? { sendAnyway: opts.sendAnyway } : {}),
         lane: opts.lane ?? null,
         expectedAskMessageId: opts.expectedAskMessageId,
+        expectedTextHash: opts.expectedTextHash,
         ...(opts.expectedQuestionsHash ? { expectedQuestionsHash: opts.expectedQuestionsHash } : {}),
         ...(opts.expectedItems && opts.expectedItems.length > 0
           ? { expectedItems: opts.expectedItems }
