@@ -3,10 +3,11 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
+import { setPersonTimeZone } from '../person-time.js';
 import { linkedSource } from '../t3-host/linked-source.js';
 import type { DashboardSnapshot, InboxCard } from '../types.js';
 import {
-  anotherMachine, at, cleanUp, database, DONE, dusk, FAILED, later, listed, NEEDS, ownHistory, pair, said,
+  anotherMachine, at, cleanup, cleanUp, database, DONE, dusk, FAILED, later, listed, NEEDS, ownHistory, pair, said,
   type Listed, type Machine, type Said,
 } from './fixtures/linked-machine.js';
 
@@ -279,6 +280,29 @@ describe('A card of a paired machine', () => {
     await d.close();
     const next = await dusk(t3, d.dbPath, contexts('Northwind'));
     expect((await next.board())['Northwind header']).toMatchObject({ id: before.id, workspace: 'northwind', status: 'open' });
+  });
+
+  it('is due by the clock where the person lives and follows them, as the card of an ask on this computer does', async () => {
+    const text = 'NEEDS YOU\nNeeds operator: Choose the header\nDefault: the plain one on 2027-06-01 at 18:00';
+    const history = ownHistory();
+    history.hold(...waiting('here', 'Here', text));
+    const t3 = await anotherMachine('laptop', 'Laptop');
+    t3.hold(...waiting('there', 'There', text));
+    const dbPath = database();
+    pair(dbPath, { lan: t3 });
+    const d = await dusk(null, dbPath, history.config);
+    cleanup.push(() => setPersonTimeZone(null));
+    await d.sync.syncNow();
+    await have(d, 'Here', 'There');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+    for (const [zone, due] of [['Europe/Berlin', '2027-06-01T16:00:00.000Z'], ['America/New_York', '2027-06-01T22:00:00.000Z']]) {
+      setPersonTimeZone(zone);
+      await check(d);
+      const { Here, There } = await d.board();
+      expect([Here.dueAt, There.dueAt], zone).toEqual([due, due]);
+      expect([Here.items[0].deadlineAt, There.items[0].deadlineAt], zone).toEqual([due, due]);
+    }
+    expect(d.alerts).toHaveLength(2);
   });
 });
 

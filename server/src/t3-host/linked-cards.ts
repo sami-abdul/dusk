@@ -4,6 +4,7 @@ import { asCollectedText, parseClosingBlock } from '../collectors/t3.js';
 import { draftFacts, draftNames } from '../collectors/thread-drafts.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
+import { personTimeZone } from '../person-time.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
@@ -65,7 +66,10 @@ export interface Filed {
 export class LinkedCards {
   /** Until when an ask is an old one, which never alerts, in milliseconds. A report that says FAILED has its own. */
   oldUntil = { asks: -Infinity, reports: -Infinity };
-  /** What decides the context and the thread name of a card besides its ask: this computer's T3 ID and the contexts. */
+  /**
+   * What a card says besides its ask: this computer's T3 ID and the contexts decide its thread and its
+   * context, and the person's zone when it is due.
+   */
   private places = '';
   /** Since when the history reader fails, in milliseconds, or null while it reads. */
   private failingSince: number | null = -Infinity;
@@ -101,16 +105,16 @@ export class LinkedCards {
 
   /**
    * Looks at the cards themselves. One that a person opened again though its ask is closed closes again,
-   * since the agent no longer waits for it. After a start, and once the contexts changed, `file` words
-   * every open ask again. Once the history reader has failed for a while, `file` does so for this
-   * computer: the cards that reader filed become the link's, over which a person can still answer them.
-   * Returns whether a card changed.
+   * since the agent no longer waits for it. After a start, and once the contexts or the person's zone
+   * changed, `file` words every open ask again. Once the history reader has failed for a while, `file`
+   * does so for this computer: the cards that reader filed become the link's, over which a person can
+   * still answer them. Returns whether a card changed.
    */
   check(): boolean {
     const failing = localHistoryState(this.config) === 'unreadable';
     this.failingSince = failing ? this.failingSince ?? Date.now() : null;
     const takesOver = this.failingSince !== null && Date.now() - this.failingSince >= READER_BOUNDS.handOverMs;
-    const places = JSON.stringify([this.config.t3EnvironmentId, this.config.workspaces]);
+    const places = JSON.stringify([this.config.t3EnvironmentId, this.config.workspaces, personTimeZone()]);
     if (places !== this.places) this.asks.refile();
     else if (takesOver && !this.tookOver) this.asks.refile(this.config.t3EnvironmentId);
     this.places = places;

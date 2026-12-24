@@ -26,9 +26,11 @@ The cause is the same each time. Every kind of card went through the parts made 
 
 ## Impact
 
-- `server/src/collectors/t3.ts`, `server/src/person-time.ts`: deadlines, zones, the agent's reason to wait, questions put off.
+- `server/src/collectors/deadlines.ts`, `server/src/collectors/t3.ts`, `server/src/person-time.ts`, `server/src/onboarding/quiet-hours.ts`, `server/src/t3-host/linked-cards.ts`: deadlines, zones, the agent's reason to wait, questions put off.
+- `packages/shared/src/decision-policy.ts`, `packages/shared/src/types.ts`, `packages/shared/src/schemas.ts`: the reason to wait, stored with an item.
 - `server/src/services/automation.ts`, `server/src/collectors/health.ts`, `packages/shared/src/sorting.ts`: the words of alerts and of the red bar.
 - `server/src/services/preferences.ts`, `server/src/index.ts`, `server/src/db.ts`, `server/src/services/decisions.ts`: rules, Reopen, closed cards, edited drafts.
 - `web/src/components/inbox/`, `web/src/components/decision/`, `web/src/components/chat/`, `web/src/components/rich/`, `web/src/components/composer/ModelEffortPicker.tsx`, `web/src/lib/card-kinds.ts`.
 - Two optional fields on stored cards, so an older page and an older database keep working.
+- Tests: `server/src/__tests__/deadline-reading.test.ts`, `reason-to-wait.test.ts` and `person-day.test.ts`, the tests whose times were Pakistan's, and `scripts/e2e-smoke.mjs`.
 - Out of scope: the list, notices and keys (`inbox-list-and-notices`), the reply box and its queue (`inbox-reply-followups`), and questions and approvals from T3 and cards of other machines (`one-kind-of-card`), which use the same table.
