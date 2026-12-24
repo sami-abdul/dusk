@@ -88,9 +88,10 @@ function matches(masked: string, candidate: string): boolean {
   });
 }
 
-function linksIn(text: string): string[] {
-  return (text.match(HTTPS_LINK) ?? []).map((url) => url.replace(/[.,;:!]+$/, ''));
-}
+/** A link in a sentence, without the marks that end the sentence. */
+const withoutEndMarks = (link: string) => link.replace(/(?<![.,;:!])[.,;:!]+$/, '');
+
+const linksIn = (text: string): string[] => (text.match(HTTPS_LINK) ?? []).map(withoutEndMarks);
 
 /** One bounded read for all masked URLs on this page. Never return a raw CLI message or error. Calls `missing` when T3 could not be asked. */
 export async function restoreThreadLinks(
@@ -136,7 +137,7 @@ export async function restoreThreadLinks(
   }
   return texts.map((text, index) => text.replace(HTTPS_LINK, (raw) => {
     if (!raw.includes(MASK) || raw.length > 8192) return raw;
-    const url = raw.replace(/[.,;:!]+$/, '');
+    const url = withoutEndMarks(raw);
     const runId = runIds[index];
     const found = [...candidates.keys()].filter((candidate) =>
       (!runId || candidates.get(candidate)?.has(runId)) && matches(url, candidate)
