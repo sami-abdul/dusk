@@ -202,12 +202,12 @@ export interface LaterMessage {
  * message is not part of the thread any more, or no longer holds this draft. It asks when something came
  * later that might matter: a message from the user that this server did not write, a newer draft for the
  * same person and channel, or a DONE from the agent. It names the newest such message. Otherwise it sends.
- * `later` has each kind newest first.
+ * `source` has no text when its message could not be read. `later` has each kind newest first.
  */
-export function judgeDraft(draft: CheckedDraft, source: { text: string; live: boolean }, later: readonly LaterMessage[]): DraftCheck {
+export function judgeDraft(draft: CheckedDraft, source: { text: string | null; live: boolean }, later: readonly LaterMessage[]): DraftCheck {
   if (!source.live) return { verdict: 'refuse' };
   // The source must still hold this draft: T3 can edit a message in place.
-  if (!holdsDraft(source.text, draft)) return { verdict: 'refuse' };
+  if (source.text !== null && !holdsDraft(source.text, draft)) return { verdict: 'refuse' };
   const forThem = (d: { contact: string; channel: string }) => forSame(d, draft);
 
   const found: (DraftLaterActivity & { row: number })[] = [];

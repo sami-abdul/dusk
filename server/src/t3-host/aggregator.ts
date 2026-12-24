@@ -7,7 +7,7 @@ import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shar
 import {
   anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, inOrder, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
   notAnswers, noteHuman, noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
-  sameMomentBefore, stands, time, withoutAsides, LEFT_LIST, NOT_PENDING, RECOVERED,
+  sameMomentBefore, stands, takenBackBy, time, withoutAsides, LEFT_LIST, NOT_PENDING, RECOVERED,
   type AskContent, type AskInput, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
@@ -55,13 +55,6 @@ function noteRuns(state: Pick<Thread, 'runStarts' | 'row'>, runs: readonly { id?
   const earliest = [...state.runStarts].filter(([id]) => !kept.has(id))
     .sort(([, a], [, b]) => (time(a) === time(b) ? 0 : time(a) < time(b) ? -1 : 1));
   for (const [id] of earliest.slice(0, extra)) state.runStarts.delete(id);
-}
-
-/** Notes a run that a person took back in T3. T3 keeps its messages, which are no part of the thread any more. */
-function noteTakenBack({ takenBack }: Pick<Thread, 'takenBack'>, { id, status, userMessageId }: Run) {
-  if (status !== 'rolled_back') return;
-  takenBack.add(id);
-  if (userMessageId) takenBack.add(userMessageId);
 }
 
 const runList = (state: Thread): RunStart[] => [...state.runStarts].map(([id, startedAt]) => ({ id, startedAt }));
@@ -211,7 +204,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     }
     // When a run started does not change, so even a late read says it. Nor does a run come back once it was taken back.
     noteRuns(state, projection.runs);
-    for (const run of projection.runs) noteTakenBack(state, run);
+    for (const id of projection.runs.flatMap(takenBackBy)) state.takenBack.add(id);
     state.read = true;
     noteWindow(state.evidence, projection.messages);
     const { messages } = inOrder(projection.messages);
@@ -236,7 +229,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     noteRuns(state, [event.run]);
   } else {
     queue.delete(event.run.id);
-    noteTakenBack(state, event.run);
+    for (const id of takenBackBy(event.run)) state.takenBack.add(id);
     if (active.has(event.run.status) || row.activeRunId === event.run.id) {
       setRun(row, event.run);
       said.run = event.sequence ?? said.run;
@@ -734,21 +727,26 @@ export class EnvironmentAggregator {
       metadata: { ...card.metadata, environment: { ...source, ...info, signIn: false } } };
   }
 
-  /** Those threads of every machine that pass. Only those are put together, because a click waits for them. */
-  liveThreads(passes: (thread: { id: string; title: string }) => boolean): LiveThread[] {
+  /**
+   * Those threads of every machine that pass, `key` being what the drafts of a thread call it. Only those are
+   * put together, because a click waits for them.
+   */
+  liveThreads(passes: (thread: { key: string; title: string }) => boolean): LiveThread[] {
     const waiting = new Set(this.onList().map((card) => {
       const { environmentId, threadId } = linkedSource(card)!;
       return scoped(environmentId, threadId);
     }));
     return [...this.hosts.values()].filter(({ adapter }) => adapter.host.enabled).flatMap(({ adapter, threads }) => {
       const { environmentId, environmentName, stale } = tags(adapter);
-      return [...threads.values()].filter(({ row }) => passes(row)).map((state) => {
+      const isThisDevice = environmentId === this.config.t3EnvironmentId;
+      const key = (id: string) => (isThisDevice ? id : scoped(environmentId, id));
+      return [...threads.values()].filter(({ row }) => passes({ key: key(row.id), title: row.title })).map((state) => {
         const { row } = state;
         const threadId = scoped(environmentId, row.id);
         return {
           threadId, nativeThreadId: row.id, title: row.title, workspace: classifyWorkspace(this.config, row.title),
           status: statusOf(state, waiting.has(threadId)), threadLink: link(environmentId, row.id), lastActivityAt: row.updatedAt,
-          offline: stale ? environmentName : null, isThisDevice: environmentId === this.config.t3EnvironmentId,
+          offline: stale ? environmentName : null, isThisDevice,
         };
       });
     });

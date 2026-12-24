@@ -13,7 +13,7 @@ const THREAD_STATES: Record<Workstream['status'], string> = {
 };
 
 /** The live threads of the machines Dusk is paired with, this device among them, held in memory. */
-export type LiveThreads = (passes: (thread: { id: string; title: string }) => boolean) => LiveThread[];
+export type LiveThreads = (passes: (thread: { key: string; title: string }) => boolean) => LiveThread[];
 
 /** How to recognise one person where somebody else wrote their name. */
 export interface PersonNames {
@@ -101,7 +101,7 @@ export class LinkedWork {
     const { db } = this.store;
     const titles = this.titlesOf(workspace);
     const wrote = new Set(own.flatMap(({ threadId }) => threadId ?? []));
-    const live = this.liveThreads(({ id, title }) => wrote.has(id) || names.isIn(this.spell(title)));
+    const live = this.liveThreads(({ key, title }) => wrote.has(key) || names.isIn(this.spell(title)));
     const here = new Map(live.filter((thread) => thread.isThisDevice).map((thread) => [thread.nativeThreadId, thread]));
     const pulls: CommsLinkedWork[] = [];
     const threads: CommsLinkedWork[] = [];

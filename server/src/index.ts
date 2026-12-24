@@ -5,6 +5,7 @@ import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linke
 import { replyIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, UnknownOutcome } from './t3-host/types.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
+import type { ThreadRead } from './t3-host/thread-read.js';
 import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -768,13 +769,50 @@ export async function createApp(opts?: {
   type ThreadDraft = {
     /** Null for a card of an older version, which does not name its draft. */
     id: string | null; threadId: string; sourceMessageId: string | null; contact: string; channel: string; fullText: string;
+    createdAt: string;
   };
 
-  /** A draft an agent wrote in a thread of this device's T3, or null for any other conversation. */
+  /** A draft an agent wrote in a thread of T3, or null for any other conversation. */
   function threadDraft(item: CommsItem): ThreadDraft | null {
-    const { id, threadId, direction, sourceMessageId, contact, channel, fullText } = item;
+    const { id, threadId, direction, sourceMessageId, contact, channel, fullText, createdAt } = item;
     return threadId && direction === 'outbound_draft'
-      ? { id, threadId, sourceMessageId: sourceMessageId ?? null, contact, channel, fullText } : null;
+      ? { id, threadId, sourceMessageId: sourceMessageId ?? null, contact, channel, fullText, createdAt } : null;
+  }
+
+  type ThreadRefusal = { status: number; error: string; detail?: string };
+  const refuseThread = (reply: FastifyReply, { status, ...why }: ThreadRefusal) =>
+    reply.code(status).send({ ...why, dispatchFailedBeforeDelivery: true });
+
+  /**
+   * Whether notes may go into the thread of a draft, by the policy. `live` is what T3's own connection says of
+   * the thread now, for all the questions of this request. It is null where the history reader answers them.
+   * With `toSend` a machine that takes no note now is a reason against it too.
+   */
+  async function openDraftThread(threadId: string, toSend: boolean): Promise<{ live: ThreadRead | null } | ThreadRefusal> {
+    const excluded = { status: 403, error: 'Thread is excluded by policy' };
+    if (environments.shows(threadId)) {
+      try {
+        const live = await environments.read(threadId, { toSend });
+        return isExcludedThreadTitle(config, live.title) ? excluded : { live };
+      } catch (error) {
+        if (!(error instanceof HostError)) throw error;
+        return { status: error.status, error: error.message };
+      }
+    }
+    try {
+      const policy = await checkThreadExclusionStatus(config, threadId);
+      if (policy === 'allowed') return { live: null };
+      return policy === 'excluded' ? excluded : {
+        status: 503,
+        error: 'Could not verify thread policy right now because T3 history is unavailable. Nothing was sent to T3; retry shortly.',
+      };
+    } catch (err) {
+      return {
+        status: 503,
+        error: 'Could not verify thread policy right now. Nothing was sent to T3; retry once storage recovers.',
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   /** What the agent is told: that this draft was sent, or, with `change`, what should change in it. */
@@ -785,15 +823,15 @@ export async function createApp(opts?: {
    * Holds a draft against its thread as T3 has it now. `seen` is a message of this server to count as
    * later activity all the same: the request for a change that is asked for once more.
    */
-  async function checkDraft(draft: ThreadDraft, seen?: string): Promise<DraftCheck> {
-    if (!t3HistoryAvailable(config) || draft.threadId.startsWith('@')) return { verdict: 'send' };
+  async function checkDraft(draft: ThreadDraft, live: ThreadRead | null, seen?: string): Promise<DraftCheck> {
+    if (!live && !t3HistoryAvailable(config)) return { verdict: 'send' };
     let own: string[];
     try {
       own = store.ownT3MessageIds(draft.threadId).filter((messageId) => messageId !== seen);
     } catch {
       own = [];
     }
-    return t3DraftCheck(config, draft, own).catch(() => ({ verdict: 'unreadable' as const }));
+    return live ? live.check(draft, own) : t3DraftCheck(config, draft, own).catch(() => ({ verdict: 'unreadable' as const }));
   }
 
   const unreadableT3 = {
@@ -810,9 +848,9 @@ export async function createApp(opts?: {
    * Returns 'answered' when it answered the request, and 'older' when the person chose this draft over a newer one.
    */
   async function askOrRefuseDraft(
-    reply: FastifyReply, draft: ThreadDraft, sendAnyway: string | undefined, seen?: string
+    reply: FastifyReply, draft: ThreadDraft, sendAnyway: string | undefined, live: ThreadRead | null, seen?: string
   ): Promise<'answered' | 'send' | 'older'> {
-    const check = await checkDraft(draft, seen);
+    const check = await checkDraft(draft, live, seen);
     if (check.verdict === 'send') return 'send';
     if (check.verdict === 'ask') {
       if (sendAnyway !== undefined && sendAnyway === check.later.messageId) {
@@ -848,17 +886,28 @@ export async function createApp(opts?: {
     | { state: 'missing'; open: NoteTry }
     | { state: 'unreadable' };
 
-  async function earlierNote(threadId: string, note: DraftNote, words: string): Promise<EarlierNote | null> {
+  /** Whether T3 can be asked what a thread holds. Without that the operator is asked to look there. */
+  const canLookUp = (threadId: string) => environments.shows(threadId) || t3HistoryAvailable(config);
+
+  /** The note of a try, as T3 has it now. Undefined while T3 cannot say. */
+  async function findNote(threadId: string, note: NoteTry, words: string, live: ThreadRead | null = null) {
+    if (live) return live.note(note, words);
+    if (!environments.shows(threadId)) return findOwnT3Message(config, threadId, note, words);
+    return environments.read(threadId).then((read) => read.note(note, words), () => undefined);
+  }
+
+  async function earlierNote(
+    threadId: string, note: DraftNote, words: string, live: ThreadRead | null
+  ): Promise<EarlierNote | null> {
     let open: NoteTry | null = null;
     for (const row of store.draftNotes(note)) {
-      const found = await findOwnT3Message(config, threadId, row, words);
+      const found = await findNote(threadId, row, words, live);
       if (found?.live) {
         return {
           state: 'sent', id: row.id, messageId: found.id, words: found.words, sentAt: row.createdAt, told: row.toldAt !== null, open,
         };
       }
-      // Without a history reader nothing can be looked up, so the operator is asked to check the thread.
-      if (found === undefined && t3HistoryAvailable(config)) return { state: 'unreadable' };
+      if (found === undefined && canLookUp(threadId)) return { state: 'unreadable' };
       if (!found && !row.toldAt) open = row;
     }
     return open && { state: 'missing', open };
@@ -898,12 +947,13 @@ export async function createApp(opts?: {
    * one to T3, which takes it once. The `t3` command takes over when there is no connection, or when that
    * sent nothing, such as for a thread it cannot read in time. A try of `open`, an earlier one without an
    * answer, goes another way than that one only after T3 answered and still did not have it: a T3 that
-   * hangs finishes later what it was sent.
+   * hangs finishes later what it was sent. Only the connection reaches another machine.
    */
   async function postNote(threadId: string, words: string, record: string, open: NoteTry | null) {
     const ids = replyIds('note', record);
+    const elsewhere = threadId.startsWith('@');
     // The record keeps the ID only while no try without it may still arrive.
-    const named = open && !underOurId(open) ? null : ids.messageId;
+    const named = open && !elsewhere && !underOurId(open) ? null : ids.messageId;
     const keep = (messageId: string | null, hash?: string) =>
       store.repeatDispatchedReply(record, ids.messageId, messageId, hash);
     const notSent = (stderr: string, repeat = false) =>
@@ -912,25 +962,26 @@ export async function createApp(opts?: {
       ? ', so it is not known yet whether the first try arrived' : '. Nothing was sent'}. Wait a moment, then try again.`, true);
     const lookAgain = async () => {
       if (await environments.hangs()) return notYet('T3 does not answer');
-      const landed = open && await findOwnT3Message(config, threadId, open, words);
-      if (landed === undefined && t3HistoryAvailable(config)) return notYet('Could not read T3');
+      const landed = open && await findNote(threadId, open, words);
+      if (landed === undefined && canLookUp(threadId)) return notYet('Could not read T3');
       return landed?.live
         ? outcomeOf({ ok: true, stdout: JSON.stringify({ messageId: landed.id }), stderr: '', words: landed.words }) : null;
     };
     try {
-      if (environments.namesReplies()) {
+      // Whatever a note says, the question of its thread waits until the agent has answered it.
+      store.leavesAskOpen(record, true);
+      if (elsewhere || environments.namesReplies()) {
         const known = named ? null : await lookAgain();
         if (known) return known;
         keep(named);
-        const res = await environments.localReply(threadId, words, { ids, settled: true });
+        const res = elsewhere ? await environments.note(threadId, words, ids)
+          : await environments.localReply(threadId, words, { ids, settled: true });
         if (res.ok && open) {
           // T3 takes the message once, so it can hold the words of the first try.
-          const held = await findOwnT3Message(
-            config, threadId, { ...open, messageId: ids.messageId, toldAt: open.createdAt }, words
-          ).catch(() => null);
+          const held = await findNote(threadId, { ...open, messageId: ids.messageId, toldAt: open.createdAt }, words).catch(() => null);
           return outcomeOf({ ...res, words: held?.words }, open);
         }
-        if (res.ok || !res.failedBeforeDelivery || res.refused) return outcomeOf(res, open);
+        if (res.ok || !res.failedBeforeDelivery || res.refused || elsewhere) return outcomeOf(res, open);
       }
       const known = await lookAgain();
       if (known) return known;
@@ -974,6 +1025,13 @@ export async function createApp(opts?: {
       }
     }
     return res;
+  }
+
+  /** Refuses a note while T3 waits for another answer in the thread, because it would take the note for it. */
+  async function blockNote(reply: FastifyReply, threadId: string, live: ThreadRead | null): Promise<boolean> {
+    if (!live) return blockWaitingPrompt(reply, threadId);
+    if (live.waits) reply.code(409).send({ error: T3_ASKS, dispatchFailedBeforeDelivery: true });
+    return live.waits;
   }
 
   async function blockWaitingPrompt(
@@ -1656,6 +1714,13 @@ export async function createApp(opts?: {
     // The card says it in the person's words, so it closes before its ask does.
     environments.answered(linkedSource(asked)!);
     return shows;
+  }
+
+  /** The draft of a card as Comms has it. */
+  function draftOf(card: InboxCard): CommsItem | null {
+    const { id } = cardDraft(card);
+    const item = id ? store.getCommsById(id) : null;
+    return item?.direction === 'outbound_draft' && item.threadId === card.threadId ? item : null;
   }
 
   type CardReply = z.infer<typeof cardReplyRequestSchema>;
@@ -2398,6 +2463,14 @@ export async function createApp(opts?: {
       };
       if (rejectStaleReply(card)) return reply;
       if (!card) return reply.code(404).send({ error: 'Card not found' });
+      // The draft of a linked card is confirmed as in Comms. There a try finds the one before it, from whichever
+      // window and place that came, and the person is asked about what the thread says since.
+      const inComms = source && body.confirmSent && body.message.trim() === 'Confirmed sent.' ? draftOf(card) : null;
+      const confirmedInComms = (words: string) => ({
+        ok: true, keptOpen: store.getCardById(id)?.status === 'open', askSuperseded: false, dispatchedMessage: words,
+        messageId: null, snapshot: sync.emitSnapshot(),
+      });
+      if (inComms?.state === 'approved') return confirmedInComms(noteWords(threadDraft(inComms)!));
       if (card.status !== 'open') return reply.code(409).send({ error: 'This card is no longer open' });
       if (
         body.expectedAskMessageId !== undefined &&
@@ -2408,6 +2481,11 @@ export async function createApp(opts?: {
           .send({ error: 'This card updated with a newer ask; refresh before replying.' });
       }
 
+      if (inComms) {
+        const { clientRequestId, confirmNotDelivered, sendAnyway } = body;
+        const sent = await actOnComms(inComms.id, { action: 'approved_sent', clientRequestId, confirmNotDelivered, sendAnyway }, reply);
+        return 'ok' in sent ? confirmedInComms(sent.dispatchedMessage ?? '') : reply;
+      }
       if (!card.threadId) return reply.code(400).send({ error: 'No T3 thread is linked to this card' });
       const { id: draftId, contact: cardDraftContact, channel: cardDraftChannel, body: cardDraftBody } = cardDraft(card);
       if (body.confirmSent && card.kind === 'outbound_draft') {
@@ -2452,7 +2530,7 @@ export async function createApp(opts?: {
       const draft: ThreadDraft | null = card.kind === 'outbound_draft' && cardDraftContact && cardDraftChannel && cardDraftBody
         ? {
             id: draftId, threadId: card.threadId, sourceMessageId: card.askMessageId ?? null,
-            contact: cardDraftContact, channel: cardDraftChannel, fullText: cardDraftBody,
+            contact: cardDraftContact, channel: cardDraftChannel, fullText: cardDraftBody, createdAt: card.askCreatedAt,
           }
         : null;
       // I sent this one tells the agent which draft, in the same words as from Comms, and shares the record.
@@ -2541,7 +2619,7 @@ export async function createApp(opts?: {
         }
       }
       const prior = aboutSent && confirmReceiptInfo?.status !== 'confirmed'
-        ? await earlierNote(card.threadId, aboutSent, finalMessage) : null;
+        ? await earlierNote(card.threadId, aboutSent, finalMessage, null) : null;
       if (prior?.state === 'unreadable') return reply.code(503).send(unreadableT3);
       const retry = earlier ? { id: earlier.sent.id, message: finalMessage, messageId: null, sentAt: earlier.sent.sentAt }
         : !prior && body.confirmNotDelivered && (!body.confirmSent || confirmReceiptInfo?.status === 'uncertain')
@@ -2644,7 +2722,7 @@ export async function createApp(opts?: {
         const checksDraft = Boolean(draft && card.askMessageId) && t3HistoryAvailable(config) &&
           !card.threadId.startsWith('@');
         if (!messageId && draft && checksDraft) {
-          const check = await askOrRefuseDraft(reply, draft, body.sendAnyway);
+          const check = await askOrRefuseDraft(reply, draft, body.sendAnyway, null);
           if (check === 'answered') return reply;
           if (!retry) finalMessage = sentWords(check === 'older');
         }
@@ -4422,10 +4500,11 @@ export async function createApp(opts?: {
 
   // ---- Comms Human-Confirm Gate (NEVER auto-sends externally) ----
 
-  const handleCommsAction = async (req: FastifyRequest, reply: FastifyReply) => {
-    const { id } = req.params as { id: string };
-    const body = commsActionRequestSchema.parse(req.body);
+  const handleCommsAction = (req: FastifyRequest, reply: FastifyReply) =>
+    actOnComms((req.params as { id: string }).id, commsActionRequestSchema.parse(req.body), reply);
 
+  /** Confirms or archives a conversation, or asks for a change in its draft. Returns `reply` once that says why not. */
+  async function actOnComms(id: string, body: z.infer<typeof commsActionRequestSchema>, reply: FastifyReply) {
     if (inFlightCommsMutations.has(id)) {
       return reply.code(409).send({ error: 'Another action is already in flight for this conversation' });
     }
@@ -4493,28 +4572,11 @@ export async function createApp(opts?: {
       }
       // Enforce exclusion policy BEFORE inspecting or touching any uncertain confirmation receipt
       // so an excluded thread or policy lookup failure can never clear duplicate protection.
+      let live: ThreadRead | null = null;
       if (body.action === 'approved_sent' && item.threadId) {
-        let exclusionStatus: 'allowed' | 'excluded' | 'unavailable' = 'allowed';
-        try {
-          exclusionStatus = await checkThreadExclusionStatus(config, item.threadId);
-        } catch (err) {
-          return reply.code(503).send({
-            error:
-              'Could not verify thread policy right now. Nothing was sent to T3; retry once storage recovers.',
-            dispatchFailedBeforeDelivery: true,
-            detail: err instanceof Error ? err.message : String(err),
-          });
-        }
-        if (exclusionStatus === 'unavailable') {
-          return reply.code(503).send({
-            error:
-              'Could not verify thread policy right now because T3 history is unavailable. Nothing was sent to T3; retry shortly.',
-            dispatchFailedBeforeDelivery: true,
-          });
-        }
-        if (exclusionStatus === 'excluded') {
-          return reply.code(403).send({ error: 'Thread is excluded by policy' });
-        }
+        const thread = await openDraftThread(item.threadId, true);
+        if ('error' in thread) return refuseThread(reply, thread);
+        live = thread.live;
       }
 
       const commsRequestKey = clientRequestKey(body.clientRequestId, 'comms', id, body.action);
@@ -4547,7 +4609,7 @@ export async function createApp(opts?: {
       const aboutSent: DraftNote = { draftId: item.id, change: null };
       let words = draft ? noteWords(draft) : '';
       const prior = body.action === 'approved_sent' && draft && confirmReceiptInfo?.status !== 'confirmed'
-        ? await earlierNote(draft.threadId, aboutSent, words) : null;
+        ? await earlierNote(draft.threadId, aboutSent, words, live) : null;
       if (prior?.state === 'unreadable') return reply.code(503).send(unreadableT3);
       let hadPriorUncertainReceipt = false;
       if (prior?.state === 'sent') {
@@ -4613,23 +4675,15 @@ export async function createApp(opts?: {
             .code(400)
             .send({ error: 'Revision requests require a linked T3 thread and a non-empty note' });
         }
-        const revExclusion = await checkThreadExclusionStatus(config, draft.threadId);
-        if (revExclusion === 'unavailable') {
-          return reply.code(503).send({
-            error:
-              'Could not verify thread policy right now because T3 history is unavailable. Nothing was sent to T3; retry shortly.',
-            dispatchFailedBeforeDelivery: true,
-          });
-        }
-        if (revExclusion === 'excluded') {
-          return reply.code(403).send({ error: 'Thread is excluded by policy' });
-        }
+        const thread = await openDraftThread(draft.threadId, true);
+        if ('error' in thread) return refuseThread(reply, thread);
+        live = thread.live;
         if (refuseClosed()) return reply;
         const alreadyDispatched = { error: 'This revision request was already dispatched.' };
         if (wentOut(commsRequestKey)) return reply.code(409).send(alreadyDispatched);
         const aboutChange: DraftNote = { draftId: item.id, change: hashReplyText(note) };
         words = noteWords(draft, { change: note });
-        const asked = await earlierNote(draft.threadId, aboutChange, words);
+        const asked = await earlierNote(draft.threadId, aboutChange, words, live);
         if (asked?.state === 'unreadable') return reply.code(503).send(unreadableT3);
         // An earlier try went out although it looked as if it had not. Nothing is left to post.
         const landed = asked?.state === 'sent' && !asked.told ? asked : null;
@@ -4639,8 +4693,8 @@ export async function createApp(opts?: {
           if (openTry(asked) && !safeToRepeat(asked) && !body.confirmNotDelivered) {
             return reply.code(409).send(alreadyDispatched);
           }
-          if (await blockWaitingPrompt(reply, draft.threadId)) return reply;
-          const check = await askOrRefuseDraft(reply, draft, body.sendAnyway, told);
+          if (await blockNote(reply, draft.threadId, live)) return reply;
+          const check = await askOrRefuseDraft(reply, draft, body.sendAnyway, live, told);
           if (check === 'answered') return reply;
           words = noteWords(draft, { change: note, newer: check === 'older' });
           if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
@@ -4699,10 +4753,10 @@ export async function createApp(opts?: {
         }
       }
       if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3 &&
-          await blockWaitingPrompt(reply, item.threadId)) return reply;
+          await blockNote(reply, item.threadId, live)) return reply;
       // Checked before the request is reserved, so a refusal leaves no reservation behind.
       if (body.action === 'approved_sent' && draft && !alreadyNotifiedT3) {
-        const check = await askOrRefuseDraft(reply, draft, body.sendAnyway);
+        const check = await askOrRefuseDraft(reply, draft, body.sendAnyway, live);
         if (check === 'answered') return reply;
         words = noteWords(draft, { newer: check === 'older' });
       }
@@ -4797,6 +4851,11 @@ export async function createApp(opts?: {
       if (confirmReceiptKeys.length > 0) {
         clearInMemoryConfirmReceipts(confirmReceiptKeys);
       }
+      // A linked thread waits on the ask of its card no longer.
+      for (const card of pairedCardIds.map((cardId) => store.getCardById(cardId))) {
+        const source = card?.status === 'done' ? linkedSource(card) : null;
+        if (source) environments.answered(source);
+      }
       try {
         store.recordAudit({
           action: `comms_${body.action}`,
@@ -4818,7 +4877,7 @@ export async function createApp(opts?: {
       for (const k of heldDraftConfirmKeys) inFlightDraftConfirmKeys.delete(k);
       inFlightCommsMutations.delete(id);
     }
-  };
+  }
   app.post('/api/comms/:id/confirm', handleCommsAction);
   app.post('/api/comms/:id/action', handleCommsAction);
 
@@ -4835,12 +4894,12 @@ export async function createApp(opts?: {
     if (item.state === 'approved') return { state: 'sent', laterActivity: null };
     const draft = threadDraft(item);
     if (!draft) return { state: 'clear', laterActivity: null };
-    const policy = await checkThreadExclusionStatus(config, draft.threadId);
-    if (policy === 'excluded') return reply.code(403).send({ error: 'Thread is excluded by policy' });
-    if (policy === 'unavailable') return { state: 'unknown', laterActivity: null };
-    const earlier = await earlierNote(draft.threadId, { draftId: id, change: null }, noteWords(draft));
+    const thread = await openDraftThread(draft.threadId, false);
+    if ('error' in thread) return thread.status === 403 ? refuseThread(reply, thread) : { state: 'unknown', laterActivity: null };
+    const { live } = thread;
+    const earlier = await earlierNote(draft.threadId, { draftId: id, change: null }, noteWords(draft), live);
     if (earlier?.state === 'sent') return { state: 'sent', laterActivity: null };
-    const check = earlier?.state === 'unreadable' ? { verdict: 'unreadable' as const } : await checkDraft(draft);
+    const check = earlier?.state === 'unreadable' ? { verdict: 'unreadable' as const } : await checkDraft(draft, live);
     if (check.verdict === 'ask') {
       if (asked) store.holdDraft(id);
       return { state: 'later', laterActivity: check.later };

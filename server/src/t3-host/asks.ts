@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { asCollectedText, parseClosingBlock } from '../collectors/t3.js';
 import type { Store } from '../db.js';
 import type { NeedsOperatorItem } from '../types.js';
-import type { Message } from './types.js';
+import type { Message, Run } from './types.js';
 
 /**
  * The asks of paired machines, kept in the inbox database so they outlive a reconnect, a restart and
@@ -600,6 +600,13 @@ export function inOrder(messages: readonly Message[]): { messages: readonly Mess
   if (last?.role !== 'user' || !(written(last) < written(messages[0]))) return { messages, from: 0 };
   return { messages: [last, ...messages.slice(0, -1)], from: 1 };
 }
+
+/**
+ * What went when a person took a run back in T3: the run, and the message that started it. T3 keeps what
+ * was written in it, which is no part of the thread any more.
+ */
+export const takenBackBy = ({ id, status, userMessageId }: Run): string[] =>
+  status === 'rolled_back' ? [id, ...(userMessageId ? [userMessageId] : [])] : [];
 
 export function emptyEvidence(): ThreadEvidence {
   return { marks: [], windowStart: null, windowEnd: null, humanAt: -Infinity };
