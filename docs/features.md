@@ -8,9 +8,11 @@ This is the inbox. Every question an agent asks you is a card here, and so is a 
 
 Open a card and you see the whole question with the conversation it comes from. **Approve default** sends what the agent proposes, at one press when that can be undone. Else you see the words before they go out, as with an answer of your own or **Not now**. When a card asks several things, you answer each on its own, and your answers go back to the agent as one message.
 
+You can also answer in your own words, such as "yes to the first, take Friday for the second". They go to the agent at once. With a plan for tidying, that plan reads which points they settle. A few seconds later those fold, with your words under them, and the others stay open. The card leaves once nothing is left, and **Undo** brings it back. "Move the third to Tuesday" leaves that one open under its new day, with **Undo** beside it.
+
 Some agents ask with a form of T3. The card then has that form, with the agent's choices and what it says about each, and one press sends all answers. It closes once T3 is done with the question and says how that ended.
 
-An agent can also ask you to sign in somewhere, or for a key or a password. The card says what for and why, with a button that names the page it opens, the code for that page, and what T3 wants to have typed. You type it in T3. The alert on your phone names what it is for and never the link or the code, and Dusk stores neither.
+An agent can also ask you to sign in somewhere, or for a key or a password. The card says what for and why, with a button that names the page it opens and says `http://` where that page is not encrypted, the code for that page, and a field for each thing T3 wants to have typed. Type it there and press **Save securely**, or press **Decline**. Dusk hands it to the T3 that asked and keeps nothing of it. The card says whether the agent can read it afterwards. The alert on your phone names what it is for and never the link or the code, and Dusk stores neither. When Dusk is not connected to that T3, or may only read there, the card says so and opens the thread in T3.
 
 Every other card of an agent has a field for a reply. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
 
@@ -36,7 +38,7 @@ In a WhatsApp group, a message that mentions somebody else is not your turn. A q
 
 Your own messages stand on the right. Dusk knows them by the name and the address of the accounts you connect. Where it takes you for somebody else, press the name on a message and choose **This is me**. That counts in every conversation.
 
-Nothing goes to a person by itself. A reply or a draft leaves only after you slide to confirm.
+Nothing goes to a person by itself. What you write yourself goes out with Enter or the button, and for five seconds **Undo** takes it back. That works also when you close the page. What an agent wrote leaves only after you slide to confirm. In WhatsApp you press Send yourself, and a reply to Outlook is only saved there as a draft.
 
 The number at **Comms** counts the people who wait for an answer from you. Automatic mail, a closing thank you, calls and conversations that are answered or archived do not count. The tab **Waiting on you** lists exactly the people it counts.
 

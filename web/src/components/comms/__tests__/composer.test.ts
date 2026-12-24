@@ -9,7 +9,9 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { endDraft, heldDrafts, holdDraft, readHolds } from '@/lib/comms-held-drafts';
 import { buildThreads, composerChoices, withHeldDrafts } from '@/lib/comms-people';
 import { lockReply, readReplyLock, unlockReply } from '@/lib/comms-reply-lock';
-import { readDraftText, readReply, rememberTyped, typedForDraft, typedForOlderDraft, writeDraftText, writeReply } from '@/lib/comms-typed';
+import {
+  isReplyByAgent, markReplyByAgent, readDraftText, readReply, rememberTyped, typedForDraft, typedForOlderDraft, writeDraftText, writeReply,
+} from '@/lib/comms-typed';
 import { ago, chat, directoryOf, draft, HOUR, NOW } from '@/lib/__tests__/comms-builders';
 import type { CommsItem } from '@/lib/types';
 import { find, installBrowser, mount, press, withData, wordsOf } from './harness';
@@ -67,6 +69,14 @@ describe('the way to answer that is open', () => {
     endDraft(copied.id);
   });
 
+  it('is the reply that is on its way, or that did not go out, before a draft and before a newer message', () => {
+    const reply = { id: 'reply-1', text: 'Yes', at: ago(0), goesAt: ago(0) };
+    const having = (state: 'waiting' | 'back' | 'unsure' | 'sent') => ({ ...message('one', 30), linkedReply: { ...linkedReply, outgoing: { ...reply, state } } });
+    const others = [message('two', 5), draft({ id: 'answer', contact: 'Mira Holt', channel: 'Slack' })];
+    for (const state of ['waiting', 'back', 'unsure'] as const) expect(choiceKey(firstChoice(choicesOf([having(state), ...others]))!), state).toBe('reply:one');
+    expect(choiceKey(firstChoice(choicesOf([having('sent'), ...others]))!)).toBe('draft:answer');
+  });
+
   it('never swaps a draft for a newer one while it is open', () => {
     const old = draft({ id: 'old', contact: 'Mira Holt', channel: 'Slack', minutesAgo: HOUR });
     const fresh = draft({ id: 'fresh', contact: 'Mira Holt', channel: 'Slack', minutesAgo: 1 });
@@ -92,6 +102,7 @@ describe('the way to answer that is open', () => {
 /** Lets go of what a test left in the operator's hands, also when it failed halfway. */
 const letGo = () => {
   for (const id of readHolds().keys()) endDraft(id);
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 };
 
@@ -158,10 +169,14 @@ describe('words whose field is gone', () => {
     expect([readReply(old), readReply(fresh)]).toEqual(['', 'I look at it tonight']);
     expect([noticeIn(view), answering(view)]).toEqual([null, 'newer']);
 
+    expect(isReplyByAgent(fresh)).toBe(false);
+
     writeReply(old, 'And one more thing');
+    markReplyByAgent(old);
     await view.again(using([old, fresh]));
     await press(withData(noticeIn(view), 'data-use-left'));
     expect(readReply(fresh)).toBe('And one more thing\n\nI look at it tonight');
+    expect(isReplyByAgent(fresh)).toBe(true);
   });
 
   it('never puts them where a reply may have arrived already, nor when they may have', async () => {
@@ -194,6 +209,8 @@ describe('words whose field is gone', () => {
     expect(wordsOf(noticeIn(view))).toContain('Friday is better');
     await press(withData(noticeIn(view), 'data-use-left'));
     expect([noticeIn(view), readReply(asked), typedForDraft(answer)]).toEqual([null, 'Friday is better', null]);
+    // An agent began them, so they keep the slide
+    expect(isReplyByAgent(asked)).toBe(true);
   });
 
   it('finds them again when the draft closed while someone else was open', async () => {
@@ -359,6 +376,54 @@ describe('words whose field is gone', () => {
     writeDraftText(answer, 'Friday is better');
     await view.again(using([message('asked', 30), draft({ id: 'second', contact: 'Mira Holt', channel: 'Slack', threadId: 'thread-1', minutesAgo: 1, text: 'Hi Mira, Friday.' })]));
     expect(noticeIn(view)).toBeNull();
+  });
+
+  it('shows a reply that did not go out on a closed message, forgets it on the server, and keeps byAgent', async () => {
+    vi.spyOn(toast, 'error').mockReturnValue('err');
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    let fail = true;
+    const fetchMock = vi.fn(async () => {
+      if (fail) throw new TypeError('Failed to fetch');
+      return json({ fate: 'undone' });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const backItem: CommsItem = {
+      ...answered('closed-back'),
+      linkedReply: {
+        ...linkedReply,
+        outgoing: { id: 'back-closed-1', text: 'Agent words that came back', at: ago(2), goesAt: ago(2), state: 'back', why: 'It was answered in Slack meanwhile.', byAgent: true },
+      },
+    };
+    const fresh = message('newer-after-back', 1);
+    const view = await open([backItem, fresh]);
+    const notice = noticeIn(view);
+    expect(withData(notice, 'data-left-status')!['data-left-status']).toBe('back');
+    expect(withData(notice, 'data-left-status')!['aria-label']).toBe('A reply that did not go out');
+    expect(wordsOf(notice)).toContain('Your reply did not go out. It was answered in Slack meanwhile.');
+    expect(wordsOf(notice)).toContain('Agent words that came back');
+
+    // Stops when Dusk does not answer
+    await press(withData(noticeIn(view), 'data-use-left'));
+    expect([readReply(fresh), noticeIn(view) !== null]).toEqual(['', true]);
+
+    // Once Dusk forgets it, puts the words into the newer field and keeps the slide
+    fail = false;
+    await press(withData(noticeIn(view), 'data-use-left'));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect([readReply(fresh), isReplyByAgent(fresh), noticeIn(view)]).toEqual(['Agent words that came back', true, null]);
+
+    // Dropping a back reply without a field also forgets it on the server
+    const backOnly: CommsItem = {
+      ...answered('closed-back-2'),
+      linkedReply: {
+        ...linkedReply,
+        outgoing: { id: 'back-closed-2', text: 'Never went out', at: ago(2), goesAt: ago(2), state: 'back', why: 'Token expired.' },
+      },
+    };
+    const solo = await open([backOnly]);
+    expect(withData(noticeIn(solo), 'data-use-left')).toBeNull();
+    await press(withData(noticeIn(solo), 'data-drop-left'));
+    expect(noticeIn(solo)).toBeNull();
   });
 });
 

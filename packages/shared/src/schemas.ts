@@ -76,6 +76,7 @@ export const needsOperatorItemSchema = z.object({
   itemNumber: z.number().optional(),
   ask: z.string(),
   context: nullableText.optional(),
+  beside: nullableText.optional(),
   defaultAction: z.string(),
   hasDefault: z.boolean().optional(),
   defaultNote: nullableText.optional(),
@@ -128,6 +129,7 @@ export const inboxCardSchema = z.object({
   metadata: z.record(z.unknown()),
   updatedAt: z.string(),
   reopenedAt: z.string().optional(),
+  reading: z.object({ since: z.string() }).optional(),
   askReading: askReadingSchema.optional(),
   askReadSince: z.string().optional(),
 }) satisfies z.ZodType<InboxCard>;
@@ -252,6 +254,15 @@ export const commsItemSchema = z.object({
     subject: z.string(),
     from: z.string().optional(),
     answer: z.object({ text: z.string(), at: z.string() }).optional(),
+    outgoing: z.object({
+      id: z.string(),
+      text: z.string(),
+      at: z.string(),
+      goesAt: z.string(),
+      state: z.enum(['waiting', 'going', 'sent', 'unsure', 'back']),
+      why: z.string().optional(),
+      byAgent: z.boolean().optional(),
+    }).optional(),
   }).optional(),
   id: z.string(),
   workspace: z.string(),
@@ -268,6 +279,7 @@ export const commsItemSchema = z.object({
   waitReason: z.enum([
     'operator_replied', 'automated', 'acknowledged', 'call', 'unparsed',
     'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler', 'for_someone_else',
+    'dismissed',
   ]).nullable().optional(),
   contact: z.string(),
   subject: z.string(),
@@ -441,6 +453,7 @@ export const dashboardSnapshotSchema = z.object({
   people: z.array(commsPersonSchema).optional(),
   health: z.array(healthCheckSchema),
   t3: t3HealthSchema.optional(),
+  unconnected: z.enum(['not_opened', 'not_installed']).optional(),
   tidyingFault: tidyingFaultSchema.optional(),
   tidyingUpdatedAt: nullableText.optional(),
   tidying: z.literal(true).optional(),
@@ -544,9 +557,16 @@ export type CardExpectations = z.output<typeof cardExpectations>;
  */
 const expectedTextHash = z.string().length(64).optional();
 
+/**
+ * How long ago the person pressed, since an answer can wait for a connection. No time of day, because the page's clock may
+ * stand wrong. What they pressed wins over what they wrote before it, and over nothing they wrote later.
+ */
+const waitedMs = z.number().int().min(0).optional();
+
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
   message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
+  waitedMs,
   clientRequestId: z.string().trim().min(1).max(200).optional(),
   markDone: z.boolean().optional().default(true),
   confirmSent: z.boolean().optional().default(false),
@@ -592,6 +612,20 @@ export const cardAnswerRequestSchema = z.object({
   }).strict()),
 }).strict();
 
+/**
+ * `POST /api/cards/:id/sign-in`: what a person gives for the sign-in that their page showed. It holds what they typed, so it
+ * is read without a word of it in an error.
+ */
+export const cardSignInRequestSchema = z.object({
+  signInId: z.string().min(1).max(512),
+  mark: z.string().regex(/^[a-f0-9]{64}$/),
+  answer: z.union([
+    z.object({ type: z.literal('save'), secret: z.string() }).strict(),
+    z.object({ type: z.literal('save'), values: z.record(z.string()) }).strict(),
+    z.object({ type: z.literal('decline') }).strict(),
+  ]),
+}).strict();
+
 /** `POST /api/cards/:id/decide`. */
 export const cardDecideRequestSchema = z.object({
   decisions: z
@@ -624,6 +658,7 @@ export const cardDecideRequestSchema = z.object({
     .optional()
     .default([]),
   markDone: z.boolean().optional(),
+  waitedMs,
   clientRequestId: z.string().min(1).max(128).optional(),
   confirmNotDelivered: z.boolean().optional().default(false),
 });
@@ -648,6 +683,13 @@ export const takeDefaultRequestSchema = z.object({
     .optional(),
 })
 .optional();
+
+/** `POST /api/cards/:id/undo-move`. It names the move that the person saw, by the day and the message of its `needed`. */
+export const undoMoveRequestSchema = z.object({
+  index: z.number().int().min(0),
+  day: z.string(),
+  messageId: nullableText,
+});
 
 /** `POST /api/cards/:id/status`. */
 export const cardStatusRequestSchema = cardExpectations.extend({
@@ -697,7 +739,7 @@ export const cardPriorityRequestSchema = cardExpectations.extend({
 
 /** `POST /api/comms/:id/action`. Records what the operator did. It never sends anything. */
 export const commsActionRequestSchema = z.object({
-  action: z.enum(['approved_sent', 'archive', 'request_revision']),
+  action: z.enum(['approved_sent', 'archive', 'request_revision', 'dismiss', 'undismiss']),
   revisionNote: z.string().max(4000).optional(),
   expectedBodyHash: z.string().min(1).max(128).optional(),
   expectedContact: z.string().max(256).nullable().optional(),
@@ -719,6 +761,7 @@ export { LATER_ACTIVITY_CODE } from './later-activity.js';
 
 export type CardReplyRequest = z.output<typeof cardReplyRequestSchema>;
 export type CardAnswerRequest = z.output<typeof cardAnswerRequestSchema>;
+export type CardSignInRequest = z.output<typeof cardSignInRequestSchema>;
 export type CardDecideRequest = z.output<typeof cardDecideRequestSchema>;
 export type TakeDefaultRequest = z.output<typeof takeDefaultRequestSchema>;
 export type CardStatusRequest = z.output<typeof cardStatusRequestSchema>;

@@ -67,7 +67,7 @@ export interface OutboundSendPayload {
 }
 
 export interface OutboundSendRequest extends OutboundSendPayload {
-  /** Must be explicitly `true` from an interactive human confirmation gesture. */
+  /** Must be explicitly `true` from an interactive human confirmation gesture: a slide, or a press on Send for words the person typed. */
   humanConfirmed?: boolean;
   /** Short-lived, single-use token issued by `issueConfirmationToken` for this exact payload. */
   confirmationToken?: string;

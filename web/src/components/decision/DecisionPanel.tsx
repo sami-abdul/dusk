@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronDown, Eye, ListChecks } from 'lucide-react';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
+import { READING_WORDS, ReadingBadge } from '@/components/inbox/ReadingBadge';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { ChatMessage } from '@/components/ui/chat-message';
@@ -33,12 +34,17 @@ import {
   safeDefaultRows,
   sendSummary,
   sendsWords,
+  settledByWords,
   type RowModel,
 } from './logic';
 import type { DecisionDraftState } from './useDecisionDraft';
+import { useWaitingRows } from './useWaitingRows';
 
 export interface DecisionPanelProps {
+  cardId: string;
   state: DecisionDraftState;
+  /** The plan reads which of the open items the person's words settle. */
+  reading?: boolean;
   /** The card cannot take answers right now. */
   disabled: boolean;
   /** The composer holds text that will ride along as a note. */
@@ -55,6 +61,10 @@ export interface DecisionPanelProps {
   onSendSelections: (selections: DecisionSelection[]) => Promise<string | undefined>;
   /** Counts the messages that did not go out and are gone since, so that a button stops speaking of them. */
   gone?: number;
+  /** Gives an item its old day back, which the person had moved to another one in their own words. */
+  onUndoMove?: (index: number, move: NonNullable<RowModel['moved']>) => void;
+  /** Whether that is on its way for an item. */
+  movingBack?: (index: number) => boolean;
   /** False while another surface owns the keyboard (batch select, the palette). */
   keysEnabled: boolean;
   /** On a phone everything has the size of a thumb. */
@@ -67,6 +77,15 @@ export interface DecisionPanelProps {
   sendSlot?: HTMLElement | null;
 }
 
+/** Tells a screen reader that the answer is being read, and then how many items are open. */
+function ReadingAloud({ reading, count }: { reading: boolean; count: string }) {
+  const [read, setRead] = useState(false);
+  useEffect(() => {
+    if (reading) setRead(true);
+  }, [reading]);
+  return <span role="status" className="sr-only">{reading ? READING_WORDS : read && count}</span>;
+}
+
 /**
  * The agent's open questions, one row each, docked above the composer. Each row shows the exact
  * ask and the exact default, and takes one choice. Nothing is sent until the operator presses
@@ -74,7 +93,9 @@ export interface DecisionPanelProps {
  * Both are offered only when every open row has a default that can be undone, or by which nothing happens.
  */
 export function DecisionPanel({
+  cardId,
   state,
+  reading = false,
   disabled,
   hasNote,
   fileCount,
@@ -83,6 +104,8 @@ export function DecisionPanel({
   onSend,
   onSendSelections,
   gone = 0,
+  onUndoMove,
+  movingBack,
   keysEnabled,
   phone = false,
   inTalk = phone,
@@ -105,6 +128,15 @@ export function DecisionPanel({
   // withdraws it, so the row never takes the caret back out of an override field.
   const focusRowFor = useRef<number | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
+  /** The rows that the person's words settled, opened again or moved while somebody is at the panel. */
+  const waiting = useWaitingRows(cardId, rows, panelRef);
+  const waits = waiting.settled.size + waiting.opened.size + waiting.moves.size > 0;
+  /** A row that still stands folded, as it stood. One that something is chosen for stands open. */
+  const foldedStill = ({ index }: RowModel) => {
+    const stood = waiting.opened.get(index);
+    return stood && !isPending(stood, draft) ? stood : undefined;
+  };
 
   const hasChoices = selections.length > 0 || problems.length > 0;
   const allSafe = canTakeAllDefaults(rows, draft);
@@ -121,6 +153,13 @@ export function DecisionPanel({
     () => safeDefaultRows(rows, draft).filter((row) => !(draft.rows[String(row.index)] ?? EMPTY_ROW).choice),
     [rows, draft]
   );
+
+  const sendsAll = allSafe && !hasChoices && !written && !composerDirty && pending.length > 1;
+  const sendsOne = allSafe && !written && !composerDirty && pending.length === 1;
+  // A press on a default sends it or only marks it. While somebody is at the panel no button turns from the one into the other, or goes away.
+  const offered = useRef<{ button: 'all' | 'safe' | null; one: boolean }>({ button: null, one: false });
+  if (!waits) offered.current = { button: sendsAll ? 'all' : safeUnset.length > 1 ? 'safe' : null, one: sendsOne };
+  const { button, one } = offered.current;
 
   // The row the keyboard acts on: the one picked, or the only one there is.
   const activeRow: RowModel | null = useMemo(() => {
@@ -273,6 +312,7 @@ export function DecisionPanel({
       };
     });
 
+  const count = pending.length > 0 ? `${pending.length} open` : multi ? 'All answered' : 'Answered';
   const takeDefaults = async () => {
     setAtOnce(true);
     const stands = await onSendSelections(takeAllSelections()).finally(() => setAtOnce(false));
@@ -285,12 +325,16 @@ export function DecisionPanel({
   const name = (
     <>
       <ListChecks size={14} className="shrink-0 text-[var(--ink-tertiary)]" aria-hidden />
-      <h3 className="text-[12.5px] leading-[18px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
+      <h3
+        // A narrow phone has no room for both beside the button, and a second line would push the rows down.
+        className={cn('text-[12.5px] leading-[18px] text-[var(--ink)]', reading && phone && 'sr-only')}
+        style={{ fontVariationSettings: '"wght" 600' }}
+      >
         {title}
       </h3>
-      {multi && (
+      {reading ? <ReadingBadge /> : (multi || (pending.length === 0 && settledByWords(rows[0]))) && (
         <ToneBadge tone={pending.length > 0 ? 'brand' : 'ok'} numeric data-decision-count>
-          {pending.length > 0 ? `${pending.length} open` : 'All answered'}
+          {count}
         </ToneBadge>
       )}
     </>
@@ -298,11 +342,13 @@ export function DecisionPanel({
 
   return (
     <section
+      ref={panelRef}
       data-decision-panel
       data-open-count={pending.length}
       aria-label={title}
       className="flex min-h-0 shrink flex-col"
     >
+      <ReadingAloud reading={reading} count={count} />
       <header
         className={cn(
           'flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1',
@@ -329,11 +375,11 @@ export function DecisionPanel({
             <span className="sr-only">{folded ? 'Show the list' : 'Hide the list'}</span>
           </button>
         )}
-        {allSafe && !hasChoices && !written && !composerDirty && pending.length > 1 ? (
+        {button === 'all' ? (
           <div data-approve-defaults className="ml-auto max-w-full shrink-0">
             <GlassActionButton
               size={phone ? 'lg' : touch ? 'md' : 'sm'}
-              disabled={!atOnce && (disabled || staleRows.length > 0)}
+              disabled={!atOnce && (disabled || staleRows.length > 0 || !sendsAll)}
               resetKey={resetKey}
               pendingLabel="Sending"
               successLabel="Sent"
@@ -344,12 +390,12 @@ export function DecisionPanel({
             </GlassActionButton>
           </div>
         ) : (
-          safeUnset.length > 1 && (
+          button === 'safe' && (
             <Button
               type="button"
               size="compact"
               variant="tertiary"
-              disabled={disabled || atOnce}
+              disabled={disabled || atOnce || safeUnset.length === 0}
               aria-keyshortcuts={touch ? undefined : 'Shift+D'}
               data-safe-defaults
               className={cn(
@@ -374,7 +420,8 @@ export function DecisionPanel({
         className={cn(
           inTalk
             ? 'flex-col gap-2'
-            : '-mx-1 min-h-0 shrink flex-col gap-1.5 overflow-y-auto px-1 pb-1 max-h-[min(28dvh,320px)] sm:max-h-[min(30dvh,340px)] [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:shrink-0 [@media(max-height:500px)]:overflow-visible max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:shrink-0 max-sm:[@media(max-height:680px)]:overflow-visible',
+            // Without "relative" the hidden words of rows out of sight would make the whole card scroll
+            : 'relative -mx-1 min-h-0 shrink flex-col gap-1.5 overflow-y-auto px-1 pb-1 max-h-[min(28dvh,320px)] sm:max-h-[min(30dvh,340px)] [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:shrink-0 [@media(max-height:500px)]:overflow-visible max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:shrink-0 max-sm:[@media(max-height:680px)]:overflow-visible',
           folded ? 'hidden' : 'flex'
         )}
       >
@@ -384,6 +431,8 @@ export function DecisionPanel({
             draft.rows[String(row.index)],
             draft.reopened.includes(row.index)
           );
+          const stood = foldedStill(row);
+          const shown = stood ?? waiting.shown(row);
           return (
           <DecisionRow
             key={row.index}
@@ -391,27 +440,39 @@ export function DecisionPanel({
               if (el) rowRefs.current.set(row.index, el);
               else rowRefs.current.delete(row.index);
             }}
-            row={row}
+            row={shown}
+            openAgain={stood !== undefined}
+            moves={waiting.moves.has(row.index)}
             draft={draft.rows[String(row.index)] ?? EMPTY_ROW}
-            pending={isPending(row, draft)}
+            pending={waiting.settled.has(row.index) || (!stood && isPending(row, draft))}
+            waiting={waiting.settled.has(row.index)}
+            settled={!isPending(row, draft)}
             stale={staleReason !== null}
             staleReason={staleReason}
             multi={multi}
             roomy={phone}
             active={activeRow?.index === row.index && pending.length > 1}
             disabled={disabled}
-            onTake={allSafe && !written && !composerDirty && pending.length === 1 ? takeDefaults : undefined}
+            onTake={one ? (sendsOne ? takeDefaults : null) : undefined}
             taking={atOnce}
             notSent={notSent}
             resetKey={resetKey}
             onChoice={(choice) => choose(row, choice)}
             onText={(text) => setText(row.index, text)}
             onReopen={() => {
-              reopen(row.index);
+              if (stood) waiting.open(row.index);
+              else reopen(row.index);
               setActiveIndex(row.index);
             }}
             onKeepAnswer={() => closeReopened(row.index)}
             onReviewLatest={() => reviewLatest(row.index)}
+            onUndoMove={onUndoMove && shown.moved && (() => {
+              waiting.movesNow(row.index);
+              // Its button goes away with the day, and the keyboard would start again at the top of the page
+              rowRefs.current.get(row.index)?.focus({ preventScroll: true });
+              onUndoMove(row.index, shown.moved!);
+            })}
+            movingBack={movingBack?.(row.index)}
             onActivate={() => setActiveIndex(row.index)}
             registerInput={(el) => {
               if (el) inputRefs.current.set(row.index, el);

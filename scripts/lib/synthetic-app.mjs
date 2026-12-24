@@ -910,6 +910,7 @@ function threadRows(nowMs, mediaPath) {
       ],
       // More than a screen of a phone, so what stands at its end is out of sight from its beginning.
       'thread-e2e-banner': Array.from({ length: 24 }, (_, i) => agent(`msg-ban-${i + 1}`, (40 - i) * MINUTE, `Sketch ${i + 1} of the banner is ready.`)),
+      'thread-e2e-packages': Array.from({ length: 24 }, (_, i) => agent(`msg-pac-${i + 1}`, (40 - i) * MINUTE, `Part ${i + 1} of the nightly build is done.`)),
     },
     cutoverAsk,
     reportAsk,
@@ -1480,7 +1481,7 @@ export async function bootSyntheticApp(options = {}) {
     media: path.join(tmpRoot, 'media'),
     bin: path.join(tmpRoot, 'bin'),
     wattson: path.join(tmpRoot, 'wattson'),
-    // An empty T3 folder, so the run never reads the T3 installed on this machine.
+    // A T3 folder of its own, so the run never reads the T3 installed on this machine.
     t3: path.join(tmpRoot, 't3', 'userdata'),
   };
   for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true });
@@ -1529,6 +1530,9 @@ export async function bootSyntheticApp(options = {}) {
     ],
   };
 
+  // T3 writes its ID there when it is opened first. Without it this would be a computer that has no T3.
+  fs.writeFileSync(path.join(dirs.t3, 'environment-id'), config.t3EnvironmentId);
+
   const { createApp } = await import(pathToFileURL(distIndex).href);
   const { collectVaultComms } = await import(pathToFileURL(distComms).href);
   const { app, store, sync, environments } = await createApp({
@@ -1555,8 +1559,10 @@ export async function bootSyntheticApp(options = {}) {
 
   seedCards(store, nowMs, threads);
   seedEverythingElse(store, nowMs);
-  // It never reads its sources, so what it holds counts as read when it was made.
+  // It never reads its sources, so what it holds counts as read when it was made. The stand-in for T3's history knows
+  // no list of threads, so a look at them after an answer would take what the fixture made for gone.
   sync.lastSyncedAt = new Date(nowMs).toISOString();
+  sync.weighAgain = () => undefined;
   const vault = collectVaultComms({ ...config, metaThreadTitlePatterns: [], linearEnvVar: 'LINEAR_API_KEY' });
   assert.equal(vault.scannedOk, true, 'The synthetic vault should scan cleanly');
   for (const item of vault.items) store.upsertCommsItem(item);
@@ -1577,6 +1583,7 @@ export async function bootSyntheticApp(options = {}) {
   return {
     app,
     store,
+    sync,
     environments,
     baseUrl,
     tmpRoot,

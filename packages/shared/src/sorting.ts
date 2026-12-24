@@ -4,7 +4,7 @@
  */
 
 import type {
-  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, SubscriptionStatus, T3Health, TidyingFault, Workstream,
+  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, NeedsOperatorItem, OutgoingReply, SubscriptionStatus, T3Health, TidyingFault, Workstream,
 } from './types.js';
 import {
   compareCardWhen,
@@ -60,6 +60,20 @@ export function getRemainingDecisionItems(
 
 type DueCard = Pick<InboxCard, 'dueAt' | 'items'> &
   Partial<Pick<InboxCard, 'askMessageId' | 'metadata' | 'defaultDeadlinePkt' | 'kind' | 'priority' | 'askReading'>>;
+
+/** Whether the person moved this item to a day that is still more than a day away. */
+export const isPutOff = ({ needed, deadlineAt }: Pick<NeedsOperatorItem, 'needed' | 'deadlineAt'>, nowMs = Date.now()): boolean =>
+  needed?.saidBy === 'person' && Date.parse(deadlineAt ?? '') - nowMs > 86_400_000;
+
+/**
+ * The open items whose time counts for their card. One that the person moved to a later day says nothing for the others: while
+ * one without a day is open, the card waits now.
+ */
+export function dueItems<Item extends Pick<NeedsOperatorItem, 'needed' | 'deadlineAt' | 'deadlinePkt'>>(open: readonly Item[], nowMs = Date.now()): Item[] {
+  const items = open.filter((item) => Boolean(item && typeof item === 'object'));
+  const waits = items.some((item) => !isPutOff(item, nowMs) && !item.deadlineAt);
+  return waits ? items.filter((item) => !isPutOff(item, nowMs)) : items;
+}
 
 export function getNearestDueMs(card: DueCard, nowMs = Date.now(), timeZone?: string): number | null {
   const { item } = whenCardNeeded(card, nowMs, timeZone);
@@ -227,8 +241,13 @@ export function sortBlockedWorkstreams(
  * tab: a real person wrote last and no reply has gone out. The collector decides who counts as
  * a real person (not a bot, a bulk sender, a closing "thanks", or a call record).
  */
-export function isWaitingOnOperator(item: Pick<CommsItem, 'direction' | 'state'>): boolean {
-  return item.direction === 'inbound' && item.state === 'needs_reply';
+export function isWaitingOnOperator(item: Pick<CommsItem, 'direction' | 'state' | 'linkedReply'>): boolean {
+  return item.direction === 'inbound' && item.state === 'needs_reply' && !isOnItsWay(item.linkedReply?.outgoing);
+}
+
+/** Whether a reply is about to go out, or goes out right now. Whoever it is for does not wait for the person any more. */
+export function isOnItsWay(reply: OutgoingReply | undefined): reply is OutgoingReply & { state: 'waiting' | 'going' } {
+  return reply?.state === 'waiting' || reply?.state === 'going';
 }
 
 /** A drafted outbound message that still needs the operator to send and confirm it. */

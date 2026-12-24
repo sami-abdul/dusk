@@ -41,12 +41,21 @@ export function arrangeWork({ groups, workstreams, dismissed }: Pick<Workstreams
 /** `cleared`: there is nothing but what the person took out of the list. */
 export type WorkView = 'loading' | 'unread' | 'finding' | 'unfound' | 'empty' | 'cleared' | 'list';
 
+/**
+ * Where the person has T3: on this computer, only on others that are connected here, or nowhere. The plans come from T3 on
+ * this computer, the threads from all of them. Nothing is said of what somebody does not have.
+ */
+export type WhereT3 = 'here' | 'elsewhere' | 'none';
+
 /** The title and the copy. `sorting` is the plan that sorts just now. */
-export function wordsFor(view: WorkView, live: boolean, sorting: string | null): { title: string; copy: string } {
+export function wordsFor(view: WorkView, live: boolean, sorting: string | null, t3: WhereT3): { title: string; copy: string } {
   switch (view) {
     case 'loading':
     case 'finding':
-      return { title: 'Finding your workstreams', copy: `${BRAND.name} looks through your threads, projects, pull requests and tasks. You can go on, the list fills by itself.` };
+      return {
+        title: 'Finding your workstreams',
+        copy: `${BRAND.name} looks through your ${t3 === 'none' ? '' : 'threads, projects, '}pull requests and tasks. You can go on, the list fills by itself.`,
+      };
     case 'unread':
       return { title: 'Your workstreams could not be read', copy: 'Press Try again, or Continue to go on without them for now.' };
     case 'unfound':
@@ -67,11 +76,13 @@ export function wordsFor(view: WorkView, live: boolean, sorting: string | null):
 
 /**
  * Why no plan sorted the list. Null when one did, while one sorts, or while nobody can tell. `ended` is what the last look
- * of this visit came to. Where that says nothing, setup knows it of a person who goes on `without` a plan.
+ * of this visit came to. Where that says nothing, setup knows it of a person who goes on `without` a plan. That there was
+ * no T3 to have one is nothing to say, and may be over by now.
  */
 export function whyNoPlan({ state, by }: WorkstreamsAnswer['finding'], ended: WorkstreamsAnswer['finding'] | null, without: boolean): WorkstreamsAnswer['finding']['reason'] {
   if (state === 'asking') return null;
-  return ended?.reason ?? (by === 'rules' && without ? 'no_plan' : null);
+  const said = ended?.reason === 'no_t3' ? null : ended?.reason;
+  return said ?? (by === 'rules' && without ? 'no_plan' : null);
 }
 
 /** The same in words. `planName` is the plan the person agreed to in setup. */
