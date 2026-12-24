@@ -112,6 +112,8 @@ export interface InboxCard {
   appliedRuleIds: string[];
   metadata: Record<string, unknown>;
   updatedAt: string;
+  /** When the person opened this card again by hand. Only what came later closes it. */
+  reopenedAt?: string;
 }
 
 export interface OpenPullRequest {
@@ -325,6 +327,8 @@ export interface ThreadMessageItem {
   createdAt: string;
   text: string;
   truncated?: boolean;
+  /** Only for one message with its whole text: a hash of it, to tell whether a card's question has the same words. */
+  textHash?: string;
   deliveryState?: UserMessageDeliveryState;
 }
 

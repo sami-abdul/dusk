@@ -69,14 +69,14 @@ A draft the operator was asked about, whose note was not sent or got no answer, 
 - **THEN** the server asks, and the answer sends
 
 ### Requirement: A Draft And Its Card Move Together
-When the operator archives a draft in Comms, the Inbox card that shows it SHALL close, unless that card asks for something else as well. When the operator marks that card done or hides it, alone or in a batch, the draft SHALL be archived. When the card is opened again or the action is undone, the draft SHALL come back. A confirmed draft SHALL stay confirmed. Another draft of the same message SHALL NOT change. A newer draft SHALL show on an open card, also when it has the same ask and the agent wrote it before the operator answered the older one. When it was already confirmed or archived in Comms, it SHALL NOT open a card that was closed after it was written.
+When the operator archives a draft in Comms, the Inbox card that shows it SHALL close, unless that card asks for something else as well. When the operator confirms it there, or the agent is done with a change they asked for, the card SHALL close unless it asks for more than the drafts of its message. When the operator marks that card done or hides it, alone or in a batch, the draft SHALL be archived. When the card is opened again or the action is undone, the draft SHALL come back. A confirmed draft SHALL stay confirmed. Another draft of the same message SHALL NOT change. A newer draft SHALL show on an open card, also when it has the same ask and the agent wrote it before the operator answered the older one. When it was already confirmed or archived in Comms, it SHALL NOT open a card that was closed after it was written.
 
 #### Scenario: Archived in Comms
 - **WHEN** the operator archives a draft in Comms
 - **THEN** its Inbox card is closed
 
 #### Scenario: A card that asks for more
-- **WHEN** the operator archives a draft in Comms and its card also asks to pick a menu
+- **WHEN** the operator archives, confirms or sends back a draft in Comms and its card also asks to pick a menu
 - **THEN** the card stays open
 
 #### Scenario: Done and Undo
@@ -92,7 +92,7 @@ When the operator archives a draft in Comms, the Inbox card that shows it SHALL 
 - **THEN** the card stays closed
 
 ### Requirement: Done Counts For The Draft It Answers
-A DONE from the agent that answers a note about a draft SHALL leave open every draft of the thread that the operator has not answered, and its card. A note answers a draft, and so does a reply in other words that closed its Inbox card, for the draft the card showed then and until the operator opens the card again. A reply that leaves the card open does not. The DONE SHALL close the other asks and the answered drafts. A sync SHALL NOT file an older version that such a draft replaced, either with the same ask or because its message says to discard the earlier draft. An older version kept for a question SHALL close when its time is over. A DONE that answers a reply to one of several asks SHALL close the drafts that were answered on their cards, and nothing else. A DONE that answers any other message SHALL close them all, as before.
+A DONE from the agent that answers a note about a draft SHALL leave open every draft of the thread that the operator has not answered, and its card. A note answers a draft, and so does a reply in other words that closed its Inbox card, for the draft the card showed then and until the operator opens the card again. A reply that leaves the card open does not. The DONE SHALL close the answered drafts. A sync SHALL NOT file an older version that such a draft replaced, either with the same ask or because its message says to discard the earlier draft. An older version kept for a question SHALL close when its time is over. A DONE that answers a reply to one of several asks SHALL close the drafts that were answered on their cards, and nothing else. A DONE that answers any other message SHALL close the drafts that came without a question, and a draft with an open question SHALL wait as long as that question.
 
 #### Scenario: One of two confirmed
 - **WHEN** the operator confirms one of two drafts and the agent answers DONE

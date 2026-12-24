@@ -13,6 +13,7 @@ import { isExcludedThreadTitle, isOperatorRootThread, t3ProfileProblem, t3Profil
 import type { RuntimeConfig } from '../types.js';
 import { usableTargets } from './address.js';
 import { inOrder } from './asks.js';
+import { Conversation } from './conversation.js';
 import { launchOf, pickedPlan, planFor, setupOf, whyNotStarted, type NewThread } from './new-thread.js';
 import { RouteManager } from './route-manager.js';
 import type { T3ProviderLimits } from './provider-limits.js';
@@ -35,6 +36,8 @@ const RECONNECT_MS = 60_000;
  * and Dusk may be about to renew the pairing of this device by itself.
  */
 const PAUSE_MS = 3 * 60_000;
+/** How many conversations of a machine are kept, the ones opened last. */
+const KEPT_CONVERSATIONS = 8;
 
 export async function discoverLocal(config: RuntimeConfig, signal: AbortSignal) {
   const directory = config.t3DataDir;
@@ -197,6 +200,7 @@ export class T3HostAdapter {
   private linksGeneration = 0;
   /** The question that is out, and the one that follows it. */
   private linksLoading?: { generation: number; done: Promise<void>; next?: Promise<void> };
+  private readonly conversations = new Map<string, Conversation>();
 
   constructor(readonly host: Environment, private readonly config: RuntimeConfig,
     private readonly store: EnvironmentStore, private readonly event: (event?: StreamEvent) => void,
@@ -702,6 +706,32 @@ export class T3HostAdapter {
     }
     if (!this.connected || !this.client) throw offline();
     return [...inOrder(await this.client.timeline(id))];
+  }
+
+  /**
+   * The conversation of a thread a person started on this machine, also one that has left the list. The last
+   * few are kept, so that reading further back goes on from where it was.
+   */
+  conversation(id: string): Conversation {
+    const client = () => {
+      if (!this.client?.ready || !this.connected) throw offline();
+      return this.client;
+    };
+    const kept = this.conversations.get(id) ?? new Conversation({
+      newest: async () => {
+        const live = await client().newest(id);
+        const { thread } = live;
+        if (thread?.id !== id || thread.deletedAt || !replyEligible(this.config, thread)) {
+          throw new HostError('Thread unavailable.', 403);
+        }
+        return live;
+      },
+      part: async (cursor, ms) => client().part(id, cursor, ms),
+    });
+    this.conversations.delete(id);
+    this.conversations.set(id, kept);
+    if (this.conversations.size > KEPT_CONVERSATIONS) this.conversations.delete(this.conversations.keys().next().value!);
+    return kept;
   }
 
   /** Whether T3 has a message that this app gave an ID. Throws when the thread cannot be read now. */
