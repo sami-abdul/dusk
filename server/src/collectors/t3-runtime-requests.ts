@@ -3,7 +3,7 @@ import { readQuestions } from '@dusk/shared/t3-asks';
 import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
-import { withoutLongRuns } from '../long-texts.js';
+import { lineOf, withoutLongRuns } from '../long-texts.js';
 import { NOT_PENDING } from '../t3-host/asks.js';
 import { headline, howItEnded, keep, questionOf, told, UNREAD_QUESTION, type KeptQuestion } from '../t3-host/questions.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
@@ -177,7 +177,7 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
     kind: decision ? 'decision' : 'auth_grant',
     workspace: classifyWorkspace(config, threadTitle),
     priority, basePriority: priority, score: decision ? 85 : 116, status: 'open',
-    title: `${threadTitle}: ${summary}`, summary, body,
+    title: `${threadTitle}: ${lineOf(summary, 300)}`, summary, body,
     recommendedDefault: null,
     ...cardDeadline(request.type === 'approval_request'
       ? [itemDeadline(text(request.prompt || request.reason), null, row.created_at)] : items),

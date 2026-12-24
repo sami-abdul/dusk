@@ -123,8 +123,8 @@ describe('A question that T3 waits on, over the link', () => {
     asks(t3, [{ ...COLOUR, question }]);
     const found = await shown(await dusk(t3));
     expect(questionOf(found)!.questions[0].question).toBe(question);
-    expect(found.summary).toMatch(/^Which of these\? site\.css, the old one\. More about the header\. .+\u2026$/);
-    expect(found.summary).toHaveLength(300);
+    // As it was written, so that the list draws code as code. An alert has the words alone.
+    expect(found.summary).toBe(`${question.slice(0, 299)}\u2026`);
   });
 
   it('says that it cannot show the words once the agent changed them to such, in place of the ones from before', async () => {

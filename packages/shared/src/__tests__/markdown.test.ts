@@ -64,11 +64,49 @@ describe('the words of a text in one line', () => {
 
   it('leaves alone what is no mark', () => {
     for (const text of [
-      'Delete *.log', 'Look at src/**/*.ts', 'Delete src/**/*.old and test/**/*.old, *.env* and *.tmp, **/*.tmp', 'Look in src/__tests__/a.ts, src/__mocks__ and __init__.py', 'Set _id and snake_case_name to 5', 'Look at _app.tsx…', '2 * 3 * 4 and 2 ** 3 ** 4', '2*30 and 4*15 make 120', 'x**2 + y**2', 'Set x**2',
-      'pass **kwargs and **args on', 'def f(*args, **kwargs)', 'f(*args, …)',
       '~5 minutes, ~10 at most', 'Fix #107 for Dana, -5 degrees', 'Prices exclude tax *', 'A -> B, 3 > 2 and a < b', "It's 5 o'clock [Urgent]", 'Keep R&D and AT&T',
       '3 options | 2 of them new', '2026-12-24 at 18:00', 'Blue • Green', 'Schreib an @dana', '24. December is free', '1. December is free', '---', '***',
+      'The key is ****, or sk-****1234', 'a***@northwind.example and b***@northwind.example', 'Name*, E-mail*',
     ]) expect(plainWords(text), text).toBe(text);
+  });
+
+  it('keeps the signs of a path, a name, a sum and code, since without them it would say something else', () => {
+    for (const text of [
+      // Paths and patterns for files
+      'Delete *.log', 'Look at src/**/*.ts', 'Delete src/**/*.old and test/**/*.old, *.env* and *.tmp, **/*.tmp', 'I changed src/** and test/** only', 'Delete dist/*, build/* now?', 'src/**, test/**',
+      'Upgrade @radix-ui/*, @types/*', 'feat/*-ui and fix/*-ui', 'Delete "dist/*" and "build/*"?', 'foo-*, bar-*', '*.ts,*.js', 'Leave out **/node_modules/** here', 'Delete **/* now', 'Accept: */*', '10.*.*.*', '~/a and ~/b',
+      // Names
+      'Look in src/__tests__/a.ts, src/__mocks__ and __init__.py', 'Change def __init__(self) in the store?', 'Remove the if __name__ == "__main__" part?', 'Set _id and snake_case_name to 5', 'Look at _app.tsx…', 'Squash HEAD~3..HEAD~1?',
+      // Sums
+      '2 * 3 * 4 and 2 ** 3 ** 4', '2*30 and 4*15 make 120', 'Is 2*3*4 = 24 right?', 'Record at 1920*1080*60?', 'x**2 + y**2', 'Set x**2', '(a+b)*c*d', '3~5 days or 10~15',
+      // Code
+      'pass **kwargs and **args on', 'def f(*args, **kwargs)', 'f(*args, …)', 'Merge them with {**defaults, **overrides} first', 'Then call create_user(**data)', 'foo(bar(1), **opts)', 'f(x, **opts, y=1)', 'main(int argc, char **argv)',
+      'SELECT count(*), sum(*)', 'SELECT a.*, b.*',
+    ]) expect(plainWords(text), text).toBe(text);
+    // Also inside of a mark and in the label of a link, and where the writer escaped them.
+    expect(plainWords('**Fix src/__tests__/a.ts** and [src/**/*.ts](https://host.example), **src/**/*.ts**')).toBe('Fix src/__tests__/a.ts and src/**/*.ts, src/**/*.ts');
+    expect(plainWords('Write \\*\\*so\\*\\* and \\~\\~so\\~\\~, **yes')).toBe('Write **so** and ~~so~~, yes');
+  });
+
+  it('ends each mark where it was meant to end', () => {
+    const bold = (text: string) => phrasesOf(text).map((one) => (one.bold ? `<${one.text}>` : one.text)).join('');
+    const said: [string, string][] = [
+      ['**Note:**yes, **Home: **no', '<Note:>yes, <Home: >no'],
+      ['(**Note:**yes) and (**Default: **yes)', '(<Note:>yes) and (<Default: >yes)'],
+      ['**Note ** and more', '<Note >and more'],
+      ['[**Note:**yes](https://host.example)', '<Note:>yes'],
+      ['请**批准新的价格：**好', '请<批准新的价格：>好'],
+      ['Launch of **the sh…: approve **the new pri…', 'Launch of <the sh…>: approve <the new pri…>'],
+      ['**✅ Done: the new pri…', '<✅ Done: the new pri…>'],
+      ['**Blue**/**Gre…', '<Blue>/<Gre…>'],
+      // Without a cut it goes on to the end of its line.
+      ['Please **approve the list\n\nDefault: yes', 'Please <approve the list> Default: yes'],
+      ['Please **approve\n\nthe list** now', 'Please <approve> the list now'],
+      ['Look in **src/**, **pre-** and **.env**.', 'Look in <src/>, <pre-> and <.env>.'],
+      ['It is __not__ done, __all__ of it', 'It is <not> done, <all> of it'],
+      ['**5*4*3** is 60', '<5*4*3> is 60'],
+    ];
+    for (const [text, words] of said) expect(bold(text), text).toBe(words);
   });
 
   it('is one line, also for a text without a mark', () => {

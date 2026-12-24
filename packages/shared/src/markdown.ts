@@ -109,6 +109,103 @@ function filled(nodes: readonly MarkNode[]): MarkNode[] {
   return out;
 }
 
+/** Signs that are no mark stand as these until every mark is read, so that nothing takes them for one. */
+const SIGNS = '*_~`[';
+const hide = (words: string) => words.replace(/[*_~`[]/gu, (sign) => String.fromCharCode(0xfdd0 + SIGNS.indexOf(sign)));
+const show = (words: string) => words.replace(/[\ufdd0-\ufdd4]/gu, (sign) => SIGNS.charAt(sign.charCodeAt(0) - 0xfdd0));
+const shown = (node: MarkNode): MarkNode => ({
+  ...node, ...(node.value !== undefined && { value: show(node.value) }), ...(node.children && { children: node.children.map(shown) }),
+});
+
+/** A number, or a letter of a script that sets its words apart. */
+const [WORD_ENDS, WORD_BEGINS] = [/[\p{sc=Latin}\p{sc=Greek}\p{sc=Cyrillic}\p{N}]$/u, /^[\p{sc=Latin}\p{sc=Greek}\p{sc=Cyrillic}\p{N}]/u];
+/** So stand the signs of a sum and of a name: `2*30`, `a*b*c`, `HEAD~1`. */
+const isBetween = (before: string, after: string) => WORD_ENDS.test(before) && WORD_BEGINS.test(after);
+/** Names that Python, JavaScript and test folders write between underscores. Any other word there is a bold one, as in `__not__`. */
+const NAME = /^(?:init|main|name|file|doc|dict|proto|str|repr|call|del|enter|exit|iter|(?:get|set|del)(?:attr|item)|post_init|dirname|filename|typename|tests|mocks|snapshots|fixtures|pycache)$/;
+
+/**
+ * The mark of a node that is none, though the parser took its signs for a pair. They belong to a path or a pattern for
+ * files (`src/__tests__/a.ts`, `src/**\/*.ts`, `"dist/*" and "build/*"`, `*.ts,*.js`), to a name (`__init__`), to a sum
+ * (`2*30 and 4*15`, `HEAD~3..HEAD~1`) or to a query (`count(*), sum(*)`). A path that lost them would be another one.
+ */
+function signsOf({ type, position }: MarkNode, source: string): string | null {
+  const from = position?.start.offset;
+  const to = position?.end.offset;
+  if (from === undefined || to === undefined || !/^(?:strong|emphasis|delete)$/.test(type)) return null;
+  const sign = source.charAt(from);
+  const mark = type !== 'emphasis' && source.charAt(from + 1) === sign ? sign + sign : sign;
+  // `***` is two marks, one in the other. Both have the same neighbours.
+  const past = (at: number, step: 1 | -1) => { for (let i = 0; i < 3 && source.charAt(step > 0 ? at : at - 1) === sign; i++) at += step; return at; };
+  const [start, end, first, last] = [past(from, -1), past(to, 1), past(from, 1), past(to, -1)];
+  const [before, after] = [source.slice(Math.max(0, start - 1), start), source.slice(end, end + 2)];
+  const begins = source.slice(first, first + 2);
+  const words = last - first < 50 ? source.slice(first, last) : null;
+  const goesOn = /^(?:\/|\.\w)/.test(after);
+  const isPath = (/[-/.]/.test(before) && /^[-/.:]/.test(begins)) || (mark.length === 1 && /^\.[\w{*]/.test(begins))
+    || (source.charAt(last - 1) === '/' && (before === '/' || begins.startsWith('/') || goesOn)) || (sign === '_' && (before === '/' || goesOn));
+  const isName = mark === '__' && (before === '.' || after.startsWith('(') || (words !== null && NAME.test(words)));
+  const isBare = words !== null && /^[!-/:-@[-`{-~\s]*$/.test(words);
+  const isAlone = isBare ? mark.length === 1 || /[\w./-]/.test(before + after.charAt(0)) : /^[,)\]}|]/.test(begins);
+  const isSum = isBetween(before, after) || (mark === '*' && /[)\]]/.test(before) && WORD_BEGINS.test(after));
+  return isSum || isPath || isName || isAlone ? mark : null;
+}
+
+/** So much of a line is read on each side of a sign. */
+const AROUND = 100;
+
+/** Whether signs that the parser left alone are no mark: they belong to a path, a sum or code. */
+function isNoMark(run: string, before: string, after: string): boolean {
+  if (run.length > 3 || isBetween(before, after) || (/(?:^|[\s({[])$/.test(before) && /^[,)\]}|]/.test(after))) return true;
+  // `src/**`, `dist/*`, `feature-*`, `**/*.ts`, `*.log`
+  if ((/[-/]$/.test(before) && !/^[\p{L}\p{N}]/u.test(after)) || after.startsWith('/') || (run === '*' && /^\.\w/.test(after))) return true;
+  // Python takes values apart so: `**kwargs`, `f(*items, **options)`, `{**a, **b}`.
+  if (!run.startsWith('*') || !/(?:^|[\s({[,])$/.test(before)) return false;
+  if (/^(?:kw)?args\b/.test(after)) return true;
+  const next = /^[\w.]+(?:\[[^\]]*\]|\([^)]*\))?\s*([)\]},])/.exec(after)?.[1];
+  const inBrackets = /[({[][^({[\])}]*$/.exec(before)?.[0];
+  // In `(**Default: **yes)` the second one closes a mark.
+  if (!next || inBrackets?.includes('**')) return false;
+  return /[({[,]\s*$/.test(before) ? next !== ',' || inBrackets !== undefined : next !== ',' && inBrackets !== undefined;
+}
+
+/** The words of a text with the signs hidden that the writer escaped, as in `\*\*`. */
+function withoutEscaped(node: MarkNode, source: string): MarkNode {
+  const written = source.slice(node.position?.start.offset ?? 0, node.position?.end.offset ?? 0);
+  if (!written.includes('\\')) return node;
+  const signs = (written.match(/\\?[*_~`[]|\\\\/g) ?? []).filter((one) => one !== '\\\\');
+  let at = 0;
+  return text(node.value!.replace(/[*_~`[]/g, (sign) => (signs[at++]?.length === 2 ? hide(sign) : sign)));
+}
+
+/** A line with every sign hidden that is no mark. */
+function withoutSigns(nodes: readonly MarkNode[], source: string): MarkNode[] {
+  const apart = (node: MarkNode): MarkNode[] => {
+    if (node.type === 'text') return [withoutEscaped(node, source)];
+    if (!node.children) return [node];
+    const signs = signsOf(node, source);
+    return signs ? [text(signs), ...node.children.flatMap(apart), text(signs)] : [{ ...node, children: withoutSigns(node.children, source) }];
+  };
+  const line = filled(nodes.flatMap(apart));
+  return line.map((node, i) => {
+    const value = node.type === 'text' ? node.value! : '';
+    if (!/\*|~~/.test(value)) return node;
+    let before = wordsIn(line.slice(Math.max(0, i - 1), i));
+    const after = wordsIn(line.slice(i + 1, i + 2)).slice(0, AROUND);
+    const out: string[] = [];
+    let at = 0;
+    for (const { 0: run, index } of value.matchAll(/\*+|~{2,}/g)) {
+      const end = index + run.length;
+      before = (before + value.slice(Math.max(at, index - AROUND), index)).slice(-AROUND);
+      const signs = isNoMark(run, before, value.slice(end, end + AROUND) + (value.length < end + AROUND ? after : '')) ? hide(run) : run;
+      out.push(value.slice(at, index), signs);
+      before += signs;
+      at = end;
+    }
+    return text(out.join('') + value.slice(at));
+  });
+}
+
 /** What stands where the rest of a text was cut off. */
 const CUT = /^\*?(?:…|\.\.\.)?\s*$/u;
 /** Where the first such sign in some words ends, or 0 without one. A title that is made of two cut texts has one in the middle. */
@@ -117,10 +214,10 @@ function endOfCut(words: string): number {
   if (sign < 0 && dots < 0) return 0;
   return dots < 0 || (sign >= 0 && sign < dots) ? sign + 1 : dots + 3;
 }
-/** What follows a mark that begins something. `**kwargs` is Python. */
-const BEGINS = /^\*?["'“‘(]?(?!(?:kw)?args\b)[\p{L}\p{N}`]/u;
+/** What can follow a mark that begins something. */
+const BEGINS = /^\*?(?:\.\p{L}|[^\s\p{Pe}\p{Pf}.,:;!?…*~=|])/u;
 /** A star, or the bracket of a link, that was cut from its other half. */
-const HALF_AT_CUT = /(?<=^|[\s("'“‘])(?:\*{1,3}(?!(?:kw)?args\b)(?=[\p{L}\p{N}])([^*…]*…)|!?\[(?=[\p{L}\p{N}])([^[\]…]*…))/gu;
+const HALF_AT_CUT = /(?<=^|[\s("'“‘])(?:\*{1,3}(?=[\p{L}\p{N}\p{Extended_Pictographic}])([^*…]*…)|!?\[(?=[\p{L}\p{N}])([^[\]…]*…))/gu;
 
 /** The line a text ends in, or null when it ends in a block of code or a rule. */
 function lastLine(node: MarkNode): MarkNode | null {
@@ -129,9 +226,9 @@ function lastLine(node: MarkNode): MarkNode | null {
   return last ? lastLine(last) : null;
 }
 
-/** Whether marks around these words can only be meant as marks. In `**kwargs and **args` and `2 ** 3 ** 4` they are none. */
-const canMark = (words: string) =>
-  words.trim() !== '' && !(/^\s/u.test(words) && /\s$/u.test(words)) && !/[^\p{P}\s]\s+$/u.test(words);
+/** Whether marks around these words can be meant as marks. In `pass **a and **b` both are beginnings, and in `2 ** 3 ** 4` they stand for themselves. */
+const canMark = (words: string, after: string) => words.trim() !== ''
+  && !(/^\s/u.test(words) && /\s$/u.test(words)) && !(/[^\p{P}\s]\s+$/u.test(words) && /^\S/u.test(after));
 
 /** The nodes up to where the text was cut and those after it, or null when it was not. */
 function atCut(nodes: readonly MarkNode[]): [MarkNode[], MarkNode[]] | null {
@@ -144,40 +241,16 @@ function atCut(nodes: readonly MarkNode[]): [MarkNode[], MarkNode[]] | null {
 }
 
 /**
- * The mark of a node when it was meant as the signs it is made of: in a path or a name of a file, as in
- * `src/__tests__/a.ts`, `__init__.py`, `src/**\/*.ts` and `*.env*`, and between numbers, as in `2*30 and 4*15`.
+ * The marks that the parser leaves as they are: a pair that it does not take for one, as in `**Note:**yes`, and one
+ * that nothing closes. That one goes on to where the text was cut, or else to the end of its line. One that nothing
+ * opens goes: the text was cut out after its beginning.
  */
-function signsOf({ type, position }: MarkNode, source: string): string | null {
-  const from = position?.start.offset;
-  const to = position?.end.offset;
-  if (from === undefined || to === undefined || (type !== 'strong' && type !== 'emphasis')) return null;
-  const mark = source.slice(from, from + (type === 'strong' ? 2 : 1));
-  const inside = source.slice(from + mark.length, to - mark.length);
-  const [before, after] = [source.charAt(from - 1), source.slice(to, to + 2)];
-  const isSigns = mark.startsWith('_') ? before === '/' || /^(?:\/|\.\w)/.test(after)
-    : (inside.startsWith('/') && /[/\w.]/.test(before)) || (inside.endsWith('/') && /^[/\w.]/.test(after))
-      || (type === 'emphasis' && /^\.\w/.test(inside))
-      || (/[\p{L}\p{N}]/u.test(before) && /^[\p{L}\p{N}]/u.test(after) && /\s/u.test(inside));
-  return isSigns ? mark : null;
-}
-
-/**
- * The marks that the parser leaves as they are: a pair that it does not take for one, as in `**Note:**yes`,
- * and one that nothing closes. That one goes on to where the text was cut. When it was not, it marks the rest
- * of its line if it begins the line, or if the text ends there. One that nothing opens goes: the text was cut
- * out after its beginning.
- */
-function settleLine(nodes: readonly MarkNode[], ends: boolean, source: string, room = { marks: MAX_OPEN_MARKS }): MarkNode[] {
+function settleLine(nodes: readonly MarkNode[], room: { marks: number }): MarkNode[] {
   const out: MarkNode[] = [];
   const rest = [...nodes];
   while (rest.length > 0) {
     const node = rest.shift()!;
-    const signs = signsOf(node, source);
-    if (signs) {
-      out.push(text(signs), ...node.children!, text(signs));
-      continue;
-    }
-    const value = node.type === 'text' ? node.value ?? '' : '';
+    const value = node.type === 'text' ? node.value! : '';
     const at = value.search(/\*\*|~~/u);
     if (at < 0 || room.marks-- <= 0) {
       out.push(node);
@@ -188,30 +261,34 @@ function settleLine(nodes: readonly MarkNode[], ends: boolean, source: string, r
     const after = filled([text(value.slice(at + 2)), ...rest]);
     const soFar = wordsIn(out) + before;
     const next = wordsIn(after);
-    const begins = BEGINS.test(next) && !/[\p{L}\p{N}]$/u.test(soFar);
-    const cut = begins ? atCut(after) : null;
-    const closer = after.findIndex((one) => one.type === 'text' && one.value!.includes(mark));
+    const begins = BEGINS.test(next) && !WORD_ENDS.test(soFar);
+    const closer = begins || /^\s/u.test(next) && !/\S$/u.test(soFar) ? after.findIndex((one) => one.type === 'text' && one.value!.includes(mark)) : -1;
     if (closer >= 0) {
       const words = after[closer].value!;
       const inside = filled([...after.slice(0, closer), text(words.slice(0, words.indexOf(mark)))]);
-      if (canMark(wordsIn(inside))) {
-        out.push(text(before), { type: KIND[mark], children: inside });
-        rest.splice(0, rest.length, text(words.slice(words.indexOf(mark) + 2)), ...after.slice(closer + 1));
+      const others = filled([text(words.slice(words.indexOf(mark) + 2)), ...after.slice(closer + 1)]);
+      if (canMark(wordsIn(inside), wordsIn(others))) {
+        out.push(text(before), { type: KIND[mark], children: settleLine(inside, room) });
+        rest.splice(0, rest.length, ...others);
         continue;
       }
     }
-    if (cut || (begins && (ends || !soFar.trim()))) {
-      const [marked, others] = cut ?? [after, []];
-      out.push(text(before), { type: KIND[mark], children: settleLine(marked, ends, source, room) });
+    if (begins) {
+      const [marked, others] = atCut(after) ?? [after, []];
+      out.push(text(before), { type: KIND[mark], children: settleLine(marked, room) });
       rest.splice(0, rest.length, ...others);
       continue;
     }
-    const alone = (/[\p{L}\p{N}.,:;!?)\]"'”’%…]$/u.test(soFar) ? /^(?:$|[\s.,:;!?)…])/u : ends ? CUT : /$^/u).test(next);
-    out.push(text(before + (alone ? '' : mark)));
+    const isAlone = (/\S$/u.test(soFar) ? /^(?:$|[\s.,:;!?)\]}…"'”’])/u : CUT).test(next);
+    out.push(text(before + (isAlone ? '' : mark)));
     rest.splice(0, rest.length, ...after);
   }
   return filled(out.flatMap(settleHalves));
 }
+
+/** A line with what its words, its bold words and the labels of its links leave open. */
+const settled = (nodes: readonly MarkNode[], room: { marks: number }): MarkNode[] =>
+  settleLine(nodes.map((node) => (node.children ? { ...node, children: settled(node.children, room) } : node)), room);
 
 /** The words with what a cut left open in them, a star or the label of a link. */
 function settleHalves(node: MarkNode): MarkNode[] {
@@ -251,14 +328,18 @@ function settleEnd(nodes: MarkNode[]): MarkNode[] {
   return last?.children ? [...nodes.slice(0, -1), { ...last, children: settleEnd(last.children) }] : nodes;
 }
 
-/** Turns the marks that stand open into what they are meant as, and `<br>` into a new line. It changes the tree it gets, which was read from `source`. */
+/**
+ * Turns the marks that stand open into what they are meant as, those that are none back into signs, and `<br>` into a new
+ * line. It changes the tree it gets, which was read from `source`.
+ */
 export function settleMarks<T extends MarkNode>(root: T, source: string): T {
   const end = lastLine(root);
   const visit = (node: MarkNode) => {
     if (!node.children) return;
     if (!LINES.has(node.type)) return node.children.forEach(visit);
-    const nodes = settleLine(node.children.map((one) => (one.type === 'html' && /^<br\s*\/?>$/iu.test(one.value ?? '') ? { type: 'break' } : one)), node === end, source);
-    node.children = node === end ? settleEnd(nodes) : nodes;
+    const line = node.children.map((one) => (one.type === 'html' && /^<br\s*\/?>$/iu.test(one.value ?? '') ? { type: 'break' } : one));
+    const nodes = settled(withoutSigns(line, source), { marks: MAX_OPEN_MARKS });
+    node.children = (node === end ? settleEnd(nodes) : nodes).map(shown);
   };
   visit(root);
   return root;
