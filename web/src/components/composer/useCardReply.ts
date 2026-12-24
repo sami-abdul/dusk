@@ -259,10 +259,10 @@ export function useCardReply({
   // The agent can ask something else on this card in the moment before a press. That press was for what stood here before.
   const words = (card.metadata?.environment as Partial<Source> | undefined)?.textHash ?? card.body;
   const asks = useMemo(() => JSON.stringify([askId, words, card.items]), [askId, words, card.items]);
-  const onScreen = useRef({ cardId: card.id, asks, since: -Infinity });
+  // A closed card has its text cut short, so only an open one is compared.
+  const onScreen = useRef({ cardId: open ? card.id : null, asks, since: -Infinity });
   useLayoutEffect(() => {
     const before = onScreen.current;
-    // A closed card has its text cut short, so only an open one is compared.
     if (!open || (before.cardId === card.id && before.asks === asks)) return;
     onScreen.current = { cardId: card.id, asks, since: before.cardId === card.id ? performance.now() : -Infinity };
   }, [open, card.id, asks]);

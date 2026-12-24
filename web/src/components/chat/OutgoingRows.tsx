@@ -7,7 +7,7 @@ import { RichContent } from '@/components/rich/RichContent';
 import { Button } from '@/components/ui/button';
 import { useMessageScroller } from '@/components/ui/message-scroller';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { askOf, noteShown, putBack, sendAgain, take, underWay, useArrived, useOutgoing, type Arrived, type Outgoing } from '@/lib/outgoing';
+import { askOf, isHeld, noteShown, putBack, sendAgain, take, underWay, useArrived, useOutgoing, type Arrived, type Outgoing } from '@/lib/outgoing';
 import { unreachable, useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
 import type { InboxCard, ThreadMessageItem } from '@/lib/types';
@@ -172,7 +172,8 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
 
   const rowOf = (message: Outgoing) => {
     const { id, at, text, stopped, later, ask: answers } = message;
-    const before = mine.findLast((one) => one.at < at && (!one.stopped || one.ask === answers));
+    // One that is held back itself keeps nobody waiting who answers another ask.
+    const before = mine.findLast((one) => one.at < at && (one.ask === answers || !isHeld(one, mine)));
     const delivery = deliveryOf(message, before, now, online);
     const off = delivery.busy;
     return (

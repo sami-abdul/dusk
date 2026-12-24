@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { asCollectedText, asWholeText } from '@dusk/shared/long-text';
+import { asWholeText } from '@dusk/shared/long-text';
+import { readableText } from '../long-texts.js';
 import type { ActiveRunInfo, ThreadMessageItem } from '../types.js';
 import { HostError, notGiven, textHash, type Projection, type ThreadPart } from './types.js';
 
@@ -151,7 +152,8 @@ export class Conversation {
       }
       return {
         messages: there().slice(-limit).map((line) => {
-          const text = asCollectedText(line.text);
+          // As on its card: the page finds a question that names no message by these words.
+          const text = readableText(line.text);
           return { ...line, text, truncated: text !== line.text };
         }),
         activeRun: this.activeRun,

@@ -122,6 +122,13 @@ describe('Send on a linked card', () => {
     await press();
     expect(outgoing()).toMatchObject([{ ask: askOf(one({ body: 'Red or green?' })) }]);
   });
+
+  it('sends at once on a card that was opened again, whose closed text was cut short', async () => {
+    await show(one({ status: 'done', body: 'Red or' }));
+    await show(one());
+    await write('Red');
+    expect([await press(), outgoing().length]).toEqual([true, 1]);
+  });
 });
 
 describe('answers on their way', () => {

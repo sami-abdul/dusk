@@ -148,6 +148,21 @@ describe('linked mail and chat', () => {
     expect(findCommsPerson(sync.buildSnapshot().people!, answered.id)?.conversation).toMatchObject({ next: 'them', archived: true });
   });
 
+  it('keeps the start and the end of a very long message, and says that some of it is missing', async () => {
+    const { store, sync, connect, read } = await fixture();
+    const words = `Hello.\n${'The report goes on. '.repeat(200_000)}\n${text}`;
+    read.mockImplementation((url) => (url.includes('conversations.history') && url.includes('D1')
+      ? { status: 200, body: { ok: true, messages: [{ user: 'U2', text: words, ts: '1793536200.000001' }] } } : fakeRead(url)));
+    for (const id of ['slack', 'missive']) await connect(id);
+    await sync.syncNow(false);
+    const [long, short] = ['Slack', 'Missive'].map((channel) => store.listComms().find((item) => item.channel === channel)!);
+    expect(long.fullText!.length).toBeLessThan(24_000);
+    expect(long.fullText).toMatch(/^Hello\.\n[^]*Could you confirm the date for the review\?$/);
+    expect(long.messages).toEqual([expect.objectContaining({ text: long.fullText, truncated: true })]);
+    expect(short.messages).toEqual([expect.objectContaining({ text })]);
+    expect(short.messages![0]).not.toHaveProperty('truncated');
+  });
+
   it('follows Slack cursors and looks up the sender of a DM on a later page', async () => {
     const { store, sync, connect, read } = await fixture();
     await connect('slack');

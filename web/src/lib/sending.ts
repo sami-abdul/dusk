@@ -1,9 +1,10 @@
 import { api, ApiError, replyFailure, type CardDecideResult, type CardReplyResult } from './api';
 import { cardToast } from './cardToast';
+import type { Source } from './environments-api';
 import { takeOverOldOutbox } from './old-outbox';
 import { change, LIMIT_MS, nextOf, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, type Outgoing } from './outgoing';
 import { canReach, subscribeReach } from './reach';
-import type { DashboardSnapshot } from './types';
+import type { DashboardSnapshot, InboxCard } from './types';
 import { getRemainingDecisionItems } from './urgency';
 
 /**
@@ -119,7 +120,7 @@ async function inTurn(cardId: string, work: (alone: boolean) => Promise<void>): 
   try {
     // A window that the device put to sleep can hold its lock for good.
     const signal = AbortSignal.timeout(TURN_MS);
-    await (locks()?.request(`dusk-send-${cardId}`, { signal }, () => begin(true)) ?? begin(false));
+    await (locks()?.request(`ci.sending.${cardId}`, { signal }, () => begin(true)) ?? begin(false));
   } catch (err) {
     if (begun) throw err;
     await begin(false);
@@ -157,8 +158,19 @@ function look(): void {
 /** Nothing has to wait longer for what stood in its way until now. */
 function hurry(): void {
   for (const { id } of outgoing()) {
-    change(id, (one) => (one.stopped || one.since !== undefined || one.nextAt === 0 ? one : { ...one, nextAt: 0 }));
+    change(id, (one) => (one.stopped || one.since !== undefined || one.nextAt === 0 ? one : { ...one, tries: 0, nextAt: 0 }));
   }
+}
+
+/** The machines that could not be reached last time. */
+let machinesAway = '';
+/** Looks which machines the cards call away. One that is back gets at once what waits for it. */
+export function noteMachines(cards: readonly InboxCard[]): void {
+  const away = new Set(cards.map((card) => card as Partial<Source>).flatMap(({ stale, environmentId }) => (stale ? [environmentId] : [])));
+  const now = [...away].sort().join();
+  if (now === machinesAway) return;
+  machinesAway = now;
+  hurry();
 }
 
 /** Sends as long as the page is let in, whichever of its views is open. Returns how to stop. */

@@ -102,6 +102,29 @@ describe('the messages under a conversation', () => {
     expect(rows(page)).toEqual([]);
   });
 
+  it('wait for no message of another ask that is held back itself', async () => {
+    const page = await open();
+    let id = '';
+    await call(() => { id = write('Red'); write('And bold'); write('Thursday', { ask: 'ask-2' }); });
+    await later(id, { stopped: true, reason: 'Not now.' });
+    expect(rows(page).slice(1)).toEqual([['And bold', 'Waiting', 'It waits for the one above.', 'Edit', 'Remove'], ['Thursday', 'Sending']]);
+  });
+
+  it('are no longer waited for once the conversation has them under either ID, or after ten minutes', async () => {
+    const page = await open();
+    await call(() => { write('Red'); write('And bold'); });
+    const [first, second] = outgoing();
+    await call(() => { noteArrival(first, 't3-red'); noteArrival(second, 't3-bold'); });
+    props = { ...props, shown: [{ id: 'native-item:1', dispatchedRequestId: first.id }] };
+    await call(() => write('More'));
+    await settle();
+    expect(rows(page).map(([text]) => text)).toEqual(['And bold', 'More']);
+    expect(arrived().map(({ text }) => text)).toEqual(['And bold']);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60_000);
+    expect(arrived()).toEqual([]);
+    vi.mocked(Date.now).mockRestore();
+  });
+
   it('come into view when they are sent, and not when the card opens', async () => {
     write('Red');
     await open();

@@ -53,11 +53,11 @@ function lockManager() {
 async function openWindow() {
   vi.resetModules();
   const store = await import('@/lib/outgoing');
-  const { startSending } = await import('@/lib/sending');
+  const { noteMachines, startSending } = await import('@/lib/sending');
   const { cardToast } = await import('@/lib/cardToast');
   const shown: DashboardSnapshot[] = [];
   const stop = startSending((snapshot) => shown.push(snapshot));
-  return { ...store, startSending, stop, shown, toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
+  return { ...store, noteMachines, startSending, stop, shown, toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
 }
 type Page = Awaited<ReturnType<typeof openWindow>>;
 
@@ -199,6 +199,21 @@ describe('a message from the Inbox', () => {
     expect([requests.length, page.outgoing()]).toEqual([5, []]);
   });
 
+  it('does not wait out its time when its machine is back', async () => {
+    answers = Array(5).fill(away);
+    const page = await openWindow();
+    const cards = (stale: boolean) => [{ environmentId: 'studio', stale }, { environmentId: 'laptop', stale: false }, {}] as never[];
+    page.noteMachines(cards(true));
+    write(page, 'Red');
+    await pass(38_000);
+    page.noteMachines(cards(true));
+    await pass(1_000);
+    expect(requests).toHaveLength(5);
+    page.noteMachines(cards(false));
+    await pass();
+    expect([requests.length, page.outgoing()]).toEqual([6, []]);
+  });
+
   it('stays without a word when the page has to sign in, and goes out after that', async () => {
     answers = [() => refused('Not signed in', 401)];
     const page = await openWindow();
@@ -302,6 +317,18 @@ describe('a message from the Inbox', () => {
     expect([page.outgoing(), entries.size]).toEqual([[], 0]);
     await pass(60_000);
     expect(requests).toHaveLength(1);
+  });
+
+  it('is not taken along with an earlier one in the middle of its own try', async () => {
+    answers = [away, () => 'silence'];
+    const page = await openWindow();
+    write(page, 'Red');
+    write(page, 'And bold');
+    await pass();
+    const [red] = page.take(page.outgoing()[0].id);
+    await pass();
+    page.putBack(red);
+    expect([words(), page.take(red.id, true), waiting(page)]).toEqual([['Red', 'And bold'], [], ['Red', 'And bold']]);
   });
 
   it('goes on in the next page when this one went away in the middle of a try', async () => {

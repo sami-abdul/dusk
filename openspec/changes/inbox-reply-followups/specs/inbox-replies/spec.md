@@ -28,7 +28,7 @@ Text a person typed for an Inbox card SHALL be either in that card's reply box o
 - **THEN** it is back in its place and goes out as before
 
 ### Requirement: One Send Is One Message In T3
-A message SHALL get its ID when the person presses Send and SHALL keep it in T3. Sending it again, by the person, by the browser on its own, after a reload or from a second window, SHALL NOT make a second message or a second turn. A message SHALL count as sent when T3 holds its ID, and only then leave the browser. While T3 or Dusk cannot be reached or gives no answer, the browser SHALL say so at the message and SHALL send it again on its own with the same ID. A message Dusk sent SHALL be recognised in T3 by its ID, and text typed by hand in T3 SHALL NOT be taken for it, whatever its words.
+A message SHALL get its ID when the person presses Send and SHALL keep it in T3. Sending it again, by the person, by the browser on its own, after a reload or from a second window, SHALL NOT make a second message or a second turn. A message SHALL count as sent when T3 holds its ID, and only then leave the browser. While T3 or Dusk cannot be reached or gives no answer, the browser SHALL say so at the message and SHALL send it again on its own with the same ID, and at once when the machine or Dusk is back. A message Dusk sent SHALL be recognised in T3 by its ID, and text typed by hand in T3 SHALL NOT be taken for it, whatever its words.
 
 #### Scenario: T3 took the message but its answer was lost
 - **WHEN** T3 stores a message and the connection breaks before Dusk gets the answer
@@ -37,6 +37,10 @@ A message SHALL get its ID when the person presses Send and SHALL keep it in T3.
 #### Scenario: T3 answers slowly
 - **WHEN** T3 takes longer to answer than Dusk waits
 - **THEN** the message says that T3 has not answered yet, is sent again on its own, and arrives once
+
+#### Scenario: The machine is back
+- **WHEN** an answer waits for a machine that was away for an hour, and Dusk reaches that machine again
+- **THEN** the answer goes out then, and not only after the time between two tries
 
 #### Scenario: The ask moves while T3 is slow
 - **WHEN** a try got no answer, T3 does not show the message, and the ask moves before it can go out again
