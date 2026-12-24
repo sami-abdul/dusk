@@ -520,6 +520,20 @@ describe('A question an agent asks in plain words', () => {
         expect([moves, d.asks()]).toEqual([moves, { 'shop/approval': 'open', 'shop/shop-1-1': 'open' }]);
       }
     });
+
+    it('also from Later, unless nothing said that the first one was over', () => {
+      for (const isOver of [true, false]) {
+        const d = byHand();
+        arrives(d, first, 4);
+        const [{ id }] = d.store.listCards('open');
+        d.store.updateCardStatus(id, 'snoozed', { snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() });
+        if (isOver) arrives(d, null, 5);
+        const { length } = d.told;
+        arrives(d, again, 8);
+        expect([isOver, d.store.getCardById(id)!.status]).toEqual([isOver, isOver ? 'open' : 'snoozed']);
+        expect([isOver, d.told.length - length]).toEqual([isOver, isOver ? 1 : 0]);
+      }
+    });
   });
 
   it('gives way to an approval that T3 asks for once more, and the person hears of that one too', async () => {
