@@ -17,8 +17,8 @@ import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { outOfTime, readTogether, type Row, type T3Answer } from './t3-joined-reads.js';
 import {
-  broughtUpToDate, KeptThreads, MESSAGE_CELLS, MESSAGE_COLUMNS, newsByThread, newsQuestion, RUN_CELLS, RUN_COLUMNS, sortCollectedMsgsAsc, STEP_CELLS,
-  STEP_COLUMNS, T3_READ_ALL_MS, THREAD_DEEP_MSG_CEILING, THREAD_MSG_WINDOW_SIZE, threadRows,
+  addStep, broughtUpToDate, KeptThreads, MESSAGE_CELLS, MESSAGE_COLUMNS, newsByThread, newsQuestion, RUN_CELLS, RUN_COLUMNS, sortCollectedMsgsAsc,
+  STEP_CELLS, STEP_COLUMNS, T3_READ_ALL_MS, THREAD_DEEP_MSG_CEILING, THREAD_MSG_WINDOW_SIZE, threadRows,
   type KeptThread, type News, type RawCollectedMsgRow, type RawMsgRow, type RawRunMetaRow, type RawTurnItemMetaRow, type ThreadRows,
 } from './t3-kept-threads.js';
 import { asCollectedText } from '@dusk/shared/long-text';
@@ -3385,7 +3385,6 @@ interface RawThreadRow {
   total_threads: number;
   /** The number of the newest event T3 recorded for the thread. Null on a T3 without its event log. */
   last_event?: number | null;
-  newest_message?: string | null;
   /** The number of the newest event of all. */
   log_end?: number | null;
   /** The number of the last change T3 made to its own tables, as an update of T3 brings. */
@@ -3393,7 +3392,7 @@ interface RawThreadRow {
 }
 const THREAD_COLUMNS = [
   'thread_id', 'project_id', 'title', 'provider_instance_id', 'default_provider', 'updated_at', 'payload_json', 'archived_at', 'deleted_at',
-  'total_threads', 'recent', 'has_active_run', 'has_window_ask', 'has_scoped_reply', 'has_unread', 'msg_count', 'last_event', 'newest_message', 'log_end', 'tables_version',
+  'total_threads', 'recent', 'has_active_run', 'has_window_ask', 'has_scoped_reply', 'has_unread', 'msg_count', 'last_event', 'log_end', 'tables_version',
 ] as const satisfies readonly (keyof RawThreadRow)[];
 
 /** Rows with their text as the rules read it. */
@@ -6777,10 +6776,8 @@ async function filterInactiveAndQueuedT3Messages(
     const TI_MAX_MSG_IDS_PER_BATCH = 900;
     let currentBatch: TurnItemBatch = { threadIds: new Set(), msgIds: new Set(), msgIdChars: 0 };
     for (const tid of threadsUsingTurnItems) {
-      const { steps, lookedUp } = rowsOf(tid);
-      const withStep = new Set([...steps.values()].flatMap((step) => [step.turn_item_id, step.message_id]));
       for (const m of msgsByThread.get(tid) ?? []) {
-        if (!m.message_id || lookedUp.has(m.message_id) || withStep.has(m.message_id)) continue;
+        if (!m.message_id || rowsOf(tid).stepsKnown.has(m.message_id)) continue;
         const estChars = m.message_id.length + 4;
         if (
           currentBatch.msgIds.size > 0 &&
@@ -6848,7 +6845,7 @@ async function filterInactiveAndQueuedT3Messages(
         const { runIds, userMsgId = null } = keysOf(tid, m);
         const rIds = runIds.map(nonEmptyString).filter((id): id is string => id !== null);
         if (!userMsgId && rIds.length === 0) continue;
-        for (const id of rIds) rowsOf(tid).lookedUp.add(id);
+        for (const id of rIds) rowsOf(tid).runsKnown.add(id);
         const addedChars =
           rIds.reduce((sum, id) => sum + (currentRunBatch.runIds.has(id) ? 0 : id.length + 4), 0) +
           (userMsgId && !currentRunBatch.userMsgIds.has(userMsgId) ? userMsgId.length + 4 : 0);
@@ -6880,11 +6877,10 @@ async function filterInactiveAndQueuedT3Messages(
     if (currentRunBatch.runIds.size > 0 || currentRunBatch.userMsgIds.size > 0) batches.push(currentRunBatch);
     return batches;
   };
-  const newRuns = (tid: string, ids: unknown[]) => ids.filter((id) => !rowsOf(tid).runs.has(String(id)) && !rowsOf(tid).lookedUp.has(String(id)));
-  const withRun = new Set(threadIds.flatMap((tid) => [...rowsOf(tid).runs.values()].map((run) => run.user_message_id)));
+  const newRuns = (tid: string, ids: unknown[]) => ids.filter((id) => !rowsOf(tid).runs.has(String(id)) && !rowsOf(tid).runsKnown.has(String(id)));
   const runBatches = runBatchesFor((tid, m) => ({
     runIds: newRuns(tid, [m.run_id]),
-    userMsgId: m.role === 'user' && !rowsOf(tid).lookedUp.has(m.message_id) && !withRun.has(m.message_id) ? m.message_id : null,
+    userMsgId: m.role === 'user' && !rowsOf(tid).runsKnown.has(m.message_id) ? m.message_id : null,
   }));
 
   let runsQueryFailed = Boolean(runsMetadataError);
@@ -6977,7 +6973,8 @@ async function filterInactiveAndQueuedT3Messages(
       ) {
         continue;
       }
-      rowsByThread.get(ti.thread_id)?.steps.set(ti.turn_item_id, ti);
+      const rows = rowsByThread.get(ti.thread_id);
+      if (rows) addStep(rows, ti);
     }
   });
   const turnItemByThreadAndMsg = new Map<string, RawTurnItemMetaRow>();
@@ -7035,7 +7032,10 @@ async function filterInactiveAndQueuedT3Messages(
         runsByThreadAndUserMsgId.set(key, list);
       }
     }
-    for (const m of msgsByThread.get(tid) ?? []) rowsOf(tid).lookedUp.add(m.message_id);
+    for (const m of msgsByThread.get(tid) ?? []) {
+      rowsOf(tid).stepsKnown.add(m.message_id);
+      rowsOf(tid).runsKnown.add(m.message_id);
+    }
   }
   for (const list of runsByThreadAndUserMsgId.values()) {
     if (list.length > 1) {
@@ -7234,8 +7234,9 @@ export function forgetKeptThreads(config: RuntimeConfig): void {
 
 /**
  * Whether T3 numbers its changes in the log this reads, can look the newest one of a thread up by its
- * index, and numbers the changes of its own tables. A yes counts until a read of the threads fails, a
- * no only as long as the other answers of a pass, because an update of T3 can bring the log.
+ * index, and numbers the changes of its own tables. A T3 with that index also has the table that says how
+ * far it trimmed the log, because one update brought both. A yes counts until a read of the threads fails,
+ * a no only as long as the other answers of a pass, because an update of T3 can bring the log.
  */
 async function hasEventLog(config: RuntimeConfig): Promise<boolean> {
   const profile = readerProfileKey(config);
@@ -7250,16 +7251,14 @@ async function hasEventLog(config: RuntimeConfig): Promise<boolean> {
 }
 
 /**
- * The newest change of a thread, as T3 itself asks for it, and its newest message, the newest change of
- * all, and that of T3's tables. Its events of version 1 are from before these tables.
+ * The newest change of a thread, as T3 itself asks for it, the newest of all, and that of T3's tables.
+ * Its events of version 1 are from before these tables.
  */
 const T3_NUMBERS = `(SELECT MAX(e.sequence) FROM orchestration_events e WHERE e.application_event_version = 2
         AND e.aggregate_kind = 'thread' AND e.stream_id = t.thread_id) AS last_event,
-      (SELECT m.message_id FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id
-        ORDER BY m.created_at DESC, m.message_id DESC LIMIT 1) AS newest_message,
       (SELECT MAX(sequence) FROM orchestration_events) AS log_end,
       (SELECT MAX(migration_id) FROM effect_sql_migrations) AS tables_version`;
-const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS newest_message, NULL AS log_end, NULL AS tables_version';
+const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS log_end, NULL AS tables_version';
 
 /**
  * What T3 wrote to the kept threads since they were read, by thread. The question goes to the reader along

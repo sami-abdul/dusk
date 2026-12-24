@@ -27,8 +27,12 @@ On a host with a reader for T3's history, the server SHALL start it only after T
 - **THEN** the next read takes that message, run or step along with the list of threads, in one start of the reader, and the card of the thread is as a new server would make it
 
 #### Scenario: T3 does not name all that changed
-- **WHEN** T3 trimmed its log past the last read, recorded a kind of change that Dusk does not know, or lists a message that its log does not name
+- **WHEN** T3 trimmed its log past the last read, recorded a kind of change that Dusk does not know, or has more or fewer messages in a thread than its log accounts for
 - **THEN** the same pass reads the messages of that thread again, as many as a new server would, and those of no other thread
+
+#### Scenario: The reader masks IDs
+- **WHEN** IDs in T3 look like keys to the reader, which then prints the same words for each of them
+- **THEN** each step still counts for its own message, and a thread with such a message is read whole after every change
 
 #### Scenario: Several questions at once
 - **WHEN** a sync, the quick watch or an open conversation has several questions for T3's history at one moment

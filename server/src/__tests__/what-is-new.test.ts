@@ -146,6 +146,11 @@ const runOf = (id: string) => {
   return { ...payloadOf('orchestration_v2_projection_runs', 'run_id', id), ...row };
 };
 
+function takeOut(threadId: string, id: string): void {
+  sql('DELETE FROM orchestration_v2_projection_messages WHERE message_id = ?').run(id);
+  note(threadId, 'thread.visited', { id: threadId });
+}
+
 const now = Date.now();
 let made: string;
 beforeAll(() => {
@@ -163,6 +168,15 @@ function beforeEachStart(happens: (query: string) => Partial<Awaited<ReturnType<
     return failed ? { code: null, stdout: '', stderr: '', failure: null, ...failed } : answer(config, args, ms);
   });
 }
+/** From now on the reader prints the same for all of these IDs, as it does for what looks like a key to it. */
+function masks(ids: RegExp) {
+  const answer = vi.mocked(history.runReader).getMockImplementation()!;
+  vi.mocked(history.runReader).mockImplementation(async (...asked) => {
+    const run = await answer(...asked);
+    return { ...run, stdout: run.stdout.replace(ids, 'native-item:[masked:high-entropy]') };
+  });
+}
+const STEP_IDS = /\bitem:[\w:-]+/g;
 afterAll(() => fs.rmSync(made, { recursive: true, force: true }));
 
 beforeEach(async () => {
@@ -234,11 +248,11 @@ const HAPPENINGS: Record<string, (id: string, r: ReturnType<typeof random>) => v
     if (row) T3.step(id, { ...payloadOf('orchestration_v2_projection_turn_items', 'turn_item_id', step), type: row.type, status: 'cancelled' });
   },
   'a message gets one more step': (id, r) => {
-    const { id: message, role } = r.one(messagesOf(id).slice(-6));
+    const { id: message, role } = r.one(messagesOf(id).slice(r.one([0, -6])));
     T3.step(id, { id: idOf('item'), type: `${role}_message`, status: r.one(['completed', 'cancelled', 'pending']), messageId: message, runId: newestRun(id) });
   },
   'a message starts one more run': (id, r) => {
-    const { id: message } = r.one(messagesOf(id).slice(-6));
+    const { id: message } = r.one(messagesOf(id).slice(r.one([0, -6])));
     T3.run(id, { id: idOf('run'), status: r.one(['running', 'failed', 'rolled_back']), userMessageId: message, requestedAt: later(r.one([0, 1000])) });
   },
   'an agent uses a tool': (id) => {
@@ -252,6 +266,10 @@ const HAPPENINGS: Record<string, (id: string, r: ReturnType<typeof random>) => v
     T3.message(id, { id: message, role: 'assistant', createdBy: 'agent', text: `Two doors left.${closing('NEEDS YOU', 'Pick a door.')}`, runId: newestRun(id), createdAt: later() });
     afterwards.push(() => T3.step(id, { id: `item:${message}`, type: 'assistant_message', status: 'completed', messageId: message, runId: newestRun(id), startedAt: later(0) }));
   },
+  'a message the log does not name': (id) => {
+    T3.message(id, { id: idOf('message'), role: 'assistant', createdBy: 'agent', text: `Not in the log.${closing('NEEDS YOU', 'Pick a door.')}`, createdAt: later() }, false);
+  },
+  'a message is taken out': (id, r) => { takeOut(id, r.one(messagesOf(id)).id); },
   'the thread is seen': (id) => { note(id, 'thread.visited', { id }); },
   'nothing Dusk knows': (id) => { note(id, 'thread.painted', { id }); },
 };
@@ -275,10 +293,16 @@ describe('what T3 wrote since the last look', () => {
     expect(after.cards.some((card) => card.threadId === answered)).toBe(false);
   });
 
-  it.each([1, 2, 3, 4])('leaves the server with the same as one that reads everything, whatever it was (%i)', async (seed) => {
+  it.each<[seed: number, masked?: RegExp]>([
+    [1], [2], [3, STEP_IDS], [4, /\b(?:item:)?message:made-\d*[13579]\b/g],
+  ])('leaves the server with the same as one that reads everything, whatever it was (%i)', async (seed, masked) => {
     const r = random(seed);
     const threads = [...waiting, ...atWork];
     let open: string[] = [];
+    if (masked) masks(masked);
+    // Then the long thread is not read far back.
+    if (seed % 2 === 0) say(threads[0], `All of that is done.${closing('DONE')}`);
+    await read(warm = server());
     for (let round = 0; round < 6; round++) {
       for (const act of afterwards.splice(0)) act();
       const names = Array.from({ length: 1 + round }, () => {
@@ -321,23 +345,89 @@ describe('what T3 wrote since the last look', () => {
     expect((await look([long])).starts).toHaveLength(1);
   });
 
-  it('is asked for in parts when one answer cannot hold it, and a thread with too much of it is read whole', async () => {
-    const [, much, ...others] = [...waiting, ...atWork];
-    /** Steps of what was said there. */
-    const steps = (id: string, more: number) => {
-      const said = messagesOf(id).filter(({ role }) => role === 'assistant');
+  describe('says little of a message further back', () => {
+    /** Leaves nothing in these threads that asks for a person, so only their newest messages are read. */
+    const calm = (...threads: string[]) => {
+      for (const id of threads) for (const { id: message } of messagesOf(id)) T3.message(id, { ...messageOf(message), text: 'All is well.' });
+    };
+    const goesOn = (id: string) => {
+      const runId = idOf('run');
       t3.exec('BEGIN');
-      for (let n = 0; n < more; n++) {
-        T3.step(id, { id: idOf('item'), type: 'assistant_message', status: 'completed', messageId: said[n % said.length].id, runId: newestRun(id) });
-      }
+      T3.run(id, { id: runId, status: 'completed', requestedAt: later(), completedAt: later(0) });
+      for (let n = 0; n < 70; n++) say(id, 'I look at the next page.', { runId });
       t3.exec('COMMIT');
     };
-    for (const id of others) steps(id, 260);
+    /** Makes a question of a message, for which the thread is read further back. */
+    const asks = (id: string, message: string) => T3.message(id, { ...messageOf(message), text: `An old one.${closing('NEEDS YOU', 'Say it again.')}` });
+    const isOpen = (id: string, { after }: Awaited<ReturnType<typeof look>>) => after.cards.some((card) => card.threadId === id);
+
+    it('neither what other steps nor what other runs it has', async () => {
+      const [, first, second] = waiting;
+      calm(first, second);
+      // One was cancelled long ago, and T3 completes another step of it.
+      const cancelled = say(first, 'I look at the first page.');
+      T3.step(first, { ...payloadOf('orchestration_v2_projection_turn_items', 'turn_item_id', `item:${cancelled}`), type: 'assistant_message', status: 'cancelled' });
+      // One was answered by what a person wrote, and T3 cancels another run of that.
+      const answered = say(second, 'I look at the first page.');
+      const answer = { id: idOf('message'), role: 'user', createdBy: 'user', text: 'Take the second one.', createdAt: later() };
+      T3.message(second, answer);
+      T3.step(second, { id: `item:${answer.id}`, type: 'user_message', status: 'completed', messageId: answer.id });
+      T3.run(second, { id: 'run:sent', status: 'completed', userMessageId: answer.id, requestedAt: later(), completedAt: later(0) });
+      for (const id of [first, second]) goesOn(id);
+      await read(warm = server());
+      T3.step(first, { id: 'item:one-more', type: 'assistant_message', status: 'completed', messageId: cancelled });
+      T3.run(second, { id: 'run:one-more', status: 'cancelled', userMessageId: answer.id, requestedAt: later(), completedAt: later(0) });
+      expect((await look()).starts).toHaveLength(1);
+      asks(first, cancelled);
+      asks(second, answered);
+      const now = await look();
+      expect([isOpen(first, now), isOpen(second, now)]).toEqual([false, false]);
+    });
+
+    it('which is looked up again when that failed once', async () => {
+      vi.spyOn(console, 'warn').mockReturnValue();
+      const [, id] = waiting;
+      calm(id);
+      const old = say(id, 'I look at the first page.');
+      goesOn(id);
+      await read(warm = server());
+      asks(id, old);
+      let fails = true;
+      beforeEachStart((query) => (fails && query.includes(`turn_item_id IN ('`) ? { code: 2, stderr: 'database is locked' } : undefined));
+      await read(warm);
+      fails = false;
+      expect(isOpen(id, await look())).toBe(true);
+    });
+  });
+
+  it('keeps the steps apart whose IDs the reader masks', async () => {
+    const [, id] = waiting;
+    const plain = await read(warm = server());
+    masks(STEP_IDS);
+    expect(await read(warm = server())).toEqual(plain);
+    write(id, 'Take the second one.');
+    say(id, `One question more.${closing('NEEDS YOU', 'Pick a colour for the door.')}`);
+    const { after, starts } = await look();
+    expect([starts.length, after.cards.some((card) => card.threadId === id)]).toEqual([1, true]);
+  });
+
+  it('is asked for in parts when one answer cannot hold it, and a thread with too much of it is read whole', async () => {
+    const [, much, ...others] = [...waiting, ...atWork];
+    t3.exec('BEGIN');
+    for (const id of others) {
+      const said = messagesOf(id).filter(({ role }) => role === 'assistant');
+      for (let n = 0; n < 260; n++) {
+        T3.step(id, { id: idOf('item'), type: 'assistant_message', status: 'completed', messageId: said[n % said.length].id, runId: newestRun(id) });
+      }
+    }
+    t3.exec('COMMIT');
     const first = await look();
     expect(first.whole).toEqual([]);
     // Along with the list, alone, and in two parts.
     expect(first.starts.filter(asksForNews)).toHaveLength(4);
-    steps(much, 1000);
+    t3.exec('BEGIN');
+    for (let n = 0; n < 1000; n++) T3.run(much, { id: idOf('run'), status: 'completed', requestedAt: later(), completedAt: later(0) });
+    t3.exec('COMMIT');
     say(others[0], `The rest is done.${closing('DONE')}`);
     expect((await look()).whole).toEqual([much]);
   });
@@ -458,6 +548,31 @@ describe('what T3 wrote since the last look', () => {
       expect((await look()).starts).toHaveLength(1);
     });
 
+    it.each<[string, (id: string, done: string) => void]>([
+      ['a message that the log does not name', (id) => { saysMore(id, false); }],
+      ['one that T3 took out', (id, done) => { takeOut(id, done); }],
+    ])('for %s in a long thread of which only the newest messages were read', async (_what, happens) => {
+      const [long] = waiting;
+      const done = say(long, `All of that is done.${closing('DONE')}`);
+      await read(warm = server());
+      happens(long, done);
+      say(long, 'I look at the next page.');
+      expect((await look()).whole).toEqual([long]);
+      say(long, 'I look at the last page.');
+      expect((await look()).starts).toHaveLength(1);
+    });
+
+    it('for messages whose IDs the reader masks', async () => {
+      const [, id] = waiting;
+      const masked = say(id, `Two doors.${closing('NEEDS YOU', 'Pick a door.')}`);
+      masks(new RegExp(`\\b${masked}\\b`, 'g'));
+      await read(warm = server());
+      for (const text of ['I look at the next page.', 'I look at the last page.']) {
+        say(id, text);
+        expect((await look()).whole).toEqual([id]);
+      }
+    });
+
     it('for the first step T3 keeps of it', async () => {
       const [, id] = waiting;
       t3.prepare('DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = ?').run(id);
@@ -474,7 +589,7 @@ describe('what T3 wrote since the last look', () => {
       const asked: string[] = [];
       vi.mocked(history.runReader).mockImplementation(async (config, args, ms) => {
         const query = args.at(-1)!;
-        const list = query.includes('newest_message');
+        const list = query.includes('AS log_end');
         if (list && asksForNews(query)) return { code: 2, stdout: '', stderr: 'database is locked', failure: null };
         if (list && asked.length === 0) {
           await vi.waitUntil(() => asked.length > 0);

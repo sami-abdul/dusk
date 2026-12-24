@@ -134,14 +134,23 @@ export interface ThreadRows {
   messages: RawCollectedMsgRow[];
   steps: Map<string, RawTurnItemMetaRow>;
   runs: Map<string, RawRunMetaRow>;
-  /** The messages whose steps and runs were looked up, and the runs that were, also where T3 had none. */
-  lookedUp: Set<string>;
+  /** The messages of which T3 has no other step than these. */
+  stepsKnown: Set<string>;
+  /** The messages of which T3 has no other run than these, and the runs that were looked up, also where T3 had none. */
+  runsKnown: Set<string>;
   /** Whether T3 keeps steps of this thread, and whether an agent's messages are among them. */
   hasSteps: boolean;
   hasAssistantSteps: boolean;
 }
 export const threadRows = (messages: RawCollectedMsgRow[]): ThreadRows =>
-  ({ messages, steps: new Map(), runs: new Map(), lookedUp: new Set(), hasSteps: false, hasAssistantSteps: false });
+  ({ messages, steps: new Map(), runs: new Map(), stepsKnown: new Set(), runsKnown: new Set(), hasSteps: false, hasAssistantSteps: false });
+
+/** The reader prints the same words for every ID that looks like a key to it. */
+const isMasked = (id: string) => id.includes('[masked:');
+export function addStep(rows: ThreadRows, step: RawTurnItemMetaRow): void {
+  rows.steps.set(isMasked(step.turn_item_id) ? String(step.place) : step.turn_item_id, step);
+  if (step.type === 'assistant_message') rows.hasAssistantSteps = true;
+}
 
 /** What the list of threads says of a thread, which its rows have to fit. */
 export interface ListedThread {
@@ -150,7 +159,6 @@ export interface ListedThread {
   msg_count: number;
   /** The number of the newest event T3 recorded for the thread. Null on a T3 without its event log. */
   last_event?: number | null;
-  newest_message?: string | null;
 }
 
 export interface KeptThread {
@@ -289,21 +297,31 @@ export function newsByThread(rows: readonly Row[], { answers }: ReturnType<typeo
 
 /** The rows of a thread as new as the list, from the kept ones and what T3 wrote since. Null when it has to be read whole. */
 export function broughtUpToDate({ listed, rows }: KeptThread, thread: ListedThread, news: News | undefined): ThreadRows | null {
-  const now: ThreadRows = { ...rows, steps: new Map(rows.steps), runs: new Map(rows.runs), lookedUp: new Set(rows.lookedUp) };
+  const now: ThreadRows = {
+    ...rows, steps: new Map(rows.steps), runs: new Map(rows.runs), stepsKnown: new Set(rows.stepsKnown), runsKnown: new Set(rows.runsKnown),
+  };
   if (thread.last_event === listed.last_event) {
     return thread.updated_at === listed.updated_at && thread.msg_count === listed.msg_count ? now : null;
   }
   if (!news || !rows.hasSteps || !(Number(thread.last_event) > news.since && Number(thread.last_event) <= news.through)) return null;
+  const known = new Set(rows.messages.map((message) => message.message_id));
   const messages = new Map([...rows.messages, ...news.messages].map((message) => [message.message_id, message]));
-  if (!messages.has(String(thread.newest_message))) return null;
+  if ([...messages.keys()].some(isMasked)) return null;
   // One that is older than those that were read says nothing of what lies between.
   const [oldest] = rows.messages;
-  now.messages = sortCollectedMsgsAsc([...messages.values()]).filter((message) => !oldest || byAge(message, oldest) >= 0).slice(-THREAD_DEEP_MSG_CEILING);
-  if (now.messages.length < Math.min(thread.msg_count, THREAD_MSG_WINDOW_SIZE)) return null;
+  const inReach = sortCollectedMsgsAsc([...messages.values()]).filter((message) => !oldest || byAge(message, oldest) >= 0);
+  const written = new Set(inReach.map((message) => message.message_id).filter((id) => !known.has(id)));
+  if (thread.msg_count !== listed.msg_count + written.size) return null;
+  now.messages = inReach.slice(-THREAD_DEEP_MSG_CEILING);
+  // T3 names every step and run of a message it wrote meanwhile. One from before may have more than it names now.
   for (const step of news.steps) {
-    now.steps.set(step.turn_item_id, step);
-    if (step.type === 'assistant_message') now.hasAssistantSteps = true;
+    addStep(now, step);
+    const message = step.message_id || step.turn_item_id;
+    if (written.has(message)) now.stepsKnown.add(message);
   }
-  for (const run of news.runs) now.runs.set(run.run_id, run);
+  for (const run of news.runs) {
+    now.runs.set(run.run_id, run);
+    if (run.user_message_id && written.has(run.user_message_id)) now.runsKnown.add(run.user_message_id);
+  }
   return now;
 }
