@@ -8,7 +8,7 @@ import { CardRequests, type RequestDeps } from '../requests/service.js';
 import type { KeptRequest } from '../requests/store.js';
 import { requestWords } from '../requests/words.js';
 import type { StartedThread } from '../t3-host/aggregator.js';
-import { startIds } from '../t3-host/reply-ids.js';
+import { askOfReply, startIds } from '../t3-host/reply-ids.js';
 import { accountsBench, type AccountsBench } from './fakes/bench.js';
 import { make, slackTs } from './fakes/services.js';
 import { ask as NEEDS_YOU, catalog, networks, row, standInT3, type StandIn } from './stand-in-t3.js';
@@ -97,6 +97,10 @@ const script = (t3: StandIn, press: string, steps: AgentStep[], words = ORDER) =
 const launches = (t3: StandIn) => t3.state.calls.filter((tag) => tag === LAUNCH).length;
 const firstWords = (t3: StandIn, at = 0): string => t3.state.started[at].initialMessage.text;
 const said = (t3: StandIn) => t3.state.sent.map((one) => one.text);
+/** What the ID of each message to an agent says of the ask that it answers. */
+const namedIn = (t3: StandIn) => t3.state.sent.map((one) => askOfReply(one.messageId, asked()));
+/** What T3 calls the message of every ask that Dusk knows. */
+const asked = () => (bench.store.db.prepare('SELECT ask_message_id AS id FROM cards WHERE ask_message_id IS NOT NULL').all() as { id: string }[]).map(({ id }) => id);
 /** Waits until the card says that its agent stands like this. */
 const stands = (state: string) => vi.waitFor(() => expect(card().request?.state).toBe(state), PATIENT);
 /** Waits until Dusk has noted that the last run of the agent stands like this, which it does a moment after the news. */
@@ -210,6 +214,8 @@ describe('Words on a card of due tasks', () => {
     expect(await send('NOR-1.')).toMatchObject({ status: 200, keptOpen: true, dispatchedMessage: 'NOR-1.' });
     expect(said(laptop)).toEqual(['NOR-1.']);
     expect(laptop.state.sent[0].threadId).toBe(laptop.state.started[0].threadId);
+    // Nothing is asked there, so they count as what a person types in T3 itself.
+    expect(namedIn(laptop)).toEqual([undefined]);
     await stands('working');
     expect(launches(laptop)).toBe(1);
     expect(card().request).toMatchObject({ words: ORDER });
@@ -371,6 +377,8 @@ describe('What the agent of a card asks', () => {
     // The first answer got lost, so the page tries again, and T3 lists the agent at work by now.
     expect((await send('Blue.', { press, on })).status).toBe(200);
     expect(said(studio)).toEqual(['Blue.']);
+    // Dusk on another computer knows by this which ask they are for.
+    expect(namedIn(studio)).toEqual([on.request!.ask!.askMessageId]);
     expect(bench.store.getCardById(on.request!.ask!.id)).toMatchObject({ status: 'done', resolutionNote: 'Blue.' });
     expect(card().request?.ask).toBeUndefined();
     await stands('working');

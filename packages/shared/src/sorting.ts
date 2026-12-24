@@ -4,8 +4,8 @@
  */
 
 import type {
-  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, NeedsOperatorItem, Priority, SubscriptionStatus, T3Health, TidyingFault,
-  Workstream,
+  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, NeedsOperatorItem, OutgoingReply, Priority, SubscriptionStatus, T3Health,
+  TidyingFault, Workstream,
 } from './types.js';
 import {
   compareCardWhen,
@@ -251,8 +251,13 @@ export function sortBlockedWorkstreams(
  * tab: a real person wrote last and no reply has gone out. The collector decides who counts as
  * a real person (not a bot, a bulk sender, a closing "thanks", or a call record).
  */
-export function isWaitingOnOperator(item: Pick<CommsItem, 'direction' | 'state'>): boolean {
-  return item.direction === 'inbound' && item.state === 'needs_reply';
+export function isWaitingOnOperator(item: Pick<CommsItem, 'direction' | 'state' | 'linkedReply'>): boolean {
+  return item.direction === 'inbound' && item.state === 'needs_reply' && !isOnItsWay(item.linkedReply?.outgoing);
+}
+
+/** Whether a reply is about to go out, or goes out right now. Whoever it is for does not wait for the person any more. */
+export function isOnItsWay(reply: OutgoingReply | undefined): reply is OutgoingReply & { state: 'waiting' | 'going' } {
+  return reply?.state === 'waiting' || reply?.state === 'going';
 }
 
 /** A drafted outbound message that still needs the operator to send and confirm it. */

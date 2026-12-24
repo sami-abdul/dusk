@@ -99,6 +99,7 @@ import { follow, openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
+import { followReplies, openConversationsWith } from '@/lib/comms-sending';
 import { noteMachines, noteStarted, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
@@ -409,6 +410,8 @@ export function App() {
     noteMachines(snapshot?.cards ?? []);
     noteStarted(snapshot?.cards ?? []);
   }, [snapshot?.cards]);
+  // Here and not in Comms, because a reply goes out also while the person looks at something else.
+  useEffect(() => (letIn && snapshot ? followReplies(snapshot.comms, setSnapshot) : undefined), [letIn, snapshot, setSnapshot]);
   // The Inbox and the panel of a workstream keep a card that the person's own words closed for as long as they are at it.
   const inboxSnapshot = useStillOpen(snapshot, setSnapshot);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
@@ -878,6 +881,11 @@ export function App() {
     },
     [snapshot, workspaceFilter]
   );
+
+  // Undo and what went wrong with a reply lead to its conversation, unless that is in front already.
+  useEffect(() => openConversationsWith((commsId) => {
+    if (commsPlace.current.itemId !== commsId) handleJumpToComms(commsId, 'waiting_on_you');
+  }), [handleJumpToComms]);
 
   const handleJumpToWork = useCallback((id: string) => {
     setWorkJump({ id });

@@ -711,7 +711,7 @@ export const api = {
 
   confirmComms: (
     id: string,
-    action: 'approved_sent' | 'archive' | 'request_revision',
+    action: 'approved_sent' | 'archive' | 'request_revision' | 'dismiss' | 'undismiss',
     revisionNote?: string,
     opts?: {
       expectedBodyHash?: string;
