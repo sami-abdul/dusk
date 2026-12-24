@@ -10,8 +10,9 @@ import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultActi
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
-import { closingCard, draftLines, readClosingAsk } from './closing-card.js';
+import { closingCard, draftLines, isSignIn, readClosingAsk, reportFingerprint } from './closing-card.js';
 import { asksNothing, closingRow, inlineNumbered, readClosingPairs, type ClosingPair, type ClosingPoint } from './closing-lines.js';
+import { hadRead, isAskedIn, takesOver, type Turn } from './reports.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { readTogether, type Row } from './t3-joined-reads.js';
@@ -4196,9 +4197,9 @@ export interface EvaluatedThreadAsk {
   dedupKey: string;
   askText: string;
   bodyText: string;
+  /** The closing lines of its message, when that was read. */
   block?: ParsedClosingBlock;
-  /** What it asks for, when its message was not read. */
-  items?: NeedsOperatorItem[];
+  items: NeedsOperatorItem[];
   cardId?: string;
   resolvedAt: string | null;
   /** The first words that the person typed in T3 while this was the newest question and that name no other, by index. */
@@ -4232,6 +4233,8 @@ export interface ThreadAskEvalResult {
   latestHumanMessage: LatestHumanMessageInfo | null;
   latestAuthConfirmAt: string | null;
   latestProgressAfterReplyAt: string | null;
+  /** Every message of the thread, with what its closing lines ask. */
+  talk: Turn[];
 }
 
 export interface T3CollectionResult {
@@ -5056,9 +5059,8 @@ function draftIdFor(threadId: string, messageId: string | null | undefined, { co
 }
 
 /** Whether an ask no longer waits for the person: each default was due by then, or it failed and asked for nothing. */
-export function isOver(ask: Pick<EvaluatedThreadAsk, 'kind' | 'block' | 'items'>, atMs: number): boolean {
-  const items = ask.block?.items ?? ask.items ?? [];
-  if (items.length === 0) return ask.kind === 'failed_run';
+export function isOver({ kind, items = [] }: Partial<Pick<EvaluatedThreadAsk, 'kind' | 'items'>>, atMs: number): boolean {
+  if (items.length === 0) return kind === 'failed_run';
   return items.every((item) =>
     item.hasDefault && (item.deadlinePkt === 'Now' || Date.parse(item.deadlineAt ?? '') <= atMs));
 }
@@ -5172,9 +5174,17 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     if (lastHumanIdx !== -1 && lastAuthConfirmIdx !== -1) break;
   }
 
+  const reportKey = reportFingerprint(threadId);
+  /** What the agent asked in a message that says it goes on. The next such message takes its place. */
+  const isReport = (ask: EvaluatedThreadAsk): boolean => ask.dedupKey === reportKey;
+  /** What it asked when it was done. */
+  const isWish = (ask: EvaluatedThreadAsk): boolean => ask.block?.state === 'DONE';
+
   // Pre-parse timeline asks so we can match stored SQLite cards against timeline messages accurately
   const parsedByIdx = new Map<number, ParsedClosingBlock>();
   const timelineAskByIdx = new Map<number, EvaluatedThreadAsk>();
+  const talk = messages.map((msg, i): Turn => (
+    { id: msg.message_id, at: msg.created_at, runId: msg.run_id ?? null, person: operatorTurn(i), asks: null }));
   const timelineMessageIds = new Set<string>();
   const timelineLatestMsByDedupKey = new Map<string, number>();
 
@@ -5203,12 +5213,15 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const parsed = parseClosingBlock(msg.text, msg.created_at, fallbackGrantContext);
     if (!parsed) continue;
     parsedByIdx.set(i, parsed);
-    if (
-      parsed.state === 'FAILED' ||
-      (parsed.state === 'NEEDS YOU' && !(parsed.hadExplicitAskLine && parsed.items.length === 0))
-    ) {
+    const createdAtMs = Date.parse(msg.created_at);
+    const named = parsed.items.length > 0;
+    const waits = parsed.state === 'FAILED' || (parsed.state === 'NEEDS YOU' && !parsed.hadExplicitAskLine);
+    if (parsed.hadExplicitAskLine && !named) talk[i].asks = [];
+    if (named || waits) {
       const classified = readClosingAsk(threadId, threadTitle, msg.text, parsed);
-      const createdAtMs = Date.parse(msg.created_at);
+      if (named) talk[i].asks = classified.items;
+      // What stood under a DONE from before the rule for it made no card then.
+      if (parsed.state === 'DONE' && !(createdAtMs >= doneRuleFrom)) continue;
       const ask: EvaluatedThreadAsk = {
         msgIdx: i,
         messageId: msg.message_id,
@@ -5217,11 +5230,13 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         createdAtMs,
         kind: classified.kind,
         priority: classified.priority,
-        isAuthAsk: classified.kind === 'auth_grant',
+        // A report can hold a sign-in among other questions, and words about the sign-in close none of those.
+        isAuthAsk: classified.fingerprint === reportKey ? classified.items.every(isSignIn) : classified.kind === 'auth_grant',
         dedupKey: classified.fingerprint,
         askText: classified.askText,
         bodyText: msg.text,
         block: parsed,
+        items: classified.items,
         resolvedAt: null,
       };
       timelineAskByIdx.set(i, ask);
@@ -5253,7 +5268,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       createdAtMs: cMs,
       kind: c.kind,
       priority: c.priority,
-      isAuthAsk: c.kind === 'auth_grant',
+      isAuthAsk: c.fingerprint === reportKey ? c.items.every(isSignIn) : c.kind === 'auth_grant',
       dedupKey: c.fingerprint,
       askText: c.items.length > 0 ? c.items.map((it) => it.ask).join('\n') : c.summary,
       bodyText: c.body,
@@ -5267,8 +5282,12 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
    * Questions that a DONE left open. What a person types after it is a new task as often as an answer, so
    * these take only words that are all about one of them. The others are the questions of the current talk.
    */
-  const leftOpen: EvaluatedThreadAsk[] = preWindowAsks.filter((ask) => ask.createdAtMs >= doneRuleFrom);
+  const leftOpen: EvaluatedThreadAsk[] = preWindowAsks.filter((ask) => ask.createdAtMs >= doneRuleFrom || isReport(ask));
   const openAsks: EvaluatedThreadAsk[] = preWindowAsks.filter((ask) => !leftOpen.includes(ask));
+  /** The report of the current talk. It stands beside what the agent stopped for, and changes nothing there. */
+  let report = null as EvaluatedThreadAsk | null;
+  /** What takes only words that are all about it. */
+  const apart = (): EvaluatedThreadAsk[] => (report ? [...leftOpen, report] : leftOpen);
   let cycleAsks: EvaluatedThreadAsk[] = [...openAsks];
   const distinctiveTracker = new CycleDistinctiveTracker();
   for (const ask of openAsks) distinctiveTracker.upsert(ask);
@@ -5312,8 +5331,21 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     return ask.msgIdx >= 0 && eventIdx > ask.msgIdx;
   };
 
-  const takeOut = (ask: EvaluatedThreadAsk): boolean =>
-    [openAsks, leftOpen, resolvedAsks].some((list) => list.includes(ask) && list.splice(list.indexOf(ask), 1));
+  const openReport = (): EvaluatedThreadAsk | undefined => apart().find(isReport);
+  const takeOut = (ask: EvaluatedThreadAsk): boolean => {
+    if (ask === report) {
+      report = null;
+      return true;
+    }
+    return [openAsks, leftOpen, resolvedAsks].some((list) => list.includes(ask) && list.splice(list.indexOf(ask), 1));
+  };
+
+  const leaveCycle = (ask: EvaluatedThreadAsk): void => {
+    const at = cycleAsks.indexOf(ask);
+    if (at === -1) return;
+    cycleAsks.splice(at, 1);
+    distinctiveTracker.remove(ask.dedupKey);
+  };
 
   const resolveAsk = (ask: EvaluatedThreadAsk, resolvedAt: string): void => {
     if (ask.resolvedAt !== null || !takeOut(ask)) return;
@@ -5365,12 +5397,21 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     return topics.every((t) => own.has(t)) && topics.some((t) => !SOLE_ASK_GENERIC_ACTION_VERBS.has(t));
   };
 
-  /** Whether words name a question that a DONE left open, and none of the current talk. */
+  /**
+   * Whether words that a person types while the agent goes on, or after it is done, can be meant for what it
+   * asked there. They are a new task as often as an answer. "Yes" names nothing, and "Tuesday" is in the question.
+   */
+  const canBeFor = (ask: EvaluatedThreadAsk, i: number): boolean => {
+    const topics = topicsOfMessage(messages[i].text ?? '').filter((t) => !SOLE_ASK_GENERIC_ACTION_VERBS.has(t));
+    return topics.length === 0 || topics.some((t) => getAskOnlyTokens(ask).has(t));
+  };
+
+  /** Whether words name a question that a DONE left open, or one of a report, and none of the current talk. */
   const isForLeftOpen = (words: string): boolean => {
     const topics = [...tokenizeTopicText(stripReplyEnvelope(words))].filter((t) => !SOLE_ASK_GENERIC_ACTION_VERBS.has(t));
     const name = (asks: readonly EvaluatedThreadAsk[]): boolean =>
       asks.some((ask) => topics.some((t) => getAskOnlyTokens(ask).has(t)));
-    return name(leftOpen) && !name(cycleAsks);
+    return name(apart()) && !name(cycleAsks);
   };
 
   const cardMarks = (args.cardMarks ?? [])
@@ -5385,27 +5426,39 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         ask.dedupKey === mark.fingerprint &&
         (!mark.askMessageId ||
           ask.messageId === mark.askMessageId ||
-          (!mark.thisMessageOnly && ask.kind !== 'outbound_draft' && ask.mergedMessageIds.has(mark.askMessageId)));
+          // A later report can ask what the card did not show.
+          (!mark.thisMessageOnly && ask.kind !== 'outbound_draft' && !isReport(ask) && ask.mergedMessageIds.has(mark.askMessageId)));
       if (!mark.open) {
-        for (const ask of [...leftOpen, ...openAsks].filter(isMarked)) resolveAsk(ask, mark.at);
+        for (const ask of [...apart(), ...openAsks].filter(isMarked)) resolveAsk(ask, mark.at);
         if (openAsks.length === 0) resetCycleAsks();
         continue;
       }
       if (mark.draftId) for (const ids of [notedDraftIds, answeredDraftIds, finishedDraftIds]) ids.delete(mark.draftId);
-      const ask = [...openAsks, ...leftOpen, ...resolvedAsks].filter(isMarked).at(-1);
-      if (!ask) continue;
+      const ask = [...openAsks, ...apart(), ...resolvedAsks].filter(isMarked).at(-1);
+      if (!ask || (isReport(ask) && ask !== openReport() && openReport())) continue;
       takeOut(ask);
       Object.assign(ask, { resolvedAt: null, typedUnder: undefined, openedAtMs: mark.atMs });
-      addToTalk(ask);
+      if (isReport(ask)) report = ask;
+      else addToTalk(ask);
     }
   };
 
   const userTurns: number[] = [];
   const inOneRun = (a: number, b: number): boolean =>
     !messages[a].run_id || !messages[b].run_id || messages[a].run_id === messages[b].run_id;
-  /** Whether the agent had this message when it said DONE: in the run of it, or in one that began later. */
-  const hadRead = (message: number, done: number): boolean =>
-    inOneRun(message, done) || !messages.slice(0, message).some((m) => m.run_id === messages[done].run_id);
+  /** What led to a message with closing lines. */
+  const ledTo = (i: number) => {
+    const before = [...parsedByIdx].filter(([k, block]) => k < i && block.state !== 'RUNNING').at(-1)?.[0] ?? -1;
+    const answered = userTurns.filter((j) =>
+      messages[j].run_id && messages[i].run_id ? inOneRun(j, i) : j > before);
+    const askedForAll = answered.length > 0 && answered.every((j) =>
+      operatorTurn(j) && !dispatches.has(j) && HOW_THINGS_STAND_RE.test(normalizeSpaces(stripReplyEnvelope(operatorText(j)))));
+    const askedBack = answered.length > 0 && answered.every((j) => {
+      const words = stripReplyEnvelope(operatorText(j));
+      return operatorTurn(j) && (isGeneralFollowUp(words) || (!dispatches.has(j) && isHousekeepingText(words)));
+    });
+    return { before, answered, askedForAll, askedBack };
+  };
 
   /**
    * Closes what a DONE settles beside the questions that closed with their answer. The talk is over then. This is
@@ -5413,30 +5466,25 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
    * ask, belongs here too: only a DONE whose run began with the person's own message closes it.
    */
   const settle = (i: number, doneMs: number): void => {
-    const before = [...parsedByIdx].filter(([k, block]) => k < i && block.state !== 'RUNNING').at(-1)?.[0] ?? -1;
-    const answered = userTurns.filter((j) =>
-      messages[j].run_id && messages[i].run_id ? inOneRun(j, i) : j > before);
-    const askedForAll = answered.length > 0 && answered.every((j) =>
-      operatorTurn(j) && !dispatches.has(j) && HOW_THINGS_STAND_RE.test(normalizeSpaces(stripReplyEnvelope(operatorText(j)))));
+    const { before, answered, askedForAll, askedBack } = ledTo(i);
+    // What this DONE asks again stays open, and its own line says what is left of a report.
+    const again = talk[i].asks ?? [];
     // A reading that begins in the middle of what led to this DONE, or lacks what people wrote, does not show who did.
     const isCut = answered.length === 0 && (args.metadataUnavailable ||
       (messages[0].run_id && messages[i].run_id ? inOneRun(0, i) : before < 0));
     const onItsOwn = !isCut && !answered.some(operatorTurn);
-    for (const ask of [...leftOpen, ...openAsks]) {
-      if (!canResolveDone(ask, i, doneMs)) continue;
+    for (const ask of [...apart(), ...openAsks]) {
+      if (!canResolveDone(ask, i, doneMs) || takesOver(again, ask.items, 'DONE') || (talk[i].asks && isReport(ask))) continue;
       const inOneGo = ask.msgIdx >= 0 && inOneRun(ask.msgIdx, i) &&
         !userTurns.some((j) => j > ask.msgIdx && inOneRun(j, i));
-      const dealtWith = ask.typedUnder !== undefined && hadRead(ask.typedUnder, i);
+      const dealtWith = ask.typedUnder !== undefined && hadRead(talk, ask.typedUnder, i);
       if (askedForAll || dealtWith || (!ask.openedAtMs && (inOneGo || (onItsOwn && isOver(ask, doneMs))))) {
         resolveAsk(ask, messages[i].created_at);
       }
     }
-    const asksBack = (j: number): boolean => {
-      const words = stripReplyEnvelope(operatorText(j));
-      return operatorTurn(j) && (isGeneralFollowUp(words) || (!dispatches.has(j) && isHousekeepingText(words)));
-    };
-    if (answered.length > 0 && answered.every(asksBack)) return;
-    leftOpen.push(...openAsks.splice(0));
+    if (askedBack) return;
+    leftOpen.push(...openAsks.splice(0), ...(report ? [report] : []));
+    report = null;
     resetCycleAsks();
   };
 
@@ -5481,20 +5529,25 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       } else {
         pendingInventoryQuestionIdx = -1;
       }
-      if (leftOpen.length > 0) {
-        const named = [...leftOpen, ...openAsks].filter((ask) =>
+      if (apart().length > 0) {
+        const named = [...apart(), ...openAsks].filter((ask) =>
           canResolve(ask, i, msgMs) &&
           (scopedHeaderMatch
             ? doesScopedHeaderMatchAsk(scopedHeaderMatch[1], ask)
             : isAllAbout(ask, i) || (isQuotedIn(ask, msgText) && isLastAsked(ask, i))));
-        if (named.length === 1 && leftOpen.includes(named[0])) {
+        if (named.length === 1 && apart().includes(named[0])) {
           if (isAnswerTo(named[0], i, scopedHeaderMatch ? strippedReplyBody : undefined)) {
             resolveAsk(named[0], msg.created_at);
           }
           continue;
         }
       }
-      if (openAsks.length === 0) continue;
+      if (openAsks.length === 0) {
+        if (report && !scopedHeaderMatch && canResolve(report, i, msgMs) && canBeFor(report, i) && isAnswerTo(report, i)) {
+          resolveAsk(report, msg.created_at);
+        }
+        continue;
+      }
 
       if (cycleAsks.length <= 1 && openAsks.length === 1) {
         const single = openAsks[0];
@@ -5518,7 +5571,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
           }
           if (
             scopedHeaderMatchesSingle &&
-            (scopedHeaderMatch || !isForLeftOpen(msgText)) &&
+            (scopedHeaderMatch || (!isForLeftOpen(msgText) && (!isWish(single) || canBeFor(single, i)))) &&
             isAnswerTo(single, i, scopedHeaderMatch ? strippedReplyBody : undefined)
           ) {
             resolveAsk(single, msg.created_at);
@@ -5715,6 +5768,11 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
 
     if (msg.role !== 'assistant' || !msg.text) continue;
     const parsed = parsedByIdx.get(i) ?? null;
+    if (talk[i].asks?.length === 0) {
+      // "None" in the answer to a question back says nothing about what was open before it.
+      const { askedBack, askedForAll } = ledTo(i);
+      if (askedBack && !askedForAll) talk[i].asks = null;
+    }
     if (parsed && (parsed.state === 'NEEDS YOU' || parsed.state === 'FAILED' || parsed.state === 'RUNNING')) {
       scopedReply = false;
       if (parsed.state !== 'RUNNING') answersDraftNote = false;
@@ -5744,14 +5802,10 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             parsed!.items.length === 0 &&
             isAuthoritativeInventory));
       if (shouldResetInventory) {
-        for (const ask of [...leftOpen, ...openAsks]) {
-          if (ask.msgIdx < invIdx) {
+        for (const ask of [...apart(), ...openAsks]) {
+          if (ask.msgIdx < invIdx && !(isReport(ask) && talk[i].asks)) {
             resolveAsk(ask, msg.created_at);
-            const cIdx = cycleAsks.indexOf(ask);
-            if (cIdx !== -1) {
-              cycleAsks.splice(cIdx, 1);
-              distinctiveTracker.remove(ask.dedupKey);
-            }
+            leaveCycle(ask);
           }
         }
         if (openAsks.length === 0) {
@@ -5763,15 +5817,11 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     // Explicit assistant cancellation/replacement of previous asks (e.g. "The previous question is
     // cancelled. Ignore my previous question.") retires earlier open asks immediately, whether
     // standalone or accompanied by a new question on a different topic.
-    if (openAsks.length + leftOpen.length > 0 && EXPLICIT_PREVIOUS_ASK_CANCEL_RE.test(msg.text)) {
-      for (const prev of openAsks.length > 0 ? [...openAsks] : leftOpen.slice(-1)) {
-        if (prev.msgIdx < i) {
+    if (openAsks.length + apart().length > 0 && EXPLICIT_PREVIOUS_ASK_CANCEL_RE.test(msg.text)) {
+      for (const prev of openAsks.length > 0 ? [...openAsks, ...(report ? [report] : [])] : apart().slice(-1)) {
+        if (prev.msgIdx < i && !(isReport(prev) && talk[i].asks)) {
           resolveAsk(prev, msg.created_at);
-          const prevCycleIdx = cycleAsks.indexOf(prev);
-          if (prevCycleIdx !== -1) {
-            cycleAsks.splice(prevCycleIdx, 1);
-            distinctiveTracker.remove(prev.dedupKey);
-          }
+          leaveCycle(prev);
         }
       }
       if (openAsks.length === 0) {
@@ -5793,7 +5843,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       if (msgMs >= doneRuleFrom) {
         settle(i, msgMs);
       } else if (!scopedReply) {
-        for (const ask of [...openAsks]) {
+        for (const ask of [...openAsks, ...apart().filter(isReport)]) {
           if (canResolveDone(ask, i, msgMs) && !(answersDraftNote && holdsUnansweredDraft(ask))) {
             resolveAsk(ask, msg.created_at);
           }
@@ -5806,11 +5856,19 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       if (!(msgMs >= doneRuleFrom)) continue;
     }
 
+    const signIns = talk[i].asks ? undefined : openReport();
+    if (
+      signIns?.isAuthAsk && canResolve(signIns, i, msgMs) &&
+      evaluateAssistantAuthConfirmation(msg.text, parsed, [signIns], [signIns], () => computeDistinctiveTokens([signIns])).size > 0
+    ) {
+      resolveAsk(signIns, msg.created_at);
+    }
     if (openAsks.length + leftOpen.length > 0) {
       // 1. Explicit assistant auth verification (e.g., "Copper login complete. I verified the connection.")
-      const eligibleAuth = [...leftOpen, ...openAsks].filter((a) => a.isAuthAsk && canResolve(a, i, msgMs));
+      const leftAuth = leftOpen.filter((a) => a.isAuthAsk && !isReport(a));
+      const eligibleAuth = [...leftAuth, ...openAsks].filter((a) => a.isAuthAsk && canResolve(a, i, msgMs));
       if (eligibleAuth.length > 0) {
-        const allAsks = [...leftOpen.filter((a) => a.isAuthAsk), ...cycleAsks];
+        const allAsks = [...leftAuth, ...cycleAsks];
         const confirmedKeys = evaluateAssistantAuthConfirmation(
           msg.text,
           parsed,
@@ -5935,37 +5993,48 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       }
     }
 
-    const newAsk = timelineAskByIdx.get(i);
-    if (newAsk) {
+    const asked = timelineAskByIdx.get(i);
+    const standing = asked ? [...leftOpen, ...openAsks].filter((ask) => !isReport(ask)) : [];
+    /** Older wishes that this message asks again in full. */
+    const wishes = asked && !isReport(asked) ? standing.filter((ask) => isWish(ask) && takesOver(asked.items, ask.items, 'DONE')) : [];
+    // What another open question asks already makes no wish. That question keeps its priority.
+    const asking = asked && isWish(asked) ? standing.filter((ask) => !wishes.includes(ask) &&
+      (ask.dedupKey === asked.dedupKey || asked.items.some((item) => isAskedIn(item, ask.items)))) : [];
+    const isKnown = asking.some((ask) => ask.dedupKey === asked?.dedupKey) ||
+      (asking.length > 0 && asked!.items.every((item) => asking.some((ask) => isAskedIn(item, ask.items))));
+    for (const ask of isKnown ? asking : []) if (leftOpen.includes(ask) && takeOut(ask)) addToTalk(ask);
+    const newAsk = isKnown ? undefined : asked;
+
+    // Every message that says what is needed replaces the report before it. The question that goes on has its card.
+    const before = talk[i].asks || parsed?.state === 'NEEDS YOU' ? openReport() : undefined;
+    if (before) {
+      if (newAsk && before.msgIdx >= 0 && (isReport(newAsk) || takesOver(newAsk.items, before.items, 'RUNNING'))) {
+        for (const id of before.mergedMessageIds) newAsk.mergedMessageIds.add(id);
+        takeOut(before);
+      } else resolveAsk(before, msg.created_at);
+    }
+    if (newAsk && isReport(newAsk)) report = newAsk;
+    else if (newAsk) {
+      for (const wish of wishes) {
+        for (const id of wish.mergedMessageIds) newAsk.mergedMessageIds.add(id);
+        takeOut(wish);
+        leaveCycle(wish);
+      }
       const askedAgain = leftOpen.find((a) => a.dedupKey === newAsk.dedupKey);
       if (askedAgain && takeOut(askedAgain)) addToTalk(askedAgain);
       const existingOpen = openAsks.find((a) => a.dedupKey === newAsk.dedupKey);
       if (existingOpen) {
-        existingOpen.typedUnder = undefined;
-        existingOpen.openedAtMs = undefined;
-        existingOpen.msgIdx = newAsk.msgIdx;
-        existingOpen.messageId = newAsk.messageId;
-        if (newAsk.messageId) existingOpen.mergedMessageIds.add(newAsk.messageId);
-        existingOpen.createdAt = newAsk.createdAt;
-        existingOpen.createdAtMs = newAsk.createdAtMs;
-        existingOpen.block = newAsk.block;
-        existingOpen.askText = newAsk.askText;
-        existingOpen.bodyText = newAsk.bodyText;
-        existingOpen.kind = newAsk.kind;
-        existingOpen.priority = newAsk.priority;
-        existingOpen.isAuthAsk = newAsk.isAuthAsk;
+        for (const id of newAsk.mergedMessageIds) existingOpen.mergedMessageIds.add(id);
+        const { mergedMessageIds } = existingOpen;
+        Object.assign(existingOpen, newAsk, { mergedMessageIds, typedUnder: undefined, openedAtMs: undefined });
         distinctiveTracker.upsert(existingOpen);
       } else {
         // Retire any open ask on the same thread that this newer message directly restates/supersedes
         // (same grant permission set, same quoted choice, same draft target, or same-issue restatement).
-        for (const prev of [...leftOpen, ...openAsks]) {
-          if (supersedesOpenAskInThread(prev, newAsk)) {
+        for (const prev of isWish(newAsk) ? [] : [...leftOpen, ...openAsks]) {
+          if (!isReport(prev) && supersedesOpenAskInThread(prev, newAsk)) {
             resolveAsk(prev, newAsk.createdAt);
-            const prevCycleIdx = cycleAsks.indexOf(prev);
-            if (prevCycleIdx !== -1) {
-              cycleAsks.splice(prevCycleIdx, 1);
-              distinctiveTracker.remove(prev.dedupKey);
-            }
+            leaveCycle(prev);
           }
         }
         addToTalk(newAsk);
@@ -5973,7 +6042,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     }
   }
   readCardMarks(Infinity);
-  const stillOpen = [...leftOpen, ...openAsks];
+  const stillOpen = [...apart(), ...openAsks];
 
   const latestProgressAfterReplyAt =
     !hadMultiAskCycle &&
@@ -6037,6 +6106,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     latestHumanMessage,
     latestAuthConfirmAt,
     latestProgressAfterReplyAt,
+    talk,
   };
 }
 

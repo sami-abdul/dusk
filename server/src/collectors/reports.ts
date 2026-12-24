@@ -159,6 +159,8 @@ function bringsNews(newer: NeedsOperatorItem, older: NeedsOperatorItem): boolean
 
 /** The same question with nothing new to it. */
 const sameness = (newer: NeedsOperatorItem, older: NeedsOperatorItem) => (bringsNews(newer, older) ? 0 : likeness(newer, older));
+/** Whether one of these questions is the same, with nothing new to it. */
+export const isAskedIn = (item: NeedsOperatorItem, items: readonly NeedsOperatorItem[]) => items.some((one) => sameness(item, one) > 0);
 /** The same question, or one about the same thing in quite other words. */
 function nearness(newer: NeedsOperatorItem, older: NeedsOperatorItem): number {
   const alike = likeness(newer, older);
