@@ -22,14 +22,10 @@ import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
-<<<<<<< HEAD
 import { formatRelativeTime } from '@/lib/api';
-import { cardHeadline, URGENCY_TONE } from '@/lib/card-kinds';
+import { cardHeadline, cardSource, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardText, issuesOf } from '@/lib/card-search';
 import type { Source } from '@/lib/environments-api';
-=======
-import { cardHeadline, URGENCY_TONE } from '@/lib/card-kinds';
->>>>>>> origin/main
 import { spring } from '@/lib/springs';
 import type { CardStatus, DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
 import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
@@ -286,37 +282,20 @@ export function CommandPalette({
           (!q || `${cardText(c, trackerById)} ${wsLabels.get(c.workspace) ?? ''}`.toLowerCase().includes(q)))
         .sort((a, b) => rank(a) - rank(b))
         .map((c) => {
-          const issue = q && !c.summary.toLowerCase().includes(q)
+          const issue = q && !cardHeadline(c).toLowerCase().includes(q)
             ? issuesOf(c, trackerById).find(({ issueKey, title }) => `${issueKey} ${title}`.toLowerCase().includes(q))
             : null;
-<<<<<<< HEAD
           return {
             id: c.id,
             ...CARD_PLACE[c.status],
-            label: c.summary,
-            sublabel: withWsLabel(c.workspace, issue ? `${issue.issueKey} · ${issue.title}` : c.sender ?? c.threadTitle ?? c.kind),
+            label: cardHeadline(c),
+            sublabel: withWsLabel(c.workspace, issue ? `${issue.issueKey} · ${issue.title}` : cardSource(c)),
             urgency: c.status === 'open' ? getUrgencyLevel(c) : undefined,
             onSelect: () => {
               onSelectCard(c.id);
               onClose();
             },
           };
-=======
-        const baseSublabel = matchedTracker
-          ? `${matchedTracker.issueKey} · ${matchedTracker.title}`
-          : c.sender ?? c.threadTitle ?? c.kind;
-        out.push({
-          id: c.id,
-          group: 'Needs you',
-          label: cardHeadline(c),
-          sublabel: withWsLabel(c.workspace, baseSublabel),
-          icon: Inbox,
-          urgency: getUrgencyLevel(c),
-          onSelect: () => {
-            onSelectCard(c.id);
-            onClose();
-          },
->>>>>>> origin/main
         });
     };
 
