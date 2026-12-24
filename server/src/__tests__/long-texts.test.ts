@@ -213,17 +213,15 @@ describe('a message of several megabytes', () => {
     }
   });
 
-  it('on a linked machine is read the same way, and as an earlier version filed it', () => {
+  it('on a linked machine is read the same way, and an answer is still for all of its words', () => {
     const message = (text: string): Message =>
       ({ id: 'ask', role: 'assistant', text, createdBy: 'agent', createdAt: AT, updatedAt: AT, streaming: false });
     const text = asks('Choose a font for the poster.');
     const mark = markOf(message(text));
     expect(mark.closing!.items.map((item) => item.ask)).toEqual(['Choose a font for the poster.']);
-    expectShort(mark.text!);
-    const filed = (body: string) => ({ kind: 'closing' as const, askId: 'ask', askAt: AT, content: { body } });
-    expect(closedIn(filed(text), [message(text)])).toBeNull();
-    expect(closedIn(filed(mark.text!), [message(text)])).toBeNull();
-    expect(closedIn(filed(text), [message(`${text} Or the second.`)])).not.toBeNull();
+    const filed = { kind: 'closing' as const, askId: 'ask', askAt: AT, content: { body: mark.text! } };
+    expect(closedIn(filed, [message(text)])).toBeNull();
+    expect(closedIn(filed, [message(text.replace('report', 'plan'))])).not.toBeNull();
     const row = { id: 'thread-1', title: HARD, updatedAt: AT, status: 'idle', providerInstanceId: 'agent', modelSelection: { model: 'm' } };
     expect(shellThread.parse(row).title).toHaveLength(1_000);
   });

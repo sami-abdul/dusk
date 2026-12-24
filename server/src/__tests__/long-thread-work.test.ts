@@ -119,6 +119,24 @@ describe('A long thread does not hold up the page', () => {
     expect(timesOver).toBeLessThan(60);
   });
 
+  it('reads 10 long messages beside 99 questions that a DONE left open, each fewer than 100 times over', () => {
+    const messages: ThreadEvalMessage[] = [];
+    const say = (role: 'user' | 'assistant', by: string, text: string) =>
+      messages.push({ ...message(`m-${messages.length}`, role, messages.length, text), created_by: by, run_id: `r-${messages.length >> 1}` });
+    for (let i = 0; i < 100; i++) {
+      say('user', 'agent', 'Go on.');
+      say('assistant', 'agent', `NEEDS YOU\nNeeds operator: Which paper for poster number ${i}, matt or glossy?\nDefault: Wait.`);
+    }
+    for (let i = 0; i < 10; i++) {
+      say('user', 'user', `Please repair the lift in building ${i}. ${LONG_TEXT}`);
+      say('assistant', 'agent', 'It works again.\n\nDONE');
+    }
+    const { result, characters } = textRead(() => evaluateT3ThreadAsks({ threadId: 'th-long', messages, dispatches: new Map(), doneRuleFrom: 0 }));
+    expect(result.unresolvedAsks).toHaveLength(99);
+    // 28 times today. It was 346 when a message was read again for each of the questions.
+    expect(characters / messages.reduce((sum, m) => sum + m.text!.length, 0)).toBeLessThan(100);
+  });
+
   /** A hundred open cards of one thread, and how often over their texts are read to compare them with each other. */
   function compared(kind: InboxCard['kind'], askOf: (i: number) => string, message = '') {
     const cards = Array.from({ length: 100 }, (_, i) => {

@@ -1,3 +1,5 @@
+import { asCollectedText } from '@dusk/shared/long-text';
+
 /**
  * What somebody else wrote can be hard for a program and say nothing more to a person: several
  * megabytes, thousands of blanks in a row, a word without an end. A rule that looks for a question, a
@@ -5,11 +7,6 @@
  * the run, and the server does nothing else meanwhile. Texts from outside are shortened here before a
  * rule reads them.
  */
-
-/** A text with more characters than this keeps its start and its end. */
-const MAX_CHARS = 24_000;
-const START_CHARS = 10_000;
-const END_CHARS = 13_500;
 
 /** More blanks than this in a row are shortened. */
 const MAX_BLANKS = 200;
@@ -64,18 +61,8 @@ export function withoutLongRuns(text: string): string {
   return hasRun(fewer, MAX_WORD, IN_WORD) ? fewer.replace(LONG_WORD, (word) => cutText(word, MAX_WORD)) : fewer;
 }
 
-/** The start and the end of a text that is too long to read whole. */
-export function startAndEnd(text: string): string {
-  if (text.length <= MAX_CHARS) return text;
-  // A character takes at most two places, so no more than this is needed to count them.
-  if (text.length <= 2 * MAX_CHARS && Array.from(text).length <= MAX_CHARS) return text;
-  const start = Array.from(text.slice(0, 2 * START_CHARS)).slice(0, START_CHARS).join('');
-  const end = Array.from(text.slice(-2 * END_CHARS)).slice(-END_CHARS).join('');
-  return `${start}\n...[truncated]...\n${end}`;
-}
-
 /** A text from outside as the rules read it. Doing it twice changes nothing more. */
-export const readableText = (text: string): string => withoutLongRuns(startAndEnd(text));
+export const readableText = (text: string): string => withoutLongRuns(asCollectedText(text));
 
 /** More than a hundred open questions of one thread have together, each with its whole message. */
 const MAX_KEPT_CHARS = 4_000_000;

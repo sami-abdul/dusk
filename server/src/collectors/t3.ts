@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
-import { cutText, keeping, readableText, shortTitle, startAndEnd, withoutLongBlanks } from '../long-texts.js';
+import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
@@ -15,6 +15,7 @@ import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { readTogether, type Row } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
+import { asCollectedText } from '@dusk/shared/long-text';
 import type {
   ActiveRunInfo,
   CardKind,
@@ -804,6 +805,10 @@ const SHORT_KEEP_TOKENS = new Set(['db', 'pr', 'ci', 'qa', 'ui', 's3']);
 const LONG_HOUSEKEEPING_PREFIX_RE =
   /^(?:sent\s+message\s+to\s+|revise\s+the\s+draft\s+for\s+|go\s+with\s+your\s+default:)/i;
 
+/** A question about how the whole thing stands, so the DONE that answers it speaks of the whole. */
+const HOW_THINGS_STAND_RE =
+  /^(?:(?:status|updates?|eta|any\s+updates?(?:\s+on\s+(?:this|that|it))?|update\s+and\s+eta|status\s+update|update\s+me(?:\s+on(?:\s+the)?\s+status)?|are\s+you\s+done|anything\s+blocked(?:\s+on\s+me)?|what\s+do\s+you\s+need(?:\s+from\s+me)?|what(?:['’]?s|\s+is)\s+left|what(?:['’]?s|\s+is)\s+(?:the\s+)?(?:current\s+)?status|how(?:['’]?s|\s+is)\s+(?:it|this|that)\s+going|where\s+are\s+we(?:\s+on\s+this)?)[.!?]*|all\s+done\s*!*\?[?!]*)$/i;
+
 function isPureStatusOrLaneHousekeeping(txt: string): boolean {
   const trimmedRaw = txt.trim();
   if (!trimmedRaw) return false;
@@ -816,10 +821,8 @@ function isPureStatusOrLaneHousekeeping(txt: string): boolean {
   }
   const trimmed = /\s{2,}|[\r\n\t]/.test(trimmedRaw) ? trimmedRaw.replace(/\s+/g, ' ') : trimmedRaw;
   return (
-    /^(?:hello[?!.,\s]*(?:are\s+you\s+there[.!?]*)?|(?:status|updates?|eta|ping|checking\s+in|any\s+updates?(?:\s+on\s+(?:this|that|it))?|update\s+and\s+eta|status\s+update|update\s+me(?:\s+on(?:\s+the)?\s+status)?|are\s+you\s+(?:done|there)|anything\s+blocked(?:\s+on\s+me)?|what\s+do\s+you\s+need(?:\s+from\s+me)?|what(?:['’]?s|\s+is)\s+left|what(?:['’]?s|\s+is)\s+(?:the\s+)?(?:current\s+)?status|how(?:['’]?s|\s+is)\s+(?:it|this|that)\s+going|where\s+are\s+we(?:\s+on\s+this)?)[.!?]*)$/i.test(
-      trimmed
-    ) ||
-    /^all\s+done\s*!*\?[?!]*$/i.test(trimmed) ||
+    HOW_THINGS_STAND_RE.test(trimmed) ||
+    /^(?:(?:ping|checking\s+in|are\s+you\s+there)[.!?]*|hello[?!.,\s]*(?:are\s+you\s+there[.!?]*)?)$/i.test(trimmed) ||
     /^(?:use\s+|switch(?:\s+to)?\s+)?(?:min|max)\s+lane[.!]*$/i.test(trimmed) ||
     /^Sent message to .+\.$/i.test(trimmed) ||
     /^Revise the draft for /i.test(trimmed) ||
@@ -1868,7 +1871,7 @@ function isUnrelatedCompletionForChoiceAsk(askText: string, replyText: string): 
 
 /** The same for a text and for what the collector shows of it. */
 export function hashReplyText(text: string): string {
-  return crypto.createHash('sha1').update(asCollectedText(text).trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
+  return crypto.createHash('sha1').update(readableText(text).trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
 }
 
 const FENCED_CODE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
@@ -2759,12 +2762,6 @@ const sameChannel = (a: string, b: string) =>
   normalizeCommsChannel(a).toLowerCase() === normalizeCommsChannel(b).toLowerCase();
 
 /**
- * A message's text as the collector reads it: a very long one keeps its start and its end, as T3's history
- * is asked for it, and a run without an end is shortened.
- */
-export const asCollectedText = readableText;
-
-/**
  * Whether a message row is still part of the thread: not deleted, cancelled or rolled back, itself or
  * through its run. A rollback in T3 marks the run `rolled_back` and keeps its messages. A message can
  * name its run itself, or only through its turn item or the run that it started.
@@ -2842,7 +2839,7 @@ interface CheckedDraft {
 }
 
 /** Whether a message holds this draft word for word, as the collector shortens it or as an earlier version did. */
-const holdsDraft = (text: string, draft: CheckedDraft) => [asCollectedText(text), startAndEnd(text)].some((t) =>
+const holdsDraft = (text: string, draft: CheckedDraft) => [readableText(text), asCollectedText(text)].some((t) =>
   extractDraftBlocks(t).some((d) => sameContact(d.contact, draft.contact) && sameChannel(d.channel, draft.channel)
     && [d.body, d.raw].includes(String(draft.fullText ?? '').trim())));
 
@@ -2967,9 +2964,9 @@ export async function t3DraftCheck(
   const draftRows = pick('draft');
   const firstLine = (body: string) => excerptOf(body.split('\n').find((l) => l.trim()) ?? '');
   const newerDraft = draftRows.slice(0, LATER_CANDIDATES).find((r) =>
-    extractDraftBlocks(asCollectedText(String(r.text ?? ''))).some(forThem));
+    extractDraftBlocks(readableText(String(r.text ?? ''))).some(forThem));
   if (newerDraft) {
-    const newer = extractDraftBlocks(asCollectedText(String(newerDraft.text ?? ''))).find(forThem)!;
+    const newer = extractDraftBlocks(readableText(String(newerDraft.text ?? ''))).find(forThem)!;
     found.push({
       reason: 'draft', messageId: newerDraft.id!, excerpt: firstLine(newer.body),
       at: newerDraft.at, row: Number(newerDraft.row), contact: newer.contact, channel: normalizeCommsChannel(newer.channel),
@@ -2978,7 +2975,7 @@ export async function t3DraftCheck(
     // More later drafts than one read holds, none of them for this person and channel: an older one
     // might be. Ask about the newest rather than send.
     const r = draftRows[0];
-    const shown = extractDraftBlocks(asCollectedText(String(r.text ?? '')))[0];
+    const shown = extractDraftBlocks(readableText(String(r.text ?? '')))[0];
     found.push({
       reason: 'draft', messageId: r.id!, excerpt: shown ? firstLine(shown.body) : null, at: r.at, row: Number(r.row),
       ...(shown ? { contact: shown.contact, channel: normalizeCommsChannel(shown.channel) } : {}),
@@ -2986,7 +2983,7 @@ export async function t3DraftCheck(
   }
   const doneRows = pick('done');
   const done = doneRows.slice(0, LATER_CANDIDATES).find((r) =>
-    parseClosingBlock(asCollectedText(String(r.text ?? '')), r.at ?? undefined)?.state === 'DONE');
+    parseClosingBlock(readableText(String(r.text ?? '')), r.at ?? undefined)?.state === 'DONE');
   // As above: a full list with no DONE in it asks about its newest row.
   const doneRow = done ?? (doneRows.length > LATER_CANDIDATES ? doneRows[0] : undefined);
   if (doneRow) found.push({ reason: 'done', messageId: doneRow.id!, excerpt: null, at: doneRow.at, row: Number(doneRow.row) });
@@ -3369,7 +3366,7 @@ const MESSAGE_COLUMNS = [
 
 /** Rows with their text as the rules read it. */
 function withCollectedTexts<T extends { text: string | null }>(rows: T[]): T[] {
-  for (const row of rows) if (typeof row?.text === 'string') row.text = asCollectedText(row.text);
+  for (const row of rows) if (typeof row?.text === 'string') row.text = readableText(row.text);
   return rows;
 }
 
@@ -4057,12 +4054,13 @@ export async function getThreadTimelineMessages(
   return result ? result.messages : null;
 }
 
+/** One message with its whole text. Null when T3's history cannot be read, undefined when the thread has none with this ID. */
 export async function getThreadSingleMessage(
   config: RuntimeConfig,
   threadId: string,
   messageId: string
-): Promise<ThreadMessageItem | null> {
-  if (!isValidThreadId(threadId) || !isMessageId(messageId)) return null;
+): Promise<ThreadMessageItem | null | undefined> {
+  if (!isValidThreadId(threadId) || !isMessageId(messageId)) return undefined;
   const escThread = threadId.replace(/'/g, "''");
   const escMsg = messageId.replace(/'/g, "''");
   const res = await runT3Sql<RawTimelineMsgRow>(
@@ -4084,7 +4082,8 @@ export async function getThreadSingleMessage(
       AND message_id = '${escMsg}'
     LIMIT 1`
   );
-  if (res.error || res.rows.length === 0) return null;
+  if (res.error) return null;
+  if (res.rows.length === 0) return undefined;
   const m = res.rows[0];
   return {
     id: m.message_id,
@@ -4104,9 +4103,10 @@ export async function getThreadSingleMessage(
 export async function findInactiveThreadIds(
   config: RuntimeConfig,
   threadIds: string[]
-): Promise<{ nonUser: Set<string>; settled: Set<string> }> {
+): Promise<{ nonUser: Set<string>; settled: Set<string>; settledAt?: Map<string, string> }> {
   const nonUser = new Set<string>();
   const settled = new Set<string>();
+  const settledAt = new Map<string, string>();
   // Sorted, so the same threads make the same queries and a kept answer can be reused.
   const validIds = Array.from(new Set(threadIds)).filter((id) => isValidThreadId(id)).sort();
 
@@ -4122,6 +4122,7 @@ export async function findInactiveThreadIds(
       archived_at: string | null;
       deleted_at: string | null;
       settled: number;
+      settled_at: string | null;
     }>(
       config,
       `SELECT
@@ -4132,7 +4133,8 @@ export async function findInactiveThreadIds(
         json_extract(payload_json, '$.lineage.parentThreadId') AS lineage_parent_id,
         archived_at,
         deleted_at,
-        ${SETTLED_THREAD_SQL} AS settled
+        ${SETTLED_THREAD_SQL} AS settled,
+        json_extract(payload_json, '$.settledAt') AS settled_at
       FROM orchestration_v2_projection_threads t
       WHERE thread_id IN (${idList})`
     );
@@ -4151,12 +4153,15 @@ export async function findInactiveThreadIds(
         isMetaThreadTitle(config, title);
       if (r.settled === 1 || isArchivedOrDeleted) {
         settled.add(r.thread_id);
+        const times = [r.settled === 1 ? r.settled_at : null, r.archived_at, r.deleted_at].map((at) => Date.parse(at ?? ''));
+        const latest = Math.max(...times.filter(Number.isFinite));
+        if (Number.isFinite(latest)) settledAt.set(r.thread_id, new Date(latest).toISOString());
       } else if (isNonUserOrigin) {
         nonUser.add(r.thread_id);
       }
     }
   }
-  return { nonUser, settled };
+  return { nonUser, settled, settledAt };
 }
 
 export interface LatestHumanMessageInfo {
@@ -4171,6 +4176,31 @@ export interface ThreadEvalMessage {
   created_by: string | null;
   created_at: string;
   text: string | null;
+  /** The run T3 names on it. Words of a person and what the agent answers to them carry the same one. */
+  run_id?: string | null;
+}
+
+/** A question that was closed on its card, or opened again there by hand. */
+export interface CardMark {
+  fingerprint: string;
+  askMessageId: string | null;
+  draftId?: string | null;
+  at: string;
+  open: boolean;
+  /** It closed with its pull request, at the time a sync saw that. The agent can have asked the same again before. */
+  thisMessageOnly?: boolean;
+}
+
+/** How the messages of a thread are read, beside what they say. */
+export interface ThreadReadingRules {
+  /**
+   * When this inbox first ran with the rule that a DONE closes only what it answers. A DONE from before
+   * closes the whole thread, as it did then, so that no old question comes back.
+   */
+  doneRuleFrom?: number;
+  cardMarks?: readonly CardMark[];
+  /** T3's data on the runs could not be read, so nothing here tells what people wrote. */
+  metadataUnavailable?: boolean;
 }
 
 export interface StoredCardForEval {
@@ -4198,16 +4228,21 @@ export interface EvaluatedThreadAsk {
   askText: string;
   bodyText: string;
   block?: ParsedClosingBlock;
+  /** What it asks for, when its message was not read. */
+  items?: NeedsOperatorItem[];
   cardId?: string;
   resolvedAt: string | null;
+  /** The first words that the person typed in T3 while this was the newest question and that name no other, by index. */
+  typedUnder?: number;
+  /** When the person opened it again on its card. */
+  openedAtMs?: number;
 }
 
-export interface ThreadEvalInput {
+export interface ThreadEvalInput extends ThreadReadingRules {
   messages: ThreadEvalMessage[];
   dispatches: Map<number, DispatchedReplyRecord>;
   evalResult?: ThreadAskEvalResult;
   hasOlderUnscanned?: boolean;
-  metadataUnavailable?: boolean;
 }
 
 export interface ThreadAskEvalResult {
@@ -4251,6 +4286,8 @@ export interface T3CollectionResult {
   threadEvalInputsByThread?: Map<string, ThreadEvalInput>;
   recoveredReplyIds?: string[];
   omittedAskFingerprintsByThread?: Map<string, string[]>;
+  /** The threads longer than one read whose every open ask this read saw, in this pass or one before it. */
+  readWhole?: ReadonlySet<string>;
   metadataUnavailable?: boolean;
   t3Error: string | null;
 }
@@ -4280,6 +4317,11 @@ export interface CollectFromT3Options {
     string,
     Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
   >;
+  doneRuleFrom?: number;
+  /** What was done on the cards of each thread. */
+  cardMarksByThread?: ReadonlyMap<string, readonly CardMark[]>;
+  /** Up to when a long thread needs no second look, for each of them: it was read whole then, and no question from before that waits. */
+  readUntil?: ReadonlyMap<string, number>;
 }
 
 export interface DispatchedReplyRecord {
@@ -5044,7 +5086,23 @@ function draftIdFor(threadId: string, messageId: string | null | undefined, { co
   return 'draft_' + crypto.createHash('sha1').update(key).digest('hex').slice(0, 20);
 }
 
-interface EvaluateT3ThreadAsksArgs {
+/** Whether an ask no longer waits for the person: each default was due by then, or it failed and asked for nothing. */
+export function isOver(ask: Pick<EvaluatedThreadAsk, 'kind' | 'block' | 'items'>, atMs: number): boolean {
+  const items = ask.block?.items ?? ask.items ?? [];
+  if (items.length === 0) return ask.kind === 'failed_run';
+  return items.every((item) =>
+    item.hasDefault && (item.deadlinePkt === 'Now' || Date.parse(item.deadlineAt ?? '') <= atMs));
+}
+
+/** Whether T3's scheduler sent this prompt. T3 names the person who made the schedule as its author. */
+export const isScheduledPrompt = (messageId: string): boolean => messageId.startsWith('scheduled-task-message:');
+
+// Each message is compared with each question that a DONE left open, so what it is compared by is kept.
+const withoutEndMark = keeping((text) => stripReplyEnvelope(text).replace(/(?<![.!])[.!]+$/, '').trim());
+const topicsOfMessage = keeping((text): readonly string[] => [...tokenizeTopicText(
+  stripReplyEnvelope(text).replace(/\bgo\s+ahead\b|n['’]t\b|['’](?:ve|re|ll|s|m|d)\b/gi, ''))]);
+
+interface EvaluateT3ThreadAsksArgs extends ThreadReadingRules {
   threadId: string;
   threadTitle?: string;
   messages: readonly ThreadEvalMessage[];
@@ -5053,11 +5111,13 @@ interface EvaluateT3ThreadAsksArgs {
 }
 
 function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<void, ThreadAskEvalResult, void> {
-  const { threadId, messages, dispatches, storedCards } = args;
+  const { threadId, messages, dispatches, storedCards, doneRuleFrom = Infinity } = args;
   const threadTitle = args.threadTitle ?? threadId;
 
   const operatorTurn = (i: number) =>
-    messages[i].role === 'user' && (messages[i].created_by === 'user' || dispatches.has(i));
+    messages[i].role === 'user' &&
+    (messages[i].created_by === 'user' || dispatches.has(i)) &&
+    !(isScheduledPrompt(messages[i].message_id) && Date.parse(messages[i].created_at) >= doneRuleFrom);
   const operatorText = (i: number) =>
     (messages[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?[^\n\]]+\](?:\r?\n)+/i, '');
 
@@ -5228,15 +5288,21 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       dedupKey: c.fingerprint,
       askText: c.items.length > 0 ? c.items.map((it) => it.ask).join('\n') : c.summary,
       bodyText: c.body,
+      items: c.items,
       cardId: c.id,
       resolvedAt: null,
     });
   }
 
-  const openAsks: EvaluatedThreadAsk[] = [...preWindowAsks];
-  let cycleAsks: EvaluatedThreadAsk[] = [...preWindowAsks];
+  /**
+   * Questions that a DONE left open. What a person types after it is a new task as often as an answer, so
+   * these take only words that are all about one of them. The others are the questions of the current talk.
+   */
+  const leftOpen: EvaluatedThreadAsk[] = preWindowAsks.filter((ask) => ask.createdAtMs >= doneRuleFrom);
+  const openAsks: EvaluatedThreadAsk[] = preWindowAsks.filter((ask) => !leftOpen.includes(ask));
+  let cycleAsks: EvaluatedThreadAsk[] = [...openAsks];
   const distinctiveTracker = new CycleDistinctiveTracker();
-  for (const ask of preWindowAsks) distinctiveTracker.upsert(ask);
+  for (const ask of openAsks) distinctiveTracker.upsert(ask);
   const getDistinctiveMap = (): Map<string, DistinctiveAskRule> =>
     distinctiveTracker.getMap(cycleAsks);
   const resetCycleAsks = (): void => {
@@ -5261,6 +5327,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   let latestResolvedProgressRunningIdx = -1;
 
   const canResolve = (ask: EvaluatedThreadAsk, eventIdx: number, eventMs: number): boolean => {
+    if (ask.openedAtMs !== undefined && !(eventMs > ask.openedAtMs)) return false;
     if (ask.msgIdx >= 0) return eventIdx > ask.msgIdx;
     return Number.isFinite(eventMs) && Number.isFinite(ask.createdAtMs) && eventMs > ask.createdAtMs;
   };
@@ -5276,20 +5343,142 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     return ask.msgIdx >= 0 && eventIdx > ask.msgIdx;
   };
 
+  const takeOut = (ask: EvaluatedThreadAsk): boolean =>
+    [openAsks, leftOpen, resolvedAsks].some((list) => list.includes(ask) && list.splice(list.indexOf(ask), 1));
+
   const resolveAsk = (ask: EvaluatedThreadAsk, resolvedAt: string): void => {
-    const pos = openAsks.indexOf(ask);
-    if (pos === -1) return;
-    openAsks.splice(pos, 1);
+    if (ask.resolvedAt !== null || !takeOut(ask)) return;
     ask.resolvedAt = resolvedAt;
     resolvedAsks.push(ask);
+  };
+
+  const addToTalk = (ask: EvaluatedThreadAsk): void => {
+    openAsks.push(ask);
+    const existingCycleIdx = cycleAsks.findIndex((a) => a.dedupKey === ask.dedupKey);
+    if (existingCycleIdx !== -1) {
+      cycleAsks[existingCycleIdx] = ask;
+    } else {
+      cycleAsks.push(ask);
+    }
+    distinctiveTracker.upsert(ask);
+    if (cycleAsks.length >= 2) hadMultiAskCycle = true;
+  };
+
+  /** Whether these are the very words that the question asks for, such as in: Reply "ship it" to release. */
+  const isQuotedIn = (ask: EvaluatedThreadAsk, words: string): boolean => {
+    const command = withoutEndMark(words);
+    return command.length >= 2 && command.length <= 40 &&
+      new RegExp(`["“]${escapeRegExp(command)}["”]`, 'i').test(ask.askText);
+  };
+
+  /** Whether words typed for this question answer it. `scopedBody` is what stands under a `[Re: …]` header. */
+  const isAnswerTo = (ask: EvaluatedThreadAsk, i: number, scopedBody?: string): boolean => {
+    const words = scopedBody ?? messages[i].text ?? '';
+    const scoped = scopedBody !== undefined;
+    if (ask.isAuthAsk) return scoped ? isExplicitAuthCompletion(words) : isMsgAuthCompletion(i);
+    return (
+      isQuotedIn(ask, words) ||
+      (!(scoped ? isHousekeepingText(words) : isMsgHousekeeping(i)) &&
+        !(scoped ? isGeneralFollowUp(words) : isMsgGeneralFollowUp(i)) &&
+        !isUnrelatedCompletionForChoiceAsk(ask.askText, words))
+    );
+  };
+
+  /** Whether the agent asked nothing since this question that the message could answer as well. */
+  const isLastAsked = (ask: EvaluatedThreadAsk, i: number): boolean =>
+    !messages.slice(ask.msgIdx + 1, i).some((m) => m.role === 'assistant' && m.text?.includes('?'));
+
+  /** Whether each topic word of the message is one of the question's own. */
+  const isAllAbout = (ask: EvaluatedThreadAsk, i: number): boolean => {
+    const topics = topicsOfMessage(messages[i].text ?? '');
+    if (topics.length === 0) return ask.isAuthAsk && isMsgAuthCompletion(i);
+    const own = getAskOnlyTokens(ask);
+    return topics.every((t) => own.has(t)) && topics.some((t) => !SOLE_ASK_GENERIC_ACTION_VERBS.has(t));
+  };
+
+  /** Whether words name a question that a DONE left open, and none of the current talk. */
+  const isForLeftOpen = (words: string): boolean => {
+    const topics = [...tokenizeTopicText(stripReplyEnvelope(words))].filter((t) => !SOLE_ASK_GENERIC_ACTION_VERBS.has(t));
+    const name = (asks: readonly EvaluatedThreadAsk[]): boolean =>
+      asks.some((ask) => topics.some((t) => getAskOnlyTokens(ask).has(t)));
+    return name(leftOpen) && !name(cycleAsks);
+  };
+
+  const cardMarks = (args.cardMarks ?? [])
+    .map((mark) => ({ ...mark, atMs: Date.parse(mark.at) }))
+    .filter((mark) => Number.isFinite(mark.atMs))
+    .sort((a, b) => a.atMs - b.atMs);
+  /** Takes in what was done on the cards before this time. */
+  const readCardMarks = (beforeMs: number): void => {
+    while (cardMarks.length > 0 && cardMarks[0].atMs < beforeMs) {
+      const mark = cardMarks.shift()!;
+      const isMarked = (ask: EvaluatedThreadAsk): boolean =>
+        ask.dedupKey === mark.fingerprint &&
+        (!mark.askMessageId ||
+          ask.messageId === mark.askMessageId ||
+          (!mark.thisMessageOnly && ask.kind !== 'outbound_draft' && ask.mergedMessageIds.has(mark.askMessageId)));
+      if (!mark.open) {
+        for (const ask of [...leftOpen, ...openAsks].filter(isMarked)) resolveAsk(ask, mark.at);
+        if (openAsks.length === 0) resetCycleAsks();
+        continue;
+      }
+      if (mark.draftId) for (const ids of [notedDraftIds, answeredDraftIds, finishedDraftIds]) ids.delete(mark.draftId);
+      const ask = [...openAsks, ...leftOpen, ...resolvedAsks].filter(isMarked).at(-1);
+      if (!ask) continue;
+      takeOut(ask);
+      Object.assign(ask, { resolvedAt: null, typedUnder: undefined, openedAtMs: mark.atMs });
+      addToTalk(ask);
+    }
+  };
+
+  const userTurns: number[] = [];
+  const inOneRun = (a: number, b: number): boolean =>
+    !messages[a].run_id || !messages[b].run_id || messages[a].run_id === messages[b].run_id;
+  /** Whether the agent had this message when it said DONE: in the run of it, or in one that began later. */
+  const hadRead = (message: number, done: number): boolean =>
+    inOneRun(message, done) || !messages.slice(0, message).some((m) => m.run_id === messages[done].run_id);
+
+  /**
+   * Closes what a DONE settles beside the questions that closed with their answer. The talk is over then. This is
+   * the one place that says which questions a DONE may close. A question in plain words, once such a one is an
+   * ask, belongs here too: only a DONE whose run began with the person's own message closes it.
+   */
+  const settle = (i: number, doneMs: number): void => {
+    const before = [...parsedByIdx].filter(([k, block]) => k < i && block.state !== 'RUNNING').at(-1)?.[0] ?? -1;
+    const answered = userTurns.filter((j) =>
+      messages[j].run_id && messages[i].run_id ? inOneRun(j, i) : j > before);
+    const askedForAll = answered.length > 0 && answered.every((j) =>
+      operatorTurn(j) && !dispatches.has(j) && HOW_THINGS_STAND_RE.test(normalizeSpaces(stripReplyEnvelope(operatorText(j)))));
+    // A reading that begins in the middle of what led to this DONE, or lacks what people wrote, does not show who did.
+    const isCut = answered.length === 0 && (args.metadataUnavailable ||
+      (messages[0].run_id && messages[i].run_id ? inOneRun(0, i) : before < 0));
+    const onItsOwn = !isCut && !answered.some(operatorTurn);
+    for (const ask of [...leftOpen, ...openAsks]) {
+      if (!canResolveDone(ask, i, doneMs)) continue;
+      const inOneGo = ask.msgIdx >= 0 && inOneRun(ask.msgIdx, i) &&
+        !userTurns.some((j) => j > ask.msgIdx && inOneRun(j, i));
+      const dealtWith = ask.typedUnder !== undefined && hadRead(ask.typedUnder, i);
+      if (askedForAll || dealtWith || (!ask.openedAtMs && (inOneGo || (onItsOwn && isOver(ask, doneMs))))) {
+        resolveAsk(ask, messages[i].created_at);
+      }
+    }
+    const asksBack = (j: number): boolean => {
+      const words = stripReplyEnvelope(operatorText(j));
+      return operatorTurn(j) && (isGeneralFollowUp(words) || (!dispatches.has(j) && isHousekeepingText(words)));
+    };
+    if (answered.length > 0 && answered.every(asksBack)) return;
+    leftOpen.push(...openAsks.splice(0));
+    resetCycleAsks();
   };
 
   for (let i = 0; i < messages.length; i++) {
     if ((i & 3) === 0) yield;
     const msg = messages[i];
     const msgMs = Date.parse(msg.created_at);
+    readCardMarks(msgMs);
 
     if (msg.role === 'user') {
+      userTurns.push(i);
       // A completion for a contextual closing reply belongs to that ask. Applying a
       // thread-wide cutoff on its immediate reply would also retire unanswered siblings.
       // Keep-open / deferral replies never block a later cycle DONE.
@@ -5323,6 +5512,19 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       } else {
         pendingInventoryQuestionIdx = -1;
       }
+      if (leftOpen.length > 0) {
+        const named = [...leftOpen, ...openAsks].filter((ask) =>
+          canResolve(ask, i, msgMs) &&
+          (scopedHeaderMatch
+            ? doesScopedHeaderMatchAsk(scopedHeaderMatch[1], ask)
+            : isAllAbout(ask, i) || (isQuotedIn(ask, msgText) && isLastAsked(ask, i))));
+        if (named.length === 1 && leftOpen.includes(named[0])) {
+          if (isAnswerTo(named[0], i, scopedHeaderMatch ? strippedReplyBody : undefined)) {
+            resolveAsk(named[0], msg.created_at);
+          }
+          continue;
+        }
+      }
       if (openAsks.length === 0) continue;
 
       if (cycleAsks.length <= 1 && openAsks.length === 1) {
@@ -5345,24 +5547,12 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
               scopedReply = true;
             }
           }
-          if (scopedHeaderMatchesSingle) {
-            const evalBody = scopedHeaderMatch ? strippedReplyBody : msgText;
-            const cleanCmd = stripReplyEnvelope(evalBody).replace(/(?<![.!])[.!]+$/, '').trim();
-            const exactQuotedCmd =
-              cleanCmd.length >= 2 &&
-              cleanCmd.length <= 40 &&
-              new RegExp(`["“]${escapeRegExp(cleanCmd)}["”]`, 'i').test(single.askText);
-            const answered = single.isAuthAsk
-              ? scopedHeaderMatch
-                ? isExplicitAuthCompletion(evalBody)
-                : isMsgAuthCompletion(i)
-              : exactQuotedCmd ||
-                (!(scopedHeaderMatch ? isHousekeepingText(evalBody) : isMsgHousekeeping(i)) &&
-                  !(scopedHeaderMatch ? isGeneralFollowUp(evalBody) : isMsgGeneralFollowUp(i)) &&
-                  !isUnrelatedCompletionForChoiceAsk(single.askText, evalBody));
-            if (answered) {
-              resolveAsk(single, msg.created_at);
-            }
+          if (
+            scopedHeaderMatchesSingle &&
+            (scopedHeaderMatch || !isForLeftOpen(msgText)) &&
+            isAnswerTo(single, i, scopedHeaderMatch ? strippedReplyBody : undefined)
+          ) {
+            resolveAsk(single, msg.created_at);
           }
         }
       } else if (cycleAsks.length >= 2) {
@@ -5530,6 +5720,20 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
                 }
               }
             }
+            // Words that name none of them count for the newest question, where the talk is, once the agent
+            // is done with them. A plain thanks says nothing.
+            const newest = cycleAsks.reduce((a, b) => ((b.msgIdx - a.msgIdx || b.createdAtMs - a.createdAtMs) > 0 ? b : a));
+            const command = stripReplyEnvelope(evalUserText);
+            if (
+              eligible.every((ask) => openAsks.includes(ask)) &&
+              openAsks.includes(newest) &&
+              matchCycleAskKeys(evalUserText, distinctiveMap).every((key) => key === newest.dedupKey) &&
+              !isForLeftOpen(evalUserText) &&
+              (!BARE_ACK_OR_RESUME_RE.test(command) || /^(?:resume|continue|proceed|go\s+ahead)\b/i.test(command)) &&
+              isAnswerTo(newest, i)
+            ) {
+              newest.typedUnder ??= i;
+            }
           }
         }
       }
@@ -5571,7 +5775,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             parsed!.items.length === 0 &&
             isAuthoritativeInventory));
       if (shouldResetInventory) {
-        for (const ask of [...openAsks]) {
+        for (const ask of [...leftOpen, ...openAsks]) {
           if (ask.msgIdx < invIdx) {
             resolveAsk(ask, msg.created_at);
             const cIdx = cycleAsks.indexOf(ask);
@@ -5590,8 +5794,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     // Explicit assistant cancellation/replacement of previous asks (e.g. "The previous question is
     // cancelled. Ignore my previous question.") retires earlier open asks immediately, whether
     // standalone or accompanied by a new question on a different topic.
-    if (openAsks.length > 0 && EXPLICIT_PREVIOUS_ASK_CANCEL_RE.test(msg.text)) {
-      for (const prev of [...openAsks]) {
+    if (openAsks.length + leftOpen.length > 0 && EXPLICIT_PREVIOUS_ASK_CANCEL_RE.test(msg.text)) {
+      for (const prev of openAsks.length > 0 ? [...openAsks] : leftOpen.slice(-1)) {
         if (prev.msgIdx < i) {
           resolveAsk(prev, msg.created_at);
           const prevCycleIdx = cycleAsks.indexOf(prev);
@@ -5616,6 +5820,10 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
           for (const id of notedDraftIds) finishedDraftIds.add(id);
           hadDoneToNote = true;
         } else latestDoneAt = msg.created_at;
+      }
+      if (msgMs >= doneRuleFrom) {
+        settle(i, msgMs);
+      } else if (!scopedReply) {
         for (const ask of [...openAsks]) {
           if (canResolveDone(ask, i, msgMs) && !(answersDraftNote && holdsUnansweredDraft(ask))) {
             resolveAsk(ask, msg.created_at);
@@ -5626,19 +5834,20 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         }
       }
       scopedReply = false;
-      continue;
+      if (!(msgMs >= doneRuleFrom)) continue;
     }
 
-    if (openAsks.length > 0) {
+    if (openAsks.length + leftOpen.length > 0) {
       // 1. Explicit assistant auth verification (e.g., "Copper login complete. I verified the connection.")
-      const eligibleAuth = openAsks.filter((a) => a.isAuthAsk && canResolve(a, i, msgMs));
+      const eligibleAuth = [...leftOpen, ...openAsks].filter((a) => a.isAuthAsk && canResolve(a, i, msgMs));
       if (eligibleAuth.length > 0) {
+        const allAsks = [...leftOpen.filter((a) => a.isAuthAsk), ...cycleAsks];
         const confirmedKeys = evaluateAssistantAuthConfirmation(
           msg.text,
           parsed,
           eligibleAuth,
-          cycleAsks,
-          getDistinctiveMap
+          allAsks,
+          leftOpen.length > 0 ? () => computeDistinctiveTokens(allAsks) : getDistinctiveMap
         );
         for (const ask of eligibleAuth) {
           if (confirmedKeys.has(ask.dedupKey)) {
@@ -5657,6 +5866,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
           !AGENT_STILL_NEEDS_AUTH_RE.test(msg.text)
       );
       if (
+        openAsks.length > 0 &&
         (cycleAsks.length <= 1 || isExplicitNoOpRunning) &&
         parsed &&
         parsed.state === 'RUNNING' &&
@@ -5758,8 +5968,12 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
 
     const newAsk = timelineAskByIdx.get(i);
     if (newAsk) {
+      const askedAgain = leftOpen.find((a) => a.dedupKey === newAsk.dedupKey);
+      if (askedAgain && takeOut(askedAgain)) addToTalk(askedAgain);
       const existingOpen = openAsks.find((a) => a.dedupKey === newAsk.dedupKey);
       if (existingOpen) {
+        existingOpen.typedUnder = undefined;
+        existingOpen.openedAtMs = undefined;
         existingOpen.msgIdx = newAsk.msgIdx;
         existingOpen.messageId = newAsk.messageId;
         if (newAsk.messageId) existingOpen.mergedMessageIds.add(newAsk.messageId);
@@ -5775,7 +5989,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       } else {
         // Retire any open ask on the same thread that this newer message directly restates/supersedes
         // (same grant permission set, same quoted choice, same draft target, or same-issue restatement).
-        for (const prev of [...openAsks]) {
+        for (const prev of [...leftOpen, ...openAsks]) {
           if (supersedesOpenAskInThread(prev, newAsk)) {
             resolveAsk(prev, newAsk.createdAt);
             const prevCycleIdx = cycleAsks.indexOf(prev);
@@ -5785,18 +5999,12 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             }
           }
         }
-        openAsks.push(newAsk);
-        const existingCycleIdx = cycleAsks.findIndex((a) => a.dedupKey === newAsk.dedupKey);
-        if (existingCycleIdx !== -1) {
-          cycleAsks[existingCycleIdx] = newAsk;
-        } else {
-          cycleAsks.push(newAsk);
-        }
-        distinctiveTracker.upsert(newAsk);
-        if (cycleAsks.length >= 2) hadMultiAskCycle = true;
+        addToTalk(newAsk);
       }
     }
   }
+  readCardMarks(Infinity);
+  const stillOpen = [...leftOpen, ...openAsks];
 
   const latestProgressAfterReplyAt =
     !hadMultiAskCycle &&
@@ -5817,7 +6025,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     }
 
     if (c.askMessageId) {
-      const stillOpenById = openAsks.some(
+      const stillOpenById = stillOpen.some(
         (a) => a.messageId === c.askMessageId || a.mergedMessageIds.has(c.askMessageId!)
       );
       if (stillOpenById) continue;
@@ -5830,7 +6038,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       }
     }
 
-    const stillOpenByFp = openAsks.some((a) => a.dedupKey === c.fingerprint);
+    const stillOpenByFp = stillOpen.some((a) => a.dedupKey === c.fingerprint);
     if (stillOpenByFp) continue;
     const resolvedByFp = [...resolvedAsks]
       .reverse()
@@ -5845,7 +6053,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   }
 
   return {
-    unresolvedAsks: openAsks.filter((a) => a.msgIdx >= 0),
+    unresolvedAsks: stillOpen.filter((a) => a.msgIdx >= 0),
     resolvedAsks,
     resolvedCardIds,
     timelineMessageIds,
@@ -6037,7 +6245,8 @@ const LIVE_NEWEST = 120;
 async function readLiveThread(
   config: RuntimeConfig,
   threadId: string,
-  askMessageId: string
+  askMessageId: string,
+  cardMarks: ThreadReadingRules['cardMarks']
 ): Promise<{ title: string | null; newest: LiveMessage[]; olderAsk: LiveMessage | null } | LiveT3AskCheckResult> {
   const esc = threadId.replace(/'/g, "''");
   const threadRes = await runT3Sql<{
@@ -6046,6 +6255,7 @@ async function readLiveThread(
     archived_at: string | null;
     deleted_at: string | null;
     settled: number;
+    settled_at: string | null;
   }>(
     config,
     `SELECT
@@ -6053,7 +6263,8 @@ async function readLiveThread(
       title,
       archived_at,
       deleted_at,
-      ${SETTLED_THREAD_SQL} AS settled
+      ${SETTLED_THREAD_SQL} AS settled,
+      json_extract(t.payload_json, '$.settledAt') AS settled_at
     FROM orchestration_v2_projection_threads t
     WHERE t.thread_id = '${esc}'
     LIMIT 1`
@@ -6061,7 +6272,11 @@ async function readLiveThread(
   if (threadRes.error) return { status: 'unavailable' };
   const threadRow = threadRes.rows.find((r) => r.thread_id === threadId);
   if (!threadRow) return { status: 'missing_thread' };
-  if (threadRow.settled === 1 || threadRow.archived_at != null || threadRow.deleted_at != null) {
+  // A message brings a settled thread back, so a card opened again after the thread was settled can be answered.
+  const openedAgain = cardMarks?.find((mark) => mark.open && mark.askMessageId === askMessageId);
+  const settled = threadRow.settled === 1 &&
+    !(openedAgain && !(Date.parse(threadRow.settled_at ?? '') > Date.parse(openedAgain.at)));
+  if (settled || threadRow.archived_at != null || threadRow.deleted_at != null) {
     return { status: 'closed' };
   }
 
@@ -6267,10 +6482,11 @@ export async function checkLiveT3ThreadAskState(
   config: RuntimeConfig,
   threadId: string,
   askMessageId: string,
-  storedDispatches?: DispatchedReplyRecord[]
+  storedDispatches?: DispatchedReplyRecord[],
+  reading: ThreadReadingRules = {}
 ): Promise<LiveT3AskCheckResult> {
   if (!isValidThreadId(threadId)) return { status: 'missing_thread' };
-  let thread = await readLiveThread(config, threadId, askMessageId);
+  let thread = await readLiveThread(config, threadId, askMessageId, reading.cardMarks);
   if ('status' in thread) return thread;
 
   // An older ask takes several more starts of the reader, one after another. So what lies further back is read first,
@@ -6284,7 +6500,7 @@ export async function checkLiveT3ThreadAskState(
     const details = await readLiveDetails(config, threadId, found);
     if (!details) return { status: 'unavailable' };
     [back, backDetails, before] = [found, details, [...found, ...thread.newest]];
-    thread = await readLiveThread(config, threadId, askMessageId);
+    thread = await readLiveThread(config, threadId, askMessageId, reading.cardMarks);
     if ('status' in thread) return thread;
     // So much came meanwhile that some of it may be in neither look.
     if (placeOf(before.at(-1)!) < placeOf(thread.newest[0])) return { status: 'unavailable' };
@@ -6384,7 +6600,8 @@ export async function checkLiveT3ThreadAskState(
       role: m.role,
       created_by: m.created_by,
       created_at: m.created_at,
-      text: asCollectedText(m.text ?? ''),
+      text: readableText(m.text ?? ''),
+      run_id: m.run_id,
     });
   }
 
@@ -6395,6 +6612,7 @@ export async function checkLiveT3ThreadAskState(
     threadTitle: shortTitle(thread.title ?? threadId),
     messages: activeMessages,
     dispatches,
+    ...reading,
   });
   const liveAsk = evalRes.unresolvedAsks.find(
     (a) => a.messageId === askMessageId || a.mergedMessageIds.has(askMessageId)
@@ -7451,6 +7669,10 @@ async function readT3History(
   // initial 60-message window is full, has no unscoped DONE boundary, and the thread has open
   // asks/activity requiring backfill. Reuse cached older messages when unchanged; otherwise fetch
   // the remaining messages up to THREAD_DEEP_MSG_CEILING in batched single queries (never per-page loops).
+  // A DONE that closes only what it answers is no such boundary, unless an earlier sync read what is older and
+  // no question waits there.
+  const { doneRuleFrom = Infinity, readUntil } = options ?? {};
+  const readWhole = new Set<string>();
   const deepCandidates = withMessages.filter((th) => {
     const initialCount = rawScannedCountByThread.get(th.thread_id) ?? 0;
     if (initialCount < THREAD_MSG_WINDOW_SIZE || th.msg_count <= initialCount) return false;
@@ -7458,8 +7680,12 @@ async function readT3History(
     const mayHavePreWindowScopedReply =
       th.has_scoped_reply === 1 ||
       Boolean(dispatchedRepliesByThread.get(th.thread_id)?.some((r) => Boolean(r.cardId)));
-    if (hasUnscopedDoneBoundary(existing, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id))) {
+    const bounding = Date.parse(existing[0].created_at) <= (readUntil?.get(th.thread_id) ?? -Infinity)
+      ? existing
+      : existing.filter((m) => !(Date.parse(m.created_at) >= doneRuleFrom));
+    if (hasUnscopedDoneBoundary(bounding, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id))) {
       deepThreadScanCache.delete(getDeepScanCacheKey(config, th.thread_id));
+      readWhole.add(th.thread_id);
       return false;
     }
     return (
@@ -7494,6 +7720,7 @@ async function readT3History(
       const combined = sortCollectedMsgsAsc([...freshOlder, ...existing]);
       msgsByThread.set(th.thread_id, combined);
       rawScannedCountByThread.set(th.thread_id, combined.length);
+      readWhole.add(th.thread_id);
       continue;
     }
     uncachedDeepCandidates.push({
@@ -7592,6 +7819,7 @@ async function readT3History(
       const combined = sortCollectedMsgsAsc([...freshOlder, ...existing]);
       msgsByThread.set(cand.th.thread_id, combined);
       rawScannedCountByThread.set(cand.th.thread_id, combined.length);
+      readWhole.add(cand.th.thread_id);
       if (readAfterList()) setCachedDeepScan(cand.cacheKey, cand.sig, freshOlder);
     }
   }
@@ -7681,20 +7909,25 @@ async function readT3History(
     await new Promise<void>((resolve) => setImmediate(resolve));
     // Evaluate per-ask resolution using the shared pure evaluator so cold import and warm sync
     // produce identical results for both single-ask and multi-ask threads.
+    const reading: ThreadReadingRules = {
+      doneRuleFrom,
+      cardMarks: options?.cardMarksByThread?.get(th.thread_id),
+      metadataUnavailable: filterMeta.metadataUnavailable || filterMeta.metadataUnavailableThreads.has(th.thread_id),
+    };
     const evalResult = await evaluateT3ThreadAsksAsync({
       threadId: th.thread_id,
       threadTitle: th.title,
       messages: threadMsgs,
       dispatches,
+      ...reading,
     });
     if (scannedIds.has(th.thread_id)) {
       threadEvalInputsByThread.set(th.thread_id, {
         messages: threadMsgs,
         dispatches,
+        ...reading,
         evalResult,
         hasOlderUnscanned,
-        metadataUnavailable:
-          filterMeta.metadataUnavailable || filterMeta.metadataUnavailableThreads.has(th.thread_id),
       });
     }
     if (evalResult.latestHumanReplyAt && evalResult.latestHumanMessage) {
@@ -7730,11 +7963,13 @@ async function readT3History(
       const msg = threadMsgs[i];
       // Drafts come from finished messages only: half a draft would keep its first half for good.
       if (msg.role !== 'assistant' || !msg.text || msg.is_streaming) continue;
-      // The operator's message answers what was there to read, not what the agent was still writing.
-      if (i < lastHumanIdx && !(Date.parse(msg.msg_updated_at ?? '') > lastHumanMs)) continue;
       const msgMs = Date.parse(msg.created_at);
+      // The draft of an open question waits as long as the question does.
+      const isAsked = msgMs >= doneRuleFrom && unresolvedAsks.some((ask) => ask.idx === i);
+      // The operator's message answers what was there to read, not what the agent was still writing.
+      if (!isAsked && i < lastHumanIdx && !(Date.parse(msg.msg_updated_at ?? '') > lastHumanMs)) continue;
       const completedByDone =
-        Number.isFinite(latestDoneMs) && Number.isFinite(msgMs) && latestDoneMs > msgMs;
+        !isAsked && Number.isFinite(latestDoneMs) && Number.isFinite(msgMs) && latestDoneMs > msgMs;
 
       const parsed = parseClosingBlock(msg.text, msg.created_at);
 
@@ -8046,6 +8281,7 @@ async function readT3History(
     threadEvalInputsByThread,
     recoveredReplyIds,
     omittedAskFingerprintsByThread,
+    readWhole,
     metadataUnavailable: filterMeta.metadataUnavailable,
     coverage, pullRequestsByThread, t3Error: null,
   };
