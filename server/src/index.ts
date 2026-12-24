@@ -3134,7 +3134,7 @@ export async function createApp(opts?: {
         end();
         return alreadySent(attempt, earlier.sent, message, { about });
       }
-      if (!found) return reply.code(404).send({ error: 'This finished work is no longer here, so nothing was sent. Reload to see what is.' });
+      if (!found) return reply.code(404).send({ error: unclearTries.has(req) ? MAY_BE_THERE : 'This finished work is no longer here, so nothing was sent. Reload to see what is.' });
       const { piece, thread } = found;
       if (attachments.length && piece.environmentId !== config.t3EnvironmentId) {
         return reply.code(409).send({ error: filesStayHere(piece.machine), dispatchFailedBeforeDelivery: true });

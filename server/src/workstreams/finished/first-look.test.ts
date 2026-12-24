@@ -29,6 +29,7 @@ describe('what the first look finds without a plan', () => {
     ['the agent goes on', { messages: [ORDER, report(closing('RUNNING'))] }],
     ['it needs the person', { messages: [ORDER, report(closing('NEEDS YOU', 'pick a colour'))] }],
     ['it says done and still needs something', { messages: [ORDER, report(closing('DONE', 'pick a colour'))] }],
+    ['it says so in a list', { messages: [ORDER, report('The new price is ready.\n\nDONE\n- Needs operator: approve the new price\n- Default: none')] }],
     ['it only sounds done', { messages: [ORDER, report('All done, everything is finished!')] }],
     ['it wrote something after that', { messages: [ORDER, report(REPORT), wrote('more', 'assistant', 'One more look at the menu.', 11)] }],
     ['the person wrote since', { messages: [ORDER, report(REPORT), wrote('next', 'user', 'And the menu?', 12, { runId: 'run-2' })], runs: [RUN, { id: 'run-2', status: 'running' }] }],
@@ -89,7 +90,9 @@ describe('the default in the closing block', () => {
 
   it.each([
     'Needs operator: none\nDefault: none', 'Needs operator: Nothing.\nDefault: Nothing', 'Needs operator: none', '', '**Needs operator:** none\n**Default:** -',
-    'Needs operator: none\nDefault: none, all of it is merged.', 'Needs operator: none\nDefault: wait',
+    'Needs operator: none\nDefault: none, all of it is merged.', 'Needs operator: none\nDefault: wait', 'Needs operator: none\nDefault: `none`',
+    'Needs operator: none\nDefault: no default.', 'Needs operator: No decision needed.\nDefault: none', '- Needs operator: none\n- **Default:** none',
+    `Needs operator: none\nDefault: none\nPR ${PULL}, checks green`,
   ])('leaves the work done when it names nothing that the agent does next: %j', (lines) => {
     expect(block(lines)).toMatchObject({ messageId: 'report' });
   });
@@ -98,6 +101,8 @@ describe('the default in the closing block', () => {
     'Needs operator: Nothing\nDefault: I look at the live page at 12:00 tomorrow, and open the next part if Dana agrees.', 'Needs operator: none\nDefault: merge it tonight',
     'Needs operator: none\nDefault: none until noon, then I look again', 'Default: I go on with the menu.', 'Needs operator: none\nDefault: I go on\nwith the menu.',
     'Needs operator: none\nDefault: wait for the tests\nand merge it then.', 'Needs operator: none\nDefault: stop the old preview', 'Needs operator: none\nDefault: merge it once the tests stay green',
+    'Needs operator: none\nDefault: n/a, I merge it tonight once main is green', 'Needs operator: none\nDefault: No default. I look at 12:00 and open the next part.',
+    'Needs operator: No decision needed\nDefault: wait until the tests are green, then merge it', '- Needs operator: none\n- Default: I publish it at 18:00',
   ])('says that the agent goes on: %j', (lines) => {
     expect(block(lines)).toBeNull();
   });

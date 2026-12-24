@@ -24,5 +24,5 @@
 
 ## 5. Before it is done
 
-- [x] 5.1 A command that counts it on real lists and says by which fact each one is there
+- [x] 5.1 The first look counted on real lists, with the fact by which each piece is there. The command for it stays outside this repository
 - [ ] 5.2 Two linked T3 servers, and a phone
