@@ -1,19 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import {
+  answerWords,
   applyReviewLatestToDraft,
   buildRowModels,
   buildSelections,
   canTakeAllDefaults,
-  choicesFor,
   choiceLabel,
-  CHOICE_LABELS,
+  choicesFor,
   draftStorageKey,
   emptyDraft,
   hasMultipleDecisionAsksInPlay,
   isDraftEmpty,
   isRowDefaultStale,
   isRowDraftStale,
+  outcomeWords,
   parseStoredDraft,
   pendingRows,
   previewReply,
@@ -26,6 +27,7 @@ import {
   rowDue,
   safeDefaultRows,
   selectSafeDefaults,
+  sendsWords,
   sendSummary,
   storedDraft,
   willResolve,
@@ -59,19 +61,14 @@ const mixed = card([
 describe('row models', () => {
   it('offers only the choices the server accepts for each kind of item', () => {
     const [safe, irreversible, open] = buildRowModels(mixed);
-    expect(safe.accept).toBe('default');
     expect(choicesFor(safe)).toEqual(['default', 'override', 'hold']);
     expect(proposalLine(safe)).toEqual({ lead: 'Agent will:', text: 'Use three retries' });
 
-    expect(irreversible.accept).toBe('approve');
-    expect(choicesFor(irreversible)).toEqual(['approve', 'override', 'hold']);
+    expect(choicesFor(irreversible)).toEqual(['approve', 'done', 'override', 'hold']);
     expect(proposalLine(irreversible)).toEqual({ lead: 'Agent will, once you approve:', text: 'Drop it tonight' });
 
-    expect(open.accept).toBeNull();
     expect(open.hasDefault).toBe(false);
     expect(choicesFor(open)).toEqual(['override', 'hold']);
-    expect(choicesFor(open).map((choice) => CHOICE_LABELS[choice])).toEqual(['Override', 'Defer']);
-    expect(CHOICE_LABELS.default).toBe('Approve default');
     expect(proposalLine(open)).toEqual({ lead: 'The agent waits for your answer.', text: null });
   });
 
@@ -91,7 +88,7 @@ describe('row models', () => {
   ])('shows the default that names no step, and lets the person agree: %s', (defaultNote, says) => {
     const [row] = buildRowModels(card([waits('Merge pull request 214?', defaultNote)]));
     expect(proposalLine(row)).toEqual({ lead: 'Default:', text: defaultNote });
-    expect(labels(row)).toEqual(['Approve default', 'Approve', 'Override', 'Defer']);
+    expect(labels(row)).toEqual(['Approve default', 'Go ahead', 'Something else', 'Not now']);
     const { selections } = buildSelections([row], { ...emptyDraft('msg_1'), rows: { '0': { choice: 'default', text: '' } } });
     expect(selections).toEqual([expect.objectContaining({ choice: 'default', expectedDefaultAction: defaultNote })]);
     expect([previewReply([row], selections), willResolve([row], selections)]).toEqual([says, true]);
@@ -111,7 +108,7 @@ describe('row models', () => {
     const [row] = buildRowModels(card([waits('Merge pull request 214?', defaultNote)]));
     const { lead, text } = proposalLine(row);
     expect([lead, text].filter(Boolean).join(' ')).toBe(line);
-    expect(labels(row)).toEqual(['Approve', 'Override', 'Defer']);
+    expect(labels(row)).toEqual(['Approve', 'Answer', 'Not now']);
   });
 
   it('has "Approve default" first on each of several questions, also where the default is to wait', () => {
@@ -143,8 +140,8 @@ describe('row models', () => {
       waits('Sign in to the bank.', 'wait until 18:00, then I use the old token', plan),
       item('Send the reply to Dana?', { defaultAction: 'Send it at 17:00', ...plan }),
     ], { kind: 'auth_grant' }));
-    expect(labels(signIn)).toEqual(['Approve default', 'Approve', 'Override', 'Defer', 'Completed']);
-    for (const row of [later, message]) expect(labels(row)).toEqual(['Approve default', 'Override', 'Defer', 'Completed']);
+    for (const row of [signIn, later]) expect(labels(row)).toEqual(['Approve default', 'Done', 'Something else', 'Not now']);
+    expect(labels(message)).toEqual(['Approve default', 'Something else', 'Not now']);
     const pick = (row: typeof signIn, choice: 'default' | 'approve') =>
       buildSelections([row], { ...emptyDraft('msg_1'), rows: { [row.index]: { choice, text: '' } } }).selections;
     const agreed = pick(signIn, 'default');
@@ -160,7 +157,7 @@ describe('row models', () => {
     }
     // The page says which words of the agent it showed, and asks again when they changed since.
     const words = 'wait until 18:00, then I use the old token';
-    expect([pick(later, 'approve')[0].expectedDefaultAction, pick(signIn, 'approve')[0].expectedDefaultAction]).toEqual([words, '']);
+    expect([pick(later, 'approve')[0].expectedDefaultAction, pick(message, 'approve')[0].expectedDefaultAction]).toEqual([words, '']);
     expect(['wait until Friday', words].map((baseDefaultAction) => isRowDefaultStale(later, { choice: 'approve', text: '', baseDefaultAction }))).toEqual([true, false]);
     expect(safeDefaultRows([signIn, later, message], emptyDraft('msg_1'))).toEqual([]);
   });
@@ -172,7 +169,7 @@ describe('row models', () => {
       waits('Which day for the photos?', 'none'),
     ]));
     expect(rows.map(labels)).toEqual([
-      ['Approve default', 'Approve', 'Override', 'Defer'], ['Approve default', 'Override', 'Defer'], ['Approve default', 'Override', 'Defer'],
+      ['Approve default', 'Go ahead', 'Something else', 'Not now'], ['Approve default', 'Something else', 'Not now'], ['Approve default', 'Answer', 'Not now'],
     ]);
     expect(safeDefaultRows(rows, emptyDraft('msg_1')).map((row) => row.index)).toEqual([2]);
     expect(canTakeAllDefaults(rows, emptyDraft('msg_1'))).toBe(false);
@@ -211,7 +208,7 @@ describe('row models', () => {
   ])('takes %s for no step, even on a cached reversible row, and drops stale approvals', (defaultAction) => {
     const rows = buildRowModels(card([item('Who is on call?', { defaultAction })]));
     const none = /^(?:no default|n\/a)/.test(defaultAction);
-    expect(rows[0]).toMatchObject({ hasDefault: false, reversible: false, defaultAction: '', accept: null, safe: !none });
+    expect(rows[0]).toMatchObject({ hasDefault: false, reversible: false, defaultAction: '', safe: !none });
     expect(choicesFor(rows[0])).toEqual(none ? ['override', 'hold'] : ['default', 'override', 'hold']);
     expect(buildSelections(rows, { ...emptyDraft('msg_1'), rows: { '0': { choice: 'approve', text: '' } } }).selections).toEqual([]);
   });
@@ -229,43 +226,159 @@ describe('row models', () => {
 
   it.each([
     'Choose blue', 'Choose A', 'Choose the blue branch', 'Can I push, yes or no?',
-    'Approve prod-db-cutover', 'Merge org/repo#42', 'Deploy to staging',
     'May I run the rehearsal now?', 'Can I push the hotfix?', 'Should I enable the flag?', 'Shall I delete the old branch?',
   ])('preserves approval for %s without a step to approve', (ask) => {
     const [row] = buildRowModels(card([item(ask, { defaultAction: 'Wait for your choice' })]));
     expect(choicesFor(row)).toEqual(['default', 'approve', 'override', 'hold']);
-    expect(row.accept).toBe('approve');
   });
 
-  it('never offers a one-click accept on a sensitive item, a draft card or a sign-in card', () => {
-    const [sensitive] = buildRowModels(card([item('Send the draft to the client', { sensitive: true })]));
-    expect(sensitive.accept).toBeNull();
-    expect(choicesFor(sensitive)).toEqual(['approve', 'override', 'hold']);
+  it.each(['Approve prod-db-cutover', 'Merge org/repo#42', 'Deploy to staging'])('takes "Done" as well as a yes for the order "%s"', (ask) => {
+    const [row] = buildRowModels(card([item(ask, { defaultAction: 'Wait for your choice' })]));
+    expect(choicesFor(row)).toEqual(['default', 'done', 'approve', 'override', 'hold']);
+  });
 
-    const [grant] = buildRowModels(card([item('Sign in to the registrar')], { kind: 'auth_grant' }));
-    expect(grant.accept).toBeNull();
-    expect(choicesFor(grant)).toEqual(['approve', 'override', 'hold', 'done']);
-    const staged = buildSelections([grant], {
-      ...emptyDraft('msg_1'), rows: { '0': { choice: 'approve', text: '' } },
+  it('asks whether a step of the person is done, and never offers a yes to it', () => {
+    const bare = { defaultAction: '', hasDefault: false, reversible: false };
+    const rowOf = (ask: string, extra: Partial<NeedsOperatorItem> = {}, kind: InboxCard['kind'] = 'decision') =>
+      buildRowModels(card([item(ask, { ...bare, ...extra })], { kind }))[0];
+    for (const row of [
+      rowOf('Sign in to the registrar', {}, 'auth_grant'),
+      rowOf('Approve the reply', {}, 'outbound_draft'),
+      rowOf('Send the draft to the client', { sensitive: true }),
+    ]) {
+      expect(labels(row)).toEqual(['Done', 'Answer', 'Not now']);
+      // A page from before kept a yes for such a step. It sends nothing.
+      expect(buildSelections([row], { ...emptyDraft('msg_1'), rows: { '0': { choice: 'approve', text: '' } } }).selections).toEqual([]);
+    }
+    const signIn = rowOf('Sign in to the registrar', {}, 'auth_grant');
+    const { selections } = buildSelections([signIn], { ...emptyDraft('msg_1'), rows: { '0': { choice: 'done', text: '' } } });
+    expect(previewReply([signIn], selections)).toBe('I did it.');
+    expect(willResolve([signIn], selections)).toBe(true);
+    // A step stays one when it is asked as a question. One that ends with words for the agent has only words as its answer.
+    for (const ask of [
+      'Can you sign in to the registry?',
+      'Sign in to AWS?',
+      'Log in to the payments portal?',
+      'Approve the AWS SSO grant?',
+      'Have you signed in to GitHub?',
+      'Signed in to the portal?',
+    ]) {
+      expect(labels(rowOf(ask, { sensitive: true })), ask).toEqual(['Done', 'Answer', 'Not now']);
+    }
+    expect(labels(rowOf('Signed in to the portal?'))).toEqual(['Done', 'Answer', 'Not now']);
+    expect(labels(rowOf('Sign in to the registry and send me the code it shows', { sensitive: true }))).toEqual(['Answer', 'Not now']);
+  });
+
+  it('offers Done on every row that asks the person to do something, also beside a default, and hides it on plain questions', () => {
+    const bare = { defaultAction: '', hasDefault: false, reversible: false };
+    // Three requests on one sign-in card where only the third row mentions a login.
+    const three = buildRowModels(card([
+      item('File the winter grant tonight for 25 December, 09:00 PKT: https://grants.example/apply', bare),
+      item('Press Generate at https://ideas.example/draft and tell me if the ideas are any good.', bare),
+      item('By 31 December: take one letter through the studio, and get me the staff login.', { ...bare, sensitive: true }),
+    ], { kind: 'auth_grant' }));
+    for (const row of three) expect(labels(row)).toEqual(['Done', 'Answer', 'Not now']);
+    const firstOnly = buildSelections(three, { ...emptyDraft('msg_1'), rows: { '0': { choice: 'done', text: '' } } }).selections;
+    expect([previewReply(three, firstOnly), willResolve(three, firstOnly), remainingAfter(three, firstOnly)]).toEqual(['1. Done.', false, 2]);
+    const allDone = buildSelections(three, {
+      ...emptyDraft('msg_1'),
+      rows: { '0': { choice: 'done', text: '' }, '1': { choice: 'done', text: '' }, '2': { choice: 'done', text: '' } },
     }).selections;
-    expect(staged).toEqual([
-      {
-        index: 0,
-        choice: 'approve',
-        awaitOperator: true,
-        expectedDefaultAction: '',
-        expectedAsk: 'Sign in to the registrar',
-        expectedContext: '',
-        expectedPriorAnsweredAt: null,
-      },
-    ]);
-    expect(previewReply([grant], staged)).toBe('I approve the plan. Wait for me to complete this step.');
-    expect(willResolve([grant], staged)).toBe(false);
-    expect(remainingAfter([grant], staged)).toBe(1);
+    expect([previewReply(three, allDone), willResolve(three, allDone)]).toEqual(['1. Done.\n2. Done.\n3. Done.', true]);
 
-    const [draft] = buildRowModels(card([item('Approve the reply')], { kind: 'outbound_draft' }));
-    expect(draft.accept).toBeNull();
-    expect(choicesFor(draft)).toEqual(['approve', 'override', 'hold']);
+    // A row with a question mark stays Answer and Not now, beside a task row that gets Done.
+    const mixedQuestion = buildRowModels(card([
+      item('File the winter grant tonight: https://grants.example/apply', bare),
+      item('Which account should the receipt go to?', bare),
+    ]));
+    expect(mixedQuestion.map(labels)).toEqual([['Done', 'Answer', 'Not now'], ['Answer', 'Not now']]);
+
+    // A task with a concrete default or a default to wait offers Approve default, Done, Something else, Not now.
+    const withDefaults = buildRowModels(card([
+      item('File the winter grant tonight: https://grants.example/apply', { defaultAction: 'Remind you tomorrow at 09:00', hasDefault: true, reversible: true }),
+      waits('Upload the signed PDF to the portal', 'wait until Friday'),
+    ]));
+    for (const row of withDefaults) expect(labels(row)).toEqual(['Approve default', 'Done', 'Something else', 'Not now']);
+  });
+
+  const task = ['Done', 'Answer', 'Not now'];
+  const taskOrYes = ['Done', 'Approve', 'Answer', 'Not now'];
+  const words = ['Answer', 'Not now'];
+  // The ask, its buttons without a default, and what "Done" tells the agent about the only question.
+  it.each<[string, string[], string?]>([
+    ['file the request above and reply "filed" here before 09:05 on Tuesday. Pat also has to approve it', task, 'Done: "filed"'],
+    ['file the request above, then reply "approved" here once it\'s active', task, 'Done: "approved"'],
+    ['save the bypass on the settings page and say "done".', task, 'Done.'],
+    ['send this to Robin by 18:30.', taskOrYes, 'I did it.'],
+    ['Send Robin two texts', taskOrYes, 'I did it.'],
+    ['send Pat the reply. Also revoke the grant if you haven\'t, though it ended at 13:00 anyway.', taskOrYes, 'I did it.'],
+    ['before 23 December, 12:00: file the request, and send your user ID', task, 'I did it.'],
+    ['ABC-12, name a login for the benchmark', words],
+    ['merge #12', taskOrYes, 'I did it.'],
+    ['approve #16.', taskOrYes, 'I did it.'],
+    ['open the app and send the coach one message', task, 'I did it.'],
+    ['get one approval on #235 from Pat, and check two tasks today', task, 'I did it.'],
+    ['OK to merge #12?', ['Approve', 'Answer', 'Not now']],
+    ['Which of the two wordings do you want?', words],
+    ['who creates the test accounts, you or Pat.', words],
+    ['reply "merge 254" by 09:00 tomorrow', words],
+    ['reply "full pace" or "ceiling 60" with any number', words],
+    ['choose option 1, 2 or 3 and make it yourself or tell me to', words],
+  ])('gives "%s" the buttons that fit, and "Done" the word that was asked for', (ask, buttons, says) => {
+    const open = { defaultAction: '', hasDefault: false, reversible: false };
+    const [bare] = buildRowModels(card([item(ask, open)]));
+    expect(labels(bare)).toEqual(buttons);
+    for (const more of [{ defaultAction: 'I ask again tomorrow' }, { defaultAction: 'I drop it at 22:00', reversible: false }]) {
+      expect(labels(buildRowModels(card([item(ask, more)]))[0])).toEqual(['Approve default', ...(says ? ['Done'] : []), 'Something else', 'Not now']);
+    }
+    const press = { ...emptyDraft('msg_1'), rows: { '0': { choice: 'done' as const, text: '' } } };
+    const { selections } = buildSelections([bare], press);
+    if (!says) return expect(selections).toEqual([]);
+    expect([previewReply([bare], selections), willResolve([bare], selections)]).toEqual([says, true]);
+    // The line beside Send shows it before it goes.
+    expect(sendsWords([bare], selections, { hasNote: false, files: 0, lane: null })).toBe(`Sends “${says}”`);
+    const two = buildRowModels(card([item(ask, open), item('Which day for the photos?', open)]));
+    const first = buildSelections(two, press).selections;
+    expect([previewReply(two, first), remainingAfter(two, first)]).toEqual([says === 'I did it.' ? '1. Done.' : `1. ${says}`, 1]);
+  });
+
+  it.each(['auth_grant', 'outbound_draft'] as const)('gives a step of the person "Done" with the word that was asked for, on a card of the kind %s', (kind) => {
+    const open = { defaultAction: '', hasDefault: false, reversible: false };
+    const steps = buildRowModels(card([
+      item('file the grant request, then reply "approved" here once it shows under Active access', open),
+      item('save the bypass on the settings page and say "done".', open),
+      item('send this to Robin by 18:30.', open),
+      item('Sign in to the registry and send me the code it shows', open),
+      item('Which of the two wordings do you want?', open),
+    ], { kind }));
+    expect(steps.map(labels)).toEqual([task, task, task, words, words]);
+    const rows = Object.fromEntries([0, 1, 2].map((index) => [String(index), { choice: 'done' as const, text: '' }]));
+    const { selections } = buildSelections(steps, { ...emptyDraft('msg_1'), rows });
+    expect(previewReply(steps, selections)).toBe('1. Done: "approved"\n2. Done.\n3. Done.');
+  });
+
+  it('calls every choice by what it does on this question', () => {
+    const [safe, irreversible, open] = buildRowModels(mixed);
+    expect(labels(safe)).toEqual(['Approve default', 'Something else', 'Not now']);
+    expect(labels(irreversible)).toEqual(['Approve default', 'Done', 'Something else', 'Not now']);
+    // Nothing is proposed here, so there is nothing to do instead of it.
+    expect(labels(open)).toEqual(['Answer', 'Not now']);
+    // "Go ahead" is the yes to the question, so it does not read like the default to wait beside it.
+    expect(labels(buildRowModels(card([waits('Merge pull request 214?', 'wait')]))[0])).toEqual(['Approve default', 'Go ahead', 'Something else', 'Not now']);
+    expect(labels(buildRowModels(card([waits('Which blue?', 'wait')]))[0])).toEqual(['Approve default', 'Answer', 'Not now']);
+  });
+
+  it.each([
+    [{}, 'yes', 'The default is: yes'],
+    [{}, 'Option B, with the smaller plan', 'The default is: Option B, with the smaller plan'],
+    [{}, '18:00', 'The default is: 18:00'],
+    [{ reversible: false }, 'no', 'Once you approve: no'],
+    [{ reversible: false }, 'yes, drop it and its backups at 22:00', 'Once you approve: yes, drop it and its backups at 22:00'],
+    [{}, 'Note the size and go on', 'Agent will: Note the size and go on'],
+    [{ sensitive: true }, 'Send the reply', 'Proposed step: Send the reply'],
+  ])('says what the default is or what the agent will do: %s %s', (extra, defaultAction, line) => {
+    const { lead, text } = proposalLine(buildRowModels(card([item('Which one?', { defaultAction, ...extra })]))[0]);
+    expect(`${lead} ${text}`).toBe(line);
   });
 
   it('keeps the number the agent gave an item', () => {
@@ -424,7 +537,7 @@ describe('selections sent to the server', () => {
   it('holds back an override with no text and reports which item needs it', () => {
     const built = buildSelections(rows, { ...emptyDraft('msg_1'), rows: { '2': { choice: 'override', text: '   ' } } });
     expect(built.selections).toEqual([]);
-    expect(built.problems).toEqual([{ index: 2, number: 3, message: 'Item 3 needs your answer' }]);
+    expect(built.problems).toEqual([{ index: 2, number: 3, message: 'Question 3 needs your answer' }]);
   });
 
   it('drops a stored choice the row does not offer', () => {
@@ -485,7 +598,7 @@ describe('reply preview', () => {
     expect(previewReply([one], answered.slice(0, 1))).toBe('2. amend rule 9');
     // The server takes no plain approval of such an item, so the page offers none.
     const [read] = buildRowModels(card([item('Merge it?', { defaultAction: 'I merge it.', hasDefault: true, reversible: true, reading })]));
-    expect([read.accept, read.proposal, choicesFor(read)]).toEqual([null, 'will', ['override', 'hold']]);
+    expect([read.proposal, choicesFor(read)]).toEqual(['will', ['override', 'hold']]);
     expect([willResolve(rows, answered), remainingAfter(rows, answered)]).toEqual([false, 1]);
   });
 
@@ -503,7 +616,7 @@ describe('reply preview', () => {
     expect(text).toBe(
       [
         'max lane',
-        '1. Default: Use three retries\n2. Defer for now. Do not act on this yet.\n3. Override: eu-west',
+        '1. Default: Use three retries\n2. Not now. Do not act on this yet.\n3. Answer: eu-west',
         'Ship it after lunch.',
         'Attached files:\n- plan.png',
       ].join('\n\n')
@@ -514,9 +627,11 @@ describe('reply preview', () => {
     const [one] = [buildRowModels(card([item('Pick the retry count')]))];
     expect(previewReply(one, [{ index: 0, choice: 'default' }])).toBe('Go with your default: Use three retries');
     expect(previewReply(one, [{ index: 0, choice: 'override', overrideText: 'Five' }])).toBe('Five');
-    expect(previewReply(one, [{ index: 0, choice: 'hold' }])).toBe('Defer for now. Do not act on this yet.');
+    expect(previewReply(one, [{ index: 0, choice: 'hold' }])).toBe('Not now. Do not act on this yet.');
     const grant = buildRowModels(card([item('Sign in')], { kind: 'auth_grant' }));
-    expect(previewReply(grant, [{ index: 0, choice: 'done' }])).toBe('Completed.');
+    expect(previewReply(grant, [{ index: 0, choice: 'done' }])).toBe('I did it.');
+    const steps = buildRowModels(card([item('Sign in'), item('Scan the code')], { kind: 'auth_grant' }));
+    expect(previewReply(steps, [{ index: 0, choice: 'done' }])).toBe('1. Done.');
     const approve = buildRowModels(card([item('Drop it', { reversible: false, defaultAction: 'Drop it tonight' })]));
     expect(previewReply(approve, [{ index: 0, choice: 'approve' }])).toBe('Approved: Drop it tonight');
   });
@@ -527,6 +642,46 @@ describe('reply preview', () => {
     expect(sendSummary(0, true, 2)).toBe('Send note + 2 files');
     expect(sendSummary(0, false, 1)).toBe('Send 1 file');
     expect(sendSummary(0, false, 0)).toBe('Send');
+  });
+
+  it('shows the very words of a single answer before they go out', () => {
+    const rows = buildRowModels(mixed);
+    const hold = { index: 1, choice: 'hold' as const };
+    const own = { index: 2, choice: 'override' as const, overrideText: 'eu-west, for $1 answer' };
+    const alone = { hasNote: false, files: 0, lane: null };
+    expect(sendsWords(rows, [hold], alone)).toBe('Sends “2. Not now. Do not act on this yet.”');
+    expect(sendsWords(rows, [own], { ...alone, hasNote: true, files: 1 })).toBe('Sends “3. Answer: eu-west, for $1 answer” + note + 1 file');
+    expect(sendsWords(rows, [hold, own], { ...alone, hasNote: true, lane: 'max' })).toBe('Sends 2 answers + note + max lane');
+  });
+
+  it('says what a send does to the card, or what is missing first', () => {
+    const outcome = (rows: ReturnType<typeof buildRowModels>, choices: DecisionDraft['rows'], stale: number[] = []) => {
+      const draft = { ...emptyDraft('msg_1'), rows: choices };
+      return outcomeWords(rows, draft, buildSelections(rows, draft), stale.map((index) => rows[index]));
+    };
+    const chosen = (choice: 'default' | 'hold' | 'override', text = '') => ({ choice, text });
+    const one = buildRowModels(card([item('Pick the retry count')]));
+    const three = buildRowModels(card([item('A'), item('B'), item('C')]));
+    expect(outcome(one, { 0: chosen('default') })).toBe('Closes the card');
+    expect(outcome(one, { 0: chosen('hold') })).toBe('The card stays open');
+    expect(outcome(one, { 0: chosen('override') })).toBe('Write your answer first');
+    expect(outcome(three, { 0: chosen('default'), 1: chosen('override') })).toBe('Question 2 needs your answer');
+    expect(outcome(three, { 0: chosen('default'), 1: chosen('default') })).toBe('1 question stays open');
+    expect(outcome(three, { 0: chosen('hold') })).toBe('3 questions stay open');
+    const old = { ...chosen('default'), baseAnsweredAt: null, baseDefaultAction: 'Use two retries' };
+    expect(outcome(one, { 0: old }, [0])).toBe('The default changed. Review it first.');
+    expect(outcome(three, { 1: old }, [1])).toBe('The default of question 2 changed. Review it first.');
+    expect(outcome(three, { 0: old, 1: old }, [0, 1])).toBe('2 defaults changed. Review them first.');
+    const moved = { ...old, baseAnsweredAt: '2026-12-19T05:00:00.000Z' };
+    expect(outcome(one, { 0: moved }, [0])).toBe('This question changed meanwhile. Review it first.');
+    expect(outcome(three, { 1: moved }, [1])).toBe('Question 2 changed meanwhile. Review it first.');
+    expect(outcome(three, { 0: old, 1: moved }, [0, 1])).toBe('2 questions changed meanwhile. Review them first.');
+  });
+
+  it('says on the line of an answered question what the person told the agent', () => {
+    expect((['default', 'approve', 'done', 'hold', 'override'] as const).map((choice) => answerWords({ choice, text: '' })))
+      .toEqual(['You approved the default', 'You approved', 'You did it', 'You said not now', 'You answered']);
+    expect(answerWords({ choice: 'override', text: 'Five' })).toBe('You said: Five');
   });
 });
 
