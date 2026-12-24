@@ -1,0 +1,161 @@
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { byAttr, byType, call, click, findAll, hasAttr, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { ToneBadge } from '@/components/ToneBadge';
+import { sayAbout, undoChanges } from '@/lib/maintenance-chat';
+import type { MaintenanceAnswer, MaintenanceChange } from '@/lib/types';
+import { Answer, Reading } from '../AnswerParts';
+
+vi.mock('@/lib/maintenance-chat', () => ({ sayAbout: vi.fn(), undoChanges: vi.fn(async () => undefined) }));
+vi.mock('@/lib/open-in-t3', () => ({ useOpenInT3: () => (link: string | null) => ({ link: link && { href: `t3code://${link}` } }) }));
+
+const NOW = '2026-12-24T09:00:00.000Z';
+const line = (id: string, text: string, rest: Partial<MaintenanceChange> = {}): MaintenanceChange => ({ id, text, until: null, name: null, to: null, state: 'done', why: null, ...rest });
+const answer = (rest: Partial<MaintenanceAnswer>): MaintenanceAnswer => ({
+  from: 'agent', id: 'a1', to: 'w1', at: NOW, state: 'ready', text: '', done: [], question: null, agents: [], opens: [], ...rest,
+});
+const onOpen = vi.fn();
+const onAskAgain = vi.fn();
+const show = (rest: Partial<MaintenanceAnswer>, again: (() => void) | null = onAskAgain) => mount(() => Answer({ answer: answer(rest), onOpen, onAskAgain: again }));
+/** A part of the answer, with a state of its own. */
+const partOf = async (rest: Partial<MaintenanceAnswer>, name: string) => {
+  const [part] = findAll((await show(rest)).view(), ({ type }) => type instanceof Function && type.name === name);
+  return mount(() => (part.type as (props: object) => ReactNode)(part.props));
+};
+const words = (html: string) => html.replace(/<[^>]+>/g, '\n').replace(/\s*\n\s*/g, '\n').trim().split('\n');
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  stubWindow();
+});
+afterEach(async () => {
+  await unmountAll();
+  vi.clearAllMocks();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('what was done', () => {
+  const done = [
+    line('c1', 'Merged Subscriptions into Online shop', { to: { kind: 'workstream', id: 'shop' } }),
+    line('c2', 'Pinned Price list'),
+    line('c3', 'Hid the card', { name: 'Newsletter for January', state: 'kept', why: 'A newer card took its place.' }),
+    line('c4', 'Moved Billing to Lumen', { state: 'undone' }),
+    line('c5', 'Hide Gift cards', { state: 'refused', why: 'An agent waits for you there.' }),
+  ];
+
+  it('stands line by line, with Undo only where that takes it back, and says of the others how they stand', async () => {
+    const html = (await show({ done })).markup();
+    expect(words(html)).toEqual([
+      'Merged Subscriptions into Online shop', 'Undo', 'Pinned Price list', 'Undo', 'Hid the card: Newsletter for January', 'A newer card took its place.',
+      'Moved Billing to Lumen', 'Taken back', 'Hide Gift cards', 'An agent waits for you there.', 'Not done', 'Undo both',
+    ]);
+    // One alone needs no second button
+    expect((await show({ done: done.slice(1) })).markup()).not.toContain('data-maintenance-undo-all');
+  });
+
+  it('is taken back one by one or all together, and nothing else is sent meanwhile', async () => {
+    const changes = await partOf({ done }, 'Changes');
+    const lines = () => findAll(changes.view(), ({ props }) => props.change !== undefined).map(({ props }) => props);
+    let through = () => {};
+    vi.mocked(undoChanges).mockImplementationOnce(() => new Promise<void>((resolve) => { through = resolve; }));
+    await call(lines()[1].onUndo);
+    expect([lines().map(({ busy }) => busy), byAttr(changes.view(), 'data-maintenance-undo-all').disabled]).toEqual([[false, true, false, false, false], true]);
+    await call(lines()[0].onUndo);
+    await call(through);
+    await click(byAttr(changes.view(), 'data-maintenance-undo-all'));
+    expect(vi.mocked(undoChanges).mock.calls).toEqual([['a1', ['c2']], ['a1', ['c1', 'c2']]]);
+  });
+
+  it('says so when it could not be taken back', async () => {
+    const said = vi.spyOn(toast, 'error').mockReturnValue('id');
+    vi.mocked(undoChanges).mockRejectedValueOnce(new Error('It was moved again since then.'));
+    const changes = await partOf({ done }, 'Changes');
+    await click(byAttr(changes.view(), 'data-maintenance-undo-all'));
+    expect(said.mock.calls).toMatchObject([['Not taken back', { description: expect.any(String) }]]);
+    expect(byAttr(changes.view(), 'data-maintenance-undo-all').disabled).toBe(false);
+  });
+
+  it('leads to where the person sees it, until it is taken back', async () => {
+    const lineOf = async (change: MaintenanceChange) => {
+      const [part] = findAll((await partOf({ done: [change] }, 'Changes')).view(), ({ props }) => props.change !== undefined);
+      return mount(() => (part.type as (props: object) => ReactNode)(part.props));
+    };
+    await click(byType((await lineOf(done[0])).view(), 'button'));
+    expect(onOpen).toHaveBeenCalledWith({ kind: 'workstream', id: 'shop' });
+    expect(findAll((await lineOf({ ...done[0], state: 'undone' })).view(), ({ type }) => type === 'button')).toEqual([]);
+  });
+});
+
+describe('a question back', () => {
+  const question = { options: [{ id: 'shop', label: 'Online shop', hint: 'Northwind' }, { id: 'lumen', label: 'Website', hint: null }], picked: null, open: true };
+  const optionsOf = (view: ReactNode) => findAll(view, ({ props }) => props['data-maintenance-option'] !== undefined).map(({ props }) => props);
+
+  it('is answered with one press, and takes no second one', async () => {
+    const page = await partOf({ text: 'Where do they belong?', question }, 'Question');
+    expect(words(page.markup())).toEqual(['Online shop', 'Northwind', 'Website']);
+    await click(optionsOf(page.view())[1]);
+    expect(vi.mocked(sayAbout).mock.calls).toEqual([['Website', null, { answer: 'a1', option: 'lumen' }]]);
+    expect(optionsOf(page.view()).map((one) => [one['aria-pressed'], one.disabled])).toEqual([[false, true], [true, false]]);
+    await click(optionsOf(page.view())[1]);
+    expect(sayAbout).toHaveBeenCalledOnce();
+  });
+
+  it('shows what was picked on another device, and takes no press once the person wrote something else', async () => {
+    const picked = await partOf({ question: { ...question, picked: 'shop', open: false } }, 'Question');
+    expect(optionsOf(picked.view()).map((one) => [one['aria-pressed'], one.disabled])).toEqual([[true, false], [false, true]]);
+    const over = await partOf({ question: { ...question, open: false } }, 'Question');
+    expect(optionsOf(over.view()).map((one) => [one['aria-pressed'], one.disabled])).toEqual([[false, true], [false, true]]);
+  });
+});
+
+describe('an agent that was started', () => {
+  const agent = { id: 'g1', title: 'Look into the tests of the shop', state: 'working' as const, cardId: 'card-9', threadLink: 't3-thread://v2/studio/t1' };
+  const lineOf = (rest: Partial<typeof agent> | { cardId: null; threadLink: string | null; state: 'starting' }) => partOf({ agents: [{ ...agent, ...rest }] }, 'AgentLine');
+
+  it('leads to its card, to its thread in T3 until it has one, and nowhere before that', async () => {
+    const own = await lineOf({});
+    await click(byAttr(own.view(), 'data-maintenance-agent'));
+    expect(onOpen).toHaveBeenCalledWith({ kind: 'card', id: 'card-9' });
+    expect(byType(own.view(), ToneBadge).children).toBe('Working');
+    const starting = { cardId: null, state: 'starting' as const };
+    expect(byAttr((await lineOf({ ...starting, threadLink: agent.threadLink })).view(), 'data-maintenance-agent').href).toBe(`t3code://${agent.threadLink}`);
+    const alone = byAttr((await lineOf({ ...starting, threadLink: null })).view(), 'data-maintenance-agent');
+    expect([alone.href, alone.onClick]).toEqual([undefined, undefined]);
+  });
+});
+
+describe('the rest of an answer', () => {
+  it('opens what this agent may not do itself', async () => {
+    const page = await show({ text: 'Only you answer a card.', opens: [{ label: 'Open the card', to: { kind: 'card', id: 'card-1' } }] });
+    await click(findAll(page.view(), ({ props }) => props.children === 'Open the card')[0].props);
+    expect(onOpen).toHaveBeenCalledWith({ kind: 'card', id: 'card-1' });
+  });
+
+  it('offers to ask again when no plan could read it, and only where that is the last word', async () => {
+    const lost = { state: 'failed' as const, text: 'Studio Max gave no answer. Nothing was changed.' };
+    const page = await show(lost);
+    expect(byAttr(page.view(), 'role', 'alert')).toBeTruthy();
+    await click(byAttr(page.view(), 'data-maintenance-again'));
+    expect(onAskAgain).toHaveBeenCalledOnce();
+    expect(hasAttr((await show(lost, null)).view(), 'data-maintenance-again')).toBe(false);
+  });
+
+  it('says of one that was stopped whether anything was changed before', async () => {
+    const last = async (done: MaintenanceChange[]) => words((await show({ state: 'stopped', done })).markup()).at(-1);
+    expect(await last([])).toBe('You stopped it. Nothing was changed.');
+    expect(await last([line('c1', 'Hide Gift cards', { state: 'refused' })])).toBe('You stopped it. Nothing was changed.');
+    expect(await last([line('c1', 'Pinned Price list')])).toBe('You stopped it here.');
+  });
+
+  it('shows a ring while it reads, and says after a while that it can take a minute', async () => {
+    vi.useFakeTimers({ now: Date.parse(NOW) });
+    const page = await mount(() => Reading({ since: NOW, waits: false }));
+    expect(words(page.markup())).toEqual(['Reading']);
+    await call(() => vi.advanceTimersByTime(12_100));
+    expect(words(page.markup())).toEqual(['Reading, this can take a minute']);
+    expect(words((await mount(() => Reading({ since: NOW, waits: true }))).markup())).toEqual(['Comes after the one above']);
+    expect(hasAttr((await show({})).view(), 'since')).toBe(false);
+  });
+});

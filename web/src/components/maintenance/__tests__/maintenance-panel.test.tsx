@@ -1,0 +1,243 @@
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { byAttr, byType, call, click, findAll, hasAttr, mount, settle, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { closeChat, forgetChatForTest, openChat, say, showsNow, stateForTest, write } from '@/lib/maintenance-chat';
+import type { MaintenanceAnswer, MaintenanceChat as Chat, MaintenanceMessage, MaintenancePlan } from '@/lib/types';
+import { ChatBox } from '../ChatBox';
+import { MaintenanceChat, type MaintenanceChatProps } from '../MaintenanceChat';
+
+const ready: MaintenancePlan = { state: 'ready', name: 'Studio Max', provider: 'claudeAgent', model: 'Opus 5.6', line: null };
+const chat = (messages: MaintenanceMessage[] = [], rest: Partial<Chat> = {}): Chat => ({ id: 'one', revision: 1, messages, examples: [], plan: ready, ...rest });
+const mine = (id: string, text: string, about: { kind: 'card'; id: string; name: string } | null = null): MaintenanceMessage => ({ from: 'you', id, at: '2026-12-24T09:00:00.000Z', text, about });
+const answer = (to: string, rest: Partial<MaintenanceAnswer> = {}): MaintenanceAnswer => ({
+  from: 'agent', id: `a-${to}`, to, at: '2026-12-24T09:00:01.000Z', state: 'ready', text: '', done: [], question: null, agents: [], opens: [], ...rest,
+});
+
+let win: ReturnType<typeof stubWindow>;
+let answers: (() => Response | Promise<Response>)[];
+const http = vi.fn<typeof fetch>(async () => (answers.length > 1 ? answers.shift()! : answers[0])());
+const gives = (...what: (Chat | number)[]) => {
+  answers = what.map((one) => () => (typeof one === 'number' ? Response.json({ error: 'Not now' }, { status: one }) : Response.json(one)));
+};
+const onOpen = vi.fn();
+const onOpenPlan = vi.fn();
+const show = async (props: Partial<MaintenanceChatProps> = {}) => {
+  const page = await mount(() => MaintenanceChat({ phone: false, covered: false, onOpen, onOpenPlan, ...props }));
+  await settle();
+  return page;
+};
+const words = (html: string) => html.replace(/<style[\s\S]*?<\/style>|<[^>]+>/g, '\n').replace(/\s*\n\s*/g, '\n').trim();
+const escape = async (target: object | null = null) => {
+  const event = { key: 'Escape', target, defaultPrevented: false, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+  await call(() => win.listeners.get('keydown')?.forEach((listener) => listener(event)));
+  return event;
+};
+/** A part of the panel by its name, as a page of its own. */
+const partOf = (view: ReactNode, name: string) => {
+  const [part] = findAll(view, ({ type }) => type instanceof Function && type.name === name);
+  return mount(() => (part.type as (props: object) => ReactNode)(part.props));
+};
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('Element', class {});
+  vi.stubGlobal('HTMLElement', class {});
+  const kept = new Map<string, string>();
+  const storage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) };
+  win = stubWindow({ localStorage: storage, sessionStorage: storage });
+  vi.stubGlobal('document', { activeElement: null, body: { nodeType: 1 }, addEventListener() {}, removeEventListener() {}, querySelector: () => null });
+  vi.stubGlobal('fetch', http);
+  gives(chat());
+  forgetChatForTest();
+});
+afterEach(async () => {
+  await unmountAll();
+  forgetChatForTest();
+  vi.clearAllMocks();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('the chat with the maintenance agent', () => {
+  it('says what it is for while it is empty, and puts an example into the box without sending it', async () => {
+    gives(chat([], { examples: ['Move Agents to Security', 'What waits for me today?'] }));
+    openChat();
+    const page = await show();
+    expect(words(page.markup())).toContain('Tell me what is wrong or what you want changed.');
+    // There is no conversation to empty yet
+    expect(page.markup()).not.toContain('aria-label="New conversation"');
+    const welcome = await partOf(page.view(), 'Welcome');
+    await call(byAttr(welcome.view(), 'data-maintenance-example', '1').onPress);
+    expect(stateForTest()).toMatchObject({ text: 'What waits for me today?', unsent: [] });
+    expect(http.mock.calls.map(([url]) => url)).toEqual(['/api/maintenance']);
+  });
+
+  it('has what was said in the order it was said, each with what it was about', async () => {
+    gives(chat([mine('w1', 'This is closed long ago.', { kind: 'card', id: 'c1', name: 'Approve the price list' }), answer('w1', { text: 'Two cards say the **same**.' }), mine('w2', 'Hide both.'), answer('w2', { state: 'reading' })]));
+    openChat();
+    const page = await show();
+    const html = page.markup();
+    const said = ['This is closed long ago.', 'About the card', 'Approve the price list', 'same', 'Hide both.', 'Reading'].map((text) => html.indexOf(text));
+    expect([...said].sort((a, b) => a - b)).toEqual(said);
+    expect(said).not.toContain(-1);
+    expect(html).toContain('<strong');
+  });
+
+  it('names the plan that answers and leads to the choice of it', async () => {
+    openChat();
+    const head = await partOf((await show()).view(), 'Head');
+    expect(words(head.markup())).toBe('Maintenance agent\nStudio Max · Opus 5.6');
+    await click(byAttr(head.view(), 'data-maintenance-plan'));
+    expect(onOpenPlan).toHaveBeenCalledOnce();
+  });
+
+  it('begins a new conversation, and says so when that did not work', async () => {
+    gives(chat([mine('w1', 'Hide both.'), answer('w1', { text: 'Done.' })]));
+    openChat();
+    const head = await partOf((await show()).view(), 'Head');
+    gives(503);
+    const said = vi.spyOn(toast, 'error').mockReturnValue('id');
+    await click(byAttr(head.view(), 'data-maintenance-new'));
+    await settle();
+    expect(said.mock.calls).toMatchObject([['The conversation stays', {}]]);
+    gives(chat([], { id: 'two' }));
+    await click(byAttr(head.view(), 'data-maintenance-new'));
+    await settle();
+    expect(http.mock.calls.at(-1)).toMatchObject(['/api/maintenance/new', { method: 'POST', body: '{"chat":"one"}' }]);
+    expect(stateForTest().chat).toMatchObject({ id: 'two', messages: [] });
+  });
+
+  it('asks for a plan first where none is picked, and has no box then', async () => {
+    gives(chat([], { plan: { state: 'none', name: null, provider: null, model: null, line: null } }));
+    openChat();
+    const page = await show();
+    expect(words(page.markup())).toContain('Pick a plan first');
+    expect(hasAttr(page.view(), 'data-maintenance-foot')).toBe(false);
+    await click(byAttr(page.view(), 'data-maintenance-pick'));
+    expect(onOpenPlan).toHaveBeenCalledOnce();
+  });
+
+  it('says above the box why the plan cannot answer now, and keeps the box', async () => {
+    gives(chat([], { plan: { ...ready, state: 'room', line: 'It has room again at 18:00.' } }));
+    openChat();
+    const page = await show();
+    expect(words(page.markup())).toMatch(/Studio Max has no room now\nIt has room again at 18:00\.\n(?:.*\n)*Pick another plan/);
+    expect(byType(page.view(), ChatBox)).toBeTruthy();
+  });
+
+  it('keeps words in sight that did not get through, with what can be done about them', async () => {
+    openChat();
+    const page = await show();
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await call(() => say('Pin the price list.'));
+    await settle();
+    expect(words(page.markup())).toMatch(/Pin the price list\.\n(?:.*\n)*Not sent\n(?:.*\n)*Send again\nEdit\nRemove/);
+    const talk = await partOf(page.view(), 'Talk');
+    const [again, edit] = ['Send again', 'Edit'].map((label) => findAll(talk.view(), ({ props }) => props.children === label)[0].props);
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await click(again);
+    await settle();
+    expect(http.mock.calls.filter(([url]) => String(url).endsWith('/say'))).toHaveLength(2);
+    await click(edit);
+    expect(stateForTest()).toMatchObject({ text: 'Pin the price list.', unsent: [] });
+  });
+
+  it('offers to ask again only under the last answer', async () => {
+    const lost = { state: 'failed' as const, text: 'Studio Max gave no answer. Nothing was changed.' };
+    gives(chat([mine('w1', 'Hide both.'), answer('w1', lost), mine('w2', 'Hide them.'), answer('w2', lost)]));
+    openChat();
+    const page = await show();
+    expect(page.markup().match(/data-maintenance-again/g)).toHaveLength(1);
+    expect(page.markup().indexOf('data-maintenance-again')).toBeGreaterThan(page.markup().indexOf('Hide them.'));
+  });
+
+  it('says that the conversation could not be read, and reads it once more on a press', async () => {
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    openChat();
+    const page = await show();
+    expect(words(page.markup())).toContain('The conversation could not be read');
+    await click(findAll(page.view(), ({ props }) => props.children === 'Try again')[0].props);
+    await settle();
+    expect(words(page.markup())).toContain('Tell me what is wrong or what you want changed.');
+  });
+
+  it('closes with Escape, also from the page beside it, but leaves a field there and a window over it their own', async () => {
+    openChat();
+    await show();
+    const inField = { closest: (selector: string) => (selector.includes('input') ? {} : null) };
+    Object.setPrototypeOf(inField, Element.prototype);
+    await escape(inField);
+    expect(stateForTest().open).toBe(true);
+    // Nothing below takes the same key
+    expect((await escape()).stopPropagation).toHaveBeenCalledOnce();
+    expect(stateForTest().open).toBe(false);
+    await unmountAll();
+
+    openChat();
+    await show({ covered: true });
+    await escape();
+    expect(stateForTest().open).toBe(true);
+  });
+
+  it('lies beside the page on a computer, and over all of it on a phone', async () => {
+    openChat();
+    expect(byAttr((await show()).view(), 'role', 'dialog')).toMatchObject({ 'aria-label': 'Maintenance agent', 'aria-modal': undefined, 'data-maintenance-chat': 'over' });
+    expect(byAttr((await show({ phone: true })).view(), 'role', 'dialog')).toMatchObject({ 'aria-modal': true, 'data-maintenance-chat': 'page' });
+    await call(closeChat);
+    expect(hasAttr((await show()).view(), 'role', 'dialog')).toBe(false);
+  });
+});
+
+describe('the box of the chat', () => {
+  type Box = (props: { reading: string | null; history: string[] }, ref: null) => ReactNode;
+  const box = (reading: string | null = null) => mount(() => (ChatBox as unknown as { render: Box }).render({ reading, history: [] }, null));
+  const shop = { kind: 'workstream' as const, id: 'shop', name: 'Online shop' };
+  const price = { kind: 'card' as const, id: 'c1', name: 'Approve `prices.csv`' };
+
+  it('names what the words are about, and offers what was opened since', async () => {
+    showsNow(shop);
+    const page = await box();
+    expect(words(page.markup())).toBe('About the workstream\nOnline shop');
+    await call(() => write('Merge it'));
+    await call(() => showsNow(price));
+    expect(words(page.markup())).toBe('Merge it\nAbout the workstream\nOnline shop\nUse Approve\nprices.csv');
+    expect(byAttr(page.view(), 'data-maintenance-about-shown').title).toBe('Make it about Approve prices.csv');
+    await click(byAttr(page.view(), 'data-maintenance-about-shown'));
+    expect(words(page.markup())).toBe('Merge it\nAbout the card\nApprove\nprices.csv');
+    const chip = await partOf(page.view(), 'AboutChip');
+    expect(byAttr(chip.view(), 'data-maintenance-about-off')['aria-label']).toBe('Not about Approve prices.csv');
+    await click(byAttr(chip.view(), 'data-maintenance-about-off'));
+    expect(hasAttr(page.view(), 'about')).toBe(false);
+  });
+
+  it('asks what is wrong with the thing that was pressed', async () => {
+    const page = await box();
+    const field = () => byAttr(page.view(), 'data-maintenance-box');
+    expect(field().placeholder).toBe('What should change?');
+    await call(() => openChat(shop));
+    expect(field().placeholder).toBe('What is wrong with it?');
+  });
+
+  it('keeps words that are too long, and says how long they may be', async () => {
+    const said = vi.spyOn(toast, 'error').mockReturnValue('id');
+    const page = await box();
+    await call(() => write('x'.repeat(4001)));
+    await call(byAttr(page.view(), 'data-maintenance-box').onSend, 'x'.repeat(4001));
+    expect(said.mock.calls).toEqual([['Too long to send', { description: 'Shorten it to 4,000 characters. It is kept in the box.' }]]);
+    expect([stateForTest().text.length, stateForTest().unsent]).toEqual([4001, []]);
+  });
+
+  it('stops what is read only while nothing is typed', async () => {
+    openChat();
+    await settle();
+    const page = await box('a-w1');
+    const field = () => byAttr(page.view(), 'data-maintenance-box');
+    expect(field().status).toBe('submitted');
+    await call(field().onStop);
+    await settle();
+    expect(http.mock.calls.at(-1)).toMatchObject(['/api/maintenance/stop', { body: '{"answer":"a-w1"}' }]);
+    await call(() => write('And the blog'));
+    expect(field().status).toBe('ready');
+  });
+});

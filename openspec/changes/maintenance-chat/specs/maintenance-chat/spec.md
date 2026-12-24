@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The Chat Is One Press Away
-A button with a speech bubble SHALL stand in the row of "Tidy now" on every page. Where the page has no sidebar, as on a phone, it SHALL be an icon among those at the top. The key A SHALL open and close the chat while no field has the focus, and Search SHALL list it. The button SHALL show a dot when an answer came while the chat was closed.
+A button with a speech bubble SHALL stand in the row of "Tidy now" on every page. Where the page has no sidebar, as on a phone, it SHALL be an icon among those at the top. The key A SHALL open and close the chat while no field has the focus, and Search SHALL list it. When an answer comes to words from this page while the chat is closed, the button SHALL show a dot, and a notice SHALL say in one line what came of them and lead back.
 
 #### Scenario: Press the button
 - **WHEN** the person presses the button with the speech bubble
@@ -9,10 +9,10 @@ A button with a speech bubble SHALL stand in the row of "Tidy now" on every page
 
 #### Scenario: An answer comes while it is closed
 - **WHEN** the person closes the chat while the agent reads, and the answer comes
-- **THEN** the button shows a dot until the chat is opened
+- **THEN** a notice names the first thing that was done and how many more there are, and the button shows a dot until the chat is opened
 
 ### Requirement: The Chat Lies Beside the Work
-On a computer the chat SHALL lie over the right part of the page, about 400 pixels wide, and the rest of the page SHALL stay in use. It SHALL stay open while the person goes to another page or opens another card. Escape SHALL close it and give the focus back. On a phone it SHALL fill the screen above the keyboard, and the back gesture SHALL close it.
+On a computer the chat SHALL lie over the right part of the page, about 400 pixels wide, and the rest of the page SHALL stay in use. It SHALL stay open while the person goes to another page or opens another card. Escape SHALL close it and give the focus back. After a reload it SHALL be open as it was, without taking the focus. On a phone it SHALL fill the screen above the keyboard, and the back gesture SHALL close it.
 
 #### Scenario: Another page
 - **WHEN** the chat is open and the person goes from Needs you to Workstreams
@@ -34,7 +34,7 @@ The box SHALL name the card, the workstream or the group that is open on the pag
 - **THEN** the message is about nothing in particular, until something else is opened
 
 ### Requirement: Something Is Wrong Here
-The menu of each card, of each workstream, and of each repository and project in the panel of a workstream SHALL have "Something is wrong here". It SHALL open the chat with that thing in the box, and the box SHALL keep it until the message is sent or the cross is pressed.
+Each card SHALL have "Something is wrong here" at its head, and behind More on a phone. So SHALL the menu of each workstream, of each group, and of each repository and project in the panel of a workstream. It SHALL open the chat with that thing in the box, and the box SHALL keep it until the message is sent or the cross is pressed.
 
 #### Scenario: A project that belongs elsewhere
 - **WHEN** the person opens the menu of a project in a workstream and presses "Something is wrong here"
@@ -87,7 +87,7 @@ An empty chat SHALL say "Tell me what is wrong or what you want changed." and SH
 - **THEN** the words stand in the box, and nothing happens until the person sends them
 
 ### Requirement: What the Agent Remembers Can Be Changed
-Settings SHALL list under Tidying, as "What your plan knows about your work", each sentence that the agent keeps, word for word. The person SHALL be able to change and to remove each, and to take a removal back.
+Settings SHALL list under Tidying, as "What your plan knows about your work", each sentence that the agent keeps, word for word. The person SHALL be able to change and to remove each, to take a removal back, and to add one.
 
 #### Scenario: Remove a sentence
 - **WHEN** the person removes a sentence and presses "Undo" in the notice

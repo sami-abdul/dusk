@@ -19,7 +19,7 @@ export interface PhoneCardHeadProps {
   /** What the card asks, in full in the sheet. */
   headline: string;
   level: UrgencyLevel;
-  /** False once the card is done, snoozed or hidden: only the ways to its thread stay. */
+  /** False once the card is done, snoozed or hidden: only the ways to its thread and to the maintenance agent stay. */
   open: boolean;
   priority: Priority;
   /** An action is on its way to the server. */

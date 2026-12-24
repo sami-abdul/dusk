@@ -45,13 +45,13 @@ afterEach(async () => {
 
 it('offers what can be done with a workstream and with a group, and less where a place has no room for it', async () => {
   view = await mount(pages(menuFor('shop')));
-  expect(labels()).toEqual(['Rename', 'Add context', 'Pin to the top', 'Move to a group', 'Merge into another', 'Dismiss']);
+  expect(labels()).toEqual(['Rename', 'Add context', 'Pin to the top', 'Move to a group', 'Merge into another', 'Something is wrong here', 'Dismiss']);
   await view.again(pages(menuFor('security')));
   expect(labels().slice(1, 3)).toEqual(['Edit context', 'Take the pin off']);
   await view.again(pages(menuFor('shop'), ['pin', 'context']));
-  expect(labels()).toEqual(['Rename', 'Move to a group', 'Merge into another', 'Dismiss']);
+  expect(labels()).toEqual(['Rename', 'Move to a group', 'Merge into another', 'Something is wrong here', 'Dismiss']);
   await view.again(pages(menuFor('north', 'all', 'group')));
-  expect(labels()).toEqual(['Rename the group', 'Edit context', 'Hide the group']);
+  expect(labels()).toEqual(['Rename the group', 'Edit context', 'Something is wrong here', 'Hide the group']);
   await view.again(pages(menuFor('elsewhere')));
   expect([labels(), wordsOf((view.now() as { props: { children: unknown } }).props.children)]).toEqual([[], 'This one is no longer in the list.']);
 });
@@ -110,7 +110,7 @@ it('merges into one that is picked, and Enter does nothing before somebody typed
 it('gives a repository to another workstream or one of its own, and says before that who else uses it', async () => {
   view = await mount(pages(placeMenu('shop', 'web')));
   const said = () => wordsOf((view.now() as { props: { children: unknown } }).props.children);
-  expect([labels(), said().includes(SHARED_PLACE)]).toEqual([['Move to another workstream', 'Make it a workstream of its own', 'Open in GitHub'], true]);
+  expect([labels(), said().includes(SHARED_PLACE)]).toEqual([['Move to another workstream', 'Make it a workstream of its own', 'Something is wrong here', 'Open in GitHub'], true]);
   await pick('Make it a workstream of its own');
   await pick('Move to another workstream');
   expect(labels()).toEqual(['Move northwind/shop-web to', 'Security, Northwind', 'Billing, Lumen', 'Security, Lumen']);
@@ -122,10 +122,10 @@ it('gives a repository to another workstream or one of its own, and says before 
 
   // Without a page there is none to open, and nobody else has it
   await view.again(pages(placeMenu('shop', 'board')));
-  expect([labels(), said().includes(SHARED_PLACE)]).toEqual([['Move to another workstream', 'Make it a workstream of its own'], false]);
+  expect([labels(), said().includes(SHARED_PLACE)]).toEqual([['Move to another workstream', 'Make it a workstream of its own', 'Something is wrong here'], false]);
   // It is all that this one has
   await view.again(pages(placeMenu('billing', 'billing-place')));
-  expect(labels()).toEqual(['Move to another workstream', 'Open in GitHub']);
+  expect(labels()).toEqual(['Move to another workstream', 'Something is wrong here', 'Open in GitHub']);
   await view.again(pages(placeMenu('shop', 'elsewhere')));
   expect(said()).toBe('This one is no longer in the list.');
 });

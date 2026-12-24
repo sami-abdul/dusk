@@ -212,13 +212,14 @@ export function CommandPalette({
     /**
      * A command is found by its keys and by the words of its name. Enter takes the first line, so a command
      * that only mentions a typed word, as "Open recent activity" does "recent", stands below the cards and threads.
+     * So do the words in `also`, which a card can have in its title too.
      */
-    const command = (keys: string, item: PaletteResult) => {
+    const command = (keys: string, item: PaletteResult, also = '') => {
       const allBegin = (text: string) =>
         typed.every((word) => wordsOf(text).some((one) => one.startsWith(word)));
       if (q && !typed.length) return;
       if (allBegin(keys) || item.label.toLowerCase().startsWith(q)) out.push(item);
-      else if (allBegin(`${item.label} ${keys}`)) mentioned.push(item);
+      else if (allBegin(`${item.label} ${keys} ${also}`)) mentioned.push(item);
     };
 
     // Actions
@@ -286,7 +287,7 @@ export function CommandPalette({
     }
 
     if (onOpenChat) {
-      command('maintenance agent chat ask tell say fix wrong change undo', {
+      command('maintenance chat', {
         id: 'act_maintenance',
         group: 'Action',
         label: 'Talk to the maintenance agent',
@@ -296,7 +297,7 @@ export function CommandPalette({
           onOpenChat();
           onClose();
         },
-      });
+      }, 'something is wrong here ask tell say fix change undo help');
     }
 
     // The second half is what earlier versions called these.

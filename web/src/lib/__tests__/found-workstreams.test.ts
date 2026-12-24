@@ -3,7 +3,7 @@ import {
   changeWorkGroup, changeWorkstream, dismissWorkstream, findWorkstreams, makeWorkGroup, mergeWorkstream, movePlace, readFoundWorkstream,
   readFoundWorkstreams, readToolsNow, readWorkGroup, restoreWorkstream, undoWorkstreams,
 } from '@/lib/found-workstreams-api';
-import { startManagedSseStream, subscribeWorkstreamsFound, type EventSourceLike } from '@/lib/live-events';
+import { startManagedSseStream, subscribeMaintenance, subscribeWorkstreamsFound, type EventSourceLike } from '@/lib/live-events';
 import type { WorkstreamsAnswer } from '@/lib/types';
 
 const list: WorkstreamsAnswer = {
@@ -73,7 +73,7 @@ describe('the calls for found workstreams', () => {
   });
 });
 
-describe('news of the found list', () => {
+describe('news of the found list and of the chat with the maintenance agent', () => {
   class Source implements EventSourceLike {
     readyState = 1;
     onopen: EventSourceLike['onopen'] = null;
@@ -86,10 +86,10 @@ describe('news of the found list', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it('comes with each change, and each time the stream opens, since a change before that reached nobody', async () => {
+  it.each([['workstreams_found', subscribeWorkstreamsFound], ['maintenance', subscribeMaintenance]])('comes with each change, and each time the stream opens, since a change before that reached nobody: %s', async (event, subscribe) => {
     const sources: Source[] = [];
     const heard = vi.fn();
-    const unsubscribe = subscribeWorkstreamsFound(heard);
+    const unsubscribe = subscribe(heard);
     const { stop } = startManagedSseStream({
       createEventSource: () => sources[sources.push(new Source()) - 1],
       onState: () => true, onFetchSnapshot: () => {}, onDisconnectedChange: () => {},
@@ -97,7 +97,7 @@ describe('news of the found list', () => {
     await vi.advanceTimersByTimeAsync(0);
     sources[0].onopen?.({} as Event);
     expect(heard).toHaveBeenCalledTimes(1);
-    sources[0].listeners.get('workstreams_found')?.({ data: '{"state":"done"}' } as MessageEvent);
+    sources[0].listeners.get(event)?.({ data: '{}' } as MessageEvent);
     expect(heard).toHaveBeenCalledTimes(2);
 
     sources[0].onerror?.({} as Event);
@@ -106,7 +106,7 @@ describe('news of the found list', () => {
     expect(heard).toHaveBeenCalledTimes(3);
 
     unsubscribe();
-    sources[1].listeners.get('workstreams_found')?.({ data: '{"state":"done"}' } as MessageEvent);
+    sources[1].listeners.get(event)?.({ data: '{}' } as MessageEvent);
     expect(heard).toHaveBeenCalledTimes(3);
     stop();
   });

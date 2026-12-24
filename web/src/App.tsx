@@ -72,7 +72,7 @@ import {
 import { FluidProvider } from '@/lib/fluid-provider';
 import { newestState, noteState } from '@/lib/known-state';
 import {
-  addressOf, commsFromLocation, sectionFromLocation, viewFromLocation, withoutParams, type CommsPlace, type SettingsSectionId, type ViewId,
+  addressOf, commsFromLocation, sectionFromLocation, SETTINGS_SECTIONS, viewFromLocation, withoutParams, type CommsPlace, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
 import { decisionDigitsClaimed, isOverlayTarget, isTypingTarget } from '@/lib/key-scope';
@@ -100,7 +100,7 @@ import { noteMachines, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
 import { THEME_KEY } from '@/lib/theme';
-import { tidyNow, useTidying, type TidyingPlace } from '@/lib/tidy-now';
+import { TIDYING_PLACES, tidyNow, useTidying, type TidyingPlace } from '@/lib/tidy-now';
 import type { DashboardSnapshot, MaintenanceDoor, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -901,7 +901,8 @@ export function App() {
   const openDoor = useCallback((to: MaintenanceDoor) => {
     if (to.kind === 'card') handleJumpToCard(to.id);
     else if (to.kind === 'comms') handleJumpToComms(to.id);
-    else if (to.kind === 'settings') openSettingsAt(to.id as SettingsSectionId | TidyingPlace);
+    // One that this page does not know opens the first tab
+    else if (to.kind === 'settings') openSettingsAt([...SETTINGS_SECTIONS, ...TIDYING_PLACES].find((place) => place === to.id) ?? 'general');
     else if (to.kind === 'group') handleJumpToWork(to.id, 'group');
     // A repository or project stands in the workstream that holds it
     else handleJumpToWork(to.kind === 'place' ? to.within ?? to.id : to.id);

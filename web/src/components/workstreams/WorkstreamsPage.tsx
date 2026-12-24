@@ -181,9 +181,9 @@ export function WorkstreamsPage({
   }, [current]);
   const panelRow = row ?? shown.rows.find(({ id }) => id === first);
   // What is written to the maintenance agent meanwhile is about the one that is open.
-  const onScreen = phone && !side ? undefined : group ?? panelRow;
-  const [onScreenId, onScreenName] = [onScreen?.id, onScreen?.name];
-  useEffect(() => showsNow(onScreenId && onScreenName ? { kind: group ? 'group' : 'workstream', id: onScreenId, name: onScreenName } : null), [group === undefined, onScreenId, onScreenName]);
+  const { id: openId, name: openName = '' } = (phone && !side ? undefined : group ?? panelRow) ?? {};
+  const openKind = group ? 'group' : 'workstream';
+  useEffect(() => showsNow(openId ? { kind: openKind, id: openId, name: openName } : null), [openKind, openId, openName]);
   useEffect(() => () => showsNow(null), []);
 
   /** The group that would fold the open one away, once that is quiet or a search ends. */

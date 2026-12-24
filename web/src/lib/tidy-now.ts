@@ -9,7 +9,8 @@ import type { DashboardSnapshot } from './types';
 /** "Tidy now": one run, one state and one notice, whether the sidebar's button was pressed or the one in Settings. */
 
 /** Where Settings opens for what is missing: at the switch, at the plans or at what tidying does. */
-export type TidyingPlace = 'tidying' | 'tidying-plan' | 'tidying-parts';
+export const TIDYING_PLACES = ['tidying', 'tidying-plan', 'tidying-parts'] as const;
+export type TidyingPlace = (typeof TIDYING_PLACES)[number];
 
 export interface Press {
   /** Puts the server's answer on the page. */

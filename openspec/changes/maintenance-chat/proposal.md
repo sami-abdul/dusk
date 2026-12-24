@@ -9,7 +9,7 @@ When something in the list is wrong, such as two customers' work in one workstre
 - It opens at the right, over the page, and stays while the person goes from page to page. The page beside it can still be used. Escape closes it. On a phone it fills the screen.
 - The box says what the words are about: the card or the workstream that is open, or what the person pressed. A cross takes that away.
 - Each thing that was done is a line with "Undo". A question back has buttons. An agent that was started in T3 is a line that leads to its card.
-- "Something is wrong here" stands in the menu of each card, of each workstream, and of each repository and project in its panel. It opens the chat with that thing in the box.
+- "Something is wrong here" stands at the head of each card, behind More on a phone, and in the menu of each workstream, of each group, and of each repository and project in a panel. It opens the chat with that thing in the box.
 - Settings lists, under Tidying, what the person told the agent about their work in general, each with a way to change and to remove it.
 
 What the agent can do, how it asks the plan and what it may never do belongs to the server and has a change of its own. This one is the page.
@@ -23,12 +23,15 @@ What the agent can do, how it asks the plan and what it may never do belongs to 
 
 ## Impact
 
-- `packages/shared/src/contracts/maintenance.ts`, `packages/shared/src/maintenance-examples.ts`: the conversation as the page gets it, and the three examples.
-- `web/src/components/maintenance/`: the chat, its button, its box, the lines of what was done, and the list in Settings.
+- `packages/shared/src/maintenance-examples.ts`, with `packages/shared/src/index.ts`, `packages/shared/package.json` and `packages/shared/README.md`: the three examples, made from the person's own list. The contract, `packages/shared/src/contracts/maintenance.ts`, belongs to the change of the server.
+- `web/src/components/maintenance/`: the chat, its button, its box, "Something is wrong here" for a card, and the lines of what was done.
+- `web/src/components/settings/RememberedSection.tsx`, `web/src/components/AutomationSettingsView.tsx`: the list under Tidying.
 - `web/src/lib/maintenance-api.ts`, `web/src/lib/maintenance-chat.ts`: the requests, and one state for the button, the menus and the chat.
 - `web/src/lib/live-events.ts`: the event that says the conversation changed.
-- `web/src/App.tsx`, `web/src/components/CommandPalette.tsx`, `web/src/components/ShortcutsModal.tsx`, `docs/shortcuts.md`: the button, the key and the entry in Search.
-- `web/src/components/workstreams/WorkMenu.tsx`, `web/src/components/workstreams/WorkstreamsPage.tsx`, `web/src/components/inbox/CardDetail.tsx`, `web/src/components/inbox/PhoneCardHead.tsx`: "Something is wrong here", and what is open.
-- `web/src/components/composer/PromptComposer.tsx`, `web/src/components/chat/`: parts that the chat shares with the cards.
-- `web/src/components/AutomationSettingsView.tsx`: the list under Tidying.
-- `web/src/lib/key-scope.ts`: a key pressed on the page beside the open chat still belongs to the page.
+- `web/src/App.tsx`, `web/src/components/CommandPalette.tsx`, `web/src/components/ShortcutsModal.tsx`, `docs/shortcuts.md`: the button, the key, the entry in Search, and where a line of an answer leads.
+- `web/src/components/workstreams/WorkMenu.tsx`, `web/src/components/workstreams/WorkstreamsPage.tsx`, `web/src/components/workstreams/useWorkJump.ts`: "Something is wrong here", what is open, and the way to a group.
+- `web/src/components/inbox/CardDetail.tsx`, `web/src/components/inbox/AlertCard.tsx`, `web/src/components/inbox/PhoneCardHead.tsx`, `web/src/components/InboxView.tsx`: the same for cards.
+- `web/src/components/chat/ChatBubble.tsx`, `web/src/components/chat/ChatThread.tsx`, `web/src/components/chat/OutgoingRows.tsx`: parts that the chat shares with the cards.
+- `web/src/lib/key-scope.ts`, `web/src/lib/newest-page.ts`: a key pressed on the page beside the open chat still belongs to the page, and an open chat does not hold back a newer version of the page.
+- `web/src/lib/tidy-now.ts`: the places in Settings by name, for an answer that leads there.
+- The tests of these, in the folder `__tests__` beside each.

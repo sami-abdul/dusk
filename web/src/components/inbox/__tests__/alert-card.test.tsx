@@ -156,7 +156,8 @@ describe('the card of an alert', () => {
       const html = (await show(pairAgain())).markup();
       expect(html).toMatch(/<a[^>]*href="\?view=settings&amp;tab=connections"[^>]*>(?:<[^>]+>)*Connect it again/);
       expect(actionsOn(html)).toEqual([]);
-      expect(html).not.toContain('aria-label="More"');
+      // On a phone More is there for what every card has: a word to the maintenance agent
+      expect([html.includes('aria-label="More"'), html.includes('data-wrong-here')]).toEqual([onPhone, !onPhone]);
       expect(html).not.toContain('data-check-again');
     }
   });

@@ -15,7 +15,7 @@ const STEP_BACK = { uiLayer: 1 };
 let own: string;
 let given: string;
 let store: Map<string, string>;
-let open: boolean;
+let open: boolean | 'chat';
 let page: EventTarget & { activeElement: unknown };
 const reload = vi.fn();
 const replaceState = vi.fn();
@@ -44,7 +44,7 @@ beforeEach(() => {
   [own, given, open, store] = ['old', 'old', false, new Map()];
   page = Object.assign(new EventTarget(), {
     hidden: false, activeElement: null, body: { nodeType: 1 },
-    querySelector: () => (open ? {} : null),
+    querySelector: (selector: string) => (open === 'chat' ? !selector.includes('[role="dialog"]:not([data-maintenance-chat])') : open) ? {} : null,
     querySelectorAll: () => [
       { getAttribute: (name: string) => (name === 'src' ? files(own)[0] : null) },
       { getAttribute: (name: string) => (name === 'href' ? files(own)[1] : null) },
@@ -150,6 +150,14 @@ describe('the page of the version that runs', () => {
     await call(button());
     expect(reload).toHaveBeenCalledOnce();
     await call(end);
+  });
+
+  it('does not wait for the chat with the maintenance agent, which the new page finds open', async () => {
+    open = 'chat';
+    await show();
+    given = 'new';
+    await comesBack();
+    expect(reload).toHaveBeenCalledOnce();
   });
 
   it('does not wait for a box that was ticked and still has the focus', async () => {

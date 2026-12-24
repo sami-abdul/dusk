@@ -4,9 +4,9 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { RichContent } from '@/components/rich/RichContent';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
-import { safeHttpUrl } from '@/lib/api';
 import { failedWords } from '@/lib/access-api';
 import { sayAbout, undoChanges } from '@/lib/maintenance-chat';
+import { useOpenInT3 } from '@/lib/open-in-t3';
 import type { MaintenanceAgent, MaintenanceAnswer, MaintenanceChange, MaintenanceDoor } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { AGENT_STATE, changeWords } from './maintenance-words';
@@ -122,10 +122,10 @@ function Question({ answer }: { answer: MaintenanceAnswer }) {
   );
 }
 
-/** An agent that was started, with how it stands. A press leads to its card. */
+/** An agent that was started, with how it stands. A press leads to its card, and to T3 until it has one. */
 function AgentLine({ agent: { title, state, cardId, threadLink }, onOpen }: { agent: MaintenanceAgent; onOpen: (to: MaintenanceDoor) => void }) {
   const { label, tone } = AGENT_STATE[state];
-  const href = cardId ? null : safeHttpUrl(threadLink);
+  const { link } = useOpenInT3()(cardId ? null : threadLink);
   const look = 'relative flex w-full items-center gap-2.5 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 py-2 text-left outline-none';
   const press = 'cursor-pointer transition-colors hover:border-[var(--brand)]/45 focus-visible:outline-2 focus-visible:outline-[var(--brand)]';
   const body = (
@@ -138,11 +138,11 @@ function AgentLine({ agent: { title, state, cardId, threadLink }, onOpen }: { ag
         </span>
         <span className="line-clamp-3 text-[13px] leading-[18px] text-[var(--ink)] [overflow-wrap:anywhere]">{title}</span>
       </span>
-      {cardId ? <ChevronRight className="-mr-0.5 size-4 shrink-0 text-[var(--ink-tertiary)]" aria-hidden /> : href && <ArrowUpRight className="-mr-0.5 size-4 shrink-0 text-[var(--ink-tertiary)]" aria-hidden />}
+      {cardId ? <ChevronRight className="-mr-0.5 size-4 shrink-0 text-[var(--ink-tertiary)]" aria-hidden /> : link && <ArrowUpRight className="-mr-0.5 size-4 shrink-0 text-[var(--ink-tertiary)]" aria-hidden />}
     </>
   );
   if (cardId) return <button type="button" data-maintenance-agent={state} className={cn(look, press)} onClick={() => onOpen({ kind: 'card', id: cardId })}>{body}</button>;
-  if (href) return <a href={href} data-maintenance-agent={state} className={cn(look, press)}>{body}</a>;
+  if (link) return <a {...link} data-maintenance-agent={state} className={cn(look, press)}>{body}</a>;
   return <div data-maintenance-agent={state} className={look}>{body}</div>;
 }
 
