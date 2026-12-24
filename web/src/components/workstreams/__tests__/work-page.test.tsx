@@ -23,7 +23,7 @@ const panelOf = (props: Partial<ComponentProps<typeof WorkPanel>> & Pick<Compone
 const groups = [group('north', 'Northwind', { loose: { tasks: 120, pullRequests: 125 } }), group('harbor', 'Harbor Studio'), group('old', 'Old projects', { hidden: true })];
 const shop = row('shop', 'north', {
   name: 'Online shop', standing: 'needs_you', status: 'Two reviews wait for you.', next: { text: 'Review the checkout', url: 'https://example.com/pull/214' },
-  waitsOn: ['Theo', 'Tamara'], asks: 2, askCards: ['card-1', 'card-2'], movedAt: ago(3),
+  asks: 2, askCards: ['card-1', 'card-2'], movedAt: ago(3),
 });
 const some = answer(groups, [
   shop, row('stores', 'north', { name: 'Store finder', standing: 'quiet' }), row('prices', 'north', { name: 'Price list', standing: 'quiet' }),
@@ -34,14 +34,16 @@ const some = answer(groups, [
 beforeEach(() => forgetWorkPageForTest());
 
 describe('the list', () => {
-  it('says how a workstream stands, what comes next, and both people it waits on in full', () => {
+  it('says how a workstream stands, what comes next, and both people who hold one up in full', () => {
     const html = rowOf(page(some), 'shop');
     expect(html).toContain('|Online shop|');
     expect(html).toContain('|Needs you|');
     expect(html).toContain('|Two reviews wait for you.|Next|Review the checkout|');
-    // Theo and Tamara start with the same letter
-    expect(html).toContain('|Th|Ta|Waits on Theo and Tamara|');
+    expect(html).not.toContain('Waits on');
     expect(html).toContain('|3h|');
+    const halted = row('menu', 'north', { name: 'Menu', standing: 'waiting', status: 'Everything waits for two reviews.', waitsOn: ['Theo', 'Tamara'] });
+    // Theo and Tamara start with the same letter
+    expect(rowOf(page(answer(groups, [halted])), 'menu')).toContain('|Waiting|Everything waits for two reviews.|Th|Ta|Waits on Theo and Tamara|');
   });
 
   it('has an arrow for the tasks and a button for the pull requests, each only where there are some', () => {
@@ -55,6 +57,8 @@ describe('the list', () => {
     // On a phone nothing unfolds
     expect(line({ tasks: 7, pullRequests: 1 }, null)).not.toContain('work-arrow');
     expect(line({ tasks: 0, pullRequests: 0 })).not.toMatch(/work-arrow|data-work-pulls/);
+    // Once the last task is done, an open row can still be folded
+    expect(line({ tasks: 0, pullRequests: 0 }, true)).toMatch(/class="work-arrow" aria-expanded="true"/);
   });
 
   it('folds the quiet ones behind one line, and holds many loose things in another', () => {
@@ -205,6 +209,7 @@ describe('the panel', () => {
     { on: 'you', kind: 'review', text: 'Checkout in one step', ref: '#214', since: ago(2), url: 'https://example.com/pull/214', about: 'pull:https://example.com/pull/214' },
     { on: 'Theo', kind: 'review', text: 'Checkout in one step', ref: '#214', since: ago(2), url: 'https://example.com/pull/214', about: 'pull:https://example.com/pull/214' },
     { on: 'you', kind: 'late', text: 'Return policy page', ref: 'NW-131', since: '2026-12-22', url: null, about: 'task:nw-131' },
+    { on: 'Thomas', kind: 'answer', text: 'Pictures', ref: 'NW-133', since: ago(2), url: null, about: 'task:nw-133' },
   ] as const;
 
   const busy = { ...shop, counts: { threads: 1, tasks: 2, pullRequests: 6 } };
@@ -221,7 +226,7 @@ describe('the panel', () => {
     expect(text(html)).toContain('|Which day should it go live?|since 11:00|Delete the old photos?|since 11:00|Checkout in one step|#214|Your review, moved 2 hours ago|Return policy page|NW-131|Was due on Tuesday|');
     expect(text(html)).not.toContain('Theo');
     const about = text(panelOf({ row: busy, detail, part: 'about' }));
-    expect(about).toContain("|You wait for|1|Th|Checkout in one step|#214|Waiting on Theo's review, last moved 2 hours ago|");
+    expect(about).toContain("|You wait for|2|Te|Checkout in one step|#214|Waiting on Theo's review, last moved 2 hours ago|To|Pictures|NW-133|Waiting on Thomas, last moved 2 hours ago|");
     expect(about).toContain('|Next step|Review the checkout|');
   });
 
@@ -264,15 +269,19 @@ describe('the panel', () => {
   });
 
   it('lists every pull request, what needs something first, with who reviews it and the task it is for', () => {
-    const [cards, tools, texts] = [pull(209, 'Gift cards', [waitsOn('theolindqvist')]), pull(88, 'Newer library', [pill('checks_failing')]), pull(58, 'New texts', [pill('ready_to_merge')])];
+    const [cards, tools] = [{ ...pull(209, 'Gift cards', [waitsOn('theolindqvist')]), movedAt: ago(72) }, { ...pull(88, 'Newer library', [pill('checks_failing')]), movedAt: ago(2) }];
+    const texts = pull(58, 'New texts', [pill('ready_to_merge')]);
     const detail = detailOf(busy, {
       waits: [{ on: 'Theo', kind: 'review', text: cards.title, ref: '#209', since: ago(72), url: cards.url, about: null }],
       tasks: [task('NW-138', 'Gift cards', { pullRequests: [cards] })], pullRequests: [texts, cards, tools, { ...pull(7, 'No page'), url: 'javascript:alert(1)' }],
     });
     const html = panelOf({ row: busy, detail, part: 'pulls' });
     expect([...html.matchAll(/data-work-pull="(\d+)" data-turn="(\w+)"/g)].map(([, number, turn]) => `${number} ${turn}`)).toEqual(['88 stuck', '209 others', '58 ready', '7 open']);
-    expect(text(html)).toContain("|Newer library|#88|Tests failing|Th|Gift cards|#209|Waiting on Theo's review, last moved on Monday.|For NW-138|New texts|#58|Ready to merge|");
+    expect(text(html)).toContain("|Newer library|#88|Tests failing, last moved 2 hours ago|Th|Gift cards|#209|Waiting on Theo's review, last moved on Monday.|For NW-138|New texts|#58|Ready to merge|");
     expect(html.match(/<a [^>]*href=/g)).toHaveLength(3);
+    // Only where the numbers of two repositories stand beside each other does each say which one it is of
+    const both = panelOf({ row: busy, detail: { ...detail, pullRequests: [cards, pull(12, 'Sums', [pill('open')], 'northwind/shop-api')] }, part: 'pulls' });
+    expect(text(both)).toMatch(/\|Gift cards\|shop-web\|#209\|.*\|Sums\|shop-api\|#12\|/);
     // As many bones as there will be lines, up to a screen of them
     expect(panelOf({ row: busy, detail: undefined, part: 'pulls' }).match(/data-skeleton-bone/g)).toHaveLength(12);
     expect(text(panelOf({ row: busy, detail: undefined, failed: true, part: 'pulls' }))).toContain('|The pull requests could not be read.|Try again|');
@@ -320,14 +329,15 @@ describe('the panel', () => {
 describe('the tasks of an open row', () => {
   const items = (props: Partial<ComponentProps<typeof WorkItems>>) =>
     renderToStaticMarkup(<WorkItems inside={undefined} counts={{ threads: 1, tasks: 9, pullRequests: 0 }} failed={false} onRetry={nothing} nowMs={NOW} {...props} />);
+  const cards = pull(209, 'Gift cards', [waitsOn('Theo'), pill('review_by_you')]);
   const tasks = [
-    task('NW-1', 'Gift cards', { stateGroup: 'started', stateName: 'In review', assigneeName: 'Priya Raman', pullRequests: [pull(209, 'Gift cards', [waitsOn('Theo'), pill('review_by_you')])] }),
+    task('NW-1', 'Gift cards', { stateGroup: 'started', stateName: 'In review', assigneeName: 'Priya Raman', pullRequests: [cards] }),
     task('NW-2', 'Return policy', { mine: true, dueDate: '2026-12-22' }),
     task('NW-3', 'Old one', { stateGroup: 'completed', stateName: 'Done' }),
   ];
 
   it('shows a task with its state and whose it is, and leaves the pull requests to the panel', () => {
-    const html = text(items({ inside: { tasks, pullRequests: [tasks[0].pullRequests[0], pull(88, 'Newer library')] } }));
+    const html = text(items({ inside: { tasks, pullRequests: [cards, pull(88, 'Newer library')] } }));
     expect(html).toContain('|NW-1|Gift cards|In review|PR|Priya Raman|NW-2|Return policy|Late since Tuesday|You|1 done|');
     expect(html).not.toMatch(/#209|#88|NW-3/);
     expect(text(items({ inside: { tasks, pullRequests: [] }, titled: true }))).toContain('|Tasks|2|NW-1|');

@@ -40,7 +40,7 @@ function joined(row: FoundWorkstream, gone: FoundWorkstream): FoundWorkstream {
   return {
     ...row, standing, status, next,
     pinned: row.pinned || gone.pinned,
-    waitsOn: [...new Set([...row.waitsOn, ...gone.waitsOn])],
+    waitsOn: standing === 'waiting' ? [...new Set([...row.waitsOn, ...gone.waitsOn])] : [],
     asks: row.asks + gone.asks,
     askCards: [...row.askCards, ...gone.askCards],
     counts: {
