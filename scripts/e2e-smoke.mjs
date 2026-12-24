@@ -519,14 +519,28 @@ async function main() {
         const box = (selector) => document.querySelector(selector).getBoundingClientRect();
         return box('[data-sidebar-rows]').bottom <= box('[data-glass-toast]').top && box('[data-sidebar] [aria-label="Recent activity"]').bottom <= innerHeight;
       })()`, 'the notice covers no row of the sidebar, and its foot stays in view');
-      await cdp.clickText('Undo');
+      await cdp.press('z');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
+      await until(isOpen(ids[2]), 'Z takes Done back and opens the card, with its row in view');
       await cdp.selectTab('Closed', '[data-inbox-queue]');
       await waitText('Completed staging verification', 'done card');
       await cdp.selectTab('Open', '[data-inbox-queue]');
-      await until(isOpen(ids[3]), 'Open comes back with the same card');
+      await until(isOpen(ids[2]), 'Open comes back with the same card');
       await browser.navigate(synthetic.baseUrl);
-      await until(isOpen(ids[3]), 'a reload comes back to the same card');
+      await until(isOpen(ids[2]), 'a reload comes back to the same card');
+      // Every action has a notice of its own. Together they fit a low window, and Z goes from the last to the first.
+      await cdp.setViewport({ width: 1280, height: 640, scale: 1 });
+      for (const gone of [1, 2, 3]) {
+        await cdp.press('e');
+        await waitBadge('inbox', FIXTURE.openCardCount - gone);
+      }
+      await cdp.click('[data-glass-toast][data-front]', 'the pile of notices');
+      await until(`document.querySelector('[data-listed] [aria-label="Show less"]')?.getBoundingClientRect().top >= 0`, 'an opened pile of notices stays in the window, with its buttons');
+      for (const gone of [2, 1, 0]) {
+        await cdp.press('z');
+        await waitBadge('inbox', FIXTURE.openCardCount - gone);
+      }
+      await until(isOpen(ids[2]), 'Z has brought back the first of the three last');
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
     });
 

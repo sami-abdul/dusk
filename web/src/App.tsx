@@ -52,6 +52,7 @@ import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
+import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
 import { openThread } from '@/lib/environments-api';
@@ -683,7 +684,7 @@ export function App() {
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
   }, []);
 
-  // Global shortcuts: Cmd+K palette, ? shortcuts guide, and 1-5 view switching outside inputs
+  // Global shortcuts outside inputs: Cmd+K palette, ? shortcuts guide, Z undo, and 1-5 view switching
   useEffect(() => {
     ensureShortcutGuardInstalled();
     const onKey = (e: KeyboardEvent) => {
@@ -697,7 +698,9 @@ export function App() {
         setPaletteOpen((v) => !v);
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // Undo works with and without the modifier it has in other apps.
+      const undo = e.key.toLowerCase() === 'z' && !e.altKey && !e.shiftKey;
+      if (!undo && (e.metaKey || e.ctrlKey || e.altKey)) return;
       if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       const target = e.target as HTMLElement | null;
       const inEditable = Boolean(
@@ -713,8 +716,12 @@ export function App() {
         return;
       }
       if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || modalDialogOpen()) return;
-      if ((view === 'inbox' && inboxBusy) || (view === 'comms' && commsBusy)) return;
       if (target?.closest('[role="dialog"], [role="slider"]')) return;
+      if (undo) {
+        if (e.repeat || takeBackLast(view === 'inbox')) e.preventDefault();
+        return;
+      }
+      if ((view === 'inbox' && inboxBusy) || (view === 'comms' && commsBusy)) return;
       // On a card with several open decisions the digits pick a decision, not a view.
       if (view === 'inbox' && decisionDigitsClaimed()) return;
       if (e.key === '1') {
@@ -778,6 +785,12 @@ export function App() {
     },
     [snapshot, workspaceFilter]
   );
+
+  // Undo opens the card it brings back, but never at the cost of a selection, a file that waits to be
+  // sent or another screen. The notice names the card, and a press on the name opens it from anywhere.
+  useEffect(() => openCardsWith((cardId) => {
+    if (view === 'inbox' && !inboxBusy) handleJumpToCard(cardId);
+  }), [view, inboxBusy, handleJumpToCard]);
 
   const handleJumpToThread = useCallback(
     (ws: Workstream) => {
@@ -854,6 +867,8 @@ export function App() {
   // edges and gap with each notice.
   const windowHeight = useSyncExternalStore(onResize, () => window.innerHeight);
   const noticesThatFit = Math.floor((windowHeight - sidebarFootHeight - 54) / (noticeHeight + 34));
+  const noticesAtOnce = phone ? 3 : Math.min(3, Math.max(1, noticesThatFit));
+  useEffect(() => noticesWithRoom(noticesAtOnce), [noticesAtOnce]);
   const NAV_ITEMS: {
     id: ViewId;
     label: string;
@@ -951,7 +966,7 @@ export function App() {
             // own rule for a popover would hold them at the top. The sidebar is as wide with a larger
             // font, so they are too.
             className={phone ? undefined : 'top-auto! start-[10px]! w-[216px]!'}
-            maxVisible={phone ? undefined : Math.min(3, Math.max(1, noticesThatFit))}
+            maxVisible={noticesAtOnce}
             frontRef={notice}
             onJumpToCard={handleJumpToCard}
           />

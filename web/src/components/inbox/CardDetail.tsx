@@ -43,6 +43,7 @@ import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
 import { cardHeadline, cardSource, KIND_META, opensTidyingPlan, URGENCY_TONE } from '@/lib/card-kinds';
+import { moveCards, prioritizeCard } from '@/lib/card-moves';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import {
   clearScopedDraft,
@@ -193,40 +194,6 @@ export interface CardDetailProps {
   connectorNudges?: ConnectorNudges | null;
   onOpenComms?: (id: string) => void;
   onOpenConnectors?: (toolId: string) => void;
-}
-
-export function buildCardStatusGuard(
-  card: Pick<InboxCard, 'status' | 'updatedAt' | 'askMessageId'>
-): {
-  expectedStatus: InboxCard['status'];
-  expectedUpdatedAt: string;
-  expectedAskMessageId: string | null;
-} {
-  return {
-    expectedStatus: card.status,
-    expectedUpdatedAt: card.updatedAt,
-    expectedAskMessageId: card.askMessageId ?? null,
-  };
-}
-
-/**
- * Undo takes back what this press did to the card, and nothing done to it since. It names no ask: the agent
- * may have asked the same again while the card was away, and the card then comes back with the ask that
- * waits now.
- */
-export function buildUndoCardStatusGuard(
-  card: Pick<InboxCard, 'id'>,
-  expectedStatusFallback: InboxCard['status'],
-  snapshot: DashboardSnapshot
-): {
-  expectedStatus: InboxCard['status'];
-  expectedResolutionNote?: string | null;
-  expectedSnoozedUntil?: string | null;
-} {
-  const updated = snapshot.cards.find((c) => c.id === card.id);
-  return updated
-    ? { expectedStatus: updated.status, expectedResolutionNote: updated.resolutionNote ?? null, expectedSnoozedUntil: updated.snoozedUntil ?? null }
-    : { expectedStatus: expectedStatusFallback };
 }
 
 /**
@@ -751,101 +718,14 @@ export function CardDetail({
   }, [phone]);
   const hideInputRef = useRef<HTMLInputElement | null>(null);
 
-  const refreshLatestSnapshot = useCallback(async () => {
-    try {
-      onSnapshot(await api.getSnapshot());
-    } catch {
-      // Regular poll or SSE will catch up.
-    }
-  }, [onSnapshot]);
-
-  const handleCardMutationError = useCallback(
-    (fallbackTitle: string, err: unknown) => {
-      if (err instanceof ApiError && err.status === 409) {
-        cardToast.warning('Card changed in another tab or sync', {
-          ...toastLink,
-          description:
-            err.message || 'This card was updated elsewhere. Loaded the latest state.',
-        });
-        void refreshLatestSnapshot();
-        return;
-      }
-      cardToast.error(fallbackTitle, {
-        ...toastLink,
-        description: err instanceof Error ? err.message : 'Request failed',
-      });
-    },
-    [toastLink, refreshLatestSnapshot]
+  const markDone = useCallback(
+    () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot })),
+    [actions, card, onSnapshot]
   );
-
-  const markDone = useCallback(async () => {
-    await actions.runAction(
-      'header:done',
-      'done',
-      async () => {
-        const res = await api.setCardStatus(card.id, 'done', {
-          note: 'marked_done_in_inbox',
-          ...buildCardStatusGuard(card),
-        });
-        const undoGuard = buildUndoCardStatusGuard(card, 'done', res.snapshot);
-        onSnapshot(res.snapshot);
-        cardToast('Marked done', {
-          ...toastLink,
-          description: card.summary.slice(0, 80),
-          action: {
-            label: 'Undo',
-            onAction: async () => {
-              try {
-                const back = await api.setCardStatus(card.id, 'open', undoGuard);
-                onSnapshot(back.snapshot);
-              } catch (err) {
-                handleCardMutationError('Undo failed', err);
-              }
-            },
-          },
-        });
-      },
-      {
-        onError: (err) => handleCardMutationError('Could not mark done', err),
-      }
-    );
-  }, [actions, card, onSnapshot, toastLink, handleCardMutationError]);
-
-  const setPriority = async (priority: Priority) => {
-    await actions.runAction(
-      'header:priority',
-      priority,
-      async () => {
-        const res = await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card));
-        onSnapshot(res.snapshot);
-        cardToast.success(`Priority set to ${PRIORITY_LABELS[priority].toLowerCase()}`, {
-          ...toastLink,
-          description: 'Remembered for future asks from this source.',
-        });
-      },
-      {
-        onError: (err) => handleCardMutationError('Priority update failed', err),
-      }
-    );
-  };
-
-  const snooze = async (until: string) => {
-    await actions.runAction(
-      'header:snooze',
-      'snooze',
-      async () => {
-        const res = await api.setCardStatus(card.id, 'snoozed', {
-          snoozedUntil: until,
-          ...buildCardStatusGuard(card),
-        });
-        onSnapshot(res.snapshot);
-        cardToast('Card snoozed', { ...toastLink, description: `Returns ${formatLocalTime(until)}` });
-      },
-      {
-        onError: (err) => handleCardMutationError('Snooze failed', err),
-      }
-    );
-  };
+  const setPriority = (priority: Priority) =>
+    actions.runAction('header:priority', priority, () => prioritizeCard(card, priority, onSnapshot));
+  const snooze = (snoozedUntil: string) =>
+    actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil }));
 
   const openHide = useCallback(() => {
     setHideKeyword(card.sender ?? card.threadTitle ?? '');
@@ -857,68 +737,28 @@ export function CardDetail({
     if (hideOpen) hideInputRef.current?.focus();
   }, [hideOpen]);
 
-  const confirmHide = async (remember: boolean) => {
+  const confirmHide = (remember: boolean) => {
     const keyword = hideKeyword.trim();
-    await actions.runAction(
-      'header:hide',
-      remember ? 'remember' : 'once',
-      async () => {
-        const res = await api.setCardStatus(card.id, 'hidden', {
-          note: hideReason || 'hidden_by_operator',
-          ...buildCardStatusGuard(card),
-          rememberRule:
-            remember && keyword
-              ? {
-                  matchField: card.threadId ? 'keyword' : 'sender',
-                  matchValue: keyword,
-                  reason: hideReason.trim() || `Skip items matching "${keyword}"`,
-                  workspace: card.workspace,
-                }
-              : undefined,
-        });
-        const undoGuard = buildUndoCardStatusGuard(card, 'hidden', res.snapshot);
-        setHideOpen(false);
-        onSnapshot(res.snapshot);
-        const createdRuleId = res.createdRuleId;
-        cardToast(remember && keyword ? 'Hidden and rule remembered' : 'Card hidden', {
-          ...toastLink,
-          action: {
-            label: 'Undo',
-            onAction: async () => {
-              try {
-                const back = await api.setCardStatus(card.id, 'open', undoGuard);
-                onSnapshot(back.snapshot);
-                if (createdRuleId) {
-                  const delRes = await api.deleteRule(createdRuleId);
-                  onSnapshot(delRes.snapshot);
-                }
-              } catch (err) {
-                handleCardMutationError('Undo failed', err);
+    return actions.runAction('header:hide', remember ? 'remember' : 'once', () =>
+      moveCards([card], 'hidden', {
+        show: onSnapshot,
+        note: hideReason || undefined,
+        rememberRule:
+          remember && keyword
+            ? {
+                matchField: card.threadId ? 'keyword' : 'sender',
+                matchValue: keyword,
+                reason: hideReason.trim() || `Skip items matching "${keyword}"`,
+                workspace: card.workspace,
               }
-            },
-          },
-        });
-      },
-      {
-        onError: (err) => handleCardMutationError('Hide failed', err),
-      }
+            : undefined,
+        onMoved: closeHide,
+      })
     );
   };
 
-  const reopen = async () => {
-    await actions.runAction(
-      'header:reopen',
-      'reopen',
-      async () => {
-        const res = await api.setCardStatus(card.id, 'open', buildCardStatusGuard(card));
-        onSnapshot(res.snapshot);
-        cardToast.success('Card reopened', toastLink);
-      },
-      {
-        onError: (err) => handleCardMutationError('Reopen failed', err),
-      }
-    );
-  };
+  const reopen = () =>
+    actions.runAction('header:reopen', 'reopen', () => moveCards([card], 'open', { show: onSnapshot }));
 
   const [uncertainConfirmKey, setUncertainConfirmKey] = useState<string | null>(null);
   const [retryingUncertainConfirm, setRetryingUncertainConfirm] = useState(false);

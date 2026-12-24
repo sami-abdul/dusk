@@ -34,6 +34,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['E'], label: 'Mark the card done' },
       { keys: ['P'], label: 'Set its priority' },
       { keys: ['X'], label: 'Hide it and save a rule' },
+      { keys: ['Z'], label: 'Undo Done, Snooze, Hide or Reopen' },
     ],
   },
   {

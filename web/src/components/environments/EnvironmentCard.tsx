@@ -6,18 +6,18 @@ import { buildExpectedReplyItems } from '@/components/composer/useCardReply';
 import { typedText, withTypedText } from '@/components/decision/logic';
 import { keptText, useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
-import { buildCardStatusGuard, buildUndoCardStatusGuard } from '@/components/inbox/CardDetail';
 import { Banner, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { api, ApiError, formatLocalTime, replyFailure } from '@/lib/api';
+import { moveCards, prioritizeCard } from '@/lib/card-moves';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { closedReason } from '@/lib/closed-reason';
 import { readCardDraft, sha256Hex, writeCardDraft } from '@/lib/draft-store';
 import { askKey, openThread, type Source } from '@/lib/environments-api';
-import type { DashboardSnapshot, InboxCard, Priority, ReplyFailure } from '@/lib/types';
+import type { CardStatus, DashboardSnapshot, InboxCard, Priority, ReplyFailure } from '@/lib/types';
 
 // crypto.randomUUID is unavailable on an HTTP LAN origin.
 function newRequestId() {
@@ -73,30 +73,11 @@ export function MachineBadge({ item }: { item: object }) {
 /** Done, Snooze, Priority and Hide, and Reopen for a card a person took off the list, as every other card has them. */
 function LinkedCardActions({ card, onSnapshot }: { card: InboxCard; onSnapshot(snapshot: DashboardSnapshot): void }) {
   const actions = useActionFeedback();
-  const link = cardToastRef(card);
   const busy = actions.isBusy('card');
-  const failed = (title: string) => (error: unknown) => {
-    const changed = error instanceof ApiError && error.status === 409;
-    cardToast.error(changed ? 'This card just changed' : title,
-      { ...link, description: changed ? 'You now see it as it is. Try again.' : (error as Error).message });
-    if (changed) void api.getSnapshot().then(onSnapshot, () => undefined);
-  };
-  const move = (status: 'done' | 'hidden' | 'snoozed' | 'open', title: string, opts: { note?: string; snoozedUntil?: string } = {}) =>
-    actions.runAction('card', status, async () => {
-      const { snapshot } = await api.setCardStatus(card.id, status, { ...opts, ...buildCardStatusGuard(card) });
-      const undo = buildUndoCardStatusGuard(card, status, snapshot);
-      onSnapshot(snapshot);
-      cardToast(title, {
-        ...link,
-        description: opts.snoozedUntil ? 'Returns ' + formatLocalTime(opts.snoozedUntil) : card.summary.slice(0, 80),
-        ...(status === 'open' ? {} : { action: { label: 'Undo', onAction: () =>
-          api.setCardStatus(card.id, 'open', undo).then((back) => onSnapshot(back.snapshot), failed('Could not undo')) } }),
-      });
-    }, { onError: failed('That did not work') });
-  const rank = (priority: Priority) => actions.runAction('card', 'priority', async () => {
-    onSnapshot((await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card))).snapshot);
-    cardToast.success('Priority set to ' + PRIORITY_LABELS[priority].toLowerCase(), { ...link, description: 'Remembered for this thread.' });
-  }, { onError: failed('The priority was not changed') });
+  const move = (to: CardStatus, snoozedUntil?: string) =>
+    void actions.runAction('card', to, () => moveCards([card], to, { show: onSnapshot, snoozedUntil }));
+  const rank = (priority: Priority) =>
+    void actions.runAction('card', 'priority', () => prioritizeCard(card, priority, onSnapshot));
 
   if (card.status !== 'open') {
     const reason = closedReason(card.resolutionNote);
@@ -109,18 +90,18 @@ function LinkedCardActions({ card, onSnapshot }: { card: InboxCard; onSnapshot(s
         {reason && ' · ' + reason}
       </span>
       {!over && <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCcw} loading={busy}
-        onClick={() => void move('open', 'Card reopened')}>Reopen</Button>}
+        onClick={() => move('open')}>Reopen</Button>}
     </div>;
   }
   return <div data-card-actions className="flex flex-wrap items-center gap-1.5">
     <Button type="button" size="compact" variant="secondary" data-action="done" leadingIcon={CheckCheck} disabled={busy}
-      onClick={() => void move('done', 'Marked done', { note: 'marked_done_in_inbox' })}>Done</Button>
+      onClick={() => move('done')}>Done</Button>
     <DropdownMenu size="compact">
       <DropdownTrigger render={<Button type="button" size="compact" variant="tertiary" data-action="snooze" leadingIcon={Clock} disabled={busy}>Snooze</Button>} />
       <DropdownContent align="start">
         <DropdownLabel>Snooze until</DropdownLabel>
         {SNOOZE_CHOICES.map(({ label, until }, index) => <MenuItem key={label} index={index} label={label}
-          onSelect={() => void move('snoozed', 'Card snoozed', { snoozedUntil: until() })} />)}
+          onSelect={() => move('snoozed', until())} />)}
       </DropdownContent>
     </DropdownMenu>
     <DropdownMenu size="compact">
@@ -128,11 +109,11 @@ function LinkedCardActions({ card, onSnapshot }: { card: InboxCard; onSnapshot(s
       <DropdownContent align="start" checkedIndex={PRIORITIES.indexOf(card.priority)}>
         <DropdownLabel>Priority, remembered for this thread</DropdownLabel>
         {PRIORITIES.map((priority, index) => <MenuItem key={priority} index={index} label={PRIORITY_LABELS[priority]}
-          checked={card.priority === priority} onSelect={() => void rank(priority)} />)}
+          checked={card.priority === priority} onSelect={() => rank(priority)} />)}
       </DropdownContent>
     </DropdownMenu>
     <Button type="button" size="compact" variant="tertiary" data-action="hide" leadingIcon={EyeOff} disabled={busy}
-      onClick={() => void move('hidden', 'Card hidden', { note: 'hidden_by_operator' })}>Hide</Button>
+      onClick={() => move('hidden')}>Hide</Button>
   </div>;
 }
 
@@ -182,7 +163,7 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
       setReviewed(null);
       setReply({ read, state: keptOpen ? 'stays open' : 'sent' });
       // The answered card closes and the next one opens, so the page says it where it stays.
-      cardToast.success('Reply sent to ' + source.environmentName, { ...cardToastRef(card), description: card.summary.slice(0, 80) });
+      cardToast.success('Reply sent to ' + source.environmentName, cardToastRef(card));
       onSnapshot(snapshot);
     } catch (e) {
       setReply(null);

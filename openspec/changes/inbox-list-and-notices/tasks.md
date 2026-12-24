@@ -9,9 +9,9 @@
 ## 2. Notices
 
 - [x] 2.1 No picture of the page, and a place that covers neither the list, the actions nor the reply
-- [ ] 2.2 One Undo for Done, Snooze, Hide, Reopen and a batch, that restores the exact state and opens the card
-- [ ] 2.3 Plain words for what happened, for a failed action and for being offline
-- [ ] 2.4 Submit answer says that it is sending
+- [x] 2.2 One Undo for Done, Snooze, Hide, Reopen and a batch, that restores the exact state and opens the card
+- [x] 2.3 Plain words for what happened, for a failed action and for being offline
+- [x] 2.4 Submit answer says that it is sending
 
 ## 3. Keys, filter and search
 

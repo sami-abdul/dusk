@@ -420,8 +420,9 @@ describe('a card from another machine', () => {
       expect([told.mock.calls[0][0], action.label]).toEqual(['Marked done', 'Undo']);
       await action.onAction();
       // It names no ask: the agent may have asked again by now, and the card then comes back with that ask.
-      expect(sent[1]).toEqual(['/api/cards/@workstation-alpha/shared/first-ask/status', {
-        status: 'open', expectedStatus: 'done', expectedResolutionNote: 'marked_done_in_inbox', expectedSnoozedUntil: null }]);
+      expect(sent[1]).toEqual(['/api/cards/batch-restore', { entries: [{ id: card.id,
+        status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null,
+        expectedStatus: 'done', expectedSnoozedUntil: null, expectedResolutionNote: 'marked_done_in_inbox' }] }]);
     });
 
     /** A card on the page. The server gives the answers in turn, and `sent` holds what the page asked of it. */

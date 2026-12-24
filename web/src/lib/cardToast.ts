@@ -1,12 +1,12 @@
 import type { ReactNode } from 'react';
 import type { ToastOptions } from '@ui-sdk/react/toast';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { cardHeadline } from './card-kinds';
 import type { InboxCard } from './types';
 
 /**
- * Payload stored on `toast(..., { data })` so `<CardGlassToaster />` can render a
- * clickable "Open card" jump button alongside any Undo action without modifying
- * stock `liquid-glass/glass-toast.tsx`.
+ * Payload stored on `toast(..., { data })` so `<CardGlassToaster />` can name the card and open it
+ * when the name is pressed, without modifying stock `liquid-glass/glass-toast.tsx`.
  */
 export interface CardToastLinkData {
   cardId: string;
@@ -20,12 +20,12 @@ export type CardToastOptions = Omit<ToastOptions<ReactNode>, 'data'> & {
   data?: Record<string, unknown>;
 };
 
-/** Convenience helper to build the card link fields from an `InboxCard`. */
+/** The card a toast is about, under the name its row in the list has. */
 export function cardToastRef(
-  card: Pick<InboxCard, 'id' | 'title' | 'summary'>
+  card: Pick<InboxCard, 'id' | 'title' | 'summary'> & Partial<InboxCard>
 ): CardToastLinkData {
-  const title = card.title?.trim() || card.summary?.trim() || undefined;
-  return { cardId: card.id, cardTitle: title };
+  const headline = card.kind ? cardHeadline({ ...card, kind: card.kind }) : card.summary;
+  return { cardId: card.id, cardTitle: headline?.trim() || card.title?.trim() || undefined };
 }
 
 /**

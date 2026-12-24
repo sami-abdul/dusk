@@ -46,7 +46,7 @@ A row that leaves SHALL NOT keep its space while it fades, and headings SHALL mo
 - **THEN** the list of that workspace is there at once, with no gap where cards of the other one stood
 
 ### Requirement: A notice names the action, the card and the way back
-After Done, Snooze, Hide, Reopen or a batch of these, a notice SHALL say what happened and to which card or how many cards, and SHALL offer Undo. Undo SHALL put each card back exactly as it was, with its earlier tab, snooze time and closing note, and SHALL open the card. Undo SHALL stay possible with a key after the notice is gone. A card that changed in the meantime SHALL stay as it is, and the notice SHALL say so.
+After Done, Snooze, Hide, Reopen or a batch of these, a notice SHALL say what happened and to which card or how many cards, and SHALL offer Undo. Undo SHALL put each card back exactly as it was, with its earlier tab, snooze time and closing note. In the Inbox it SHALL open the card, unless the person is selecting cards or has a file waiting to be sent. Undo SHALL stay possible with a key after the notice is gone, one action after the other, the last one first. A card that changed in the meantime SHALL stay as it is, and the notice SHALL say so.
 
 #### Scenario: Undo after Snooze
 - **WHEN** a person snoozes a card and presses Undo in the notice
@@ -72,7 +72,11 @@ When Done, Snooze, Hide, Priority, Reopen or Undo fails, the notice SHALL say th
 
 #### Scenario: No connection
 - **WHEN** a person marks a card done while the browser is offline
-- **THEN** the notice says that the card is still open and that there is no connection, and offers Try again
+- **THEN** the notice says that the card was not marked done and that the device is offline, and offers Try again
+
+#### Scenario: Somebody was faster
+- **WHEN** a person marks a card done that was answered in T3 a moment before
+- **THEN** the notice says that the card has just changed, offers no Try again, and the page shows the card as it is now
 
 ### Requirement: Listed keys work everywhere in the Inbox
 Next and previous card, the tabs, the list filter, Done, Snooze, Priority, Hide, Open in T3, Undo and the list of keys SHALL each have a key, and each SHALL work in every tab where the action makes sense, in Select mode, with a filter on, and right after an answer. A key SHALL be held back only while a person types, or for a moment after a field they were typing in has gone.

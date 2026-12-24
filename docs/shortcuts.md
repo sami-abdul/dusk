@@ -20,6 +20,7 @@ Press `?` in the app for the same list. On any computer but a Mac, `Ctrl` takes 
 | `E` | Mark the card done |
 | `P` | Set its priority |
 | `X` | Hide it and save a rule |
+| `Z` | Undo Done, Snooze, Hide or Reopen |
 
 ## Comms
 
