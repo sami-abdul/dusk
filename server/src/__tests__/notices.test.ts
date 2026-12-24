@@ -76,7 +76,8 @@ describe.skipIf(!isCheckout)('NOTICES.md', () => {
 
   it('leaves the rest to the MIT License, which LICENSE holds word for word and every package of ours names', () => {
     const words = /^### MIT License\n[^]*?^```text\n([^]*?)^```$/m.exec(notices)![1];
-    expect(/^MIT License\n\nCopyright \(c\) \d{4} \S.* contributors\n\n([^]+)$/.exec(read('LICENSE'))?.[1]).toBe(words);
+    // The name of a product, in one or two words, and no person next to it as in "Dana Reyes and contributors".
+    expect(/^MIT License\n\nCopyright \(c\) \d{4} [^\s,]+(?: [^\s,]+)? contributors\n\n([^]+)$/.exec(read('LICENSE'))?.[1]).toBe(words);
     // This one stands in for a package by others.
     const packages = files.filter((file) => /(^|\/)package\.json$/.test(file) && file !== 'scripts/t3-rig/machine/node-pty/package.json');
     expect(packages.length).toBeGreaterThan(3);

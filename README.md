@@ -154,4 +154,4 @@ If none of this helps, [open an issue](https://github.com/sami-abdul/dusk/issues
 
 ## Licence
 
-Dusk is under the [MIT License](LICENSE), so anybody may use it, change it and pass it on together with that text. The parts made by others keep their own licences, the logos belong to the companies they name, and [NOTICES.md](NOTICES.md) lists them all.
+Dusk is under the [MIT License](LICENSE), so anybody may use it, change it and pass it on together with that text. The parts made by others keep their own licences, the logos of tools and plans belong to the companies they name, and [NOTICES.md](NOTICES.md) lists them all.
