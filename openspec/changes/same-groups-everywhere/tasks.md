@@ -16,6 +16,7 @@
 - [x] 3.2 A filter whose group is gone follows it or goes back to All, and typed text stays
 - [x] 3.3 Cards, Command-K, Comms, the connectors and the form for a new thread name the group
 - [x] 3.4 Settings hides groups, and no screen says workspace or context
+- [x] 3.5 The chosen group is in sight on a phone, and is the filter again once hiding it is taken back
 
 ## 4. Proof
 

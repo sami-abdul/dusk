@@ -125,15 +125,18 @@ async function main() {
   };
   const focusOn = (selector) =>
     js(`(() => { const el = document.querySelector(${q(selector)}); if (!el) return false; el.focus(); return document.activeElement === el; })()`);
-  /** From the next page on, the conversation of a card comes once the test lets it, as over a slow network. */
-  const holdConversations = () => cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `{
-    const { fetch } = window;
-    const asked = new Promise((resolve) => { window.letConversationIn = resolve; });
-    window.fetch = async (...request) => {
-      if (String(request[0]).startsWith('/api/threads/')) await asked;
-      return fetch(...request);
-    };
-  }` });
+  /** Until the answer is called, the conversation of a card on a new page comes once the test lets it, as over a slow network. */
+  const holdConversations = async () => {
+    const { identifier } = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `{
+      const { fetch } = window;
+      const asked = new Promise((resolve) => { window.letConversationIn = resolve; });
+      window.fetch = async (...request) => {
+        if (String(request[0]).startsWith('/api/threads/')) await asked;
+        return fetch(...request);
+      };
+    }` });
+    return () => cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  };
   /** A person types on a phone, with the keyboard open, and the conversation of the card comes in the middle of it. */
   const typeWhileItComes = async (field, before, after) => {
     const loading = `Boolean(document.querySelector('[data-card-body] [aria-busy="true"]'))`;
@@ -1399,7 +1402,7 @@ async function main() {
 
       // On a phone the same choices are there, and a finger reaches the button at the end.
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
-      await holdConversations();
+      const holdNoMore = await holdConversations();
       const openAgain = async () => {
         await browser.navigate(synthetic.baseUrl);
         if (!(await count(FORM))) await openCard(card.id);
@@ -1416,6 +1419,7 @@ async function main() {
       await until(`document.querySelector(${q(FORM)}).getBoundingClientRect().top < 400`, 'the question in sight');
 
       await openAgain();
+      await holdNoMore();
       equal(await js(`Array.from(document.querySelectorAll(${q(`${FORM} input:checked`)})).length`), 2, 'what was picked is still picked');
       await pick('Help');
       await typeWhileItComes(`${FORM} textarea[aria-label^="Your answer"]`, 'Closed', ' on Friday');
@@ -1438,8 +1442,44 @@ async function main() {
       equal(synthetic.store.getCardById(card.id).metadata.t3Question.told.map(({ answer }) => answer), [['Large'], ['Home', 'Help'], ['Closed on Friday']], 'and keeps what the agent got');
     });
 
-    // ── 17. The other fields of a card keep the caret too: the draft in the conversation, and the reply box below it ──
+    // ── 17. More groups than a phone is wide: the chosen one can be seen ──
+    await section('phone: the chosen group is in sight, also after a reload', async () => {
+      const ROW = '[role="radiogroup"][aria-label="Groups"]';
+      const inSight = (name, label) => until(`(() => {
+        const one = document.querySelector(${q(`${ROW} [aria-checked="true"]`)});
+        const box = one?.getBoundingClientRect();
+        return one?.innerText.trim() === ${q(name)} && box.left >= 0 && box.right <= window.innerWidth;
+      })()`, label);
+      for (const name of ['Northwind website', 'Harbor studio', 'Spring fair']) {
+        equal(await js(`fetch('/api/workstreams/groups', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: ${q(JSON.stringify({ name }))} }).then((answer) => answer.status)`), 200, `a new group, ${name}`);
+      }
+      await until(`document.querySelectorAll(${q(`${ROW} [aria-checked]`)}).length === 6`, 'the new groups stand in the row');
+      check(await js(`document.querySelector(${q(ROW)}).scrollWidth > window.innerWidth`), 'the row is wider than the phone');
+      // Pressed where it stands, because `clickText` brings it into view by itself.
+      await js(`[...document.querySelectorAll(${q(`${ROW} [aria-checked]`)})].find((one) => one.innerText.trim() === 'Spring fair').click()`);
+      await inSight('Spring fair', 'the group that was tapped is in sight');
+      await browser.navigate(synthetic.baseUrl);
+      await inSight('Spring fair', 'and after a reload');
+      // Another window gives the first one a longer name, so all the others move on
+      const rename = async (name) => {
+        const id = await js(`fetch('/api/workstreams').then((answer) => answer.json()).then(({ groups }) => groups.find((one) => one.name.startsWith('Northwind')).id)`);
+        equal(await js(`fetch(${q(`/api/workstreams/groups/${id}`)}, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: ${q(JSON.stringify({ name }))} }).then((answer) => answer.status)`), 200, 'a group gets another name');
+        await until(`document.querySelector(${q(ROW)}).innerText.includes(${q(name)})`, name);
+      };
+      await rename('Northwind website and four shops');
+      await inSight('Spring fair', 'and when a group before it gets a longer name');
+      const row = `document.querySelector(${q(ROW)}).parentElement`;
+      await js(`(${row}.scrollTo({ left: 0, behavior: 'instant' }), true)`);
+      await rename('Northwind website, four shops and a warehouse');
+      equal(await js(`${row}.scrollLeft`), 0, 'a row that the person has moved stays where it is');
+      await cdp.clickText('All', ROW);
+      await inSight('All', 'and so is All');
+      await noOverflow('a phone with more groups than it is wide');
+    });
+
+    // ── 18. The other fields of a card keep the caret too: the draft in the conversation, and the reply box below it ──
     await section('a conversation that comes late: a draft and a reply that a person types meanwhile', async () => {
+      await holdConversations();
       for (const field of ['[data-draft-editor]', '[data-prompt-composer] textarea']) {
         await browser.navigate(synthetic.baseUrl);
         await openCard(CARD.draft);
