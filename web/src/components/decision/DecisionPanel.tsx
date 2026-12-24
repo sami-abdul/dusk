@@ -7,7 +7,7 @@ import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { ChatMessage } from '@/components/ui/chat-message';
 import type { DecisionSelection } from '@/lib/api';
-import { useTouchPrimary } from '@/hooks/use-touch-primary';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { KeyCaps } from '@/lib/key-cap';
 import { claimDecisionDigits, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
@@ -87,7 +87,7 @@ export function DecisionPanel({
   const [shut, setFolded] = useState(false);
   const folded = shut && !phone;
   // Key hints are noise where there is no keyboard.
-  const touch = useTouchPrimary();
+  const touch = useFinger();
   const rowRefs = useRef(new Map<number, HTMLDivElement>());
   const inputRefs = useRef(new Map<number, HTMLTextAreaElement>());
   const focusInputFor = useRef<number | null>(null);
@@ -317,7 +317,7 @@ export function DecisionPanel({
         {takeAll ? (
           <div className="ml-auto max-w-full shrink-0">
             <GlassActionButton
-              size={phone ? 'lg' : 'sm'}
+              size={phone ? 'lg' : touch ? 'md' : 'sm'}
               disabled={disabled || sending || staleRows.length > 0}
               resetKey={draft.askMessageId ?? 'none'}
               pendingLabel="Sending"

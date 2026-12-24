@@ -1078,7 +1078,7 @@ export function AutomationSettingsView({
                           toast.error('Rule update failed', { description: (err as Error).message });
                         }
                       }}
-                      className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] outline-none hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+                      className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] outline-none pointer-coarse:min-w-11 hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
                     >
                       {r.active ? 'On' : 'Off'}
                     </button>
@@ -1094,7 +1094,7 @@ export function AutomationSettingsView({
                           toast.error('Rule delete failed', { description: (err as Error).message });
                         }
                       }}
-                      className="cursor-pointer rounded p-1 text-[var(--ink-tertiary)] outline-none hover:text-[var(--u-urgent-ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+                      className="grid cursor-pointer place-items-center rounded p-1 text-[var(--ink-tertiary)] outline-none pointer-coarse:min-w-11 hover:text-[var(--u-urgent-ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
                     >
                       <Trash2 className="size-3.5" aria-hidden />
                     </button>

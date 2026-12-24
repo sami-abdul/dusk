@@ -1251,7 +1251,7 @@ export function NewWorkstreamModal({
           exit={{ opacity: 0, transition: spring.fast.exit }}
           transition={spring.fast}
           onClick={handleClose}
-          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/30 p-3 backdrop-blur-[2px] sm:p-4"
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/30 p-3 pb-[max(12px,env(safe-area-inset-bottom))] backdrop-blur-[2px] sm:p-4"
         >
           <motion.div
             ref={dialogRef}
@@ -1275,7 +1275,7 @@ export function NewWorkstreamModal({
                 type="button"
                 aria-label="Close modal"
                 onClick={handleClose}
-                className="rounded-lg p-1.5 text-[var(--ink-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
+                className="grid size-7 place-items-center rounded-lg text-[var(--ink-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
               >
                 <X className="size-4" />
               </button>

@@ -218,7 +218,7 @@ export default function Lightbox({
       aria-label={`Image viewer: ${image.name}`}
       data-lightbox
       // Always dark, in both themes: an image reads best on a dark surround.
-      className="dark fixed inset-0 z-[75] flex flex-col bg-[rgb(13_14_16/0.94)] text-[var(--ink)] backdrop-blur-sm"
+      className="dark fixed inset-0 z-[75] flex flex-col bg-[rgb(13_14_16/0.94)] pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] text-[var(--ink)] backdrop-blur-sm"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0, transition: spring.moderate.exit }}

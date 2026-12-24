@@ -126,7 +126,6 @@ button.env-detail:hover strong { color: var(--brand-ink); }
   .env-machine-icon { width: 25px; height: 25px; }
   .env-machine-icon svg { width: 16px; }
   .env-view .env-search { flex: 1 1 155px; }
-  .env-view :is(input, select, textarea) { font-size: 16px; }
 }
 @container (max-width: 305px) {
   .env-route { left: 20%; }

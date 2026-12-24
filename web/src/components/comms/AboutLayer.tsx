@@ -69,7 +69,7 @@ function Drawer({ open, title, onClose, children }: AboutLayerProps) {
             exit={{ x: '100%', transition: spring.moderate.exit }}
             transition={spring.moderate}
             onClick={(event) => event.stopPropagation()}
-            className="flex h-full w-[380px] max-w-[calc(100vw-48px)] flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink)] shadow-[-8px_0_32px_rgb(17_25_48/0.12)] outline-none"
+            className="flex h-full w-[380px] max-w-[calc(100vw-48px)] flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface)] pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] text-[var(--ink)] shadow-[-8px_0_32px_rgb(17_25_48/0.12)] outline-none"
           >
             <div className="flex h-[52px] shrink-0 items-center justify-between gap-2 pr-3 pl-5">
               <h2 className="min-w-0 truncate text-[16px] leading-[22px]" style={{ fontVariationSettings: '"wght" 620' }}>

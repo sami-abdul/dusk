@@ -35,7 +35,7 @@ import { formatElapsed } from '@/lib/voice-levels';
 import { fileKey, MAX_REPLY_CHARS, type CardReplyState } from './useCardReply';
 
 const PILL =
-  'inline-flex h-7 max-w-[168px] min-w-11 shrink items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
+  'relative inline-flex h-7 max-w-[168px] min-w-11 shrink items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 pointer-coarse:ml-1 pointer-coarse:h-9 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
 
 /** Words a pill drops when the reply field is as narrow as a phone, so the controls stay on one row. */
 const WIDE_ONLY = '@max-[26rem]/composer:hidden';
@@ -66,7 +66,7 @@ function VoiceBar({
       transition={spring.fast}
       className="overflow-hidden"
     >
-      <div className="mb-2 flex h-10 items-center gap-2.5 rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3">
+      <div className="mb-2 flex h-10 items-center gap-2.5 rounded-xl border pointer-coarse:h-12 border-[var(--hairline)] bg-[var(--surface-subtle)] px-3">
         {recording ? (
           <>
             <span className="relative flex h-2 w-2 shrink-0">
@@ -613,7 +613,8 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         }}
         leftSlot={({ openFilePicker }) => (
           <TooltipGroup>
-            <span className="flex min-w-0 items-center gap-1">
+            {/* A finger's buttons bring their own room, so the names in the pills get the rest. */}
+            <span className="flex min-w-0 items-center gap-1 pointer-coarse:-ml-2 pointer-coarse:gap-0">
               <Tooltip content="Attach files">
                 <Button
                   type="button"

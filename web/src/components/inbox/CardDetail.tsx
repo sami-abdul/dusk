@@ -41,6 +41,7 @@ import { MenuItem } from '@/components/ui/menu-item';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
 import { cardHeadline, cardSource, KIND_META, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
@@ -254,6 +255,7 @@ export function CardDetail({
 }: CardDetailProps) {
   const open = card.status === 'open';
   const phone = usePhoneLayout();
+  const touch = useFinger();
   const nudge = useMemo(
     () =>
       open && connectorNudges && onOpenConnectors && card.kind !== 'linked_item'
@@ -1296,7 +1298,7 @@ export function CardDetail({
 
                 {/* The glass is white unless it is given a colour: the raised surface keeps it in the theme. */}
                 {open && (
-                  <GlassButtonGroup aria-label="Card actions" size="sm" className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
+                  <GlassButtonGroup aria-label="Card actions" size={touch ? 'lg' : 'sm'} className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
                     <GlassButtonGroupItem
                       aria-label="Mark done"
                       title="Mark done"

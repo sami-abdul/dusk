@@ -420,7 +420,7 @@ export function shortPlanName(name: string, others: string[]): string {
 const PILL_BOX = 'inline-block min-w-11 max-w-[230px] shrink-[9999] @min-[36rem]/composer:max-w-[320px]';
 
 const PILL_TRIGGER =
-  'inline-flex h-7 max-w-full min-w-11 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
+  'relative inline-flex h-7 max-w-full min-w-11 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 pointer-coarse:h-9 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
 
 const FIELD_TRIGGER =
   'flex h-9 w-full items-center justify-between gap-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-3 text-[12.5px] text-[var(--ink)] outline-none transition-colors hover:border-[var(--brand)]/55 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
@@ -846,14 +846,14 @@ export function ModelEffortPicker({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search models..."
               aria-label="Search models"
-              className="h-7 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface)] pr-6 pl-7 text-[12px] text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)]"
+              className="h-7 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface)] pr-6 pl-7 text-[12px] text-[var(--ink)] outline-none pointer-coarse:pr-11 placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)]"
             />
             {searchQuery && (
               <button
                 type="button"
                 aria-label="Clear model search"
                 onClick={() => setSearchQuery('')}
-                className="absolute top-1/2 right-1.5 flex size-4 -translate-y-1/2 items-center justify-center rounded text-[var(--ink-tertiary)] hover:text-[var(--ink)]"
+                className="absolute top-1/2 right-1.5 flex size-4 -translate-y-1/2 items-center justify-center rounded text-[var(--ink-tertiary)] pointer-coarse:right-0 hover:text-[var(--ink)]"
               >
                 <X className="size-3" />
               </button>

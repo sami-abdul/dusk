@@ -16,7 +16,7 @@ import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { useFluidHover, useRegisterFluidHoverItem, type UseFluidHoverReturn } from '@/hooks/use-fluid-hover';
-import { useTouchPrimary } from '@/hooks/use-touch-primary';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { tomorrowMorningIso } from '@/lib/api';
 import { cardHeadline, cardSource } from '@/lib/card-kinds';
 import { spring } from '@/lib/springs';
@@ -35,6 +35,9 @@ import { listScrolls, revealQueueRow } from './queue-place';
 export type QueueStatusTab = 'open' | 'later' | 'closed';
 const TAB_ORDER: QueueStatusTab[] = ['open', 'later', 'closed'];
 const TAB_LABELS: Record<QueueStatusTab, string> = { open: 'Open', later: 'Later', closed: 'Closed' };
+
+/** The head of the list stays low, so more of the list shows: a finger may also hit 4px above and below these. */
+const REACH = 'pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1';
 type RegisterItem = UseFluidHoverReturn['registerItem'];
 
 function hasPersistedUnconfirmedSend(card: Pick<InboxCard, 'id' | 'askMessageId'>): boolean {
@@ -459,7 +462,7 @@ export function InboxQueue({
   onOpenCard,
 }: InboxQueueProps) {
   const outboxBadges = useCardOutboxBadges();
-  const touch = useTouchPrimary();
+  const touch = useFinger();
   const noneSelected = batchBusy || selectedCount === 0;
   const filter = `${threadFilter?.threadId ?? ''}|${query.trim().toLowerCase()}`;
   const filtered = filter !== '|';
@@ -492,15 +495,16 @@ export function InboxQueue({
       )}
     >
       <div className="px-3.5 pt-3.5 pb-2.5">
-        <div className="flex h-7 items-center justify-between gap-2">
+        <div className="flex min-h-7 items-center justify-between gap-2">
           <h1 className="text-[17px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
             Needs you
           </h1>
           {(selectMode || cards.length > 0) && (
             <Button
               type="button"
-              size="compact"
+              size={touch ? 'default' : 'compact'}
               variant={selectMode ? 'primary' : 'tertiary'}
+              className={REACH}
               data-select-toggle
               onClick={onToggleSelectMode}
             >
@@ -510,7 +514,7 @@ export function InboxQueue({
         </div>
 
         <Tabs
-          size="compact"
+          size={touch ? 'default' : 'compact'}
           className="mt-2.5"
           aria-label="Queue status"
           idPrefix="queue-status"
@@ -518,7 +522,7 @@ export function InboxQueue({
           onSelect={(index) => onStatusTab(TAB_ORDER[index] ?? 'open')}
         >
           {TAB_ORDER.map((tab, index) => (
-            <TabsItem key={tab} index={index} label={TAB_LABELS[tab]} />
+            <TabsItem key={tab} index={index} label={TAB_LABELS[tab]} className={REACH} />
           ))}
         </Tabs>
 
@@ -541,14 +545,14 @@ export function InboxQueue({
               }}
               placeholder="Filter queue"
               aria-label="Filter queue"
-              className="h-8 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] pr-7 pl-8 text-[12.5px] text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)]"
+              className="h-8 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] pr-7 pl-8 pointer-coarse:pr-11 text-[12.5px] text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)]"
             />
             {query && (
               <button
                 type="button"
                 aria-label="Clear queue filter"
                 onClick={() => onQuery('')}
-                className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded text-[var(--ink-tertiary)] hover:text-[var(--ink)]"
+                className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 pointer-coarse:right-0.5 items-center justify-center rounded text-[var(--ink-tertiary)] hover:text-[var(--ink)]"
               >
                 <X className="size-3.5" />
               </button>
@@ -564,7 +568,7 @@ export function InboxQueue({
                 type="button"
                 aria-label="Clear thread filter"
                 onClick={onClearThreadFilter}
-                className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-[var(--brand)]/15"
+                className="relative flex size-5 shrink-0 items-center justify-center rounded pointer-coarse:after:absolute pointer-coarse:after:-inset-3 hover:bg-[var(--brand)]/15"
               >
                 <X className="size-3" />
               </button>
