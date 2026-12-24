@@ -299,8 +299,10 @@ export class LinkedCards {
   isBehind({ cardId }: StoredAsk, { answered, closed }: WordsRead): boolean {
     const card = cardId ? this.store.getCardById(cardId) : null;
     if (card?.status !== 'open' && card?.status !== 'snoozed') return false;
-    const { items, revisions } = extractDecisionProgress(card);
-    return closed !== null || Object.keys(answered?.items ?? {}).some((index) => !items[index] && !revisions[index]);
+    const { items, revisions, moved } = extractDecisionProgress(card);
+    const isNew = (index: string) => !items[index] && !revisions[index];
+    return closed !== null || Object.keys(answered?.items ?? {}).some(isNew) ||
+      Object.keys(answered?.moved ?? {}).some((index) => isNew(index) && !moved?.[index]);
   }
 
   /** What had answered an ask is no answer to it, so the card it closed is open again. One that the person closed by hand stays closed. */
@@ -344,7 +346,7 @@ export class LinkedCards {
       ...card.metadata,
       ...(machine ? { environment: { ...source, environmentName: machine.name, environmentKind: machine.kind } } : {}),
       ...(question && told ? { t3Question: { ...question, told } } : {}),
-      closedByThread: { status: card.status, snoozedUntil: card.snoozedUntil, ...before, note },
+      closedByThread: { status: card.status, snoozedUntil: card.snoozedUntil, ...before, note, ...(ask?.closure?.by ? { by: ask.closure.by } : {}) },
     });
     this.store.updateCardStatus(card.id, 'done', { resolutionNote: note, ...(before && card.resolvedAt ? { resolvedAt: card.resolvedAt } : {}) });
   }

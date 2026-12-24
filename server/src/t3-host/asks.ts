@@ -359,8 +359,8 @@ export class EnvironmentAskStore {
   unanswer(id: string): boolean {
     return Number(this.db.prepare(
       `UPDATE environment_asks SET status = 'open', resolved_at = NULL, resolution_note = NULL, closure_json = NULL, updated_at = ?
-         WHERE id = ? AND status = 'done' AND resolution_note IN (?, ?)`
-    ).run(new Date().toISOString(), id, ...ANSWERED).changes) > 0;
+         WHERE id = ? AND status = 'done' AND resolution_note IN (?, ?, ?)`
+    ).run(new Date().toISOString(), id, ...ANSWERED, ...REOPENABLE).changes) > 0;
   }
 
   /** Opens again an ask that was only put away. */
