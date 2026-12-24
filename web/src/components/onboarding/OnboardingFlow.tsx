@@ -409,6 +409,8 @@ export function OnboardingFlow({
   /** The main button, and the marker of any later step, which opens that step in place of the next one. */
   const leaveConnect = useCallback((step?: number) => {
     if (flowRef.current.step !== 2) return;
+    // Whoever has no T3 here was on that later step without it, and is not asked for one again.
+    if (step && !flowRef.current.hasT3) return go(step);
     const { machines: now, plan: { main } } = connectRef.current;
     if (main.kind === 'connect') {
       opensNext.current = { step };
