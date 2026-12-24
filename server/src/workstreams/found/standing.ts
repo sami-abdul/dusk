@@ -1,4 +1,5 @@
 import type { FoundWorkstream, TrackerPullRequest, WorkstreamStep, WorkstreamWait } from '../../types.js';
+import { YOUR_TURN } from '../github.js';
 import { DAY, isMe, type Pull, type Task, type WorkFacts } from './facts.js';
 import type { People } from './people.js';
 import type { Share } from './shares.js';
@@ -60,18 +61,20 @@ export function* namesIn({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>): Gene
   for (const { shown } of pulls) yield* shown.reviewers;
 }
 
-/** What waits there and on whom, the person's own first and then what is late. */
-export function waitsIn({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>, { me, people, today }: Now): WorkstreamWait[] {
+/** What waits there and on whom, the person's own first and then what is late. A task of theirs that others review waits for those, however late it is. */
+export function waitsIn(share: Pick<Share, 'tasks' | 'pulls'>, { me, people, today }: Now): WorkstreamWait[] {
   const waits: WorkstreamWait[] = [];
-  for (const { shown, review, movedAt } of pulls) {
+  const waiting = inReview(share, me);
+  for (const { shown, review, movedAt } of share.pulls) {
     const about = { kind: 'review' as const, text: shown.title, ref: `#${shown.number}`, since: isoOf(movedAt), url: shown.url };
     if (review) waits.push({ on: 'you', ...about });
     for (const on of new Set(reviewersOf(shown, me).map((name) => people.call(name)))) waits.push({ on, ...about });
   }
-  for (const { issue, open, mine } of tasks) {
+  for (const task of share.tasks) {
+    const { issue, open, mine } = task;
     // Nobody has it, so it waits on nobody.
     const [who] = issue.assigneeName?.split(', ') ?? [];
-    if (!open || (!mine && !who)) continue;
+    if (!open || (mine ? waiting.has(task) : !who)) continue;
     const about = { on: mine ? 'you' : people.call(who), text: issue.title, ref: issue.issueKey, url: issue.url };
     if (issue.dueDate && (issue.dueDate < today || (mine && issue.dueDate === today))) waits.push({ ...about, kind: issue.dueDate < today ? 'late' : 'due', since: issue.dueDate });
     else if (!mine && HELD_UP.test(issue.stateName)) waits.push({ ...about, kind: 'answer', since: issue.updatedAt });
@@ -80,14 +83,14 @@ export function waitsIn({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>, { me, 
   return waits.sort((a, b) => order(a) - order(b) || (a.since ?? '9').localeCompare(b.since ?? '9'));
 }
 
-/** The pull requests that others have to review, and the tasks that wait with all of theirs. */
-function inReview({ tasks, pulls }: Share, me: Now['me']): ReadonlySet<Pull | Task> {
-  const those = new Map(pulls.filter(({ shown }) => reviewersOf(shown, me).length).map((pull) => [pull.id, pull]));
+/** The pull requests that wait for nothing but the review of others, and the tasks that wait with all of theirs. One whose checks failed too is for whoever made it. */
+function inReview({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>, me: Now['me']): ReadonlySet<Pull | Task> {
+  const those = new Map(pulls.filter(({ shown, review }) => !review && reviewersOf(shown, me).length && !has(shown, ...YOUR_TURN)).map((pull) => [pull.id, pull]));
   return new Set([...those.values(), ...tasks.filter((task) => task.pulls.size && [...task.pulls].every((id) => those.has(id)))]);
 }
 
 const isBegun = ({ open, issue }: Task) => open && issue.stateGroup === 'started';
-/** Whether something there goes on: a pull request that nobody else has to review, or a task in progress that somebody moved lately. One that is held up goes on in no case. */
+/** Whether something there goes on: a pull request that needs more than a review, or a task in progress that somebody moved lately. One that is held up goes on in no case. */
 const goesOn = ({ tasks, pulls }: Share, waiting: ReadonlySet<Pull | Task>, now: number) => pulls.some((pull) => !waiting.has(pull))
   || tasks.some((task) => isBegun(task) && !waiting.has(task) && !HELD_UP.test(task.issue.stateName) && timeOf(task.issue.updatedAt) > now - ON_IT_MS);
 
@@ -95,7 +98,8 @@ const goesOn = ({ tasks, pulls }: Share, waiting: ReadonlySet<Pull | Task>, now:
 function heldUpBy(waits: readonly WorkstreamWait[]): string {
   return listed(([['review', 'review of', 'reviews'], ['late', 'late task', 'late tasks'], ['answer', 'blocked task', 'blocked tasks']] as const).flatMap(([kind, one, many]) => {
     const those = waits.filter((wait) => wait.kind === kind);
-    const [things, people] = [new Set(those.map(({ url }) => url)).size, [...new Set(those.map(({ on }) => on))]];
+    // Tasks without an address of their own all have that of their tool.
+    const [things, people] = [new Set(those.map(({ ref, url }) => `${ref} ${url}`)).size, [...new Set(those.map(({ on }) => on))]];
     return things ? [`${listed(people.slice(0, 3))}'s ${things === 1 ? `${one} “${cut(those[0].text, TITLE_CHARS)}”` : `${spelled(things)} ${many}`}`] : [];
   }));
 }
@@ -172,7 +176,7 @@ export function standingOf(share: Share, asks: readonly OpenAsk[], at: Now): Sta
   const holders = waitsIn({ tasks: tasks.filter((task) => !waiting.has(task)), pulls }, at).filter(({ on }) => on !== 'you');
   // One thing that waits for somebody is not enough: nothing else there may go on, with the person or without them. What waits for them is their next step.
   const isHalted = holders.length > 0 && !running && !next && !goesOn(share, waiting, at.now);
-  const isAll = tasks.every((task) => !isBegun(task) || waiting.has(task) || holders.some(({ url }) => url === task.issue.url));
+  const isAll = tasks.every((task) => !isBegun(task) || waiting.has(task) || holders.some(({ ref, url }) => ref === task.issue.issueKey && url === task.issue.url));
   const moved = [...threads.map(({ movedAt }) => movedAt), ...pulls.map(({ movedAt }) => movedAt), ...tasks.map(({ issue }) => timeOf(issue.updatedAt))].reduce((a, b) => Math.max(a, b), 0);
   const counts = {
     // The person's own. What agents do for them is in the pull requests and in what they ask.
