@@ -18,7 +18,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { ASKS, CASES } from './cases.mjs';
+import { ASKS, CASES, WRITTEN_AT } from './cases.mjs';
 
 const { values: asked, positionals } = parseArgs({
   allowPositionals: true,
@@ -46,7 +46,7 @@ function questionOf({ ask, before = [], settled = {}, words, later = [] }) {
   const { asked: body, items } = ASKS[ask];
   const onCard = items.map((one, at) => ({ itemNumber: at + 1, ask: one.ask, context: one.context, defaultAction: one.default ?? '', hasDefault: one.default !== null }));
   const settledBy = (number) => (typeof settled === 'string' ? settled : settled[number] ?? null);
-  return answerQuestion(itemsOf({ items: onCard, summary: body, recommendedDefault: null }).map((one) => ({ ...one, settledBy: settledBy(one.number) })), body, before, words, later);
+  return answerQuestion(itemsOf({ items: onCard, summary: body, recommendedDefault: null }).map((one) => ({ ...one, settledBy: settledBy(one.number) })), body, before, words, later, WRITTEN_AT);
 }
 
 if (asked.words) {
@@ -76,10 +76,11 @@ function judge({ want, asks }, question, reading) {
   const said = checked(question, reading);
   const wrong = [];
   for (const { number, settledBy } of question.items) {
-    const [is, wanted] = [said.get(number).settled, want[number] ?? (settledBy === null ? 'open' : 'as it was')];
-    if (wanted === 'any' || (wanted === 'open' ? is !== 'yes' : wanted === 'as it was' ? is !== 'again' : is === wanted)) continue;
+    const { settled, day, time } = said.get(number);
+    const [is, wanted] = [[settled, day, time].filter(Boolean).join(' '), want[number] ?? (settledBy === null ? 'open' : 'as it was')];
+    if (wanted === 'any' || (wanted === 'open' ? !['yes', 'moved'].includes(settled) : wanted === 'as it was' ? !['again', 'moved'].includes(settled) : is === wanted)) continue;
     // A card with one item was closed at once by the word rules. Only a sure "no" opens it again.
-    const what = is === 'again' ? 'opened' : wanted === 'again' ? 'NOT OPENED' : is === 'yes' ? 'CLOSED' : wanted === 'yes' ? 'left open' : 'not sure';
+    const what = settled === 'moved' ? 'MOVED' : wanted.startsWith('moved') && is !== 'yes' ? 'not moved' : is === 'again' ? 'opened' : wanted === 'again' ? 'NOT OPENED' : is === 'yes' ? 'CLOSED' : wanted === 'yes' ? 'left open' : 'not sure';
     const quoted = reading.items.find((item) => item.number === number)?.settled === 'yes' && is !== 'yes' ? ', and the words it names are not the person\'s' : '';
     wrong.push(`${what}: ${number} is ${is} and should be ${wanted}${quoted}`);
   }
@@ -113,7 +114,7 @@ async function tryWith(pick) {
   const count = (start) => results.flatMap(({ wrong }) => wrong).filter((text) => text.startsWith(start)).length;
   const line = [
     `${results.filter(({ wrong }) => !wrong.length).length} of ${results.length} right`,
-    `closed and should not be: ${count('CLOSED')}`, `not opened again: ${count('NOT OPENED')}`, `left open: ${count('left open')}`, `opened again and should not be: ${count('opened')}`, `not sure: ${count('not sure')}`, `asks back wrong: ${count('asks')}`, `no answer: ${count('NO ANSWER')}`,
+    `closed and should not be: ${count('CLOSED')}`, `moved and should not be, or to another day: ${count('MOVED')}`, `not opened again: ${count('NOT OPENED')}`, `not moved: ${count('not moved')}`, `left open: ${count('left open')}`, `opened again and should not be: ${count('opened')}`, `not sure: ${count('not sure')}`, `asks back wrong: ${count('asks')}`, `no answer: ${count('NO ANSWER')}`,
     ...(times.length ? [`half within ${seconds(at(times, 0.5))}`, `nine of ten within ${seconds(at(times, 0.9))}`, `the slowest ${seconds(times.at(-1))}`,
       `within three seconds: ${times.filter((ms) => ms <= 3_000).length} of ${times.length}`] : []),
   ].join('\n  ');

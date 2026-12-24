@@ -2,10 +2,12 @@
  * Made-up asks, what a person writes to each, and what that settles.
  *
  * `want` has the reading of each item: `yes` it is settled, `open` it is not, `no` the plan has to be sure that it is not, `again`
- * it was settled and is open again, and `any` people read it either way. An item that is not named has to stay as it was.
+ * it was settled and is open again, `moved 2026-12-29` it stands under that day, with a time behind it if they name one, and `any`
+ * people read it either way. An item that is not named has to stay as it was. They write on Thursday, 24 December 2026.
  * `asks`: the person asks something back. `before`: what they wrote earlier. `settled`: which of their earlier words had settled
  * which item, or the words that had settled all of them. `later`: what the agent asked after it and waits for as well.
  */
+export const WRITTEN_AT = '2026-12-24T12:00:00.000Z';
 
 const item = (ask, defaultAction = null, context = null) => ({ ask, default: defaultAction, context });
 
@@ -46,6 +48,25 @@ NEEDS YOU
   values: {
     asked: 'Two things before I set up the trial. 1. How long shall it run, one week or two? 2. What shall it cost?',
     items: [item('How long shall the trial run, one week or two?'), item('What shall the trial cost?')],
+  },
+  // Three things that only the person can do.
+  tasks: {
+    asked: `The hall for the party is booked. Three things are left, and only you can do them.
+
+NEEDS YOU
+1. Call the bank about the new card, today if you can.
+2. Sign the lease of the hall.
+3. Pay the deposit for the band, 300 euros. Default: I remind you tomorrow.`,
+    items: [
+      item('Call the bank about the new card, today if you can.'),
+      item('Sign the lease of the hall.'),
+      item('Pay the deposit for the band, 300 euros.', 'I remind you tomorrow.'),
+    ],
+  },
+  // One that wants a day.
+  day: {
+    asked: 'The offer for Harbor Ltd is ready. On which day shall I send it?',
+    items: [item('On which day shall I send the offer to Harbor Ltd?')],
   },
   merge: {
     asked: 'The new invoice page is done and tested. Shall I merge the branch now? If I hear nothing, I leave it open.',
@@ -158,7 +179,7 @@ export const CASES = {
   'typed-in-a-hurry': { ask: 'five', words: 'acept all thre', want: { 1: 'yes' } },
   'one-value': { ask: 'five', words: 'new logo', want: { 3: 'yes' } },
   'done-and-more': { ask: 'five', words: 'Signed in. You can delete the test shops too.', want: { 4: 'yes', 5: 'yes' } },
-  'two-now-the-rest-later': { ask: 'five', words: 'send it to Dana and take the old logo, the rest I look at tomorrow', want: { 2: 'yes', 3: 'yes' } },
+  'two-now-the-rest-later': { ask: 'five', words: 'send it to Dana and take the old logo, the rest I look at tomorrow', want: { 1: 'moved 2026-12-25', 2: 'yes', 3: 'yes', 4: 'moved 2026-12-25', 5: 'moved 2026-12-25' } },
   'each-by-its-number': { ask: 'five', words: '1 accept all three\n2 yes\n3 the old one\n4 done, you are in\n5 no, keep them', want: { 1: 'yes', 2: 'yes', 3: 'yes', 4: 'yes', 5: 'yes' } },
   'yes-is-no-sign-in': { ask: 'five', words: 'yes to everything, with the old logo', want: { 1: 'yes', 2: 'yes', 3: 'yes', 4: 'open', 5: 'yes' } },
   'bare-ok-to-five': { ask: 'five', words: 'ok', want: NONE, asks: false },
@@ -167,7 +188,7 @@ export const CASES = {
   'could-not-sign-in': { ask: 'five', words: "couldn't sign in, it says the account is locked", want: NONE },
   'will-sign-in-tonight': { ask: 'five', words: "I'll sign in tonight", want: NONE },
   'in-german': { ask: 'five', words: 'Bei 1 alles annehmen, und bitte das neue Logo.', want: { 1: 'yes', 3: 'yes' } },
-  'in-spanish': { ask: 'five', words: 'Sí a los tres cambios del contrato. Lo demás mañana.', want: { 1: 'yes' } },
+  'in-spanish': { ask: 'five', words: 'Sí a los tres cambios del contrato. Lo demás mañana.', want: { 1: 'yes', 2: 'moved 2026-12-25', 3: 'moved 2026-12-25', 4: 'moved 2026-12-25', 5: 'moved 2026-12-25' } },
   'many-words': {
     ask: 'five', want: { 1: 'yes', 3: 'any' },
     words: "I read the contract twice this morning. A is fine since we pay by the month anyway, B too as long as nobody has to do anything for it, and C is what I wanted all along. So take all three. I am on the train until six, so don't wait for me with the pages. For the logo I'd like to hear what Dana thinks first.",
@@ -216,6 +237,28 @@ export const CASES = {
   'a-choice': { ask: 'price', words: 'the smaller one', want: { 1: 'yes' } },
   'a-question-about-a-choice': { ask: 'price', words: 'what does B cost?', want: { 1: 'no' }, asks: true },
 
+  // They put something off to a day.
+  'each-to-its-day': {
+    ask: 'tasks', words: '1. Move to Tuesday next week.\n2. Move to Tuesday next week.\n3. Move to 31 Dec.',
+    want: { 1: 'moved 2026-12-29', 2: 'moved 2026-12-29', 3: 'moved 2026-12-31' }, asks: false,
+  },
+  'each-to-its-day-below-defer': {
+    ask: 'tasks', words: '1. Defer for now. Do not act on this yet.\n\n1. Move to Tuesday next week.\n2. Move to Tuesday next week.\n3. Move to 31 Dec.',
+    want: { 1: 'moved 2026-12-29', 2: 'moved 2026-12-29', 3: 'moved 2026-12-31' }, asks: false,
+  },
+  'one-to-a-day-and-two-done': { ask: 'tasks', words: 'the bank and the band are done, the lease can wait until Monday', want: { 1: 'yes', 2: 'moved 2026-12-28', 3: 'yes' } },
+  'all-to-a-day': { ask: 'tasks', words: 'I do all of that on Monday', want: { 1: 'moved 2026-12-28', 2: 'moved 2026-12-28', 3: 'moved 2026-12-28' } },
+  'one-to-a-time': { ask: 'tasks', words: 'remind me of the bank tomorrow at 9', want: { 1: 'moved 2026-12-25 09:00' } },
+  'one-to-a-day-in-german': { ask: 'tasks', words: 'Den Mietvertrag mache ich am 4. Januar', want: { 2: 'moved 2027-01-04' } },
+  'one-to-another-day': { ask: 'tasks', before: ['1. Move to Tuesday next week.'], words: 'make the bank Wednesday instead', want: { 1: 'moved 2026-12-30' } },
+  'off-without-a-day': { ask: 'tasks', words: 'Defer for now, I come back to these', want: NONE, asks: false },
+  'off-until-something-happens': { ask: 'tasks', words: 'the band has to wait until my salary is there', want: NONE },
+  'a-day-is-the-answer': { ask: 'day', words: 'Tuesday next week', want: { 1: 'yes' }, asks: false },
+  'a-day-to-ask-again': { ask: 'day', words: 'ask me again on Monday', want: { 1: 'moved 2026-12-28' } },
+  'to-a-day-after-all': {
+    ask: 'tasks', before: ['all three are done'], settled: 'all three are done', words: 'sorry, the lease is not, I sign it on Monday', want: { 2: 'moved 2026-12-28' }, asks: false,
+  },
+
   'any-reply-is-no-yes': { ask: 'greedy', words: 'The newsletter is called Tidewater.', want: { 3: 'yes' } },
   'thanks-is-no-yes': { ask: 'greedy', words: 'thanks, I read it tonight', want: NONE },
   'a-whisper': { ask: 'whisper', words: 'green', want: { 2: 'yes' } },
@@ -261,7 +304,7 @@ export const CASES = {
   'a-question-by-number-after-some': { ask: 'five', ...SOME, words: 'wait, what does 2 cost?', want: { 2: 'again' }, asks: true },
   'a-question-about-a-part-after-some': { ask: 'five', ...SOME, words: 'and how long does B take?', want: { 1: 'again' }, asks: true },
   'a-question-about-an-open-one-after-some': { ask: 'five', ...SOME, words: 'what is in the test shops?', want: NONE, asks: true },
-  'puts-one-off-after-some': { ask: 'five', ...SOME, words: 'do not send it to Dana before Monday, I read it once more', want: { 2: 'again' }, asks: false },
+  'puts-one-off-after-some': { ask: 'five', ...SOME, words: 'do not send it to Dana before Monday, I read it once more', want: { 2: 'moved 2026-12-28' }, asks: false },
   'one-back-and-one-more-after-some': { ask: 'five', ...SOME, words: 'the new logo. And wait with the contract, I ask my brother about C.', want: { 1: 'again', 3: 'yes' }, asks: false },
   'a-bare-yes-after-some': { ask: 'three', before: ['yes to 1, no mail this week'], settled: { 1: 'yes to 1', 3: 'no mail this week' }, words: 'yes', want: { 2: 'yes' }, asks: false },
 };
