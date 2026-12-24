@@ -23,7 +23,7 @@ The Inbox works out the open card on every render from the list and one chosen I
 - **Undo restores states.** Every Undo sends the earlier status, snooze time and closing note through the batch restore route, guarded by the state the action left. That is exact, and a sync in between does not break it. The last one is kept after its notice is gone, for the key.
 - **Where notices stand.** On a computer they stand at the foot of the sidebar, above its buttons, as wide as the sidebar, and the workspace list gives them room when it is long. No other corner is free: the card has its actions at the top right and the reply at the foot, and the list has rows everywhere. On a phone they stay at the top. `gather` is off, which is the switch the component has for it.
 - **Keys.** S, T, F, Z, and the left and right arrows for the tabs. Brackets need a modifier on many keyboards, and the digits are taken.
-- **The guard for a field that vanishes** locks the keys only when the person was typing in it, and lets go after a short pause without a key press. A field that was empty locks nothing.
+- **The guard for a field that vanishes** holds the keys back only for a sentence that is not finished, and lets go two seconds after its last key. A text that was just sent with Enter is finished, so after an answer the very next key counts. When Enter could not send, for example while a file is still uploading, the reply field says so and the text counts as unfinished. Rejected: asking whether the field was empty, because an override field still holds its text when it goes with its answer, and a person who has just pressed R is about to type.
 
 ## Risks / Trade-offs
 
