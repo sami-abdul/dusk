@@ -129,7 +129,7 @@ export function mayHold({ places, apart }: Pick<Work, 'places' | 'apart'>, group
 
 const DONE = new Set(['completed', 'cancelled']);
 const timeOf = (at: string | null | undefined) => (at ? Date.parse(at) || 0 : 0);
-const pullId = (url: string) => url.trim().toLowerCase().replace(/[/?#]+$/, '');
+const pullId = (url: string) => url.trim().toLowerCase().replace(/(?<![/?#])[/?#]+$/, '');
 export const repositoryId = (key: string) => `repository:${key.toLowerCase()}`;
 const letters = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 /** Whether a text is the person's name or account, however it is written. */
