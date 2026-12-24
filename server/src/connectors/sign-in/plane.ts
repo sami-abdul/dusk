@@ -135,7 +135,10 @@ export async function planeIssues(ask: AskTool, me: string, facts: Record<string
 /** Every work item of a project, the done and the archived ones too. */
 export function planeTasks(ask: AskTool, facts: Record<string, string>): TaskLists {
   type Row = Record<string, unknown>;
-  const rowsOf = (tool: string, args: Row, { most = MOST_TASKS, size = PAGE, isEnough = () => false }: { most?: number; size?: number; isEnough?: (row: Row) => boolean } = {}) => steadily(async (moved) => {
+  const rowsOf = (
+    tool: string, args: Row,
+    { most = MOST_TASKS, size = PAGE, isEnough = () => false, giveUp = false }: { most?: number; size?: number; isEnough?: (row: Row) => boolean; giveUp?: boolean } = {},
+  ) => steadily(async (moved) => {
     const rows = new Map<string, Row>();
     let cursor: string | null = null;
     let total: unknown;
@@ -160,7 +163,7 @@ export function planeTasks(ask: AskTool, facts: Record<string, string>): TaskLis
       if (!next || next === cursor || rows.size === before) throw new ServiceError('unexpected');
       cursor = next;
     }
-  });
+  }, giveUp ? () => null : undefined);
   const task = (row: Row, archived: boolean): SignedInTask | null => {
     // Plane says so when an item has no state any more. One whose state came odd may be done.
     if (row.state !== null && !cleanText(asRecord(row.state)?.group)) return null;
@@ -223,7 +226,7 @@ export function planeTasks(ask: AskTool, facts: Record<string, string>): TaskLis
         const [row] = needList(needRecord(await ask('workitem', { ...newestFirst, per_page: 1 })).results);
         return { tasks: [], gone: [], odd: [], newest: momentOf(asRecord(row)), counts: await countsOf() };
       }
-      const rows = await rowsOf('workitem', newestFirst, { most: MOST_MOVED, size: PAGE / 2, isEnough: (row) => (momentOf(row) ?? since) < since });
+      const rows = await rowsOf('workitem', newestFirst, { most: MOST_MOVED, size: PAGE, isEnough: (row) => (momentOf(row) ?? since) < since, giveUp: true });
       if (!rows) return null;
       const recent = rows.filter((row) => (momentOf(row) ?? since) >= since);
       const odd = recent.filter((row) => !task(row, false)).map((row): TaskPlace | null => {

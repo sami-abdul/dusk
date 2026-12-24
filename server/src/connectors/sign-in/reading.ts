@@ -207,13 +207,16 @@ export const isNoSuchTool = (error: unknown) => error instanceof ServiceError &&
 class ListMoved extends Error {}
 
 /** Reads a list page by page. When it changed meanwhile, it is read once more from the start. */
-export async function steadily<T>(read: (moved: () => never) => Promise<T>): Promise<T> {
+export async function steadily<T>(read: (moved: () => never) => Promise<T>, onMoved?: () => T): Promise<T> {
   for (let turn = 1; ; turn++) {
     try {
       return await read(() => { throw new ListMoved(); });
     } catch (error) {
       if (!(error instanceof ListMoved)) throw error;
-      if (turn > 1) throw new ServiceError('unexpected');
+      if (turn > 1) {
+        if (onMoved) return onMoved();
+        throw new ServiceError('unexpected');
+      }
     }
   }
 }

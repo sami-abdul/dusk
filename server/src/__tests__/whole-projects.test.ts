@@ -43,9 +43,11 @@ let atOnce: number;
 let service: ReturnType<typeof createTrackerWorkstreamsService>;
 /** Which requests are turned down, by their text, and how. */
 let refused: { isIt: (request: string) => boolean; status: number; headers?: Record<string, string> } | null;
+/** Which outgoing key requests fail at the network layer (before any HTTP status). */
+let dropped: ((request: string) => boolean) | null;
 
 beforeEach(() => {
-  [isWatched, news, warnings, asked, atOnce, refused] = [true, 0, [], [], 0, null];
+  [isWatched, news, warnings, asked, atOnce, refused, dropped] = [true, 0, [], [], 0, null, null];
   clock = Date.parse('2026-12-24T12:00:00Z');
 });
 afterEach(async () => {
@@ -77,6 +79,11 @@ async function connect(tracker: Tracker, way: Way, issues = tasks()) {
   else await browser.signIn(tracker);
   let going = 0;
   const request: typeof fetch = async (input, init) => {
+    const label = `${typeof input === 'string' ? input : input instanceof URL ? input.href : input.url} ${String(init?.body ?? '')}`;
+    if (dropped?.(label)) {
+      asked.push(label);
+      throw new TypeError('fetch failed');
+    }
     atOnce = Math.max(atOnce, ++going);
     await new Promise(setImmediate);
     return fetch(input, init).finally(() => { going--; });
@@ -219,7 +226,7 @@ describe.each(WAYS)('the tasks of a project in %s, read with %s', (tracker, way)
   it('cost no other project anything when they do not come, and are asked for again later', async () => {
     await connect(tracker, way);
     const isOfCheckout = (request: string) => isWhole(request) && request.includes(fakeId('Checkout'));
-    refused = { isIt: isOfCheckout, status: 500 };
+    refused = { isIt: isOfCheckout, status: 403 };
     const [all, others] = await whole(checkout, handbook);
     expect(all).toBeUndefined();
     expect(Object.keys(others!)).toEqual(['WEB-5', 'WEB-6']);
@@ -231,12 +238,26 @@ describe.each(WAYS)('the tasks of a project in %s, read with %s', (tracker, way)
     expect(Object.keys(byKey(service.whole([checkout]).get(checkout))!)).toHaveLength(4);
 
     // What was known stays when it is read again after some hours and does not come.
-    refused = { isIt: isOfCheckout, status: 500 };
+    refused = { isIt: isOfCheckout, status: 403 };
     requests();
     await readAgain(7 * 60);
     await readAgain();
     expect(wholeReads().filter(isOfCheckout).length).toBeGreaterThan(0);
     expect(Object.keys(byKey(service.whole([checkout]).get(checkout))!)).toHaveLength(4);
+  });
+
+  it('rest the tracker once when the service is down, without putting each project to sleep', async () => {
+    await connect(tracker, way);
+    refused = { isIt: isWhole, status: 503 };
+    requests();
+    expect(await whole(checkout, handbook)).toEqual([undefined, undefined]);
+    // Stopped at the first project instead of blaming every wanted project one by one.
+    expect(wholeReads()).toHaveLength(1);
+    expect(warnings).toContainEqual({ tracker, reason: expect.objectContaining({ code: expect.stringMatching(/unavailable|unreachable/) }) });
+    refused = null;
+    // Two minutes is past the tracker's 1-minute rest, and far shorter than a project's 10-minute backoff.
+    await readAgain(2);
+    expect(service.whole([checkout, handbook]).size).toBe(2);
   });
 
   it('are left alone for as long as the tracker asks, and stay as they were', async () => {
@@ -332,6 +353,71 @@ describe('the tasks of a project', () => {
       if (part === 'tools' && tool === 'ListIssues' && isWhole(`${tool} ${JSON.stringify(company.calls.at(-1)?.args)}`) && ++pages === 1) company.issues = company.issues.slice(count);
     };
     expect(Object.keys((await whole(placeOf('linear', 'Website')))[0]!)).toEqual(left);
+  });
+
+  it('rest the tracker once on a raw network drop in Linear, without backing off projects', async () => {
+    const both = [placeOf('linear', 'Checkout'), placeOf('linear', 'Handbook')];
+    await connect('linear', 'a key');
+    dropped = isWhole;
+    requests();
+    expect(await whole(...both)).toEqual([undefined, undefined]);
+    expect(wholeReads()).toHaveLength(1);
+    dropped = null;
+    await readAgain(2);
+    expect(service.whole(both).size).toBe(2);
+  });
+
+  it.each([['returns trashed', false], ['rejects trashed in select', true]])('exclude deleted Linear issues with a browser sign-in when Linear %s, even across several trash pages', async (_, rejectTrashed) => {
+    const checkout = placeOf('linear', 'Checkout');
+    await connect('linear', 'a browser sign-in', [
+      ...tasks(),
+      fakeIssue(7, { project: 'Checkout', ...done('13'), trashed: true }),
+      fakeIssue(8, { project: 'Checkout', ...done('14') }),
+      fakeIssue(9, { project: 'Checkout', ...done('15') }),
+      fakeIssue(10, { project: 'Checkout', ...done('16') }),
+    ]);
+    if (rejectTrashed) {
+      company.odd.toolAnswer = (_tool, args) => (JSON.stringify(args.select ?? {}).includes('"trashed"')
+        ? { result: { isError: true, content: [{ type: 'text', text: 'Unknown field trashed' }] } } : undefined);
+    }
+    company.odd.pageOf = 2;
+    const [all] = await whole(checkout);
+    expect(Object.keys(all!)).toEqual(['WEB-1', 'WEB-2', 'WEB-3', 'WEB-4', 'WEB-8', 'WEB-9', 'WEB-10']);
+
+    // Delete 3 issues at once (more than one page of trash) and verify none come back through moved().
+    const deleted = new Set(['WEB-8', 'WEB-9', 'WEB-10']);
+    company.issues = company.issues.map((one) => (deleted.has(one.key) ? { ...one, trashed: true, updated: new Date(clock + MINUTE).toISOString() } : one));
+    await readAgain();
+    expect(Object.keys(byKey(service.whole([checkout]).get(checkout))!)).toEqual(['WEB-1', 'WEB-2', 'WEB-3', 'WEB-4']);
+  });
+
+  it('still read whole Plane projects with a browser sign-in when the workspace moves during moved()', async () => {
+    const [checkout, handbook] = [placeOf('plane', 'Checkout'), placeOf('plane', 'Handbook')];
+    await connect('plane', 'a browser sign-in', [
+      ...tasks(),
+      fakeIssue(7, { project: 'Checkout', updated: '2026-12-24T12:04:00.000Z' }),
+      fakeIssue(8, { project: 'Checkout', updated: '2026-12-24T12:05:00.000Z' }),
+      fakeIssue(9, { project: 'Checkout', updated: '2026-12-24T12:06:00.000Z' }),
+    ]);
+    await whole(checkout);
+    // Force moved(since) to page, and add a new item right before page 2 of every try so total_count changes twice.
+    company.odd.pageOf = 2;
+    let added = 100;
+    company.odd.wait = async (part, tool) => {
+      const prev = company.calls.at(-1)?.args;
+      if (part === 'tools' && tool === 'workitem' && prev?.action === 'list' && prev?.order_by === '-updated_at'
+        && !prev?.project_id && !prev?.pql && !prev?.cursor && prev?.per_page !== 1) {
+        company.issues.push(fakeIssue(++added, { project: 'Other', updated: new Date(clock + added * 1_000).toISOString() }));
+      }
+    };
+    company.issues = company.issues.map((one) => (['WEB-1', 'WEB-2', 'WEB-7', 'WEB-8', 'WEB-9'].includes(one.key)
+      ? { ...one, updated: new Date(clock + MINUTE).toISOString() } : one));
+    warnings.length = 0;
+    const [first, second] = await whole(checkout, handbook);
+    expect(added).toBeGreaterThanOrEqual(102);
+    expect(warnings).toEqual([]);
+    expect(Object.keys(first!)).toEqual(['WEB-1', 'WEB-2', 'WEB-3', 'WEB-4', 'WEB-7', 'WEB-8', 'WEB-9']);
+    expect(Object.keys(second!)).toEqual(['WEB-5', 'WEB-6']);
   });
 
   it('are not known with the older tools of Linear, nor with those that do not say what a task is a step of', async () => {
