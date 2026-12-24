@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Setup Map Of T3 Machines
-The server SHALL list, at `GET /api/environments/setup-map`, this device, every paired machine, every machine a paired T3 links to, and every T3 server the last tailnet scan found, once per T3 environment ID. Before this device is connected, the machines its T3 links to SHALL come from T3's own `t3 environment list`, read in the background without a session. The map SHALL answer at once and SHALL say that it is still looking until T3 has given that list. A list that runs out of time or fails on the way SHALL be read again and SHALL NOT end the looking. Only a T3 that cannot be asked this way SHALL end it: no command here, another profile, or a version that does not know the command. The map SHALL then list the other machines and raise no error. Once this device is connected, its T3 SHALL name the links over its interface, and the map SHALL say that it is still looking until T3 has answered there, whatever its command said before. While T3 does not answer there, the list of the command SHALL stand in. Each entry SHALL carry its routes with a kind read from its address, whether it is paired, how it was found, and its state from `machine-connections`. The server SHALL NOT read T3's connection catalog, touch the system keychain, or carry a T3 client ID.
+The server SHALL list, at `GET /api/environments/setup-map`, this device, every paired machine, every machine a paired T3 links to, and every T3 server the last tailnet scan found, once per T3 environment ID. Before this device is connected, the machines its T3 links to SHALL come from T3's own `t3 environment list`, read in the background without a session. The map SHALL answer at once and SHALL say that it is still looking until T3 has given that list. A list that runs out of time or fails on the way SHALL be read again and SHALL NOT end the looking. Only a T3 that cannot be asked this way SHALL end it: no command here, another profile, or a version that does not know the command. The map SHALL then list the other machines and raise no error. Each time this device connects, its T3 SHALL name the links over its interface, and the map SHALL say that it is still looking until T3 has answered there, whatever was known before. While T3 does not answer there, a list its command was asked for since then SHALL stand in. After a refusal there, the command alone SHALL decide. Each entry SHALL carry its routes with a kind read from its address, whether it is paired, how it was found, and its state from `machine-connections`. The server SHALL NOT read T3's connection catalog, touch the system keychain, or carry a T3 client ID.
 
 #### Scenario: Linked machine with a Tailscale address
 - **WHEN** this device's T3 links to a machine whose address is on a `*.ts.net` host
@@ -20,8 +20,8 @@ The server SHALL list, at `GET /api/environments/setup-map`, this device, every 
 - **THEN** the map still says that it is looking, setup does not go on by itself, and T3 is asked again
 
 #### Scenario: T3 opened late
-- **WHEN** T3 is closed when step 2 opens, and the user opens it, links it to another machine or not, and connects this device at once
-- **THEN** the map says that it is looking until T3 has named its links, and setup does not go on without a machine T3 links to
+- **WHEN** T3 is closed when step 2 opens, whether this device was connected before or not, and the user opens it, links it to another machine and presses the main button at once
+- **THEN** the map says that it is looking until T3 has named its links, and setup does not go on before the new machine is on the list
 
 #### Scenario: T3 from before it linked machines
 - **WHEN** T3's command does not know `environment list`

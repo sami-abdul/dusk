@@ -14,7 +14,7 @@ import { LinkAsker } from '../t3-host/pair-client.js';
 import { ROUTE_BOUNDS, RouteManager } from '../t3-host/route-manager.js';
 import { offline, RpcClient } from '../t3-host/rpc-client.js';
 import { EnvironmentStore } from '../t3-host/store.js';
-import type { AuthSession, Environment, Route, RouteKind } from '../t3-host/types.js';
+import { HostError, type AuthSession, type Environment, type Route, type RouteKind } from '../t3-host/types.js';
 import type { InboxCard } from '../types.js';
 import { date, installCommand, networks, row, standInT3, WORKING_READER, type Link, type StandIn } from './stand-in-t3.js';
 
@@ -294,21 +294,29 @@ describe('One press connects a machine', () => {
     }), PATIENT);
   });
 
-  it('keeps looking while T3 does not answer for its links, until its command lists them', async () => {
+  it('keeps looking while T3 does not answer for its links, until its command lists them anew', async () => {
     const d = await desk();
-    await d.link('studio', [TAILSCALE]);
     const command = readFileSync(d.cli, 'utf8');
     const lists = vi.spyOn(t3Links, 'listT3Links');
     vi.spyOn(RpcClient.prototype, 'peerLinks').mockRejectedValue(offline());
-    // The command connects this device, does not get as far as the list, and is gone after that.
-    writeFileSync(d.cli, command.replace("'environment list --json')", '$& exit 1;'), { mode: 0o755 });
+    d.runs(1024);
     const dusk = await d.open();
+    await vi.waitFor(async () => expect(await dusk.map()).toMatchObject({ looking: false, machines: [{ environmentId: 'laptop' }] }), PATIENT);
+
+    // T3 is open now and links to a machine. The command connects this device, and does not get as far as the list.
+    await d.link('studio', [TAILSCALE]);
+    writeFileSync(d.cli, command.replace("'environment list --json')", '$& exit 1;'), { mode: 0o755 });
+    d.runs();
     await dusk.press('laptop');
     await dusk.until('laptop', 'connected');
+    await vi.waitFor(() => expect(lists.mock.settledResults.at(-1)?.type).toBe('rejected'), PATIENT);
+    expect(await dusk.map()).toMatchObject({ looking: true, machines: [{ environmentId: 'laptop' }] });
+
+    // After that it is gone.
     rmSync(d.cli);
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 31_000 });
     await vi.waitFor(async () => {
-      expect(await dusk.map()).toMatchObject({ looking: true, machines: [{ environmentId: 'laptop' }] });
+      expect((await dusk.map()).looking).toBe(true);
       expect(lists.mock.settledResults.at(-1)).toMatchObject({ type: 'fulfilled', value: null });
     }, PATIENT);
     expect((await dusk.map()).looking).toBe(true);
@@ -318,6 +326,42 @@ describe('One press connects a machine', () => {
     await vi.waitFor(async () => expect(await dusk.map()).toMatchObject({
       looking: false, machines: [{ environmentId: 'laptop' }, { environmentId: 'studio' }],
     }), PATIENT);
+  });
+
+  it('asks T3 again for its links after it was away, and waits for that answer', async () => {
+    const d = await desk();
+    const dusk = await d.open();
+    await dusk.press('laptop');
+    await vi.waitFor(async () => expect(await dusk.map()).toMatchObject({
+      looking: false, machines: [{ environmentId: 'laptop', connection: { state: 'connected' } }],
+    }), PATIENT);
+    await d.link('studio', [TAILSCALE]);
+    const answered = held();
+    d.laptop.state.linksGate = answered.until;
+    d.laptop.drop();
+    await vi.waitFor(async () => expect(await dusk.map()).toMatchObject({
+      looking: true, machines: [{ environmentId: 'laptop', connection: { state: 'connected' } }],
+    }), PATIENT);
+    answered.settle();
+    const both = { looking: false, machines: [{ environmentId: 'laptop' }, { environmentId: 'studio' }] };
+    await vi.waitFor(async () => expect(await dusk.map()).toMatchObject(both), PATIENT);
+
+    // Once it said so, a later question that it does not answer takes nothing back.
+    const asked = vi.spyOn(RpcClient.prototype, 'peerLinks').mockRejectedValue(offline());
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 11_000 });
+    await dusk.map();
+    await vi.waitFor(() => expect(asked.mock.settledResults.at(-1)?.type).toBe('rejected'), PATIENT);
+    expect(await dusk.map()).toMatchObject(both);
+  });
+
+  it('stops looking when T3 refuses to name its links and its command cannot list them', async () => {
+    const d = await desk();
+    vi.spyOn(RpcClient.prototype, 'peerLinks').mockRejectedValue(new HostError('T3 refused the request.', 502));
+    vi.spyOn(t3Links, 'listT3Links').mockResolvedValue(null);
+    const dusk = await d.open();
+    await dusk.press('laptop');
+    await dusk.until('laptop', 'connected');
+    await vi.waitFor(async () => expect((await dusk.map()).looking).toBe(false), PATIENT);
   });
 
   it('stops looking on a T3 from before it linked machines, whose command does not know the words', async () => {

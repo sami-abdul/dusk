@@ -763,10 +763,17 @@ describe('the list of machines', () => {
     await mount(() => { shown = useMachines(true, api); return null; });
     await settle();
     expect(shown.tailscale).toBe(true);
+    // Tailscale goes off while a look runs. The button that says so goes with the look.
+    let found!: (map: SetupMap) => void;
+    api.scanTailnet = () => new Promise((resolve) => { found = resolve; });
+    await act(async () => shown.scan());
     state.map = { ...state.map, tailscale: false };
     await act(async () => shown.reload());
     await settle();
-    expect(shown.tailscale).toBe(false);
+    expect(shown).toMatchObject({ tailscale: true, scanning: true });
+    await act(async () => found(state.map));
+    await settle();
+    expect(shown).toMatchObject({ tailscale: false, scanning: false });
   });
 });
 

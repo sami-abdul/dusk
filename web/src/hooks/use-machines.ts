@@ -22,7 +22,7 @@ export interface Machines {
   machines: readonly SetupMapMachine[] | null;
   /** T3 is still being asked which machines it links to. */
   looking: boolean;
-  /** Tailscale is on where this app runs, so `scan` can find more. */
+  /** Tailscale is on where this app runs, so `scan` can find more, or that look is running. */
   tailscale: boolean;
   /** The server is there, and did not say how the machines stand when it was last asked. */
   lost: boolean;
@@ -135,5 +135,5 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   const machines = useMemo(() => (map && pressed.length
     ? map.machines.map((m) => (pressed.includes(m.environmentId) ? { ...m, connection: connecting } : m))
     : map?.machines ?? null), [map, pressed]);
-  return { machines, looking: map?.looking ?? false, tailscale: map?.tailscale ?? false, lost, note, scanning, connect, scan, reload, pair };
+  return { machines, looking: map?.looking ?? false, tailscale: scanning || (map?.tailscale ?? false), lost, note, scanning, connect, scan, reload, pair };
 }

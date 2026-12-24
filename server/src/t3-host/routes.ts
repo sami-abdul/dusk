@@ -158,6 +158,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
 
   /** The machines this device's T3 links to, as its `t3` command listed them. Null until it has. */
   let listed: Linked[] | null = null;
+  /** When the command was asked for that list. */
+  let listedAt = -Infinity;
   let listing: Promise<void> | undefined;
   /** When the command may run again. */
   let nextList = -Infinity;
@@ -197,10 +199,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (listing || Date.now() < nextList || adapter?.host.enabled === false || (streamed?.read && streamed.detailed)) return;
     let pause = LIST_MS;
     nextList = Infinity;
+    const askedAt = Date.now();
     listing = listT3Links(config, closing.signal).then((entries) => {
       cannotList = !entries;
       if (!entries || closing.signal.aborted) return;
       listed = readPeerLinks(entries).flatMap((link) => readLinked(link, config.allowInsecureLan) ?? []);
+      listedAt = askedAt;
       shareLinks();
       publish(config.t3EnvironmentId);
     }).catch(() => { pause = LINKS_MS; }).finally(() => {
@@ -212,15 +216,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
 
   /**
    * Whether machines may still come to the list. Once this device is connected, its T3 names its links
-   * itself. What the command said until then may be from while T3 was closed, or from before the person
-   * linked a machine, so it stands in only when T3 does not answer.
+   * itself. What was known until then may be from while T3 was closed, or from before the person linked
+   * a machine.
    */
   function looking(): boolean {
     const adapter = localAdapter();
     if (adapter && !adapter.host.enabled) return false;
-    const awaited = adapter?.linksAwaited;
-    if (awaited === 'first') return true;
-    return !listed && !adapter?.linked().read && (awaited === 'again' || !cannotList);
+    return Boolean(adapter?.linksAwaited(listedAt)) || (!listed && !adapter?.linked().read && !cannotList);
   }
 
   const connector = new Connector({

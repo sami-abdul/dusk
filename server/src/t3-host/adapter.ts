@@ -177,8 +177,8 @@ export class T3HostAdapter {
   /** T3 gave addresses with its links, not names alone. */
   private linksDetailed = false;
   private linksRead = false;
-  /** T3 did not answer when it was last asked for them. */
-  private linksFailed = false;
+  /** What T3 owes about them on this connection: its `first` answer, or one `again` after it did not answer in time. */
+  private linksOwed: 'first' | 'again' | null = 'first';
   private linksAt = 0;
   /** Counts changes to what the server advertises, so an answer to an older question is dropped. */
   private linksGeneration = 0;
@@ -213,6 +213,7 @@ export class T3HostAdapter {
     const supported = info.capabilities?.peerLinks === true;
     if (supported === this.peerLinks) return;
     this.peerLinks = supported;
+    this.linksOwed = 'first';
     // A read still on its way answered the server as it was: its answer no longer counts.
     this.linksGeneration++;
     if (!supported) {
@@ -234,15 +235,20 @@ export class T3HostAdapter {
     if (this.linksLoading?.generation === generation) return this.linksLoading.done;
     if (!force && Date.now() - this.linksAt < everyMs) return Promise.resolve();
     this.linksAt = Date.now();
+    const outdated = () => client !== this.client || this.stopped || generation !== this.linksGeneration || !this.peerLinks;
     const done: Promise<void> = client.peerLinks(() => this.peerLinks).then((links) => {
-      if (client !== this.client || this.stopped || generation !== this.linksGeneration || !this.peerLinks) return;
+      if (outdated()) return;
       this.links = links.flatMap((link) => readLinked(link, this.config.allowInsecureLan) ?? []);
       // Names alone say nothing about where the machines are, unless there are none.
       this.linksDetailed = !links.length || links.some((link) => link.status !== 'unknown');
       this.linksRead = true;
-      this.linksFailed = false;
+      this.linksOwed = null;
       this.event();
-    }, () => { this.linksFailed = true; }).finally(() => {
+    }, (error) => {
+      if (outdated() || !this.linksOwed) return;
+      // A T3 that refuses, or answers in a way not known here, will do so again. It owes nothing more.
+      this.linksOwed = error instanceof HostError && error.status === 503 ? 'again' : null;
+    }).finally(() => {
       if (this.linksLoading?.done === done) this.linksLoading = undefined;
     });
     this.linksLoading = { generation, done };
@@ -487,10 +493,13 @@ export class T3HostAdapter {
       : { links: [], detailed: false, read: false };
   }
 
-  /** This machine's T3 is there to say what it links to and has not said it: at the `first` question, or `again` after one it did not answer. */
-  get linksAwaited(): 'first' | 'again' | null {
-    if (this.linksRead || !this.peerLinks || !this.connected) return null;
-    return this.linksFailed ? 'again' : 'first';
+  /**
+   * Whether this machine's T3 has yet to say, on this connection, what it links to. While it does not answer,
+   * what its command listed stands in, when that was asked at `listedAt` and not before the connection.
+   */
+  linksAwaited(listedAt: number): boolean {
+    return this.peerLinks && this.connected
+      && (this.linksOwed === 'first' || (this.linksOwed === 'again' && listedAt < this.lastConnectedAt));
   }
 
   /** The stored environment and its status, with nothing secret. Its state and its links are added to it. */
@@ -591,6 +600,8 @@ export class T3HostAdapter {
           route.health = 'healthy';
           route.lastSuccessAt = new Date().toISOString();
           this.manager.select();
+          // The person may have linked a machine while T3 was away.
+          this.linksOwed = 'first';
           void this.refreshLinks(true);
           void this.readConnectAddress();
           void this.learn();
