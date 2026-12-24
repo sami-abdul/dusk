@@ -1,7 +1,7 @@
 import { TRACKER_SCOPES, type TrackerScope } from '../../collectors/tracker-ownership.js';
 import type { ThreadOrigin } from '../../config.js';
 import { listContexts } from '../../contexts/service.js';
-import type { MachineWork, WorkRepository, WorkThread } from '../../t3-host/work-list.js';
+import type { MachineWork, WorkProject, WorkRepository, WorkThread } from '../../t3-host/work-list.js';
 import type { Tracker, TrackerIssue, TrackerPullRequest, WorkPlaceKind, WorkspaceDefinition } from '../../types.js';
 import type { SourceWorkstream } from '../sources.js';
 import { Groups } from './groups.js';
@@ -133,6 +133,9 @@ const DONE = new Set(['completed', 'cancelled']);
 const timeOf = (at: string | null | undefined) => (at ? Date.parse(at) || 0 : 0);
 const pullId = (url: string) => url.trim().toLowerCase().replace(/[/?#]+$/, '');
 export const repositoryId = (key: string) => `repository:${key.toLowerCase()}`;
+/** The place of a T3 project: its repository, or the project itself. */
+export const projectPlace = (environmentId: string, { id, repository }: Pick<WorkProject, 'id' | 'repository'>) =>
+  (repository ? repositoryId(repository.key) : `t3_project:${environmentId}:${id}`);
 const letters = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 /** Whether a text is the person's name or account, however it is written. */
 export const isMe = (text: string, { logins, names }: WorkFacts['me']) => [...logins, ...names].some((one) => letters(one) === letters(text));
@@ -324,7 +327,7 @@ class Gathering {
   private homesOf({ environmentId, projects }: MachineWork): Map<string, string> {
     return new Map(projects.map((project) => {
       const at = project.repository ? this.repository(project.repository)
-        : this.place(`t3_project:${environmentId}:${project.id}`, () => ({ kind: 't3_project', name: project.title }));
+        : this.place(projectPlace(environmentId, project), () => ({ kind: 't3_project', name: project.title }));
       if (project.named && project.title) at.given.add(project.title);
       return [project.id, at.id];
     }));

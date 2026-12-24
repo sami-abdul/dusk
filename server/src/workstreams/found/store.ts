@@ -1,18 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import { ContextStore } from '../../contexts/store.js';
 import type { Store } from '../../db.js';
+import type { WorkstreamsFinding } from '../../types.js';
+import type { KeptWorkstream } from './kept.js';
 
 /** A group that Dusk found or the person made, or the name they gave to one of the settings file. */
 export interface StoredGroup {
   id: string;
   /** The row only holds the name for a group of the settings file, which may no longer name that group. */
   configured: boolean;
-  /** The name Dusk found. Null for a group that the person made. */
+  /** What the sorting calls the group, and the name it found. Null for one that the person made. */
+  key: string | null;
   foundName: string | null;
   /** The name the person gave. It wins. */
   givenName: string | null;
   /** What the person wrote about it. */
   context: string | null;
+}
+
+export const newGroupId = () => `group_${randomUUID().slice(0, 12)}`;
+
+/** The list as it was last found, so that it is there again right after a start, with the same IDs. */
+export interface StoredList {
+  version: 1;
+  workstreams: KeptWorkstream[];
+  /** For a group that left the list, the one that all of its workstreams went to. */
+  went: Record<string, string>;
+  finding: Pick<WorkstreamsFinding, 'by' | 'plan' | 'reason' | 'note' | 'foundAt'>;
 }
 
 /** What Dusk keeps of the found workstreams. Whether a group is hidden is kept with the contexts. */
@@ -25,28 +39,65 @@ export class FoundStore {
       CREATE TABLE IF NOT EXISTS work_groups (
         id TEXT PRIMARY KEY,
         configured INTEGER NOT NULL DEFAULT 0,
+        found_key TEXT,
         found_name TEXT,
         given_name TEXT,
         context TEXT,
         created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS work_list (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        list TEXT NOT NULL,
+        saved_at TEXT NOT NULL
       )
     `);
     const columns = store.db.prepare('PRAGMA table_info(work_groups)').all() as { name: string }[];
-    if (!columns.some(({ name }) => name === 'context')) store.db.exec('ALTER TABLE work_groups ADD COLUMN context TEXT');
+    for (const added of ['context', 'found_key']) {
+      if (!columns.some(({ name }) => name === added)) store.db.exec(`ALTER TABLE work_groups ADD COLUMN ${added} TEXT`);
+    }
+  }
+
+  /** Null before anything was found, and for a list that a later version of Dusk wrote. */
+  list(): StoredList | null {
+    const row = this.store.db.prepare('SELECT list FROM work_list WHERE id = 1').get() as { list: string } | undefined;
+    try {
+      const list = JSON.parse(row?.list ?? 'null') as StoredList | null;
+      return list?.version === 1 && Array.isArray(list.workstreams) ? list : null;
+    } catch {
+      return null;
+    }
+  }
+
+  keepList(list: StoredList): void {
+    this.store.db
+      .prepare(
+        `INSERT INTO work_list (id, list, saved_at) VALUES (1, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET list = excluded.list, saved_at = excluded.saved_at`
+      )
+      .run(JSON.stringify(list), new Date().toISOString());
   }
 
   groups(): StoredGroup[] {
     const rows = this.store.db
-      .prepare('SELECT id, configured, found_name, given_name, context FROM work_groups ORDER BY created_at, id')
-      .all() as { id: string; configured: number; found_name: string | null; given_name: string | null; context: string | null }[];
+      .prepare('SELECT id, configured, found_key, found_name, given_name, context FROM work_groups ORDER BY created_at, id')
+      .all() as { id: string; configured: number; found_key: string | null; found_name: string | null; given_name: string | null; context: string | null }[];
     return rows.map((row) => ({
-      id: row.id, configured: row.configured === 1, foundName: row.found_name, givenName: row.given_name, context: row.context,
+      id: row.id, configured: row.configured === 1, key: row.found_key, foundName: row.found_name, givenName: row.given_name, context: row.context,
     }));
+  }
+
+  /** Keeps groups that a look found, with the names it has for them now. */
+  keepGroups(groups: readonly { id: string; key: string; name: string }[]): void {
+    const keep = this.store.db.prepare(
+      `INSERT INTO work_groups (id, found_key, found_name, created_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET found_key = excluded.found_key, found_name = excluded.found_name`
+    );
+    for (const { id, key, name } of groups) keep.run(id, key, name, new Date().toISOString());
   }
 
   /** Adds a group that the person made. */
   makeGroup(name: string): string {
-    const id = `group_${randomUUID().slice(0, 12)}`;
+    const id = newGroupId();
     this.nameGroup(id, name, false);
     return id;
   }
