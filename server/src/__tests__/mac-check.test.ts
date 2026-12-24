@@ -170,6 +170,20 @@ describe('the parts of the Mac check', () => {
     fs.rmSync(folder, { recursive: true });
   });
 
+  it('go on when a program they ask goes away at that moment', () => {
+    // On a Mac, Node.js 24 before 24.23 ends with an error then. The first two lines answer as macOS does.
+    const script = `
+      const { TCP } = process.binding('tcp_wrap');
+      TCP.prototype.setTypeOfService = () => -os.constants.errno.EINVAL;
+      await import(${JSON.stringify(new URL('../../../scripts/mac-check/lib/steady-fetch.mjs', import.meta.url).href)});
+      const server = http.createServer((_, response) => response.end('It goes on.')).listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      process.stdout.write(await (await fetch('http://127.0.0.1:' + server.address().port)).text());
+      server.close();`;
+    const imports = "import { once } from 'node:events'; import http from 'node:http'; import os from 'node:os';";
+    expect(execFileSync(process.execPath, ['--input-type=module', '-e', imports + script], { encoding: 'utf8' })).toBe('It goes on.');
+  });
+
   it('leave two of the five Macs free when a change on main starts them', () => {
     const planned = execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), '', ''], { encoding: 'utf8', env: { GITHUB_EVENT_NAME: 'push' } });
     expect(JSON.parse(/^machines=(.*)$/m.exec(planned)![1])).toHaveLength(3);

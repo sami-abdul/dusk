@@ -14,6 +14,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
+import '../mac-check/lib/steady-fetch.mjs';
 
 const [results] = process.argv.slice(2);
 if (process.env.GITHUB_ACTIONS !== 'true' || !results) {
