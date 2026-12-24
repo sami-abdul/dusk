@@ -29,6 +29,10 @@ A copy made from an archive SHALL say which version it is. It SHALL tell the fil
 - **WHEN** a person edits a file of the unpacked folder, installs it and updates it later
 - **THEN** the install says that the version has changes of the person's own, and the update names that file and stops
 
+#### Scenario: A file was deleted before the install
+- **WHEN** a person deletes a file of the unpacked folder, installs it and updates it later
+- **THEN** the update brings the file back, and no command says that something was changed
+
 #### Scenario: A folder that was copied without the times of its files
 - **WHEN** a person copies the unpacked folder with a tool that sets new times, and installs the copy
 - **THEN** the install says the version alone, and an update names exactly the files that differ from the original

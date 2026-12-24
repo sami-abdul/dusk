@@ -309,6 +309,15 @@ describe('Removing', () => {
     expect(mine('rev-parse', 'HEAD')).toBe(commit);
   });
 
+  it('takes the empty folders along that the update command of an older version left', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes');
+    for (const name of ['.claude/skills/old', '.github/old', 'openspec/changes/old/specs', 'scripts/old']) fs.mkdirSync(path.join(folder, name), { recursive: true });
+    expect(await product.works(folder, 'remove', '--yes', '--keep-nothing')).not.toContain('did not come with Small');
+    expect(fs.existsSync(folder)).toBe(false);
+  });
+
   it('keeps an inbox that is only in backups, and settings that another copy uses', async (t) => {
     const product = await begin(t, 'Linux');
     const folder = product.get('archive');

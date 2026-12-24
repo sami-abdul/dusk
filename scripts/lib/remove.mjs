@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { changedInArchive, copyFiles, followedFiles, isCheckout, MADE, onlyHere, PARTS, removeEmpty, removeFiles } from './code.mjs';
+import { changedInArchive, copyFiles, followedFiles, isCheckout, MADE, onlyHere, PARTS, removeAllEmpty, removeEmpty, removeFiles } from './code.mjs';
 import { holdsInbox, isCopy, keepCopy, sizeOf, stamp } from './copies.mjs';
 import { rightsProblem, roomProblem } from './make.mjs';
 import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
@@ -58,6 +58,8 @@ function deleteFrom(p, code) {
   for (const at of [p.versions, `${p.data}.restoring`, `${p.data}.restoring.part`, ...MADE.map((name) => path.join(p.root, name))]) drop(at, true);
   if (code.stays) return;
   removeFiles(p.root, code.came, drop);
+  // The update command of an older version left the folders of what it deleted, also of three parts that are no more.
+  for (const name of ['.agents', '.claude', '.github', ...PARTS]) removeAllEmpty(path.join(p.root, name));
   if (code.git) drop(path.join(p.root, '.git'), true);
   if (!removeEmpty(p.root) && !namesIn(p.root).length) drop(p.root, true);
 }
