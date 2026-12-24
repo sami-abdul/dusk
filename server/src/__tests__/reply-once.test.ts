@@ -53,6 +53,8 @@ async function fakeT3(id: string, ask: string) {
     /** How many of the newest messages a read holds. */
     window: 40,
     title: 'Header colour', updatedAt: at(0),
+    /** What the session may do, as the code it was paired with allows. */
+    scopes: ['orchestration:read', 'orchestration:operate'],
   };
   const say = (role: Said['role'], text: string, messageId: string = randomUUID()) => {
     const now = at(++minute);
@@ -79,7 +81,7 @@ async function fakeT3(id: string, ask: string) {
       return respond({ environmentId: id, label: id, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2 });
     }
     if (req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
-    if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] });
+    if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: state.scopes });
     if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() + 60_000).toISOString() });
     respond({}, 404);
   });
@@ -132,7 +134,7 @@ async function fakeT3(id: string, ask: string) {
   cleanup.push(async () => { sockets.close(); await stop(); });
   return {
     id, askId, state, stop, start: () => listen(port), finish: () => finish(), origin: 'http://127.0.0.1:' + port,
-    session: { token, scopes: ['orchestration:read', 'orchestration:operate'], expiresAt: Date.now() + 3_600_000 },
+    session: { token, scopes: state.scopes, expiresAt: Date.now() + 3_600_000 },
     /** The agent writes, and the thread list says that the thread changed. */
     agent(text: string) { const messageId = say('assistant', text); update(); return messageId; },
     /** What the person's messages say, after the one that started the thread. */
@@ -168,6 +170,7 @@ function pair(t3: FakeT3, dbPath: string, { history = false, scopes = t3.session
     routes: [{ kind: 'local', origin: t3.origin, latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
   };
   new EnvironmentStore(seed.db, dbPath).pair(machine, 'local', { ...t3.session, scopes });
+  t3.state.scopes = scopes;
   seed.close();
 }
 

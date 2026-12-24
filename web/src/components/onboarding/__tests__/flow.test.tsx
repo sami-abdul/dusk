@@ -10,7 +10,7 @@ import { ConnectorsStep } from '../ConnectorsStep';
 import { ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
 import { PLAN_SEEN_MS } from '../flow-state';
-import { CONNECTING_GAVE_UP, CONNECTING_RESCAN_FOR_MS, CONNECTING_RESCAN_MS, OnboardingFlow, SAVE_DELAY_MS, UNPAIRED_NOTE } from '../OnboardingFlow';
+import { CONNECTING_GAVE_UP, CONNECTING_RESCAN_FOR_MS, CONNECTING_RESCAN_MS, OnboardingFlow, SAVE_DELAY_MS } from '../OnboardingFlow';
 import { onboardingApi } from '../onboarding-api';
 import {
   defaultOnboardingPreferences,
@@ -19,13 +19,12 @@ import {
   type OnboardingStateDto,
   type OnboardingStatePatch,
 } from '../onboarding-types';
-import { useOnboardingSources } from '../live-sources';
 import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
 import { SampleInboxStep } from '../SampleInboxStep';
 import { TidyingStep } from '../TidyingStep';
 import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
 import { useOnboardingController, type OnboardingController } from '../useOnboardingController';
-import { claudePick, codexPick, scanResult, stateDto } from './fixtures';
+import { claudePick, codexPick, scanResult, setupMap, stateDto } from './fixtures';
 import { byAttr, byType, call, click, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted } from './harness';
 
 const http = vi.fn<typeof fetch>();
@@ -34,9 +33,11 @@ let win: ReturnType<typeof stubWindow>;
 type Handler = (body: Record<string, unknown> | undefined) => Response | Promise<Response>;
 
 function route(handlers: Record<string, Handler>) {
+  // Step 2 has this device connected, so it goes on, unless a test says otherwise.
+  const answers: Record<string, Handler> = { 'GET /api/environments/setup-map': () => reply(setupMap()), ...handlers };
   http.mockImplementation(async (url, init) => {
     const name = `${init?.method ?? 'GET'} ${String(url)}`;
-    const handler = handlers[name];
+    const handler = answers[name];
     if (!handler) throw new Error(`Unexpected request ${name}`);
     return handler(init?.body ? JSON.parse(String(init.body)) : undefined);
   });
@@ -97,7 +98,6 @@ describe('the setup flow', () => {
 
   const mountRun = (state: OnboardingStateDto = stateDto()) => mount(() => OnboardingFlow({
     mode: 'first-run', state, dark: false, onToggleTheme, onDone: (r) => done.push(r),
-    thisDevice: { name: 'build-host', status: 'online' },
   }));
   const tidying = (flow: Mounted) => byType(flow.view(), TidyingStep);
   /** From the first screen to the one that asks for a plan. */
@@ -126,7 +126,7 @@ describe('the setup flow', () => {
 
     await call(byType(flow.view(), SampleInboxStep).onContinue);
     expect(step(flow)).toBe(2);
-    // With this device paired, the scan starts on the connect screen and asks for raw workspaces.
+    // With this device connected, the scan starts on the connect screen and asks for raw workspaces.
     expect(sent('POST /api/onboarding/scan-preview')).toEqual([{ workspaceOverrides: [], refresh: false }]);
     await settle();
 
@@ -970,254 +970,6 @@ describe('the setup flow', () => {
     expect(done).toMatchObject([{ outcome: 'completed' }]);
   });
 
-  it('shows the map\'s choices again when the operator comes back to the connect screen', async () => {
-    const flow = await mount(() => {
-      const sources = useOnboardingSources('first-run');
-      return OnboardingFlow({
-        mode: 'first-run',
-        state: stateDto({ status: 'in_progress', currentStep: 2 }),
-        dark: false,
-        onToggleTheme,
-        onDone: (r) => done.push(r),
-        environmentSelection: sources.selection,
-        onEnvironmentsChange: sources.onEnvironmentsChange,
-      });
-    });
-    await settle();
-    const choice = { routes: { 'env-build': 'lan' as const }, excluded: ['env-lab'] };
-    await call(byType(flow.view(), ConnectT3Step).onEnvironmentsChange!, choice);
-    expect(byType(flow.view(), ConnectT3Step).selection).toEqual(choice);
-    await call(byType(flow.view(), ConnectT3Step).onContinue);
-    expect(step(flow)).toBe(3);
-    await call(byType(flow.view(), ImportPreviewStep).onBack);
-    expect(step(flow)).toBe(2);
-    expect(byType(flow.view(), ConnectT3Step).selection).toEqual(choice);
-  });
-
-  const atConnect = (extra: Partial<Parameters<typeof OnboardingFlow>[0]> = {}) =>
-    mount(() => OnboardingFlow({
-      mode: 'first-run', state: stateDto({ status: 'in_progress', currentStep: 2 }), dark: false, onToggleTheme,
-      onDone: (r) => done.push(r), thisDevice: null, ...extra,
-    }));
-
-  it('pairs this device when a first run leaves the connect screen, and goes on without it after one failure', async () => {
-    const onConnectLocal = vi.fn(async () => { throw new Error('The t3 command was not found.'); });
-    const flow = await atConnect({ onConnectLocal });
-    await settle();
-    await call(byType(flow.view(), ConnectT3Step).onContinue);
-    await settle();
-    expect(onConnectLocal).toHaveBeenCalledTimes(1);
-    expect(step(flow)).toBe(2);
-    expect(flow.markup()).toContain('<span>The t3 command was not found.</span>');
-    expect(flow.markup()).toContain('Continue without pairing');
-    // The second click of a double-click lands on the screen that is leaving, and pairs nothing.
-    const without = byType(flow.view(), ConnectT3Step).onContinue;
-    await call(without);
-    await call(without);
-    await settle();
-    expect(step(flow)).toBe(3);
-    expect(onConnectLocal).toHaveBeenCalledTimes(1);
-    // The screens after it say plainly that this device is not paired.
-    expect(flow.markup()).toContain(UNPAIRED_NOTE);
-    await call(byType(flow.view(), ImportPreviewStep).onContinue);
-    expect(step(flow)).toBe(4);
-    expect(flow.markup()).toContain(UNPAIRED_NOTE);
-  });
-
-  it('goes on without pairing when T3 is not set up, and Try again checks T3 before pairing', async () => {
-    const missing = { localT3Detected: false, hostLabel: 'build-host', t3: 'not_installed' as const };
-    let environment: ReturnType<typeof stateDto>['environment'] = missing;
-    route({
-      'GET /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress', currentStep: 2, environment }) }),
-      'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
-      'POST /api/onboarding/scan-preview': () => reply({ ok: true, preview: scanResult() }),
-    });
-    const onConnectLocal = vi.fn(async () => 'Connected build-host.');
-    const state = stateDto({ status: 'in_progress', currentStep: 2, environment: missing });
-    const flow = await atConnect({ onConnectLocal, state });
-    await settle();
-    expect(flow.markup()).toContain('Continue without pairing');
-    // Try again reads T3's state: still missing, so nothing pairs and the screen stays.
-    await call(byType(flow.view(), ConnectT3Step).onRetryConnect);
-    await settle();
-    expect(onConnectLocal).not.toHaveBeenCalled();
-    expect(step(flow)).toBe(2);
-    await call(byType(flow.view(), ConnectT3Step).onContinue);
-    await settle();
-    expect(onConnectLocal).not.toHaveBeenCalled();
-    expect(step(flow)).toBe(3);
-    expect(flow.markup()).toContain(UNPAIRED_NOTE);
-    // The newcomer opens T3, comes back and presses Try again: this time it pairs.
-    await call(byType(flow.view(), ImportPreviewStep).onBack);
-    environment = { localT3Detected: true, hostLabel: 'build-host', t3: 'ready' };
-    await call(byType(flow.view(), ConnectT3Step).onRetryConnect);
-    await settle();
-    expect(onConnectLocal).toHaveBeenCalledTimes(1);
-    expect(step(flow)).toBe(3);
-  });
-
-  it('pairs again from Try again once T3 is started, after a pairing failed', async () => {
-    const onConnectLocal = vi.fn()
-      .mockRejectedValueOnce(new Error('Start T3 on this device and try again.'))
-      .mockResolvedValueOnce('Connected build-host.');
-    const flow = await atConnect({ onConnectLocal });
-    await settle();
-    await call(byType(flow.view(), ConnectT3Step).onContinue);
-    await settle();
-    expect(step(flow)).toBe(2);
-    expect(flow.markup()).toContain('data-onb-local-retry');
-    // The operator starts T3, then presses Try again.
-    await call(byType(flow.view(), ConnectT3Step).onRetryConnect);
-    await settle();
-    expect(onConnectLocal).toHaveBeenCalledTimes(2);
-    expect(step(flow)).toBe(3);
-    expect(byType(flow.view(), ImportPreviewStep)).toBeTruthy();
-  });
-
-  it('pairs again on a later visit to the connect screen after going on without this device', async () => {
-    const onConnectLocal = vi.fn()
-      .mockRejectedValueOnce(new Error('Start T3 on this device and try again.'))
-      .mockResolvedValueOnce('Connected build-host.');
-    const flow = await atConnect({ onConnectLocal });
-    await settle();
-    await call(byType(flow.view(), ConnectT3Step).onContinue);
-    await settle();
-    await call(byType(flow.view(), ConnectT3Step).onContinue);
-    await settle();
-    expect(step(flow)).toBe(3);
-    expect(onConnectLocal).toHaveBeenCalledTimes(1);
-    await call(byType(flow.view(), ImportPreviewStep).onBack);
-    expect(step(flow)).toBe(2);
-    expect(flow.markup()).not.toContain('data-onb-local-connect');
-    expect(byType(flow.view(), ConnectT3Step).localConnect).toEqual({ status: 'idle' });
-    await press(win, 'keydown', { key: 'Enter', target: target('none') });
-    await settle();
-    expect(onConnectLocal).toHaveBeenCalledTimes(2);
-    expect(step(flow)).toBe(3);
-  });
-
-  it('pairs this device from the step dashes too, after going on without it once', async () => {
-    const onConnectLocal = vi.fn()
-      .mockRejectedValueOnce(new Error('Start T3 on this device and try again.'))
-      .mockResolvedValueOnce('Connected build-host.');
-    const flow = await atConnect({ onConnectLocal });
-    await settle();
-    await call(byType(flow.view(), ConnectT3Step).onContinue);
-    await settle();
-    await call(byType(flow.view(), ConnectT3Step).onContinue);
-    await settle();
-    expect(step(flow)).toBe(3);
-    expect(onConnectLocal).toHaveBeenCalledTimes(1);
-    // The operator starts T3, then visits the connect screen and the import screen by their dashes.
-    await click(byAttr(flow.view(), 'data-onb-dash', 2));
-    expect(step(flow)).toBe(2);
-    const reads = sent('POST /api/onboarding/scan-preview').length;
-    await click(byAttr(flow.view(), 'data-onb-dash', 3));
-    await settle();
-    expect(onConnectLocal).toHaveBeenCalledTimes(2);
-    expect(step(flow)).toBe(3);
-    // A pairing reads T3 again, so the sample read before it does not stay.
-    expect(sent('POST /api/onboarding/scan-preview').slice(reads)).toContainEqual({ workspaceOverrides: [], refresh: true });
-  });
-
-  it('stays where the operator went when a pairing finishes after they pressed Back', async () => {
-    let finish!: () => void;
-    const onConnectLocal = vi.fn(() => new Promise<string>((resolve) => { finish = () => resolve('Connected build-host.'); }));
-    const flow = await atConnect({ onConnectLocal });
-    await settle();
-    await call(byType(flow.view(), ConnectT3Step).onContinue);
-    expect(byType(flow.view(), ConnectT3Step).localConnect).toEqual({ status: 'connecting' });
-    await call(byType(flow.view(), ConnectT3Step).onBack);
-    expect(step(flow)).toBe(1);
-    await act(async () => finish());
-    await settle();
-    expect(step(flow)).toBe(1);
-    expect(onConnectLocal).toHaveBeenCalledTimes(1);
-  });
-
-  it('pairs this device on Enter too, then moves on', async () => {
-    let finish!: () => void;
-    const onConnectLocal = vi.fn(() => new Promise<string>((resolve) => { finish = () => resolve('Connected build-host.'); }));
-    const flow = await atConnect({ onConnectLocal });
-    await settle();
-    await press(win, 'keydown', { key: 'Enter', target: target('none') });
-    expect(byType(flow.view(), ConnectT3Step).localConnect).toEqual({ status: 'connecting' });
-    // A second press while it connects starts nothing more.
-    await press(win, 'keydown', { key: 'Enter', target: target('none') });
-    expect(onConnectLocal).toHaveBeenCalledTimes(1);
-    await act(async () => finish());
-    await settle();
-    expect(step(flow)).toBe(3);
-  });
-
-  it('pairs nothing when this device is already in Connections, when T3 was not found, or in a replay', async () => {
-    const onConnectLocal = vi.fn(async () => 'Connected.');
-    const listed = await atConnect({ onConnectLocal, thisDevice: { name: 'build-host', status: 'online' } });
-    await call(byType(listed.view(), ConnectT3Step).onContinue);
-    expect(step(listed)).toBe(3);
-    const missing = await atConnect({
-      onConnectLocal,
-      state: stateDto({ status: 'in_progress', currentStep: 2, environment: { localT3Detected: false, hostLabel: 'x' } }),
-    });
-    await call(byType(missing.view(), ConnectT3Step).onContinue);
-    expect(step(missing)).toBe(3);
-    // A replay starts on the first screen.
-    const replay = await atConnect({ onConnectLocal, mode: 'preview' });
-    await call(byType(replay.view(), SampleInboxStep).onContinue);
-    await call(byType(replay.view(), ConnectT3Step).onContinue);
-    expect(step(replay)).toBe(3);
-    expect(onConnectLocal).not.toHaveBeenCalled();
-  });
-
-  it('reads T3 in a first run only once something is paired, so a fresh T3 does not show the sample', async () => {
-    const scans = () => sent('POST /api/onboarding/scan-preview');
-    const onConnectLocal = vi.fn(async () => 'Connected build-host.');
-    const local = await atConnect({ onConnectLocal });
-    await settle();
-    expect(scans()).toEqual([]);
-    await call(byType(local.view(), ConnectT3Step).onContinue);
-    await settle();
-    expect(onConnectLocal).toHaveBeenCalledTimes(1);
-    expect(step(local)).toBe(3);
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: true }]);
-    expect(byType(local.view(), ImportPreviewStep).scan).toMatchObject({ status: 'ready' });
-    await unmountAll();
-    http.mockClear();
-
-    // A machine paired on the connect screen, by link or by signing in, reads T3 again.
-    const onDirectPair = vi.fn(async () => 'Paired build-box.');
-    const onSignInT3Connect = vi.fn(async () => 'Paired render-box.');
-    const paired = await atConnect({ onDirectPair, onSignInT3Connect });
-    await settle();
-    expect(scans()).toEqual([]);
-    await call(byType(paired.view(), ConnectT3Step).onDirectPair!, { kind: 'link', value: 'https://t3.example/pair#token=x' });
-    await settle();
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: true }]);
-    const session = { onPrompt: () => {}, signal: new AbortController().signal };
-    await call(byType(paired.view(), ConnectT3Step).onSignInT3Connect!, session);
-    await settle();
-    expect(onSignInT3Connect).toHaveBeenCalledWith(session);
-    expect(scans()).toHaveLength(2);
-    expect(scans()[1]).toEqual({ workspaceOverrides: [], refresh: true });
-    await unmountAll();
-    http.mockClear();
-
-    // A pairing that fails reads nothing, and going on unpaired reads T3 on the import screen.
-    const failing = await atConnect({
-      onDirectPair: vi.fn(async () => { throw new Error('That link has expired.'); }),
-      state: stateDto({ status: 'in_progress', currentStep: 2, environment: { localT3Detected: false, hostLabel: 'x' } }),
-    });
-    await settle();
-    const pair = byType(failing.view(), ConnectT3Step).onDirectPair as (request: unknown) => Promise<unknown>;
-    await expect(pair({ kind: 'link', value: 'https://t3.example/pair#token=x' })).rejects.toThrow('That link has expired.');
-    await settle();
-    expect(scans()).toEqual([]);
-    await call(byType(failing.view(), ConnectT3Step).onContinue);
-    await settle();
-    expect(step(failing)).toBe(3);
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }]);
-  });
-
   it('reads T3 again quietly while a paired machine is still sending its threads, and shows them once they arrive', async () => {
     vi.useFakeTimers();
     const waiting = scanResult({
@@ -1232,7 +984,7 @@ describe('the setup flow', () => {
     });
     const flow = await mount(() => OnboardingFlow({
       mode: 'first-run', state: stateDto({ status: 'in_progress', currentStep: 3 }), dark: false, onToggleTheme,
-      onDone: (r) => done.push(r), thisDevice: { name: 'build-host', status: 'online' },
+      onDone: (r) => done.push(r),
     }));
     await settle();
     const scans = () => sent('POST /api/onboarding/scan-preview');
@@ -1275,7 +1027,7 @@ describe('the setup flow', () => {
     });
     const flow = await mount(() => OnboardingFlow({
       mode: 'first-run', state: stateDto({ status: 'in_progress', currentStep: 3 }), dark: false, onToggleTheme,
-      onDone: (r) => done.push(r), thisDevice: { name: 'build-host', status: 'online' },
+      onDone: (r) => done.push(r),
     }));
     const scans = () => sent('POST /api/onboarding/scan-preview').length;
     const preview = () => byType(flow.view(), ImportPreviewStep);
