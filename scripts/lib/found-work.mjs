@@ -50,7 +50,7 @@ export function foundWork(nowMs = Date.now()) {
     const under = tasks.flatMap((one) => one.pullRequests);
     return {
       id, groupId, name, namedBy: 'plan', about, context: null, backSince: null, pinned: false, standing, status,
-      next: next && { text: next[0], url: next[1] ?? null }, waitsOn: [], asks: 0, askCards: [], places: [], movedAt: ago(moved), waits: [],
+      next: next && { text: next[0], url: next[1] ?? null }, waitsOn: [], asks: 0, askCards: more.asks ? ['made-up-card'] : [], places: [], movedAt: ago(moved), waits: [],
       counts: { threads: 2, tasks: tasks.length, pullRequests: under.length + pullRequests.length }, ...UNTOLD.row, ...UNTOLD.detail,
       ...more, tasks, pullRequests: [...under, ...pullRequests],
     };

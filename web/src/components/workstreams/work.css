@@ -192,6 +192,8 @@
 .work-build-says[data-bad] { color: var(--u-urgent-ink); }
 .work-build-out { position: relative; z-index: 2; grid-area: out; display: inline-flex; align-items: center; gap: 2px; height: 18px; min-height: 0; border-radius: 5px; color: var(--ink-tertiary); font-family: var(--font-mono); font-size: 11px; cursor: pointer; outline: none; }
 span.work-build-out { pointer-events: none; }
+/* Something to press, and no number of a tool */
+button.work-build-out { font-family: inherit; font-size: 12px; }
 .work-build-out::after { content: ""; position: absolute; inset: -5px -6px; }
 .work-build-out > svg { width: 13px; height: 13px; color: var(--ink-muted); }
 .work-build-out:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
@@ -225,6 +227,7 @@ span.work-build-out { pointer-events: none; }
 .work-module-far > span:last-child { min-width: 36px; text-align: right; }
 .work-module > .work-more > div > div { padding: 0 0 6px 16px; }
 .work-merged > .work-more > div > div { padding: 0; }
+.work-merged > .work-module-line .work-build-name { color: var(--ink-secondary); }
 
 .work-live { transform-box: fill-box; transform-origin: center; animation: ci-breathe 2.1s ease-in-out infinite; }
 
@@ -258,7 +261,9 @@ span.work-build-out { pointer-events: none; }
   .work-far:empty { display: none; }
   .work-far > .work-bar { flex: none; width: 96px; margin-block: 0; }
   .work-far-words, .work-far-words[data-work-no-bar] { font-size: 12.5px; line-height: 20px; }
-  .work-far-more { display: inline; }
+  /* What has no room goes to a second line, which nobody sees, so no word is cut in the middle */
+  .work-far-words { display: flex; flex-wrap: wrap; height: 20px; }
+  .work-far-more { display: block; }
   .work-name { font-size: 14.5px; }
   .work-standing-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .work-status { display: -webkit-box; color: var(--ink-secondary); font-size: 13.5px; line-height: 19px; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }

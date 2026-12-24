@@ -1,6 +1,6 @@
 import type { FoundWorkstream, WorkProgress } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { doneWords, noBarWords, progressWords } from '@/lib/workstreams-builds';
+import { noBarWords, progressParts, progressWords } from '@/lib/workstreams-builds';
 
 /**
  * How far something is. What is done is solid, what waits for a review is striped and what is in progress is pale, so it
@@ -18,11 +18,11 @@ export function WorkBar({ progress: { all, done, review, moving }, className }: 
 /** How far a workstream is, in its row. Where nobody can say, the row says what is known in the place of the bar. */
 export function RowProgress({ row }: { row: FoundWorkstream }) {
   if (row.progress && row.progress.all > 0) {
-    const all = progressWords(row.progress);
+    const [done, ...more] = progressParts(row.progress);
     return (
-      <div className="work-far" title={all}>
+      <div className="work-far" title={progressWords(row.progress)}>
         <WorkBar progress={row.progress} />
-        <span className="work-far-words">{doneWords(row.progress)}<span className="work-far-more">{all.slice(doneWords(row.progress).length)}</span></span>
+        <span className="work-far-words">{done}{more.map((part) => <span key={part} className="work-far-more">, {part}</span>)}</span>
       </div>
     );
   }

@@ -14,11 +14,10 @@ import { counted, TOOL_NAMES } from './workstreams-words';
 
 // ---- How far it is ----
 
-/** "7 of 12 done" */
-export const doneWords = ({ all, done }: WorkProgress) => `${done} of ${all} done`;
-/** "7 of 12 done, 2 in review, 1 in progress" */
-export const progressWords = (progress: WorkProgress) =>
-  [doneWords(progress), progress.review > 0 && `${progress.review} in review`, progress.moving > 0 && `${progress.moving} in progress`].filter(Boolean).join(', ');
+/** What a bar says in words, what counts most first: "7 of 12 done", "2 in review", "1 in progress". */
+export const progressParts = ({ all, done, review, moving }: WorkProgress) =>
+  [`${done} of ${all} done`, review > 0 && `${review} in review`, moving > 0 && `${moving} in progress`].filter((part) => part !== false);
+export const progressWords = (progress: WorkProgress) => progressParts(progress).join(', ');
 
 const openIn = ({ landed, ...open }: WorkBuildCounts) => Object.values(open).reduce((sum, n) => sum + n, 0);
 const trackerOf = ({ places }: Pick<FoundWorkstream, 'places'>) => places.find(({ kind }) => kind === 'linear' || kind === 'plane')?.kind as 'linear' | 'plane' | undefined;

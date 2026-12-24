@@ -1,6 +1,5 @@
 import { useRef, type ReactNode } from 'react';
 import { ArrowUpRight, Bot, Check, ChevronRight, CircleDashed, CircleX, MessageSquare, SquareTerminal, type LucideIcon } from 'lucide-react';
-import { Button } from '@/components/comms/controls';
 import type { RegisterLine } from '@/components/side-panel';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { safeHttpUrl } from '@/lib/api';
@@ -170,15 +169,18 @@ export function BuildLine({ build, index, register, open, onToggle, nowMs, task,
 const FEW_MERGED = 5;
 
 /** The merged ones, folded: they are what a person asks for and never what comes first. */
-export function MergedLines({ builds, open, onToggle, nowMs, words = 'merged', children }: {
-  builds: readonly WorkBuild[]; open: boolean; onToggle: () => void; nowMs: number; words?: string; children: (build: WorkBuild) => ReactNode;
+export function MergedLines({ builds, index, register, open, onToggle, words = 'merged', children }: {
+  builds: readonly WorkBuild[]; index: number; register: RegisterLine; open: boolean; onToggle: () => void; words?: string; children: (build: WorkBuild) => ReactNode;
 }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useRegisterFluidHoverItem(register, index, ref);
   if (builds.length === 0) return null;
   return (
     <div className="work-merged" data-work-open={open ? '' : undefined}>
-      <Button type="button" variant="ghost" aria-expanded={open} data-work-merged={builds.length} leadingIcon={ChevronRight} className="[&_svg]:transition-transform aria-expanded:[&_svg]:rotate-90" onClick={onToggle}>
-        {`${builds.length} ${words}`}
-      </Button>
+      <div ref={ref} className="work-module-line">
+        <ChevronRight className="work-module-chevron" strokeWidth={1.8} aria-hidden />
+        <button type="button" className="work-build-name" aria-expanded={open} data-work-merged={builds.length} onClick={onToggle}>{`${builds.length} ${words}`}</button>
+      </div>
       <Fold open={open}><FirstFew of={builds} few={FEW_MERGED}>{(shown) => shown.map(children)}</FirstFew></Fold>
     </div>
   );
@@ -190,15 +192,14 @@ export interface ModuleRowProps {
   register: RegisterLine;
   open: boolean;
   onToggle: () => void;
-  mergedOpen: boolean;
-  onMerged: () => void;
-  nowMs: number;
+  /** The line that unfolds what was merged in it. */
+  merged: { index: number; open: boolean; onToggle: () => void };
   /** Draws one of its builds. */
   children: (build: WorkBuild) => ReactNode;
 }
 
 /** A part of the workstream: how far it is, and unfolded everything that is built in it. */
-export function ModuleRow({ line: { id, name, progress, stages, builds, tasks }, index, register, open, onToggle, mergedOpen, onMerged, nowMs, children }: ModuleRowProps) {
+export function ModuleRow({ line: { id, name, progress, stages, builds, tasks }, index, register, open, onToggle, merged, children }: ModuleRowProps) {
   const ref = useRef<HTMLDivElement>(null);
   useRegisterFluidHoverItem(register, index, ref);
   const going = builds.filter((build) => build.stage !== 'landed');
@@ -220,7 +221,7 @@ export function ModuleRow({ line: { id, name, progress, stages, builds, tasks },
         {tasks.map((task) => {
           return <WorkLine key={task.id} data-work-begun="no" mark={<TaskMark {...task} />} title={task.title} says={task.stateName} out={{ label: task.issueKey, href: safeHttpUrl(task.url) ?? null }} index={0} register={NOTHING} />;
         })}
-        <MergedLines builds={builds.filter((build) => build.stage === 'landed')} open={mergedOpen} onToggle={onMerged} nowMs={nowMs}>{children}</MergedLines>
+        <MergedLines builds={builds.filter((build) => build.stage === 'landed')} register={register} {...merged}>{children}</MergedLines>
       </Fold>
     </div>
   );

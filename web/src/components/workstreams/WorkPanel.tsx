@@ -247,9 +247,7 @@ export function WorkPanel({
                 register={hover.registerItem}
                 open={opened.has(part.id)}
                 onToggle={() => toggle(part.id)}
-                mergedOpen={opened.has(`merged:${part.id}`)}
-                onMerged={() => toggle(`merged:${part.id}`)}
-                nowMs={nowMs}
+                merged={{ index: index++, open: opened.has(`merged:${part.id}`), onToggle: () => toggle(`merged:${part.id}`) }}
               >
                 {(one) => build(one, part.id)}
               </ModuleRow>
@@ -260,7 +258,16 @@ export function WorkPanel({
             {turn('idle')}
             {lines.landed.length > 0 && (
               <div className="pt-2">
-                <MergedLines builds={lines.landed.map((one) => one.build!)} words="merged in the last 30 days" open={opened.has('merged')} onToggle={() => toggle('merged')} nowMs={nowMs}>{(one) => build(one)}</MergedLines>
+                <MergedLines
+                  builds={lines.landed.map((one) => one.build!)}
+                  words="merged in the last 30 days"
+                  index={index++}
+                  register={hover.registerItem}
+                  open={opened.has('merged')}
+                  onToggle={() => toggle('merged')}
+                >
+                  {(one) => build(one)}
+                </MergedLines>
               </div>
             )}
           </>
