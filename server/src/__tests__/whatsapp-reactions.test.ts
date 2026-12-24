@@ -450,9 +450,9 @@ describe('WhatsApp desktop reactions end-to-end', () => {
 
   it('parses nested map-value reaction blobs without a timestamp cleanly without control bytes', () => {
     // Nested protobuf { 1: '🔥' } starts with 0x0a 0x04 which is valid UTF-8 if not guarded against control chars.
-    const nestedValue = encodeBytes(1, utf8.encode('🔥'));
-    const entry = concat(encodeBytes(1, utf8.encode(DANA_JID)), encodeBytes(2, nestedValue));
-    const blob = encodeBytes(7, entry);
+    const nestedValue = encodeStringField(1, '🔥');
+    const entry = concatBytes(encodeStringField(1, DANA_JID), encodeBytesField(2, nestedValue));
+    const blob = encodeBytesField(7, entry);
     expect(parseReceiptInfoReactions(blob)).toEqual({
       ok: true,
       reactions: [{ senderJid: DANA_JID, emoji: '🔥', at: null }],
