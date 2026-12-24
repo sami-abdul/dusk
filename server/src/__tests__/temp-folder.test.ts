@@ -126,14 +126,28 @@ describe('a script that opened a browser', () => {
   });
 });
 
-describe('a click of a script', () => {
-  it('waits until its button is there', async () => {
-    const { CdpClient } = await import(new URL('../../../scripts/lib/synthetic-app.mjs', import.meta.url).href);
+describe('a script on a page', async () => {
+  const { CdpClient } = await import(new URL('../../../scripts/lib/synthetic-app.mjs', import.meta.url).href);
+
+  it('waits with a click until its button is there', async () => {
     for (const step of ['click', 'clickText', 'pointerClick', 'selectTab']) {
       const seen = [null, null, { x: 1, y: 1 }];
       const page = Object.assign(Object.create(CdpClient.prototype), { evalJs: async () => seen.shift(), send: async () => {} });
       await page[step]('Save');
       expect(seen, step).toEqual([]);
     }
+  });
+
+  it('presses the key that writes a sign, not the one with the number of its letter code', async () => {
+    const pressed: unknown[] = [];
+    const page = Object.assign(Object.create(CdpClient.prototype), {
+      send: async (_name: string, { type, code, windowsVirtualKeyCode, text }: Record<string, unknown>) => {
+        if (type !== 'keyUp') pressed.push([code, windowsVirtualKeyCode, text]);
+      },
+    });
+    for (const key of ['.', "'", '?', 'b', '7', 'Enter', 'ArrowUp']) await page.press(key);
+    expect(pressed).toEqual([
+      ['Period', 190, '.'], ['Quote', 222, "'"], ['Slash', 191, '?'], ['KeyB', 66, 'b'], ['Digit7', 55, '7'], ['Enter', 13, '\r'], ['ArrowUp', 38, undefined],
+    ]);
   });
 });

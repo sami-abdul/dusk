@@ -120,7 +120,7 @@ async function startServer(settingsFile, home, line, cleanups) {
 function listen(baseUrl, { stall = false } = {}) {
   const seen = { events: {}, bytes: {}, largest: {}, total: 0 };
   let rest = '';
-  const request = http.get(`${baseUrl}/api/events`, { headers: { Accept: 'text/event-stream' } });
+  const request = http.get(`${baseUrl}/api/events?changes=1`, { headers: { Accept: 'text/event-stream' } });
   request.on('error', () => {});
   request.on('response', (response) => {
     if (stall) return response.pause();
