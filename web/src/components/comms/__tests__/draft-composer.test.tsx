@@ -111,14 +111,16 @@ describe('a draft that closed while the operator was in the middle of it', () =>
     expect([said(now())[0], isHeld()]).toEqual(['Draft, closed', true]);
   });
 
-  it('counts as copied when most of it is copied by hand, and not for a word out of it', async () => {
-    const { now, item, isHeld } = await open(false);
-    const copyByHand = (selectionStart: number, selectionEnd: number) =>
-      press(withData(now(), 'data-draft-editor'), 'onCopy', { currentTarget: { selectionStart, selectionEnd, value: item.fullText } });
-    await copyByHand(0, 8);
-    expect(isHeld()).toBe(false);
-    await copyByHand(0, item.fullText.length);
-    expect(isHeld()).toBe(true);
+  it('counts as copied when most of it is copied or cut by hand, and not for a word out of it', async () => {
+    for (const how of ['onCopy', 'onCut']) {
+      const { now, item, isHeld } = await open(false);
+      const takeByHand = (selectionStart: number, selectionEnd: number) =>
+        press(withData(now(), 'data-draft-editor'), how, { currentTarget: { selectionStart, selectionEnd, value: item.fullText } });
+      await takeByHand(0, 8);
+      expect(isHeld(), how).toBe(false);
+      await takeByHand(0, item.fullText.length);
+      expect(isHeld(), how).toBe(true);
+    }
   });
 
   it('asks nothing while its confirmation is on the way', async () => {

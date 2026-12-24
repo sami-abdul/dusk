@@ -296,6 +296,27 @@ describe('a draft that closed while the operator was in the middle of it', () =>
     expect([whole.id, found.id, found.conversations.length]).toEqual(['person_oldest', 'person_asked', 2]);
   });
 
+  it('is with the one that took its place, also where a single name never makes two drafts one person', () => {
+    const dana = (id: string, threadId: string, more = {}) => draft({ id, contact: 'Dana', threadId, ...more });
+    const [mine, next, other] = [dana('mine', 'thread-1', { minutesAgo: 40 }), dana('next', 'thread-1'), dana('other', 'thread-2', { minutesAgo: 90 })];
+    expect(directoryOf([mine, next, other]).people).toHaveLength(3);
+    const drafts = (...others: ReturnType<typeof draft>[]) =>
+      closedMeanwhile(mine, others).people.map(({ id, conversations }) => [id, conversations.map(({ itemId }) => itemId)]);
+    // They stay who they were while it asks, so what is open stays open
+    expect(drafts(next, other)).toEqual([['person_mine', ['next', 'mine']], ['person_other', ['other']]]);
+    // One that was sent took nobody's place, and neither did one of another context
+    expect(drafts({ ...next, state: 'approved' }).map(([id]) => id).sort()).toEqual(['person_mine', 'person_next']);
+    expect(drafts({ ...next, workspace: 'northwind' }).map(([id]) => id).sort()).toEqual(['person_mine', 'person_next']);
+  });
+
+  it('is no closed one while it waits with somebody else', () => {
+    // The address turned out to be shared, so the chat it stood in is no longer theirs
+    const before = only(directoryOf([asked, copied]).people);
+    const now = directoryOf([{ ...asked, contact: 'Front desk' }, copied]);
+    expect(now.people.map(({ id }) => id)).toContain(before.id);
+    expect(withHeldDrafts(now, [{ item: copied, person: before, unheard: false }], 'all')).toBe(now);
+  });
+
   it('shows in a row what was said last, or else its own words rather than those of the one that took its place', () => {
     const own = draft({ id: 'copied', contact: 'Dana Reyes', threadId: 'thread-1', minutesAgo: 40, text: 'Thursday it is.' });
     const row = (...others: ReturnType<typeof chat>[]) => {

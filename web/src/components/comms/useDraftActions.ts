@@ -162,7 +162,6 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
       if (copying) return;
       setCopying(true);
       holdDraft(item.id);
-      let asks = false;
       try {
         // A question the operator said yes to is not asked again
         const settled = (check: LaterCheck): LaterCheck =>
@@ -191,17 +190,17 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
           if (!looking.current) {
             return void toast.warning('Not copied yet', { description: `There is a question about the draft for ${item.contact}. Open it and press Copy again.` });
           }
-          asks = true;
           setLaterAsk({ mode: 'copy', check: error.check });
           if (error.check.state === 'later') void commsApi.laterAsked(item.id).catch(() => undefined);
-        } else {
+        } else if (looking.current) {
           // Now they do it by hand, which nobody hears about
           holdDraft(item.id, { mayBeOut: true });
           toast.error('Could not copy', { description: 'Select the text of the draft and copy it by hand.' });
+        } else {
+          toast.error('Could not copy', { description: `Open the draft for ${item.contact} and press Copy again.` });
         }
       } finally {
         setCopying(false);
-        if (!asks) releaseDraft(item.id);
       }
     },
     [copying, later, draft.text, item]
@@ -228,6 +227,7 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
       if (confirmingRef.current) return;
       confirmingRef.current = true;
       setConfirming(true);
+      const unheard = isSlideUnheard(item.id);
       holdDraft(item.id, { mayBeOut: true, unheard: true });
       const storageKey = `ci.commsConfirm.${target.id}.${target.bodyHash}`;
       const clientRequestId = readOrCreateCommsRequestId(storageKey, 'comms-confirm');
@@ -254,17 +254,14 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
         });
         onConfirmed();
       } catch (err) {
-        if (err instanceof ApiError && err.laterActivity) {
-          setLaterAsk({ mode: 'send', activity: err.laterActivity, target });
-          holdDraft(item.id, { unheard: false });
-        }
+        if (err instanceof ApiError && err.laterActivity) setLaterAsk({ mode: 'send', activity: err.laterActivity, target });
         if (err instanceof ApiError && err.uncertainConfirmation) setUncertainConfirm(true);
-        if (
+        const refused =
           err instanceof ApiError &&
-          (err.dispatchFailedBeforeDelivery || (err.status >= 400 && err.status < 500 && err.status !== 409))
-        ) {
-          clearCommsRequestId(storageKey);
-        }
+          (err.dispatchFailedBeforeDelivery || (err.status >= 400 && err.status < 500 && err.status !== 409));
+        if (refused) clearCommsRequestId(storageKey);
+        // Nothing went out with this slide. One before it can still be without an answer
+        if (refused || (err instanceof ApiError && err.laterActivity)) holdDraft(item.id, { unheard });
         throw err;
       } finally {
         confirmingRef.current = false;

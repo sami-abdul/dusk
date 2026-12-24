@@ -264,6 +264,18 @@ describe('words whose field is gone', () => {
     expect([noticeIn(view), readReply(asked)]).toEqual([null, 'Saturday is better']);
   });
 
+  it('leaves them to a closed draft that still asks in another conversation', async () => {
+    const asked = message('asked-beside', 30);
+    const alone = draft({ id: 'alone-and-copied', contact: 'Mira Holt', channel: 'Email', threadId: 'thread-mail', minutesAgo: 10 });
+    await open([asked, alone], 'open', 'Email');
+    writeDraftText(alone, 'Sunday is better');
+    holdDraft(alone.id, { mayBeOut: true });
+    const [here, there] = [await open([asked], 'open', 'Slack'), await open([asked], 'open', 'Email')];
+    expect([noticeIn(here), find(there.now(), (_, kind) => kind === DraftComposer)]).toMatchObject([null, { item: { id: alone.id }, closed: true }]);
+    endDraft(alone.id);
+    expect(wordsOf(noticeIn(await open([asked], 'open', 'Slack')))).toContain('Sunday is better');
+  });
+
   it('leaves them to a draft that only moved to another channel', async () => {
     const asked = message('asked-here', 30);
     const moved = draft({ id: 'moved', contact: 'Mira Holt', channel: 'Slack' });

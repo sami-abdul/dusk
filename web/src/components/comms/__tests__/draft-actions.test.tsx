@@ -5,9 +5,10 @@ import { CHECK_WAIT_MS, copyAfter, CopyHeld, copyDecision } from '@/components/c
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError } from '@/lib/api';
 import { commsApi, type LaterCheck } from '@/lib/comms-api';
-import { endDraft, holdDraft, isDraftHeld } from '@/lib/comms-held-drafts';
+import { hasUnsentWork } from '@/lib/chunk-recovery';
+import { endDraft, holdDraft, isDraftHeld, isSlideUnheard, readHolds } from '@/lib/comms-held-drafts';
 import { rememberTyped, typedForDraft } from '@/lib/comms-typed';
-import { sha256Hex } from '@/lib/draft-store';
+import { clearAllScopedDrafts, sha256Hex } from '@/lib/draft-store';
 import { draft, snapshotOf } from '@/lib/__tests__/comms-builders';
 import { installBrowser, mount } from './harness';
 
@@ -194,6 +195,30 @@ describe('a draft in the composer', () => {
     expect(isDraftHeld(other.item.id)).toBe(true);
   });
 
+  it('keeps the page from reloading by itself while a draft is in the operator’s hands', async () => {
+    for (const id of readHolds().keys()) endDraft(id);
+    clearAllScopedDrafts();
+    const { now, item } = await open();
+    expect(hasUnsentWork()).toBe(false);
+    await act(() => now().copy());
+    expect(hasUnsentWork()).toBe(true);
+    endDraft(item.id);
+    expect(hasUnsentWork()).toBe(false);
+  });
+
+  it('waits for the end of a slide only while one has no answer', async () => {
+    const { now, item } = await open();
+    const slide = async (error: Error) => {
+      confirm.mockRejectedValueOnce(error);
+      await act(async () => void (await now().confirm().catch(() => undefined)));
+      return isSlideUnheard(item.id);
+    };
+    const [refused, lost] = [new ApiError('T3 is not running', 503, true, true), new TypeError('Failed to fetch')];
+    expect([await slide(refused), await slide(new ApiError('Excluded', 403)), await slide(question())]).toEqual([false, false, false]);
+    // What the server refuses now says nothing of the slide before it
+    expect([await slide(lost), await slide(refused), await slide(new ApiError('Sent already?', 409))]).toEqual([true, true, true]);
+  });
+
   it('is held while Copy asks T3 and while its question is open, and let go when nothing was copied', async () => {
     let answer!: (value: LaterCheck) => void;
     check.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
@@ -221,6 +246,17 @@ describe('a draft in the composer', () => {
     await act(() => now().copy());
     expect(toast.error).toHaveBeenCalledWith('Could not copy', { description: 'Select the text of the draft and copy it by hand.' });
     expect([now().copied, isDraftHeld(item.id)]).toEqual([false, true]);
+    // Nobody copies by hand what is no longer on the screen
+    let refuse!: (error: Error) => void;
+    writeText.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+    const left = await open();
+    let copying!: Promise<void>;
+    await act(async () => void (copying = left.now().copy()));
+    await left.unmount();
+    refuse(new Error('Not allowed'));
+    await copying;
+    expect(toast.error).toHaveBeenLastCalledWith('Could not copy', { description: 'Open the draft for Dana Reyes and press Copy again.' });
+    expect(isDraftHeld(left.item.id)).toBe(false);
   });
 
   it('stays in the operator’s hands when they walk away and come back', async () => {
@@ -258,6 +294,10 @@ describe('a draft in the composer', () => {
     await act(() => now().copy());
     await act(() => now().requestRevision('Shorter, please.'));
     expect(isDraftHeld(item.id)).toBe(true);
+    // Until the agent has the note, and changes it
+    confirm.mockResolvedValue({ ok: true, snapshot: snapshotOf([]) });
+    await act(() => now().requestRevision('Shorter, please.'));
+    expect(isDraftHeld(item.id)).toBe(false);
   });
 
   it('says it in a note when a question comes up after the operator walked on', async () => {

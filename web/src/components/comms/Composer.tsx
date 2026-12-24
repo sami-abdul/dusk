@@ -5,7 +5,7 @@ import { dropLeftText, leftFromDrafts, leftReply } from '@/lib/comms-begun-repli
 import { isDraftHeld, openedAt, rememberDraft } from '@/lib/comms-held-drafts';
 import { readReplyLock, subscribeReplyLocks } from '@/lib/comms-reply-lock';
 import {
-  closedDrafts, composerChoices, waitingDrafts, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply,
+  closedDrafts, composerChoices, standingDrafts, waitingDrafts, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply,
 } from '@/lib/comms-people';
 import { readDraftText, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
 import { excerptOf, onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
@@ -129,12 +129,13 @@ export function Composer({
   }, [place, openDraft, person]);
   // A draft that was all there was stands below as it last looked
   const shownId = status === 'gone' ? thread.drafts[0]?.conversation.itemId ?? null : null;
-  // A draft that waits in another conversation can have taken the place of an old one, and offers its words there
-  const waitsElsewhere = new Set(person.conversations
-    .filter(({ itemId }) => waiting.has(itemId) && !choices.some(({ item }) => item.id === itemId))
+  // A draft that stands in another conversation has its own words there, and those of an old one whose place it took
+  const standing = status === 'gone' ? NO_DRAFTS : standingDrafts(person);
+  const standsElsewhere = new Set(person.conversations
+    .filter(({ itemId }) => standing.has(itemId) && !choices.some(({ item }) => item.id === itemId))
     .map(({ channel }) => channel));
-  const opened = [...(place === alone ? [] : openedAt(place)), ...openedAt(alone).filter(({ channel }) => !waitsElsewhere.has(channel))];
-  const left = leftReply(thread, choices) ?? leftFromDrafts(opened, choices, waiting, shownId);
+  const opened = [...(place === alone ? [] : openedAt(place)), ...openedAt(alone).filter(({ channel }) => !standsElsewhere.has(channel))];
+  const left = leftReply(thread, choices) ?? leftFromDrafts(opened, choices, standing, shownId);
   const field = choice && choice.kind !== 'draft' ? choice : choices.find(({ kind }) => kind !== 'draft') ?? null;
   const fieldMayBeOut = useSyncExternalStore(subscribeReplyLocks, () => field !== null && mayBeOut(field), () => false);
   /** Changes with every text that is put into the field from outside, so the field reads it. */

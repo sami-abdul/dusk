@@ -10,7 +10,8 @@ import { PeopleColumn, type PeopleColumnProps } from '@/components/comms/PeopleC
 import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
 import { computeRailBadges } from '@/lib/badges';
 import { aboutFromPage } from '@/lib/comms-about';
-import { endDraft, holdDraft, rememberDraft } from '@/lib/comms-held-drafts';
+import { commsApi } from '@/lib/comms-api';
+import { endDraft, holdDraft, isDraftHeld, rememberDraft } from '@/lib/comms-held-drafts';
 import { closedDrafts } from '@/lib/comms-people';
 import { lockReply, readReplyLock } from '@/lib/comms-reply-lock';
 import { readReply, writeReply } from '@/lib/comms-typed';
@@ -131,8 +132,29 @@ describe('the Comms screen', () => {
       expect(markup).toContain('data-comms-tab="drafts"');
     });
 
+    it('says nothing of it while its context is hidden', () => {
+      copy();
+      const hiding = (...hiddenWorkspaceIds: string[]) =>
+        drawn([], { initialTab: 'all', more: { contextVisibility: { hiddenWorkspaceIds } } as never }).count('all');
+      expect([hiding('studio'), hiding('northwind')]).toEqual([0, 1]);
+    });
+
+    it('is over once another device confirmed it, but not before a slide from here has its answer', async () => {
+      installBrowser();
+      copy();
+      const sent = [{ ...copied, state: 'approved' as const }, tom];
+      const show = () => CommsView({ snapshot: snapshotOf(sent), workspaceFilter: 'all', onSnapshot: () => {}, nowMs: NOW });
+      holdDraft(copied.id, { unheard: true });
+      const screen = await mount(show);
+      expect(isDraftHeld(copied.id)).toBe(true);
+      await act(async () => holdDraft(copied.id, { unheard: false }));
+      expect(isDraftHeld(copied.id)).toBe(false);
+      await screen.unmount();
+    });
+
     it('keeps the question for someone who looks at somebody else first, and lets go of them with the answer', async () => {
       installBrowser();
+      const read = vi.spyOn(commsApi, 'item').mockResolvedValue({ item: copied, person: null });
       const show = (items: CommsItem[]) => () => CommsView({ snapshot: snapshotOf(items), workspaceFilter: 'all', initialTab: 'drafts', onSnapshot: () => {}, nowMs: NOW });
       const screen = await mount(show([copied]));
       const list = () => find(screen.now(), (_, kind) => kind === PeopleColumn) as unknown as PeopleColumnProps | null;
@@ -146,9 +168,14 @@ describe('the Comms screen', () => {
       expect([names(), open().person.name]).toEqual([['Tom Becker', 'Jonas Weber'], 'Tom Becker']);
       await go('Jonas Weber');
       expect([open().status, [...closedDrafts(open().thread)]]).toEqual(['open', ['copied']]);
+      // The server has it as it is now, and here it stands as it last looked
+      await screen.again(show([tom, dana]));
+      expect([...closedDrafts(open().thread)]).toEqual(['copied']);
+      expect(read).not.toHaveBeenCalled();
       await act(async () => endDraft(copied.id));
       expect([names(), open().person.name, open().status]).toEqual([['Tom Becker'], 'Jonas Weber', 'gone']);
       await screen.unmount();
+      read.mockRestore();
     });
 
     it('asks in the panel too, over what the server says of them', async () => {

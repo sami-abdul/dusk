@@ -78,7 +78,7 @@ Below every conversation the composer SHALL say in one line what will happen and
 - **THEN** the composer says where to answer and shows no text field
 
 ### Requirement: Nothing Twice And Nothing Unseen
-A confirmation or a reply SHALL name the exact text the operator saw. A reply SHALL be locked from the moment it leaves. When its outcome is unknown, it SHALL stay locked with its text, across a reload and in every tab of the browser, until the operator says whether it arrived or its words stand in the conversation. Text of a reply that can no longer go out SHALL stay in view until the operator uses, copies or drops it, and so SHALL changes to a draft that closed elsewhere, for as long as the page stays open. A draft that was copied, by the button or by hand, or slid, and closes meanwhile, SHALL stay in the composer until the operator says whether it was sent, so that a newer one never counts as sent in its place. Until then its person SHALL stay under "Drafts" and "All", marked with the question, and Archive SHALL leave the drafts that wait behind it. It goes without a question when it was confirmed elsewhere or T3 no longer holds it.
+A confirmation or a reply SHALL name the exact text the operator saw. A reply SHALL be locked from the moment it leaves. When its outcome is unknown, it SHALL stay locked with its text, across a reload and in every tab of the browser, until the operator says whether it arrived or its words stand in the conversation. Text of a reply that can no longer go out SHALL stay in view until the operator uses, copies or drops it, and so SHALL changes to a draft that closed elsewhere, for as long as the page stays open. A draft that was copied, by the button or by hand, or slid, and closes meanwhile, SHALL stay in the composer until the operator says whether it was sent, so that a newer one never counts as sent in its place. Until then its person SHALL stay under "Drafts" and "All" in one row, marked with the question, Archive SHALL leave the drafts that wait behind it, and the page SHALL NOT reload by itself. It goes without a question when it was confirmed elsewhere or T3 no longer holds it.
 
 #### Scenario: Delivery unknown
 - **WHEN** a reply ends with an answer that leaves its delivery open
@@ -107,6 +107,14 @@ A confirmation or a reply SHALL name the exact text the operator saw. A reply SH
 #### Scenario: Somebody else is opened before the answer
 - **WHEN** a copied draft closed, nothing else waits with that person, and the operator opens somebody else
 - **THEN** the person stays on the list, marked "Sent?", and opening them asks the question again
+
+#### Scenario: A person with a single name
+- **WHEN** a copied draft for "Dana" closes, and the newer one in the same thread is for "Dana" too
+- **THEN** one row has that name, and the newer draft opens after the answer
+
+#### Scenario: The app was updated before the answer
+- **WHEN** a part of the page does not load after an update while a copied draft is in the composer
+- **THEN** the page stays as it is, and that part offers the reload
 
 #### Scenario: Archive before the answer
 - **WHEN** the operator archives a conversation in which a closed draft asks and a newer one waits

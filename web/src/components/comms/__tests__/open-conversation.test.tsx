@@ -7,8 +7,8 @@ import { useOpenConversation } from '@/components/comms/useOpenConversation';
 import type { AskedAnswer } from '@/components/comms/useWholePeople';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
-import { endDraft, holdDraft } from '@/lib/comms-held-drafts';
-import { listPeople, type ChannelFilter, type PeopleTab } from '@/lib/comms-people';
+import { endDraft, holdDraft, isDraftHeld } from '@/lib/comms-held-drafts';
+import { listPeople, type ChannelFilter, type PeopleDirectory, type PeopleTab } from '@/lib/comms-people';
 import { rememberTyped, typedForDraft } from '@/lib/comms-typed';
 import { sha256Hex } from '@/lib/draft-store';
 import type { CommsItem } from '@/lib/types';
@@ -36,14 +36,13 @@ describe('the conversation that is open', () => {
     tab = 'waiting_on_you' as PeopleTab, channel = 'all' as ChannelFilter, selectedId = null as string | null, openFirst = true,
   } = {}) {
     const onSelectId = vi.fn();
-    const using = (items: CommsItem[], shown = tab) => () => {
-      const directory = directoryOf(items);
+    const using = (items: CommsItem[], shown = tab, directory = directoryOf(items)) => () => {
       const hits = listPeople(directory, { tab: shown, channel, query: '', sort: 'newest' });
       return { hits, open: useOpenConversation({ directory, items: directory.items, hits, tab: shown, channel, selectedId, onSelectId, openFirst }) };
     };
     const hook = await mount(using(comms));
     const name = () => hook.now().open.view?.person.name ?? null;
-    return { ...hook, onSelectId, name, change: (items: CommsItem[], shown?: PeopleTab) => hook.again(using(items, shown)) };
+    return { ...hook, onSelectId, name, change: (items: CommsItem[], shown?: PeopleTab, directory?: PeopleDirectory) => hook.again(using(items, shown, directory)) };
   }
 
   it('is the first person where there is room, and the choice of nobody until the operator touches it', async () => {
@@ -107,6 +106,25 @@ describe('the conversation that is open', () => {
     }
     // Opened anew, it stands on its own: nothing says which of the two it answers
     expect(shown(await opened([plan, invoice, answer], { selectedId: 'plan' }))).toEqual({ key: 'plan', drafts: [] });
+  });
+
+  it('goes on to the draft that took the place of a closed one, also when that changed the ID of the person', async () => {
+    // A single name says too little to make two drafts one person
+    const [copied, newer] = [draft({ id: 'copied', contact: 'Kim', threadId: 'thread-1', minutesAgo: 20 }), draft({ id: 'newer', contact: 'Kim', threadId: 'thread-1', minutesAgo: 1 })];
+    const view = await opened([copied, mira], { tab: 'drafts' });
+    const shown = () => {
+      const { person, thread, status } = view.now().open.view!;
+      return [person.id, thread.drafts.map(({ conversation }) => conversation.itemId), status];
+    };
+    expect(shown()).toEqual(['person_copied', ['copied'], 'open']);
+    await view.change([], 'drafts', closedMeanwhile(copied, [newer, mira]));
+    expect(shown()).toEqual(['person_copied', ['copied', 'newer'], 'open']);
+    for (const text of ['It was answered', 'And one more sync']) {
+      await view.change([{ ...newer, preview: text }, mira], 'drafts');
+      expect(shown()).toEqual(['person_newer', ['newer'], 'open']);
+    }
+    await view.change([mira], 'drafts');
+    expect(shown()).toEqual(['person_newer', ['newer'], 'gone']);
   });
 
   it('comes back to life when they write again', async () => {
@@ -305,6 +323,14 @@ describe('Archive', () => {
     await act(async () => view.now()!.onDrafts!());
     expect([typedForDraft(copied!)?.text, typedForDraft(older!)]).toEqual(['Thursday, gladly.', null]);
     endDraft(copied!.id);
+  });
+
+  it('asks nothing about a copied draft that was put away here', async () => {
+    vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([]) });
+    holdDraft(answer.id, { mayBeOut: true });
+    const view = await archiving([dana, answer]);
+    await act(async () => view.now()!.onAll());
+    expect(isDraftHeld(answer.id)).toBe(false);
   });
 
   it('leaves the draft that nobody has read behind one that closed, and says that they stay', async () => {

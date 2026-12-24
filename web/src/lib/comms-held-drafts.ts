@@ -1,3 +1,4 @@
+import { registerUnsentWorkGuard } from './chunk-recovery';
 import type { CommsPerson, HeldDraft } from './comms-people';
 import type { CommsItem } from './types';
 
@@ -57,6 +58,9 @@ export function endDraft(itemId: string): void {
 export function releaseDraft(itemId: string): void {
   if (!holds.get(itemId)?.mayBeOut) endDraft(itemId);
 }
+
+/** A reload forgets them, so the page does not reload by itself meanwhile. */
+registerUnsentWorkGuard(() => holds.size > 0);
 
 export const isDraftHeld = (itemId: string): boolean => holds.has(itemId);
 export const isSlideUnheard = (itemId: string): boolean => holds.get(itemId)?.unheard ?? false;

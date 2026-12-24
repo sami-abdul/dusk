@@ -23,7 +23,7 @@ import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { useAgainWhenBack } from '@/lib/away';
 import { isPendingDraft } from '@/lib/comms';
 import { settleReplies } from '@/lib/comms-begun-replies';
-import { heldDrafts, readHolds, subscribeHolds } from '@/lib/comms-held-drafts';
+import { endDraft, heldDrafts, readHolds, subscribeHolds } from '@/lib/comms-held-drafts';
 import {
   countChannels,
   countTabs,
@@ -131,7 +131,15 @@ export function CommsView({
     [listed, whole.everyone, stored.items]
   );
   const holds = useSyncExternalStore(subscribeHolds, readHolds, readHolds);
-  const directory = useMemo(() => withHeldDrafts(known, heldDrafts(holds), workspaceFilter), [known, holds, workspaceFilter]);
+  const hidden = snapshot.contextVisibility?.hiddenWorkspaceIds;
+  const directory = useMemo(
+    () => withHeldDrafts(known, heldDrafts(holds).filter(({ item }) => !hidden?.includes(item.workspace)), workspaceFilter),
+    [known, holds, hidden, workspaceFilter]
+  );
+  // Confirmed on another device, so nobody has to say it here
+  useEffect(() => {
+    for (const [itemId, { unheard }] of holds) if (!unheard && known.items.get(itemId)?.state === 'approved') endDraft(itemId);
+  }, [known, holds]);
   const [tab, setTab] = useState<PeopleTab>(() =>
     jumpRequest && !lostConversation(directory, jumpRequest.commsId) ? 'all' : initialTab
   );

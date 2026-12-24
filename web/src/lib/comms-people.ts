@@ -98,6 +98,14 @@ export function readDirectory(
   };
 }
 
+/**
+ * The same person in newer data. When the first thing the server had of them is gone they have another
+ * ID, and a conversation finds them.
+ */
+export const findAgain = (everyone: readonly CommsPerson[], person: CommsPerson): CommsPerson | undefined =>
+  everyone.find(({ id }) => id === person.id) ??
+  everyone.find(({ conversations }) => conversations.some(({ itemId }) => person.conversations.some((own) => own.itemId === itemId)));
+
 /** A draft that closed while the operator was in the middle of it. Nobody knows yet whether it was sent. */
 interface ClosedDraft extends CommsPersonConversation {
   closed: true;
@@ -120,23 +128,31 @@ export function withHeldDrafts(directory: PeopleDirectory, held: readonly HeldDr
   let all = directory;
   for (const { item, person, unheard } of held) {
     const { everyone, people, items } = all;
-    const home = everyone.find(({ id }) => id === person.id) ??
-      everyone.find(({ conversations }) => conversations.some(({ itemId }) => person.conversations.some((own) => own.itemId === itemId)));
-    const waits = home?.conversations.some(({ itemId, next }) => itemId === item.id && next === 'draft');
-    if (waits || (!unheard && items.get(item.id)?.state === 'approved')) continue;
+    const whoHas = (fits: (entry: CommsPersonConversation) => boolean) => everyone.find(({ conversations }) => conversations.some(fits));
+    if (whoHas(({ itemId, next }) => itemId === item.id && next === 'draft')) continue;
+    if (!unheard && items.get(item.id)?.state === 'approved') continue;
+
+    const heir = whoHas(({ itemId, next }) => {
+      const other = next === 'draft' ? items.get(itemId) : undefined;
+      return other?.workspace === item.workspace && typedSlotOf(other) === typedSlotOf(item);
+    });
+    const home = heir ?? findAgain(everyone, person);
+    // A single name makes a person of every draft. While this one asks they stay who they were, or the open field would go
+    const id = home && (!heir || everyone.some((other) => other.id === person.id)) ? home.id : person.id;
 
     const alone = groupCommsPeople([item])[0]!;
     const closed: ClosedDraft = { ...alone.conversations[0]!, closed: true };
     const joined = (other: CommsPerson): CommsPerson => ({
       ...other,
+      id,
       ...(other.next === 'you' ? {} : { next: 'draft' as const, waitingSince: null }),
       // Where nothing was said yet the row shows a draft, and this is the one it asks about
       lastLine: other.lastLine && !other.lastLine.unsent ? other.lastLine : alone.lastLine,
       conversations: [closed, ...other.conversations.filter(({ itemId }) => itemId !== item.id)]
         .sort((a, b) => timeOf(b.lastActivityAt) - timeOf(a.lastActivityAt)),
     });
-    const whole = home ? joined(home) : { ...alone, id: person.id, kind: person.kind, name: person.name, conversations: [closed] };
-    const isListed = people.some(({ id }) => id === home?.id);
+    const whole = home ? joined(home) : { ...alone, id, kind: person.kind, name: person.name, conversations: [closed] };
+    const isListed = people.some((other) => other.id === home?.id);
     all = {
       ...all,
       everyone: home ? everyone.map((other) => (other === home ? whole : other)) : [...everyone, whole],
@@ -160,7 +176,11 @@ export function inTab(person: CommsPerson, tab: PeopleTab, inNeedsYou: ReadonlyS
   return seen.some(({ archived }) => !archived);
 }
 
-/** The person's drafts that wait to be checked. */
+/** The person's drafts that stand in a field: those that wait to be checked, and those that closed and still ask. */
+export const standingDrafts = (person: CommsPerson): ReadonlySet<string> =>
+  new Set(person.conversations.filter(({ next }) => next === 'draft').map(({ itemId }) => itemId));
+
+/** Of these the ones that wait to be checked. */
 export const waitingDrafts = (person: CommsPerson): ReadonlySet<string> =>
   new Set(person.conversations.filter((entry) => entry.next === 'draft' && !isClosedDraft(entry)).map(({ itemId }) => itemId));
 

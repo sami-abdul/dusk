@@ -1,5 +1,5 @@
 import { BRAND } from '@dusk/shared';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
 import { CloudOff, Copy, ExternalLink, MessageSquareReply, PencilLine } from 'lucide-react';
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
@@ -101,6 +101,11 @@ export function DraftComposer({
     };
   }, [closed, busy, stamp, look, settle]);
   const over = closed && asks;
+
+  /** Most of the text is the message. A number or a name out of it is not. */
+  const takenByHand = ({ currentTarget: { selectionStart, selectionEnd, value } }: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (selectionEnd - selectionStart > value.length / 2) draft.copiedByHand();
+  };
 
   const openNote = () => {
     if (asking && !draft.note.trim()) return setAsking(false);
@@ -236,10 +241,8 @@ export function DraftComposer({
           ref={fieldRef}
           value={draft.text}
           onChange={(event) => draft.setText(event.target.value)}
-          // Most of it is the message. A number or a name out of it is not
-          onCopy={({ currentTarget: { selectionStart, selectionEnd, value } }) => {
-            if (selectionEnd - selectionStart > value.length / 2) draft.copiedByHand();
-          }}
+          onCopy={takenByHand}
+          onCut={takenByHand}
           aria-label={`Draft for ${to}`}
           data-draft-editor
           rows={3}
