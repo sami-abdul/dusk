@@ -109,6 +109,8 @@ export interface InboxCard {
   appliedRuleIds: string[];
   metadata: Record<string, unknown>;
   updatedAt: string;
+  /** When the person opened this card again by hand. Only what came later closes it. */
+  reopenedAt?: string;
 }
 
 export interface OpenPullRequest {

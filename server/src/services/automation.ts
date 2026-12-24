@@ -672,7 +672,7 @@ async function reconcileOpenCards({ store, config, settings, signal, permit, sho
     for (const pair of result.data.duplicates) {
       const older = byId.get(pair.olderId)!;
       const newer = byId.get(pair.newerId)!;
-      if (older === newer || !(Date.parse(older.askCreatedAt) < Date.parse(newer.askCreatedAt)) ||
+      if (older === newer || older.reopenedAt || !(Date.parse(older.askCreatedAt) < Date.parse(newer.askCreatedAt)) ||
           !canSafelySupersede(older, newer) || !currentCard(store, older) || !currentCard(store, newer)) continue;
       store.updateCardStatus(older.id, 'done', { resolutionNote: 'superseded_duplicate' });
       count++;

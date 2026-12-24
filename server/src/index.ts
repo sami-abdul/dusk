@@ -1092,7 +1092,10 @@ export async function createApp(opts?: {
     historySeen ||= hasHistorySource();
     if (!historySeen) return false;
     const storedDispatches = store.getRecentDispatchedReplies(14).get(card.threadId);
-    const live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches);
+    const live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches, {
+      doneRuleFrom: store.doneRuleFrom(),
+      cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
+    });
     if (live.status === 'unavailable') {
       reply.code(503).send({
         error:
@@ -3552,7 +3555,7 @@ export async function createApp(opts?: {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
       resolutionNote,
     });
-    if (isClosed(card.status) !== isClosed(body.status)) store.moveDraftsWithCards([card.id]);
+    if (isClosed(card.status) !== isClosed(body.status)) store.movedByHand([card.id]);
     store.reconcileWorkstreamsFromOpenCards();
 
     if (createdRuleId) {
@@ -3596,7 +3599,7 @@ export async function createApp(opts?: {
         snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
         resolutionNote: body.note ?? `batch_${body.status}_in_inbox`,
       });
-      store.moveDraftsWithCards(updated.previousStates.filter((p) => isClosed(p.status) !== isClosed(body.status)).map((p) => p.id));
+      store.movedByHand(updated.previousStates.filter((p) => isClosed(p.status) !== isClosed(body.status)).map((p) => p.id));
       return updated;
     });
     if (!res) {
@@ -3646,7 +3649,7 @@ export async function createApp(opts?: {
     );
     // Undoing a snooze neither closes nor opens a card, so its draft stays as it is.
     const closedNow = closedCards();
-    store.moveDraftsWithCards(body.entries.map((e) => e.id).filter((id) => closedBefore.has(id) !== closedNow.has(id)));
+    store.movedByHand(body.entries.map((e) => e.id).filter((id) => closedBefore.has(id) !== closedNow.has(id)));
 
     if (restoredCount === 0 && skippedCount === 0) {
       return reply.code(404).send({ error: 'No matching cards found to restore' });
