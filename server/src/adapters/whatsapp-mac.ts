@@ -222,15 +222,13 @@ function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
   return chats;
 }
 
-const DATED = 'm.ZMESSAGEDATE > 0 AND m.ZMESSAGEDATE < ?';
-
 /**
  * The newest `limit` messages of a chat, with no date bound: a window that slid past an old message
  * with nothing new in the chat would change the stored conversation and bring back one the user
  * archived. Which chats are read at all is decided by their recent activity.
  */
 function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: number): WhatsAppMessage[] {
-  const select = ['m.Z_PK AS pk', 'm.ZISFROMME AS fromMe', 'm.ZTEXT AS text', 'm.ZMESSAGEDATE AS at'];
+  const select = ['m.Z_PK AS pk', 'm.ZISFROMME AS fromMe', 'm.ZTEXT AS text', 'm.ZMESSAGEDATE AS at', 'm.ZMESSAGEDATE > ? AS late'];
   const joins: string[] = [];
   if (has(columns, 'ZWAMESSAGE', 'ZMESSAGETYPE')) select.push('m.ZMESSAGETYPE AS type');
   if (has(columns, 'ZWAMESSAGE', 'ZSTANZAID')) select.push('m.ZSTANZAID AS stanza');
@@ -249,14 +247,17 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
       select.push('pn.ZPUSHNAME AS pushName');
     }
   }
-  const newest = (which: string, order: string) => rowsOf(db,
+  const newest = rowsOf(db,
     `SELECT ${select.join(', ')} FROM ZWAMESSAGE m ${joins.join(' ')}
-     WHERE m.ZCHATSESSION = ? AND (${which})
-     ORDER BY ${order} LIMIT ?`, chat.pk, latestTime() / 1000 - CORE_DATA_EPOCH_S, limit).reverse();
-  const rows = newest(DATED, 'm.ZMESSAGEDATE DESC, m.Z_PK DESC');
-  // One without a date that can be read goes behind the message that was there before it.
-  for (const odd of newest(`(${DATED}) IS NOT TRUE`, 'm.Z_PK DESC')) {
-    rows.splice(rows.findLastIndex((row) => (row.pk as bigint) < (odd.pk as bigint)) + 1, 0, odd);
+     WHERE m.ZCHATSESSION = ?
+     ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?`, latestTime() / 1000 - CORE_DATA_EPOCH_S, chat.pk, limit);
+  const rows = newest.filter((row) => !num(row.late)).reverse();
+  // SQLite counts a broken date as later than every other, for good. Its message goes behind the one that was there before
+  // it, and is left out when that one is too old to be among these.
+  const isBefore = (a: Row, b: Row) => (a.pk as bigint) < (b.pk as bigint);
+  for (const odd of newest.filter((row) => num(row.late)).sort((a, b) => (isBefore(a, b) ? -1 : 1))) {
+    const at = rows.findLastIndex((row) => isBefore(row, odd));
+    if (at >= 0 || newest.length < limit) rows.splice(at + 1, 0, odd);
   }
 
   const messages: WhatsAppMessage[] = [];
@@ -283,7 +284,7 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
       sentAt: coreDataToIso(row.at),
     });
   }
-  return messages.slice(-limit);
+  return messages;
 }
 
 export interface WhatsAppMacOptions {
@@ -368,10 +369,12 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
           const lastMs = chat.chat.lastMessageAt ? Date.parse(chat.chat.lastMessageAt) : NaN;
           if (Number.isFinite(lastMs) && lastMs < sinceMs) continue;
           const messages = readMessages(db, columns, chat, perChat);
-          // A message without a date goes by the one of its chat.
-          const dates = messages.map((message) => Date.parse(message.sentAt ?? chat.chat.lastMessageAt ?? ''));
-          if (dates.some((date) => date >= sinceMs)) conversations.push({ chat: chat.chat, messages });
-          undated ||= dates.length > 0 && dates.every(Number.isNaN);
+          const last = messages.at(-1);
+          if (!last) continue;
+          // A broken date does not make the newest message old, as long as its chat or another message has one that can be read.
+          const recent = last.sentAt ? Date.parse(last.sentAt) >= sinceMs : chat.chat.lastMessageAt ?? messages.some(({ sentAt }) => sentAt);
+          if (recent) conversations.push({ chat: chat.chat, messages });
+          else undated ||= !last.sentAt;
         }
         // When nothing in the file has a date, WhatsApp writes them in another way now. That is no quiet week.
         if (undated && conversations.length === 0 && !chats.some(({ chat }) => chat.lastMessageAt)) {

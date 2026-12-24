@@ -53,7 +53,7 @@ Dusk reads dates and numbers that other programs keep in their files. A date tha
 
 - **WHEN** one message or one chat in WhatsApp's file has such a date
 - **THEN** every chat that the person chose is still listed
-- **AND** the message stands behind the one that was there before it, so a later one is still the newest
+- **AND** a later message is still the newest of its chat
 - **AND** the chat goes by its own date, or by the newest date in it that can be read
 
 #### Scenario: No date in WhatsApp's file can be read
@@ -65,7 +65,7 @@ Dusk reads dates and numbers that other programs keep in their files. A date tha
 
 - **WHEN** the note on a shared mailbox gives one mail a time that is none
 - **THEN** that mail and the others of its conversation are still listed
-- **AND** it counts as the newest, so an answer before it does not close it
+- **AND** it keeps its place between them, so a later answer closes it and an earlier one does not
 
 #### Scenario: A message dated years ahead
 

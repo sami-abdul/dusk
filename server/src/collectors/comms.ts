@@ -1702,22 +1702,24 @@ interface WrittenAt {
   keyAt?: string;
 }
 
-/**
- * A clock without a zone is the person's own. `wall` is that clock written as if it were UTC, and
- * `earlier` the moment earlier versions took it for, which stays the time in keys.
- */
-function onPersonClock(wall: number, earlier: number): WrittenAt {
-  const sentAt = isoTime(momentOf(wall));
-  const keyAt = isoTime(earlier);
+const isoOf = (ms: number): string | null => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
+
+/** `earlier` is the moment earlier versions took it for. That stays the time in keys, also when it is years ahead. */
+function writtenAt(ms: number, earlier = ms): WrittenAt {
+  const sentAt = isoTime(ms);
+  const keyAt = isoOf(earlier);
   return keyAt === null || keyAt === sentAt ? { sentAt } : { sentAt, keyAt };
 }
+
+/** A clock without a zone is the person's own. `wall` is that clock written as if it were UTC. */
+const onPersonClock = (wall: number, earlier: number): WrittenAt => writtenAt(momentOf(wall), earlier);
 
 function parseWaTimestamp(rawTs: string): WrittenAt {
   const m = rawTs.trim().match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?::(\d{2}))?(?:\s+([+-]\d{2}:\d{2}))?$/);
   if (!m) return { sentAt: null };
   const clock = `${m[1]}T${m[2]}:${m[3] ?? '00'}`;
   return m[4]
-    ? { sentAt: isoTime(Date.parse(clock + m[4])) }
+    ? writtenAt(Date.parse(clock + m[4]))
     : onPersonClock(Date.parse(`${clock}Z`), Date.parse(`${clock}+05:00`));
 }
 
@@ -1727,7 +1729,7 @@ const NAMES_ZONE_RE = /\d:\d\d(?::\d\d(?:\.\d+)?)?(?:\s*[ap]m\b)?\s*(?![ap]m\b)(
 function parseMailTime(text: string): WrittenAt {
   // This takes a clock without a zone for the server's own, and a day alone for midnight on UTC.
   const read = Date.parse(text);
-  if (NAMES_ZONE_RE.test(text)) return { sentAt: isoTime(read) };
+  if (NAMES_ZONE_RE.test(text)) return writtenAt(read);
   // That midnight was five in the morning where Dusk was made. It stays that, on the day the mail names.
   if (/^\d{4}-\d\d-\d\d$/.test(text)) return onPersonClock(Date.parse(`${text}T05:00Z`), read);
   return onPersonClock(Date.parse(`${text} UTC`) || Date.parse(`${text}Z`), read);
@@ -1896,8 +1898,23 @@ function judgedText(whole: string): string {
   return text === whole ? whole : readableText(stripForwardedAndQuoted(whole));
 }
 
-/** When a mail or a comment came, in seconds as Missive writes it. Zero for no time. One that cannot be read counts as the newest, like the time of its file. */
-const missiveTime = (seconds: unknown): number => (seconds && !isoTime(Number(seconds) * 1000) ? Infinity : Number(seconds ?? 0));
+/**
+ * When the entries of a list in a note came, in seconds as Missive writes them. One whose time is missing or broken goes
+ * right behind the older of the two around it, whichever way the list runs. Zero while none of them has a time.
+ */
+function missiveTimes(values: unknown[]): number[] {
+  const timeOf = (value: unknown) => (isoTime(Number(value) * 1000) ? Number(value) : null);
+  const carried = (list: unknown[]) => {
+    let near = Infinity;
+    return list.map((value) => (near = timeOf(value) ?? near));
+  };
+  const before = carried(values);
+  const after = carried(values.toReversed()).toReversed();
+  return values.map((value, i) => {
+    const older = Math.min(before[i], after[i]);
+    return timeOf(value) ?? (older < Infinity ? older + 0.001 : 0);
+  });
+}
 
 /** A name or an address in a note. Empty when something else stands there. */
 const nameIn = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
@@ -1961,12 +1978,13 @@ function parseMissiveBody(
         ...(Array.isArray(payload.internal_comments) ? payload.internal_comments : []),
         ...(Array.isArray(payload.comments) ? payload.comments : []),
       ].filter(Boolean);
-      for (const c of commentList) {
+      const commentTimes = missiveTimes(commentList.map((c) => c.created_at));
+      for (const [i, c] of commentList.entries()) {
         const text = writtenText(String(c.body ?? '')).replace(/\s+/g, ' ').trim();
         if (!text) continue;
         entries.push({
           sourceId: typeof c.id === 'string' ? c.id : undefined,
-          ts: missiveTime(c.created_at),
+          ts: commentTimes[i],
           sender: nameIn(c.author?.name) || 'Teammate',
           text,
           bodyText: text,
@@ -1978,7 +1996,8 @@ function parseMissiveBody(
         ...(Array.isArray(payload.external_messages) ? payload.external_messages : []),
         ...(Array.isArray(payload.messages) ? payload.messages : []),
       ].filter(Boolean);
-      for (const m of messageList) {
+      const messageTimes = missiveTimes(messageList.map((m) => m.delivered_at));
+      for (const [i, m] of messageList.entries()) {
         const previewLines = writtenText(String(m.preview ?? ''));
         // The mail that it answers goes first. In a shortened text nothing may show where that one begins.
         const wholeBody = plainText(String(m.body ?? ''));
@@ -1996,7 +2015,7 @@ function parseMissiveBody(
         const senderForAuto = entryAddress || entrySender;
         entries.push({
           sourceId: typeof m.id === 'string' ? m.id : undefined,
-          ts: missiveTime(m.delivered_at),
+          ts: messageTimes[i],
           sender: entrySender,
           text,
           bodyText,

@@ -247,24 +247,24 @@ describe('WhatsApp desktop reader', () => {
     expect(await shown(GROUP)).toEqual(['Launch crew', null]);
   });
 
-  // No calendar has these but the last two, and JavaScript cannot hold the larger ones.
-  it.each<[string, number | bigint | string]>([
-    ['far beyond every calendar', 1e300],
-    ['a little beyond every calendar', 8.7e12],
-    ['in a year of five digits', 252_423_993_600],
-    ['too large for a number', 9_223_372_036_854_775_807n],
-    ['before every calendar', -1e300],
-    ['no date at all', 'some day'],
-    ['that stands for none', 0],
-    ['years ahead', minutesAgo(-3 * 365 * 24 * 60)],
-  ])('keeps every chat and message, in their order, when one has a date %s', async (_, date) => {
+  // SQLite puts the first six behind every other date and the last two before them. JavaScript cannot hold the larger ones.
+  it.each<[string, number | bigint | string, 'late' | 'early']>([
+    ['far beyond every calendar', 1e300, 'late'],
+    ['a little beyond every calendar', 8.7e12, 'late'],
+    ['in a year of five digits', 252_423_993_600, 'late'],
+    ['years ahead', minutesAgo(-3 * 365 * 24 * 60), 'late'],
+    ['too large for a number', 9_223_372_036_854_775_807n, 'late'],
+    ['no date at all', 'some day', 'late'],
+    ['before every calendar', -1e300, 'early'],
+    ['that stands for none', 0, 'early'],
+  ])('keeps every chat and message, and the newest one last, when one has a date %s', async (_, date, sorted) => {
     buildFixture();
     const odd = '15550009999@s.whatsapp.net';
     addOddRows({
       chats: [[40, odd, date]],
       messages: [
         [40, 40, 'Did you get the plan?', minutesAgo(3)],
-        [41, 1, 'And one more thing', date], [42, 1, 'Can you call me today?', minutesAgo(1)],
+        [0, 1, 'An old thing', date], [41, 1, 'And one more thing', date], [42, 1, 'Can you call me today?', minutesAgo(1)],
       ],
     });
     const chats = await adapter().listChats();
@@ -279,10 +279,23 @@ describe('WhatsApp desktop reader', () => {
     expect(texts(GROUP)).toEqual(['Who has the keys?', '[Photo]', 'Can someone answer?']);
     // The chat with the odd date is read by the dates of its messages.
     expect(texts(odd)).toEqual(['Did you get the plan?']);
-    expect(texts(PERSON)).toEqual([
-      'Morning, sending the deck today', 'Great. Can you confirm the price by Friday?', 'And one more thing', 'Can you call me today?',
-    ]);
-    expect((await read(2))(PERSON)).toEqual(['And one more thing', 'Can you call me today?']);
+    const [old, more, morning, price, call] =
+      ['An old thing', 'And one more thing', 'Morning, sending the deck today', 'Great. Can you confirm the price by Friday?', 'Can you call me today?'];
+    expect(texts(PERSON)).toEqual(sorted === 'late' ? [old, morning, price, more, call] : [old, more, morning, price, call]);
+    // The oldest is not among the newest four, whatever its date says.
+    expect((await read(4))(PERSON)).toEqual(sorted === 'late' ? [price, more, call] : [more, morning, price, call]);
+  });
+
+  it('leaves a quiet chat out when an older message in it has a broken date', async () => {
+    buildFixture();
+    const [weeksAgo, today] = [60 * 24 * 60, 3];
+    addOddRows({
+      // Somebody joined today, which is no message.
+      chats: [[40, '15550009999@s.whatsapp.net', minutesAgo(today)]],
+      messages: [[40, 40, 'Shall we meet?', 0], [41, 40, 'On Monday?', 1e300], [42, 40, 'Or on Tuesday?', minutesAgo(weeksAgo)]],
+    });
+    const read = await adapter().readConversations(null, NOW - 7 * 24 * 3600_000, 40);
+    expect(read.ok && read.value.map((c) => c.chat.id)).toEqual([PERSON, GROUP, OTHER]);
   });
 
   it('says that nothing can be read when no date in the file is one', async () => {
@@ -533,6 +546,7 @@ describe('WhatsApp intake', () => {
   it.each([
     ['its own time', minutesAgo(3), 10 * 24 * 60, 3],
     ['the time of the message before it when its own is odd too', 1e300, 60, 60],
+    ['the time of the message before it, also weeks later', 1e300, 30 * 24 * 60, 30 * 24 * 60],
   ])('gives a chat whose newest message has an odd date %s', async (_, chatAt, before, shown) => {
     buildFixture();
     addOddRows({

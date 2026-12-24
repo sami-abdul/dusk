@@ -47,9 +47,9 @@ const chat = (lines = CHAT) =>
 const mail = (received = '2026-12-17 10:22', text = 'Can you approve the banner?', file = '0900') =>
   write(`2026-12-17-studio-inbox-${file}.md`, '---\nsource: zoho-mail\naccount: studio@northwind.example\n' +
     `title: Team Inbox\n---\n- Sender: Omar Haddad <omar@lumen.example>\n- Subject: Banner\n- Received: ${received}\n\n${text}\n`);
-const teamMail = (at: string, ...more: (object | null)[]) => write('2026-12-17-northwind-missive.md', `---\ntitle: "Northwind Missive comments"\n---\n# Northwind\n\n~~~json\n${JSON.stringify({
-  external_messages: [{ id: 'm1', delivered_at: Date.parse(at) / 1000, from_field: { name: 'Mina Park' }, preview: 'Could you call me tomorrow?' }, ...more],
-})}\n~~~\n`);
+const note = (lists: object) => write('2026-12-17-northwind-missive.md', `---\ntitle: "Northwind Missive comments"\n---\n# Northwind\n\n~~~json\n${JSON.stringify(lists)}\n~~~\n`);
+const mina = (at: string) => ({ id: 'm1', delivered_at: Date.parse(at) / 1000, from_field: { name: 'Mina Park' }, preview: 'Could you call me tomorrow?' });
+const teamMail = (at: string) => note({ external_messages: [mina(at)] });
 
 const read = (): Record<string, CommsItem> => {
   const { items } = collectVaultComms({
@@ -100,23 +100,35 @@ describe('the times of chats and mails', () => {
     expect(times(Missive)).toEqual(['2026-12-17T19:05:00.000Z']);
   });
 
-  it.each([1e300, 1e12, 253_402_300_800, Date.parse('2036-12-17') / 1000, 'some day'])('are left out for a mail that Missive dates %s, and the others are read', (odd) => {
+  it.each([1e300, 1e12, 253_402_300_800, Date.parse('2036-12-17') / 1000, 'some day', null])('leave a mail that Missive dates %s in its place', (odd) => {
     runs('UTC', 'Europe/Berlin');
-    teamMail('2026-12-17T19:05:00.000Z',
-      { id: 'm2', delivered_at: odd, from_field: { name: 'Omar Haddad' }, preview: 'Is the hall free on Monday?' },
-      { id: 'm3', delivered_at: Date.parse('2026-12-17T19:10:00.000Z') / 1000, from_field: { name: 'Operator' }, preview: 'I will.' });
-    const { Missive } = read();
-    // A mail without a time gets the one of its file, which is the newest. No answer before it closes it.
-    expect(Missive.fullText).toBe('[20:05] Mina Park: Could you call me tomorrow?\n[20:10] Operator: I will.\nOmar Haddad: Is the hall free on Monday?');
-    expect(times(Missive)).toEqual(['2026-12-17T19:05:00.000Z', '2026-12-17T19:10:00.000Z', '2026-12-17T19:30:00.000Z']);
-    expect(Missive.state).toBe('needs_reply');
+    const first = { ...mina('2026-12-17T19:05:00.000Z'), preview: 'Here is the plan.' };
+    const asked = { id: 'm2', delivered_at: odd, from_field: { name: 'Omar Haddad' }, preview: 'Is the hall free on Monday?' };
+    const answered = { id: 'm3', delivered_at: Date.parse('2026-12-17T19:10:00.000Z') / 1000, from_field: { name: 'Operator' }, preview: 'Yes, it is.' };
+    // Some lists begin with the oldest and some with the newest.
+    for (const external_messages of [[first, asked, answered], [answered, asked, first]]) {
+      note({ external_messages });
+      const { Missive } = read();
+      expect(Missive.fullText).toBe('[20:05] Mina Park: Here is the plan.\n[20:05] Omar Haddad: Is the hall free on Monday?\n[20:10] Operator: Yes, it is.');
+      expect(times(Missive)).toEqual(['2026-12-17T19:05:00.000Z', '2026-12-17T19:05:00.001Z', '2026-12-17T19:10:00.000Z']);
+      expect(Missive.waitReason).toBe('operator_replied');
+    }
+    for (const external_messages of [[first, answered, asked], [asked, answered, first]]) {
+      note({ external_messages });
+      expect(read().Missive).toMatchObject({ state: 'needs_reply', sourceMessageId: 'm2', lastInboundAt: '2026-12-17T19:10:00.001Z' });
+    }
+    note({ external_messages: [asked] });
+    expect(times(read().Missive)).toEqual(['2026-12-17T19:30:00.000Z']);
   });
 
   it('are read when a mail or a comment beside them is none, or has a number for a name', () => {
     runs('UTC', 'Europe/Berlin');
-    const at = Date.parse('2026-12-17T19:10:00.000Z') / 1000;
-    teamMail('2026-12-17T19:05:00.000Z', null, { id: 'm2', delivered_at: at, from_field: { name: 42 }, preview: 'Is the hall free on Monday?' });
-    expect(read().Missive.fullText).toBe('[20:05] Mina Park: Could you call me tomorrow?\n[20:10] Contact: Is the hall free on Monday?');
+    const [first, second] = [mina('2026-12-17T19:05:00.000Z'), mina('2026-12-17T19:10:00.000Z')];
+    note({
+      external_messages: [first, null, { ...second, id: 'm2', from_field: { name: 42 }, preview: 'Is the hall free on Monday?' }],
+      internal_comments: [null, { id: 'c1', body: 'I look into it.', created_at: second.delivered_at + 60, author: { name: {} } }],
+    });
+    expect(read().Missive.fullText).toBe('[20:05] Mina Park: Could you call me tomorrow?\n[20:10] Contact: Is the hall free on Monday?\n[20:11] Teammate: I look into it.');
   });
 
   it('are the one of the file for a message that is dated years ahead', () => {
@@ -209,6 +221,19 @@ describe('a message whose time moves', () => {
     store.upsertCommsItem({ ...read().Email, lastInboundAt: '2036-12-17T10:22:00.000Z' });
     mail('2026-12-17 10:40', 'Is the banner fine?', '1100');
     expect(pass().Email).toMatchObject({ state: 'needs_reply', lastInboundAt: '2026-12-17T10:40:00.000Z', messages: { length: 2 } });
+  });
+
+  it.each(['17 Dec 20266 10:22 UTC', '2036-12-17 10:22'])('stays closed and does not hold up the next one when it says %s', (ahead) => {
+    runs('UTC', 'UTC');
+    mail(ahead);
+    store.updateCommsState(pass().Email.id, 'archived');
+    // The note is copied, which gives its file a new time.
+    const file = path.join(vaultDir, 'meetings', '2026-12-17-studio-inbox-0900.md');
+    fs.utimesSync(file, new Date('2026-12-17T19:50:00.000Z'), new Date('2026-12-17T19:50:00.000Z'));
+    expect(pass().Email.state).toBe('archived');
+    // The next one came some minutes before the note about the first was written.
+    mail('2026-12-17 19:20', 'Is the banner fine?', '1100');
+    expect(pass().Email).toMatchObject({ state: 'needs_reply', lastInboundAt: '2026-12-17T19:20:00.000Z', messages: { length: 2 } });
   });
 
   it('does not hold up a next one that names its own zone', () => {
