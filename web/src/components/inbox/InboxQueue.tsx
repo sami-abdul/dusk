@@ -2,12 +2,7 @@ import { isHostAlert } from '@dusk/shared';
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
 import { AlertCircle, AlertTriangle, Check, CheckCheck, Clock, Loader2, RotateCcw, Search, X } from 'lucide-react';
-import {
-  getCardOutboxItems,
-  useCardOutboxBadges,
-  type CardOutboxBadge,
-} from '@/components/composer/useMessageQueue';
-import { useOutboxBadges } from '@/components/composer/useOutbox';
+import { useOutboxBadges, type CardOutboxBadge } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { SectionLabel, type SectionTone } from '@/components/SectionLabel';
@@ -42,19 +37,6 @@ const TAB_LABELS: Record<QueueStatusTab, string> = { open: 'Open', later: 'Later
 /** The head of the list stays low, so more of the list shows: a finger may also hit 4px above and below these. */
 const REACH = 'pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1';
 type RegisterItem = UseFluidHoverReturn['registerItem'];
-
-function hasPersistedUnconfirmedSend(card: Pick<InboxCard, 'id' | 'askMessageId'>): boolean {
-  if (typeof window === 'undefined' || !window.sessionStorage) return false;
-  try {
-    const raw = window.sessionStorage.getItem(`ci.unconfirmed.${card.id}`);
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as { expectedAskMessageId?: string | null; outgoing?: unknown } | null;
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.outgoing !== 'string') return false;
-    return (parsed.expectedAskMessageId ?? null) === (card.askMessageId ?? null);
-  } catch {
-    return false;
-  }
-}
 
 function QueueRow({
   ref,
@@ -125,12 +107,6 @@ function QueueRow({
       : card.items.length > 1
         ? getRemainingDecisionItems(card).length
         : card.items.length;
-  const outboxUnconfirmed =
-    outboxBadge?.status === 'unconfirmed' ||
-    (outboxBadge?.status === 'failed' &&
-      getCardOutboxItems(card.id).some((item) => item.delivery === 'failed' && item.timedOut)) ||
-    (!outboxBadge && hasPersistedUnconfirmedSend(card));
-  const outboxDefiniteFailed = outboxBadge?.status === 'failed' && !outboxUnconfirmed;
 
   return (
     <motion.button
@@ -219,7 +195,7 @@ function QueueRow({
         >
           <InlineMarkdown plainLinks text={cardHeadline(card)} />
         </span>
-        {(urgentPill || due || back || how || workspaceLabel || remainingDecisions > 1 || outboxBadge || outboxUnconfirmed) && (
+        {(urgentPill || due || back || how || workspaceLabel || remainingDecisions > 1 || outboxBadge) && (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
             {outboxBadge?.status === 'sending' && (
               <ToneBadge
@@ -235,7 +211,7 @@ function QueueRow({
                 {outboxBadge.count} queued
               </ToneBadge>
             )}
-            {outboxUnconfirmed && (
+            {outboxBadge?.status === 'unconfirmed' && (
               <ToneBadge
                 tone="high"
                 data-queue-outbox="unconfirmed"
@@ -244,7 +220,7 @@ function QueueRow({
                 Unconfirmed
               </ToneBadge>
             )}
-            {outboxDefiniteFailed && (
+            {outboxBadge?.status === 'failed' && (
               <ToneBadge
                 tone="urgent"
                 data-queue-outbox="failed"
@@ -516,7 +492,6 @@ export function InboxQueue({
   onBatch,
   onOpenCard,
 }: InboxQueueProps) {
-  const olderBadges = useCardOutboxBadges();
   const outboxBadges = useOutboxBadges();
   const touch = useFinger();
   const noneSelected = batchBusy || selectedCount === 0;
@@ -534,7 +509,7 @@ export function InboxQueue({
       selectMode={selectMode}
       checked={selectedIds.has(card.id)}
       workspaceLabel={workspaceLabelFor ? workspaceLabelFor(card) : null}
-      outboxBadge={outboxBadges.get(card.id) ?? olderBadges.get(card.id) ?? null}
+      outboxBadge={outboxBadges.get(card.id) ?? null}
       registerItem={registerItem}
       onSelect={() => (selectMode ? onToggleSelected(card.id) : onOpenCard(card.id))}
     />
