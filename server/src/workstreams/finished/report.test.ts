@@ -56,7 +56,7 @@ describe('what a report names to look at', () => {
     ['a picture', '![The start page](/home/studio/out/start.png)'],
     ['a file', 'The offer is in [offer.pdf](/home/studio/out/offer.pdf).'],
     ['a file with blanks in its name', 'The offer is in [the offer](</home/studio/out/Offer for Northwind.pdf>).'],
-    ['a file in the folder of the thread', 'The plan is in [the plan](docs/plan.md).'],
+    ['a file in the folder of the thread', 'The prices are in [the list](lists/prices.csv).'],
     ['a file on Windows', String.raw`The offer is in [offer.pdf](C:\out\offer.pdf).`],
   ])('is %s, with nothing to open from here', (_what, text) => {
     expect(namedIn(text)).toEqual({ isThere: true, url: null });

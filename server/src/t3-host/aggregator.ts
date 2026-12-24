@@ -181,7 +181,7 @@ export interface MachineThreadList {
 export interface LastWords {
   id: string;
   title: string;
-  /** The newest message that the agent finished, when that was, and whether it ends with DONE and needs nothing. */
+  /** The newest message that the agent finished, when that was, and whether it says that all is done and nothing is needed. */
   said: { id: string; at: string; isDone: boolean } | null;
   /** In milliseconds, also when only T3's list says it. */
   wroteAt: number;

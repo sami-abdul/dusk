@@ -8,7 +8,7 @@ import { ending, type Ending } from '../t3-host/types.js';
 const START = Date.parse('2026-12-24T09:00:00.000Z');
 export const minute = (minutes: number): string => new Date(START + minutes * 60_000).toISOString();
 
-export const closing = (state: string, needs = 'none'): string => `${state}\nNeeds operator: ${needs}\nDefault: none`;
+export const closing = (state: string, needs = 'none', next = 'none'): string => `${state}\nNeeds operator: ${needs}\nDefault: ${next}`;
 export const REPORT = `The start page loads twice as fast now.\n\n${closing('DONE')}`;
 
 /** A message that the person wrote in this minute, or an agent finished in it. */

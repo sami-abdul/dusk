@@ -32,6 +32,7 @@ describe('what the first look finds without a plan', () => {
     ['it only sounds done', { messages: [ORDER, report('All done, everything is finished!')] }],
     ['it wrote something after that', { messages: [ORDER, report(REPORT), wrote('more', 'assistant', 'One more look at the menu.', 11)] }],
     ['the person wrote since', { messages: [ORDER, report(REPORT), wrote('next', 'user', 'And the menu?', 12, { runId: 'run-2' })], runs: [RUN, { id: 'run-2', status: 'running' }] }],
+    ['the person wrote since, and T3 has begun no run for it yet', { messages: [ORDER, report(REPORT), wrote('next', 'user', 'And the menu?', 12, { runId: null })] }],
     ['the person wrote meanwhile, for the run after this one',
       { messages: [ORDER, wrote('next', 'user', 'And the menu?', 5, { runId: 'run-2' }), report(REPORT)], runs: [RUN, { id: 'run-2', status: 'queued' }] }],
     ['the run was taken back', { runs: [{ ...RUN, status: 'rolled_back' }] }],
@@ -51,6 +52,7 @@ describe('what the first look finds without a plan', () => {
   it('goes by the message that the agent began last, also when T3 touched an older one since', () => {
     const older = { ...wrote('step', 'assistant', 'Looking at it.', 5), updatedAt: minute(12) };
     expect(look({ messages: [ORDER, older, report(REPORT)] })).toMatchObject({ messageId: 'report' });
+    expect(look({ messages: [ORDER, report(REPORT), older] })).toMatchObject({ messageId: 'report' });
     // The same time, as T3 writes no other.
     expect(look({ messages: [ORDER, { ...older, createdAt: '2026-12-24T14:05:00+05:00' }, report(REPORT)] })).toMatchObject({ messageId: 'report' });
   });
@@ -71,6 +73,27 @@ describe('what the first look finds without a plan', () => {
     expect(look({ runs: [{ ...RUN, status: 'running', completedAt: null }], checkpoints: [] }, { now: 11 })).toBe('later');
     expect(look({ checkpoints: [] }, { now: 11 })).toBe('later');
     expect(look({ checkpoints: [] }, { now: 21 })).toBeNull();
+    // It has looked, and nothing had changed.
+    expect(look({ checkpoints: [NO_FILES] }, { now: 11 })).toBeNull();
+  });
+});
+
+describe('the default in the closing block', () => {
+  const block = (lines: string) => look({ messages: [ORDER, report(`The start page loads twice as fast now.\n\nDONE\n${lines}`)] });
+
+  it.each([
+    'Needs operator: none\nDefault: none', 'Needs operator: Nothing.\nDefault: Nothing', 'Needs operator: none', '', '**Needs operator:** none\n**Default:** -',
+    'Needs operator: none\nDefault: none, all of it is merged.', 'Needs operator: none\nDefault: wait',
+    `Needs operator: none\nDefault: none\nPR ${PULL}, checks green`,
+  ])('leaves the work done when it names nothing that the agent does next: %j', (lines) => {
+    expect(block(lines)).toMatchObject({ messageId: 'report' });
+  });
+
+  it.each([
+    'Needs operator: Nothing\nDefault: I look at the live page at 12:00 tomorrow, and open the next part if Dana agrees.', 'Needs operator: none\nDefault: merge it tonight',
+    'Needs operator: none\nDefault: none until noon, then I look again', 'Default: I go on with the menu.', 'Needs operator: none\nDefault: I go on\nwith the menu.',
+  ])('says that the agent goes on: %j', (lines) => {
+    expect(block(lines)).toBeNull();
   });
 });
 
@@ -86,6 +109,10 @@ describe('what the report itself names to look at', () => {
     expect(look({ ...more, messages: [ORDER, report(NAMED)] }, { now: 11 })).toMatchObject({ messageId: 'report', url: PULL });
   });
 
+  it('counts when T3 does not say in which run it was written', () => {
+    expect(look({ messages: [ORDER, report(NAMED, { runId: null })], checkpoints: [] })).toMatchObject({ messageId: 'report', url: PULL });
+  });
+
   it.each(['missing', 'error', 'stale'])('decides alone when T3 could not look at the files (%s)', (status) => {
     expect(look({ checkpoints: [{ ...NO_FILES, status }] })).toBeNull();
   });
@@ -99,6 +126,17 @@ describe('an agent that went on in several runs', () => {
     expect(look(twoRuns(closing('RUNNING'), REPORT, [NO_FILES], { pullRequests: [pull('agent', 5)] }))).toMatchObject({ messageId: 'report-2', url: PULL });
   });
 
+  it('has not finished it when the newest report names a next step, whatever stands in an older one', () => {
+    const next = closing('DONE', 'Nothing', 'I look at the live page at 12:00 tomorrow.');
+    expect(look(twoRuns(REPORT, next, [FILES, { ...FILES, runId: 'run-2' }]))).toBeNull();
+    // What such a report changed is still there to look at once the agent is done.
+    expect(look(twoRuns(next, REPORT, [FILES, { ...NO_FILES, runId: 'run-2' }]))).toMatchObject({ messageId: 'report-2' });
+  });
+
+  it('is asked about again while T3 has yet to look at the files of the last run', () => {
+    expect(look(twoRuns(closing('RUNNING'), REPORT, [NO_FILES]), { now: 31 })).toBe('later');
+  });
+
   it('has not finished it when the last of them runs still, and has when that one failed', () => {
     const goesOn = { ...RUN_2, status: 'running', completedAt: null };
     expect(look(twoRuns(REPORT, THANKS, [FILES], { runs: [RUN, goesOn] }))).toBe('later');
@@ -107,6 +145,13 @@ describe('an agent that went on in several runs', () => {
 
   it('keeps the report of the work when it says after that that there was nothing to do', () => {
     expect(look(twoRuns(REPORT, THANKS, [FILES, { ...NO_FILES, runId: 'run-2' }]))).toMatchObject({ messageId: 'report', at: minute(10) });
+  });
+
+  it('goes by the last report of a run that has two', () => {
+    const early = wrote('early', 'assistant', closing('DONE'), 5);
+    expect(look({ messages: [ORDER, early, report(REPORT)] })).toMatchObject({ messageId: 'report' });
+    // The first one was a piece of its own, as the plan can say of a message in the middle of a run.
+    expect(look({ messages: [ORDER, early, report(REPORT)] }, { pieceAt: Date.parse(minute(5)) })).toMatchObject({ messageId: 'report' });
   });
 
   it('counts nothing twice', () => {

@@ -72,7 +72,7 @@ describe('finished work on a linked machine', () => {
     expect(await row('Shop', again)).toMatchObject({ standing: 'moving', finished: [] });
   }, 30_000);
 
-  it('shows when the agent says so while Dusk looks on, and gives way as soon as the person writes there', async () => {
+  it('shows as soon as the agent says so, and gives way as soon as the person writes there', async () => {
     const { t3, row, isDone } = await start((machine) => machine.hold(listed('shop', 'Northwind: Shop'), [said('order-1', 'user', 'Go on', 0)]));
     expect(await row()).toMatchObject({ finished: [] });
     t3.send(t3.updated(holdDone(t3, 'shop', 'Northwind: Shop')));
