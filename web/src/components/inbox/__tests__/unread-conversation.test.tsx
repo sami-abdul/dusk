@@ -102,12 +102,41 @@ describe('A conversation that cannot be read', () => {
     expect(state()).toMatchObject({ state: 'error', error: 'initial' });
   });
 
-  it('says at once that it was refused, as a second try would be too', async () => {
+  it('says at once that it was refused, and asks again only at the next news, as a second try would be refused too', async () => {
     await open();
-    fetchPage.mockRejectedValueOnce(new ApiError('Thread is excluded by policy', 403));
+    fetchPage.mockRejectedValue(new ApiError('Thread is excluded by policy', 403));
     await news();
     await pass(0);
     expect(state().error).toBe('refresh');
+    fetchPage.mockClear();
+    await pass(5 * 60_000);
+    expect(fetchPage).not.toHaveBeenCalled();
+    works();
+    await news();
+    await pass(0);
+    expect(state().error).toBeNull();
+  });
+
+  it('says so after a second read that began as the first one failed, and took as long', async () => {
+    await open();
+    fetchPage.mockImplementation(() => new Promise((_, reject) => { setTimeout(reject, 15_000, new ApiError('Failed to load thread messages', 502)); }));
+    await news();
+    await news();
+    await pass(15_000);
+    expect([state().error, fetchPage.mock.calls.length]).toEqual([null, 3]);
+    await pass(15_000);
+    expect(state().error).toBe('refresh');
+  });
+
+  it.each([['works', works], ['fails too', () => fetchPage.mockImplementationOnce(broken)]])('brings the older messages a person asked for when a read that takes their place %s', async (_, next) => {
+    await open();
+    let late!: (value: Awaited<ReturnType<typeof api.getThreadMessages>>) => void;
+    fetchPage.mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }));
+    void thread.loadEarlier();
+    next();
+    await act(() => thread.retry());
+    await act(async () => late({ ok: true, threadId: 'th-1', messages: [], activeRun: null }));
+    expect(state()).toMatchObject({ earlier: 'none', messages: messages.slice(0, 20) });
   });
 
   it('is read in one go when little was added', async () => {

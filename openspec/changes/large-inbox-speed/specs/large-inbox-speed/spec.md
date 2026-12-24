@@ -108,7 +108,7 @@ With 5,000 threads and hundreds of open cards, the first screen SHALL be usable 
 - **THEN** the page draws the rows on the screen and a few around them, and the keyboard, search and a screen reader reach every row
 
 ### Requirement: An Open Conversation Goes On
-A page SHALL show every new message of an open conversation, however long the conversation and whatever the IDs T3 gave its messages. When a read of it fails, the page SHALL keep what it shows and read again by itself, a moment later and then at longer distances of 30 seconds at most. It SHALL say so only when the second try fails too, or when the server refuses the conversation, and SHALL take that back once a read works.
+A page SHALL show every new message of an open conversation, however long the conversation and whatever the IDs T3 gave its messages. When a read of it fails, the page SHALL keep what it shows and read again by itself, a moment later and then at longer distances of 30 seconds at most. It SHALL say so only when the second try fails too, and SHALL take that back once a read works. When the server refuses the conversation, the page SHALL say so at once and SHALL read it again only when something in it changes or the person asks.
 
 #### Scenario: A long conversation
 - **WHEN** an agent writes in an open conversation of many messages, and T3's IDs hold `%3A` and run to hundreds of characters

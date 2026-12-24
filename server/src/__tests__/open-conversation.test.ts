@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { KeptConversations } from '../kept-conversations.js';
 import type { ThreadMessageItem } from '../types.js';
 import {
   anotherMachine, at, cleanup, cleanUp, database, dusk, later, listed, ownHistory, pair, said, type Listed, type Said,
@@ -128,6 +129,21 @@ describe('An open conversation', () => {
     expect(history.starts() - before).toBe(1);
     expect((await d.call('GET', '/threads/pages/messages?limit=1')).body.messages).toHaveLength(1);
     expect(history.starts() - before).toBe(2);
+  });
+
+  it('is read anew for a page that asks again while a read hangs', async () => {
+    const kept = new KeptConversations<{ text: string }, 'failed'>(() => ({ files: null, news: 'the same' }));
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    void kept.get('pages', '16', () => new Promise(() => undefined));
+    const read = vi.fn(async () => ({ text: 'I read the pages.' }));
+    clock.mockReturnValue(5_000);
+    void kept.get('pages', '16', read);
+    expect(read).not.toHaveBeenCalled();
+    clock.mockReturnValue(15_000);
+    expect(await kept.get('pages', '16', read)).toEqual({ text: 'I read the pages.' });
+    clock.mockReturnValue(40_000);
+    await kept.get('pages', '16', read);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it('is read each time while the link is away, and once it is back', async () => {

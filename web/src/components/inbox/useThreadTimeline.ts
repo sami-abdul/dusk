@@ -142,6 +142,8 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
   let failingSince: number | null = null;
   /** The last read got no answer at all. The page says so on its own line. */
   let unanswered = false;
+  /** The server refused the last read. It would refuse the next one too, so only news or a person asks again. */
+  let refused = false;
   let retrying = false;
   let disposed = false;
   let pendingEarlier = false;
@@ -185,7 +187,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
     const shouldPoll = Boolean(
       !disposed &&
         threadId &&
-        (effectiveActiveRun() !== null || hasQueuedMessages() || awaitingReply || failingSince !== null)
+        (effectiveActiveRun() !== null || hasQueuedMessages() || awaitingReply || (failingSince !== null && !refused))
     );
     if (pollTimer !== null && (afterRead || !shouldPoll)) {
       clearInterval(pollTimer);
@@ -227,13 +229,17 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
         readGeneration += 1;
         inFlight = false;
         pendingRefresh = false;
+        // Older messages that a person asked for meanwhile come after it.
+        if (earlier === 'loading') {
+          earlier = 'more';
+          pendingEarlier = true;
+        }
       } else {
         pendingRefresh = true;
         return;
       }
     }
     const gen = ++readGeneration;
-    const startedAt = performance.now();
     inFlight = true;
     try {
       // The endpoint caps reads at 40. Read back to the old cursor, even if a
@@ -264,7 +270,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       cache.set(threadId, { messages, activeRun: rawActiveRun, exhausted: earlier === 'none' });
       state = 'ready';
       failingSince = null;
-      unanswered = retrying = false;
+      unanswered = refused = retrying = false;
       if (error !== 'earlier' || earlier === 'none') error = null;
       if (!loaded) {
         loaded = true;
@@ -274,10 +280,11 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       emit({ always: false });
     } catch (err) {
       if (disposed || gen !== readGeneration) return;
-      // Most reads that fail go through a moment later, as when the computer slept meanwhile. What the server
-      // refuses, it refuses again.
-      const again = failingSince !== null && startedAt - failingSince > pollIntervalMs / 2;
-      const tell = again || (err instanceof ApiError && err.status < 500);
+      // Most reads that fail go through a moment later, as when the computer slept meanwhile. What failed in the
+      // same moment as the first one is no second try.
+      const again = failingSince !== null && performance.now() - failingSince > pollIntervalMs / 2;
+      refused = err instanceof ApiError && err.status < 500;
+      const tell = again || refused;
       failingSince ??= performance.now();
       unanswered = err instanceof NoAnswerError;
       retrying = false;
