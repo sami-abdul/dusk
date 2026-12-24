@@ -182,6 +182,15 @@ export class SmallProduct {
     return folder;
   }
 
+  /** The newest version, sent as small.tar.gz, where Safari saves it: without the .gz, and under another name while that one is taken. */
+  receive(): string {
+    const [first, second] = ['small.tar', 'small-2.tar'].map((name) => path.join(this.home, 'Downloads', name));
+    fs.mkdirSync(path.dirname(first!), { recursive: true });
+    const file = fs.existsSync(first!) ? second! : first!;
+    fs.writeFileSync(file, this.git('archive', '--format=tar', 'main'));
+    return file;
+  }
+
   get env(): NodeJS.ProcessEnv {
     return {
       PATH: `${path.join(this.dir, 'bin')}:/usr/bin:/bin`, HOME: this.home, STAND_IN_STATE: this.state,

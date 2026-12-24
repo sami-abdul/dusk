@@ -29,7 +29,7 @@ sh scripts/install.sh
 
 The first one must print `v24` or a higher number. The last one says what it will do and asks before it changes anything.
 
-If somebody gave you Dusk as a file, use `tar -xzf ~/Downloads/dusk.tar.gz -C ~/dusk` in place of the third command.
+If somebody gave you Dusk as a file, use `tar -xf ~/Downloads/dusk*.tar* -C ~/dusk` in place of the third command. The stars fit the name that your browser gave it, since Safari saves `dusk.tar.gz` as `dusk.tar`. Delete an older one from Downloads first.
 
 ## What happens next
 
