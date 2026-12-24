@@ -12,7 +12,9 @@
 - [x] 2.4 The words, the kind and the priority of the card, and why it closed
 - [x] 2.5 Only questions for the person: not what an agent says to itself, nor what it asks another agent
 - [x] 2.6 A prompt of a schedule is no message of the person
-- [x] 2.7 One alert for all that a machine brings as it connects
+- [x] 2.7 One alert for all that a machine brings as it connects, kept as one until it is out
+- [x] 2.8 A question that the person asks back leaves the card on the list, also once the agent has replied
+- [x] 2.9 A run that T3 no longer names counts as over
 
 ## 3. Around it
 

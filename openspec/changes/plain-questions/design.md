@@ -56,5 +56,6 @@ A paired machine's threads come in over T3's own connection. `asks.ts` keeps wha
 
 - A question that the agent settled by itself stays on the list until the person writes there or puts it away. Losing one is worse, and tidying clears such cards.
 - A question in plain words after closing lines that still wait has no card of its own. The thread has one already.
+- T3 sends the messages of the 75 newest steps of a thread and a few from before them. A question that was asked while Dusk was away, with more steps than that after it in later runs, is not among them, and Dusk never sees it. It is the same with closing lines. One that Dusk has seen stays on the list.
 - Languages: the question mark counts in all of them. Asks without one are known in English, German, Spanish, French, Japanese, Arabic and Hindi, with fewer ways of asking than in English.
 - An offer whose message does not say that the work is done looks like an ask, so it alerts.

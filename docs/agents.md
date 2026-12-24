@@ -12,7 +12,7 @@ Dusk reads the last thing an agent wrote in a thread and makes a card when it wa
 | stops with an error | A card that says so, and an alert |
 | only reports what it did | No card |
 
-The card of a question stays until you answer it, in Dusk or in T3, or until the agent asks something newer. It stays when the agent goes on by itself, for example because a test in the background ends. What one agent asks another makes no card.
+The card of a question stays until you answer it in Dusk or write in its thread in T3. It also goes when the agent asks something newer, or ends a message with one of the lines below, all but `RUNNING`. It stays when you ask something back in Dusk, and when the agent goes on by itself, for example because a test in the background ends. What one agent asks another makes no card.
 
 When you connect a computer, its questions of the last three days come along.
 
@@ -41,4 +41,4 @@ The first line is one of these:
 Write a `Needs operator:` line for each thing you need from me, and under each a `Default:` line with the answer you propose. When you need nothing, write `none` after both.
 ```
 
-Dusk goes by these lines alone where a message has them. A question in the text above them then makes no card of its own.
+Dusk goes by these lines alone where a message has them. A question in the text above them then makes no card of its own. Under `RUNNING` a `Needs operator:` line makes none either, so an agent that waits for you has to write `NEEDS YOU`.
