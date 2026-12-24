@@ -42,48 +42,77 @@ function fakeProcess(overrides: Partial<RestartProcess> = {}) {
 const statusOf = (overrides: Partial<RestartProcess> = {}) =>
   createRestarter({ root, close: async () => {}, process: fakeProcess(overrides).process }).status();
 
+/** What a person types, as the page shows it. */
+const script = (name: string) => `sh ${root}/scripts/${name}`;
+const SYSTEMD = { env: { PATH: '', SYSTEMD_EXEC_PID: '4242' }, cgroup: '0::/user.slice/user-501.slice/user@501.service/app.slice/command-inbox.service\n' } as const;
+const launchd = (label: string) => ({ platform: 'darwin', ppid: 1, env: { PATH: '', XPC_SERVICE_NAME: label } }) as const;
+
+/** Writes a service file in a home folder of its own, and gives that folder. */
+function serviceFile(name: string, text: string): string {
+  const home = path.join(root, 'home');
+  const file = path.join(home, name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+  vi.stubEnv('HOME', home);
+  return home;
+}
+
 describe('the command that starts it by hand', () => {
-  const launchd = { platform: 'darwin', ppid: 1 } as const;
+  afterEach(() => vi.unstubAllEnvs());
+
   it.each([
-    ['a terminal', {}, () => `cd ${root} && sh scripts/start.sh`],
-    ['a systemd user service', {
-      env: { PATH: '', SYSTEMD_EXEC_PID: '4242' },
-      cgroup: '0::/user.slice/user-501.slice/user@501.service/app.slice/command-inbox.service\n',
-    }, () => 'systemctl --user restart command-inbox'],
-    ['a systemd service of the whole machine', {
-      env: { PATH: '', SYSTEMD_EXEC_PID: '4242' }, cgroup: '0::/system.slice/dusk.service\n',
-    }, () => 'sudo systemctl restart dusk'],
+    ['a terminal', {}, 'terminal', () => script('start.sh')],
+    ['a systemd service of the whole machine', { ...SYSTEMD, cgroup: '0::/system.slice/dusk.service\n' }, 'service', () => 'sudo systemctl restart dusk'],
     ['a shell that systemd started', {
       env: { PATH: '', SYSTEMD_EXEC_PID: '17' }, cgroup: '0::/system.slice/other.service\n',
-    }, () => `cd ${root} && sh scripts/start.sh`],
-    ['launchd', { ...launchd, env: { PATH: '', XPC_SERVICE_NAME: 'command-inbox' } },
-      () => 'launchctl kickstart -k gui/$(id -u)/command-inbox'],
-    ['Terminal on a Mac', { platform: 'darwin', env: { PATH: '', XPC_SERVICE_NAME: '0' } },
-      () => `cd ${root} && sh scripts/start.sh`],
-    ['an app on a Mac that launchd adopted', {
-      ...launchd, env: { PATH: '', XPC_SERVICE_NAME: 'application.com.apple.Terminal.1152921500311879701' },
-    }, () => `cd ${root} && sh scripts/start.sh`],
-  ] satisfies [string, Partial<RestartProcess>, () => string][])('fits %s', (_, overrides, command) => {
-    const runs = command().includes('sh scripts/start.sh') ? 'terminal' : 'service';
+    }, 'terminal', () => script('start.sh')],
+    ['Terminal on a Mac', { platform: 'darwin', env: { PATH: '', XPC_SERVICE_NAME: '0' } }, 'terminal', () => script('start.sh')],
+    ['an app on a Mac that launchd adopted', launchd('application.com.apple.Terminal.1152921500311879701'), 'terminal', () => script('start.sh')],
+  ] satisfies [string, Partial<RestartProcess>, string, () => string][])('fits %s', (_, overrides, runs, command) => {
     expect(statusOf(overrides)).toMatchObject({ canRestart: true, problem: null, runs, command: command() });
   });
 
-  it('quotes a folder with a space or a quote in its name', () => {
-    const odd = path.join(root, "Dana's code");
-    const file = path.join(odd, 'server', 'dist', 'start.js');
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, '');
-    const { command } = createRestarter({ root: odd, close: async () => {}, process: fakeProcess({ argv: [file] }).process }).status();
-    expect(execFileSync('bash', ['-c', `${command.replace('sh scripts/start.sh', 'pwd')}`], { encoding: 'utf8' })).toBe(`${odd}\n`);
+  it.each([
+    ['systemd', SYSTEMD, '.config/systemd/user/command-inbox.service', 'systemctl --user restart command-inbox', ''],
+    ['systemd, with a name of its own', { ...SYSTEMD, cgroup: SYSTEMD.cgroup.replace('command-inbox', 'second-copy') },
+      '.config/systemd/user/second-copy.service', 'systemctl --user restart second-copy', ' --name second-copy'],
+    ['launchd', launchd('command-inbox'), 'Library/LaunchAgents/command-inbox.plist', 'launchctl kickstart -k gui/$(id -u)/command-inbox', ''],
+    ['launchd, with a name of its own', launchd('second-copy'), 'Library/LaunchAgents/second-copy.plist',
+      'launchctl kickstart -k gui/$(id -u)/second-copy', ' --name second-copy'],
+  ] satisfies [string, Partial<RestartProcess>, string, string, string][])('works after a stop for a service of keep-running.sh under %s, and leaves one set up by hand to its manager', (_, overrides, file, managers, name) => {
+    serviceFile(file, '# Written by scripts/keep-running.sh. Remove it with: scripts/keep-running.sh uninstall\n');
+    expect(statusOf(overrides)).toMatchObject({ canRestart: true, runs: 'service', command: `${script('keep-running.sh')} start${name}` });
+    serviceFile(file, 'Set up by hand\n');
+    expect(statusOf(overrides)).toMatchObject({ canRestart: true, runs: 'service', command: managers });
+  });
+
+  it('finds the service where systemd was told to look', () => {
+    const home = serviceFile('settings/systemd/user/command-inbox.service', '# Written by scripts/keep-running.sh.\n');
+    const env = { ...SYSTEMD.env, XDG_CONFIG_HOME: path.join(home, 'settings') };
+    expect(statusOf({ ...SYSTEMD, env }).command).toBe(`${script('keep-running.sh')} start`);
+  });
+
+  it('works from any folder, also for a folder with a space or a quote in its name', () => {
+    for (const name of ["Dana's code", 'my inbox', 'inbox']) {
+      const folder = path.join(root, name);
+      const file = path.join(folder, 'server', 'dist', 'start.js');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '');
+      fs.mkdirSync(path.join(folder, 'scripts'));
+      fs.writeFileSync(path.join(folder, 'scripts', 'start.sh'), 'cd "$(dirname "$0")/.." && pwd');
+      const { command } = createRestarter({ root: folder, close: async () => {}, process: fakeProcess({ argv: [file] }).process }).status();
+      expect(execFileSync('bash', ['-c', command], { cwd: '/', encoding: 'utf8' })).toBe(`${folder}\n`);
+    }
   });
 });
 
 describe('when it cannot restart itself', () => {
-  const service = { platform: 'darwin', ppid: 1, env: { PATH: '', XPC_SERVICE_NAME: 'second-copy' } } as const;
+  const service = launchd('second-copy');
+  afterEach(() => vi.unstubAllEnvs());
 
   it('says so when the way it was started cannot be repeated', () => {
     const problem = 'Dusk cannot restart itself the way it was started.';
-    const command = `cd ${root} && sh scripts/start.sh`;
+    const command = script('start.sh');
     expect(statusOf({ supervised: true })).toMatchObject({ canRestart: false, problem, command });
     expect(statusOf({ execve: undefined })).toMatchObject({ canRestart: false, problem, command });
     expect(statusOf({ argv: [path.join(SERVER, 'src', 'index.ts')] })).toMatchObject({ canRestart: false, problem, command });
@@ -92,7 +121,7 @@ describe('when it cannot restart itself', () => {
   it('asks for a build when the start file is gone', () => {
     fs.rmSync(startFile);
     const problem = 'The files Dusk starts from are gone.';
-    expect(statusOf()).toMatchObject({ canRestart: false, problem, command: `cd ${root} && pnpm build && sh scripts/start.sh` });
+    expect(statusOf()).toMatchObject({ canRestart: false, problem, command: `cd ${root} && pnpm build && ${script('start.sh')}` });
     expect(statusOf(service)).toMatchObject({
       canRestart: false, problem, command: `cd ${root} && pnpm build && launchctl kickstart -k gui/$(id -u)/second-copy`,
     });
@@ -105,19 +134,18 @@ describe('when it cannot restart itself', () => {
     expect(restarter.status().canRestart).toBe(true);
     fs.writeFileSync(stamp, '{ "unfinished": true }');
     expect(restarter.status()).toMatchObject({
-      canRestart: false, problem: 'The newest build of Dusk is not finished.', command: `cd ${root} && pnpm build && sh scripts/start.sh`,
+      canRestart: false, problem: 'The newest build of Dusk is not finished.', command: `cd ${root} && pnpm build && ${script('start.sh')}`,
     });
     fs.rmSync(stamp);
     expect(restarter.status().canRestart).toBe(true);
   });
 
-  it('asks to install the service again when its Node.js is gone', () => {
+  it('gives a command that looks for another Node.js when its own is gone', () => {
     const gone = { execPath: path.join(root, 'node-24.1', 'node') };
     const problem = 'The Node.js that Dusk runs on is gone.';
-    expect(statusOf({ ...gone })).toMatchObject({ canRestart: false, problem, command: `cd ${root} && sh scripts/start.sh` });
-    expect(statusOf({ ...service, ...gone })).toMatchObject({
-      canRestart: false, problem, command: `cd ${root} && scripts/keep-running.sh install --name second-copy`,
-    });
+    expect(statusOf({ ...gone })).toMatchObject({ canRestart: false, problem, command: script('start.sh') });
+    serviceFile('Library/LaunchAgents/second-copy.plist', '<!-- Written by scripts/keep-running.sh. -->');
+    expect(statusOf({ ...service, ...gone })).toMatchObject({ canRestart: false, problem, command: `${script('keep-running.sh')} start --name second-copy` });
   });
 });
 
@@ -143,7 +171,7 @@ describe('the restart', () => {
     const { process, execve } = fakeProcess(mac);
     await createRestarter({ root, process, close: async () => {} }).restart();
     const env = execve.mock.calls[0]![2] as NodeJS.ProcessEnv;
-    expect(statusOf({ ...mac, ppid: 1, env })).toMatchObject({ runs: 'terminal', command: `cd ${root} && sh scripts/start.sh` });
+    expect(statusOf({ ...mac, ppid: 1, env })).toMatchObject({ runs: 'terminal', command: script('start.sh') });
 
     const job = fakeProcess({ ...mac, ppid: 1 });
     await createRestarter({ root, process: job.process, close: async () => {} }).restart();
@@ -189,12 +217,12 @@ describe('the restart', () => {
     const own = path.join(root, '.versions', 'one');
     const { process, execve } = fakeProcess({ argv: [path.join(own, 'server', 'dist', 'start.js')] });
     const restarter = createRestarter({ root: own, process, close: async () => {} });
-    expect(restarter.status()).toMatchObject({ canRestart: true, command: `cd ${root} && sh scripts/start.sh` });
+    expect(restarter.status()).toMatchObject({ canRestart: true, command: script('start.sh') });
     await restarter.restart();
     expect(execve.mock.calls[0]![1]).toEqual([process.execPath, startFile]);
 
     fs.rmSync(startFile);
-    expect(restarter.status()).toMatchObject({ canRestart: false, command: `cd ${root} && sh scripts/install.sh` });
+    expect(restarter.status()).toMatchObject({ canRestart: false, command: script('install.sh') });
   });
 
   it('can be asked again after a restart that could not go ahead', async () => {
@@ -270,7 +298,7 @@ describe('the routes', () => {
     const { app, url, execve } = await serve();
     const answer = await fetch(`${url}/api/restart`, { method: 'POST' });
     expect(answer.status).toBe(409);
-    expect(await answer.json()).toMatchObject({ error: 'The files Dusk starts from are gone.', command: `cd ${root} && pnpm build && sh scripts/start.sh` });
+    expect(await answer.json()).toMatchObject({ error: 'The files Dusk starts from are gone.', command: `cd ${root} && pnpm build && ${script('start.sh')}` });
     expect((await fetch(`${url}/api/restart`)).status).toBe(200);
     expect(execve).not.toHaveBeenCalled();
     await app.close();

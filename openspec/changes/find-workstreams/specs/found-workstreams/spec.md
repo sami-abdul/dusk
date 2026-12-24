@@ -23,7 +23,7 @@ A repository SHALL be able to belong to several workstreams, and so SHALL a trac
 - **THEN** the group counts it, and neither workstream does
 
 ### Requirement: Calls That Change The List
-The person SHALL be able to rename, pin and dismiss a workstream, to move it to another group, to merge one into another, to move a repository or tracker project to another workstream or to one of its own, and to add, rename and hide groups. Each call SHALL answer with the whole list as it is afterwards, and the live stream SHALL say that the list changed. A call for something that is no longer in the list SHALL answer with status 404 and say so, except that dismissing one that is gone SHALL answer with the list. A name SHALL NOT be empty, longer than 60 characters, or hold characters that nobody can see. No two workstreams of a group SHALL get the same name from the person, and no two groups. Hiding a group SHALL hide it in Settings and on every other screen too, and the other way round, and nothing SHALL move into a hidden one. A change that cannot be stored SHALL be answered with an error and SHALL NOT show.
+The person SHALL be able to rename, pin and dismiss a workstream, to move it to another group, to merge one into another, to move a repository or tracker project to another workstream or to one of its own, and to add, rename and hide groups. Each call SHALL answer with the whole list as it is afterwards, and the live stream SHALL say that the list changed. A call for something that is no longer in the list SHALL answer with status 404 and say so, except that dismissing one that is gone SHALL answer with the list. A name SHALL NOT be empty, longer than 60 characters, or hold characters that nobody can see. No two workstreams of a group SHALL get the same name from the person, and no two groups. When the person gave the name of a found group that left the list to another one, work that is found there again SHALL stand in that other one. Hiding a group SHALL hide it in Settings and on every other screen too, and the other way round, and nothing SHALL move into a hidden one. A change that cannot be stored SHALL be answered with an error and SHALL NOT show.
 
 #### Scenario: Another window merged it away
 - **WHEN** the person renames a workstream that another window merged into another one
@@ -38,7 +38,7 @@ The person SHALL be able to rename, pin and dismiss a workstream, to move it to 
 - **THEN** the call answers with an error, and the list has the old name now and later
 
 ### Requirement: What The Person Changed Holds
-What the person changed SHALL hold at every later look, after a restart, while a machine or a tool is away, and when a plan sorts the work. A workstream that they changed SHALL stay one of its own as long as something in it is open, also when a look makes one row of it and another. One that they pinned, described, made or brought back SHALL stay in the list also when nothing in it is open. A repository or project that they moved SHALL belong to the one it went to and to nobody else. The threads there that name no work of their own SHALL go with it, and the others SHALL stay where they are. A plan SHALL get the list with the changes in it, and SHALL be told what of it the person settled and what they dismissed.
+What the person changed SHALL hold at every later look, after a restart, while a machine or a tool is away, and when a plan sorts the work. A workstream that they changed SHALL stay one of its own as long as something in it is open, also when a look makes one row of it and another. One that they pinned, described, made or brought back SHALL stay in the list also when nothing in it is open. A repository or project that they moved SHALL belong to the one it went to and to nobody else. The threads there that name no work of their own SHALL go with it and stay with it, and the others SHALL stay where they are. A plan SHALL get the list with the changes in it, and SHALL be told what of it the person settled and what they dismissed.
 
 #### Scenario: A later look sees one thing in two
 - **WHEN** the person renamed "Staff portal" to "Shifts", and a later look makes one row of its thread and the one of "Billing"
@@ -49,14 +49,18 @@ What the person changed SHALL hold at every later look, after a restart, while a
 - **THEN** the second thread goes along, and the first one stays in "Shop"
 
 ### Requirement: Taking A Change Back
-The answer to a change SHALL carry a key that takes it back, in whichever window that is pressed, until the next change. The list SHALL be the one from before then, also when Dusk has looked again meanwhile, and what that look found new SHALL stay.
+The answer to a change SHALL carry a key that takes it back, in whichever window that is pressed, until the next change. The list SHALL be the one from before then, also when Dusk has looked again meanwhile, and what that look found new SHALL stay. A change that is sent once more, because its answer got lost, SHALL be made only once and answered with the same key. One that changes nothing SHALL carry no key, and the key before it SHALL stay good.
 
 #### Scenario: Dusk looked in between
 - **WHEN** the person merges two workstreams, Dusk looks again, and the person takes the merge back
 - **THEN** both stand again with their IDs, names, threads and places
 
+#### Scenario: The page sent it twice
+- **WHEN** a window gives a workstream a context, gets no answer, and sends the same again
+- **THEN** the second answer has the key that brings the text from before back
+
 ### Requirement: The Person's Own Words
-The person SHALL be able to write a context for every workstream and every group, of up to 2,000 characters with its lines kept. When Dusk sorts, it SHALL count more than titles, repositories and projects, but not more than what the person moved by hand or the settings file names. Without a plan only what a text names word for word SHALL count: a repository, a project of a tracker, or the key of a task. A name of one plain word SHALL count only where its line speaks of repositories or projects or holds nothing else, and what a line says does not belong there SHALL NOT count. What the contexts of two workstreams both name SHALL stay as it is without them. Some seconds after the last changed context Dusk SHALL look again by itself. A call that sends a context SHALL say which text was there before. When another window saved a different one since, the call SHALL be refused with status 409, and nothing of it SHALL be kept.
+The person SHALL be able to write a context for every workstream and every group, of up to 2,000 characters with its lines kept. When Dusk sorts, it SHALL count more than titles, repositories and projects, but not more than what the person moved by hand or the settings file names. Without a plan only what a text names word for word SHALL count: a repository, a project of a tracker, or the key of a task. A name of one plain word SHALL count only where its line speaks of repositories or projects or holds nothing else, and what a text says does not belong there SHALL NOT count, whether it says so before the name, after it or over a list. What the contexts of two workstreams both name SHALL stay as it is without them. Some seconds after the last changed context Dusk SHALL look again by itself. A call that sends a context SHALL say which text was there before. When another window saved a different one since, the call SHALL be refused with status 409, and nothing of it SHALL be kept.
 
 #### Scenario: Two windows write at once
 - **WHEN** a window sends a context and names the text it saw before, and another window has saved a different one since
