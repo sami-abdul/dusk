@@ -12,7 +12,7 @@ import { listPeople, type ChannelFilter, type PeopleDirectory, type PeopleTab } 
 import { rememberTyped, typedForDraft } from '@/lib/comms-typed';
 import { sha256Hex } from '@/lib/draft-store';
 import type { CommsItem } from '@/lib/types';
-import { ago, chat, closedMeanwhile, directoryOf, draft, HOUR, snapshotOf } from '@/lib/__tests__/comms-builders';
+import { ago, chat, closedMeanwhile, DAY, directoryOf, draft, HOUR, snapshotOf } from '@/lib/__tests__/comms-builders';
 import { installBrowser, mount } from './harness';
 
 const dana = chat({ id: 'dana', contact: 'Dana Reyes', lines: [[30, 'them', 'Thursday?']] });
@@ -111,20 +111,48 @@ describe('the conversation that is open', () => {
   it('goes on to the draft that took the place of a closed one, also when that changed the ID of the person', async () => {
     // A single name says too little to make two drafts one person
     const [copied, newer] = [draft({ id: 'copied', contact: 'Kim', threadId: 'thread-1', minutesAgo: 20 }), draft({ id: 'newer', contact: 'Kim', threadId: 'thread-1', minutesAgo: 1 })];
-    const view = await opened([copied, mira], { tab: 'drafts' });
+    // Somebody else is first in the list all the time
+    const first = draft({ id: 'first', contact: 'Mira Holt', minutesAgo: 0 });
+    const view = await opened([copied, first], { tab: 'drafts', selectedId: 'copied' });
     const shown = () => {
       const { person, thread, status } = view.now().open.view!;
       return [person.id, thread.drafts.map(({ conversation }) => conversation.itemId), status];
     };
     expect(shown()).toEqual(['person_copied', ['copied'], 'open']);
-    await view.change([], 'drafts', closedMeanwhile(copied, [newer, mira]));
+    await view.change([], 'drafts', closedMeanwhile(copied, [newer, first]));
     expect(shown()).toEqual(['person_copied', ['copied', 'newer'], 'open']);
     for (const text of ['It was answered', 'And one more sync']) {
-      await view.change([{ ...newer, preview: text }, mira], 'drafts');
+      await view.change([{ ...newer, preview: text }, first], 'drafts');
       expect(shown()).toEqual(['person_newer', ['newer'], 'open']);
     }
-    await view.change([mira], 'drafts');
+    await view.change([first], 'drafts');
     expect(shown()).toEqual(['person_newer', ['newer'], 'gone']);
+  });
+
+  it('stays where a closed draft asked, also when their mail waits for an answer', async () => {
+    const mail = chat({ id: 'mail', contact: 'Dana Reyes', channel: 'Email', subject: 'Invoice 42', lines: [[DAY, 'them', 'Is it paid?']] });
+    const copied = draft({ id: 'copied', contact: 'Dana Reyes' });
+    const view = await opened([mail, copied], { tab: 'drafts', selectedId: 'copied' });
+    const channel = () => view.now().open.view!.thread.channelGroup;
+    expect(channel()).toBe('WhatsApp');
+    // It was sent, so by now there is a chat on that channel
+    const talk = chat({ id: 'talk', contact: 'Dana Reyes', lines: [[1, 'me', copied.fullText]] });
+    await view.change([], 'drafts', closedMeanwhile(copied, [mail, talk]));
+    expect(channel()).toBe('WhatsApp');
+    await view.change([mail, talk], 'drafts');
+    expect(channel()).toBe('WhatsApp');
+  });
+
+  it('shows nobody else for someone who leaves the moment they are opened', async () => {
+    const view = await opened([dana, mira], { openFirst: false });
+    const [first, second] = view.now().hits;
+    await act(async () => view.now().open.openHit(first!));
+    expect(view.name()).toBe('Dana Reyes');
+    await act(async () => {
+      view.now().open.openHit(second!);
+      await view.change([dana]);
+    });
+    expect(view.name()).toBeNull();
   });
 
   it('comes back to life when they write again', async () => {
