@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Large Enough For A Finger
-Where the main pointer is a finger, every button, menu row, option, tab and field SHALL take a press on at least 44 by 44 pixels, or on 40 in a glass control. A control that looks smaller SHALL take the press around its own edge. With a mouse the sizes SHALL stay as they are, at any width.
+Where the main pointer is a finger, every button, menu row, option, tab, field and link that stands on its own SHALL take a press on at least 44 by 44 pixels, or on 40 in a glass control. A link inside a sentence keeps the height of its line. A control that looks smaller SHALL take the press around its own edge. With a mouse the sizes SHALL stay as they are, at any width.
 
 #### Scenario: The top bar of a phone
 - **WHEN** the list is open at 360 by 740 with a finger
@@ -10,6 +10,10 @@ Where the main pointer is a finger, every button, menu row, option, tab and fiel
 #### Scenario: A tablet
 - **WHEN** the app is open at 820 by 1180 with a finger
 - **THEN** the rows of the side bar are at least 44 pixels high
+
+#### Scenario: An issue in Workstreams
+- **WHEN** a project is unfolded on a phone and a person presses 10 pixels above or below the title of an issue
+- **THEN** the issue opens, and a review below the title opens when that is what is pressed
 
 #### Scenario: A narrow window on a computer
 - **WHEN** the window is 390 pixels wide and is used with a mouse
@@ -36,6 +40,10 @@ The page SHALL use the whole screen of a phone. Everything that can be read or p
 #### Scenario: On the Home Screen
 - **WHEN** Dusk is open from the Home Screen and the page is scrolled to its end
 - **THEN** the last button is above the home bar
+
+#### Scenario: A part of the page that could not be loaded
+- **WHEN** a notice says so on a phone
+- **THEN** it stands above the bar with the five screens, and beside the notch of a turned phone
 
 ### Requirement: Room For The List On A Turned Phone
 On a phone that lies on its side the tabs of the list, its filter and "Select" SHALL share one line, also between a notch and the edge across from it, and the four actions for selected cards SHALL share one row. The side bar names the list there, so the heading SHALL be for screen readers alone.
