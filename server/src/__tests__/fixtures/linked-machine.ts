@@ -378,6 +378,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     },
     /** The words of a question change, as when T3 asks again under the same ID. Nothing is sent. */
     rewords: (threadId: string, questions: object[]) => { asked.get(threadId)![0].questions = questions; },
+    /** What the agent wants changes, in the same way. */
+    rewants: (threadId: string, wish: object) => { Object.assign(asked.get(threadId)![0], wish); },
     /**
      * An agent goes on to the next step of an approval, or T3 has other words for the one that waits: the request waits
      * under the same ID, and T3 says so.
@@ -506,12 +508,12 @@ export function ownHistory(id = 'studio') {
       db.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_runtime_requests VALUES (?, ?, NULL, NULL, ?, 'pending', ?, NULL, ?)`)
         .run(requestId, threadId, wish.requestKind, at(minute), JSON.stringify({ responseCapability: { type: 'live', providerSessionId: 'session-1', supportsFeedback: true } }));
     },
-    /** An approval is over, by what a person said or without that. */
-    decided(requestId: string, { status = 'resolved', ...said }: { status?: string; decision?: string; feedback?: string }) {
+    /** An approval is over at this minute, by what a person said or without that. */
+    decided(requestId: string, { status = 'resolved', ...said }: { status?: string; decision?: string; feedback?: string }, minute = 2) {
       const isNo = !said.decision || said.decision === 'decline' || said.decision === 'cancel';
       db.prepare('UPDATE orchestration_v2_projection_turn_items SET status = ? WHERE turn_item_id = ?').run(status === 'expired' ? status : isNo ? 'cancelled' : 'completed', `item-${requestId}`);
-      db.prepare('UPDATE orchestration_v2_projection_runtime_requests SET status = ?, payload_json = json_patch(payload_json, ?) WHERE runtime_request_id = ?')
-        .run(status, JSON.stringify({ status, ...said }), requestId);
+      db.prepare('UPDATE orchestration_v2_projection_runtime_requests SET status = ?, resolved_at = ?, payload_json = json_patch(payload_json, ?) WHERE runtime_request_id = ?')
+        .run(status, at(minute), JSON.stringify({ status, ...said }), requestId);
     },
     /** What T3's own tool says of a question: its words, and the ones of a thread that wait. */
     questions: (requestId: string): object[] => JSON.parse((db.prepare('SELECT payload_json AS json FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?')
@@ -542,6 +544,15 @@ export function ownHistory(id = 'studio') {
   };
 }
 
+/** Signs a phone up for the alerts of an inbox, before the asks of a test, so each of them alerts it. */
+export function signUp(dbPath: string) {
+  const seed = new Store(dbPath);
+  seed.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/device-1', p256dh: 'key', auth: 'auth', letInAs: THIS_COMPUTER });
+  seed.db.prepare('UPDATE push_subscriptions SET created_at = ?').run(at(0));
+  seed.close();
+  return dbPath;
+}
+
 /**
  * Pairs the inbox of a database with a machine, as Connections does: over this computer, over the
  * network, or both. A network address of a test's machine is on this computer too, which Dusk itself refuses.
@@ -557,10 +568,8 @@ export function pair(dbPath: string, by: { local?: Machine; lan?: Machine }, add
   const seed = new Store(dbPath);
   const environments = new EnvironmentStore(seed.db, dbPath);
   for (const { kind } of routes) environments.pair(machine, kind, by[kind]!.session);
-  seed.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/device-1', p256dh: 'key', auth: 'auth', letInAs: THIS_COMPUTER });
-  // Signed up before the asks below, so each of them alerts it.
-  seed.db.prepare('UPDATE push_subscriptions SET created_at = ?').run(at(0));
   seed.close();
+  signUp(dbPath);
   if (by.lan && !vi.isMockFunction(transport.target)) {
     const { target } = transport;
     vi.spyOn(transport, 'target').mockImplementation((origin) => target(origin, 'local'));

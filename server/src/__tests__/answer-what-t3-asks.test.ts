@@ -6,7 +6,7 @@ import { T3McpClient } from '../services/t3-mcp.js';
 import { questionOf } from '../t3-host/questions.js';
 import type { InboxCard } from '../types.js';
 import {
-  anotherMachine, at, cleanUp, database, dusk, later, listed, ownHistory, said, type Machine, type Respond,
+  anotherMachine, at, cleanUp, database, dusk, later, listed, ownHistory, said, signUp, type Machine, type Respond,
 } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
@@ -550,9 +550,10 @@ describe('A question whose card a person closed in the version before', () => {
     const question = `Which of these?\n\n${'More about the header. '.repeat(20)}`;
     history.hold(listed('header', 'Website header'), [said('header-start', 'user', 'Please begin.', 0)]);
     history.asks('header', 'request-1', [{ ...COLOUR, question }]);
-    const dbPath = database();
+    const dbPath = signUp(database());
     const before = await dusk(null, dbPath, history.config);
     await before.sync.syncNow();
+    await vi.waitFor(() => expect(before.alerts).toHaveLength(1));
     await asBefore(before, dbPath, question.trim());
     const d = await dusk(null, dbPath, history.config);
     await d.sync.syncNow();

@@ -1,0 +1,672 @@
+import type { ApprovalAnswer, ApprovalNow } from '@dusk/shared/t3-approvals';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import webpush from 'web-push';
+import * as dispatch from '../actions/t3-dispatch.js';
+import { T3McpClient } from '../services/t3-mcp.js';
+import { T3_ASKS } from '../t3-host/adapter.js';
+import { approvalOf } from '../t3-host/approvals.js';
+import type { InboxCard } from '../types.js';
+import {
+  anotherMachine, at, cleanUp, database, dusk, later, listed, ownHistory, said, signUp, WISH, type Machine, type Pending,
+} from './fixtures/linked-machine.js';
+
+afterEach(cleanUp);
+
+type Dusk = Awaited<ReturnType<typeof dusk>>;
+
+/** What the agent wants to run. It stands nowhere but in T3, and on the page of a person who looks. */
+const COMMAND = 'pnpm --filter website build';
+const START = [said('header-start', 'user', 'Please begin.', 0)];
+const NO: ApprovalAnswer = { decision: 'decline', feedback: 'Use the test folder.' };
+
+/** A thread whose agent asks leave for something, and waits. */
+const wants = (t3: Machine, change: object = {}, request: Partial<Pending> = {}) =>
+  t3.wants(listed('header', 'Website header'), { ...WISH, prompt: COMMAND, ...change }, request, START);
+const card = async (d: Dusk) => (await d.board())['Website header'];
+const url = (on: InboxCard) => `/cards/${encodeURIComponent(on.id)}/approval`;
+/** Waits until the thread has a card that knows which words its agent used. */
+const shown = (d: Dusk) => vi.waitFor(async () => {
+  const found = await card(d);
+  expect(approvalOf(found)?.version).toBeTruthy();
+  return found;
+}, { timeout: 5000 });
+/** What a page reads when a person looks at the card. */
+const read = async (d: Dusk, on: InboxCard) => (await d.call('GET', url(on))).body as ApprovalNow;
+/** Presses a button on the card, as a page does that shows what T3 has now, or had at `mark`. */
+async function press(d: Dusk, on: InboxCard, answer: ApprovalAnswer, mark?: string) {
+  const { status, body } = await d.call('POST', url(on), { requestId: approvalOf(on)!.requestId, mark: mark ?? (await read(d, on)).approval!.mark, ...answer });
+  return { status, error: body.error as string | undefined, mayHaveArrived: body.mayHaveArrived as boolean | undefined };
+}
+const is = (d: Dusk, status: string) => vi.waitFor(async () => {
+  const found = await card(d);
+  expect(found.status).toBe(status);
+  return found;
+}, { timeout: 8000 });
+/** Waits until the card is closed, and returns why. */
+const closed = async (d: Dusk) => (await is(d, 'done')).resolutionNote;
+const online = (d: Dusk) => vi.waitFor(async () => expect((await d.feed()).environments[0].status).toBe('online'), { timeout: 8000 });
+const closeByHand = (d: Dusk, on: InboxCard) => d.call('POST', `/cards/${encodeURIComponent(on.id)}/status`, { status: 'done' });
+/** Everything in the database. */
+const stored = (d: Dusk) => JSON.stringify((d.store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[])
+  .map(({ name }) => d.store.db.prepare(`SELECT * FROM "${name}"`).all()));
+/** All that goes to a page by itself, and to a phone. */
+const toldPages = async (d: Dusk) => JSON.stringify([(await d.call('GET', '/snapshot')).body, await d.feed(),
+  vi.mocked(webpush.sendNotification).mock.calls.map(([, payload]) => String(payload))]);
+/** What T3 was told, without the IDs of the commands. */
+const told = (t3: Machine) => t3.state.responds.map(({ commandId: _, type: _type, threadId, requestId, ...answer }) => [threadId, requestId, answer]);
+
+describe('An approval that T3 waits on, over the link', () => {
+  it('has a card and an alert that name the kind of it, and keeps nothing of what the agent wrote', async () => {
+    const t3 = await anotherMachine();
+    wants(t3, { reason: 'The page needs its files.' });
+    const d = await dusk(t3);
+    const found = await shown(d);
+    expect(found).toMatchObject({ kind: 'auth_grant', priority: 'high', status: 'open', title: 'Website header: Wants to run a command',
+      summary: 'Wants to run a command', body: 'Wants to run a command', recommendedDefault: null, items: [] });
+    expect(found.deadline ?? null).toBeNull();
+    await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
+    expect(await read(d, found)).toMatchObject({ approval: { words: COMMAND } });
+    expect(await press(d, found, NO)).toMatchObject({ status: 200 });
+    await later();
+    for (const words of [COMMAND, 'needs its files']) expect(stored(d) + await toldPages(d)).not.toContain(words);
+    // What the person wrote is a message of the thread by now, which the page shows as any other.
+    expect(stored(d)).not.toContain('test folder');
+  });
+
+  it.each([
+    ['command', 'Wants to run a command'], ['file-read', 'Wants to read a file'], ['file-change', 'Wants to change files'],
+    ['mcp-elicitation', 'Asks for your permission'], ['permission', 'Wants more access'],
+  ])('says what kind it is for T3\'s %s', async (requestKind, line) => {
+    const t3 = await anotherMachine();
+    wants(t3, { requestKind });
+    const d = await dusk(t3);
+    const found = await shown(d);
+    expect(found.summary).toBe(line);
+    expect((await read(d, found)).approval).toMatchObject({ kind: requestKind, words: COMMAND });
+  });
+
+  it('shows all that T3 has of it, letter by letter, and what T3 offers', async () => {
+    const t3 = await anotherMachine();
+    const words = `  ${COMMAND} \u202e\n\n  && echo done\t`;
+    const pushHooks = { branch: 'main', files: ['.hooks/pre-push'], commands: [{ name: 'check', command: 'pnpm test' }] };
+    wants(t3, { prompt: words, reason: ' The page needs its files. ', appName: 'Files', fullAccessOverride: 'ask_rule', pushHooks, options: [
+      { decision: 'cancel', label: 'Cancel' }, { decision: 'decline', label: 'Deny' }, { decision: 'acceptAlways', label: 'Always allow', scope: 'project' },
+      { decision: 'acceptForSession', label: 'Allow every read request this session', warning: 'Other files too.' }, { decision: 'accept', label: 'Run it' }] });
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const answer = await d.app.inject(`/api${url(found)}`);
+    expect(answer.headers['cache-control']).toBe('private, no-store');
+    expect(answer.json()).toEqual({ kept: null, tried: null, approval: {
+      requestId: 'request-header', mark: expect.stringMatching(/^[a-f0-9]{64}$/), kind: 'command', words, reason: ' The page needs its files. ', app: 'Files',
+      hooks: pushHooks, despite: 'ask_rule', folder: '/work/website', takesReason: true, choices: [
+        { decision: 'accept', label: 'Run it', warning: null },
+        { decision: 'acceptForSession', label: 'Allow every read request this session', warning: 'Other files too.' },
+        { decision: 'decline', label: null, warning: null }],
+    } });
+  });
+
+  it.each<[string, ApprovalAnswer, string, string]>([
+    ['allows it once', { decision: 'accept' }, 'allowed_in_dusk', 'This was already allowed.'],
+    ['allows it for this session', { decision: 'acceptForSession' }, 'allowed_for_session_in_dusk', 'This was already allowed.'],
+    ['declines it', { decision: 'decline' }, 'declined_in_dusk', 'This was already declined.'],
+    ['declines it and says why', NO, 'declined_in_dusk', 'This was already declined.'],
+  ])('%s with one press, and says so', async (_what, answer, note, again) => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const { mark } = (await read(d, found)).approval!;
+    expect(await press(d, found, answer, mark)).toEqual({ status: 200, error: undefined, mayHaveArrived: undefined });
+    expect(t3.state.responds).toEqual([{ type: 'runtime-request.respond', commandId: expect.any(String), threadId: 'header', requestId: 'request-header', ...answer }]);
+    expect(await closed(d)).toBe(note);
+    // What T3 says of it afterwards changes nothing.
+    await later();
+    await d.sync.syncNow(true);
+    expect(await closed(d)).toBe(note);
+    expect(await press(d, found, { decision: 'decline' }, mark)).toMatchObject({ status: 409, error: again });
+    expect(t3.state.responds).toHaveLength(1);
+    // The closed card still says what was asked, and offers nothing.
+    expect(await read(d, found)).toMatchObject({ approval: { words: COMMAND }, kept: 'over', tried: null });
+  });
+
+  it('sends nothing that T3 does not offer', async () => {
+    const t3 = await anotherMachine();
+    wants(t3, { options: [{ decision: 'decline', label: 'Decline' }, { decision: 'accept', label: 'Approve' }] },
+      { responseCapability: { type: 'live', providerSessionId: 'session-1' } });
+    const d = await dusk(t3);
+    const found = await shown(d);
+    expect((await read(d, found)).approval).toMatchObject({ takesReason: false, choices: [{ decision: 'accept' }, { decision: 'decline' }] });
+    const { mark } = (await read(d, found)).approval!;
+    for (const answer of [{ decision: 'acceptForSession' }, NO]) {
+      expect(await press(d, found, answer as ApprovalAnswer, mark)).toMatchObject({ status: 400, error: 'T3 does not offer this answer.' });
+    }
+    for (const answer of [{ decision: 'acceptAlways' }, { decision: 'cancel' }, { decision: 'accept', feedback: 'Fine.' }, { decision: 'decline', feedback: '  ' }, {}]) {
+      expect(await press(d, found, answer as ApprovalAnswer, mark)).toMatchObject({ status: 400 });
+    }
+    expect(t3.state.responds).toEqual([]);
+    expect((await card(d)).status).toBe('open');
+  });
+
+  it.each<[string, (t3: Machine) => void]>([
+    ['the agent wants something else', (t3) => t3.rewants('header', { prompt: 'pnpm --filter website deploy' })],
+    ['the agent gives another reason', (t3) => t3.rewants('header', { reason: 'Only this once.' })],
+    ['a choice warns of something', (t3) => t3.rewants('header', { options: [{ decision: 'accept', label: 'Approve', warning: 'It deletes files.' }] })],
+    ['the agent works in another folder', (t3) => { t3.state.sessions = [{ id: 'session-1', driver: 'claude', status: 'running', cwd: '/work/shop' }]; }],
+  ])('sends nothing when %s by now, and takes an answer to that', async (_what, changes) => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const before = (await read(d, found)).approval!;
+    changes(t3);
+    const refused = { status: 409, error: 'The agent changed what it asks. Read it again, then answer.' };
+    expect(await press(d, found, { decision: 'accept' }, before.mark)).toMatchObject(refused);
+    expect(t3.state.responds).toEqual([]);
+    // The card stays, and no second alert says so.
+    await later();
+    expect(await card(d)).toMatchObject({ id: found.id, status: 'open' });
+    expect(d.alerts).toEqual([found.id]);
+    const now = (await read(d, found)).approval!;
+    expect(now.mark).not.toBe(before.mark);
+    expect(await press(d, found, { decision: 'accept' }, before.mark)).toMatchObject(refused);
+    expect(await press(d, found, { decision: 'accept' }, now.mark)).toMatchObject({ status: 200 });
+    expect(await closed(d)).toBe('allowed_in_dusk');
+  });
+
+  it('never sends an answer to another request than the one on the screen', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const { mark } = (await read(d, found)).approval!;
+    expect(await d.call('POST', url(found), { requestId: 'request-other', mark, decision: 'accept' })).toMatchObject({ status: 409 });
+    // The thread waits on another one by now, in the very same words.
+    t3.closes('header', 'request-header', { status: 'cancelled' });
+    wants(t3, {}, { id: 'request-next' });
+    t3.send(t3.updated(t3.rows.get('header')!));
+    expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject({ status: 409 });
+    expect(t3.state.responds).toEqual([]);
+  });
+
+  it.each([
+    ['allowed in T3', { decision: 'accept' }, 'allowed_in_t3', 'This was already allowed in T3.'],
+    ['allowed for good in T3', { decision: 'acceptAlways' }, 'allowed_in_t3', 'This was already allowed in T3.'],
+    ['allowed for the session in T3', { decision: 'acceptForSession' }, 'allowed_for_session_in_t3', 'This was already allowed in T3.'],
+    ['declined in T3', { decision: 'decline', feedback: 'Not today.' }, 'declined_in_t3', 'This was already declined in T3.'],
+    ['cancelled in T3', { decision: 'cancel' }, 'cancelled_in_t3', 'This was cancelled in T3.'],
+    ['cancelled with its run', { status: 'cancelled' as const }, 't3_request_cancelled', 'The agent was stopped before it got an answer.'],
+    ['expired', { status: 'expired' as const }, 't3_request_expired', 'The agent\'s session ended before it got an answer.'],
+    ['over without a word of how', {}, 't3_request_completed', 'T3 no longer waits for this.'],
+  ])('sends nothing once it was %s, and says so', async (_how, how, note, error) => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const { mark } = (await read(d, found)).approval!;
+    t3.closes('header', 'request-header', { status: 'resolved', ...how });
+    expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject({ status: 409, error });
+    expect(await closed(d)).toBe(note);
+    expect(t3.state.responds).toEqual([]);
+  });
+
+  it('says how it ended while the machine was away', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    t3.state.away = true;
+    t3.drop();
+    await later();
+    const away = { status: 503, body: { error: expect.stringContaining('Studio') } };
+    expect(await d.call('GET', url(found))).toMatchObject(away);
+    expect(await d.call('POST', url(found), { requestId: 'request-header', mark: '0'.repeat(64), decision: 'accept' })).toMatchObject(away);
+    expect((await card(d)).status).toBe('open');
+    t3.closes('header', 'request-header', { status: 'resolved', decision: 'decline' });
+    t3.state.away = false;
+    await d.environments.checkLocal();
+    await vi.waitFor(async () => expect(await closed(d)).toBe('declined_in_t3'), { timeout: 8000 });
+    expect(t3.state.responds).toEqual([]);
+  }, 20_000);
+
+  it('shows it and takes no answer when the pairing may only read', async () => {
+    const t3 = await anotherMachine();
+    t3.session.scopes = ['orchestration:read'];
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const now = await read(d, found);
+    expect(now).toMatchObject({ approval: { words: COMMAND }, kept: 'read_only' });
+    expect(await press(d, found, { decision: 'accept' }, now.approval!.mark)).toMatchObject({ status: 403 });
+    expect(t3.state.responds).toEqual([]);
+    expect((await card(d)).status).toBe('open');
+  });
+
+  it('offers nothing when T3 says that the agent takes no answer any more', async () => {
+    const t3 = await anotherMachine();
+    wants(t3, {}, { responseCapability: { type: 'not_resumable', reason: 'Provider session ended.' } as never });
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const now = await read(d, found);
+    expect(now.approval).toMatchObject({ words: COMMAND, choices: [], takesReason: false });
+    expect(await press(d, found, { decision: 'accept' }, now.approval!.mark))
+      .toMatchObject({ status: 409, error: 'The agent\'s session has ended, so it takes no answer any more.' });
+    expect(t3.state.responds).toEqual([]);
+  });
+
+  it.each([
+    ['T3 has no words for it', { prompt: undefined }],
+    ['T3 may have cut its words', { prompt: `Fetch: ${'x'.repeat(400)}` }],
+    ['they are more than anybody reads', { prompt: 'x'.repeat(60_001) }],
+    ['T3 says something of it that is not known here', { fullAccessOverride: 'another_reason' }],
+  ])('says that it cannot show it and takes no answer when %s', async (_why, change) => {
+    const t3 = await anotherMachine();
+    wants(t3, change);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    expect(found.summary).toBe('Wants to run a command');
+    expect(await read(d, found)).toEqual({ approval: null, kept: null, tried: null });
+    expect(await press(d, found, { decision: 'accept' }, '0'.repeat(64))).toMatchObject({ status: 409 });
+    expect(t3.state.responds).toEqual([]);
+  });
+
+  it('is not known by what a page asks for it on a card of another kind', async () => {
+    const t3 = await anotherMachine();
+    wants(t3, { requestKind: 'dynamic_tool_call' });
+    const d = await dusk(t3);
+    const found = await is(d, 'open');
+    expect(found.summary).toBe('Review dynamic tool call in T3');
+    expect((await d.call('GET', url(found))).status).toBe(404);
+    expect((await d.call('POST', url(found), { requestId: 'request-header', mark: '0'.repeat(64), decision: 'accept' })).status).toBe(404);
+    expect(t3.state.responds).toEqual([]);
+  });
+
+  it('goes out by a press on its card alone', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread');
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const id = encodeURIComponent(found.id);
+    const post = async (path: string, body: object) => {
+      const { status, body: { error } } = await d.call('POST', path, body);
+      return { status, error };
+    };
+    const refused = { status: 409, error: T3_ASKS };
+    expect(await post(`/cards/${id}/take-default`, {})).toEqual(refused);
+    expect(await post(`/cards/${id}/reply`, { message: 'Yes, go ahead.', clientRequestId: 'reply-1' })).toEqual(refused);
+    for (const choice of ['approve', 'default']) expect(await post(`/cards/${id}/decide`, { decisions: [{ index: 0, choice }], clientRequestId: choice })).toEqual(refused);
+    // Taking many cards off the list says nothing to their agents.
+    expect(await post('/cards/batch-status', { ids: [found.id], status: 'done' })).toMatchObject({ status: 200 });
+    await d.sync.syncNow(true);
+    expect(await card(d)).toMatchObject({ status: 'done', resolutionNote: 'batch_done_in_inbox' });
+    expect(t3.state.responds).toEqual([]);
+    expect(t3.state.answers).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+    expect(t3.rows.get('header')!.pendingRuntimeRequest).toMatchObject({ status: 'pending' });
+  });
+});
+
+describe('What was said to an approval while nobody knows whether it arrived', () => {
+  /** What Dusk keeps of it. */
+  const noted = (d: Dusk) => d.store.db.prepare('SELECT command_id AS id, drafts_json AS said FROM t3_answers').all() as { id: string; said: string }[];
+  /** The connection breaks once T3 has it, or before. */
+  async function lost(t3: Machine, arrives: boolean, answer: ApprovalAnswer = { decision: 'accept' }) {
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const { mark } = (await read(d, found)).approval!;
+    Object.assign(t3.state, arrives ? { says: null } : { loses: true });
+    expect(await press(d, found, answer, mark)).toMatchObject({ status: 503, mayHaveArrived: true });
+    Object.assign(t3.state, { loses: false, says: Promise.resolve() });
+    return { d, found, mark };
+  }
+
+  it('is said on every page, and only the same goes out again, which T3 takes once', async () => {
+    const t3 = await anotherMachine();
+    const { d, found, mark } = await lost(t3, false, NO);
+    expect(approvalOf(await card(d))).toMatchObject({ isUnsure: true });
+    await online(d);
+    expect(await read(d, found)).toMatchObject({ kept: null, tried: NO });
+    for (const other of [{ decision: 'accept' }, { decision: 'decline' }] as const) {
+      expect(await press(d, found, other, mark)).toMatchObject({ status: 409,
+        error: 'Another answer to this may have arrived already. Only that one can be sent again.' });
+    }
+    expect(t3.state.responds).toEqual([]);
+    const [{ id }] = noted(d);
+    expect(await press(d, found, NO, mark)).toMatchObject({ status: 200 });
+    expect(t3.state.responds).toMatchObject([{ commandId: id, ...NO }]);
+    expect(await closed(d)).toBe('declined_in_dusk');
+    expect(approvalOf(await card(d))!.isUnsure).toBeUndefined();
+    // The words of the person go once T3 has them.
+    expect(noted(d)).toMatchObject([{ said: 'null' }]);
+  }, 20_000);
+
+  it('counts as given when T3 has it after all', async () => {
+    const t3 = await anotherMachine();
+    const { d } = await lost(t3, true);
+    expect(await closed(d)).toBe('allowed_in_dusk');
+    expect(t3.state.responds).toHaveLength(1);
+  }, 20_000);
+
+  it('is told from what somebody said in T3 meanwhile', async () => {
+    const t3 = await anotherMachine();
+    const { d, found, mark } = await lost(t3, false, NO);
+    await online(d);
+    t3.closes('header', 'request-header', { status: 'resolved', decision: 'decline', feedback: 'Not today.' });
+    expect(await closed(d)).toBe('declined_in_t3');
+    expect(await press(d, found, NO, mark)).toMatchObject({ status: 409, error: 'This was already declined in T3.' });
+    expect(t3.state.responds).toEqual([]);
+    expect(noted(d)).toMatchObject([{ said: 'null' }]);
+  }, 20_000);
+
+  it('does not count for the same words that T3 asks again, although T3 takes its ID once more', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const { mark } = (await read(d, found)).approval!;
+    // T3 takes it, and the connection breaks before a word of that gets through. Then T3 asks the same under the same ID.
+    t3.state.refuses = () => { t3.sendSlowly(2, t3.updated(t3.rows.get('header')!)); return null; };
+    t3.state.says = null;
+    expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject({ status: 503, mayHaveArrived: true });
+    wants(t3);
+    Object.assign(t3.state, { refuses: null, says: Promise.resolve() });
+    await online(d);
+    expect((await read(d, found)).tried).toEqual({ decision: 'accept' });
+    expect(await press(d, found, { decision: 'accept' }, mark)).toEqual({ status: 409, mayHaveArrived: undefined,
+      error: 'T3 took this answer before and now asks the same again. Send it once more to answer that.' });
+    expect((await card(d)).status).toBe('open');
+    expect(await read(d, found)).toMatchObject({ kept: null, tried: null });
+    expect(t3.rows.get('header')!.pendingRuntimeRequest).toMatchObject({ status: 'pending' });
+    // From here on the card takes any answer, under an ID of its own.
+    expect(await press(d, found, { decision: 'decline' })).toMatchObject({ status: 200 });
+    const [first, again, next] = t3.state.responds;
+    expect([again.commandId, next.commandId === first.commandId, next.decision]).toEqual([first.commandId, false, 'decline']);
+    expect(await closed(d)).toBe('declined_in_dusk');
+  }, 20_000);
+
+  it('leaves the card free for an answer to other words', async () => {
+    const t3 = await anotherMachine();
+    const { d, found, mark } = await lost(t3, false);
+    await online(d);
+    t3.rewants('header', { prompt: 'pnpm --filter website deploy' });
+    const now = await read(d, found);
+    expect(now).toMatchObject({ approval: { words: 'pnpm --filter website deploy' }, tried: null });
+    expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject({ status: 409, error: 'The agent changed what it asks. Read it again, then answer.' });
+    expect(await press(d, found, { decision: 'decline' }, now.approval!.mark)).toMatchObject({ status: 200 });
+    expect(told(t3)).toEqual([['header', 'request-header', { decision: 'decline' }]]);
+    expect(await closed(d)).toBe('declined_in_dusk');
+  }, 20_000);
+
+  it('is over when T3 refuses it, so another answer can go out', async () => {
+    const t3 = await anotherMachine();
+    const { d, found, mark } = await lost(t3, false);
+    await online(d);
+    t3.state.refuses = 'Provider session session-1 was not found.';
+    expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject({ status: 409,
+      error: 'T3 on Studio did not take this answer. Open the thread in T3 and answer there.' });
+    t3.state.refuses = null;
+    expect((await read(d, found)).tried).toBeNull();
+    expect(await press(d, found, { decision: 'decline' }, mark)).toMatchObject({ status: 200 });
+    expect(await closed(d)).toBe('declined_in_dusk');
+  }, 20_000);
+});
+
+// One of the agents asks for leave step by step, and T3 keeps all steps under one ID.
+describe('The next step of an approval', () => {
+  const DEPLOY = 'pnpm --filter website deploy';
+
+  it.each([['with other words', { prompt: DEPLOY }, DEPLOY], ['in the same words', {}, COMMAND]])(
+    'opens the card again and alerts again after an answer, %s', async (_how, change, words) => {
+      const t3 = await anotherMachine();
+      wants(t3);
+      const d = await dusk(t3);
+      const found = await shown(d);
+      expect(await press(d, found, { decision: 'accept' })).toMatchObject({ status: 200 });
+      expect(await closed(d)).toBe('allowed_in_dusk');
+      await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
+      await later();
+      t3.wantsNext('header', change);
+      const again = await is(d, 'open');
+      expect(again).toMatchObject({ id: found.id, resolutionNote: null });
+      await vi.waitFor(() => expect(d.alerts).toEqual([found.id, found.id]));
+      const now = await read(d, again);
+      expect(now).toMatchObject({ approval: { words, choices: [{ decision: 'accept' }, { decision: 'acceptForSession' }, { decision: 'decline' }] }, kept: null, tried: null });
+      expect(await press(d, again, { decision: 'decline' }, now.approval!.mark)).toMatchObject({ status: 200 });
+      expect(told(t3)).toEqual([['header', 'request-header', { decision: 'accept' }], ['header', 'request-header', { decision: 'decline' }]]);
+      expect(new Set(t3.state.responds.map(({ commandId }) => commandId)).size).toBe(2);
+      expect(await closed(d)).toBe('declined_in_dusk');
+      await later();
+      expect(d.alerts).toHaveLength(2);
+    }, 20_000);
+
+  it('opens a card again that a person closed without an answer, and T3 saying the same again does not', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
+    await closeByHand(d, found);
+    t3.wantsNext('header', {});
+    await later();
+    await d.sync.syncNow(true);
+    expect((await card(d)).status).toBe('done');
+    expect(d.alerts).toHaveLength(1);
+    t3.wantsNext('header', { prompt: DEPLOY });
+    expect((await read(d, await is(d, 'open'))).approval).toMatchObject({ words: DEPLOY });
+    await vi.waitFor(() => expect(d.alerts).toEqual([found.id, found.id]));
+  }, 20_000);
+
+  it('changes what an open card shows without another alert', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
+    t3.wantsNext('header', { prompt: DEPLOY });
+    // A page reads the words again when this changes.
+    await vi.waitFor(async () => expect(approvalOf(await card(d))!.version).not.toBe(approvalOf(found)!.version), { timeout: 5000 });
+    expect((await read(d, found)).approval).toMatchObject({ words: DEPLOY });
+    await later();
+    expect(await card(d)).toMatchObject({ id: found.id, status: 'open' });
+    expect(d.alerts).toEqual([found.id]);
+  });
+
+  it('is not taken for one when a late word of T3 comes from before the answer', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const [row, sequence] = [t3.rows.get('header')!, t3.state.sequence];
+    expect(await press(d, found, { decision: 'accept' })).toMatchObject({ status: 200 });
+    expect(await closed(d)).toBe('allowed_in_dusk');
+    await later();
+    t3.send(t3.updated(row, sequence));
+    await later();
+    await d.sync.syncNow(true);
+    expect(await card(d)).toMatchObject({ status: 'done', resolutionNote: 'allowed_in_dusk' });
+  });
+});
+
+describe('An approval on this computer', () => {
+  type History = ReturnType<typeof ownHistory>;
+  const LEFT = { status: 409, error: 'T3 takes no answer to this from here. Answer it in T3, or connect this device in Connections.', mayHaveArrived: undefined };
+  /** Nothing here sends anything. */
+  function silent() {
+    const tool = vi.spyOn(T3McpClient.prototype, 'callTool').mockResolvedValue({ ok: false, unavailable: true, error: 'T3 MCP connection failed' } as never);
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread');
+    return () => [...tool.mock.calls.filter(([, args]) => (args as { action?: string }).action === 'respond'), ...send.mock.calls];
+  }
+  async function asked(change: object = {}, dbPath = signUp(database())) {
+    const history = ownHistory();
+    history.hold(listed('header', 'Website header'), START);
+    history.wants('header', 'request-1', { ...WISH, prompt: COMMAND, ...change });
+    const out = silent();
+    const d = await dusk(null, dbPath, history.config);
+    await d.sync.syncNow();
+    return { history, d, out, found: await card(d) };
+  }
+
+  it('names its kind, shows what the agent wants to a person who looks, and leaves the answer to T3', async () => {
+    const { d, out, found } = await asked({ reason: 'The page needs its files.' });
+    expect(found).toMatchObject({ kind: 'auth_grant', priority: 'high', status: 'open', title: 'Website header: Wants to run a command',
+      summary: 'Wants to run a command', body: 'Wants to run a command', recommendedDefault: null, items: [] });
+    await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
+    const now = await read(d, found);
+    expect(now).toEqual({ kept: 'not_connected', tried: null, approval: { requestId: 'request-1', mark: expect.any(String), kind: 'command', words: COMMAND,
+      reason: 'The page needs its files.', app: null, hooks: null, despite: null, folder: '/work/website', choices: [], takesReason: false } });
+    expect(await press(d, found, { decision: 'accept' }, now.approval!.mark)).toEqual(LEFT);
+    const id = encodeURIComponent(found.id);
+    // A page from before an update has a box for it.
+    expect(await d.call('POST', `/cards/${id}/reply`, { message: 'Yes', clientRequestId: 'older-1' })).toMatchObject({ status: 409,
+      body: { error: 'This has a form of its own now. Nothing was sent. Load this page again to answer it.' } });
+    expect((await d.call('POST', `/cards/${id}/take-default`, {})).status).toBe(400);
+    expect(out()).toEqual([]);
+    expect(await card(d)).toMatchObject({ status: 'open' });
+    for (const words of [COMMAND, 'needs its files']) expect(stored(d) + await toldPages(d)).not.toContain(words);
+  });
+
+  it.each<[string, Parameters<History['decided']>[1], string, string]>([
+    ['allowed in T3', { decision: 'accept' }, 'allowed_in_t3', 'This was already allowed in T3.'],
+    ['allowed for the session in T3', { decision: 'acceptForSession' }, 'allowed_for_session_in_t3', 'This was already allowed in T3.'],
+    ['declined in T3', { decision: 'decline', feedback: 'Not today.' }, 'declined_in_t3', 'This was already declined in T3.'],
+    ['cancelled in T3', { decision: 'cancel' }, 'cancelled_in_t3', 'This was cancelled in T3.'],
+    ['cancelled with its run', { status: 'cancelled' }, 't3_request_cancelled', 'The agent was stopped before it got an answer.'],
+    ['expired', { status: 'expired' }, 't3_request_expired', 'The agent\'s session ended before it got an answer.'],
+  ])('closes once it was %s, and says so', async (_how, how, note, error) => {
+    const { history, d, found } = await asked();
+    const { mark } = (await read(d, found)).approval!;
+    history.decided('request-1', how);
+    expect(await read(d, found)).toMatchObject({ approval: { words: COMMAND }, kept: 'over' });
+    await d.sync.syncNow();
+    expect(await closed(d)).toBe(note);
+    expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject({ status: 409, error });
+    // The closed card still says what was asked.
+    expect(await read(d, found)).toMatchObject({ approval: { words: COMMAND }, kept: 'over' });
+  });
+
+  it.each<[string, { prompt?: string }]>([['with other words', { prompt: 'pnpm --filter website deploy' }], ['in the same words', {}]])(
+    'opens again and alerts again when the agent goes on to its next step under the same ID after an answer, %s', async (_how, change) => {
+      const { history, d, found } = await asked();
+      await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
+      history.decided('request-1', { decision: 'accept' });
+      await d.sync.syncNow();
+      expect(await closed(d)).toBe('allowed_in_t3');
+      // T3 had that before Dusk read that the step before was over.
+      history.wants('header', 'request-1', { ...WISH, prompt: COMMAND, ...change }, 3);
+      await d.sync.syncNow();
+      expect(await card(d)).toMatchObject({ id: found.id, status: 'open', resolutionNote: null });
+      expect(await read(d, found)).toMatchObject({ approval: { words: change.prompt ?? COMMAND }, kept: 'not_connected' });
+      await vi.waitFor(() => expect(d.alerts).toEqual([found.id, found.id]));
+      await d.sync.syncNow();
+      await later();
+      expect(d.alerts).toHaveLength(2);
+    });
+
+  it('stays closed when a person closed its card, until the agent wants something else', async () => {
+    const { history, d, found } = await asked();
+    await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
+    await closeByHand(d, found);
+    await d.sync.syncNow();
+    expect((await card(d)).status).toBe('done');
+    history.wants('header', 'request-1', { ...WISH, prompt: 'pnpm --filter website deploy' }, 3);
+    await d.sync.syncNow();
+    expect(await card(d)).toMatchObject({ id: found.id, status: 'open' });
+    await vi.waitFor(() => expect(d.alerts).toEqual([found.id, found.id]));
+  });
+
+  it('says so when T3\'s history cannot be read, and that it cannot show a kind that it does not know', async () => {
+    const { history, d, found } = await asked();
+    history.breaks();
+    expect(await d.call('GET', url(found))).toMatchObject({ status: 503, body: { error: 'What the agent wants cannot be read right now.' } });
+    history.works();
+    history.wants('header', 'request-1', { ...WISH, prompt: `Fetch: ${'x'.repeat(400)}` });
+    expect(await read(d, found)).toEqual({ approval: null, kept: 'not_connected', tried: null });
+    history.wants('header', 'request-1', { ...WISH, requestKind: 'dynamic_tool_call' }, 2);
+    await d.sync.syncNow();
+    expect(await card(d)).toMatchObject({ status: 'open', summary: 'Waits for your approval in T3' });
+    expect((await d.call('GET', url(found))).status).toBe(404);
+  });
+
+  /** Leaves the card as the version before wrote it, with the command in it. */
+  async function asBefore(byHand: boolean) {
+    const dbPath = signUp(database());
+    const { history, d, found } = await asked({}, dbPath);
+    if (byHand) await closeByHand(d, found);
+    await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
+    d.store.db.prepare(`UPDATE cards SET title = ?, summary = ?, body = ?, priority = 'urgent', base_priority = 'urgent',
+      metadata_json = json_set(json_remove(metadata_json, '$.t3Approval'), '$.t3RuntimeRequest.prompt', ?)`).run(`Website header: ${COMMAND}`, COMMAND, COMMAND, COMMAND);
+    expect(stored(d)).toContain(COMMAND);
+    await d.close();
+    const next = await dusk(null, dbPath, history.config);
+    await next.sync.syncNow();
+    return { next, found };
+  }
+
+  it('loses the command that the version before kept with it, once its card is filed anew', async () => {
+    const { next, found } = await asBefore(false);
+    expect(await card(next)).toMatchObject({ id: found.id, status: 'open', summary: 'Wants to run a command', priority: 'high' });
+    expect((await read(next, found)).approval).toMatchObject({ words: COMMAND });
+    expect(JSON.stringify(next.store.db.prepare('SELECT * FROM cards').all())).not.toContain(COMMAND);
+    await later();
+    expect(next.alerts).toEqual([]);
+  });
+
+  it('stays closed after the update when a person closed its card before', async () => {
+    const { next, found } = await asBefore(true);
+    expect(await card(next)).toMatchObject({ id: found.id, status: 'done' });
+    await later();
+    expect(next.alerts).toEqual([]);
+  });
+
+  /** This computer is connected with itself, and its history reader works too. */
+  async function connected(scopes = ['orchestration:read', 'orchestration:operate']) {
+    const history = ownHistory('studio');
+    history.hold(listed('header', 'Website header'), START);
+    history.wants('header', 'request-1', { ...WISH, prompt: COMMAND });
+    const t3 = await anotherMachine('studio', 'Studio');
+    t3.session.scopes = scopes;
+    wants(t3, {}, { id: 'request-1' });
+    const out = silent();
+    const d = await dusk(t3, database(), history.config);
+    await d.sync.syncNow();
+    const found = await shown(d);
+    expect(found.threadId).toBe('header');
+    await online(d);
+    return { t3, history, d, found, out };
+  }
+
+  it('is answered over the link when this computer is connected with itself', async () => {
+    const { t3, history, d, found, out } = await connected();
+    expect(await read(d, found)).toMatchObject({ approval: { words: COMMAND, takesReason: true }, kept: null });
+    expect(await press(d, found, NO)).toMatchObject({ status: 200 });
+    expect(told(t3)).toEqual([['header', 'request-1', NO]]);
+    expect(out()).toEqual([]);
+    expect(await closed(d)).toBe('declined_in_dusk');
+    history.decided('request-1', NO);
+    await d.sync.syncNow();
+    expect(await closed(d)).toBe('declined_in_dusk');
+    expect(d.alerts).toEqual([found.id]);
+  });
+
+  it('opens its card again for the next step, although T3 has that before its yes to the answer is here', async () => {
+    const { t3, history, d, found } = await connected();
+    t3.state.refuses = () => {
+      history.wants('header', 'request-1', { ...WISH, prompt: COMMAND }, (Date.now() - Date.parse(at(0))) / 60_000);
+      return null;
+    };
+    expect(await press(d, found, { decision: 'accept' })).toMatchObject({ status: 200 });
+    expect(await closed(d)).toBe('allowed_in_dusk');
+    await d.sync.syncNow();
+    expect(await card(d)).toMatchObject({ id: found.id, status: 'open' });
+    await vi.waitFor(() => expect(d.alerts).toEqual([found.id, found.id]));
+  });
+
+  it('says what is left to do when it is connected only to read', async () => {
+    const { t3, d, found } = await connected(['orchestration:read']);
+    const now = await read(d, found);
+    expect(now).toMatchObject({ approval: { words: COMMAND }, kept: 'read_only' });
+    expect(await press(d, found, { decision: 'accept' }, now.approval!.mark)).toMatchObject({ status: expect.any(Number), error: expect.stringContaining('Connections') });
+    expect(t3.state.responds).toEqual([]);
+  });
+});

@@ -4622,6 +4622,8 @@ export async function createApp(opts?: {
       if (refused) return refuse(refused.status, refused.error);
       const kept = source && environments.keepsBack(source);
       if (kept) return refuse(kept.status, kept.message);
+      // The agent can ask again before T3 has said yes to this. What it asks from here on is another ask.
+      const resolvedAt = new Date().toISOString();
       let sent: { note: string; shows?: Record<string, unknown> } | null;
       try {
         const result = await answering.send(card, asked, source !== null || environments.namesReplies());
@@ -4658,7 +4660,7 @@ export async function createApp(opts?: {
       if (fresh && isSame) {
         store.transaction(() => {
           if (shows) store.updateCardMetadata(id, { ...fresh.metadata, ...shows });
-          store.updateCardStatus(id, 'done', { resolutionNote: note });
+          store.updateCardStatus(id, 'done', { resolutionNote: note, resolvedAt });
           store.reconcileWorkstreamsFromOpenCards();
         });
       }

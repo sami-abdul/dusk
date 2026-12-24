@@ -487,8 +487,8 @@ function requestIdOf(card: InboxCard): string | undefined {
 /** How approvals ended, by their entries. T3 keeps what a person said to them in a table next to the entries. */
 async function decisionsOn(config: RuntimeConfig, itemIds: readonly string[]) {
   const { rows } = itemIds.length ? await withT3KeptReads(null, () => runT3Sql<{
-    turn_item_id: string; status: string; decision: string | null; feedback: string | null;
-  }>(config, `SELECT i.turn_item_id, r.status, json_extract(r.payload_json, '$.decision') AS decision,
+    turn_item_id: string; status: string; resolved_at: string | null; decision: string | null; feedback: string | null;
+  }>(config, `SELECT i.turn_item_id, r.status, r.resolved_at, json_extract(r.payload_json, '$.decision') AS decision,
       json_extract(r.payload_json, '$.feedback') AS feedback
     FROM orchestration_v2_projection_turn_items i
     JOIN orchestration_v2_projection_runtime_requests r ON r.runtime_request_id = json_extract(i.payload_json, '$.requestId')
@@ -588,7 +588,8 @@ export async function resolveFinishedRuntimeRequests(
         ...(question && answers ? { t3Question: { ...question, told: told(question.questions, answers) } } : {}),
         t3RuntimeRequest: { ...record(fresh.metadata.t3RuntimeRequest), status, ...(status === 'removed' ? { before } : {}) },
       });
-      store.updateCardStatus(card.id, 'done', { resolutionNote: note });
+      // An agent can go on to its next step before this is read, and what it asks then came after this time.
+      store.updateCardStatus(card.id, 'done', { resolutionNote: note, resolvedAt: decided?.resolved_at ?? undefined });
     }
   }
   return readAgain;
