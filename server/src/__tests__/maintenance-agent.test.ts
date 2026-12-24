@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { maintenanceChatSchema, rememberedAnswerSchema } from '@dusk/shared/schemas';
 import type { InboxCard, MaintenanceAnswer, MaintenanceChat, MaintenanceSay } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MaintenanceAgent } from '../maintenance/agent.js';
 import type { Reading } from '../maintenance/question.js';
 import { accountsBench } from './fakes/bench.js';
 
@@ -260,4 +264,53 @@ it('takes nothing while no plan is picked, and says what helps', async () => {
   expect(none).toEqual({ state: 'none', name: null, provider: null, model: null, line: 'Pick a plan for tidying in Settings. The maintenance agent answers with it.' });
   expect(await say('Close it')).toMatchObject({ status: 409, body: { error: none.line } });
   expect((await chat()).messages).toEqual([]);
+});
+
+it('asks the picked plan itself, with what the person said about their work, and says when that plan is gone', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'maintenance-plan-'));
+  const [binaryPath, asked] = [path.join(root, 'plan.cjs'), path.join(root, 'question')];
+  mkdirSync(path.join(root, 'home'));
+  writeFileSync(path.join(root, 'environment-id'), 'laptop');
+  writeFileSync(path.join(root, 'settings.json'), JSON.stringify({
+    providerInstances: { studio: { driver: 'claudeAgent', displayName: 'Studio Max', config: { homePath: path.join(root, 'home'), binaryPath } } },
+  }));
+  writeFileSync(binaryPath, `#!${process.execPath}
+    const fs = require('node:fs');
+    fs.writeFileSync(${JSON.stringify(asked)}, fs.readFileSync(0, 'utf8'));
+    process.stdout.write(JSON.stringify({ structured_output: ${JSON.stringify({ ...NOTHING, say: 'Nothing is due.' })} }));`, { mode: 0o700 });
+  await bench.close();
+  bench = await accountsBench({ configOverride: { t3DataDir: root, t3EnvironmentId: 'laptop' } });
+  const settings = (payload: object) => bench.app.inject({ method: 'PATCH', url: '/api/automation/settings', payload });
+  expect((await settings({ provider: 'studio', model: 'm', effort: null, profile: 'laptop', enabled: true })).statusCode).toBe(200);
+  expect((await chat()).plan).toMatchObject({ state: 'ready', line: null });
+  await call('POST', '/remembered', { id: crypto.randomUUID(), text: 'Plane is Northwind’s' });
+  expect(await tell('What is due?')).toMatchObject({ state: 'ready', text: 'Nothing is due.' });
+  const question = readFileSync(asked, 'utf8');
+  expect(question).toMatch(/^The person whose work this is about said the following about it\..*\["Plane is Northwind’s"\]\n\nYou are the maintenance agent/);
+  expect(question.endsWith('"person_writes":"What is due?"}')).toBe(true);
+
+  const { revision } = await chat();
+  await settings({ enabled: false });
+  const { plan: away, revision: later } = await chat();
+  expect([away.state, away.line, later > revision]).toEqual(['away', 'Tidying is off. Turn it on in Settings, and the maintenance agent answers again.', true]);
+  rmSync(root, { recursive: true, force: true });
+}, 20_000);
+
+it('makes a question anew when a group was hidden before it went out, and never acts on the old one', async () => {
+  const hidden = { now: '' };
+  const seen: string[] = [];
+  const store = bench.store;
+  const agent = new MaintenanceAgent({
+    store, hands: [{ can: { close: 'closes' }, shows: (mark) => ({ cards: hidden.now ? [] : [mark({ kind: 'card', id: 'a', name: 'Secret' })] }), more: () => null, carryOut: () => [{ text: 'Marked done' }], takeBack: () => null }],
+    ask: async ({ prompt, isRight }) => {
+      seen.push(prompt.slice(prompt.lastIndexOf('\n') + 1));
+      if (seen.length === 1) hidden.now = 'work';
+      return isRight() ? { data: { ...NOTHING, say: 'Fine.' } } : { none: 'stopped', why: '' };
+    },
+    plan: () => ({ state: 'ready', name: null, provider: null, model: null, line: null }), mayRead: () => hidden.now, examples: () => [],
+    start: async () => ({ refused: '' }), started: () => [], changed: () => undefined, told: () => undefined, log: () => undefined,
+  });
+  agent.say({ chat: agent.talk.id, id: 'one', text: 'Close it', about: null, timeZone: 'UTC' });
+  await vi.waitFor(() => expect(agent.chat().messages.at(-1)).toMatchObject({ state: 'ready', text: 'Fine.' }));
+  expect(seen.map((question) => (JSON.parse(question) as Asked).cards)).toEqual([['c1'], []]);
 });
