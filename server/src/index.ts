@@ -110,7 +110,7 @@ import {
   saveUploadedFile,
   UPLOAD_RETENTION_DAYS,
 } from './services/media.js';
-import { answerFor } from './access/asker.js';
+import { answerFor, askerStillIn } from './access/asker.js';
 import { OwnAddress } from './access/own-address.js';
 import { sameText } from './access/phone-code.js';
 import { registerAccessRoutes } from './access/routes.js';
@@ -5095,6 +5095,7 @@ export async function createApp(opts?: {
     const part = await req.file();
     if (!part) return reply.code(400).send({ error: 'No file uploaded' });
     const buf = await part.toBuffer();
+    if (!askerStillIn()) return refuse(req, reply);
     const saved = saveUploadedFile(uploadsDir, part.filename || 'attachment.bin', buf);
     if (!saved.ok) {
       return reply.code(saved.status).send({ error: saved.error });
@@ -5198,6 +5199,7 @@ export async function createApp(opts?: {
     const part = await req.file();
     if (!part) return reply.code(400).send({ error: 'No audio file uploaded' });
     const buf = await part.toBuffer();
+    if (!askerStillIn()) return refuse(req, reply);
     if (buf.length < 128) {
       return reply.code(400).send({ error: 'Audio recording is empty' });
     }

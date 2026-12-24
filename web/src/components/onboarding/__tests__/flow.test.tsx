@@ -1,5 +1,5 @@
 import { act } from 'react';
-import { machineClusterId, type ScanMachine } from '@dusk/shared';
+import type { ScanMachine } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeStorage } from '@/components/access/__tests__/browser';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -126,8 +126,8 @@ describe('the setup flow', () => {
 
     await call(byType(flow.view(), SampleInboxStep).onContinue);
     expect(step(flow)).toBe(2);
-    // With this device connected, the scan starts on the connect screen and asks for raw workspaces.
-    expect(sent('POST /api/onboarding/scan-preview')).toEqual([{ workspaceOverrides: [], refresh: false }]);
+    // With this device connected, the scan starts on the connect screen.
+    expect(sent('POST /api/onboarding/scan-preview')).toEqual([{ refresh: false }]);
     await settle();
 
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
@@ -135,9 +135,7 @@ describe('the setup flow', () => {
     expect(sent('PATCH /api/onboarding/state')).toEqual([{ currentStep: 2, expectedVersion: 1 }]);
 
     await call(byType(flow.view(), ConnectT3Step).onContinue);
-    const importStep = byType(flow.view(), ImportPreviewStep);
-    expect(importStep.scan).toMatchObject({ status: 'ready' });
-    await call(importStep.onPrefsChange, { workspaceOverrides: [{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }] });
+    expect(byType(flow.view(), ImportPreviewStep).scan).toMatchObject({ status: 'ready' });
     await call(byType(flow.view(), ImportPreviewStep).onContinue);
     expect(step(flow)).toBe(4);
 
@@ -166,7 +164,6 @@ describe('the setup flow', () => {
         ...agreedTo(),
         quietHours: { enabled: true, start: '22:00', end: '08:00', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
         alerts: { humanBlockingAsks: true, urgentFailures: true, routineAgentTurnsMuted: true },
-        workspaceOverrides: [{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }],
       },
       expectedVersion: 1,
     });
@@ -314,7 +311,7 @@ describe('the setup flow', () => {
     // "Check again" is the person's word that something changed in T3.
     await call(tidying(flow).onCheckAgain);
     await settle();
-    expect(scans().at(-1)).toEqual({ workspaceOverrides: [], refresh: true, freshPlans: true });
+    expect(scans().at(-1)).toEqual({ refresh: true, freshPlans: true });
   });
 
   it('a "Check again" that fails leaves the cards and the pick, says so above them, and is made good on the next visit', async () => {
@@ -728,6 +725,8 @@ describe('the setup flow', () => {
     expect(flow.markup()).toContain('Preview');
     for (const screen of [SampleInboxStep, ConnectT3Step, ImportPreviewStep, TidyingStep, ConnectorsStep]) {
       await settle();
+      // Its step 2 connects nothing, so the import step may not send anybody there.
+      if (screen === ImportPreviewStep) expect(byType(flow.view(), screen).live).toBe(false);
       // The plan in use is marked, and not picked for the person here either.
       if (screen === TidyingStep) {
         expect(flow.markup()).toContain('Pick a plan first');
@@ -973,7 +972,7 @@ describe('the setup flow', () => {
   it('reads T3 again quietly while a paired machine is still sending its threads, and shows them once they arrive', async () => {
     vi.useFakeTimers();
     const waiting = scanResult({
-      connecting: true, clusters: [], totals: { userThreads: 0, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
+      connecting: true, totals: { userThreads: 0, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
       machines: [{ id: 'env-A', name: 'build-host', thisDevice: true, threads: 0, state: 'sending' }],
     });
     const second = hold();
@@ -989,7 +988,7 @@ describe('the setup flow', () => {
     await settle();
     const scans = () => sent('POST /api/onboarding/scan-preview');
     const preview = () => byType(flow.view(), ImportPreviewStep);
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }]);
+    expect(scans()).toEqual([{ refresh: false }]);
     expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
     // The counts wait for the machine: no sample, no zeros, only its line.
     expect(flow.markup()).toContain('Scanning T3');
@@ -998,7 +997,7 @@ describe('the setup flow', () => {
 
     await act(async () => vi.advanceTimersByTime(CONNECTING_RESCAN_MS));
     // The server reads T3 again as long as a machine is sending, so nothing has to ask it to.
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }, { workspaceOverrides: [], refresh: false }]);
+    expect(scans()).toEqual([{ refresh: false }, { refresh: false }]);
     // The read is quiet: the screen keeps the line until the answer comes.
     expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
     second.release(reply({ ok: true, preview: scanResult() }));
@@ -1006,7 +1005,7 @@ describe('the setup flow', () => {
     const scan = preview().scan as { status: string; result: { connecting?: boolean } | null };
     expect(scan.status).toBe('ready');
     expect(scan.result?.connecting).toBeUndefined();
-    expect(flow.markup()).toContain('Payments API');
+    expect(flow.markup()).toContain('15 threads');
     expect(flow.markup()).not.toContain('Scanning T3');
     // Once the threads are in, nothing more is read on its own.
     await act(async () => vi.advanceTimersByTime(CONNECTING_RESCAN_MS * 5));
@@ -1016,7 +1015,7 @@ describe('the setup flow', () => {
   it('reads again for one minute of waiting however slow each read is, then says so and offers the scan, and reads nothing once the plan is chosen', async () => {
     vi.useFakeTimers();
     const waiting = scanResult({
-      connecting: true, clusters: [], totals: { userThreads: 0, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
+      connecting: true, totals: { userThreads: 0, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
       machines: [{ id: 'env-A', name: 'build-host', thisDevice: true, threads: 0, state: 'sending' }],
     });
     // The server holds each read up to four seconds while the machine connects.
@@ -1035,7 +1034,7 @@ describe('the setup flow', () => {
       for (let t = 0; t < ms; t += 500) await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     };
     await wait(4_000);
-    expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
+    expect(preview()).toMatchObject({ live: true, scan: { status: 'ready', result: { connecting: true } } });
     // While the machine connects, the header claims no count either.
     expect(flow.markup()).not.toContain('agent threads left out');
 
@@ -1093,10 +1092,7 @@ describe('the setup flow', () => {
     const machine = (name: string, threads: number, state: ScanMachine['state'] = 'read'): ScanMachine =>
       ({ id: `env-${name}`, name, thisDevice: name === 'Laptop', threads, state });
     const early = scanResult({ machines: [machine('Laptop', 15), machine('Studio', 0, 'sending')] });
-    const both = scanResult({
-      machines: [machine('Laptop', 15), machine('Studio', 4)],
-      clusters: [...early.clusters, { id: machineClusterId('ws:studio'), label: 'Studio', suggestedLabel: 'Studio', threadCount: 4, buriedAskCount: 0, projectCount: 0, mergedFrom: [] }],
-    });
+    const both = scanResult({ machines: [machine('Laptop', 15), machine('Studio', 4)], totals: { ...early.totals, userThreads: 19 } });
     const scans = () => sent('POST /api/onboarding/scan-preview').length;
     const preview = (flow: Mounted) => byType(flow.view(), ImportPreviewStep);
     const wait = async (ms: number) => {
@@ -1113,27 +1109,23 @@ describe('the setup flow', () => {
       return flow;
     };
 
-    it('shows the others and brings its threads in by itself, whatever was renamed or failed meanwhile', async () => {
+    it('shows the others and brings its threads in by itself, whatever failed meanwhile', async () => {
       const flow = await mountImport([
         () => reply({ ok: true, preview: early }), () => reply({ ok: false, error: 'busy' }, 503), () => reply({ ok: true, preview: early }),
       ], () => reply({ ok: true, preview: both }));
-      expect(flow.markup()).toContain('Payments API');
-      expect(flow.markup()).toContain('Still sending its threads');
-      await call(preview(flow).onPrefsChange, { workspaceOverrides: [{ clusterId: 'ws:payments-api', label: 'Payments Core' }] });
+      for (const shown of ['15 threads', 'Still sending its threads']) expect(flow.markup()).toContain(shown);
 
       // A read of setup's own that fails takes nothing away and says nothing.
       await wait(CONNECTING_RESCAN_MS);
       expect(scans()).toBe(2);
       expect(preview(flow).scan).toMatchObject({ status: 'ready', error: null });
-      for (const kept of ['Payments Core', 'Still sending its threads']) expect(flow.markup()).toContain(kept);
+      for (const kept of ['15 threads', 'Still sending its threads']) expect(flow.markup()).toContain(kept);
 
       await wait(CONNECTING_RESCAN_MS * 2);
       expect(scans()).toBe(4);
       const html = flow.markup();
-      expect(html).toContain('4 threads');
+      for (const here of ['>19<', '15 threads', '>4 threads']) expect(html).toContain(here);
       expect(html).not.toContain('Still sending');
-      expect(html).toContain('Payments Core');
-      expect(html).not.toContain('Payments API');
       // Everything is here, so nothing more is read.
       await wait(CONNECTING_RESCAN_MS * 5);
       expect(scans()).toBe(4);
@@ -1154,7 +1146,7 @@ describe('the setup flow', () => {
     });
 
     it('waits on when a read fails before the first thread is here', async () => {
-      const none = scanResult({ connecting: true, clusters: [], machines: [machine('Laptop', 0, 'sending')] });
+      const none = scanResult({ connecting: true, machines: [machine('Laptop', 0, 'sending')] });
       const flow = await mountImport([
         () => reply({ ok: true, preview: none }), () => reply({ ok: false, error: 'busy' }, 503),
       ], () => reply({ ok: true, preview: both }));
@@ -1164,7 +1156,7 @@ describe('the setup flow', () => {
       expect(flow.markup()).not.toContain('data-onb-retry');
       await wait(CONNECTING_RESCAN_MS);
       expect(scans()).toBe(3);
-      expect(flow.markup()).toContain('Payments API');
+      expect(flow.markup()).toContain('15 threads');
     });
 
     it('stops after a minute, keeps what it has and says that one can go on', async () => {
@@ -1173,7 +1165,7 @@ describe('the setup flow', () => {
       const ended = scans();
       expect(ended).toBeGreaterThan(30);
       const html = flow.markup();
-      for (const kept of ['Payments API', '15 threads', 'Threads not here yet', 'You can go on. The threads of Studio come in by themselves.', 'Scan again']) expect(html).toContain(kept);
+      for (const kept of ['15 threads', 'Threads not here yet', 'You can go on. The threads of Studio come in by themselves.', 'Scan again']) expect(html).toContain(kept);
       for (const gone of ['Still sending', CONNECTING_GAVE_UP, 'aria-busy="true"']) expect(html).not.toContain(gone);
       await wait(20_000);
       expect(scans()).toBe(ended);
