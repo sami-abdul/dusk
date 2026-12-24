@@ -31,6 +31,7 @@ import {
   T3_KEPT_READ_MAX_AGE_MS,
   T3_MARK_TO_COME,
   T3_WATCHED_ROWS_MAX,
+  tellUnread,
   type T3WatchedRows,
   withT3KeptReads,
   type CardMark,
@@ -939,6 +940,7 @@ export class SyncEngine {
         Boolean(t3Res.metadataUnavailable) ||
         t3Res.coverage.threadsOmitted > 0 ||
         t3Res.coverage.messageWindowsTruncated > 0 ||
+        Boolean(t3Res.coverage.threadsUnread) ||
         actualAsksOmitted > 0,
     };
     this.store.setMeta('t3_coverage', JSON.stringify(reconciledCoverage));
@@ -1051,16 +1053,29 @@ export class SyncEngine {
             resolvedCardIds.set(cardId, resolvedAt);
           }
         } else {
-          const evalResult = await evaluateT3ThreadAsksAsync({
-            threadId: tid,
-            threadTitle: cards[0]?.threadTitle ?? tid,
-            messages: evalInput.messages,
-            dispatches: mergedDispatches,
-            storedCards: cards,
-            doneRuleFrom: evalInput.doneRuleFrom,
-            cardMarks: evalInput.cardMarks,
-            metadataUnavailable: evalInput.metadataUnavailable,
-          });
+          let evalResult: ThreadAskEvalResult;
+          try {
+            evalResult = await evaluateT3ThreadAsksAsync({
+              threadId: tid,
+              threadTitle: cards[0]?.threadTitle ?? tid,
+              messages: evalInput.messages,
+              dispatches: mergedDispatches,
+              storedCards: cards,
+              doneRuleFrom: evalInput.doneRuleFrom,
+              cardMarks: evalInput.cardMarks,
+              metadataUnavailable: evalInput.metadataUnavailable,
+            });
+          } catch (error) {
+            // A rule failed on a card from before what was read. The cards and drafts of this thread stay as they are,
+            // and the next pass reads it whole again, since what is older was not weighed.
+            tellUnread(`thread ${tid}`, error);
+            t3Res.coverage.threadsUnread = (t3Res.coverage.threadsUnread ?? 0) + 1;
+            threadEvalInputs.delete(tid);
+            t3Res.latestDoneAtByThread.delete(tid);
+            for (const id of evalInput.evalResult?.finishedDraftIds ?? []) t3Res.finishedDraftIds?.delete(id);
+            t3Res.readWhole?.delete(tid);
+            continue;
+          }
           if (hasNewDispatches) {
             refreshedEvalByThread.set(tid, evalResult);
           }
