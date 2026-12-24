@@ -273,6 +273,18 @@ describe('Archive', () => {
     expect(view.onArchived).toHaveBeenCalledTimes(1);
   });
 
+  it('says afterwards what the list shows', async () => {
+    const mail = chat({ id: 'dana-mail', contact: 'Dana Reyes', channel: 'Email', subject: 'Invoice 42', lines: [[3 * HOUR, 'me', 'Paid.']] });
+    const said = async (left: CommsItem[]) => {
+      vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf(left) });
+      const view = await archiving([dana, mail]);
+      await act(async () => view.now()!.onAll());
+      return toast.toasts()[0]!.description;
+    };
+    expect(await said([closed(dana), mail])).toBe('Everything else with Dana stays under All.');
+    expect(await said([closed(dana), closed(mail)])).toBe('Dana comes back with the next message.');
+  });
+
   it('can put away only the draft, when there is something else beside it', async () => {
     const confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([]) });
     const both = await archiving([dana, answer]);

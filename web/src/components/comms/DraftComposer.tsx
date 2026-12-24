@@ -5,12 +5,13 @@ import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
-import { Button } from '@/components/ui/button';
 import { InputMessage } from '@/components/ui/input-message';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
 import { onChannel } from '@/lib/comms-words';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
-import { COMPOSER_FIELD, ComposerFrame } from './ComposerFrame';
+import { cn } from '@/lib/utils';
+import { ComposerField, ComposerFrame, SLIDER_BOX } from './ComposerFrame';
+import { Button, useFingers } from './controls';
 import { draftConfirmKey, useDraftActions, type LaterAsk } from './useDraftActions';
 import { useFieldMax } from './useFieldMax';
 
@@ -35,7 +36,7 @@ export interface DraftComposerProps {
 function ThreadLink({ href, children = 'Open thread' }: { href: string | null; children?: ReactNode }) {
   if (!href) return null;
   return (
-    <Button asChild size="compact" variant="ghost" trailingIcon={ExternalLink}>
+    <Button asChild variant="ghost" trailingIcon={ExternalLink}>
       <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
     </Button>
   );
@@ -68,6 +69,7 @@ export function DraftComposer({
   item, waiting, to, account, menu, then, offline, stamp, onSnapshot, onConfirmed, onUnsaved,
 }: DraftComposerProps) {
   const activeDraftConfirmKey = draftConfirmKey(item);
+  const fingers = useFingers();
   const draft = useDraftActions({ item, waiting, stamp, onSnapshot, onConfirmed });
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   useAutoHeight(fieldRef, draft.text, useFieldMax());
@@ -104,13 +106,17 @@ export function DraftComposer({
           </span>
           <span className="flex flex-wrap items-center gap-1.5">
             <ThreadLink href={threadUrl} />
-            <Button type="button" size="compact" variant="secondary" loading={draft.confirming} disabled={draft.confirming || offline} onClick={() => void draft.retryConfirm()}>
+            <Button type="button" variant="secondary" loading={draft.confirming} disabled={draft.confirming || offline} onClick={() => void draft.retryConfirm()}>
               Tell the agent again
             </Button>
           </span>
         </div>
       )}
-      <LaterQuestion ask={draft.laterAsk} busy={busy || draft.copying} yesDisabled={draft.yesDisabled} onYes={draft.answerYes} onNo={draft.answerNo} />
+      {draft.laterAsk && (
+        <div className={fingers ? '[&_[data-slot=banner-action]]:h-11 [&_[data-slot=banner-action]]:px-4' : undefined}>
+          <LaterQuestion ask={draft.laterAsk} busy={busy || draft.copying} yesDisabled={draft.yesDisabled} onYes={draft.answerYes} onNo={draft.answerNo} />
+        </div>
+      )}
 
       <ComposerFrame
         data-draft-confirm
@@ -124,7 +130,6 @@ export function DraftComposer({
           <>
             <Button
               type="button"
-              size="compact"
               variant={draft.copied ? 'secondary' : 'primary'}
               leadingIcon={Copy}
               data-copy-draft
@@ -137,7 +142,6 @@ export function DraftComposer({
             {item.threadId && (
               <Button
                 type="button"
-                size="compact"
                 variant="ghost"
                 leadingIcon={MessageSquareReply}
                 data-ask-changes
@@ -150,11 +154,10 @@ export function DraftComposer({
           </>
         }
         right={
-          // The slider fills its parent and has no width of its own
-          <div key={activeDraftConfirmKey} className="w-[200px] max-w-full shrink-0" data-confirm-slider>
+          <div key={activeDraftConfirmKey} className={SLIDER_BOX} data-confirm-slider>
             <GlassSlideToConfirm
               key={activeDraftConfirmKey}
-              size="sm"
+              size={fingers ? 'md' : 'sm'}
               shimmer={false}
               disabled={busy || offline}
               pendingLabel="Confirming"
@@ -178,12 +181,11 @@ export function DraftComposer({
             </span>
             <span className="flex items-center gap-1.5">
               {draft.sourceChanged ? (
-                <Button type="button" size="compact" variant="secondary" data-load-latest onClick={draft.loadLatest}>Load latest</Button>
+                <Button type="button" variant="secondary" data-load-latest onClick={draft.loadLatest}>Load latest</Button>
               ) : (
                 <>
                   <Button
                     type="button"
-                    size="compact"
                     variant="secondary"
                     data-take-older
                     onClick={() => {
@@ -193,28 +195,29 @@ export function DraftComposer({
                   >
                     {draft.older?.text !== null ? 'Use my version' : 'Use my note'}
                   </Button>
-                  <Button type="button" size="compact" variant="ghost" data-drop-older onClick={draft.dropOlder}>Drop it</Button>
+                  <Button type="button" variant="ghost" data-drop-older onClick={draft.dropOlder}>Drop it</Button>
                 </>
               )}
             </span>
           </div>
         )}
-        <textarea
+        <ComposerField
           ref={fieldRef}
           value={draft.text}
           onChange={(event) => draft.setText(event.target.value)}
           aria-label={`Draft for ${to}`}
           data-draft-editor
-          data-composer-field
           rows={3}
-          className={`mt-2 ${COMPOSER_FIELD}`}
         />
         {draft.edited && (
           <button
             type="button"
             data-reset-draft
             onClick={draft.loadLatest}
-            className="mt-1 rounded px-0.5 text-[12px] leading-[17px] text-[var(--brand-ink)] underline-offset-2 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+            className={cn(
+              'rounded px-0.5 text-[12px] leading-[17px] text-[var(--brand-ink)] underline-offset-2 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-[var(--brand)]',
+              fingers ? 'h-11' : 'mt-1'
+            )}
           >
             Back to the agent’s wording
           </button>
@@ -231,7 +234,6 @@ export function DraftComposer({
             <ThreadLink href={threadUrl} />
             <Button
               type="button"
-              size="compact"
               variant="secondary"
               data-retry-revision
               loading={draft.revising}
@@ -243,12 +245,12 @@ export function DraftComposer({
             >
               Send it again
             </Button>
-            <Button type="button" size="compact" variant="ghost" disabled={draft.revising} onClick={draft.dismissUncertainRevision}>Dismiss</Button>
+            <Button type="button" variant="ghost" disabled={draft.revising} onClick={draft.dismissUncertainRevision}>Dismiss</Button>
           </span>
         </div>
       )}
       {item.threadId && asking && (
-        <div ref={noteRef}>
+        <div ref={noteRef} className={fingers ? '[&_button]:size-11' : undefined}>
           <InputMessage
             // Its own key: sharing the slider's key left a copy behind on each update
             key={`revision:${activeDraftConfirmKey}`}
@@ -277,13 +279,12 @@ export function DraftComposer({
 }
 
 function LaterQuestion({ ask, busy, yesDisabled, onYes, onNo }: {
-  ask: LaterAsk | null;
+  ask: LaterAsk;
   busy: boolean;
   yesDisabled: boolean;
   onYes: () => void;
   onNo: () => void;
 }) {
-  if (!ask) return null;
   if (ask.mode === 'copy' && ask.check.state !== 'later') {
     return <OutdatedNotice sent={ask.check.state === 'sent'} busy={busy} onYes={onYes} onNo={onNo} />;
   }

@@ -52,6 +52,7 @@ export function unlockReply(itemId: string): void {
 }
 
 export function subscribeReplyLocks(listener: () => void): () => void {
+  if (typeof window === 'undefined' || !window.addEventListener) return () => {};
   listeners.add(listener);
   const onStorage = (event: StorageEvent) => {
     if (event.key === null || event.key.startsWith(PREFIX)) listener();
