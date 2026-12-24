@@ -134,7 +134,7 @@ describe('A sign-in that T3 asks for, over the link', () => {
     expect(d.alerts).toEqual([id]);
   });
 
-  it.each([['saved', 'saved_in_t3'], ['declined', 'declined_in_t3'], ['cancelled', 't3_request_cancelled']] as const)(
+  it.each([['saved', 'saved_in_t3'], ['declined', 'declined_in_t3'], ['cancelled', 't3_request_withdrawn']] as const)(
     'closes once it was %s in T3, and says so', async (how, note) => {
       const t3 = await anotherMachine();
       const { id } = wants(t3);
@@ -233,7 +233,7 @@ describe('A sign-in on this computer', () => {
     for (const text of PRIVATE) expect(stored(d)).not.toContain(text);
   });
 
-  it.each([['saved', 'saved_in_t3'], ['declined', 'declined_in_t3'], ['cancelled', 't3_request_cancelled']] as const)(
+  it.each([['saved', 'saved_in_t3'], ['declined', 'declined_in_t3'], ['cancelled', 't3_request_withdrawn']] as const)(
     'closes once it was %s, and says so', async (how, note) => {
       const { t3, history, d } = await here();
       t3.wantsNoMore('build', how, { quietly: true });

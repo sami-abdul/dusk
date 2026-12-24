@@ -6,7 +6,7 @@ import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import { withoutLongRuns } from '../long-texts.js';
 import { NOT_PENDING } from '../t3-host/asks.js';
-import { headline, howItEnded, keep, questionOf, told, UNREAD_QUESTION, type KeptQuestion } from '../t3-host/questions.js';
+import { headline, howItEnded, keep, questionOf, signInEnd, told, UNREAD_QUESTION, type KeptQuestion } from '../t3-host/questions.js';
 import { withoutCodes } from '../t3-host/sign-ins.js';
 import { signInItem, type SignIn } from '../t3-host/types.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
@@ -495,7 +495,7 @@ export async function resolveFinishedRuntimeRequests(
       const answers = question && status === 'completed' ? readAnswers(row?.answers_json) : null;
       // T3 writes "cancelled" on an approval that a person declined too, so here it says no more than that it is over.
       const note = question && answers ? howItEnded({ status: 'resolved', answers }, tried, question.questions)
-        : row?.secret_status && status === row.status ? howItEnded({ status: row.secret_status }, null)
+        : row?.secret_status && status === row.status ? signInEnd(row.secret_status)
           : !question && /^cancell?ed$/.test(status) ? NOT_PENDING : `t3_request_${status}`;
       store.updateCardMetadata(card.id, {
         ...fresh.metadata,

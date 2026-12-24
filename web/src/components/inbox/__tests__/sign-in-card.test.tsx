@@ -111,7 +111,7 @@ describe.each(['link', 'reader'] as const)('the card of a sign-in that T3 asks f
   it.each([
     ['saved_in_t3', 'Done · saved in T3'],
     ['declined_in_t3', 'Done · declined in T3'],
-    ['t3_request_cancelled', 'Closed · the agent was stopped before it got an answer'],
+    ['t3_request_withdrawn', 'Closed · T3 stopped asking before it got an answer'],
   ])('says how it ended: %s', async (resolutionNote, said) => {
     const html = await page(signInCard(where, without(), { status: 'done', resolutionNote, resolvedAt: at(20) }));
     expect(words(html)).toContain(`Status: ${said}`);

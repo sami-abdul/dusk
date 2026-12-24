@@ -47,6 +47,7 @@ export function whyClosed(note: string | null, machine: string): string {
     case SIGN_IN_ENDS.linked: return 'This machine was already connected in T3.';
     case SIGN_IN_ENDS.declined: return 'This was already declined in T3.';
     case SIGN_IN_ENDS.failed: return 'T3 could not connect this machine.';
+    case SIGN_IN_ENDS.cancelled: return 'T3 stopped asking for this before it got an answer.';
     case REQUEST_ENDS.cancelled: return 'The agent was stopped before it got an answer.';
     case REQUEST_ENDS.expired: return 'The agent\'s session ended before it got an answer.';
     case RECOVERED: return 'The agent has gone on since this run failed.';

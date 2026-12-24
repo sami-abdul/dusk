@@ -43,7 +43,11 @@ export function withoutCodes(label: string, code?: string | null, url?: string |
     .replace(/\s+/g, ' ').trim();
 }
 
-/** With which note its card closes, by what T3 says of how it ended. T3 also cancels one whose agent was stopped. */
+/**
+ * With which note its card closes, by what T3 says of how it ended. T3 says of one that nobody answered only that it is
+ * cancelled: when its time was up, after ten minutes unless the agent asked for more, when somebody wrote to the agent
+ * meanwhile, and when the agent was stopped.
+ */
 export const SIGN_IN_ENDS = {
-  saved: 'saved_in_t3', declined: 'declined_in_t3', linked: 'connected_in_t3', failed: 'not_connected_in_t3',
+  saved: 'saved_in_t3', declined: 'declined_in_t3', cancelled: 't3_request_withdrawn', linked: 'connected_in_t3', failed: 'not_connected_in_t3',
 } as const;

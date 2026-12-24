@@ -251,9 +251,9 @@ When an agent asks for a sign-in, a key or a password through T3's own card, or 
 - **WHEN** the request alerts, or its card is stored
 - **THEN** the alert and the store have its name and neither the link, the code nor the reason
 
-#### Scenario: Saved, declined or stopped
-- **WHEN** a person saves or declines it in T3, or the run that asked is stopped
-- **THEN** the card closes, says which of these it was, and "Done" only where a person did it
+#### Scenario: Saved, declined or over
+- **WHEN** a person saves or declines it in T3, or T3 stops asking because the time is up, somebody wrote to the agent, or the agent was stopped
+- **THEN** the card closes, says that it was saved, that it was declined or that T3 stopped asking, and "Done" only where a person did it
 
 #### Scenario: Machine away
 - **WHEN** the machine that asks cannot be reached, also after Dusk was started again

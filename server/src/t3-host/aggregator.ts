@@ -26,7 +26,7 @@ import { linkedSource, type LinkedSource } from './linked-source.js';
 import { listedProject, setupOf } from './new-thread.js';
 import type { MachinePlans } from './plan-checks.js';
 import type { T3ProviderLimits } from './provider-limits.js';
-import { headline, howItEnded, keep, told, UNREAD_QUESTION, type KeptQuestion } from './questions.js';
+import { headline, howItEnded, keep, signInEnd, told, UNREAD_QUESTION, type KeptQuestion } from './questions.js';
 import {
   says, type ForCards, type NewThreadSettings, type Project, type Projection, type Provider, type QuestionItem, type Run, type RuntimeRequest,
   type ShellThread, type SignIn, type StreamEvent,
@@ -1181,7 +1181,8 @@ export class EnvironmentAggregator {
       const end = ends.get(ask.askId);
       if (!end) continue;
       const tried = this.store.answers.get(this.keyOf(environmentId, threadId), ask.askId);
-      this.asks.over(ask.id, howItEnded(end, tried), told(ask.content.question?.questions ?? [], end.answers ?? {}));
+      const note = end.userOnly ? signInEnd(end.status ?? '') : howItEnded(end, tried);
+      this.asks.over(ask.id, note, told(ask.content.question?.questions ?? [], end.answers ?? {}));
       this.forgetTyped(ask);
     }
     ends.clear();

@@ -10,6 +10,7 @@ const REASONS: Record<string, string> = {
   declined_in_t3: 'declined in T3',
   connected_in_t3: 'connected in T3',
   not_connected_in_t3: 'T3 could not connect the machine',
+  t3_request_withdrawn: 'T3 stopped asking before it got an answer',
   t3_request_completed: 'no longer asked in T3',
   t3_request_cancelled: 'the agent was stopped before it got an answer',
   t3_request_canceled: 'the agent was stopped before it got an answer',

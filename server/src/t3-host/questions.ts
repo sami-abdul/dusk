@@ -127,9 +127,13 @@ export const REQUEST_ENDS = { expired: 't3_request_expired', cancelled: 't3_requ
 export function howItEnded({ status, answers }: { status?: string | null; answers?: Record<string, unknown> | null },
   tried: Pick<TriedAnswer, 'answers' | 'drafts'> | null, shown?: readonly T3Question[]): string {
   if (status === 'expired' || status === 'cancelled') return REQUEST_ENDS[status];
-  if (status && Object.hasOwn(SIGN_IN_ENDS, status)) return SIGN_IN_ENDS[status as keyof typeof SIGN_IN_ENDS];
   if (!answers) return NOT_PENDING;
   const sent = shown && tried?.drafts ? answersFor(shown, tried.drafts) : null;
   const isOurs = tried?.answers === answersMark(answers) || (sent !== null && shownAs(answersText(answers), answersText(sent)));
   return isOurs ? 'answered_in_dusk' : 'answered_in_t3';
+}
+
+/** The same for a sign-in or a machine to connect, by the state that T3 gives it. */
+export function signInEnd(state: string): string {
+  return Object.hasOwn(SIGN_IN_ENDS, state) ? SIGN_IN_ENDS[state as keyof typeof SIGN_IN_ENDS] : NOT_PENDING;
 }
