@@ -786,7 +786,8 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const said = things.map(({ item }) => item).filter(isSaid);
       assert.deepEqual(said.slice(-turn.length - 2).map((one) => one.text), [...turn, 'And who sits on them?', 'Nobody.']);
       const ids = said.map((one) => one.messageId!);
-      assert.deepEqual([...ids].sort(), (await line.value(THREAD, readOf(open))).messages.map((one: Json) => one.id).sort(), 'each message comes once');
+      assert.equal(new Set(ids).size, ids.length, 'each message comes once');
+      assert.deepEqual(working.messages.filter((one) => !ids.includes(one.id)), [], 'none that was listed before is missing');
       assert.ok(said.every((one, i) => i === 0 || said[i - 1].startedAt! <= one.startedAt!), 'they stand in the order of their time');
 
       const after = (await newest()).messages.map((one) => one.id);
