@@ -46,8 +46,9 @@ export async function run({ report, rig, scene, dusk }) {
     const { contract } = await import(pathToFileURL(file).href);
     const under = await t3(machine);
     const faults = [];
-    for (const { name, check: ask } of contract) await ask(under).catch((error) => faults.push(`${name}: ${error.message}`));
-    check(!faults.length, `${faults.length} of ${contract.length} fail:\n${faults.join('\n')}`);
+    for (const { name, check: ask } of contract) await ask(under).catch((error) => faults.push({ name, saw: error.message }));
+    // All names come first, as the page of a run cuts a long text off.
+    check(!faults.length, [`${faults.length} of ${contract.length} fail:`, ...faults.map(({ name }) => `- ${name}`), ...faults.map(({ name, saw }) => `\n${name}: ${saw}`)].join('\n'));
     return `${contract.length} checks`;
   })));
 }

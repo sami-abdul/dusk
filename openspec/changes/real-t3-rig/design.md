@@ -4,7 +4,7 @@
 
 ## One list of checks
 
-`server/src/__tests__/t3-contract.ts` is a list of checks that run against any T3 server. The part `contract` of the check runs them against both T3 servers of the rig, so a new T3 that answers differently is found there first. The stand-in of the tests has to pass the same list, so it cannot be kinder than T3 is. The file imports nothing of the repository, so Node runs it as it is.
+`server/src/__tests__/t3-contract.ts` is a list of checks that run against any T3 server. The part `contract` of the check runs them against both T3 servers of the rig, so a new T3 that answers differently is found there first. With task 3.2 the stand-in of the tests has to pass the same list, so it cannot be kinder than T3 is. Until then nothing holds the stand-in to it. The file imports nothing of the repository, so Node runs it as it is.
 
 Rejected: a stand-in made from T3's own code, because that code is not ours to hand out. Rejected: recorded answers of a real T3, because they cannot refuse a request that nobody recorded.
 

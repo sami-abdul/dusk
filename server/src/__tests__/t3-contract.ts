@@ -245,7 +245,7 @@ const exchange = (t3: T3UnderTest, code: string, ...scopes: string[]) =>
 
 async function pair(t3: T3UnderTest, ...scopes: string[]): Promise<string> {
   const { status, data } = await exchange(t3, await t3.code(scopes), ...scopes);
-  assert.equal(status, 200, 'a good code is exchanged');
+  assert.equal(status, 200, `a good code is exchanged, not answered with ${status}: ${JSON.stringify(data).slice(0, 300)}`);
   return data.access_token;
 }
 /** Sessions the checks share, one for each set of scopes, because each code takes T3's command a second. */
@@ -324,6 +324,7 @@ class Line {
     for (;;) {
       const found = look();
       if (found) return found;
+      if (this.closed) throw new assert.AssertionError({ message: `T3 closed the socket and had not sent ${what}` });
       if (Date.now() >= end) throw new assert.AssertionError({ message: `T3 did not send ${what} within ${ms / 1000} seconds` });
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, Math.min(500, end - Date.now()));
@@ -347,7 +348,7 @@ class Line {
   /** The one reason T3 gives for a refusal. */
   async refusal(tag: string, payload: object = {}): Promise<Json> {
     const exit = await this.exit(this.request(tag, payload));
-    assert.ok(exit._tag === 'Failure' && Array.isArray(exit.cause), `${tag} is refused with a list of causes`);
+    assert.ok(exit._tag === 'Failure' && Array.isArray(exit.cause), `${tag} is refused with a list of causes: ${JSON.stringify(exit).slice(0, 300)}`);
     assert.equal(exit.cause.length, 1);
     return exit.cause[0];
   }
@@ -356,7 +357,7 @@ class Line {
 /** Runs `use` on a socket of its own and closes it. */
 async function onLine<T>(t3: T3UnderTest, token: string, use: (line: Line) => Promise<T>, { acknowledges = true } = {}): Promise<T> {
   const dialled = await dial(socketUrl(t3, (await ticketFor(t3, token)).data.ticket));
-  assert.ok('socket' in dialled, 'the socket opens');
+  assert.ok('socket' in dialled, `the socket opens${'status' in dialled ? `, and is not refused with ${dialled.status}: ${JSON.stringify(dialled.data).slice(0, 300)}` : ''}`);
   const line = new Line(dialled.socket, acknowledges);
   try {
     return await use(line);

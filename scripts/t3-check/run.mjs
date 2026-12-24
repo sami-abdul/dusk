@@ -43,6 +43,8 @@ if (run('gh', ['auth', 'status']).status !== 0) stop('This needs the GitHub CLI,
 const repository = must('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], 'This is no folder of the repository.');
 const here = wanted === 'HEAD' ? must('git', ['rev-parse', 'HEAD'], 'This is no folder of the repository.') : wanted;
 const commit = must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(here)}`, '--jq', '.sha'], `GitHub does not have ${wanted}. Push it first.`);
+// Asked now, so that a wrong name does not come out only after the wait for another check.
+must('gh', ['api', `repos/${repository}/commits/${encodeURIComponent(opt.with)}`, '--jq', '.sha'], `GitHub does not have the branch ${opt.with}.`);
 
 /** Asks GitHub until `look` is content with the answer. One that does not come is asked for again, for a while. */
 async function until(path, look, problem) {
