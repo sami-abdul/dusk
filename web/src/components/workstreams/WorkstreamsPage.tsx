@@ -32,6 +32,7 @@ import { PanelTitle, WorkPanel } from './WorkPanel';
 import { FOLD_MS, FOUND_NAME } from './WorkRow';
 import { WORK_TAB_PREFIX, WorkTitleBar } from './WorkTitleBar';
 import type { Commit, FoundWork } from './useFoundWork';
+import { useFilterBack } from './useFilterBack';
 import { useWorkBack } from './useWorkBack';
 import { useWorkChanges } from './useWorkChanges';
 import { useWorkDetails, type Chosen } from './useWorkDetails';
@@ -140,6 +141,7 @@ export function WorkstreamsPage({
 
   // ---- What the page shows ----
   const groupId = workspaceFilter === 'all' ? null : workspaceFilter;
+  const filterBack = useFilterBack(workspaceFilter, contexts, onWorkspaceFilter);
   const shown = useMemo(() => shownWork(answer, groupId), [answer, groupId]);
   const counts = useMemo(() => countWork(shown.rows), [shown]);
   const searched = words.trim() !== '';
@@ -480,12 +482,13 @@ export function WorkstreamsPage({
     void changes.make({
       ...hideGroup(own, hidden),
       ...going,
+      undoing: only ? filterBack.undoing : undefined,
       undone: () => {
         going.undone?.();
-        if (only) onWorkspaceFilter?.(workspaceFilter);
+        if (only) filterBack.takeBack(own.id);
       },
     });
-    if (only) onWorkspaceFilter?.('all');
+    if (only) filterBack.hide(own.id);
   };
   const restore = (one: DismissedWorkstream) => {
     const into = groupOf(one.groupId);
