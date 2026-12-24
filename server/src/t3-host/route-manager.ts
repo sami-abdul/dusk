@@ -1,4 +1,4 @@
-import { AuthError, routeOrder, type Environment, type Health, type Route, type RouteKind } from './types.js';
+import { AuthError, HostError, routeOrder, type Environment, type Health, type Route, type RouteKind } from './types.js';
 
 type Probe = (route: Route, signal: AbortSignal) => Promise<unknown>;
 
@@ -31,6 +31,11 @@ export const ROUTE_BOUNDS = {
 };
 
 export class RouteManager {
+  /**
+   * The open connection on a route, if there is one: how many bytes it has brought so far, and whether it
+   * still waits for the machine's first thread list.
+   */
+  connection: (route: Route) => { heard: number; loading: boolean } | undefined = () => undefined;
   private checking?: { force: boolean; done: Promise<void> };
   private pending = new Map<Route, AbortController>();
   private watching = false;
@@ -103,10 +108,24 @@ export class RouteManager {
     }
   }
 
+  /**
+   * Tells whether the connection on a route brought anything from now on. A long message fills a slow line
+   * and leaves no room for a check, so a check that got no answer says nothing about the route then. A
+   * connection that opened meanwhile counts too. It counts its bytes from nothing, so any other number is news.
+   */
+  private listen(route: Route): () => boolean {
+    const before = this.connection(route)?.heard;
+    return () => {
+      const now = this.connection(route)?.heard;
+      return now !== undefined && now !== before;
+    };
+  }
+
   private async check(route: Route) {
     const controller = new AbortController();
     this.pending.set(route, controller);
     const start = performance.now();
+    const alive = this.listen(route);
     try {
       await this.within(this.probe, route, this.timeoutMs, controller);
       if (this.pending.get(route) !== controller) return;
@@ -115,6 +134,11 @@ export class RouteManager {
       if (!this.host.activeRoute) this.takeFirst(route);
     } catch (error) {
       if (this.pending.get(route) !== controller) return;
+      // The connection brought something, so T3 is there, whatever a relay on the way answers. One that
+      // waits for its first list ends by its own limit, so there no answer says nothing either. A T3 that
+      // refuses the pairing counts all the same.
+      const holds = alive() || (this.connection(route)?.loading && !(error instanceof HostError));
+      if (holds && !(error instanceof AuthError)) return;
       this.record(route, error instanceof AuthError ? 'unauthorized' : 'offline', null);
       if (this.host.activeRoute === route.kind) this.select();
     } finally {
@@ -167,6 +191,7 @@ export class RouteManager {
     // T3 Connect in use with nothing better in sight is left to its own connection's heartbeat.
     if (!others.length || (route.kind === 't3_connect' && !others.some((r) => r.health === 'healthy'))) return;
     this.watching = true;
+    const alive = this.listen(route);
     try {
       for (const ms of ROUTE_BOUNDS.answerMs) {
         try {
@@ -176,7 +201,7 @@ export class RouteManager {
           // Asked once more, then the others are.
         }
       }
-      const stuck = () => host.enabled && host.activeRoute === route.kind && host.routes.includes(route);
+      const stuck = () => host.enabled && host.activeRoute === route.kind && host.routes.includes(route) && !alive();
       if (!stuck()) return;
       // Only one that answers now may take over, not one that did a while ago.
       for (const other of others) other.health = 'unknown';

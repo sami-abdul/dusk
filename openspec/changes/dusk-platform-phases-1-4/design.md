@@ -66,7 +66,7 @@ An adapter method returns `null` when its tool is absent and throws when the too
 
 The collector and the sync engine take the adapters as an optional last argument, so existing callers and tests keep working.
 
-Dictation counts as present only when the worker and `ffmpeg` are both installed. The upload endpoint answers 503 and names the capability when it is absent, so a client can tell "not set up" from "failed".
+Dictation counts as present when its worker is installed. The worker reads a recording with libraries of its own and needs no `ffmpeg` program. The upload endpoint answers 503 and names the capability when it is absent, so a client can tell "not set up" from "failed".
 
 *Considered:* separate no-op classes for absent tools. Choosing a class at start-up would miss a tool installed later, and every method would exist twice.
 

@@ -117,13 +117,23 @@ The app finds T3 in fixed places and never searches the disk:
 | `COMMAND_INBOX_HOST`, `COMMAND_INBOX_PORT` | Where the app listens. Any address other than loopback needs an access token, or the app will not start | `127.0.0.1` and `8470` |
 | `COMMAND_INBOX_API_TOKEN` | Access token for `pnpm start`. The login service does not inherit Terminal exports. [Set `apiToken` in its settings file](#access-from-another-machine) | No token, which works only on loopback |
 
-`t3DataDir` and `t3CliBin` in `workspaces.json` do the same as the first and third. Settings below covers that file, and the Plane, Linear and GitHub sign-ins Workstreams uses. Dictation needs `uv sync` in `voice/` and `ffmpeg`.
+`t3DataDir` and `t3CliBin` in `workspaces.json` do the same as the first and third. Settings below covers that file, and the Plane, Linear and GitHub sign-ins Workstreams uses.
 
 ### Use another T3
 
 Dusk stays with the T3 it was first connected to on this computer. T3 can become another one, for example when it is installed again without its old data. Dusk then reads, pairs and runs nothing there, and setup and Connections say so.
 
 If you still have the T3 you used before, open that one. To use the new one, [start over](#move-start-over-or-remove-dusk) with `sh scripts/start-over.sh`. Dusk then has an empty inbox and takes you through setup.
+
+### Dictation
+
+Speak instead of typing. Dusk writes down what you say on the computer it runs on and sends the recording nowhere else. Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run this in Dusk's folder:
+
+```bash
+uv run --project voice voice/transcribe.py --prepare
+```
+
+It downloads a few packages and a speech model of 145 MB, and says when dictation is ready. A microphone then appears in the reply field, with no restart. The plain reply box on the cards of paired machines has none yet.
 
 ## Update Dusk
 
@@ -317,7 +327,7 @@ Four more tools are optional. The app uses the ones a host has and stays quiet a
 | `quota` | Account usage, sign-in alerts and host checks | `~/.config/wattson-t3` | `wattsonDir` |
 | `watch` | Status of the `t3-watch` monitor | `~/Projects/t3-watch/bin/t3-watch.js` | `t3WatchEntry` |
 | `vault` | Conversations, connector state and media from a local vault | the folder you name | `vaultDir` |
-| `voice` | Dictation | `voice/.venv`, created by `uv sync` in `voice/`, plus `ffmpeg` | none |
+| `voice` | [Dictation](#dictation) | `voice/.venv`, which `uv` makes | none |
 
 Nothing searches the disk for these. With no `vaultDir` in the settings, the app uses `~/vault` only if it contains `_index/source-sync-state.json`, the file the vault updater writes. It leaves any other folder of that name alone. Set `vaultDir` to `""` to turn the vault off.
 
