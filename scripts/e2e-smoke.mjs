@@ -1864,6 +1864,42 @@ async function main() {
       equal(synthetic.sentMessages().filter((one) => one.threadId === 'thread-e2e-banner').map((one) => one.text.split('\n').at(-1)),
         ['accept on all', 'And the defaults for 2 and 3', 'The frame can wait until the fair', 'the shop is fine', 'Who prints it, again?', 'yes to both', 'yes, both of them', 'both are fine', 'the last two as you said', '5. Not now. Do not act on this yet.',
           'now yes to both', 'Wait, who prints it?', 'The shop on the corner'], 'the agent got each message once, and nothing else');
+
+      // A move to another day, typed beside a button for another item, and then in the field of the item itself.
+      const { card: tasks } = synthetic.store.upsertCard({
+        ...card, id: undefined, fingerprint: 'e2e_moves', title: 'The fair: Call the bank', summary: 'Call the bank', body: 'Three things are yours.',
+        items: [item(1, 'Call the bank about the new card'), item(2, 'Sign the lease of the hall'), item(3, 'Write to the band')],
+        threadId: 'thread-e2e-hall', threadTitle: 'The fair', sender: 'The fair', askMessageId: 'msg-hall-1', threadLink: 't3-thread://v2/env-e2e/thread-e2e-hall',
+      });
+      const openTasks = (number, label) => until(`document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(tasks.id)} &&
+        document.querySelector('[data-decision-panel]')?.getAttribute('data-open-count') === '${number}'`, label);
+      const isMoved = (number) => `Boolean(document.querySelector(${q(`${row(number)} [data-decision-moved]`)}))`;
+      const TUESDAY = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+      await browser.navigate(synthetic.baseUrl);
+      await openCard(tasks.id);
+      await openTasks(3, 'three things that only the person can do');
+      await cdp.click(`${row(1)} [data-choice-button="done"]`, 'Done');
+      await cdp.pointerClick(FIELD, 'the reply field');
+      await cdp.type('Move the others to Tuesday next week.');
+      await cdp.click('[data-send-decisions]', 'Send answers');
+      await settle([], 'Move the others to Tuesday next week.', [], { 2: TUESDAY, 3: TUESDAY });
+      await until(`${isMoved(2)} && ${isMoved(3)}`, 'words beside a button move the items that it leaves open');
+      await openTasks(2, 'which stay open');
+      equal((await stateOf(1))[0], 'answered', 'and the button answers its own');
+      await cdp.click(`${row(2)} [data-undo-move]`, 'Undo');
+      await until(`!(${isMoved(2)}) && ${isMoved(3)}`, 'one of them gets its old day back');
+      await cdp.click(`${row(2)} [data-choice-button="override"]`, 'an answer of their own');
+      await until(`document.activeElement === document.querySelector(${q(`${row(2)} [data-decision-override]`)})`, 'the caret is in the field of that item');
+      await cdp.type('Move to Tuesday next week');
+      await until(`document.querySelector('[data-send-summary]')?.innerText === 'Sends “2. Move to Tuesday next week”'`, 'beside Send stands what the agent gets');
+      equal(await text('[data-decision-outcome]'), '2 questions stay open', 'and that the item stays open');
+      await cdp.click('[data-send-decisions]', 'Send answers');
+      await settle([], 'Move to Tuesday next week', [], { 2: TUESDAY });
+      await until(`${isMoved(2)} && ${isMoved(3)}`, 'a move typed there moves it too');
+      await openTasks(2, 'and is no answer to it');
+      equal([(await stateOf(2))[0], synthetic.store.getCardById(tasks.id).status], ['pending', 'open'], 'so it stays, and its card too');
+      equal(synthetic.sentMessages().filter((one) => one.threadId === 'thread-e2e-hall').map((one) => one.text.split('\n').filter(Boolean).slice(1)),
+        [['1. Done.', 'Move the others to Tuesday next week.'], ['2. Move to Tuesday next week']], 'the agent got both, word for word');
     });
 
     // ── 20. A sign-in that an agent asks for in T3 is shown whole, however long its words are ──

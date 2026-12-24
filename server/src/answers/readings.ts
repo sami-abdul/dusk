@@ -33,8 +33,11 @@ export interface Reading {
   /** Whether the person asks the agent something in it. */
   asksBack: boolean;
   writtenAt: string;
-  /** `undone`: the person opened the card again. `gone`: the message never reached the agent. Neither settles anything. */
-  state: 'read' | 'undone' | 'gone';
+  /**
+   * `undone`: the person opened the card again. `gone`: the message never reached the agent. Neither settles anything. `going`: a
+   * plan reads it, or did when Dusk stopped, and the words move something of the ask.
+   */
+  state: 'read' | 'undone' | 'gone' | 'going';
 }
 
 type Row = {

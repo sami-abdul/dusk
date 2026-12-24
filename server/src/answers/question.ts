@@ -334,8 +334,9 @@ function settledBy(quote: string, words: string, number: number, numbers: Readon
 
 /**
  * What an answer of the plan comes to, by item number. A number it left out is unsure, and so is a "yes" whose words settle
- * nothing. One that was moved to no later day, or by words that nobody wrote, is only put off. An item is open again only when
- * earlier words had settled it. This holds for every answer, also for one of a stand-in.
+ * nothing. One that was moved to no later day, or by words that the person did not write so, has no new day, but its ask stays as
+ * for any that was moved. An item is open again only when earlier words had settled it. This holds for every answer, also for one
+ * of a stand-in.
  */
 export function checked(question: AnswerQuestion, reading: AnswerReading): Map<number, Verdict> {
   const said = new Map(reading.items.map((item) => [item.number, item]));
@@ -346,8 +347,9 @@ export function checked(question: AnswerQuestion, reading: AnswerReading): Map<n
     if (words && item?.settled === 'yes') return { settled: 'yes', words };
     const later = words ? laterDay(item?.day ?? '', item?.time, question.writtenAt) : null;
     if (words && later) return { settled: 'moved', words, ...later };
-    if (before !== null) return { settled: item?.settled === 'open_again' || item?.settled === 'moved' ? 'again' : 'unsure', words: '' };
-    return { settled: item && ['no', 'moved', 'open_again'].includes(item.settled) ? 'no' : 'unsure', words: '' };
+    const kept = item?.settled === 'moved' ? { keeps: true as const } : {};
+    if (before !== null) return { settled: item?.settled === 'open_again' || item?.settled === 'moved' ? 'again' : 'unsure', words: '', ...kept };
+    return { settled: item && ['no', 'moved', 'open_again'].includes(item.settled) ? 'no' : 'unsure', words: '', ...kept };
   };
   return new Map(question.items.map((item) => [item.number, verdict(item)]));
 }
