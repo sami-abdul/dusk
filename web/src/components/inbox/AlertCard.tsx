@@ -6,6 +6,7 @@ import { ConnectMachine } from '@/components/inbox/ConnectMachine';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { aboutCard, TellAgent } from '@/components/maintenance/TellAgent';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { Menu, MenuContent } from '@/components/Menu';
 import { SignalMeter } from '@/components/SignalMeter';
 import { Button } from '@/components/ui/button';
@@ -171,10 +172,10 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-5 pb-[max(24px,env(safe-area-inset-bottom))] sm:px-6 sm:pt-7">
         <article className="mx-auto w-full max-w-[640px]">
           <h3 className="text-[19px] leading-[26px] text-balance text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
-            {card.title}
+            <InlineMarkdown text={card.title} />
           </h3>
           {card.body.split(/\n{2,}/).map((words) => (
-            <p key={words} className="mt-2 text-[14px] leading-[21px] text-pretty [overflow-wrap:anywhere] text-[var(--ink-secondary)]">{words}</p>
+            <p key={words} className="mt-2 text-[14px] leading-[21px] text-pretty [overflow-wrap:anywhere] text-[var(--ink-secondary)]"><InlineMarkdown text={words} /></p>
           ))}
 
           {!open && (

@@ -66,6 +66,10 @@
       "types": "./dist/maintenance-examples.d.ts",
       "default": "./dist/maintenance-examples.js"
     },
+    "./markdown-limits": {
+      "types": "./dist/markdown-limits.d.ts",
+      "default": "./dist/markdown-limits.js"
+    },
     "./restart": {
       "types": "./dist/restart.d.ts",
       "default": "./dist/restart.js"
@@ -97,6 +101,10 @@
     "./about": {
       "types": "./dist/about.d.ts",
       "default": "./dist/about.js"
+    },
+    "./markdown": {
+      "types": "./dist/markdown.d.ts",
+      "default": "./dist/markdown.js"
     }
   },
   "scripts": {
@@ -107,6 +115,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "mdast-util-from-markdown": "^2.0.2",
+    "mdast-util-gfm": "^3.1.0",
+    "micromark-extension-gfm": "^3.0.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {

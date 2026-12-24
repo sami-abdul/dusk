@@ -4,7 +4,7 @@ Types and rules that the server and the web app have to agree on.
 
 | Import | Holds |
 |---|---|
-| `@dusk/shared` | Everything below except the schemas |
+| `@dusk/shared` | Everything below except the schemas and the reader of Markdown |
 | `@dusk/shared/brand` | Product name, links, colours, logo, install manifest |
 | `@dusk/shared/types` | API types, live events, host capabilities, and the contracts for access, asks, environments, onboarding, alerts in open pages, connectors, contexts, tracker workstreams, found workstreams, the maintenance agent and the people in Comms |
 | `@dusk/shared/schemas` | A Zod schema for each type, and the request bodies the server accepts |
@@ -22,6 +22,8 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/later-activity` | The question asked before a draft is sent when something came after it |
 | `@dusk/shared/long-text` | How a very long message is cut for a card and for a page |
 | `@dusk/shared/maintenance-examples` | What an empty chat with the maintenance agent offers to say |
+| `@dusk/shared/markdown` | What a text in Markdown says in one line, and how marks that were left open are closed |
+| `@dusk/shared/markdown-limits` | How much work a text may be for the reader of Markdown, before it shows as it was written |
 | `@dusk/shared/restart` | What the server says about starting itself again |
 | `@dusk/shared/t3-asks` | What an agent asks with T3's own form, and what counts as an answer |
 | `@dusk/shared/t3-sign-ins` | What T3 asks for on its card for a sign-in, a key or another machine |
@@ -32,6 +34,7 @@ Types and rules that the server and the web app have to agree on.
 
 - **No Node or browser APIs.** The build has neither set of types, so using one fails to compile.
 - **Zod stays behind `/schemas`.** The web app does not import that path, so its bundle holds no validation library.
+- **The parser of Markdown stays behind `/markdown`.** The web app loads it with the part that draws a message.
 - **A type and its schema change together.** `pnpm typecheck` fails when they differ.
 - **Each feature edits its own contract files** in `src/contracts/`: `access`, `asks`, `environments`, `onboarding`, `page-alerts`, `connectors`, `sign-in`, `contexts`, `workstreams`, `found-workstreams`, `maintenance` or `comms`. All but `connectors` and `sign-in` have a `.schema.ts` beside them.
 - **Never give a contract a credential field.** Schemas drop fields they do not know, which keeps a token that was attached by mistake out of a response.
