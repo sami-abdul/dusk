@@ -79,8 +79,10 @@ const ZONE = [
   // U+2212 is the minus sign of typeset text.
   String.raw`${UTC}\s?[+\u2212-]${OFFSET}`,
   String.raw`\+(?=\d\d)${OFFSET}`,
-  // In "09:00-11:00" the second time is an end. A minus is a zone after a space or a bracket, or in a full "T09:00:00-05:00".
+  // In "09:00-11:00" the second time is an end. A minus is a zone after a space or a bracket, in "09:00-0500", or in
+  // a full "T09:00:00-05:00".
   String.raw`(?<=[\s(\[]|T\d\d:\d\d|:\d\d:\d\d(?:\.\d+)?)-(?=\d\d)${OFFSET}`,
+  String.raw`-(?=\d{4}(?!\d))${OFFSET}`,
   String.raw`Etc/GMT[+-]\d{1,2}`,
   String.raw`(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Canada|Etc|Europe|Indian|Pacific|US)(?:/[A-Z][\w-]+){1,2}`,
   UTC,
@@ -89,9 +91,10 @@ const ZONE = [
   ...ZONE_NAMES.filter((name) => !/^(?:[EI]ST|.T|Z)$/.test(name)).map((name) => name.toLowerCase()),
   String.raw`(?<=[AaPp][Mm]\s?)(?:est|ist|et|ct|mt|pt)`,
 ].join('|');
+const CLOCK = String.raw`(\d{1,2})(?::(\d{2})(?::\d{2}(?:\.\d+)?)?|(?=\s*[AaPp][Mm]\b))(?:\s*([AaPp][Mm]))?`;
+/** "18:00", "5 pm ET", or a span with its end, "09:00-11:00 UTC". */
 const CLOCK_TOKEN = new RegExp(
-  String.raw`(?:\b|(?<=\dT))(\d{1,2})(?::(\d{2})(?::\d{2}(?:\.\d+)?)?|(?=\s*[AaPp][Mm]\b))(?:\s*([AaPp][Mm]))?` +
-    String.raw`(?:[*_\x60]*\s*[*_\x60(\[]*(${ZONE}))?\b`,
+  String.raw`(?:\b|(?<=\dT))${CLOCK}(?:(?!${ZONE})-${CLOCK})?(?:[*_\x60]*\s*[*_\x60(\[]*(${ZONE}))?\b`,
   'g'
 );
 const HAS_CLOCK = /\d(?::\d|\s*[ap]\.?m\b)/i;
@@ -100,7 +103,9 @@ const DOTTED = new RegExp(
   String.raw`(?<=\d\s?)([AaPp])\.([Mm])\b(?:\.(?=\S|\s+(?:[a-z\d(\u2013\u2014-]|[*_\x60]*(?:${ZONE}|${DAY_TOKEN.source})\b)))?`,
   'g'
 );
-/** What stands between two times that share what follows them: "09:00-11:00 UTC", "between 1 and 3 pm". */
+/** "2026-12-26 18:00-05:00" ends with a zone, "2026-12-26 09:00-11:00" with the end of a span. */
+const DATED_ZONE = /(\d{4}-\d\d-\d\d\s+(\d\d:\d\d))-(?=(\d\d:\d\d)\b)/g;
+/** What stands between two times that share what follows them: "09:00 to 11:00 UTC", "between 1 and 3 pm". */
 const JOINT = String.raw`[*_\x60)\]]*\s*(?:[-\u2013\u2014]|to|until|and|or)\s*[*_\x60]*`;
 const SPAN = new RegExp(`^${JOINT}$`, 'i');
 /** The start of "1:00-3:00 pm" or "1-3 pm", with the half of the day only at the end. */
@@ -109,10 +114,14 @@ const NO_HALF = new RegExp(
   'gi'
 );
 /** Before a bare number that is an hour: "at 2 to 5 pm", but not "option 2 - 5 pm". */
-const HOUR_NEXT = new RegExp(`(?:^|[,:(]|\\b(?:at|by|before|until|between|around|from)|${DAY_TOKEN.source})[\\s*_\`]*$`, 'i');
-const FROM = /\bfrom(\s+[*_`]*)$/i;
-const DAY_BEFORE = new RegExp(`(?:${DAY_TOKEN.source})[\\s,]*(?:at\\s+)?[*_\`]*$`, 'i');
+const HOUR_NEXT = new RegExp(`(?:^|[,:(]|\\b(?:at|by|before|until|between|around|from|than|due)|${DAY_TOKEN.source})[\\s*_\`]*$`, 'i');
+const FROM = /\bfrom\s+[*_`]*$/i;
+/** "The launch moved from 18:00 to 20:00" names an old time and a new one. */
+const MOVED_FROM = /\b(?:mov|chang|shift|push|postpon|delay|extend|reschedul)\w*\s[^,;]*\bfrom\s+[*_`]*$/i;
+const DAY_BEFORE = new RegExp(`(?:${DAY_TOKEN.source})[\\s,]*(?:(?:at|from)\\s+)?[*_\`]*$`, 'i');
 const DAY_AFTER = new RegExp(`^[*_\`)\\]]*\\s*(?:on\\s+)?(?:${DAY_TOKEN.source})`, 'i');
+/** "It ran at 14:00 and 18:00 today is the cutoff": the second time starts a sentence of its own. */
+const SUBJECT = new RegExp(`^[*_\`)\\]]*(?:\\s+(?:on\\s+)?(?:${DAY_TOKEN.source}))?\\s+(?:is|was|will|would|works?|has)\\b`, 'i');
 const STRONG_FINISH_CUE = /\b(?:by|before|due|deadline|no later than)\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
 const UNTIL_FINISH_CUE = /\buntil\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
 const BACKGROUND_UNTIL_CUE = /\b(?:runs?|running|lasts?|lasting|continues?|continuing|stays?\s+open|scheduled|active|ongoing)\s+until\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
@@ -245,19 +254,31 @@ interface DeadlineReading {
   request: boolean;
 }
 
+/** Whether two times of a line are the start and the end of one span. */
+function isSpan(before: string, start: RegExpMatchArray, joint: string, end: RegExpMatchArray, after: string): boolean {
+  if (!SPAN.test(joint) || start[4] || end[4] || (start[7] && end[7] && start[7] !== end[7])) return false;
+  // "The window is 09:00 until 17:00" ends at 17:00, "restart it at 09:00 until 17:00" is for 09:00.
+  if (/until/i.test(joint)) return /\bat\s+[*_`]*$/i.test(before);
+  if (MOVED_FROM.test(before)) return false;
+  return !/\s[-\u2013\u2014]\s|and|or/i.test(joint) || /\bbetween\s+[*_`]*$/i.test(before) || !SUBJECT.test(after);
+}
+
 /**
- * The text with each time in one form, before anything reads it or cuts it into parts: "5 p.m. (ET)"
- * as "5 pm ET", and a span as its start with all that stands after its end, "1-3 pm ET on Friday" as
- * "1 pm ET on Friday". The agent goes on when the span starts.
+ * A line with each time in one form, before anything reads it or cuts it into parts: "5 p.m. (ET)" as
+ * "5 pm ET", and a span with all that its start and its end share after it, "1 to 3 pm ET" as "1 pm-3 pm ET".
  */
-function plainTimes(raw: string): string {
-  if (!HAS_CLOCK.test(raw)) return raw;
-  const text = raw.replace(DOTTED, '$1$2').replace(NO_HALF, (start, hour, minute, joint, endHour, endMinute, half, at, whole) => {
-    if (hour < 1 || hour > 12 || (!minute && joint.length > 1 && !HOUR_NEXT.test(whole.slice(0, at)))) return start;
-    // "1-3 pm" starts in the afternoon, and "11-1 pm" before noon.
-    const later = (hour % 12) * 60 + Number(minute ?? 0) > (endHour % 12) * 60 + Number(endMinute ?? 0);
-    return `${start} ${!later ? half : /a/i.test(half) ? 'pm' : 'am'}`;
-  });
+function plainLine(raw: string): string {
+  const text = raw
+    .replace(DOTTED, '$1$2')
+    .replace(DATED_ZONE, (dated, start, clock, other) => (other > clock ? dated : `${start} -`))
+    .replace(NO_HALF, (start, hour, minute, joint, endHour, endMinute, half, at, line) => {
+      if (hour < 1 || hour > 12 || (!minute && joint.length > 1 && !HOUR_NEXT.test(line.slice(0, at)))) return start;
+      // "08:00 to 9 pm" starts in the morning, while both times of "08:00-09:00 pm" are written the same way.
+      if (hour.startsWith('0') && !(endHour.length === 2 && endMinute)) return start;
+      // "1-3 pm" starts in the afternoon, and "11-1 pm" before noon.
+      const later = (hour % 12) * 60 + Number(minute ?? 0) > (endHour % 12) * 60 + Number(endMinute ?? 0);
+      return `${start} ${!later ? half : /a/i.test(half) ? 'pm' : 'am'}`;
+    });
   const clocks = [...text.matchAll(CLOCK_TOKEN)];
   let plain = '';
   let done = 0;
@@ -265,23 +286,24 @@ function plainTimes(raw: string): string {
     const start = clocks[index];
     const end = clocks[index + 1];
     const before = text.slice(0, start.index);
-    plain += text.slice(done, start.index);
-    done = start.index + start[0].length;
-    const clock = start[0].replace(/[*`(\[]|_(?!\w)|(?<!\w)_/g, '').replace(/\s+/g, ' ');
-    const joint = end && text.slice(done, end.index);
-    // "Open from 09:00 until 11:00" ends at 11:00.
-    if (!joint || !SPAN.test(joint) || (/until/i.test(joint) && FROM.test(before))) {
-      plain += clock;
-      continue;
+    let after = start.index + start[0].length;
+    let time = start[0].replace(/[*`(\[]|_(?!\w)|(?<!\w)_/g, '').replace(/\s+/g, ' ');
+    const joined = end && isSpan(before, start, text.slice(after, end.index), end, text.slice(end.index + end[0].length));
+    if (joined) {
+      const [from, to] = [start, end].map(([, hour, minute, half]) => hour + (minute ? `:${minute}` : '') + (half ? ` ${half}` : ''));
+      time = [`${from}-${to}`, end[7] ?? start[7]].filter(Boolean).join(' ');
+      after = end.index + end[0].length;
+      index++;
     }
-    plain = plain.replace(FROM, 'at$1') + clock + (start[4] || !end[4] ? '' : ` ${end[4]}`);
-    done = end.index + end[0].length;
     // In "today 22:00-02:00 tomorrow" each time has its own day.
-    if (DAY_BEFORE.test(before)) done += text.slice(done).match(DAY_AFTER)?.[0].length ?? 0;
-    index++;
+    const endDay = (joined || start[4]) && DAY_BEFORE.test(before) ? text.slice(after).match(DAY_AFTER)?.[0].length : 0;
+    plain += text.slice(done, start.index) + time;
+    done = after + (endDay ?? 0);
   }
   return plain + text.slice(done);
 }
+
+const plainTimes = (raw: string) => (HAS_CLOCK.test(raw) ? raw.replace(/[^\r\n]+/g, plainLine) : raw);
 
 const isTimeOnly = (text: string) =>
   !/[\p{L}\p{N}]/u.test(text.replace(CLOCK_TOKEN, ' ').replace(DAY_TOKEN, ' ').replace(TIME_WORDS, ' '));
@@ -357,7 +379,8 @@ function readDeadline(plain: string, line: Line): DeadlineReading | null {
       return !/^\d+\s+[a-z]/.test(word);
     });
     for (const clock of sentence.matchAll(CLOCK_TOKEN)) {
-      const prefix = sentence.slice(0, clock.index);
+      // "From 09:00 to 11:00" says when something happens, "from 09:00" alone since when.
+      const prefix = clock[4] ? sentence.slice(0, clock.index).replace(FROM, '') : sentence.slice(0, clock.index);
       if (isEvent(prefix) || RECURRING_CLOCK.test(prefix) || RECURRING_AFTER.test(sentence.slice(clock.index + clock[0].length))) continue;
       const clockStrongFinish = STRONG_FINISH_CUE.test(prefix) || BEFORE_EVENT_CUE.test(prefix);
       const clockBackgroundUntil = BACKGROUND_UNTIL_CUE.test(prefix);
@@ -385,7 +408,7 @@ function readDeadline(plain: string, line: Line): DeadlineReading | null {
       const untilFinish = clockUntilFinish || byDayUntil;
       const finish = strongFinish || untilFinish || clockBackgroundUntil || byDayBgUntil;
       const at = /\bat\s*[`"'*_(\[]*$/i.test(prefix);
-      if (!finish && !at && !clock[4] && !day) continue;
+      if (!finish && !at && !clock[7] && !day) continue;
       if (voice === 'offers' && !strongFinish) continue;
       const label = [day, clock[0]].filter(Boolean).join(' ');
       const rank = strongFinish
@@ -448,25 +471,27 @@ function clockOffsetMs(zone: string | undefined, at: number): number {
   }
 }
 
+/** Null for a time that no clock shows. */
+function minuteOfDay(hour: string, minute = '0', half?: string): number | null {
+  if (Number(minute) > 59 || (half ? Number(hour) < 1 || Number(hour) > 12 : Number(hour) > 23)) return null;
+  return (half ? Number(hour) % 12 + (/p/i.test(half) ? 12 : 0) : Number(hour)) * 60 + Number(minute);
+}
+
 function deadlineInstant(token: DeadlineToken | null, anchorIso?: string): string | null {
   // Immediate asks have a stable Now label, never an invented clock that turns overdue.
   if (!token || token.label === 'Now') return null;
   const { day, clock } = token;
-  const offsetAt = (at: number) => clockOffsetMs(clock?.[4], at);
+  const offsetAt = (at: number) => clockOffsetMs(clock?.[7], at);
   const anchorMs = anchorIso && Number.isFinite(Date.parse(anchorIso)) ? Date.parse(anchorIso) : Date.now();
   const local = new Date(anchorMs + offsetAt(anchorMs));
   let year = local.getUTCFullYear();
   let month = local.getUTCMonth();
   let date = local.getUTCDate();
   const weekday = day ? WEEKDAY_INDEX[day.toLowerCase()] : undefined;
-  let hour = clock ? Number(clock[1]) : weekday === undefined ? 23 : 18;
-  const minute = clock ? Number(clock[2] ?? 0) : weekday === undefined ? 59 : 0;
-  if (clock?.[3]) {
-    if (hour < 1 || hour > 12) return null;
-    hour = hour % 12 + (clock[3].toLowerCase() === 'pm' ? 12 : 0);
-  }
-  if (hour > 23 || minute > 59) return null;
-  const instant = () => momentOf(Date.UTC(year, month, date, hour, minute), offsetAt);
+  const start = clock ? minuteOfDay(clock[1], clock[2], clock[3]) : weekday === undefined ? 23 * 60 + 59 : 18 * 60;
+  if (start === null) return null;
+  const instant = (minute = start) => momentOf(Date.UTC(year, month, date, 0, minute), offsetAt);
+  const isOver = (at: number) => at < anchorMs - 30 * 60_000;
   if (day && /^\d/.test(day)) {
     if (day.includes('-')) {
       const [y, m, d] = day.split('-').map(Number);
@@ -483,11 +508,16 @@ function deadlineInstant(token: DeadlineToken | null, anchorIso?: string): strin
     if (!isValidExplicitCalendarDate(year, month, date)) return null;
   } else if (weekday !== undefined) {
     date += (weekday - local.getUTCDay() + 7) % 7;
-    if (instant() < anchorMs - 30 * 60_000) date += 7;
   } else if (day?.toLowerCase() === 'tomorrow') {
     date++;
-  } else if (!day && instant() < anchorMs - 30 * 60_000) {
-    date++;
+  }
+  if (isOver(instant())) {
+    // A span that had begun when the agent asked counts until its end.
+    const end = clock?.[4] ? minuteOfDay(clock[4], clock[5], clock[6]) : null;
+    const endsAt = end === null ? null : instant(end < start ? end + 24 * 60 : end);
+    if (endsAt !== null && !isOver(endsAt)) return new Date(endsAt).toISOString();
+    if (weekday !== undefined) date += 7;
+    else if (!day) date++;
   }
   return new Date(instant()).toISOString();
 }

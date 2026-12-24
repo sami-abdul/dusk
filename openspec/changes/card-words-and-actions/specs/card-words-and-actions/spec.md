@@ -70,7 +70,7 @@ A deadline SHALL come from the agent's default or from its ask. When both say wh
 - **THEN** the card is due on Friday at 10:00
 
 ### Requirement: Times Without A Zone Are The Person's Own
-A time without a zone SHALL be read in the zone the person saved with their quiet hours, or in the server's own zone when none is saved, by the clock that zone has at the moment of the deadline. A time with a zone SHALL keep it, whether an agent writes an offset, the name of a place or a short name. A short name that means the person's own zone where they live SHALL mean that one. A span of time SHALL count from its start, and what is written after its end, such as the half of the day, the zone and the day in "1-3 pm ET on Friday", SHALL hold for the start. When the person saves another zone, the open cards SHALL follow it.
+A time without a zone SHALL be read in the zone the person saved with their quiet hours, or in the server's own zone when none is saved, by the clock that zone has at the moment of the deadline. A time with a zone SHALL keep it, whether an agent writes an offset, the name of a place or a short name. A short name that means the person's own zone where they live SHALL mean that one. A span of time SHALL count from its start, or until its end when it had begun by the time the agent asked. What is written after its end, such as the half of the day, the zone and the day in "1-3 pm ET on Friday", SHALL hold for the start too. When the person saves another zone, the open cards SHALL follow it.
 
 #### Scenario: A person in Berlin
 - **WHEN** the server runs in Berlin and an agent writes "by 18:00"
@@ -87,6 +87,7 @@ A time without a zone SHALL be read in the zone the person saved with their quie
 #### Scenario: A span of time
 - **WHEN** an agent writes "today, 09:00-11:00"
 - **THEN** the card is due at 09:00 in the person's zone, and "-11:00" is not read as a zone
+- **AND** it is due at 11:00 when the agent asked at 10:00
 
 #### Scenario: The person saves another zone
 - **WHEN** the person finishes setup in a browser on New York time while Dusk runs on a computer on UTC
