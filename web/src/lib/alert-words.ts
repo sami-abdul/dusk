@@ -49,7 +49,7 @@ function blockedText(): string {
   if (browser === 'home') {
     // On Windows and Linux the browser that installed this app decides, elsewhere the device.
     return device === 'windows' || device === 'linux'
-      ? `Your browser blocks notifications from ${BRAND.name}. Press the dots in the title bar, open the settings of this app, allow them there and come back here.`
+      ? `Your browser blocks notifications from ${BRAND.name}. Press the dots in the title bar, then “${/Edg\//.test(navigator.userAgent) ? 'App settings' : 'App info'}”, allow them there and come back here.`
       : `This ${deviceWord(device)} blocks notifications from ${BRAND.name}. Allow them in its settings, under Notifications, then come back here.`;
   }
   const allow = browser === 'safari'

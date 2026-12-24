@@ -105,7 +105,7 @@ Where alerts cannot work, the page SHALL say why in plain words and what to do, 
 #### Scenario: Blocked
 - **WHEN** the browser blocks notifications, by the person's choice or because the window is private
 - **THEN** the page says where this browser allows them, and that a private window may never allow them
-- **AND** in an app of its own the page says where its settings are: with the browser on Windows and Linux, with the device elsewhere
+- **AND** in an app of its own the page says where its settings are: on Windows and Linux behind the dots in the title bar, under the name the browser gives them there, and elsewhere with the device
 
 #### Scenario: Another page of this computer in Safari
 - **WHEN** Safari blocks Dusk at `127.0.0.1` or `localhost`, which it also does after "Allow" when a page with the same name and another port has alerts already

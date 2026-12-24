@@ -236,6 +236,7 @@ describe('alerts in this browser', () => {
 
   it.each([
     ['Edge', 'windowsEdge', 'crossed-out bell'],
+    ['Chrome', 'linuxChrome', 'crossed-out bell'],
     ['Firefox', 'linuxFirefox', 'speech bubble'],
     ['Safari', 'mac', ''],
     ['Chrome on a phone', 'android', ''],
@@ -871,7 +872,8 @@ describe('alerts in this browser', () => {
     ['Chrome or Edge', 'windowsEdge', {}, 'Press the icon left of the address, allow them there and come back here. A private window may never allow them'],
     ['Safari on a Mac', 'mac', { location: { hostname: 'dusk.example.com', port: '' } }, "Allow them in Safari's settings, under Websites, then come back here. A private window may never allow them, so use a normal one. Questions, approvals"],
     ['Safari on the computer itself', 'mac', { location: { hostname: '127.0.0.1', port: '8470' } }, `If you chose Allow, another page at “127.0.0.1” has alerts already. Open ${BRAND.name} at http://localhost:8470 then.`],
-    ['an app that Edge installed', 'windowsEdge', home, 'Press the dots in the title bar, open the settings of this app, allow them there'],
+    ['an app that Edge installed', 'windowsEdge', home, 'Press the dots in the title bar, then “App settings”, allow them there and come back here.'],
+    ['an app that Chrome installed', 'linuxChrome', home, 'Press the dots in the title bar, then “App info”, allow them there and come back here.'],
     ['an iPhone that has it on the Home Screen', 'iphone', home, `This iPhone blocks notifications from ${BRAND.name}. Allow them in its settings, under Notifications`],
   ])('says where %s allows them again', async (_browser, agent, more, words) => {
     browser.permission = 'denied';
