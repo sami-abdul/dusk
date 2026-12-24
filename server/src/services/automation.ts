@@ -355,7 +355,7 @@ export class AutomationService {
     const refused = t3ProfileProblem(this.config);
     if (refused) return PAUSED + refused;
     const pick = this.currentPick();
-    if (!pick) return 'No plan is picked for this T3 profile, so no model was asked.';
+    if (!pick) return 'No plan is picked, so no model was asked.';
     if (!basis || pick.provider !== basis.provider || pick.model !== basis.model) return STOPPED_CHANGED;
     // A pick made before T3 named its profile follows the first one it names, see `currentPick`.
     if (basis.profile !== 'local' && basis.profile !== profileOnDisk(this.config)) return STOPPED_CHANGED;

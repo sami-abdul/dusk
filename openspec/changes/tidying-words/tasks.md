@@ -7,4 +7,4 @@
 ## 2. Checks
 
 - [x] 2.1 Tests: no note, card or run mentions rules in any of the states, and an old note is not shown
-- [ ] 2.2 Pictures of both cards and of Settings, before and after
+- [x] 2.2 Pictures of both cards and of Settings, before and after

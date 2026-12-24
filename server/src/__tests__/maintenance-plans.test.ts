@@ -141,7 +141,7 @@ describe('tidying plan at run time', () => {
     // What a run says that finds no picked plan when it is about to ask.
     const run = automation as unknown as { permit(basis: null, signal: AbortSignal): string | null };
     const refused = run.permit(null, new AbortController().signal);
-    expect(refused).toMatch(/^No plan is picked/);
+    expect(refused).toBe('No plan is picked, so no model was asked.');
 
     for (const text of [...Object.values(waiting), ...Object.values(none), automation.settings.providerNote, refused]) {
       expect(text).not.toMatch(/\brules? (?:still |only )?r[ua]n|fixed rules|subscription/i);
