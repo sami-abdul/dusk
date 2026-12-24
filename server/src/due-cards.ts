@@ -29,7 +29,7 @@ const closedByItself = ({ status, resolutionNote }: DueCard) =>
 
 /** Whether the person put this card away, and that still holds: snoozed until its time, closed or hidden by hand until tomorrow. */
 function isPutAway(card: DueCard, today: string, nowMs: number): boolean {
-  if (card.status === 'open' || closedByItself(card) || isHeldByRule(card)) return false;
+  if (card.status === 'open' || closedByItself(card) || (card.status === 'hidden' && card.resolutionNote === 'suppressed_by_rule')) return false;
   if (card.status === 'snoozed') return !(Date.parse(card.snoozedUntil ?? '') <= nowMs);
   return card.resolvedAt ? personToday(new Date(Date.parse(card.resolvedAt) || 0)) === today : dayOfDueCard(card) === today;
 }
@@ -141,7 +141,7 @@ export function alignDueCards(store: Store, { today, nowIso, heard, answered, ch
     const key = keyOf(task);
     if (!lists.has(key)) {
       const here = [...ofToday].filter((card) => keyOf(placeOf(card)) === key);
-      lists.set(key, { tasks: [], card: here.find(({ status }) => status === 'open') ?? here.findLast(closedByItself) });
+      lists.set(key, { tasks: [], card: here.find(({ status }) => status === 'open') ?? here.find(isHeldByRule) ?? here.findLast(closedByItself) });
     }
     lists.get(key)!.tasks.push(task);
   }
@@ -153,7 +153,7 @@ export function alignDueCards(store: Store, { today, nowIso, heard, answered, ch
     const { id, status, taskIds } = card;
     // A card that is put off (over days too), or held by a rule today, keeps only what is still due on it.
     const stays = (status === 'snoozed' && isAway(card)) || (ofToday.has(card) && isHeldByRule(card));
-    const kept = stays ? new Set(keptBy(card)) : null;
+    const kept = stays ? new Set(keptBy(card).filter((task) => !listed.has(task))) : null;
     const left = kept ? due.filter((task) => kept.has(task.id)) : [];
     if (left.length > 0) {
       store.listDueTasks(id, placeOf(card), left.map((task) => task.id), left);

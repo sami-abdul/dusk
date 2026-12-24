@@ -31,7 +31,7 @@ import { TriedAnswers } from './t3-host/tried-answers.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
-import { evaluateCardWithRules } from './services/preferences.js';
+import { evaluateCardWithRules, isHeldByRule } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary, withTheirDays } from './services/decisions.js';
 import type { LinkedReadFrom, OldLinkedCard } from './linked-accounts/types.js';
@@ -1778,8 +1778,8 @@ export class Store {
           : Number.isFinite(resolvedMs) && inputAskMs > resolvedMs &&
             (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
 
-      // A card of due tasks is only filed here to be open. What the person closed stays out, see `due-cards.ts`.
-      const isFreshTrackerEpisode = input.kind === 'tracker_triage' && input.status === 'open' && existing.status === 'done';
+      // A card of due tasks is only filed here to be open (or held by a rule of today). What the person closed stays out, see `due-cards.ts`.
+      const isFreshTrackerEpisode = input.kind === 'tracker_triage' && input.status === 'open' && (existing.status === 'done' || isHeldByRule(existing));
 
       const sameAskMessageEarly = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
       const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
@@ -3238,8 +3238,11 @@ export class Store {
 
   /** A second card like this one in all that it is, for a part of its tasks. Returns its ID. */
   copyDueCard(id: string): string {
-    const copy = { ...this.db.prepare('SELECT * FROM cards WHERE id = ?').get(id), id: newCardId(), fingerprint: `due_${crypto.randomUUID()}` };
+    const row = this.db.prepare('SELECT * FROM cards WHERE id = ?').get(id)!;
+    const copy = { ...row, id: newCardId(), fingerprint: `due_${crypto.randomUUID()}` };
     this.insertCard(copy);
+    // A split or move is no news of its own, also if due cards ever alert.
+    if (row.status !== 'done') this.markPushSent(`${copy.fingerprint}:${String(row.ask_created_at)}`, copy.id);
     return copy.id;
   }
 

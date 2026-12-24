@@ -5,7 +5,7 @@ import { inGroup } from '@dusk/shared/groups';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../index.js';
 import { personToday } from '../person-time.js';
-import { PushService } from '../services/push.js';
+import { pushKey, PushService } from '../services/push.js';
 import type { DashboardSnapshot, InboxCard, TrackerItem } from '../types.js';
 import { FoundWorkstreams } from '../workstreams/found/service.js';
 
@@ -365,6 +365,37 @@ describe('what the person does to a card of due tasks', () => {
     await post('/api/rules', { ruleType: 'suppress', matchField: 'sender', matchValue: 'Plane', matchName: 'Plane', workspace: 'work', groupId: ACME });
     expect(shown(await read())).toEqual([['Linear', 'Northwind', 'open', ['OPS-9']], ['Plane', 'Acme', 'hidden', ['PAY-1']], ['Plane', 'Northwind', 'hidden', ['OPS-1']]]);
   });
+
+  it('reuses the same card across reads while a rule holds today’s card', async () => {
+    plane('OPS-1');
+    await read();
+    await post('/api/rules', hide(NORTHWIND));
+    const held = await cardOf('Plane', NORTHWIND, 'hidden');
+    const deletes = vi.spyOn(server.store, 'deleteDueCard');
+    const upserts = vi.spyOn(server.store, 'upsertCard');
+    await read();
+    const afterSame = await cardOf('Plane', NORTHWIND, 'hidden');
+    expect(afterSame).toMatchObject({ id: held.id, fingerprint: held.fingerprint, updatedAt: held.updatedAt });
+    expect(deletes).not.toHaveBeenCalled();
+    expect(upserts.mock.results.length).toBeGreaterThan(0);
+    expect(upserts.mock.results.every(({ value }) => !(value as { changed?: boolean })?.changed)).toBe(true);
+    plane('OPS-1', 'OPS-2');
+    await read();
+    const afterAdd = await cardOf('Plane', NORTHWIND, 'hidden');
+    expect(afterAdd).toMatchObject({ id: held.id, fingerprint: held.fingerprint });
+    expect(deletes).not.toHaveBeenCalled();
+    expect(tasksOf(afterAdd)).toEqual(['OPS-1', 'OPS-2']);
+  });
+
+  it('does not count yesterday’s rule-hidden card as put away by hand', async () => {
+    linear('WEB-1');
+    await read();
+    vi.setSystemTime(NOON + DAY);
+    const { snapshot: { rules } } = await post('/api/rules', { ruleType: 'suppress', matchField: 'due_tasks', matchValue: 'Linear', matchName: 'Linear', groupId: ACME });
+    expect(shown(await snapshot())).toEqual([['Linear', 'Acme', 'hidden', ['WEB-1']]]);
+    await server.app.inject({ method: 'DELETE', url: `/api/rules/${rules[0]!.id}` });
+    expect(shown(await read()).filter(([, , status]) => status === 'open')).toEqual([['Linear', 'Acme', 'open', ['WEB-1']]]);
+  });
 });
 
 describe('due tasks that go to another group', () => {
@@ -506,6 +537,14 @@ describe('due tasks that go to another group', () => {
     expect(shown(await snapshot())).toEqual([
       ['Plane', 'Harbor', 'open', ['WEB-1']], ['Plane', 'Northwind', 'hidden', ['PAY-1']],
     ]);
+  });
+
+  it('marks a split-off card as already told so its new fingerprint carries no fresh alert', async () => {
+    plane('PAY-1', 'WEB-1');
+    await read();
+    listed({ ...PROJECTS, WEB: HARBOR });
+    const split = await cardOf('Plane', HARBOR);
+    expect(server.store.hasPushBeenSent(pushKey(split))).toBe(true);
   });
 });
 
