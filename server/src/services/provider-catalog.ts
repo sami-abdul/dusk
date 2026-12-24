@@ -526,7 +526,9 @@ export class ProviderCatalogService {
     private readonly config: Config,
     private readonly mcpClient: T3McpClient | null,
     private readonly ttlMs = DEFAULT_LIVE_CATALOG_TTL_MS,
-    private readonly live: () => boolean = () => true
+    private readonly live: () => boolean = () => true,
+    /** The plans as T3 names them over its paired connection. It knows names of models that are in no file. */
+    private readonly fromConnection: () => readonly T3ProviderLimits[] = () => []
   ) {}
 
   invalidate(): void {
@@ -539,7 +541,11 @@ export class ProviderCatalogService {
     const manifest = directory ? unwrapModelManifest(readJson(directory, 'model-manifest.json')) : {};
     const liveProviders = livePayload ? parseOrchestratorCapabilities(livePayload, manifest) : null;
     if (!directory && (!liveProviders || liveProviders.size === 0)) return [];
-    const entries = mergeCatalogEntries(settings, manifest, store, liveProviders && liveProviders.size > 0 ? liveProviders : null);
+    const named = namedBy(this.fromConnection());
+    const entries = mergeCatalogEntries(settings, manifest, store, liveProviders && liveProviders.size > 0 ? liveProviders : null).map((entry) => {
+      const names = new Map(named.get(entry.providerInstanceId)?.models.map(({ id, label: name }) => [id, name]));
+      return { ...entry, models: entry.models.map((model) => (model.label === model.id ? { ...model, label: names.get(model.id) ?? model.id } : model)) };
+    });
     const profile = this.profileNow();
     return profile ? entries.map((entry) => ({ ...entry, profile })) : entries;
   }

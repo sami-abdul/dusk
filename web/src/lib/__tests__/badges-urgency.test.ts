@@ -15,6 +15,8 @@ import {
 import { groupCommsPeople, isPendingDraft, isWaitingOnOperator, normalizeChannelGroup } from '../comms';
 import { countTabs, listPeople, readDirectory } from '../comms-people';
 import { resolveFilter } from '../groups';
+import { T3State } from '../open-in-t3';
+import { t3State } from './t3-state';
 import type {
   CommsItem,
   DashboardSnapshot,
@@ -113,7 +115,7 @@ function makeSnapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnap
 describe('urgency sorting and grouping', () => {
   const nowMs = Date.parse('2026-12-18T12:00:00.000Z');
 
-  it('keeps dated asks first, then urgent and undated asks by priority and wait', () => {
+  it('groups by day: dated today before undated waiting today, then tomorrow and No date', () => {
     const waitingNewer = makeCard({
       id: 'c-wait-new',
       priority: 'high',
@@ -150,15 +152,30 @@ describe('urgency sorting and grouping', () => {
       dueAt: '2026-12-18T15:00:00.000Z',
       askCreatedAt: '2026-12-18T11:50:00.000Z',
     });
+    const tomorrow = makeCard({
+      id: 'c-tomorrow',
+      priority: 'normal',
+      dueAt: '2026-12-19T10:00:00.000Z',
+      askCreatedAt: '2026-12-18T06:00:00.000Z',
+    });
+    const review = makeCard({
+      id: 'c-review',
+      kind: 'pr_review',
+      priority: 'normal',
+      dueAt: null,
+      askCreatedAt: '2026-12-18T05:00:00.000Z',
+    });
 
     const sorted = sortOpenCards([
+      review,
       waitingNewer,
       dueLater,
+      tomorrow,
       urgentUndated,
       waitingOlder,
       dueSoon,
       urgentDue,
-    ]);
+    ], nowMs, 'UTC');
 
     expect(sorted.map((c) => c.id)).toEqual([
       'c-due-soon',
@@ -167,13 +184,15 @@ describe('urgency sorting and grouping', () => {
       'c-urg-nodue',
       'c-wait-new',
       'c-wait-old',
+      'c-tomorrow',
+      'c-review',
     ]);
 
-    const sections = groupOpenCards(sorted);
-    expect(sections.map((s) => [s.id, s.cards.map((c) => c.id)])).toEqual([
-      ['due', ['c-due-soon', 'c-urg-due', 'c-due-late']],
-      ['urgent', ['c-urg-nodue']],
-      ['waiting', ['c-wait-new', 'c-wait-old']],
+    const sections = groupOpenCards(sorted, nowMs, 'UTC');
+    expect(sections.map((s) => [s.id, s.label, s.cards.map((c) => c.id)])).toEqual([
+      ['today', 'Today', ['c-due-soon', 'c-urg-due', 'c-due-late', 'c-urg-nodue', 'c-wait-new', 'c-wait-old']],
+      ['tomorrow', 'Tomorrow', ['c-tomorrow']],
+      ['no_date', 'No date', ['c-review']],
     ]);
   });
 
@@ -203,7 +222,7 @@ describe('urgency sorting and grouping', () => {
     expect(label('bad timestamp')).toBe('No deadline');
   });
 
-  it('puts Now after overdue and before future deadlines, including partially answered cards', () => {
+  it('puts Overdue first, then Now and today asks, before future days, including partially answered cards', () => {
     const immediate = makeCard({ id: 'now', items: [
       { ask: 'Choose now', deadlinePkt: 'Now', defaultAction: '', reversible: false },
       { ask: 'Pick a colour', deadlinePkt: null, defaultAction: '', reversible: false },
@@ -212,14 +231,18 @@ describe('urgency sorting and grouping', () => {
       makeCard({ id: 'old', priority: 'high', askCreatedAt: '2026-12-17T12:00:00Z' }),
       makeCard({ id: 'future', dueAt: '2026-12-21T12:00:00Z' }),
       makeCard({ id: 'past', dueAt: '2026-12-16T12:00:00Z' })];
-    const sorted = sortOpenCards(cards, nowMs);
-    expect(sorted.map((card) => card.id)).toEqual(['past', 'now', 'future', 'old', 'later']);
-    expect(groupOpenCards(sorted, nowMs).flatMap((section) => section.cards)).toEqual(sorted);
-    expect(groupOpenCards(sorted, nowMs)[0].cards).toEqual(sorted.slice(0, 3));
-    expect(formatDueChip(immediate, nowMs).label).toBe('Now');
+    const sorted = sortOpenCards(cards, nowMs, 'UTC');
+    expect(sorted.map((card) => card.id)).toEqual(['past', 'now', 'old', 'later', 'future']);
+    expect(groupOpenCards(sorted, nowMs, 'UTC').flatMap((section) => section.cards)).toEqual(sorted);
+    expect(groupOpenCards(sorted, nowMs, 'UTC').map((section) => [section.id, section.cards.map((c) => c.id)])).toEqual([
+      ['overdue', ['past']],
+      ['today', ['now', 'old', 'later']],
+      ['day:2026-12-21', ['future']],
+    ]);
+    expect(formatDueChip(immediate, nowMs, 'UTC').label).toBe('Now');
     immediate.metadata = { answeredDecisions: { '0': { choice: 'done' } } };
-    expect(formatDueChip(immediate, nowMs).label).toBe('No deadline');
-    expect(sortOpenCards(cards, nowMs).at(-1)?.id).toBe('now');
+    expect(formatDueChip(immediate, nowMs, 'UTC').label).toBe('No deadline');
+    expect(sortOpenCards(cards, nowMs, 'UTC').map((card) => card.id)).toEqual(['past', 'old', 'later', 'now', 'future']);
   });
 
   it('uses only unanswered clocks for both the chip and queue, even with a stale card roll-up', () => {
@@ -242,20 +265,20 @@ describe('urgency sorting and grouping', () => {
     expect(formatDueChip(multi, nowMs).label).toBe('Due Today 18:00');
     multi.metadata = { answeredDecisions: { 3: {}, 1: {}, 2: {}, 0: {} } };
     expect(formatDueChip(multi, nowMs).label).toBe('No deadline');
-    expect(groupOpenCards([multi], nowMs)[0].id).toBe('waiting');
+    expect(groupOpenCards([multi], nowMs)[0].id).toBe('today');
   });
 
-  it('breaks Now ties by priority then oldest ask and groups undated urgent work separately', () => {
+  it('breaks Now ties by priority then oldest ask and places undated urgent work after dated Today work', () => {
     const current = makeCard({ id: 'current', defaultDeadlinePkt: 'Now' });
     const high = { ...current, id: 'high', priority: 'high' as const };
     const old = { ...current, id: 'old', askCreatedAt: '2026-12-17T12:00:00Z' };
     const urgent = makeCard({ id: 'urgent', priority: 'urgent' });
     const sorted = sortOpenCards([urgent, current, old, high], nowMs);
     expect(sorted.map((card) => card.id)).toEqual(['high', 'old', 'current', 'urgent']);
-    expect(groupOpenCards(sorted, nowMs).map((s) => s.id)).toEqual(['due', 'urgent']);
+    expect(groupOpenCards(sorted, nowMs).map((s) => s.id)).toEqual(['today']);
   });
 
-  it('keeps urgency level aligned with grouping and formats overdue and due chips cleanly', () => {
+  it('keeps urgency level aligned with day grouping and formats overdue and due chips cleanly', () => {
     const overdue = makeCard({
       id: 'c-overdue',
       priority: 'normal',
@@ -266,7 +289,7 @@ describe('urgency sorting and grouping', () => {
       label: 'Overdue 45m',
       tone: 'overdue',
     });
-    expect(groupOpenCards(sortOpenCards([overdue])).map((s) => s.id)).toEqual(['due']);
+    expect(groupOpenCards(sortOpenCards([overdue], nowMs), nowMs).map((s) => s.id)).toEqual(['overdue']);
 
     const explicitUrgent = makeCard({
       id: 'c-urgent',
@@ -274,7 +297,7 @@ describe('urgency sorting and grouping', () => {
       dueAt: null,
     });
     expect(getUrgencyLevel(explicitUrgent, nowMs)).toBe('urgent');
-    expect(groupOpenCards(sortOpenCards([explicitUrgent])).map((s) => s.id)).toEqual(['urgent']);
+    expect(groupOpenCards(sortOpenCards([explicitUrgent], nowMs), nowMs).map((s) => s.id)).toEqual(['today']);
 
     const failedHigh = makeCard({
       id: 'c-failed-high',
@@ -283,7 +306,7 @@ describe('urgency sorting and grouping', () => {
       dueAt: null,
     });
     expect(getUrgencyLevel(failedHigh, nowMs)).toBe('high');
-    expect(groupOpenCards(sortOpenCards([failedHigh])).map((s) => s.id)).toEqual(['waiting']);
+    expect(groupOpenCards(sortOpenCards([failedHigh], nowMs), nowMs).map((s) => s.id)).toEqual(['today']);
 
     const dueSoon = makeCard({
       priority: 'normal',
@@ -304,51 +327,161 @@ describe('urgency sorting and grouping', () => {
 
 describe('live workspace and queue rendering', () => {
   const noop = () => {};
+  /** The list in the shape a person sees: each row by the ID of its card. */
+  const list = (statusTab: 'open' | 'later' | 'closed', cards: InboxCard[], now: string) => {
+    const nowMs = Date.parse(now);
+    const html = renderToStaticMarkup(createElement(InboxQueue, {
+      hiddenOnMobile: false, placeKey: `${statusTab}|all`, statusTab, onStatusTab: noop, query: '', onQuery: noop,
+      threadFilter: null, onClearThreadFilter: noop, cards, sections: statusTab === 'open' ? groupOpenCards(cards, nowMs) : null,
+      activeCardId: null, nowMs, workspaceLabelFor: null, selectMode: false, selectedIds: new Set<string>(),
+      selectedCount: 0, batchBusy: false,
+      onToggleSelectMode: noop, onToggleSelected: noop, onSelectAll: noop, onBatch: noop, onOpenCard: noop,
+    }));
+    const row = (id: string) => html.split('data-queue-row').find((part) => part.includes(`data-card-id="${id}"`))!
+      .split('</button>')[0].replace(/<[^>]*>/g, ' ').replace(/^[^>]*>/, '').replace(/\s+/g, ' ').trim();
+    return { html, row };
+  };
 
-  it('renders one timing badge per open row and keeps urgent styling without reordering the queue', () => {
+  it('shows a deadline only on a card that has one, and marks every open urgent card with an Urgent pill', () => {
+    const now = '2026-12-18T05:00:00Z';
     const cards = sortOpenCards([
       makeCard({ id: 'untimed' }),
+      makeCard({ id: 'pressing', priority: 'urgent' }),
       makeCard({ id: 'urgent', priority: 'urgent', dueAt: '2026-12-18T08:00:00Z' }),
       makeCard({ id: 'early', dueAt: '2026-12-18T06:25:00Z' }),
       makeCard({ id: 'immediate', defaultDeadlinePkt: 'Now' }),
-    ], Date.parse('2026-12-18T05:00:00Z'));
-    const html = renderToStaticMarkup(createElement(InboxQueue, {
-      hiddenOnMobile: false, placeKey: 'open|all', statusTab: 'open', onStatusTab: noop, query: '', onQuery: noop,
-      threadFilter: null, onClearThreadFilter: noop, cards, sections: groupOpenCards(cards),
-      activeCardId: null, nowMs: Date.parse('2026-12-18T05:00:00Z'), workspaceLabelFor: null,
-      selectMode: false, selectedIds: new Set<string>(), selectedCount: 0, batchBusy: false,
-      onToggleSelectMode: noop, onToggleSelected: noop, onSelectAll: noop, onBatch: noop, onOpenCard: noop,
-    }));
+    ], Date.parse(now));
+    const { html, row } = list('open', cards, now);
     expect([...html.matchAll(/data-card-id="([^"]+)"/g)].map((m) => m[1]))
-      .toEqual(['immediate', 'early', 'urgent', 'untimed']);
-    expect(html.match(/data-queue-deadline/g)).toHaveLength(4);
-    expect(html).toContain('Due Today 11:25');
-    expect(html).toContain('data-urgency="urgent"');
-    expect(html).toContain('>Now<');
-    expect(html).toContain('No deadline');
+      .toEqual(['immediate', 'early', 'urgent', 'pressing', 'untimed']);
+    expect(row('immediate')).toMatch(/Now$/);
+    expect(row('early')).toMatch(/Due Today 11:25$/);
+    expect(row('urgent')).toMatch(/Urgent Due Today 13:00$/);
+    expect(row('pressing')).toMatch(/Urgent$/);
+    expect(row('pressing')).not.toMatch(/deadline/);
+    expect(row('untimed')).toMatch(/Summary$/);
+    expect(html.match(/data-queue-deadline/g)).toHaveLength(3);
+    // The meter and the wash still mark both.
+    expect(html.match(/data-urgency="urgent"/g)).toHaveLength(2);
   });
 
-  it('names the sender of an alert once and shows no deadline for it, and keeps both for a question', () => {
-    const nowMs = Date.parse('2026-12-18T05:00:00Z');
-    const onLaptop = (card: Partial<InboxCard>) => ({ ...makeCard(card), environmentName: 'Laptop' });
+  it('shows the calm Nothing needs you today summary when only future or undated No date cards are open', () => {
+    const now = '2026-12-24T09:00:00Z';
+    const future = makeCard({
+      id: 'tuesday',
+      title: 'Budget sign-off',
+      summary: 'Approve **Q1 budget**',
+      items: [{
+        ask: 'Approve Q1 budget', defaultAction: '', reversible: false, deadlinePkt: null,
+        needed: { day: '2026-12-29', at: '2026-12-29T05:00:00Z', is: 'by', quote: 'Tuesday 10:00 PKT', messageId: 'm1', saidBy: 'person' },
+      }],
+    });
+    const { html } = list('open', sortOpenCards([future], Date.parse(now)), now);
+    expect(html).toContain('data-nothing-today');
+    expect(html).toContain('Nothing needs you today. Next: Tue 29 Dec,');
+    expect(html).toContain('Approve Q1 budget.');
+    expect(html).not.toContain('**Q1 budget**');
+
+    const review = makeCard({ id: 'pr', kind: 'pr_review', summary: 'Review helper refactor' });
+    const onlyNoDate = list('open', sortOpenCards([review], Date.parse(now)), now);
+    expect(onlyNoDate.html).toContain('data-nothing-today');
+    expect(onlyNoDate.html).toContain('>Nothing needs you today.</p>');
+  });
+
+  it('names the sender of an alert once and shows no deadline for it', () => {
     const cards = [
-      onLaptop({ id: 'machine', kind: 'auth_grant', title: 'Connect Laptop again', sender: 'Laptop', metadata: { environment: { signIn: true } } }),
-      makeCard({ id: 'plan', source: 'health', kind: 'auth_grant', title: 'Gemini is signed out', sender: 'Gemini', metadata: { checkId: 'sub-auth:Gemini' } }),
-      makeCard({ id: 'loud', source: 'health', kind: 'auth_grant', title: 'Codex is signed out', sender: 'Codex', priority: 'urgent', metadata: { checkId: 'sub-auth:Codex' } }),
-      onLaptop({ id: 'question', threadTitle: 'Checkout page' }),
+      { ...makeCard({ id: 'machine', kind: 'auth_grant', title: 'Connect Laptop again', sender: 'Laptop', metadata: { environment: { signIn: true } } }), environmentName: 'Laptop' } as InboxCard,
+      makeCard({ id: 'plan', source: 'health', kind: 'auth_grant', title: 'Gemini is signed out', sender: 'Gemini', dueAt: '2026-12-19T08:00:00Z', metadata: { checkId: 'sub-auth:Gemini' } }),
     ];
-    const html = renderToStaticMarkup(createElement(InboxQueue, {
-      hiddenOnMobile: false, placeKey: 'open|all', statusTab: 'open', onStatusTab: noop, query: '', onQuery: noop,
-      threadFilter: null, onClearThreadFilter: noop, cards, sections: groupOpenCards(cards), activeCardId: null,
-      nowMs, workspaceLabelFor: null, selectMode: false, selectedIds: new Set<string>(), selectedCount: 0, batchBusy: false,
-      onToggleSelectMode: noop, onToggleSelected: noop, onSelectAll: noop, onBatch: noop, onOpenCard: noop,
-    }));
-    const row = (id: string) => html.split('data-queue-row').find((part) => part.includes(`data-card-id="${id}"`))!.replace(/<[^>]*>/g, ' ');
+    const { row } = list('open', cards, '2026-12-18T05:00:00Z');
     expect(row('machine').match(/Laptop/g)).toHaveLength(2); // Its sender, and its title.
-    expect(row('plan')).not.toContain('No deadline');
-    expect(row('loud')).toContain('Urgent');
-    expect(row('question')).toMatch(/Checkout page\s+Laptop/);
-    expect(row('question')).toContain('No deadline');
+    expect(row('plan')).not.toMatch(/Due|deadline/);
+  });
+
+  it('names another machine apart from the thread, and leaves out the computer it runs on', () => {
+    const from = (id: string, environmentName: string, metadata: InboxCard['metadata'], stale = false) =>
+      ({ ...makeCard({ id, threadTitle: 'Checkout page', metadata }), environmentName, stale }) as InboxCard;
+    const linked = (thisDevice: boolean) => ({ environment: { thisDevice } });
+    const cards = [from('there', 'Laptop', linked(false)), from('away', 'Studio', linked(false), true),
+      from('here', 'Desk', linked(true)), from('here-away', 'Desk', linked(true), true),
+      // Its threads are read here while only other machines are in Connections, so the card has no source.
+      from('here-read', 'This device', {})];
+    const { row } = list('open', cards, '2026-12-18T10:30:00Z');
+    expect(row('there')).toBe('Checkout page · Laptop 30m Summary');
+    expect(row('away')).toBe('Checkout page · Studio 30m Summary Out of reach');
+    expect(row('here')).toBe('Checkout page 30m Summary');
+    expect(row('here-away')).toBe('Checkout page 30m Summary Desk is out of reach');
+    expect(row('here-read')).toBe(row('here'));
+  });
+
+  it('says in Later when a card is back, and its deadline only when that passes before', () => {
+    const later = (id: string, card: Partial<InboxCard>) =>
+      makeCard({ id, status: 'snoozed', threadTitle: 'Checkout page', snoozedUntil: '2026-12-19T04:00:00Z', ...card });
+    const cards = [later('plain', {}), later('overdue', { dueAt: '2026-12-17T08:00:00Z' }), later('missed', { dueAt: '2026-12-18T12:00:00Z' }),
+      later('in time', { dueAt: '2026-12-21T04:00:00Z' }), later('today', { snoozedUntil: '2026-12-18T13:00:00Z' })];
+    const { row } = list('later', cards, '2026-12-18T10:30:00Z');
+    expect(row('plain')).toBe('Checkout page 30m Summary Back tomorrow at 09:00');
+    expect(row('overdue')).toBe(row('plain'));
+    expect(row('in time')).toBe(row('plain'));
+    expect(row('missed')).toBe('Checkout page 30m Summary Back tomorrow at 09:00 Due Today 17:00');
+    expect(row('today')).toMatch(/Back today at 18:00$/);
+  });
+
+  it('says in Closed when a card was closed and how, without its deadline and its open decisions', () => {
+    const items = ['One?', 'Two?'].map((ask) => ({ ask, deadlinePkt: null, defaultAction: '', reversible: false }));
+    const closed = (id: string, card: Partial<InboxCard>) => makeCard({
+      id, status: 'done', threadTitle: 'Checkout page', askCreatedAt: '2026-12-16T10:00:00Z', dueAt: '2026-12-17T08:00:00Z',
+      resolvedAt: '2026-12-18T09:30:00Z', updatedAt: '2026-12-18T10:20:00Z', ...card,
+    });
+    const cards = [closed('by hand', { resolutionNote: 'marked_done_in_inbox' }), closed('in t3', { items, resolutionNote: 'answered_in_t3' }),
+      closed('words', { resolutionNote: 'Blue, please' }), closed('a word of the language', { resolutionNote: 'constructor' }),
+      closed('by an agent', { resolutionNote: 'non_user_thread_filtered' }), closed('default', { resolutionNote: 'default: Keep the layout' }),
+      closed('lane and file', { resolutionNote: 'max lane\n\nBlue, please\n\nAttached files:\n- /data/uploads/blue.png' }),
+      closed('file alone', { resolutionNote: 'Attached files:\n- /data/uploads/blue.png' }), closed('draft', { resolutionNote: 'Confirmed sent.' }),
+      closed('hidden', { status: 'hidden', resolutionNote: 'hidden_by_operator' }),
+      closed('rule', { status: 'hidden', resolutionNote: 'suppressed_by_rule' }), closed('no time', { resolvedAt: null }),
+      closed('hidden as it came', { status: 'hidden', resolutionNote: 'suppressed_by_rule', resolvedAt: null }),
+      { ...closed('away', { metadata: { environment: { thisDevice: false } } }), environmentName: 'Studio', stale: true } as InboxCard];
+    const { html, row } = list('closed', cards, '2026-12-18T10:30:00Z');
+    expect(row('by hand')).toBe('Checkout page 1h Summary');
+    expect(row('in t3')).toBe('Checkout page 1h Summary Answered in T3');
+    expect(row('words')).toBe('Checkout page 1h Summary “Blue, please”');
+    expect(row('a word of the language')).toBe('Checkout page 1h Summary “constructor”');
+    expect(row('by an agent')).toBe('Checkout page 1h Summary An agent started its thread, not you');
+    expect(row('default')).toBe('Checkout page 1h Summary Default: Keep the layout');
+    expect(row('lane and file')).toBe(row('words'));
+    expect(row('file alone')).toBe('Checkout page 1h Summary Answered here');
+    expect(row('draft')).toBe('Checkout page 1h Summary You said that it was sent');
+    expect(row('hidden')).toBe('Checkout page 1h Summary Hidden');
+    expect(row('rule')).toBe('Checkout page 1h Summary Hidden by a rule');
+    expect(row('no time')).toBe('Checkout page 10m Summary');
+    expect(row('hidden as it came')).toBe('Checkout page 2d Summary Hidden by a rule');
+    expect(row('away')).toBe('Checkout page · Studio 1h Summary');
+    expect(html).toContain('title="Closed 18 Dec, 14:30"');
+  });
+
+  it('says on an open card that its machine is out of reach, once that is more than a short break', () => {
+    const nowMs = Date.parse('2026-12-18T05:00:00Z');
+    const t3 = t3State();
+    const list = (change: object, card: Partial<InboxCard> = {}) => {
+      const cards = [{ ...makeCard({ items: ['Which blue?', 'Which day?'].map((ask) => ({ ask, defaultAction: '', reversible: false, deadlinePkt: null })), ...card }),
+        environmentId: 'studio', environmentName: 'Studio', stale: true }];
+      const machines = t3.machines.map((machine) => (machine.id === 'studio' ? { ...machine, ...change } : machine));
+      const html = renderToStaticMarkup(createElement(T3State.Provider, { value: { ...t3, machines } }, createElement(InboxQueue, {
+        hiddenOnMobile: false, placeKey: 'open|all', statusTab: 'open', onStatusTab: noop, query: '', onQuery: noop,
+        threadFilter: null, onClearThreadFilter: noop, cards, sections: groupOpenCards(cards), activeCardId: null,
+        nowMs, workspaceLabelFor: null, selectMode: false, selectedIds: new Set<string>(), selectedCount: 0, batchBusy: false,
+        onToggleSelectMode: noop, onToggleSelected: noop, onSelectAll: noop, onBatch: noop, onOpenCard: noop,
+      })));
+      return html.slice(html.indexOf('data-queue-row')).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+    };
+    expect(list({ silent: true })).toContain(' 2 questions Studio is out of reach ');
+    expect(list({ silent: false })).toContain(' 2 questions ');
+    expect(list({ silent: false })).not.toContain('out of reach');
+    // Nobody waits for an answer to a closed card.
+    expect(list({ silent: true }, { status: 'done' })).not.toContain('out of reach');
+    // The card that asks to connect the machine again says so itself.
+    expect(list({ silent: true }, { metadata: { environment: { signIn: true } } })).not.toContain('out of reach');
   });
 
   it('loads Workstreams independently of the thread snapshot', () => {

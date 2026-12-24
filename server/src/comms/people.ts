@@ -4,6 +4,7 @@ import { openMessages, teamBesides, teamOrMachine } from '../collectors/comms.js
 import type { Store } from '../db.js';
 import { momentOf } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsPerson, CommsPersonConversation, RuntimeConfig } from '../types.js';
+import { namesOf } from './own-messages.js';
 
 /** Everyone who waits or has a draft is always listed. The rest is cut here, newest first. */
 const LISTED_PEOPLE = 500;
@@ -89,15 +90,19 @@ export class CommsPeople {
   private readonly seen = new Map<string, Seen>();
   /** False until a read went through to the end, so a failed one is made again in full. */
   private complete = false;
+  /** The person's names that the rows were read with. What waits on them rests on these. */
+  private readWith = '';
 
   constructor(
     private readonly store: Store,
-    private readonly config: Pick<RuntimeConfig, 'operatorNames' | 'workspaces'>
+    private readonly config: Pick<RuntimeConfig, 'operatorNames' | 'me' | 'workspaces'>
   ) {}
 
   private current(hiddenGroups: ReadonlySet<string>): Seen {
     const noted = this.store.takeChangedComms();
-    const changed = this.complete ? noted : 'all';
+    const names = JSON.stringify(namesOf(this.config));
+    const changed = this.complete && names === this.readWith ? noted : 'all';
+    this.readWith = names;
     if (changed === 'all' || changed.size > 0) {
       this.complete = false;
       this.seen.clear();
@@ -127,7 +132,7 @@ export class CommsPeople {
     const item = withoutSlackMarks(stored);
     const team = this.teamOf(item.workspace);
     const isSomeoneElse = teamOrMachine(teamBesides(team, [item.contact]));
-    const open = isWaitingOnOperator(item) ? openMessages(item, this.config.operatorNames, team) : [];
+    const open = isWaitingOnOperator(item) ? openMessages(item, namesOf(this.config), team) : [];
     const dated = open.map(({ message }) => message).filter((message) => message.sentAt);
     // A question a teammate left for the operator is no word of the person. Alone it still waits.
     const theirs = dated.find((message) => message.external !== false && !isSomeoneElse(message.sender)) ?? dated[0];
@@ -180,14 +185,17 @@ export class CommsPeople {
   }
 }
 
-function indexRows({ rows, personOf }: Seen): NonNullable<Seen['index']> {
+function indexRows({ rows, people, personOf }: Seen): NonNullable<Seen['index']> {
   const workspaces = new Map<string, WorkspaceRows>();
+  // A draft does not say that it is for a group. It stands with the group of that name.
+  const groups = new Set(people.filter((person) => person.kind === 'group').map(({ id }) => id));
   for (const entry of rows) {
-    const { workspace, kind, group, fullName } = entry.row;
+    const { workspace, kind, group, fullName, conversation } = entry.row;
     const { calls, fullNames } = workspaces.get(workspace) ?? { calls: [], fullNames: new Set<string>() };
     workspaces.set(workspace, { calls, fullNames });
     if (kind === 'call') calls.push(entry);
-    if (kind === 'chat' && !group && fullName) fullNames.add(fullName);
+    // Nor is somebody known by a draft that was dropped: they are in no list.
+    if (kind !== 'call' && conversation && !group && fullName && !groups.has(personOf.get(entry.row.itemId) ?? '')) fullNames.add(fullName);
   }
   return { own: Map.groupBy(rows, ({ row }) => personOf.get(row.itemId)), workspaces };
 }

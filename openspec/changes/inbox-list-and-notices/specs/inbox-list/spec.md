@@ -68,6 +68,36 @@ After Done, Snooze, Hide, Reopen or a batch of these, a notice SHALL say what ha
 - **WHEN** a person marks two selected cards done
 - **THEN** the notice says "2 cards marked done" and offers Undo
 
+### Requirement: Hide offers a rule
+Hide SHALL hide the open card at once, by its button, by its key and on a phone, for a card of this computer and of a linked machine alike, and SHALL ask nothing first. The notice SHALL then offer a rule that hides later cards too and SHALL say which: those of the card's thread, or without a thread those from its sender. Where the settings file has several workspaces, a rule by the sender SHALL keep to the card's, and the notice SHALL name the group that the card stands in. It SHALL offer none for a sign-in or an alert about a tool, for several cards at once, or where such a rule holds already. Once the rule is saved, the notice SHALL say what becomes of later cards and how many open ones went to Closed with it, and Undo SHALL take back the card and the rule together.
+
+#### Scenario: Hide with one key
+- **WHEN** a person presses X
+- **THEN** the card is hidden, there is no rule, and the notice offers "Always hide this thread"
+
+#### Scenario: Later cards
+- **WHEN** a person takes that offer on a card of a linked machine, and the agent asks something new in that thread
+- **THEN** the new card is in Closed and sends no alert
+
+#### Scenario: Undo after the rule
+- **WHEN** a person then presses Undo or Z
+- **THEN** the card is back in Open and the rule is gone
+
+### Requirement: A rule reads as a sentence
+Settings SHALL list each rule as a sentence that names the thread, the sender or the words it goes by and says what it does, and SHALL NOT show the name of a field or an ID. A person SHALL be able to switch a rule off, to delete it and take that back, and to add a rule that hides cards by their words. The notice after each SHALL say what became of the cards in Open.
+
+#### Scenario: A priority that holds for later cards
+- **WHEN** a person gives a card of the thread "Nightly digest" high priority and opens Settings
+- **THEN** it says "Cards from the thread “Nightly digest” get high priority."
+
+#### Scenario: A thread of a hidden group
+- **WHEN** a thread that has a rule is long gone and a person hides the group it stood in
+- **THEN** Settings and Recent activity leave that rule out
+
+#### Scenario: A task that starts a new thread each night
+- **WHEN** a person adds a rule with words that stand in the cards of all these threads
+- **THEN** the open ones and later ones go to Closed
+
 ### Requirement: Notices leave the work in view
 A notice SHALL NOT draw or bend the page as it arrives. On a computer it SHALL NOT cover the list, the open card's actions or the reply field.
 
@@ -145,18 +175,38 @@ Search SHALL find open cards, snoozed cards and the closed cards that the Closed
 
 #### Scenario: Thread of a machine that is away
 - **WHEN** a person searches for a thread whose machine cannot be reached
-- **THEN** its line says "Out of date" and not that its agent runs
+- **THEN** its line says "Out of reach" and not that its agent runs
 
 #### Scenario: Thread without a card
 - **WHEN** a person presses Enter on a thread that has no card
 - **THEN** Dusk opens the thread in T3 and says so, or says that the thread has no link
 
 ### Requirement: A row says what sets its card apart
-A row SHALL show the thread and the machine as two things, a deadline only when the card has one, for a snoozed card when it returns, and for a closed card when and how it was closed. The open card SHALL say the same in full, and SHALL say when its thread has a newer question with a way to go to it.
+A row SHALL name the thread and, apart from it, the machine when that is another one than the computer Dusk runs on. It SHALL show a deadline only when the card has one, and "Urgent" only where the heading above does not say it. In Later a row SHALL say when the card returns, and its deadline only when that passes before the return. In Closed a row SHALL show how long ago the card was closed instead of how long ago it was asked, and how it was closed unless the person simply marked it done. Later SHALL have the card that returns first at its top, and Closed the one closed last. The open card SHALL say the same in full, and SHALL say when its thread has a newer question with a way to go to it.
+
+#### Scenario: Another machine
+- **WHEN** a person has linked a laptop to the computer Dusk runs on, and a thread on each of them waits
+- **THEN** the row of the one says the name of its thread and "Laptop" as two things, and the row of the other says only the name of its thread
+
+#### Scenario: Later
+- **WHEN** a person snoozes a card until tomorrow at 09:00 that was due yesterday
+- **THEN** its row in Later says that it is back tomorrow at 09:00, and no longer that it is overdue
+
+#### Scenario: Deadline before the return
+- **WHEN** a person snoozes a card until tomorrow that is due today at 17:00
+- **THEN** its row in Later says both
 
 #### Scenario: Closed
 - **WHEN** a person opens a card in Closed that they marked done at 14:30
 - **THEN** its row shows the time since 14:30 and no deadline, and the card says that they marked it done and when
+
+#### Scenario: Closed by an answer in T3
+- **WHEN** a card closes because its question was answered in T3
+- **THEN** its row in Closed says "Answered in T3"
+
+#### Scenario: Many hidden cards
+- **WHEN** a person marks a card done and then makes a rule, while more cards are hidden than Closed lists
+- **THEN** the card they marked done stands at the top of Closed
 
 #### Scenario: Newer question
 - **WHEN** the thread of the open card gets a newer question

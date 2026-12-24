@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { BRAND, buildWebManifest, LOGO_CUTOUT, logoWedges, renderAppIconSvg } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
-import { fillHtml, fillScript, shellFiles } from '../../../vite/brand-shell';
+import { fillHtml, fillScript, shellFiles, stylesheetLast } from '../../../vite/brand-shell';
 
 const inWeb = (path: string) => new URL(`../../../${path}`, import.meta.url);
 
@@ -76,6 +76,14 @@ describe('files a browser loads before React', () => {
     }
   });
 
+  it('draws the mark in the page itself, and puts the stylesheet behind it', () => {
+    expect(html).toContain(`${files['icon.svg'].body.trim()}\n        <div id="boot-words" role="status"></div>`);
+    const built = stylesheetLast(html.replace('</head>', '  <link rel="modulepreload" href="/a.js">\n    <link rel="stylesheet" crossorigin href="/a.css">\n  </head>'));
+    expect(built).toMatch(/<\/main>\s*<\/div>[^]*<link rel="stylesheet" crossorigin href="\/a\.css">\s*<\/body>/);
+    expect(built.match(/\/a\.css/g)).toHaveLength(1);
+    expect(built.indexOf('/a.js')).toBeLessThan(built.indexOf('<body>'));
+  });
+
   it('writes the manifest and the tab icon', () => {
     expect(JSON.parse(files['manifest.json'].body)).toEqual(buildWebManifest());
     expect(files['icon.svg'].body).toMatch(/^<svg xmlns=/);
@@ -84,9 +92,12 @@ describe('files a browser loads before React', () => {
   it('shows the product name on a notification that has no title', async () => {
     const handlers: Record<string, (event: unknown) => void> = {};
     const showNotification = vi.fn().mockResolvedValue(undefined);
-    const worker = { addEventListener: (type: string, run: (event: unknown) => void) => { handlers[type] = run; }, registration: { showNotification } };
+    const worker = {
+      addEventListener: (type: string, run: (event: unknown) => void) => { handlers[type] = run; },
+      registration: { showNotification }, clients: { matchAll: async () => [] },
+    };
     new Function('self', files['sw.js'].body)(worker);
-    handlers.push({ data: { json: () => ({ body: 'Pick a region' }) }, waitUntil: () => {} });
+    await new Promise((resolve) => handlers.push({ data: { json: () => ({ body: 'Pick a region' }) }, waitUntil: resolve }));
     expect(showNotification).toHaveBeenCalledWith(BRAND.name, expect.objectContaining({ body: 'Pick a region' }));
   });
 

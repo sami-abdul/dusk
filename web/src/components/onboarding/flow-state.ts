@@ -1,5 +1,5 @@
+import type { T3InstallState } from '@dusk/shared';
 import { agreedPlan, leftOutRow, planOffer, planOnScreen, type PlanOffer } from '../tidying/plans';
-import { idleScan, type ScanState } from './import-plan';
 import {
   mergePreferences,
   onboardingStepNumber,
@@ -17,12 +17,13 @@ import {
   type OnboardingStatePatch,
   type ScanPreviewResult,
 } from './onboarding-types';
+import { idleScan, type ScanState } from './plan-scan';
 
 /** The screen that asks which plan runs tidying. */
 export const TIDYING_STEP = onboardingStepNumber('tidying');
 /** The screen that connects tools. */
 export const TOOLS_STEP = onboardingStepNumber('connectors');
-/** The screen that shows what came in from T3. */
+/** The screen that shows what the person works on. */
 export const WORK_STEP = onboardingStepNumber('workstreams');
 
 /** The flow's state: where the operator is, the choices so far, the scan and the final save. */
@@ -31,6 +32,8 @@ export interface FlowState {
   direction: 1 | -1;
   /** The furthest screen reached; the step dashes jump back to any screen up to it. */
   furthest: number;
+  /** T3 is set up on this computer. Every plan is one of its, so without it no screen asks for one. */
+  hasT3: boolean;
   prefs: OnboardingPreferences;
   /** The card picked on the tidying step. It is saved, and agreed to, only by that step's button. */
   pick: MaintenanceModelConfig | null;
@@ -48,17 +51,15 @@ export interface FlowState {
 
 export type FlowAction =
   | { type: 'go'; step: number }
+  | { type: 't3'; hasT3: boolean }
   | { type: 'prefs'; patch: OnboardingPreferencesPatch }
   | { type: 'newer'; patch: OnboardingPreferencesPatch }
   | { type: 'pick'; pick: MaintenanceModelConfig }
   | { type: 'tidying-settled'; later: boolean }
   | { type: 'scan-start' }
   | { type: 'scan-done'; result: ScanPreviewResult }
-  /**
-   * What an earlier read found stays. With `threadsOnly` no read failed: only a machine's threads never
-   * came. `quiet` was a read of setup's own, which takes nothing off the screen.
-   */
-  | { type: 'scan-failed'; error: string; threadsOnly?: boolean; quiet?: boolean }
+  /** What an earlier read found stays. `quiet` was a read of setup's own, which takes nothing off the screen. */
+  | { type: 'scan-failed'; quiet?: boolean }
   | { type: 'scan-waited' }
   | { type: 'finish-start' }
   | { type: 'finish-failed'; error: string };
@@ -68,9 +69,30 @@ export function clampStep(step: number): number {
   return Math.min(Math.max(n, 1), ONBOARDING_STEP_COUNT);
 }
 
-/** A first run picks up at the saved screen; a replay always starts at the sample inbox. */
+/** Whether T3 is set up on the computer that Dusk runs on. An earlier server does not say, and asks for a plan. */
+export const isSetUp = (t3: T3InstallState | undefined): boolean => t3 === undefined || t3 === 'ready';
+
+/**
+ * A first run picks up at the saved screen; a replay always starts at the sample inbox. Without a T3 the
+ * screen for the plan is left out, and the one before it says what is missing.
+ */
 export function startStep(state: OnboardingStateDto | null, firstRun: boolean): number {
-  return firstRun && state?.status === 'in_progress' ? onboardingStepNumber(stepSavedAs(state.currentStep)) : 1;
+  if (!firstRun || state?.status !== 'in_progress') return 1;
+  const step = onboardingStepNumber(stepSavedAs(state.currentStep));
+  return step === TIDYING_STEP && !isSetUp(state.environment.t3) ? step - 1 : step;
+}
+
+/**
+ * The screens of this setup in order, by their places among all of them. The one that is open is always among them,
+ * whatever becomes of T3 meanwhile.
+ */
+export const screensOf = ({ step, hasT3 }: Pick<FlowState, 'step' | 'hasT3'>): number[] =>
+  ONBOARDING_STEPS.map((_, i) => i + 1).filter((place) => place !== TIDYING_STEP || hasT3 || step === place);
+
+/** The screen after this one, or with -1 the one before it. */
+export function screenBeside(state: Pick<FlowState, 'step' | 'hasT3'>, from: number, by: 1 | -1): number {
+  const screens = screensOf(state);
+  return screens[screens.indexOf(from) + by] ?? from;
 }
 
 /** The number to save for the screen at this place. */
@@ -80,11 +102,11 @@ export const savedPlace = (step: number): number => savedStep(ONBOARDING_STEPS[c
  * How setup opens. Only a setup picked up in the middle shows the plan the person agreed to in it as
  * picked. A new run and a replay pick none, whatever plan is in use.
  */
-export function initialFlowState(prefs: OnboardingPreferences, step = 1, resumed = false): FlowState {
+export function initialFlowState(prefs: OnboardingPreferences, step = 1, resumed = false, hasT3 = true): FlowState {
   const start = clampStep(step);
   const pick = resumed ? agreedPlan(prefs) : null;
   return {
-    step: start, direction: 1, furthest: start, prefs, pick, later: resumed && start > TIDYING_STEP && !pick, elsewhere: null,
+    step: start, direction: 1, furthest: start, hasT3, prefs, pick, later: resumed && start > TIDYING_STEP && !pick, elsewhere: null,
     scan: idleScan, finishing: false, finishError: null,
   };
 }
@@ -101,7 +123,7 @@ export function takeNewer(state: FlowState, patch: OnboardingPreferencesPatch): 
   const theirs = agreedPlan(prefs);
   if (samePlan(ours, theirs) || (!ours && !theirs)) return { ...state, prefs };
   const pick = theirs && (state.pick === null || samePlan(state.pick, ours)) ? theirs : state.pick;
-  const back = ours !== null && state.step > TIDYING_STEP;
+  const back = ours !== null && state.step > TIDYING_STEP && state.hasT3;
   return {
     ...state, prefs, pick, elsewhere: { plan: theirs?.providerInstanceId ?? null },
     ...(back ? { step: TIDYING_STEP, direction: -1 as const } : {}),
@@ -113,7 +135,6 @@ export type TidyingOffer = PlanOffer | { kind: 'reading' };
 
 export function tidyingOffer(scan: ScanState): TidyingOffer {
   if (scan.status !== 'ready' && scan.status !== 'error') return { kind: 'reading' };
-  // A scan that only gave up waiting for a machine's threads has the plans it read.
   return planOffer(scan.result?.maintenance ?? null, scan.stale);
 }
 
@@ -149,7 +170,7 @@ export function tidyingAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>)
  */
 export function canOpen(state: FlowState, step: number): boolean {
   if (step > state.furthest) return false;
-  if (step <= TIDYING_STEP || state.step > TIDYING_STEP) return true;
+  if (step <= TIDYING_STEP || state.step > TIDYING_STEP || !screensOf(state).includes(TIDYING_STEP)) return true;
   const answer = tidyingAnswer(state);
   if (answer?.kind === 'later') return state.later;
   if (state.elsewhere !== null || !samePlan(agreedPlan(state.prefs), state.pick)) return false;
@@ -173,6 +194,8 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
         finishError: null,
       };
     }
+    case 't3':
+      return state.hasT3 === action.hasT3 ? state : { ...state, hasT3: action.hasT3 };
     case 'prefs':
       return { ...state, prefs: mergePreferences(state.prefs, action.patch) };
     case 'newer':
@@ -182,14 +205,14 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
     case 'tidying-settled':
       return { ...state, later: action.later, elsewhere: null };
     case 'scan-start':
-      return { ...state, scan: { status: 'loading', result: state.scan.result, error: null } };
+      return { ...state, scan: { status: 'loading', result: state.scan.result } };
     case 'scan-done':
-      return { ...state, scan: { status: 'ready', result: action.result, error: null } };
+      return { ...state, scan: { status: 'ready', result: action.result } };
     case 'scan-failed':
       // The new object is what the next quiet read follows, also after a wait that is over: a machine
       // that connected since is read again.
       if (action.quiet && state.scan.status === 'ready') return { ...state, scan: { ...state.scan, waited: undefined } };
-      return { ...state, scan: { status: 'error', result: state.scan.result, error: action.error, ...(action.threadsOnly ? { waited: true } : { stale: true }) } };
+      return { ...state, scan: { status: 'error', result: state.scan.result, stale: true } };
     case 'scan-waited':
       return { ...state, scan: { ...state.scan, waited: true } };
     case 'finish-start':

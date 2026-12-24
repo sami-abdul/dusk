@@ -254,10 +254,10 @@ describe('An answer to another machine is one message in its T3', () => {
     await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBe(1), { timeout: 5000 });
     const confirm = () => send(inbox, card, 'reply', { message: 'Confirmed sent.', confirmSent: true, clientRequestId: randomUUID() });
     t3.state.next = 'command lost';
-    expect(await confirm()).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    expect(await confirm()).toMatchObject({ status: 504, repeat: true, mayHaveArrived: true });
     await inbox.online();
     t3.state.next = 'answer lost';
-    expect(await confirm()).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    expect(await confirm()).toMatchObject({ status: 504, repeat: true, mayHaveArrived: true });
     await inbox.online();
     expect(await confirm()).toMatchObject({ status: 200, ok: true });
     expect(await confirm()).toMatchObject({ status: 200, ok: true });
@@ -265,36 +265,32 @@ describe('An answer to another machine is one message in its T3', () => {
     expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: 'Confirmed sent.' });
   });
 
-  it('confirms no draft that changed while T3 was asked about the first try', async () => {
+  it('confirms no draft that changed since the first try, though its card still shows the old words', async () => {
     const { t3, inbox } = await studio({}, DRAFT, 'Send the email to Dana Reyes');
     const card = cardOf(t3, inbox);
     const confirm = () => send(inbox, card, 'reply', { message: 'Confirmed sent.', confirmSent: true, clientRequestId: randomUUID() });
     t3.state.next = 'command lost';
-    expect(await confirm()).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    expect(await confirm()).toMatchObject({ status: 504, repeat: true, mayHaveArrived: true });
     await inbox.online();
-    const holds = T3HostAdapter.prototype.holds;
-    vi.spyOn(T3HostAdapter.prototype, 'holds').mockImplementationOnce(function (this: T3HostAdapter, ...args) {
-      inbox.store.updateCardMetadata(card.id, { ...card.metadata, draftBody: 'Hello Dana, the plan is off.' });
-      return holds.apply(this, args);
-    });
-    expect(await confirm()).toMatchObject({ status: 409, mayHaveArrived: true, error: expect.stringContaining('changed') });
-    expect([t3.answers(), cardOf(t3, inbox).status]).toEqual([[], 'open']);
+    t3.state.silent = true;
+    t3.edits(t3.askId, DRAFT.replace(PLAN, 'Hello Dana, the plan is off.'));
+    expect(await confirm()).toMatchObject({ status: 409, dispatchFailedBeforeDelivery: true, error: expect.stringContaining('changed') });
+    expect([t3.answers(), cardOf(t3, inbox)]).toMatchObject([[], { status: 'open', metadata: { draftBody: PLAN } }]);
   });
 
-  it('is not sent over the link for a draft that Comms keeps too, which has a way and a record of its own', async () => {
+  it('goes the way of Comms for a draft on this computer too, and is one message there', async () => {
     const t3 = await fakeT3('laptop', 'Send the email to Dana Reyes', DRAFT);
     const inbox = await startInbox(t3, { own: true, reads: false });
     inbox.store.db.prepare('UPDATE environment_asks SET card_due = 1').run();
     t3.update();
     await inbox.shows('Send the email to Dana Reyes');
     const card = cardOf(t3, inbox);
-    inbox.store.updateCardMetadata(card.id, { ...card.metadata, draftId: 'draft-1' });
-    const confirmed = await send(inbox, card, 'reply', { message: 'Confirmed sent.', confirmSent: true, clientRequestId: randomUUID() });
-    expect(confirmed).toMatchObject({ status: 503, error: expect.stringContaining('Nothing was sent') });
-    expect([t3.answers(), cardOf(t3, inbox).status]).toEqual([[], 'open']);
-    // The person asks for a change instead, which goes out like every answer.
-    expect(await answer(t3, inbox, 'Make it shorter.')).toMatchObject({ status: 200, ok: true });
-    expect(t3.answers()).toHaveLength(1);
+    const draftId = card.metadata.draftId as string;
+    const confirm = () => send(inbox, card, 'reply', { message: 'Confirmed sent.', confirmSent: true, clientRequestId: randomUUID() });
+    expect(await confirm()).toMatchObject({ status: 200, ok: true });
+    expect([cardOf(t3, inbox).status, inbox.store.getCommsById(draftId)?.state]).toEqual(['done', 'approved']);
+    expect(await confirm()).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual([`Sent message to Dana Reyes. This is about your Email draft that reads "${PLAN}".`]);
   });
 
   it('is not sent over the link after a try through the `t3` command that may have arrived', async () => {
@@ -1018,7 +1014,7 @@ describe('An answer to a machine that cannot take it now', () => {
     t3.update();
     await inbox.shows();
     expect(await send(inbox, size, 'decide', { decisions: [{ index: 0, choice: 'default' }] }))
-      .toMatchObject({ status: 409, error: 'This thread was archived, settled or deleted in T3.' });
+      .toMatchObject({ status: 409, error: 'This thread was archived, settled, deleted or moved to another machine in T3.' });
     expect(t3.answers()).toEqual([]);
   });
 

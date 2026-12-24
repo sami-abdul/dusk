@@ -45,8 +45,22 @@ Rejected: a copy of the conversation in Dusk's database, because it would put th
 - Clocks of two machines are never compared to decide this.
 - An answered card counts as finished since its answer went out, by this computer's clock, and for a repeated try since the first one. The agent may ask the same again before Dusk has written the answer down.
 - A failed run without words is named by the run, so a later failure is a new card. A later run that fails in the same words as an open card is news too: that card gets the new time and alerts again. A snoozed or hidden one stays as the person left it.
-- One turn is one card. A run that failed and still ended with an ask gives the ask, and that card says that the run failed.
+- One turn is one card. A run that failed and still ended with an ask gives the ask, and that card says that the run stopped and why.
 - A report that says FAILED asks like any other closing block, by the history reader's rule, also when T3 says that its run ended well. It waits for the end of its run, since T3 may still call that run failed. Then the report is that failure's card, and it closes when a later run goes well.
+
+## Why a run failed
+
+T3 says it twice: the thread itself has an entry right before its run ends, and T3's list has it in the row of the thread a moment later. Dusk takes both, so the card and its alert have the reason from the first moment. A run that stops at once can be over, or say why, before Dusk follows its thread, so the entries that T3 lists then count as well.
+
+- The words are the ones of `card-words-and-actions`: "The run stopped" with the reason. The list shows the first line of it, and the card all of it, up to 4,000 characters, after what was said last. T3 says these words and not the agent, so they stand under its name. An error is no Markdown, so it shows with each of its signs and lines.
+- Nothing else that was said in the thread takes the place of the reason. For a run that stopped at once that was the task, which then stood there twice. When T3 gives no reason, the card says so. An older T3 that never gives one is not blamed for it.
+- An entry counts when it is about the run itself, and once that run has failed. A single step, such as a question whose answer got lost, can go wrong before or after it without being why.
+- A reason belongs to one run, and is gone once T3 tries that run again. T3 calls the entry of the earlier try cancelled, so one that it calls failed is always of the latest. A row that T3 sent before the run ended does not bring back the earlier reason.
+- An older T3 whose list never says why says it in the thread alone. The stored card keeps that reason after a restart, as long as the run has the same end.
+- When the agent ended with a report or a question, those words stay the card's, and the reason stands below them.
+- A plan that is used up names the time its limit ends. When T3 has the agent go on by itself then, nobody has to do anything, so that card has a normal priority and says "Goes on by itself" in place of "Needs you". When the agent has not gone on two minutes after that time, the card needs the person after all.
+
+Rejected: showing the class or the code that T3 gives with a reason, because "provider_error" tells a person nothing that the reason does not.
 
 ## This computer, with and without the history reader
 
@@ -93,6 +107,17 @@ A question that an agent asks with T3's own form is a request in T3, not a messa
 - **One way in.** The server takes the answer to a question only from its form. A page that was open before an update sends a text instead. That goes nowhere, and the page says to load it again.
 
 Rejected: a message to the thread where T3's tool takes no answer, because a message does not say which question it is for, and a second try could send it twice. Rejected: sending the values from the page, because the card hides tokens, and a hidden one would go to the agent. Rejected: the queue that keeps a reply until the machine is back, because a question can be answered by somebody else or run out in the meantime, and the person should see that first.
+
+### A sign-in, a key or a password
+
+T3 has another card for these. It is an entry of the thread and no request: the list names only its ID, and the entry has the label, the reason, the link and the fields. A question whether another machine may be connected looks the same in the list and is shown the same way.
+
+- **The words stay in memory.** The reason can hold a link or a code that signs somebody in. The server keeps them only with the connection they came over, and adds them to the open card when a page asks for the cards. The store, the list and the alert have the ID, the kind and the label without links and codes. After a restart the card is there at once with its line, and has the words again when the machine is.
+- **Asked for by its ID.** Nothing promises that the newest part of a thread still holds an entry that waits. So the server asks T3 for that one entry, once for each connection. A thread read again without it never closes the card.
+- **T3 says how it ended.** The state of the entry is the same for one that was declined and one that nobody answered. Its own field tells them apart, so the card does too. T3 stops asking after ten minutes unless the agent gave more time, at most an hour. It also stops when somebody writes to the agent meanwhile and when the agent is stopped, and says the same of all three. So the card says only that T3 stopped asking.
+- **A link says where it leads.** An agent can be talked into asking for a sign-in at the wrong place. The button has the host of the page as its words, and each link in the reason has its host beside it. A link with a user name and a password before its host is not shown, because it can look like another host.
+
+Rejected: a read of T3 for each card that is opened, because the words come with the thread anyway and the card would be empty at first. Rejected: the words in the database behind a mark, because a copy of a link that signs somebody in then outlives the sign-in.
 
 ## What a link cannot do
 

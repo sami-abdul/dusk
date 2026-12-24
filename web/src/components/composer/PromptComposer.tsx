@@ -1,8 +1,10 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Check, ChevronDown, Gauge, Loader2, Mic, Paperclip, RotateCw, X } from 'lucide-react';
+import { BRAND } from '@dusk/shared/brand';
 import { AskChangedLine } from '@/components/composer/AskChangedLine';
 import { ComposerEdgeBanners } from '@/components/composer/ComposerEdgeBanners';
+import { wordsAsked } from '@/components/decision/useDecisionDraft';
 import {
   buildFallbackProviderCatalog,
   ModelEffortPicker,
@@ -11,7 +13,6 @@ import {
 } from '@/components/composer/ModelEffortPicker';
 import { Menu, MenuContent } from '@/components/Menu';
 import { useMachinePlans } from '@/components/new-thread/useMachinePlans';
-import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { InputMessage } from '@/components/ui/input-message';
@@ -20,10 +21,8 @@ import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import {
-  appendVoiceTranscriptToStoredCardDraft,
-  getNativeUserInputQuestionsHash,
-} from '@/lib/draft-store';
+import { noRecordingWords, whyNoRecording } from '@/lib/dictation';
+import { appendVoiceTranscriptToStoredCardDraft } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
 import { isControlTarget, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
@@ -53,18 +52,21 @@ function VoiceBar({
   levels,
   elapsedMs,
   recording,
+  waiting,
   onCancel,
   onStop,
 }: {
   levels: number[];
   elapsedMs: number;
   recording: boolean;
+  /** The recording is kept here, because nobody answers. */
+  waiting: boolean;
   onCancel: () => void;
   onStop: () => void;
 }) {
   return (
     <motion.div
-      data-voice-bar={recording ? 'recording' : 'transcribing'}
+      data-voice-bar={recording ? 'recording' : waiting ? 'waiting' : 'transcribing'}
       role="status"
       aria-live="polite"
       initial={{ opacity: 0, height: 0 }}
@@ -93,19 +95,22 @@ function VoiceBar({
               ))}
             </span>
             <span className="sr-only">Recording. {formatElapsed(elapsedMs)} so far.</span>
-            <Button type="button" size="icon-compact" variant="ghost" aria-label="Discard recording" onClick={onCancel}>
-              <X />
-            </Button>
-            <Button type="button" size="compact" variant="primary" leadingIcon={Check} onClick={onStop}>
-              Use
-            </Button>
           </>
         ) : (
           <>
             <Loader2 size={14} className="shrink-0 motion-safe:animate-spin text-[var(--ink-tertiary)]" aria-hidden />
-            <span className="text-[12.5px] text-[var(--ink-secondary)]">Turning speech into text</span>
+            <span className="min-w-0 flex-1 text-[12.5px] leading-[16px] text-[var(--ink-secondary)]">
+              {waiting ? `Your recording waits until ${BRAND.name} answers` : 'Turning speech into text'}
+            </span>
           </>
         )}
+        <Button type="button" size="icon-compact" variant="ghost" aria-label="Discard recording" onClick={onCancel}>
+          <X />
+        </Button>
+        {/* It stays after the press, or a second tap on the same place would throw the recording away. */}
+        <Button type="button" size="compact" variant="primary" leadingIcon={Check} disabled={!recording} onClick={onStop}>
+          Use
+        </Button>
       </div>
     </motion.div>
   );
@@ -152,9 +157,8 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   const caret = useRef<{ start: number; end: number } | null>(null);
   const noteRef = useRef(reply.note);
   noteRef.current = reply.note;
-  const send = async () => {
-    // With a send on its way already, `submit` refuses a second one, and nothing is wrong with the text.
-    if (!(await reply.submit()) && !reply.sending) notifyNothingSent();
+  const send = () => {
+    if (!reply.submit()) notifyNothingSent();
   };
   const sendRef = useRef(send);
   sendRef.current = send;
@@ -218,44 +222,33 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   const voiceCardSnapshotRef = useRef({
     cardId: card.id,
     askMessageId: card.askMessageId ?? null,
-    questionsHash: getNativeUserInputQuestionsHash(card),
     title: card.title,
     summary: card.summary,
   });
   voiceCardSnapshotRef.current = {
     cardId: card.id,
     askMessageId: card.askMessageId ?? null,
-    questionsHash: getNativeUserInputQuestionsHash(card),
     title: card.title,
     summary: card.summary,
   };
-  const voiceTargetKey = `${card.id}::${card.askMessageId ?? ''}`;
+  const voiceTargetKey = `${card.id}::${card.askMessageId ?? ''}::${wordsAsked(card) ?? ''}`;
   const voice = useVoiceRecorder(insertTranscript, {
+    place: card.id,
     targetKey: voiceTargetKey,
     onBackgroundTranscript: (text, capturedTargetKey) => {
       const snap = voiceCardSnapshotRef.current;
-      const [capturedCardId, capturedAskRaw] = capturedTargetKey ? capturedTargetKey.split('::') : [snap.cardId, snap.askMessageId ?? ''];
+      const [capturedCardId, capturedAskRaw, capturedQuestion] = capturedTargetKey ? capturedTargetKey.split('::') : [snap.cardId, snap.askMessageId ?? ''];
       const capturedAsk = capturedAskRaw ? capturedAskRaw : null;
-      // If still mounted on the same card after an ask change, do not overwrite ask B's draft.
-      if (capturedCardId === snap.cardId && capturedAsk !== snap.askMessageId) {
-        cardToast.warning('Voice note not applied to newer ask', {
-          cardId: snap.cardId,
-          cardTitle: snap.title || snap.summary,
-          description: 'This card updated with a newer ask while transcription finished.',
-        });
-        return;
-      }
-      appendVoiceTranscriptToStoredCardDraft(
-        capturedCardId,
-        capturedAsk,
-        text,
-        capturedCardId === snap.cardId ? snap.questionsHash : undefined
-      );
+      appendVoiceTranscriptToStoredCardDraft(capturedCardId, capturedAsk, text, capturedQuestion);
       cardToast.success('Voice note saved to draft', {
         cardId: capturedCardId,
         cardTitle: snap.title || snap.summary,
         description: text.slice(0, 80),
       });
+    },
+    onBackgroundError: (message) => {
+      const snap = voiceCardSnapshotRef.current;
+      cardToast.error('Voice note not captured', { cardId: snap.cardId, cardTitle: snap.title || snap.summary, description: message });
     },
     onDiscardedOnUnmount: () => {
       const snap = voiceCardSnapshotRef.current;
@@ -266,7 +259,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
       });
     },
   });
-  const voiceAvailable = snapshot.voiceStatus.available;
+  const voiceAvailable = snapshot.voiceStatus.available && whyNoRecording() === null;
 
   useEffect(() => {
     if (!voice.error) return;
@@ -285,7 +278,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         // Inside the reply field the composer's own handler already sends.
         if (event.target instanceof Node && rootRef.current?.contains(event.target)) return;
         event.preventDefault();
-        void sendRef.current();
+        sendRef.current();
         return;
       }
       if (!isPlainKey(event) || event.shiftKey) return;
@@ -492,84 +485,22 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
           : 'Add a note to this card');
 
   return (
-    <div data-prompt-composer data-sending={reply.sending ? 'true' : undefined} className="@container/composer min-w-0" {...refuseDrop}>
+    <div data-prompt-composer className="@container/composer min-w-0" {...refuseDrop}>
       <ComposerEdgeBanners
-        waits={reply.waits}
         activeSub={activeSub}
         elsewhere={elsewhere}
         onSwitchProvider={workstream ? () => setPickerOpen(true) : undefined}
         onOpenHealth={onOpenHealth}
       />
       {reply.askChangedLine && reply.open && <AskChangedLine mark={reply.askChangedLine} />}
-      {reply.nativeQuestionChanged && reply.open && (
-        <Banner
-          role="alert"
-          status="warning"
-          size="compact"
-          className="mb-2"
-          data-native-question-changed
-        >
-          <BannerTitle>The pending T3 question changed. Review before sending.</BannerTitle>
-          <BannerDescription>
-            Edit your draft below or confirm you still want to send it against the updated question.
-          </BannerDescription>
-          <BannerActions>
-            <BannerAction
-              variant="primary"
-              data-review-keep-draft
-              onClick={reply.acknowledgeNativeQuestionChange}
-            >
-              Review &amp; keep draft
-            </BannerAction>
-          </BannerActions>
-        </Banner>
-      )}
       <AnimatePresence initial={false}>
-        {reply.unconfirmed && (
-          <motion.div
-            key="unconfirmed"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={spring.fast}
-            className="overflow-hidden"
-          >
-            <Banner status="warning" size="compact" className="mb-2" data-unconfirmed={reply.unconfirmed.checked}>
-              <BannerTitle>T3 did not confirm this reply in time</BannerTitle>
-              <BannerDescription>
-                {reply.unconfirmed.checked === 'missing'
-                  ? 'It is not in the thread yet. Check again, or send it once more.'
-                  : 'It may still have arrived. Check the thread before sending it again.'}
-              </BannerDescription>
-              <BannerActions>
-                <BannerAction variant="primary" onClick={() => void reply.checkUnconfirmed()} disabled={reply.checking}>
-                  {reply.checking ? (
-                    <span className="inline-flex items-center gap-1.5">
-                      <Loader2 size={12} className="shrink-0 motion-safe:animate-spin" aria-hidden />
-                      <span>Checking</span>
-                    </span>
-                  ) : (
-                    'Verify'
-                  )}
-                </BannerAction>
-                {reply.unconfirmed.checked === 'missing' && (
-                  <BannerAction variant="secondary" onClick={() => void reply.retryUnconfirmed()} disabled={reply.sending || reply.checking}>
-                    Retry
-                  </BannerAction>
-                )}
-                <BannerAction variant="ghost" onClick={reply.dismissUnconfirmed}>
-                  Dismiss
-                </BannerAction>
-              </BannerActions>
-            </Banner>
-          </motion.div>
-        )}
         {(voice.recording || voice.transcribing) && (
           <VoiceBar
             key="voice"
             levels={voice.levels}
             elapsedMs={voice.elapsedMs}
             recording={voice.recording}
+            waiting={voice.waiting}
             onCancel={voice.cancel}
             onStop={voice.stop}
           />
@@ -613,7 +544,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         data-composer-input
         value={reply.note}
         onValueChange={reply.setNote}
-        onSend={() => void send()}
+        onSend={send}
         // A phone's keyboard has no Shift and Return: there Return starts a new line, and the button sends.
         onKeyDownCapture={(event) => {
           if (touch && event.key === 'Enter' && !event.metaKey && !event.ctrlKey && event.target instanceof HTMLTextAreaElement) event.stopPropagation();
@@ -634,11 +565,11 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
             reply.files.length === 0
           ) {
             event.preventDefault();
-            void send();
+            send();
           }
         }}
         placeholder={resolvedPlaceholder}
-        disabled={!reply.open || Boolean(reply.unconfirmed)}
+        disabled={!reply.open}
         minRows={1}
         maxRows={6}
         sendLabel="Send reply"
@@ -678,7 +609,11 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                   phone's keyboard has a microphone of its own. */}
               {(voiceAvailable || !touch) && (
                 <Tooltip
-                  content={voiceAvailable ? (voice.recording ? 'Stop and use' : 'Record a voice note') : 'Voice is not set up on this host'}
+                  content={
+                    voiceAvailable
+                      ? (voice.recording ? 'Stop and use' : 'Record a voice note')
+                      : snapshot.voiceStatus.available ? noRecordingWords() : 'Dictation is not set up. Settings says how.'
+                  }
                   shortcut={voiceAvailable && !voice.recording ? 'Space' : undefined}
                 >
                   <Button

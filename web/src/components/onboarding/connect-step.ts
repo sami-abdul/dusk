@@ -1,5 +1,6 @@
 import type { SetupMapMachine } from '@dusk/shared';
-import { isConnecting, isRead } from '@/lib/machines';
+import { isAbsent, isConnecting, isRead } from '@/lib/machines';
+import type { MissingT3 } from './use-missing-t3';
 
 /*
  * What step 2's buttons do. Nothing here goes on without a machine unless its button says so.
@@ -13,6 +14,8 @@ export const EXAMPLE_MACHINES: readonly SetupMapMachine[] = (['Build server', 'H
 
 /** What the main button does when it is pressed, and what it says. */
 export type MainPress =
+  /** Opens the page to get T3 Code from. */
+  | { kind: 'get'; label: string }
   /** Connects these machines. */
   | { kind: 'connect'; ids: string[]; label: string }
   /** Asks the server for the machines again. */
@@ -30,6 +33,13 @@ export interface ConnectPlan {
   without: string | null;
 }
 
+/** What the buttons do while this computer waits for its first T3. Going on without one is never more than one press away. */
+export const waitPlan = ({ state, asked }: MissingT3): ConnectPlan => ({
+  main: state === 'get' && !asked ? { kind: 'get', label: 'Get T3 Code' }
+    : { kind: 'wait', label: state === 'opening' ? 'Connecting…' : 'Waiting for T3 Code…' },
+  without: 'Go on without T3',
+});
+
 /** A replay shows the machines and changes nothing, so its button only goes on. */
 export const REPLAY_PLAN: ConnectPlan = { main: { kind: 'continue', label: 'Continue' }, without: null };
 
@@ -39,8 +49,9 @@ export const REPLAY_PLAN: ConnectPlan = { main: { kind: 'continue', label: 'Cont
  * not answered is not done either. A machine that only another machine or a scan knows is offered and
  * not waited for.
  */
-function holds({ source, paired, via, connection: { state, fix } }: SetupMapMachine): boolean {
-  if (state === 'connected' || state === 'off') return false;
+function holds(machine: SetupMapMachine): boolean {
+  const { source, paired, via, connection: { state, fix } } = machine;
+  if (state === 'connected' || state === 'off' || isAbsent(machine)) return false;
   return source === 'this_device' || state === 'connecting' || (fix !== null && (paired || (source === 'linked' && !via)));
 }
 

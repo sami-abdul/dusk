@@ -3,14 +3,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { LIST_CUT } from '@dusk/shared/long-text';
+import { beforeNextDraft, draftIdsOf } from '@dusk/shared/drafts';
+import { asCut, beforeCut, CUT_MARK, LIST_CUT } from '@dusk/shared/long-text';
 import { isWhatsAppMacConversation, withoutWhatsAppMediaNote } from '@dusk/shared/whatsapp';
 import {
   dedupeKeyForVaultFilename,
   deriveStoredConversationKey,
   extractSnapshotClock,
   extractVaultFileDate,
+  isFromSomebodyElse,
 } from './collectors/comms.js';
+import { sameStart, sameWords } from './collectors/masked-words.js';
 import { shownEntry } from './activity.js';
 import {
   classifyDefaultAction, fingerprintAsk, inferCardKindAndPriority, withoutClosingLines, type CardMark, type DispatchedReplyRecord,
@@ -33,6 +36,7 @@ import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary } f
 import type { LinkedReadFrom, OldLinkedCard } from './linked-accounts/types.js';
 import type {
   AuditEntry,
+  CardStateSnapshot,
   CardStatus,
   CommsItem,
   CommsWaitReason,
@@ -87,6 +91,25 @@ function isOlderCopy(item: CommsItem, stored: CommsItem): boolean {
     Boolean(stored.messages?.some((message) => message.id === item.sourceMessageId));
 }
 
+/**
+ * How a copy compares with the stored row when it became known better since who wrote a message. Their keys and times
+ * say nothing then, and only a message that came since counts. Null when both agree on who wrote.
+ */
+function comparedByMessages(item: CommsItem, stored: CommsItem): { changed: boolean; older: boolean } | null {
+  const now = item.messages ?? [];
+  const here = new Set(now.map(({ id }) => id));
+  // A mail that was taken for the person's own stood with the one it went to. It is in a row of its writer's now.
+  const before = (stored.messages ?? []).filter(({ id, isOperator, sender }) => here.has(id) || isOperator || !isFromSomebodyElse(stored, sender));
+  const marks = new Map(before.map(({ id, isOperator }) => [id, isOperator]));
+  const agree = before.length === (stored.messages ?? []).length && now.every(({ id, isOperator }) => (marks.get(id) ?? isOperator) === isOperator);
+  if (agree || now.length === 0) return null;
+  const newer = now.slice(now.findLastIndex(({ id }) => marks.has(id)) + 1);
+  return {
+    changed: newer.some(({ isOperator }) => !isOperator),
+    older: newer.length === 0 && now.at(-1)!.id !== before.at(-1)!.id,
+  };
+}
+
 function legacyCommsEventKey(item: CommsItem): string {
   const message = item.messages?.findLast((m) => !m.isOperator);
   const id = item.sourceMessageId || message?.id;
@@ -110,15 +133,20 @@ export function commsEventKey(item: CommsItem, keepMediaNotes = false): string {
     const allInbound = msgs.filter((m) => !m.isOperator);
     if (allInbound.length > 0) {
       const mac = !keepMediaNotes && isWhatsAppMacConversation(item.conversationKey);
-      inboundTexts = allInbound.map((m) => normalizeCommsEventText(mac ? withoutWhatsAppMediaNote(m.text) : m.text));
+      inboundTexts = allInbound.map((m) => {
+        const text = m.keyText ?? m.text;
+        return normalizeCommsEventText(mac ? withoutWhatsAppMediaNote(text) : text);
+      });
     }
   }
-  const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(item.fullText)];
+  // Where only the user wrote, the words of the whole conversation count, without the names behind mentions.
+  const allTexts = msgs.some(({ keyText }) => keyText !== undefined) ? msgs.map((m) => `${m.sender}: ${m.keyText ?? m.text}`).join('\n') : item.fullText;
+  const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(allTexts)];
   // Legacy rows have no source clock. Keep their source body and attention state independent
   // of the display preview and archive flag.
   const identity = id || at
     ? [id, latestId, at, contentFingerprint]
-    : [item.contact, normalizeCommsEventText(item.fullText), item.state === 'waiting'];
+    : [item.contact, normalizeCommsEventText(allTexts), item.state === 'waiting'];
   return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
 
@@ -157,6 +185,8 @@ const groupOf = (row: Record<string, unknown>) => (row.group_id ? String(row.gro
 /** SQL for the rows that stand in none of these groups. What stands in no group at all is never hidden. */
 const outsideOf = (groups: readonly string[]) => `(group_id IS NULL OR group_id NOT IN (${groups.map(() => '?').join(',')}))`;
 
+/** When a card was closed, by the time that the page shows for it: `closedAt` in the web app. */
+const CLOSED_AT = `COALESCE(resolved_at, CASE status WHEN 'hidden' THEN ask_created_at ELSE updated_at END)`;
 /** Which of the cards that were closed in the same moment comes first. */
 const CLOSED_TOGETHER = 'status, score DESC, ask_created_at DESC, rowid';
 
@@ -167,18 +197,6 @@ function archivedCard(card: InboxCard): InboxCard {
   const cut = archived.get(card) ?? { ...card, body: card.body.slice(0, 4000) + LIST_CUT };
   archived.set(card, cut);
   return cut;
-}
-
-export interface CardStateSnapshot {
-  id: string;
-  status: CardStatus;
-  snoozedUntil: string | null;
-  resolvedAt: string | null;
-  resolutionNote: string | null;
-  expectedStatus?: CardStatus;
-  expectedSnoozedUntil?: string | null;
-  expectedResolutionNote?: string | null;
-  expectedAskMessageId?: string | null;
 }
 
 /**
@@ -213,6 +231,11 @@ export function databaseHeldTables(dbPath: string, key: string, value: string): 
   }
 }
 
+/** An alert that is on its way about a card. */
+interface PushClaim {
+  readonly cardId: string;
+}
+
 /** A note to an agent about one draft: that it was sent, or, with `change`, a hash of what should change. */
 export interface DraftNote {
   draftId: string;
@@ -231,19 +254,20 @@ const GROUPED_TABLES = ['cards', 'comms_items', 'workstreams', 't3_projects', 't
 const COMMS_COLUMNS = [
   'workspace', 'channel', 'direction', 'state', 'contact', 'subject', 'preview', 'full_text', 'messages_json', 'source_file',
   'thread_id', 'thread_link', 'updated_at', 'conversation_key', 'wait_reason', 'source_message_id', 'last_inbound_at',
-  'last_activity_at', 'key_at', 'event_key', 'linked_reply_json',
+  'last_activity_at', 'key_at', 'event_key', 'linked_reply_json', 'ask_key',
 ];
 // Every pass lists all recent conversations, and nearly all are as they were. Those are not written again.
-const UPSERT_COMMS = `INSERT INTO comms_items (id, created_at, ${COMMS_COLUMNS.join(', ')})
-  VALUES (?, ?, ${COMMS_COLUMNS.map(() => '?').join(', ')})
+// A draft that comes back with its machine begins in the group it stood in.
+const UPSERT_COMMS = `INSERT INTO comms_items (id, created_at, group_id, ${COMMS_COLUMNS.join(', ')})
+  VALUES (?, ?, ?, ${COMMS_COLUMNS.map(() => '?').join(', ')})
   ON CONFLICT(id) DO UPDATE SET ${COMMS_COLUMNS.map((column) => `${column} = excluded.${column}`).join(', ')}
   WHERE (${COMMS_COLUMNS.map((column) => `comms_items.${column}`).join(', ')})
     IS NOT (${COMMS_COLUMNS.map((column) => `excluded.${column}`).join(', ')})`;
 
 export class Store {
   private readonly heldDrafts = new Map<string, number>();
-  /** Held drafts that a newer one replaced. They close when their time is over, also if that one is finished by then. */
-  private replacedDrafts = new Set<string>();
+  /** Held drafts that a newer one replaced, with their thread. They close when their time is over, also if that one is finished by then. */
+  private readonly replacedDrafts = new Map<string, string>();
   readonly db: DatabaseSync;
   /** Answers to questions of T3 that set out, until T3 says what became of them. */
   readonly answers: TriedAnswers;
@@ -394,6 +418,15 @@ export class Store {
         updated_at TEXT NOT NULL
       );
 
+      -- Waiting drafts of machines that are turned off or not in Connections, as they were in comms_items.
+      CREATE TABLE IF NOT EXISTS away_drafts (
+        id TEXT PRIMARY KEY,
+        environment_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        item_json TEXT NOT NULL,
+        away_since TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS health_checks (
         id TEXT PRIMARY KEY,
         category TEXT NOT NULL,
@@ -462,7 +495,8 @@ export class Store {
         user_agent TEXT,
         created_at TEXT NOT NULL,
         let_in_kind TEXT,
-        let_in_value TEXT
+        let_in_value TEXT,
+        sound INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE TABLE IF NOT EXISTS push_sent_log (
@@ -528,6 +562,14 @@ export class Store {
         PRIMARY KEY (thread_id, message_id)
       );
 
+      -- Threads of this device's T3 in which a person answered T3's own question from here, and when first and last.
+      -- T3 notes an answer that its tool or its command brings as an agent's, so only this says whose it was.
+      CREATE TABLE IF NOT EXISTS answered_t3_threads (
+        thread_id TEXT PRIMARY KEY,
+        first_at TEXT NOT NULL,
+        last_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS client_request_reservations (
         request_key TEXT PRIMARY KEY,
         status TEXT NOT NULL DEFAULT 'reserved',
@@ -588,7 +630,7 @@ export class Store {
       this.db.exec('ALTER TABLE cards ADD COLUMN task_groups_json TEXT');
     }
     const commsCols = this.db.prepare('PRAGMA table_info(comms_items)').all() as { name: string }[];
-    for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'key_at', 'event_key', 'linked_reply_json']) {
+    for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'key_at', 'event_key', 'linked_reply_json', 'ask_key']) {
       if (!commsCols.some((c) => c.name === column)) {
         this.db.exec('ALTER TABLE comms_items ADD COLUMN ' + column + ' TEXT');
       }
@@ -596,6 +638,18 @@ export class Store {
     const ruleCols = this.db.prepare('PRAGMA table_info(preference_rules)').all() as { name: string }[];
     if (!ruleCols.some((c) => c.name === 'workspace')) {
       this.db.exec('ALTER TABLE preference_rules ADD COLUMN workspace TEXT');
+    }
+    if (!ruleCols.some((c) => c.name === 'match_name')) {
+      this.db.exec('ALTER TABLE preference_rules ADD COLUMN match_name TEXT');
+      this.db.exec(`
+        UPDATE preference_rules SET match_name = (
+          SELECT thread_title FROM cards WHERE LOWER(thread_id) = LOWER(match_value) AND thread_title IS NOT NULL
+          ORDER BY updated_at DESC LIMIT 1
+        ) WHERE match_field = 'thread_id';
+        UPDATE preference_rules SET workspace = (
+          SELECT cards.workspace FROM cards WHERE LOWER(thread_id) = LOWER(match_value) ORDER BY updated_at DESC LIMIT 1
+        ) WHERE match_field = 'thread_id' AND workspace IS NULL;
+      `);
     }
     if (!commsCols.some((c) => c.name === 'messages_json')) {
       this.db.exec(`ALTER TABLE comms_items ADD COLUMN messages_json TEXT NOT NULL DEFAULT '[]'`);
@@ -624,6 +678,7 @@ export class Store {
       }
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_comms_conversation_key ON comms_items (conversation_key)');
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_comms_draft_thread ON comms_items (thread_id) WHERE direction = 'outbound_draft'");
     const trackerCols = this.db.prepare('PRAGMA table_info(tracker_items)').all() as { name: string }[];
     if (!trackerCols.some((c) => c.name === 'owner_scopes_json')) {
       // The groups an item's workspace was worked out from. Rows from older builds have none.
@@ -641,6 +696,7 @@ export class Store {
     for (const column of ['let_in_kind', 'let_in_value']) {
       if (!pushCols.some((c) => c.name === column)) this.db.exec(`ALTER TABLE push_subscriptions ADD COLUMN ${column} TEXT`);
     }
+    if (!pushCols.some((c) => c.name === 'sound')) this.db.exec('ALTER TABLE push_subscriptions ADD COLUMN sound INTEGER NOT NULL DEFAULT 0');
     const subCols = this.db.prepare('PRAGMA table_info(subscriptions)').all() as { name: string }[];
     if (!subCols.some((c) => c.name === 'quota_exhausted')) {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');
@@ -666,8 +722,9 @@ export class Store {
     }
     // What each snapshot reads of every row. The group stands behind the long texts of a row, and reading past those takes long.
     this.db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_cards_listed
-        ON cards(status, updated_at, group_id, source_ref, resolution_note, priority, score, due_at, ask_created_at, thread_id, id);
+      DROP INDEX IF EXISTS idx_cards_listed;
+      CREATE INDEX IF NOT EXISTS idx_cards_in_lists
+        ON cards(status, updated_at, resolved_at, group_id, source_ref, resolution_note, priority, score, due_at, ask_created_at, thread_id, id);
       CREATE INDEX IF NOT EXISTS idx_workstreams_thread ON workstreams(thread_id);
       CREATE INDEX IF NOT EXISTS idx_comms_listed ON comms_items(direction, state, updated_at, group_id, workspace, id);
     `);
@@ -695,24 +752,34 @@ export class Store {
         summary = REPLACE(summary, 'Outlook / Zoho Mail', 'Outlook')
       WHERE id = 'linked:outlook-zoho';
     `);
-    this.cutClosingLinesFromDrafts();
+    this.keepDraftsToTheirWords();
   }
 
-  /** Older versions kept the lines that close the agent's message in a draft after RUNNING and FAILED. */
-  private cutClosingLinesFromDrafts(): void {
-    const cut = (select: string, update: string) => {
+  /**
+   * Older versions kept the lines that close the agent's message in a draft after RUNNING and FAILED. Of a very
+   * long message they took what came after the part that they left out for more of the draft before it, whoever
+   * that was for, and so they did with the next draft when a number or other words stood before its name. A name
+   * with no words below it got those of the next one, and such a draft is none.
+   */
+  private keepDraftsToTheirWords(): void {
+    const cut = (select: string, update: string, drop?: string) => {
       // Values with names, because Node before 24.7 refuses numbered ones such as ?1.
       const write = this.db.prepare(update);
       for (const { id, text } of this.db.prepare(select).all() as { id: string; text: string }[]) {
-        const words = withoutClosingLines(text);
+        const own = beforeNextDraft(text);
+        const start = beforeCut(own);
+        const words = start === null ? withoutClosingLines(own) : asCut(withoutClosingLines(start));
         if (words && words !== text) write.run({ words, id });
+        else if (!words && drop) this.db.prepare(drop).run({ id });
       }
     };
-    const closed = (text: string) => `(${text} GLOB '*RUNNING*' OR ${text} GLOB '*FAILED*' OR ${text} LIKE '%Needs operator%')`;
-    cut(`SELECT id, full_text AS text FROM comms_items WHERE direction = 'outbound_draft' AND ${closed('full_text')}`,
-      'UPDATE comms_items SET full_text = $words, preview = substr($words, 1, 220) WHERE id = $id');
+    const older = (text: string) => `(${text} GLOB '*RUNNING*' OR ${text} GLOB '*FAILED*' OR ${text} LIKE '%Needs operator%'
+      OR instr(${text}, '**Draft for ') > 0 OR instr(${text}, '${CUT_MARK}') > 0)`;
+    cut(`SELECT id, full_text AS text FROM comms_items WHERE direction = 'outbound_draft' AND ${older('full_text')}`,
+      `UPDATE comms_items SET full_text = $words, preview = substr(rtrim(replace($words, '${CUT_MARK}', ''), char(10)), 1, 220) WHERE id = $id`,
+      `UPDATE comms_items SET state = 'archived' WHERE id = $id AND state = 'pending_review'`);
     cut(`SELECT id, json_extract(metadata_json, '$.draftBody') AS text FROM cards
-      WHERE metadata_json LIKE '%"draftBody":"%' AND ${closed('metadata_json')}`,
+      WHERE metadata_json LIKE '%"draftBody":"%' AND ${older('metadata_json')}`,
       `UPDATE cards SET metadata_json = json_set(metadata_json, '$.draftBody', $words) WHERE id = $id`);
   }
 
@@ -766,7 +833,7 @@ export class Store {
         else dropTracker.run(row.id);
       }
 
-      const cards = this.db.prepare(`SELECT id, kind, thread_title, title, channel, metadata_json FROM cards
+      const cards = this.db.prepare(`SELECT id, kind, status, thread_title, title, channel, metadata_json, snoozed_until FROM cards
         WHERE status IN ('open', 'snoozed') AND ${retired}`).all(...ids);
       const moveCard = this.db.prepare('UPDATE cards SET workspace = ? WHERE id = ?');
       for (const row of cards) {
@@ -776,8 +843,10 @@ export class Store {
         }
 
         // The daily triage fingerprint includes the workspace. Reuse the card when the source
-        // is offline so the same cached issues do not open a second card after a split. A card none
-        // of whose items has an owner any more is closed, not handed to another context.
+        // is offline so the same cached issues do not open a second card after a split. Only an open
+        // card there takes its place, as one that the person put away takes nothing. One that the person
+        // put off stays as it is beside that one. A card none of whose items has an owner any more is
+        // closed, not handed to another context.
         const itemIds = JSON.parse(String(row.metadata_json)).trackerItemIds;
         const first = (Array.isArray(itemIds) ? itemIds : [])
           .map((id: unknown) => this.getTrackerItemById(String(id)))
@@ -787,17 +856,22 @@ export class Store {
           continue;
         }
         const workspace = first.workspace;
-        const source = `tracker:${workspace}`;
-        const fingerprint = fingerprintAsk(source, 'tracker_triage', todayPkt);
-        const existing = this.getCardByFingerprint(fingerprint);
-        if (existing && existing.id !== row.id) {
+        const { cards: there, next } = this.triageCardsOf(workspace, todayPkt);
+        const isPutOff = row.status === 'snoozed' && !(Date.parse(String(row.snoozed_until)) <= Date.now());
+        if (there.some(({ status }) => status === 'open') && !isPutOff) {
           moveCard.run(workspace, row.id);
           this.updateCardStatus(String(row.id), 'done', { resolutionNote: 'superseded_duplicate' });
         } else {
           this.db.prepare('UPDATE cards SET workspace = ?, source_ref = ?, fingerprint = ? WHERE id = ?')
-            .run(workspace, source, fingerprint, row.id);
+            .run(workspace, `tracker:${workspace}`, next, row.id);
         }
       }
+
+      // A rule about a thread follows the name of the thread like its cards, so it stays out with a hidden context.
+      const rules = this.db.prepare(`SELECT id, match_name FROM preference_rules
+        WHERE match_field = 'thread_id' AND match_name IS NOT NULL AND ${retired}`).all(...ids);
+      const moveRule = this.db.prepare('UPDATE preference_rules SET workspace = ? WHERE id = ?');
+      for (const row of rules) moveRule.run(classifyWorkspace(config, String(row.match_name)), row.id);
 
       const comms = this.db.prepare(`SELECT * FROM comms_items WHERE ${retired}`).all(...ids);
       const linked = this.db.prepare(`SELECT workspace FROM workstreams WHERE thread_id = ?
@@ -834,6 +908,12 @@ export class Store {
     return row ? this.rowToCard(row) : null;
   }
 
+  /** The card that still waits for the answer to what a message asks, or null. */
+  getWaitingCard(threadId: string, messageId: string): InboxCard | null {
+    const card = this.getCardByAsk(threadId, messageId);
+    return card?.status === 'open' || card?.status === 'snoozed' ? card : null;
+  }
+
   /**
    * The card filed for one ask of a T3 thread, whichever reader filed it: the message or the request the
    * ask came from names it. Of several, the one that still waits, and then the newest.
@@ -852,6 +932,7 @@ export class Store {
   }
 
   /**
+   * Every card that waits, and those that were closed last.
    * Hidden groups are left out in SQL, ahead of the cap, so they never use up visible rows.
    * Host alerts are kept whatever group they are filed under. Which group a card is in never
    * decides its place, so the order says what comes first of the same moment.
@@ -875,7 +956,7 @@ export class Store {
         `SELECT id FROM cards
          WHERE status IN ('done', 'hidden')
            AND COALESCE(resolution_note, '') != 'capped_by_per_thread_limit' AND ${shown}
-         ORDER BY updated_at DESC, ${CLOSED_TOGETHER} LIMIT ?`
+         ORDER BY ${CLOSED_AT} DESC, ${CLOSED_TOGETHER} LIMIT ?`
       )
       .all(...hiddenGroups, resolvedLimit);
     return [
@@ -1065,6 +1146,20 @@ export class Store {
     return typeof draftId === 'string' && (this.heldDrafts.get(draftId) ?? 0) > Date.now();
   }
 
+  /** Whether one of the drafts that a card shows is held. */
+  holdsDraftOf({ metadata }: Pick<InboxCard, 'metadata'>): boolean {
+    return draftIdsOf(metadata).some((id) => this.isDraftHeld(id));
+  }
+
+  /** The same for every draft that a card shows: a reply on the card is about them all. */
+  holdDraftsOf({ metadata }: Pick<InboxCard, 'metadata'>, forMs?: number): void {
+    for (const id of draftIdsOf(metadata)) this.holdDraft(id, forMs);
+  }
+
+  releaseDraftsOf({ metadata }: Pick<InboxCard, 'metadata'>): void {
+    for (const id of draftIdsOf(metadata)) this.releaseDraft(id);
+  }
+
   /**
    * Notes, before a reply goes out, the ask that still waits after it, or none. To T3 every reply is a
    * person's message, so a paired link would otherwise take a question back for the answer.
@@ -1129,11 +1224,28 @@ export class Store {
       this.db.prepare("SELECT 1 FROM comms_items WHERE id = ? AND state != 'pending_review'").get(draftId) !== undefined;
   }
 
+  private isDraftWaiting(draftId: string): boolean {
+    return this.db.prepare("SELECT 1 FROM comms_items WHERE id = ? AND state = 'pending_review'").get(draftId) !== undefined;
+  }
+
   /** Records a message this server wrote into a T3 thread outside a card reply. */
   recordOwnT3Message(threadId: string, messageId: string | null): void {
     if (!messageId) return;
     this.db.prepare('INSERT OR IGNORE INTO own_t3_messages (thread_id, message_id, created_at) VALUES (?, ?, ?)')
       .run(threadId, messageId, new Date().toISOString());
+  }
+
+  /** A person sent T3 an answer to its own question in this thread from here. */
+  noteAnsweredThread(threadId: string, answeredAt: string): void {
+    this.db.prepare(`INSERT INTO answered_t3_threads (thread_id, first_at, last_at) VALUES (?, ?, ?)
+      ON CONFLICT (thread_id) DO UPDATE SET last_at = excluded.last_at`).run(threadId, answeredAt, answeredAt);
+  }
+
+  /** The threads of this device's T3 in which a person did that, the last one first, each with its first time. */
+  answeredThreads(): Map<string, string> {
+    const rows = this.db.prepare('SELECT thread_id, first_at FROM answered_t3_threads ORDER BY last_at DESC')
+      .all() as { thread_id: string; first_at: string }[];
+    return new Map(rows.map((row) => [row.thread_id, row.first_at]));
   }
 
   /** The IDs of every message this server is known to have written into a thread, newest first. */
@@ -1193,7 +1305,7 @@ export class Store {
     const cutoff = days === null ? '' : new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, reply_id, created_at, draft_id, answered_draft_id
+        `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, reply_id, created_at, draft_id, draft_told_at, answered_draft_id
          FROM dispatched_replies WHERE (created_at >= ? OR (COALESCE(draft_id, answered_draft_id) IS NOT NULL AND thread_id IN (
            SELECT thread_id FROM comms_items WHERE state = 'pending_review' AND thread_id IS NOT NULL)))
            ${threadId ? 'AND thread_id = ?' : ''}
@@ -1211,6 +1323,7 @@ export class Store {
       reply_id: string | null;
       created_at: string;
       draft_id: string | null;
+      draft_told_at: string | null;
       answered_draft_id: string | null;
     }[];
     const map = new Map<string, (DispatchedReplyRecord & { id: string })[]>();
@@ -1229,6 +1342,7 @@ export class Store {
         replyId: r.reply_id,
         createdAtMs: ts,
         draftId: r.draft_id,
+        noteTold: r.draft_told_at !== null,
         answeredDraftId: r.answered_draft_id,
       });
       map.set(r.thread_id, list);
@@ -1296,6 +1410,28 @@ export class Store {
              id ASC`
         ).all();
     return rows.map((r) => this.rowToCard(r));
+  }
+
+  /**
+   * The cards of due tasks that a workspace has for a day, and the fingerprint of the next one. A second one comes when
+   * the person put the first away and something else is due.
+   */
+  triageCardsOf(workspace: string, day: string): { cards: InboxCard[]; next: string } {
+    const cards: InboxCard[] = [];
+    for (;;) {
+      const next = fingerprintAsk(`tracker:${workspace}`, 'tracker_triage', cards.length === 0 ? day : `${day}/${cards.length + 1}`);
+      const card = this.getCardByFingerprint(next);
+      if (!card) return { cards, next };
+      cards.push(card);
+    }
+  }
+
+  /** The cards of due tasks that wait, and those closed or hidden on that day, wherever on earth the day began. */
+  listTriageCards(today: string): InboxCard[] {
+    const since = new Date(Date.parse(today) - 86_400_000).toISOString();
+    return this.keptCards.list(idsOf(this.db.prepare(
+      `SELECT id FROM cards WHERE kind = 'tracker_triage' AND (status IN ('open', 'snoozed') OR resolved_at >= ?)`
+    ).all(since)));
   }
 
   /** Cards the limit of open cards per thread set aside. They open again once there is room. */
@@ -1366,7 +1502,7 @@ export class Store {
       if (!card.threadId || !card.reopenedAt) continue;
       note(card.threadId, {
         fingerprint: card.fingerprint, askMessageId: card.askMessageId ?? null, at: card.reopenedAt, open: true,
-        draftId: typeof card.metadata.draftId === 'string' ? card.metadata.draftId : null,
+        draftIds: draftIdsOf(card.metadata),
       });
     }
     return marks;
@@ -1387,7 +1523,7 @@ export class Store {
     const order = `ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, ask_created_at DESC, id`;
     const live = `thread_id IS NOT NULL AND thread_id NOT LIKE '@%' AND status IN ('open', 'snoozed', 'hidden')`;
     const drafts = this.db.prepare(
-      `SELECT source_message_id AS id FROM comms_items WHERE state = 'pending_review' AND thread_id IS NOT NULL
+      `SELECT source_message_id AS id FROM comms_items WHERE state = 'pending_review' AND thread_id NOT LIKE '@%'
          AND source_message_id IS NOT NULL ORDER BY created_at DESC, id LIMIT ?`
     ).all(limit) as { id: string }[];
     const asks = this.db.prepare(
@@ -1403,10 +1539,10 @@ export class Store {
     };
   }
 
-  /** Threads of drafts waiting for review, so a read of T3 scans them first and files them again. */
+  /** This computer's threads of drafts waiting for review, so a read of T3 scans them first and files them again. */
   listPendingDraftThreadIds(): string[] {
     const rows = this.db
-      .prepare(`SELECT DISTINCT thread_id FROM comms_items WHERE state = 'pending_review' AND thread_id IS NOT NULL`)
+      .prepare(`SELECT DISTINCT thread_id FROM comms_items WHERE state = 'pending_review' AND thread_id NOT LIKE '@%'`)
       .all() as { thread_id: string }[];
     return rows.map((r) => String(r.thread_id));
   }
@@ -1432,23 +1568,29 @@ export class Store {
     return new Map(rows.map((row) => [row.thread_id, Date.parse(row.asked_at)]));
   }
 
-  /** `settledAt` is when T3 closed each thread. Without it that is now. A card opened again after that stays open. */
+  /**
+   * Closes the open cards of threads that ended in T3 or no longer count here. `settledAt` is when T3 closed each
+   * thread. Without it that is now. A card opened again after that stays open. With `keepRequests` what T3 itself waits
+   * for in them stays too, and the thread with it.
+   */
   pruneCardsForThreadIds(
     threadIds: ReadonlySet<string>,
     reason: 'non_user_thread_filtered' | 'settled_in_t3' = 'non_user_thread_filtered',
-    settledAt?: ReadonlyMap<string, string>
+    settledAt?: ReadonlyMap<string, string>,
+    keepRequests = false
   ): number {
     if (!threadIds.size) return 0;
     const now = new Date().toISOString();
     return this.transaction(() => {
       const close = this.db.prepare(`UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = ?,
         snoozed_until = NULL, updated_at = ? WHERE thread_id = ? AND status IN ('open', 'snoozed')
-        AND COALESCE(reopened_at, '') <= ?`);
+        AND COALESCE(reopened_at, '') <= ?${keepRequests
+    ? " AND json_extract(metadata_json, '$.t3RuntimeRequest') IS NULL AND json_extract(metadata_json, '$.environment.request') IS NOT 1" : ''}`);
       const remove = this.db.prepare('DELETE FROM workstreams WHERE thread_id = ?');
       let pruned = 0;
       for (const threadId of threadIds) {
         pruned += Number(close.run(now, reason, now, threadId, settledAt ? settledAt.get(threadId) ?? '' : now).changes);
-        remove.run(threadId);
+        if (!keepRequests) remove.run(threadId);
       }
       return pruned;
     });
@@ -1608,7 +1750,7 @@ export class Store {
         Number.isFinite(inputAskMs) &&
         // PR closure is stamped at sync time. A later ask can predate that local stamp.
         // So can a later draft: while it waits it is an ask of its own, whatever was said about the one before.
-        (existing.resolutionNote === 'pr_closed' || (input.metadata.draftId && !this.isDraftClosed(input.metadata.draftId))
+        (existing.resolutionNote === 'pr_closed' || (input.metadata.draftId && draftIdsOf(input.metadata).some((draft) => !this.isDraftClosed(draft)))
           ? Boolean(input.askMessageId) && input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs
           : Number.isFinite(resolvedMs) && inputAskMs > resolvedMs &&
             (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
@@ -1651,6 +1793,9 @@ export class Store {
         'manual_done',
         'archived_or_deleted',
       ]);
+      // The words of a default that names no step are not in the hash. Who agreed with other ones has not answered these.
+      const agreedWithOtherWords = Object.entries(extractDecisionProgress(existing).items).some(([idx, { choice }]) =>
+        choice === 'default' && nextItemHashes[Number(idx)] === existingItemHashes[Number(idx)] && !preservedForReopenCheck?.items[idx]);
       const hasAddedOrUpdatedUnansweredItems =
         !input.metadata.t3RuntimeRequest &&
         // A linked item reopens only when it came back at its service. A new title or reason, such
@@ -1663,7 +1808,7 @@ export class Store {
         sameAskMessageEarly &&
         !terminalExternalClosures.has(existing.resolutionNote ?? '') &&
         input.items.length > 0 &&
-        (input.items.length > existing.items.length ||
+        (input.items.length > existing.items.length || agreedWithOtherWords ||
           nextItemHashes.some((h, idx) => existingItemHashes[idx] !== h)) &&
         (!preservedForReopenCheck ||
           input.items.some((_, idx) => !preservedForReopenCheck.items[String(idx)]));
@@ -1701,7 +1846,8 @@ export class Store {
         nextStatus === 'done' || nextStatus === 'hidden'
           ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : restored ? restored.note ?? null : input.resolutionNote
           : null;
-      const nextResolvedAt = keepStatus ? existing.resolvedAt : nextStatus === 'done' ? now : null;
+      const nextResolvedAt = keepStatus ? existing.resolvedAt
+        : nextStatus === 'done' || (nextStatus === 'hidden' && !restored) ? now : null;
       const nextSnoozedUntil =
         nextStatus === 'snoozed' ? (restored ?? existing).snoozedUntil ?? null : null;
 
@@ -1850,6 +1996,7 @@ export class Store {
     const card = this.getCardById(id);
     if (status === 'done' && opts?.resolvedAt && card?.kind === 'outbound_draft' && typeof card.metadata.draftId === 'string') {
       this.answerDraft(card.metadata.draftId, id, opts.resolvedAt);
+      this.releaseDraftsOf(card);
     }
     return card;
   }
@@ -2088,18 +2235,8 @@ export class Store {
 
   hasPendingDraftCommsForCard(card: InboxCard): boolean {
     if (!card.threadId || card.kind !== 'outbound_draft') return false;
-    const draftId =
-      typeof card.metadata.draftId === 'string' && card.metadata.draftId
-        ? card.metadata.draftId
-        : typeof card.metadata.commsId === 'string' && card.metadata.commsId
-          ? card.metadata.commsId
-          : null;
-    if (draftId) {
-      const row = this.db
-        .prepare(`SELECT state FROM comms_items WHERE id = ? LIMIT 1`)
-        .get(draftId) as { state?: string } | undefined;
-      return row?.state === 'pending_review';
-    }
+    const draftIds = draftIdsOf(card.metadata);
+    if (draftIds.length) return draftIds.some((id) => this.isDraftWaiting(id));
     const contact =
       typeof card.metadata.draftContact === 'string'
         ? card.metadata.draftContact
@@ -2182,6 +2319,71 @@ export class Store {
     return false;
   }
 
+  /**
+   * The drafts of a thread this inbox has, those that wait first. One a person confirmed or put away is
+   * among them, and so is one whose machine is away.
+   */
+  threadDrafts(threadId: string): CommsItem[] {
+    const here = this.db.prepare(
+      `SELECT * FROM comms_items WHERE direction = 'outbound_draft' AND thread_id = ? ORDER BY state = 'pending_review' DESC, created_at DESC, id`
+    ).all(threadId) as Record<string, unknown>[];
+    return [...this.awayDrafts('thread_id', threadId), ...here.map((row) => this.rowToComms(row))];
+  }
+
+  private awayDrafts(column: 'thread_id' | 'environment_id', value: string): CommsItem[] {
+    const rows = this.db.prepare(`SELECT thread_id AS threadId, item_json AS item FROM away_drafts WHERE ${column} = ?`).all(value);
+    return (rows as { threadId: string; item: string }[]).map(({ threadId, item }) => ({ ...JSON.parse(item), threadId }));
+  }
+
+  /** Puts the waiting drafts of a machine's threads aside, where no list or count sees them. Returns how many. */
+  takeDraftsAway(environmentId: string): number {
+    const link = `t3-thread://v2/${environmentId}/`;
+    const rows = this.db.prepare(
+      `SELECT id FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND substr(thread_link, 1, ?) = ?`
+    ).all(link.length, link) as { id: string }[];
+    if (rows.length) {
+      this.transaction(() => {
+        const keep = this.db.prepare('INSERT OR REPLACE INTO away_drafts (id, environment_id, thread_id, item_json, away_since) VALUES (?, ?, ?, ?, ?)');
+        const take = this.db.prepare('DELETE FROM comms_items WHERE id = ?');
+        const now = new Date().toISOString();
+        for (const { id } of rows) {
+          const item = this.getCommsById(id)!;
+          keep.run(id, environmentId, item.threadId, JSON.stringify(item), now);
+          take.run(id);
+        }
+      });
+    }
+    return rows.length;
+  }
+
+  /** Puts them back into Comms as they were, except those a person closed meanwhile. Returns how many. */
+  bringDraftsBack(environmentId: string): number {
+    const items = this.awayDrafts('environment_id', environmentId);
+    if (items.length) {
+      this.transaction(() => {
+        for (const item of items) this.upsertCommsItem(item);
+        this.db.prepare('DELETE FROM away_drafts WHERE environment_id = ?').run(environmentId);
+      });
+    }
+    return items.length;
+  }
+
+  /** Forgets the drafts of machines that have been away for so many days. */
+  pruneAwayDrafts(retentionDays: number): void {
+    this.db.prepare('DELETE FROM away_drafts WHERE away_since < ?').run(new Date(Date.now() - retentionDays * 86_400_000).toISOString());
+  }
+
+  /**
+   * This computer's threads go by T3's own ID. What was filed under `prefix`, before that machine turned
+   * out to be this computer, goes by it too, so a draft keeps its row and the notes sent about it.
+   */
+  renameThreads(prefix: string): void {
+    for (const table of ['comms_items', 'away_drafts', 'dispatched_replies', 'own_t3_messages']) {
+      this.db.prepare(`UPDATE OR IGNORE ${table} SET thread_id = substr(thread_id, ?) WHERE substr(thread_id, 1, ?) = ?`)
+        .run(prefix.length + 1, prefix.length, prefix);
+    }
+  }
+
   /** What the thread's other drafts for the same person and channel say, also those already closed. */
   otherDraftTexts(draft: { id: string | null; threadId: string; contact: string; channel: string }): string[] {
     const rows = this.db.prepare(
@@ -2192,25 +2394,43 @@ export class Store {
     return rows.filter((r) => r.id !== draft.id && to(r) === to(draft)).map((r) => r.full_text);
   }
 
+  /** What nobody answered on a card: all of it, what says it is about a draft, and how the drafts of its message stand. */
+  private unanswered(card: InboxCard): { left: number; aboutDrafts: number; drafts: number; waiting: number } {
+    const { items: answered } = extractDecisionProgress(card);
+    const left = card.items.filter((_, i) => !answered[i]);
+    const aboutDrafts = left.filter(({ ask }) =>
+      /\bdrafts?\b/i.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask, false).kind === 'outbound_draft');
+    const { drafts, waiting } = this.db.prepare(
+      `SELECT count(*) AS drafts, count(CASE WHEN state = 'pending_review' THEN 1 END) AS waiting FROM comms_items
+       WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
+    ).get(card.threadId ?? null, card.askMessageId ?? null) as { drafts: number; waiting: number };
+    return { left: left.length, aboutDrafts: aboutDrafts.length, drafts, waiting };
+  }
+
   /**
    * Whether a card asks for more than the drafts of its message: something that nobody answered and that does
    * not say it is about a draft, or more that do than there are drafts.
    */
   private asksBesideDrafts(card: InboxCard): boolean {
-    const { items: answered } = extractDecisionProgress(card);
-    const left = card.items.filter((_, i) => !answered[i]);
-    const aboutDrafts = left.filter(({ ask }) =>
-      /\bdrafts?\b/i.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask, false).kind === 'outbound_draft');
-    const { drafts } = this.db.prepare(
-      `SELECT count(*) AS drafts FROM comms_items WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
-    ).get(card.threadId ?? null, card.askMessageId ?? null) as { drafts: number };
-    return aboutDrafts.length < left.length || aboutDrafts.length > drafts;
+    const { left, aboutDrafts, drafts } = this.unanswered(card);
+    return aboutDrafts < left || aboutDrafts > drafts;
   }
 
   /**
-   * Closes the Inbox card that shows this draft. One that asks for more than the drafts of its message stays
-   * open: nobody answered the rest. With `onlyAsk` it has to ask for this draft alone. `resolvedAt` is when the
-   * agent was told, if that was before now.
+   * Whether more than one question of a card still waits. The one about a draft does not once that draft was
+   * confirmed, sent back or put away in Comms.
+   */
+  asksSeveral(card: InboxCard): boolean {
+    const { left, aboutDrafts, drafts, waiting } = this.unanswered(card);
+    // A card that shows a draft asks about it, also when no question says so.
+    const asked = aboutDrafts || (card.kind === 'outbound_draft' && left === card.items.length ? 1 : 0);
+    return left - Math.max(0, Math.min(asked, drafts) - waiting) > 1;
+  }
+
+  /**
+   * Closes the Inbox card that shows this draft, once none of the others on it waits. One that asks for more than
+   * the drafts of its message stays open: nobody answered the rest. With `onlyAsk` it has to ask for one thing
+   * alone. `resolvedAt` is when the agent was told, if that was before now.
    */
   closeDraftCards(
     item: CommsItem, resolutionNote: string, { onlyAsk = false, resolvedAt }: { onlyAsk?: boolean; resolvedAt?: string } = {}
@@ -2224,7 +2444,7 @@ export class Store {
     const itemChannelNorm = item.channel.trim().toLowerCase();
     for (const row of rows) {
       const card = this.rowToCard(row);
-      const linkedId = card.metadata.commsId ?? card.metadata.draftId;
+      const draftIds = draftIdsOf(card.metadata);
       const recipient = normalizeContact(card.metadata.draftContact ?? card.metadata.recipient ?? card.metadata.contact);
       const cardBodyRaw =
         typeof card.metadata.draftBody === 'string'
@@ -2234,10 +2454,13 @@ export class Store {
             : null;
       const cardChannelRaw =
         typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel.trim().toLowerCase() : null;
-      if (linkedId) {
-        if (linkedId !== item.id) continue;
-        if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
-        if (cardChannelRaw && cardChannelRaw !== itemChannelNorm) continue;
+      if (draftIds.length) {
+        if (!draftIds.includes(item.id) || draftIds.some((id) => id !== item.id && this.isDraftWaiting(id))) continue;
+        // The card keeps the words of the first. One of the two can have masked words, when the history reader and
+        // the link both brought the draft, or only its beginning.
+        const first = draftIds[0] === item.id;
+        if (first && cardBodyRaw && !sameWords(cardBodyRaw, item.fullText) && !sameStart(cardBodyRaw, item.fullText)) continue;
+        if (first && cardChannelRaw && cardChannelRaw !== itemChannelNorm) continue;
       } else {
         if (!recipient || recipient !== normalizeContact(item.contact)) continue;
         if (cardChannelRaw && cardChannelRaw !== itemChannelNorm) continue;
@@ -2251,23 +2474,26 @@ export class Store {
   }
 
   /**
-   * These cards were closed or opened again. The draft a card shows goes with it: closed with a closed
-   * card, waiting again with an open one, whatever answered it before. A confirmed draft stays confirmed.
+   * These cards were closed or opened again. The drafts a card shows go with it: closed with a closed
+   * card, waiting again with an open one, whatever answered them before. A confirmed draft stays confirmed.
    */
   moveDraftsWithCards(cardIds: readonly string[]): void {
+    const forgetAnswer = this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = NULL WHERE answered_draft_id = ?');
     for (const id of cardIds) {
       const card = this.getCardById(id);
-      const draftId = card?.kind === 'outbound_draft' ? (card.metadata.draftId ?? card.metadata.commsId) : null;
-      const draft = typeof draftId === 'string' ? this.getCommsById(draftId) : null;
-      if (draft?.direction !== 'outbound_draft') continue;
-      const closed = card!.status === 'done' || card!.status === 'hidden';
-      if (draft.state === (closed ? 'pending_review' : 'archived')) {
-        this.updateCommsState(draft.id, closed ? 'archived' : 'pending_review');
+      if (card?.kind !== 'outbound_draft') continue;
+      const closed = card.status === 'done' || card.status === 'hidden';
+      let answered = false;
+      for (const draftId of draftIdsOf(card.metadata)) {
+        const draft = this.getCommsById(draftId);
+        if (draft?.direction !== 'outbound_draft') continue;
+        if (draft.state === (closed ? 'pending_review' : 'archived')) {
+          this.updateCommsState(draftId, closed ? 'archived' : 'pending_review');
+        }
+        if (!closed && forgetAnswer.run(draftId).changes) answered = true;
       }
-      if (closed) continue;
-      // A sync that is reading now still knows the answer, so the draft is held.
-      const taken = this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = NULL WHERE answered_draft_id = ?').run(draft.id);
-      if (taken.changes) this.holdDraft(draft.id);
+      // A sync that is reading now still knows the answer, so the drafts are held.
+      if (answered) this.holdDraftsOf(card);
     }
   }
 
@@ -2280,11 +2506,8 @@ export class Store {
     this.moveDraftsWithCards(cardIds);
     const now = new Date().toISOString();
     const note = this.db.prepare("UPDATE cards SET reopened_at = ? WHERE id = ? AND status IN ('open', 'snoozed')");
-    for (const id of cardIds) {
-      const draftId = note.run(now, id).changes ? this.getCardById(id)!.metadata.draftId : null;
-      // A sync that is reading now does not know of it yet.
-      if (typeof draftId === 'string') this.holdDraft(draftId, SYNC_READS_MS);
-    }
+    // A sync that is reading now does not know of it yet.
+    for (const id of cardIds) if (note.run(now, id).changes) this.holdDraftsOf(this.getCardById(id)!, SYNC_READS_MS);
   }
 
   findPairedOutboundDraftCardIds(item: {
@@ -2313,17 +2536,11 @@ export class Store {
       } catch {
         meta = {};
       }
-      const metaDraftId =
-        typeof meta.draftId === 'string' && meta.draftId
-          ? meta.draftId
-          : typeof meta.commsId === 'string' && meta.commsId
-            ? meta.commsId
-            : null;
-      if (metaDraftId === item.id) {
-        ids.push(row.id);
+      const draftIds = draftIdsOf(meta);
+      if (draftIds.length) {
+        if (draftIds.includes(item.id)) ids.push(row.id);
         continue;
       }
-      if (metaDraftId && metaDraftId !== item.id) continue;
       if (item.sourceMessageId && row.ask_message_id && row.ask_message_id !== item.sourceMessageId) continue;
       const metaContact =
         typeof meta.draftContact === 'string'
@@ -2359,13 +2576,8 @@ export class Store {
     metadata: Record<string, unknown>;
   }): string[] {
     if (!card.threadId) return [];
-    const metaDraftId =
-      typeof card.metadata.draftId === 'string' && card.metadata.draftId
-        ? card.metadata.draftId
-        : typeof card.metadata.commsId === 'string' && card.metadata.commsId
-          ? card.metadata.commsId
-          : null;
-    if (metaDraftId) return [metaDraftId];
+    const draftIds = draftIdsOf(card.metadata);
+    if (draftIds.length) return draftIds;
     const metaContact =
       typeof card.metadata.draftContact === 'string'
         ? card.metadata.draftContact
@@ -2680,13 +2892,7 @@ export class Store {
         } catch {
           meta = {};
         }
-        const metaDraftId =
-          typeof meta.draftId === 'string' && meta.draftId
-            ? meta.draftId
-            : typeof meta.commsId === 'string' && meta.commsId
-              ? meta.commsId
-              : null;
-        if (metaDraftId && excludedComms.has(metaDraftId)) continue;
+        if (draftIdsOf(meta).some((id) => excludedComms.has(id))) continue;
         const metaContact =
           typeof meta.draftContact === 'string'
             ? meta.draftContact
@@ -2737,7 +2943,7 @@ export class Store {
     const recipient = normalizeContact(contact);
     if (!recipient) return;
     const ceilingMs = opts?.createdAtCeiling ? Date.parse(opts.createdAtCeiling) : NaN;
-    const expectedNorm = opts?.expectedBody?.trim().replace(/\s+/g, ' ') ?? null;
+    const expectedBody = opts?.expectedBody?.trim() || null;
     const expectedChannel = opts?.channel ? normalizeCommsChannel(opts.channel).toLowerCase() : null;
     // The draft the card names is confirmed also when it was archived in the meantime.
     const pending = this.db.prepare(
@@ -2760,9 +2966,8 @@ export class Store {
       if (opts?.sourceMessageId && row.source_message_id && String(row.source_message_id) !== opts.sourceMessageId) {
         return false;
       }
-      if (expectedNorm) {
-        const rowNorm = String(row.full_text ?? '').trim().replace(/\s+/g, ' ');
-        if (rowNorm !== expectedNorm) return false;
+      if (expectedBody) {
+        if (!sameWords(String(row.full_text ?? ''), expectedBody)) return false;
       } else if (!opts?.draftId && Number.isFinite(ceilingMs)) {
         const rowMs = Date.parse(row.created_at);
         if (Number.isFinite(rowMs) && rowMs > ceilingMs) return false;
@@ -2794,7 +2999,9 @@ export class Store {
     }[],
     latestDoneAtByThread: Map<string, string>,
     /** Drafts the operator answered and the agent then closed with DONE. */
-    finishedDraftIds: ReadonlySet<string> = new Set()
+    finishedDraftIds: ReadonlySet<string> = new Set(),
+    /** The one thread that was read. Without it, every thread's drafts are looked at. */
+    threadId: string | null = null
   ): void {
     const activeIds = new Set(activeDrafts.map((d) => d.id));
     const latestActiveMsByKey = new Map<string, number>();
@@ -2823,9 +3030,9 @@ export class Store {
     const rows = this.db
       .prepare(
         `SELECT id, thread_id, contact, channel, created_at, full_text, source_message_id
-         FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND thread_id IS NOT NULL`
+         FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND thread_id ${threadId ? '= ?' : 'IS NOT NULL'}`
       )
-      .all() as {
+      .all(...(threadId ? [threadId] : [])) as {
       id: string;
       thread_id: string;
       contact: string;
@@ -2834,8 +3041,11 @@ export class Store {
       full_text: string;
       source_message_id: string | null;
     }[];
-    const replaced = this.replacedDrafts;
-    this.replacedDrafts = new Set();
+    const replaced = new Set<string>();
+    for (const [id, thread] of this.replacedDrafts) {
+      if (threadId === null || thread === threadId) replaced.add(id);
+    }
+    for (const id of replaced) this.replacedDrafts.delete(id);
     // A draft waits as long as the card of its message does.
     const waiting = new Map([...this.listCards('open'), ...this.listCards('snoozed')].map((c) => [c.askMessageId, c]));
     for (const row of rows) {
@@ -2871,7 +3081,7 @@ export class Store {
       if (duplicatesActiveDraft || ((supersededByNewRevision || threadFinishedAfterDraft) && !held)) {
         this.db.prepare(`UPDATE comms_items SET state = 'archived' WHERE id = ?`).run(row.id);
       } else if (supersededByNewRevision) {
-        this.replacedDrafts.add(row.id);
+        this.replacedDrafts.set(row.id, row.thread_id);
       }
     }
   }
@@ -2974,26 +3184,33 @@ export class Store {
    * hold, so no item shows on two open cards. When the current card holds every one, that card
    * replaces it and it closes. A card whose items all come from trackers that answered closes as
    * usual, whatever happened to another tracker in the same workspace, and so does one that would wait
-   * only for `changed`, an item the person just changed from here. Last, no card in any state keeps an
-   * item that moved to another workspace.
+   * only for `changed`, an item the person just changed from here. `putOff` names, for each card whose
+   * snooze goes on, the items that still wait on it: it stays as long as there are any. Last, no card in
+   * any state keeps an item that moved to another workspace.
    */
   resolveStaleTrackerCards(
     activeFingerprints: Set<string>,
     failedSources: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
     current: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
-    changed?: string
+    changed?: string,
+    putOff: ReadonlyMap<string, readonly string[]> = new Map()
   ): void {
     const now = new Date().toISOString();
     const close = this.db.prepare(
       `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'all_due_items_cleared', updated_at = ? WHERE id = ?`
     );
-    // A snoozed card closes too. Its items may have moved to another workspace, hidden or not, and
-    // waking it later would show them again under the workspace that no longer owns them.
+    // A snoozed card without any of those closes too. Its items may have moved to another workspace, hidden
+    // or not, and waking it later would show them again under the workspace that no longer owns them.
     const rows = this.db
       .prepare(`SELECT id, fingerprint, workspace, metadata_json FROM cards WHERE kind = 'tracker_triage' AND status IN ('open', 'snoozed')`)
       .all() as { id: string; fingerprint: string; workspace: string; metadata_json: string }[];
     for (const row of rows) {
       if (activeFingerprints.has(row.fingerprint)) continue;
+      const later = putOff.get(row.id);
+      if (later?.length) {
+        this.keepTrackerItems(row.id, later);
+        continue;
+      }
       const failed = failedSources.get(row.workspace);
       if (failed?.size) {
         const items = this.trackerItemsOfCard(row.metadata_json);
@@ -3068,12 +3285,14 @@ export class Store {
     return items;
   }
 
-  /** Writes a triage card again with only the items `keep` names, from what the store holds of them. */
+  /** Writes a triage card again with only the items `keep` names, from what the store holds of them, unless it says so already. */
   keepTrackerItems(id: string, keep: readonly string[]): void {
     const card = this.getCardById(id);
     if (!card) return;
     const rows = keep.map((itemId) => this.getTrackerItemById(itemId)).filter((t): t is TrackerItem => Boolean(t));
     const kept = withDueItems(card, keep, rows, this.listRules());
+    const says = ({ title, body, basePriority, metadata }: InboxCard) => [title, body, basePriority, metadata.trackerItemIds];
+    if (isDeepStrictEqual(says(kept), says(card))) return;
     this.updateCardColumns(id, {
       title: kept.title,
       summary: kept.summary,
@@ -3116,12 +3335,12 @@ export class Store {
     const rows = this.db
       .prepare(
         `SELECT id, kind, thread_id, ask_created_at, json_type(metadata_json, '$.t3RuntimeRequest') AS runtime,
-           json_extract(metadata_json, '$.draftId') AS draft_id, reopened_at
+           json_extract(metadata_json, '$.draftId') AS draft_id, json_extract(metadata_json, '$.draftIds') AS draft_ids, reopened_at
          FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
       )
       .all() as {
         id: string; kind: string; thread_id: string; ask_created_at: string; runtime: string | null; draft_id: string | null;
-        reopened_at: string | null;
+        draft_ids: string | null; reopened_at: string | null;
       }[];
 
     const openCountByThread = new Map<string, number>();
@@ -3130,7 +3349,7 @@ export class Store {
     }
 
     for (const row of rows) {
-      if (row.runtime || this.isDraftHeld(row.draft_id)) continue;
+      if (row.runtime || this.holdsDraftOf({ metadata: { draftId: row.draft_id, draftIds: JSON.parse(row.draft_ids ?? '[]') } })) continue;
       if (options?.managedThreadIds?.has(row.thread_id)) {
         const perCardResolvedAt = options.resolvedCardIds?.get(row.id);
         if (perCardResolvedAt && !isBeforeReopening(perCardResolvedAt, row.reopened_at)) {
@@ -3529,11 +3748,19 @@ export class Store {
           ? prior.event_key
           : commsEventKey(existing))
       : null;
-    const changed = Boolean(existing && existingEventKey !== eventKey);
-    if (changed && existing && isOlderCopy(item, existing)) return;
+    const compared = existing ? comparedByMessages(item, existing) : null;
+    const changed = compared?.changed ?? Boolean(existing && existingEventKey !== eventKey &&
+      // A row whose messages were marked again does not know what time its newest one has in keys.
+      (existing.keyAt || existingEventKey !== commsEventKey({ ...item, keyAt: undefined })));
+    if (compared?.older ?? (changed && existing && isOlderCopy(item, existing))) return;
 
     const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
-    const storedSuppression = this.getMeta(suppression);
+    let storedSuppression = this.getMeta(suppression);
+    if (!changed && storedSuppression !== null && storedSuppression === existingEventKey && storedSuppression !== eventKey) {
+      // The same messages under another key: what was settled stays settled.
+      this.setMeta(suppression, eventKey);
+      storedSuppression = eventKey;
+    }
     const suppressed = Boolean(
       inbound &&
       (storedSuppression === eventKey ||
@@ -3568,6 +3795,7 @@ export class Store {
       .run(
         item.id,
         item.createdAt,
+        item.groupId ?? null,
         item.workspace,
         normalizedChannel,
         item.direction,
@@ -3592,7 +3820,8 @@ export class Store {
           ...item.linkedReply, draftSaved: existing?.linkedReply?.draftSaved || item.linkedReply.draftSaved,
           // They wrote again, so the answer from here is no longer the last word.
           answer: changed ? undefined : existing?.linkedReply?.answer,
-        }) : null
+        }) : null,
+        item.askKey ?? null
       );
   }
 
@@ -3601,17 +3830,25 @@ export class Store {
    * when the user takes a chat out of what a local reader may read, or withdraws their permission.
    */
   deleteCommsByConversationPrefix(prefix: string, keep: ReadonlySet<string>): number {
-    const escaped = prefix.replace(/[\\%_]/g, (m) => `\\${m}`);
-    const rows = this.db
-      .prepare(`SELECT id, conversation_key FROM comms_items WHERE conversation_key LIKE ? ESCAPE '\\'`)
-      .all(`${escaped}%`) as { id: string; conversation_key: string }[];
     let removed = 0;
-    for (const row of rows) {
-      if (keep.has(row.conversation_key)) continue;
-      this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(row.id);
+    for (const { id, conversationKey } of this.commsByConversationPrefix(prefix)) {
+      if (keep.has(conversationKey!)) continue;
+      this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(id);
       removed++;
     }
     return removed;
+  }
+
+  commsByConversationPrefix(prefix: string): CommsItem[] {
+    const escaped = prefix.replace(/[\\%_]/g, (m) => `\\${m}`);
+    const rows = this.db.prepare(`SELECT * FROM comms_items WHERE conversation_key LIKE ? ESCAPE '\\'`).all(`${escaped}%`) as Record<string, unknown>[];
+    return rows.map((row) => this.rowToComms(row));
+  }
+
+  /** Gives a stored conversation the names that its people have now. Its state, its times and its key stay. */
+  renameCommsPeople(item: Pick<CommsItem, 'id' | 'contact' | 'subject' | 'preview' | 'fullText' | 'messages'>): void {
+    this.db.prepare('UPDATE comms_items SET contact = ?, subject = ?, preview = ?, full_text = ?, messages_json = ? WHERE id = ?')
+      .run(item.contact, item.subject, item.preview, item.fullText, JSON.stringify(item.messages ?? []), item.id);
   }
 
   markOutlookDraftSaved(id: string): void {
@@ -3664,6 +3901,11 @@ export class Store {
       )
       .run(state, state, state, now, id);
     const updated = this.getCommsById(id);
+    // The machine of a draft can be turned off while its note goes out. The draft comes back as it is by then.
+    if (!updated) {
+      this.db.prepare(`UPDATE away_drafts SET item_json = json_set(item_json, '$.state', ?, '$.updatedAt', ?) WHERE id = ?`)
+        .run(state, now, id);
+    }
     if (updated?.linkedReply && state !== 'needs_reply') this.closeLinkedCommsCard(id);
     return updated;
   }
@@ -3774,6 +4016,35 @@ export class Store {
       changed++;
     }
     return changed;
+  }
+
+  /**
+   * Goes through every stored conversation after it became known better who the person is. `repaired` returns the
+   * same object for one that stays as it is. What was put away or settled stays so.
+   */
+  repairOwnMessages(repaired: (item: CommsItem) => CommsItem): void {
+    const rows = this.db.prepare(`SELECT id FROM comms_items WHERE direction <> 'outbound_draft' AND messages_json LIKE '%"isOperator":%'`).all();
+    const write = this.db.prepare(`UPDATE comms_items SET messages_json = ?, direction = ?, state = ?, wait_reason = ?,
+      source_message_id = ?, last_inbound_at = ?, key_at = ?, event_key = ? WHERE id = ?`);
+    for (const id of idsOf(rows)) {
+      const before = this.getCommsById(id)!;
+      const item = repaired(before);
+      if (item === before) continue;
+      // A message from an account that it no longer lists waits for nothing, and gives no reason.
+      const settled = before.state === 'archived' || before.state === 'approved' || before.waitReason === 'resolved_by_reconciler' ||
+        Boolean(before.linkedReply && before.state === 'waiting' && !before.waitReason);
+      const { direction, state, waitReason } = settled ? before : item;
+      // Without this the next read would take it for a new message, and bring back what was put away.
+      const key = commsEventKey(item);
+      const suppression = suppressionKey(before);
+      if (this.getMeta(suppression) === commsEventKey(before)) this.setMeta(suppression, key);
+      write.run(JSON.stringify(item.messages), direction, state, waitReason ?? null, item.sourceMessageId ?? null, item.lastInboundAt ?? null,
+        item.keyAt ?? null, key, id);
+      if (!item.linkedReply || state === before.state) continue;
+      const card = this.getCardByFingerprint(id);
+      if (state !== 'needs_reply') this.closeLinkedCommsCard(id);
+      else if (card?.resolutionNote === 'comms_closed') this.updateCardStatus(card.id, 'open');
+    }
   }
 
   /**
@@ -3893,6 +4164,7 @@ export class Store {
       messages: parsedMessages,
       ...(r.linked_reply_json ? { linkedReply: JSON.parse(String(r.linked_reply_json)) } : {}),
       sourceMessageId: r.source_message_id ? String(r.source_message_id) : null,
+      ...(r.ask_key ? { askKey: String(r.ask_key) } : {}),
       lastInboundAt: r.last_inbound_at ? String(r.last_inbound_at) : null,
       lastActivityAt: r.last_activity_at ? String(r.last_activity_at) : null,
       ...(r.key_at ? { keyAt: String(r.key_at) } : {}),
@@ -4158,13 +4430,14 @@ export class Store {
 
   // ---- Preference rules ----
 
-  addRule(input: Omit<PreferenceRule, 'id' | 'createdAt'>): PreferenceRule {
+  /** A rule that comes back brings the time it was made: of two rules for one card, the later one wins. Returns it as stored. */
+  addRule(input: Omit<PreferenceRule, 'id' | 'createdAt'> & { createdAt?: string }): PreferenceRule {
     const id = `rule_${crypto.randomUUID().slice(0, 10)}`;
-    const now = new Date().toISOString();
+    const createdAt = input.createdAt ?? new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace, group_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace, group_id, match_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -4174,11 +4447,12 @@ export class Store {
         input.priorityOverride,
         input.reason,
         input.active ? 1 : 0,
-        now,
+        createdAt,
         input.workspace ?? null,
-        input.groupId ?? null
+        input.groupId ?? null,
+        input.matchName ?? null
       );
-    return { ...input, id, createdAt: now };
+    return this.listRules().find((rule) => rule.id === id)!;
   }
 
   listRules(): PreferenceRule[] {
@@ -4192,6 +4466,7 @@ export class Store {
       ruleType: r.rule_type as PreferenceRule['ruleType'],
       matchField: r.match_field as PreferenceRule['matchField'],
       matchValue: String(r.match_value),
+      matchName: r.match_name == null ? null : String(r.match_name),
       priorityOverride: r.priority_override ? (r.priority_override as Priority) : null,
       reason: String(r.reason),
       active: Boolean(r.active),
@@ -4232,19 +4507,21 @@ export class Store {
     userAgent?: string | null;
     /** Asked about again before each alert. */
     letInAs: LetInAs | null;
+    /** Whether alerts may ring there. Left out, that stays as it was, and a new browser is silent. */
+    sound?: boolean;
   }): boolean {
     const res = this.db
       .prepare(
-        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at, let_in_kind, let_in_value)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at, let_in_kind, let_in_value, sound)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, 0))
          ON CONFLICT(endpoint) DO UPDATE
            SET p256dh = excluded.p256dh, auth = excluded.auth, user_agent = excluded.user_agent,
-             let_in_kind = excluded.let_in_kind, let_in_value = excluded.let_in_value
-           WHERE (p256dh, auth, user_agent, let_in_kind, let_in_value)
-             IS NOT (excluded.p256dh, excluded.auth, excluded.user_agent, excluded.let_in_kind, excluded.let_in_value)`
+             let_in_kind = excluded.let_in_kind, let_in_value = excluded.let_in_value, sound = COALESCE(?8, sound)
+           WHERE (p256dh, auth, user_agent, let_in_kind, let_in_value, sound)
+             IS NOT (excluded.p256dh, excluded.auth, excluded.user_agent, excluded.let_in_kind, excluded.let_in_value, COALESCE(?8, sound))`
       )
       .run(sub.endpoint, sub.p256dh, sub.auth, sub.userAgent ?? null, new Date().toISOString(),
-        sub.letInAs?.kind ?? null, sub.letInAs?.value ?? null);
+        sub.letInAs?.kind ?? null, sub.letInAs?.value ?? null, sub.sound === undefined ? null : Number(sub.sound));
     return Number(res.changes) > 0;
   }
 
@@ -4253,22 +4530,30 @@ export class Store {
   }
 
   /** Every subscription. `letInAs` is null for one from before that was kept. */
-  listPushSubscriptions(): { endpoint: string; keys: { p256dh: string; auth: string }; createdAt: string; letInAs: LetInAs | null }[] {
+  listPushSubscriptions(): {
+    endpoint: string; keys: { p256dh: string; auth: string }; createdAt: string; letInAs: LetInAs | null; sound: boolean;
+  }[] {
     const rows = this.db
-      .prepare('SELECT endpoint, p256dh, auth, created_at, let_in_kind, let_in_value FROM push_subscriptions')
+      .prepare('SELECT endpoint, p256dh, auth, created_at, let_in_kind, let_in_value, sound FROM push_subscriptions')
       .all() as {
         endpoint: string; p256dh: string; auth: string; created_at: string;
-        let_in_kind: LetInAs['kind'] | null; let_in_value: string | null;
+        let_in_kind: LetInAs['kind'] | null; let_in_value: string | null; sound: number;
       }[];
     return rows.map((r) => ({
       endpoint: r.endpoint,
       keys: { p256dh: r.p256dh, auth: r.auth },
       createdAt: r.created_at,
       letInAs: r.let_in_kind && { kind: r.let_in_kind, value: r.let_in_value ?? '' },
+      sound: r.sound === 1,
     }));
   }
 
+  /** Whether an alert has told of this, or is on its way. */
   hasPushBeenSent(dedupeKey: string): boolean {
+    return this.pushClaims.has(dedupeKey) || this.isPushNoted(dedupeKey);
+  }
+
+  private isPushNoted(dedupeKey: string): boolean {
     const r = this.db
       .prepare('SELECT 1 FROM push_sent_log WHERE dedupe_key = ?')
       .get(dedupeKey);
@@ -4284,24 +4569,43 @@ export class Store {
   }
 
   /**
-   * Takes every key for one alert at once, before any delivery starts, or none if one is taken. Two
-   * paths that bring the same ask at the same moment cannot both pass, since this runs in one
-   * synchronous transaction.
+   * What the alerts on their way tell of, by key. The database hears of it only once somebody was told: when the
+   * server stops before that, the alert goes after its next start. It can then come twice, but never not at all.
    */
-  claimPush(keys: readonly string[], cardId: string): boolean {
-    return this.transaction(() => {
-      if (keys.some((key) => this.hasPushBeenSent(key))) return false;
-      const insert = this.db.prepare('INSERT INTO push_sent_log (dedupe_key, card_id, sent_at) VALUES (?, ?, ?)');
-      const now = new Date().toISOString();
-      for (const key of keys) insert.run(key, cardId, now);
-      return true;
-    });
+  private readonly pushClaims = new Map<string, PushClaim>();
+
+  /**
+   * Takes every key for one alert at once, before any delivery starts, or none if one is taken. Two
+   * paths that bring the same ask at the same moment cannot both pass, since nothing else runs in between.
+   */
+  claimPush(keys: readonly string[], cardId: string): PushClaim | null {
+    if (keys.some((key) => this.hasPushBeenSent(key))) return null;
+    const claim = { cardId };
+    for (const key of keys) this.pushClaims.set(key, claim);
+    return claim;
   }
 
-  /** Gives back a claim whose alert reached no device, so a later pass can try again. */
+  /** Ends a claim. It is noted for good when its alert told somebody. Else a later pass can try again. */
+  settlePush(claim: PushClaim, told: boolean): void {
+    const keys = [...this.pushClaims].filter(([, one]) => one === claim).map(([key]) => key);
+    if (told) this.transaction(() => { for (const key of keys) this.markPushSent(key, claim.cardId); });
+    for (const key of keys) this.pushClaims.delete(key);
+  }
+
+  /** A card that goes on under another key told of it when an alert told of one from before. One that is on its way decides for both. */
+  carryPush(before: readonly string[], key: string, cardId: string): void {
+    const claim = before.map((one) => this.pushClaims.get(one)).find((one) => one);
+    if (before.some((one) => this.isPushNoted(one))) this.markPushSent(key, cardId);
+    else if (claim) this.pushClaims.set(key, claim);
+  }
+
+  /** Forgets that an alert told of this, so that it can alert again. */
   releasePush(keys: readonly string[], cardId: string): void {
     const remove = this.db.prepare('DELETE FROM push_sent_log WHERE dedupe_key = ? AND card_id = ?');
-    for (const key of keys) remove.run(key, cardId);
+    for (const key of keys) {
+      remove.run(key, cardId);
+      if (this.pushClaims.get(key)?.cardId === cardId) this.pushClaims.delete(key);
+    }
   }
 
   // ---- Persistent T3 Confirmation Receipts ----
@@ -4470,7 +4774,8 @@ export class Store {
 
   /**
    * Newest first, also of what happened in the same millisecond.
-   * Leaves out entries about a hidden group's rows. Once such a row is gone, its entries show.
+   * Leaves out entries about a hidden group's rows. Once such a row is gone, its entries show, but not those of a rule,
+   * which name what it went by. One about a thread stands where the thread does, or else where it stood last.
    * The hidden targets are one list of plain keys, which SQLite builds once and can look up fast.
    */
   listRecentAudit(limit = 30, hiddenGroups: readonly string[] = []): AuditEntry[] {
@@ -4489,7 +4794,14 @@ export class Store {
                UNION ALL SELECT 'thread:' || thread_id FROM cards
                  WHERE group_id IN hidden AND thread_id IS NOT NULL
                    AND thread_id NOT IN (SELECT thread_id FROM workstreams)
-             )
+             ) AND (target_type <> 'rule' OR target_id IN (
+               SELECT id FROM preference_rules AS rule WHERE COALESCE(
+                 (SELECT group_id FROM workstreams WHERE match_field = 'thread_id' AND thread_id = match_value),
+                 (SELECT group_id FROM cards WHERE match_field = 'thread_id' AND thread_id = match_value
+                   ORDER BY updated_at DESC LIMIT 1),
+                 rule.group_id, ''
+               ) NOT IN hidden
+             ))
              ORDER BY created_at DESC, rowid DESC LIMIT ?`
           : 'SELECT * FROM audit_log ORDER BY created_at DESC, rowid DESC LIMIT ?'
       )

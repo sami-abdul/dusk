@@ -1,12 +1,12 @@
 # Keyboard shortcuts
 
-Press `?` in the app for the same list. There it leaves out what does nothing on the open card: an alert, for example, has no priority and no reply. On any computer but a Mac, `Ctrl` takes the place of `⌘`.
+Press `?` in the app for the same list. There it leaves out what does nothing on the open card: an alert, for example, has no priority and no reply. On any computer but a Mac, `Ctrl` takes the place of `⌘`, and the list says so.
 
 ## Anywhere
 
 | Key | What it does |
 |---|---|
-| `⌘K` | Search and commands |
+| `⌘K` | Search, and go to any place |
 | `1` `2` `3` `4` `5` | Needs you, Workstreams, Comms, Health, Settings |
 | `?` | Show or hide this list |
 | `Esc` | Close a dialog, or leave Select mode |
@@ -24,13 +24,16 @@ Press `?` in the app for the same list. There it leaves out what does nothing on
 
 ## Workstreams
 
-C and R work on a group too, once a press on its name has chosen it.
+A, C and R work on a group too, once a press on its name has chosen it. While you are in a question in the panel, the keys of the queue, the decisions and the reply count, as in Needs you, and `J` and `K` go through the questions.
 
 | Key | What it does |
 |---|---|
 | `J` `↓` | Next workstream |
 | `K` `↑` | Previous workstream |
-| `↵` | Show its tasks and pull requests |
+| `↵` | Show what needs you there |
+| `A` | Answer it, with the keys of a card |
+| `Esc` | Go back from a question to its row |
+| `→` `←` | Show its tasks, or fold them |
 | `C` | Write what it is about |
 | `R` | Rename it |
 | `P` | Pin it to the top |
@@ -47,24 +50,24 @@ C and R work on a group too, once a press on its name has chosen it.
 | `J` `↓` | Next person |
 | `K` `↑` | Previous person |
 
-## Decisions
+## Questions
 
-On a card with two or more questions the digits pick one and no longer change the screen.
+On a card with two or more questions the digits pick one and no longer change the screen. A key only chooses an answer. It goes out with `⌘↵` or Send.
 
 | Key | What it does |
 |---|---|
-| `1` `…` `9` | Pick a decision, on a card with two or more |
-| `D` | Stage approval |
-| `O` | Override with your own answer |
-| `H` | Defer and keep the ask open |
-| `⇧D` | Use every safe default |
+| `1` `…` `9` | Pick a question, on a card with two or more |
+| `D` | Choose the first answer, such as the default |
+| `O` | Write your own answer |
+| `H` | Choose Not now |
+| `⇧D` | Choose every safe default |
 | `⌘↵` | Send the answers |
 
 ## Reply
 
 | Key | What it does |
 |---|---|
-| `R` `/` | Put the caret in the reply |
+| `R` `/` | Write a reply |
 | `↵` | Send |
 | `⇧↵` | New line |
 | `↑` | Bring back your last reply |

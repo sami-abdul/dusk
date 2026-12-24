@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { T3UnderTest } from './t3-contract.js';
 
 /* What scripts/t3-check can get wrong without a T3: what it calls lost, an alert, a job. */
 
@@ -12,6 +13,7 @@ const load = (file: string) => import(new URL(`../../../scripts/${file}`, import
 const { Scene } = await load('t3-check/lib/scene.mjs');
 const { Watch } = await load('t3-check/lib/watch.mjs');
 const { JOBS, lines, setupOf, setups, STATUS, verdict } = await load('t3-check/lib/jobs.mjs');
+const { askable } = await load('t3-check/parts/contract.mjs');
 const { question } = await load('lib/github.mjs');
 
 /** A rig with one thread, "Paint the door" on Studio, that Dusk shows as `shown` says. */
@@ -234,6 +236,27 @@ describe('a run at GitHub', () => {
     expect(until('gh: Not Found (HTTP 404)', none, reset)).toBeUndefined();
   });
 
+  it.each([
+    ['its own branch', 'fix/the-door', [], 'fix/the-door'],
+    ['main, when that is as far', 'fix/the-door\nmain', [], 'main'],
+    ['main, when it is the newest of no branch', '', [], 'main'],
+    ['the branch that was named', 'fix/the-door', ['--with', 'fix/the-gate'], 'fix/the-gate'],
+  ])('checks a commit with the check of %s', (_whose, newestOf, more, branch) => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 't3-check-'));
+    fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh
+case "$*" in
+  *branches-where-head*) echo '${newestOf}' ;;
+  *workflows/t3.yml/runs*) printf 'HTTP/2.0 200 OK\\r\\n\\r\\n{"workflow_runs":[]}' ;;
+  'workflow run'*) echo "asked for: $*" >&2; exit 1 ;;
+  'repo view'*) echo northwind/shop ;;
+  *) echo ${'a'.repeat(40)} ;;
+esac
+`, { mode: 0o755 });
+    const { stderr } = spawnSync(process.execPath, [path.join(scripts, 't3-check/run.mjs'), 'some-commit', ...more], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin` } });
+    fs.rmSync(bin, { recursive: true });
+    expect(stderr).toContain(`asked for: workflow run t3.yml --ref ${branch} -f commit=${'a'.repeat(40)} `);
+  });
+
   it('refuses a commit that is no full name', () => {
     const plan = (COMMIT: string) => spawnSync(process.execPath, [path.join(scripts, 't3-check/plan.mjs')], { encoding: 'utf8', env: { COMMIT } });
     expect(plan('main; rm -rf .')).toMatchObject({ status: 2, stderr: expect.stringContaining('full 40 characters') });
@@ -246,6 +269,15 @@ describe('a run at GitHub', () => {
     const { stdout } = spawnSync(process.execPath, [path.join(scripts, 't3-check/plan.mjs')], { encoding: 'utf8', env: { COMMIT: 'a'.repeat(40), GITHUB_EVENT_NAME: 'schedule', PATH: `${bin}:/usr/bin:/bin` } });
     fs.rmSync(bin, { recursive: true });
     expect(stdout).toContain(said);
+  });
+});
+
+describe('the list of what Dusk relies on in T3', () => {
+  it('gets from the rig all that it asks for', async () => {
+    const asksFor: Record<keyof T3UnderTest, true> = { origin: true, code: true, threads: true, linked: true, script: true, answer: true,
+      set: true, goBack: true, secondPlan: true, opens: true, readRepositories: true, oldWork: true };
+    const rig = { t3Url: () => 'http://laptop', thread: async () => 't1', mark: async () => undefined };
+    expect(Object.keys(await askable({ rig, scene: { ids: { studio: 'studio' } } }).t3('laptop')).sort()).toEqual(Object.keys(asksFor).sort());
   });
 });
 

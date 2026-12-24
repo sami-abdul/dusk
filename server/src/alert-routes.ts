@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { BRAND } from '@dusk/shared/brand';
+import { pageAlertAnswerSchema } from '@dusk/shared/schemas';
 import type { Store } from './db.js';
 import { alertSettingsInForce, applyPersonZone, type OnboardingAwarePushService } from './onboarding/apply.js';
 import type { OnboardingStore } from './onboarding/store.js';
@@ -36,15 +38,18 @@ export function registerAlertRoutes(app: FastifyInstance, deps: AlertRouteDeps):
     return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
+  /** What an open page says to the `alert` event. It hears what to do once all of them answered. */
+  app.post('/api/alerts/page', (req) => push.openPages.answer(pageAlertAnswerSchema.parse(req.body)));
+
   /** Every open page asks this again whenever it is let in, so the answer holds no state. */
   app.post('/api/push/subscribe', async (req, reply) => {
     const body = browser
-      .extend({ keys: z.object({ p256dh: z.string().min(1), auth: z.string().min(1) }) })
+      .extend({ keys: z.object({ p256dh: z.string().min(1), auth: z.string().min(1) }), sound: z.boolean().optional() })
       .parse(req.body);
     if (!isValidPushEndpoint(body.endpoint)) {
-      return reply
-        .code(400)
-        .send({ error: 'Push subscription endpoint must be a standard HTTPS browser push service' });
+      // For whoever looks into it: the page only says that this browser cannot.
+      console.warn(`[push] a browser gets its alerts from ${new URL(body.endpoint).host}, which is not on the list`);
+      return reply.code(400).send({ error: `${BRAND.name} does not know the service that brings alerts to this browser.` });
     }
     const changed = store.savePushSubscription({
       endpoint: body.endpoint,
@@ -52,6 +57,7 @@ export function registerAlertRoutes(app: FastifyInstance, deps: AlertRouteDeps):
       auth: body.keys.auth,
       userAgent: req.headers['user-agent'] ?? null,
       letInAs: await letInAs(req),
+      sound: body.sound,
     });
     if (changed) sync.announce();
     return { ok: true };
@@ -65,6 +71,9 @@ export function registerAlertRoutes(app: FastifyInstance, deps: AlertRouteDeps):
 
   /** Whether the browser that asks is signed up. */
   app.post('/api/push/status', async (req) => push.browserStatus(browser.parse(req.body).endpoint));
+
+  /** A browser asks before it rings, since an alert can reach a computer that slept long after somebody dealt with the card. */
+  app.get('/api/push/may-ring', async (req) => ({ ring: push.mayRing(z.object({ card: z.string().max(500) }).parse(req.query).card) }));
 
   app.post('/api/push/test', async (req) => {
     const result = await push.sendTest(browser.partial().parse(req.body ?? {}).endpoint);

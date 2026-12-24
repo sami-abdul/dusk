@@ -23,6 +23,7 @@ import {
   writeDraftText,
 } from '@/lib/comms-typed';
 import { errorWords, excerptOf } from '@/lib/comms-words';
+import { copyText } from '@/lib/copy-text';
 import { clearScopedDraft, readScopedDraft, sha256Hex, simpleTextHash, writeScopedDraft } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { CopyHeld, copyAfter, copyDecision, useLaterCheck } from './useLaterCheck';
@@ -175,7 +176,7 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
           const decision = copyDecision(known);
           if (decision === 'ask') throw new CopyHeld(known);
           how = decision;
-          await navigator.clipboard.writeText(draft.text);
+          if (!(await copyText(draft.text))) throw new Error('The browser did not copy it');
         }
         setLaterAsk(null);
         setCopied(draft.text);

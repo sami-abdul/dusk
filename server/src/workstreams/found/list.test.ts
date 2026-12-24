@@ -1,10 +1,12 @@
-import { workstreamsAnswerSchema } from '@dusk/shared/schemas';
+import { BRAND } from '@dusk/shared/brand';
+import { foundWorkstreamDetailSchema, workstreamsAnswerSchema } from '@dusk/shared/schemas';
+import { NO_BUILDS } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { away, busy, machine, many, project, pull, reviews, row, scattered, source, thread } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
-import type { WorkFacts } from './facts.js';
+import type { BoardRow, WorkFacts } from './facts.js';
 import { pullsOf } from './seen.js';
 import { FoundWorkstreams, type FoundDependencies } from './service.js';
 import type { WorkSource } from './source.js';
@@ -86,10 +88,12 @@ describe('the list', () => {
     expect(found.answer().workstreams.map(({ name }) => name).slice(0, 2)).toEqual(['Billing', 'Website relaunch']);
     expect(found.answer().workstreams.at(-1)).toMatchObject({ name: 'Data cleanup', standing: 'quiet' });
     const { tasks, pullRequests } = found.detail(billing.id);
-    expect([tasks.map(({ issueKey, mine }) => [issueKey, mine]), pullRequests.map(({ number }) => number)]).toEqual([[['NW-31', true], ['NW-32', false]], [88]]);
+    expect(tasks.map(({ issueKey, mine }) => [issueKey, mine])).toEqual([['NW-31', true], ['NW-32', false]]);
+    expect(pullRequests.map(({ number, movedAt }) => [number, movedAt])).toEqual([[88, '2026-12-24T09:00:00.000Z']]);
     const [group] = found.answer().groups;
     const under = found.groupDetail(group.id);
-    expect([under.tasks.map(({ issueKey }) => issueKey), under.pullRequests.map(({ number }) => number)]).toEqual([['NW-37'], [90]]);
+    // No thread worked on that one, and GitHub's own list has no time.
+    expect([under.tasks.map(({ issueKey }) => issueKey), under.pullRequests.map(({ number, movedAt }) => [number, movedAt])]).toEqual([['NW-37'], [[90, null]]]);
   });
 
   it('keeps every ID, and the name that the person knows until it is said nowhere any more or they look again', async () => {
@@ -131,6 +135,22 @@ describe('the list', () => {
     const once = start(source(life));
     await look(once);
     expect(once.answer()).toMatchObject({ groups, workstreams });
+  });
+
+  it('takes the rows that an earlier version stored, which knew no progress and no builds', async () => {
+    const first = start(source(busy()));
+    const { workstreams } = await look(first);
+    const opened = workstreams.map(({ id }) => foundWorkstreamDetailSchema.strict().parse(first.detail(id)));
+    expect(opened.flatMap(({ tasks }) => tasks)).not.toEqual([]);
+    first.stop();
+    const { list } = store.db.prepare('SELECT list FROM work_list').get() as { list: string };
+    const earlier = JSON.stringify(JSON.parse(list, (key, value) => (['progress', 'stages'].includes(key) ? undefined : value)));
+    expect(earlier.length).toBeLessThan(list.length);
+    store.db.prepare('UPDATE work_list SET list = ?').run(earlier);
+    const again = start(source({}, { isRead: () => false }));
+    expect(workstreamsAnswerSchema.parse(again.answer()).workstreams).toEqual(workstreams);
+    expect(again.answer().workstreams[0]).toMatchObject({ progress: null, stages: NO_BUILDS });
+    for (const { id } of workstreams) foundWorkstreamDetailSchema.strict().parse(again.detail(id));
   });
 
   it.each([['a busy life', busy], ['a scattered one', scattered]] as const)('of %s is the same after a restart, whichever machine or tool is away', async (_name, make) => {
@@ -274,8 +294,7 @@ describe('the list', () => {
     isBroken = true;
     const { finding, workstreams: after } = await look(found);
     expect(after).toEqual(workstreams);
-    expect(finding).toMatchObject({ state: 'failed', by: 'rules', note: expect.stringMatching(/^Something went wrong .+ This is the list from before\. Try again in a moment\.$/) });
-    expect(finding.note).not.toContain('Private');
+    expect(finding).toMatchObject({ state: 'failed', by: 'rules', note: `Something went wrong while ${BRAND.name} sorted your work.` });
     expect(warn).toHaveBeenCalledTimes(1);
     // The list is the one from before after a restart too, and that look is long over.
     found.stop();
@@ -542,6 +561,40 @@ describe('what each machine and tool last said', () => {
     await vi.waitFor(() => expect(inStore('Product photos')).toBe(false));
   });
 
+  it('stands beside the part that a tool sent since the start, until that part is all that counts', async () => {
+    const life = busy();
+    const accounts = new Map([['plane', 'linked:1']]);
+    const first = start(source(life, { away: () => away({ accounts }) }));
+    await look(first);
+    first.stop();
+    const part = (...tasks: string[]) => [
+      ...life.board.filter(({ tracker }) => tracker !== 'plane'),
+      { ...row('plane:planeProjects', 'Shop', null, [['SHOP-1', 'Product photos'], ...tasks.map((key) => [key, `New one, ${key}`] as [string, string])]), unmatchedPrs: [pull('contoso/shop-web', 12, 'Gift cards')] },
+    ];
+    const from = source({ ...life, board: part('SHOP-2') }, { away: () => away({ accounts, tools: new Set(['plane']) }) });
+    const found = start(from);
+    const shop = () => { const { tasks, pullRequests } = called(found, 'Shop').counts; return [tasks, pullRequests]; };
+    const before = called(first, 'Shop').counts;
+    await look(found);
+    expect(names(found)).toEqual(names(first));
+    expect(shop()).toEqual([before.tasks + 1, before.pullRequests + 1]);
+    // Another part comes, and then a smaller one.
+    for (const tasks of [['SHOP-2', 'SHOP-3'], []]) {
+      from.now({ board: part(...tasks) });
+      await look(found);
+      expect(shop()).toEqual([before.tasks + 2, before.pullRequests + 1]);
+    }
+    found.stop();
+    const { seen } = store.db.prepare(`SELECT seen FROM work_seen WHERE source = 'board'`).get() as { seen: string };
+    const stored = JSON.parse(seen) as BoardRow[];
+    // Nothing of it is there twice.
+    expect(stored.map(({ id }) => id).sort()).toEqual(life.board.map(({ id }) => id).sort());
+    expect(stored.find(({ title }) => title === 'Shop')).toMatchObject({ issues: [{ issueKey: 'SHOP-1' }, { issueKey: 'SHOP-2' }, { issueKey: 'SHOP-3' }], unmatchedPrs: [{ number: 12 }] });
+    const later = start(source({ ...life, board: part() }, { away: () => away({ accounts }) }));
+    await look(later);
+    expect(called(later, 'Shop').counts.tasks).toBe(1);
+  });
+
   it('takes no pull request of another GitHub account back', async () => {
     const life = scattered();
     const first = start(source(life, { away: () => away({ accounts: new Map([['github', 'linked:1']]) }) }));
@@ -751,6 +804,42 @@ describe('when it looks', () => {
     found.noticed();
     await pass(3_700_000);
     expect([facts.mock.calls.length, vi.getTimerCount()]).toEqual([4, 0]);
+  });
+
+  it('says at once that a question was answered or came, and reads none of them once it has stopped', async () => {
+    const asks = [{ card: 'card-1', ref: 'Studio:billing', text: 'Which tax rate?' }, { card: 'card-2', ref: 'Attic:t1', text: 'Elsewhere' }];
+    const read = vi.fn(() => [...asks]);
+    const announce = vi.fn();
+    const found = start(source(busy(), { asks: read }), { announce });
+    found.start();
+    await pass(5_000);
+    expect(called(found, 'Billing')).toMatchObject({ standing: 'needs_you', asks: 1 });
+    announce.mockClear();
+    asks.shift();
+    found.noticed();
+    expect([announce.mock.calls.length, called(found, 'Billing').asks]).toEqual([1, 0]);
+    // Nobody hears of news that changes no question, or one that stands in no workstream, before the next look
+    found.noticed();
+    asks.length = 0;
+    found.noticed();
+    expect(announce).toHaveBeenCalledTimes(1);
+    found.stop();
+    read.mockClear();
+    found.noticed();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('announces right away when the sole initial question is answered before any earlier noticed()', async () => {
+    const asks = [{ card: 'card-1', ref: 'Studio:billing', text: 'Which tax rate?' }];
+    const announce = vi.fn();
+    const found = start(source(busy(), { asks: () => [...asks] }), { announce });
+    found.start();
+    await pass(5_000);
+    announce.mockClear();
+    asks.length = 0;
+    found.noticed();
+    expect([announce.mock.calls.length, called(found, 'Billing').asks]).toEqual([1, 0]);
+    found.stop();
   });
 
   it('looks when somebody opens the list, since nobody said what the machines sent while no window was open', async () => {

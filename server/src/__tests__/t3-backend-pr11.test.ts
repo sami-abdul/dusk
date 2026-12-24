@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { signInOf } from '@dusk/shared/t3-sign-ins';
 import {
   configureT3Thread, isValidT3Options, readT3Options, startT3Thread,
 } from '../actions/t3-dispatch.js';
@@ -12,6 +13,7 @@ import { collectFromT3, hashReplyText, inferCardKindAndPriority, markOperatorMes
 import {
   activeRuntimeRequestIds, collectT3RuntimeRequests, unmaskThreadLinksViaCli,
 } from '../collectors/t3-runtime-requests.js';
+import * as runtimeRequests from '../collectors/t3-runtime-requests.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp, isAuthFollowUp } from '../index.js';
@@ -353,7 +355,8 @@ describe('live thread state', () => {
     expect(collected.cards).toEqual([]);
     const runtime = await collectT3RuntimeRequests(config);
     expect(runtime.error).toBeNull();
-    expect(runtime.activeRuntimeRequestIds).toEqual(new Set(['request-reopened', 'request-equal']));
+    // In an agent's own thread T3 waits for a person too.
+    expect(runtime.activeRuntimeRequestIds).toEqual(new Set(['request-reopened', 'request-equal', 'request-auto']));
   });
 
   it('closes cached asks and snoozed requests on settlement, then honors reopening', async () => {
@@ -566,18 +569,17 @@ describe('POST /api/threads/:threadId/settle', () => {
 });
 
 describe('runtime requests', () => {
-  it('collects only active operator roots, applies both title policies and maps all three payloads', async () => {
+  it('collects only from active threads at the top, applies both title policies and maps all three payloads', async () => {
     thread('child', { parentThreadId: threadId });
     thread('fork', { lineage: { parentThreadId: threadId } });
-    thread('worker', { createdBy: 'agent' });
     thread('reserved', {}, 'Private');
     thread('regex', {}, 'Skip 42');
     thread('meta', {}, 'Meta');
-    for (const id of ['archived', 'deleted', 'thread:project:a', 'thread:subagent:a', 'thread:delegated-task:a']) thread(id);
+    for (const id of ['archived', 'deleted', 'thread:subagent:a', 'thread:delegated-task:a']) thread(id);
     projection.exec(`UPDATE orchestration_v2_projection_threads SET archived_at = 'earlier' WHERE thread_id = 'archived';
       UPDATE orchestration_v2_projection_threads SET deleted_at = 'earlier' WHERE thread_id = 'deleted';`);
-    for (const id of ['child', 'fork', 'worker', 'reserved', 'regex', 'meta', 'archived', 'deleted', 'missing',
-      'thread:project:a', 'thread:subagent:a', 'thread:delegated-task:a']) {
+    for (const id of ['child', 'fork', 'reserved', 'regex', 'meta', 'archived', 'deleted', 'missing',
+      'thread:subagent:a', 'thread:delegated-task:a']) {
       request('reject-' + id, 'secret_request', 'waiting', { url: masked }, id);
     }
     request('previous', 'secret_request', 'completed', {});
@@ -585,7 +587,7 @@ describe('runtime requests', () => {
     request('ordinary', 'tool_call', 'pending', {});
     request('first', 'secret_request', 'waiting', {
       reason: 'Enter ABCD-EFGH to sign in.', url: 'https://example.com/device', label: 'Sign in',
-      placeholder: 'Use the sign-in form', value: 'private-fixture', fields: [{ value: 'private-fixture' }],
+      placeholder: 'Use the sign-in form', value: 'private-fixture', fields: [{ name: 'token', label: 'Token', value: 'private-fixture' }],
     });
     request('second', 'user_input_request', 'pending', { questions: [
       { id: 'q1', question: 'Choose a color', header: 'Color', multiSelect: true,
@@ -603,10 +605,14 @@ describe('runtime requests', () => {
     const [first, second, third] = result.cards;
     expect(first).toMatchObject({
       kind: 'auth_grant', priority: 'urgent', workspace: 'a', title: 'Workspace A: Sign in',
-      summary: 'Sign in', body: 'Enter ABCD-EFGH to sign in.\n\nhttps://example.com/device',
-      metadata: { t3RuntimeRequest: { type: 'secret_request', turnItemId: 'first', label: 'Sign in',
-        reason: 'Enter ABCD-EFGH to sign in.', url: 'https://example.com/device', deviceCode: 'ABCD-EFGH',
-        placeholder: 'Use the sign-in form', status: 'waiting' } },
+      summary: 'Sign in', body: 'Sign in',
+      metadata: {
+        t3RuntimeRequest: { type: 'secret_request', turnItemId: 'first', label: 'Sign in', status: 'waiting' },
+        t3SignIn: { id: 'first', kind: 'secret', label: 'Sign in', words: {
+          reason: 'Enter ABCD-EFGH to sign in.', url: 'https://example.com/device', code: 'ABCD-EFGH',
+          fields: [{ name: 'token', label: 'Token', placeholder: null, isHidden: true, isOptional: false }], isWhole: true,
+        } },
+      },
     });
     expect(second).toMatchObject({
       kind: 'decision', priority: 'high', reversibleDefault: false,
@@ -679,15 +685,19 @@ describe('runtime requests', () => {
   }, 15000);
 
   it('keeps recovered links and codes out of storage, push candidates and archived snapshots', async () => {
-    request('login', 'secret_request', 'waiting', { label: 'Log in', reason: 'Use ABCD-EFGH', url: masked });
+    request('login', 'secret_request', 'waiting', { label: 'Log in', reason: `Use ABCD-EFGH at ${masked}.`, url: masked });
     show('Go to ' + publicUrl);
     const { store, sync } = await api();
     const first = await sync.syncNow(false);
-    expect(first.cards[0].body).toContain(publicUrl);
-    expect(first.cards[0].metadata.t3RuntimeRequest).toMatchObject({ url: publicUrl, deviceCode: 'ABCD-EFGH' });
+    expect(signInOf(first.cards[0])?.words).toMatchObject({ reason: `Use ABCD-EFGH at ${publicUrl}.`, url: publicUrl, code: 'ABCD-EFGH', isWhole: true });
     const saved = JSON.stringify(store.listCards());
     expect(saved).not.toContain(publicUrl);
     expect(saved).not.toContain('ABCD-EFGH');
+    // A busy computer had no time to read the requests, which says nothing about them.
+    vi.spyOn(runtimeRequests, 'collectT3RuntimeRequests').mockResolvedValueOnce({
+      cards: [], activeRuntimeRequestIds: new Set(), error: 'Out of time', late: true,
+    });
+    expect(signInOf((await sync.syncNow(false)).cards[0])?.words).toMatchObject({ url: publicUrl, code: 'ABCD-EFGH' });
     fs.writeFileSync(file('history-error'), '');
     const failed = await sync.syncNow(false);
     expect(failed.cards.find((card) => card.id === first.cards[0].id)?.status).toBe('open');
@@ -706,8 +716,10 @@ describe('public link recovery', () => {
     request('old', 'secret_request', 'waiting', { runId: 'run-a', url: masked });
     request('current', 'secret_request', 'waiting', { runId: 'run-b', url: masked });
     const requests = await collectT3RuntimeRequests(config);
-    expect(requests.cards.find((card) => card.fingerprint === 't3-request:old')?.body).toBe(publicUrl);
-    expect(requests.cards.find((card) => card.fingerprint === 't3-request:current')?.body).toBe(masked);
+    const words = (id: string) => signInOf(requests.cards.find((card) => card.fingerprint === 't3-request:' + id)!)?.words;
+    expect(words('old')).toMatchObject({ url: publicUrl, isWhole: true });
+    // Parts of this link are missing, so it would lead nowhere.
+    expect(words('current')).toMatchObject({ url: null, isWhole: false });
     thread(threadId, {}, 'Private');
     expect(await unmaskThreadLinksViaCli(config, threadId, masked)).toBe(masked);
     expect(calls()).toHaveLength(1);
@@ -769,8 +781,8 @@ describe('public link recovery', () => {
     expect(await unmaskThreadLinksViaCli(config, '--help', masked)).toBe(masked);
     expect(await unmaskThreadLinksViaCli(config, threadId, '[masked:high-entropy]')).toBe('[masked:high-entropy]');
     expect(calls()).toHaveLength(0);
-    for (const overrides of [{ threadId: 'different' }, { archived: true }, { createdBy: 'agent' },
-      { parentThreadId: 'parent' }, { title: 'Private' }, { title: 'Meta' }]) {
+    for (const overrides of [{ threadId: 'different' }, { archived: true }, { parentThreadId: 'parent' },
+      { title: 'Private' }, { title: 'Meta' }]) {
       show(publicUrl, overrides);
       expect(await unmaskThreadLinksViaCli(config, threadId, masked)).toBe(masked);
     }
@@ -969,7 +981,7 @@ describe('follow-up chat replies', () => {
     });
     expect((await decide('default')).statusCode).toBe(400);
     const deferred = (await decide('hold')).json();
-    expect(deferred).toMatchObject({ allResolved: false, dispatchedMessage: '[Re: Start the count]\n\nDefer for now. Do not act on this yet.' });
+    expect(deferred).toMatchObject({ allResolved: false, dispatchedMessage: '[Re: Start the count]\n\nNot now. Do not act on this yet.' });
     expect(store.getCardById(card.id)?.status).toBe('open');
     const approved = (await decide('approve')).json();
     expect(approved).toMatchObject({ allResolved: true, dispatchedMessage: '[Re: Start the count]\n\nApproved. Please proceed.' });
@@ -1030,10 +1042,10 @@ describe('follow-up chat replies', () => {
       allResolved: false, dispatchedMessage: 'I approve the plan. Wait for me to complete this step.',
     });
     expect((await decide('defer')).json()).toMatchObject({
-      allResolved: false, dispatchedMessage: 'Defer for now. Do not act on this yet.',
+      allResolved: false, dispatchedMessage: 'Not now. Do not act on this yet.',
     });
     expect(store.getCardById(card.id)?.status).toBe('open');
-    expect((await decide('done')).json()).toMatchObject({ allResolved: true, dispatchedMessage: 'Completed.' });
+    expect((await decide('done')).json()).toMatchObject({ allResolved: true, dispatchedMessage: 'I did it.' });
     expect(store.getCardById(card.id)?.status).toBe('done');
   });
 

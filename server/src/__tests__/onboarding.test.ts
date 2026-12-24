@@ -30,7 +30,6 @@ import { rankPlans, T3_NO_ANSWER } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
 import { parseProviderLimits, type T3ProviderLimits } from '../t3-host/provider-limits.js';
-import { PushService } from '../services/push.js';
 import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 
 const NOW = new Date('2026-12-20T10:00:00.000Z');
@@ -457,7 +456,7 @@ describe('committed preferences in the running inbox', () => {
     ).toEqual({ provider: 'slot', model: 'small-model', effort: 'low' });
   });
 
-  it('gates Tier-1 pushes on the committed alert toggles only', async () => {
+  it('gates Tier-1 pushes on the committed alert toggles only', () => {
     const prefs = defaultOnboardingPreferences();
     expect(alertAllows(prefs.alerts, 'decision')).toBe(true);
     const muted = { ...prefs.alerts, humanBlockingAsks: false, urgentFailures: false };
@@ -471,18 +470,17 @@ describe('committed preferences in the running inbox', () => {
     const store = new Store(':memory:');
     const config = testConfig({ quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null } });
     let committed: ReturnType<typeof defaultOnboardingPreferences> | null = null;
-    const push = new OnboardingAwarePushService(store, config, null, { still: () => true, recheck: async () => {} }, { committedPreferences: () => committed });
-    const base = vi.spyOn(PushService.prototype, 'notifyForCard').mockResolvedValue(true);
+    class Push extends OnboardingAwarePushService {
+      override allows(card: InboxCard) { return super.allows(card); }
+    }
+    const push = new Push(store, config, null, { still: () => true, recheck: async () => {} }, { committedPreferences: () => committed });
     const card = { kind: 'decision' } as InboxCard;
 
-    expect(await push.notifyForCard(card, NOW)).toBe(true);
-
+    expect(push.allows(card)).toBe(true);
     committed = { ...prefs, alerts: muted };
-    expect(await push.notifyForCard(card, NOW)).toBe(false);
-    expect(base).toHaveBeenCalledTimes(1);
-
+    expect(push.allows(card)).toBe(false);
     committed = prefs;
-    expect(await push.notifyForCard(card, NOW)).toBe(true);
+    expect(push.allows(card)).toBe(true);
     store.close();
   });
 });
@@ -704,8 +702,8 @@ describe('onboarding scan preview', () => {
       getCatalog: async () => [],
       runSql: async <T>(query: string) => {
         seen.push(query);
-        if (query.includes('GROUP BY bucket')) return { rows: [] as T[], error: null };
         if (query.includes('orchestration_v2_projection_messages')) return { rows: [] as T[], error: 'no such table' };
+        if (query.includes('GROUP BY bucket')) return { rows: [{ bucket: 'active', n: 1 }] as T[], error: null };
         return { rows: [{ thread_id: 'a', title: 'A' }] as T[], error: null };
       },
     });
@@ -980,7 +978,7 @@ describe('onboarding scan preview', () => {
     });
     const others = (preview: Awaited<ReturnType<typeof scanner.preview>>) =>
       preview.machines.filter((m) => !m.thisDevice).map(({ name, threads, state }) => ({ name, threads, state }));
-    // Nothing more comes by itself, so the import step is not told to wait for it.
+    // Nothing more comes by itself, so setup is not told to wait for it.
     const alone = await scanner.preview();
     expect(alone).toMatchObject({ source: 'live', t3Connected: reads, totals: { userThreads: 0 }, notes: [] });
     expect(alone.connecting).toBeUndefined();
@@ -1423,7 +1421,7 @@ describe('onboarding API', () => {
     expect((await inject('GET', '/api/snapshot')).json().pushStatus.settings.quietHours).toMatchObject({ enabled: true, start: '22:00', end: '07:00' });
   });
 
-  it('previews the import read-only, with a sample when T3 is absent', async () => {
+  it('reads what T3 has without a change, with a sample when T3 is absent', async () => {
     server = await start();
     const changes = () => (server!.store.db.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
     const version = (await inject('GET', '/api/onboarding/state')).json().state.version;

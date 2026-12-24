@@ -2,6 +2,7 @@
   "name": "@dusk/shared",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "sideEffects": false,
   "exports": {
@@ -37,6 +38,10 @@
       "types": "./dist/comms-people.d.ts",
       "default": "./dist/comms-people.js"
     },
+    "./drafts": {
+      "types": "./dist/drafts.d.ts",
+      "default": "./dist/drafts.js"
+    },
     "./sorting": {
       "types": "./dist/sorting.d.ts",
       "default": "./dist/sorting.js"
@@ -57,6 +62,10 @@
       "types": "./dist/long-text.d.ts",
       "default": "./dist/long-text.js"
     },
+    "./markdown-limits": {
+      "types": "./dist/markdown-limits.d.ts",
+      "default": "./dist/markdown-limits.js"
+    },
     "./restart": {
       "types": "./dist/restart.d.ts",
       "default": "./dist/restart.js"
@@ -64,6 +73,10 @@
     "./t3-asks": {
       "types": "./dist/t3-asks.d.ts",
       "default": "./dist/t3-asks.js"
+    },
+    "./t3-sign-ins": {
+      "types": "./dist/t3-sign-ins.d.ts",
+      "default": "./dist/t3-sign-ins.js"
     },
     "./whatsapp": {
       "types": "./dist/whatsapp.d.ts",
@@ -84,6 +97,14 @@
     "./about": {
       "types": "./dist/about.d.ts",
       "default": "./dist/about.js"
+    },
+    "./markdown": {
+      "types": "./dist/markdown.d.ts",
+      "default": "./dist/markdown.js"
+    },
+    "./when-needed": {
+      "types": "./dist/when-needed.d.ts",
+      "default": "./dist/when-needed.js"
     }
   },
   "scripts": {
@@ -94,6 +115,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "mdast-util-from-markdown": "^2.0.2",
+    "mdast-util-gfm": "^3.1.0",
+    "micromark-extension-gfm": "^3.0.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {

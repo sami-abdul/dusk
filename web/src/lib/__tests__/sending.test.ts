@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LATER_ACTIVITY_CODE } from '@dusk/shared';
 import type { Outgoing } from '@/lib/outgoing';
 import type { DashboardSnapshot } from '@/lib/types';
 
@@ -8,7 +9,7 @@ vi.mock('@/lib/cardToast', () => ({
   cardToast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 
-interface Request { cardId: string; to: string; clientRequestId: string; message?: string; markDone?: boolean; confirmNotDelivered?: boolean }
+interface Request { cardId: string; to: string; clientRequestId: string; message?: string; markDone?: boolean; confirmNotDelivered?: boolean; sendAnyway?: string }
 type Answer = Response | 'silence' | 'broken';
 
 const listeners = new Map<string, Set<(event: unknown) => void>>();
@@ -253,7 +254,7 @@ describe('a message from the Inbox', () => {
       await pass();
     }
     expect(page.toast.success.mock.calls.map(([, more]) => more?.description)).toEqual([
-      'This card stays open.', '1 item is still open on this card.', '2 items are still open on this card.',
+      'This card stays open.', '1 question is still open on this card.', '2 questions are still open on this card.',
     ]);
   });
 
@@ -303,6 +304,58 @@ describe('a message from the Inbox', () => {
     await pass();
     expect(requests.slice(2)).toMatchObject([{ clientRequestId: id, confirmNotDelivered: true }]);
     expect(page.outgoing()).toEqual([]);
+  });
+
+  it('counts that look for one try, until T3 may have it again', async () => {
+    const unsure = () => refused('Check the thread first.', 409, { mayHaveArrived: true });
+    const notNow = () => refused('T3 is not running.', 503, { repeat: true });
+    answers = [unsure, notNow, () => 'silence', unsure];
+    const page = await openWindow();
+    const id = write(page, 'Red');
+    await pass();
+    page.sendAgain(id);
+    await pass(67_000);
+    expect(requests.map(({ confirmNotDelivered }) => confirmNotDelivered)).toEqual([undefined, true, true, undefined]);
+    expect(page.outgoing()).toMatchObject([{ stopped: true, mayHaveArrived: true }]);
+    // The same when nobody heard what became of the try, because its window went away.
+    answers = [() => 'silence', unsure];
+    page.sendAgain(id);
+    await pass();
+    vi.stubGlobal('navigator', { onLine: true, locks: lockManager() });
+    listeners.clear();
+    await openWindow();
+    await pass(250);
+    expect(requests.slice(4).map(({ confirmNotDelivered }) => confirmNotDelivered)).toEqual([true, undefined]);
+  });
+
+  it('about a draft that something came after waits for the person, and then names what they saw', async () => {
+    const asks = (messageId: string) => () => refused('Something happened in this thread after this draft. Nothing was sent to T3.', 409, {
+      code: LATER_ACTIVITY_CODE, laterActivity: { reason: 'user', messageId, excerpt: 'Any news?', at: null },
+    });
+    answers = [asks('t3-later'), away, asks('t3-latest')];
+    const page = await openWindow();
+    const id = write(page, 'Shorter, please');
+    await pass(60_000);
+    expect(page.outgoing()).toMatchObject([{ stopped: true, mayHaveArrived: false, later: { messageId: 't3-later', excerpt: 'Any news?' } }]);
+    page.sendAgain(id);
+    // A try that goes out by itself says the same, and something newer has to be seen too.
+    await pass(2_000);
+    expect(requests.map(({ sendAnyway }) => sendAnyway)).toEqual([undefined, 't3-later', 't3-later']);
+    expect(page.outgoing()).toMatchObject([{ stopped: true, later: { messageId: 't3-latest' } }]);
+    page.sendAgain(id);
+    await pass();
+    expect([requests.length, requests.at(-1)!.sendAnyway, page.outgoing()]).toEqual([4, 't3-latest', []]);
+    expect(new Set(requests.map(({ clientRequestId }) => clientRequestId)).size).toBe(1);
+  });
+
+  it('keeps what the person saw after the draft when it stops for something else', async () => {
+    answers = [() => refused('Not now.')];
+    const page = await openWindow();
+    const id = write(page, 'Shorter, please', { knows: 't3-later' });
+    await pass();
+    page.sendAgain(id);
+    await pass();
+    expect([requests.map(({ sendAnyway }) => sendAnyway), page.outgoing()]).toEqual([['t3-later', 't3-later'], []]);
   });
 
   it('cannot be taken back in the middle of a try', async () => {

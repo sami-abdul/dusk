@@ -4,7 +4,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { useCardReply, type CardReplyState } from '@/components/composer/useCardReply';
-import type { MessageQueueState } from '@/components/composer/useMessageQueue';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { cardToast } from '../cardToast';
 import { CHUNK_RELOAD_STORAGE_KEY, installChunkPreloadRecovery } from '../chunk-recovery';
@@ -42,12 +41,16 @@ describe('early boot recovery', () => {
     const message = (id: string) => html.match(new RegExp(`<template id="${id}">([^]*?)</template>`))![1];
     const button = { onclick: () => {} };
     let shown = '';
-    const root = {
+    const words = {
       replaceChildren: (text: string) => { shown = text; },
       querySelector: () => (shown.includes('<button') ? button : null),
     };
+    let marked = true;
+    const root = { set innerHTML(next: string) { marked = next.includes('<div id="boot-words" role="status"></div>'); } };
     const document = {
-      getElementById: (key: string) => key === 'root' ? root : { content: { cloneNode: () => message(key) } },
+      readyState: 'interactive',
+      getElementById: (key: string) =>
+        key === 'boot-words' ? (marked ? words : null) : key === 'root' ? root : { content: { cloneNode: () => message(key) } },
       removeEventListener: vi.fn(),
     };
     const events = new Map<string, (event: unknown) => void>();
@@ -58,19 +61,39 @@ describe('early boot recovery', () => {
       setTimeout, clearTimeout, location: { reload },
     };
     runInNewContext(script, { document, window });
-    return { window, events, shown: () => shown, button, reload };
+    return { html, window, events, shown: () => shown, button, reload, root };
   }
 
-  it.each(['entry', 'vendor', 'late entry', 'start'])('shows a working reload button on %s failure', (reason) => {
+  it('has the mark and a place for its words before anything else has arrived', () => {
+    const { html } = boot();
+    expect(html).toMatch(/<div id="root">\s*<main id="boot">\s*%LOGO%\s*<div id="boot-words" role="status"><\/div>/);
+  });
+
+  it.each(['entry', 'vendor', 'looks', 'late entry', 'start'])('shows a working reload button on %s failure', (reason) => {
     const { window, events, shown, button, reload } = boot();
     if (reason === 'late entry') vi.runAllTimers();
-    const target = { vendor: { tagName: 'LINK', rel: 'modulepreload' }, start: window }[reason] ?? { tagName: 'SCRIPT' };
+    const target = { vendor: { tagName: 'LINK', rel: 'modulepreload' }, looks: { tagName: 'LINK', rel: 'stylesheet' }, start: window }[reason] ?? { tagName: 'SCRIPT' };
     events.get('error')!({ target });
     vi.runAllTimers();
-    expect(shown()).toContain('role="status"');
     expect(shown()).toContain('could not load');
     button.onclick();
     expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('says so in place of an empty page when the program had taken the mark away', () => {
+    const { window, events, shown, button, reload, root } = boot();
+    root.innerHTML = '';
+    events.get('error')!({ target: window });
+    expect(shown()).toContain('could not load');
+    button.onclick();
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('marks a stylesheet that got lost, for the program', () => {
+    const { events } = boot();
+    const looks = { tagName: 'LINK', rel: 'stylesheet', lost: false };
+    events.get('error')!({ target: looks });
+    expect(looks.lost).toBe(true);
   });
 
   it('says after eight seconds that it is still loading, not that it failed', () => {
@@ -110,7 +133,7 @@ describe('unsent composer work', () => {
     } else {
       const file = new File(['example'], 'review.txt');
       setStagedCardAttachments('other', {
-        askMessageId: 'ask', lane: kind === 'lane' ? 'max' : null, files: kind === 'lane' ? [] : [file],
+        ask: 'ask/words', lane: kind === 'lane' ? 'max' : null, files: kind === 'lane' ? [] : [file],
         uploads: kind === 'upload' ? { [fileKey(file)]: { status: 'uploading' } } : {},
       });
     }
@@ -131,11 +154,11 @@ describe('unsent composer work', () => {
     expect(hasUnsentComposerInput()).toBe(true);
   });
 
-  it('recovers the lane and reminders without paths, then blocks text until explicit removal', async () => {
+  it('recovers the lane and reminders without paths, then blocks text until explicit removal', () => {
     const storage = installStorage();
     const files = ['ready.txt', 'pending.csv', 'failed.md'].map((name) => new File(['sample'], name));
     setStagedCardAttachments('draft', {
-      askMessageId: 'ask', lane: 'max', files, uploads: {
+      ask: 'ask/words', lane: 'max', files, uploads: {
         [fileKey(files[0])]: { status: 'ready', path: 'private-path' },
         [fileKey(files[1])]: { status: 'uploading' },
         [fileKey(files[2])]: { status: 'error', message: 'private-detail' },
@@ -147,16 +170,16 @@ describe('unsent composer work', () => {
     clearAllScopedDrafts();
     for (const [key, value] of persisted) storage.set(key, value);
     expect(hasUnsentComposerInput()).toBe(true);
-    expect(getStagedCardAttachments('other', 'ask')).toBeNull();
+    expect(getStagedCardAttachments('other')).toBeNull();
 
     const card = {
       id: 'draft', threadId: 'thread', askMessageId: 'ask', kind: 'decision', status: 'open', items: [], metadata: {},
     } as unknown as InboxCard;
-    const enqueue = vi.fn();
+    const send = vi.fn();
     let reply!: CardReplyState;
     function Composer() {
       const decision = useDecisionDraft(card);
-      reply = useCardReply({ card, decision, onSnapshot: vi.fn(), queue: { enqueue } as unknown as MessageQueueState, lanes: true });
+      reply = useCardReply({ card, decision, send, lanes: true });
       return null;
     }
     vi.spyOn(cardToast, 'warning').mockReturnValue('warning');
@@ -169,24 +192,25 @@ describe('unsent composer work', () => {
     ]);
     expect(remainingReminders(reply.missingFiles, [files[1]])).toEqual([reply.missingFiles[0], reply.missingFiles[2]]);
     expect(remainingReminders(reply.missingFiles, files)).toEqual([]);
-    expect(await reply.submit()).toBe(false);
-    expect(enqueue).not.toHaveBeenCalled();
+    expect(reply.submit()).toBe(false);
+    expect(send).not.toHaveBeenCalled();
     reply.dismissMissingFiles();
     renderToStaticMarkup(<Composer />);
-    expect(await reply.submit()).toBe(true);
-    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ lane: 'max', text: 'Review' }));
-    expect(getStagedCardAttachments('draft', 'new-ask')).toBeNull();
+    expect(reply.submit()).toBe(true);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ lane: 'max', text: 'Review' }));
+    expect(getStagedCardAttachments('draft')).toBeNull();
     expect(storage.has('ci.staged.draft')).toBe(false);
   });
 
-  it('accepts upload completion across navigation but ignores a late upload from a replaced ask', () => {
+  it('takes an upload that ends while another card is open or the ask is a newer one, but none of a file that was taken out', () => {
     installStorage();
     const file = new File(['report'], 'report.txt');
-    setStagedCardAttachments('one', { askMessageId: 'old', files: [file], uploads: {}, lane: 'max' });
-    updateStagedUpload('one', 'old', file, { status: 'ready', path: 'example' });
-    expect(getStagedCardAttachments('one', 'old')?.uploads[fileKey(file)].status).toBe('ready');
-    setStagedCardAttachments('one', { askMessageId: 'new', files: [], uploads: {}, lane: 'min' });
-    updateStagedUpload('one', 'old', file, { status: 'error', message: 'Lost connection' });
-    expect(getStagedCardAttachments('one', 'new')).toMatchObject({ lane: 'min', uploads: {}, files: [] });
+    const upload = () => getStagedCardAttachments('one')?.uploads[fileKey(file)];
+    setStagedCardAttachments('one', { ask: 'old', files: [file], uploads: { [fileKey(file)]: { status: 'uploading' } }, lane: 'max' });
+    updateStagedUpload('one', file, { status: 'ready', path: 'example' });
+    expect(upload()?.status).toBe('ready');
+    setStagedCardAttachments('one', { ask: 'new', files: [], uploads: {}, lane: 'min' });
+    updateStagedUpload('one', file, { status: 'error', message: 'Lost connection' });
+    expect(getStagedCardAttachments('one')).toMatchObject({ lane: 'min', uploads: {}, files: [] });
   });
 });

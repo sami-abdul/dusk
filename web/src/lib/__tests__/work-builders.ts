@@ -1,4 +1,7 @@
-import type { FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace, WorkstreamsAnswer } from '@/lib/types';
+import { NO_BUILDS } from '@dusk/shared';
+import type {
+  DashboardSnapshot, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, InboxCard, ReviewPill, WorkGroup, WorkPlace, WorkstreamsAnswer,
+} from '@/lib/types';
 
 /** Made-up workstreams for the tests of the Workstreams page. */
 
@@ -9,22 +12,23 @@ const LABELS: Partial<Record<ReviewPill['kind'], string>> = { review_by_you: 'PR
 export const pill = (kind: ReviewPill['kind'], label = LABELS[kind] ?? kind): ReviewPill => ({ kind, label });
 export const waitsOn = (...people: string[]) => pill('blocked_on_reviewer', `PR open · Code review blocked on ${people.join(', ')}`);
 
-export const pull = (number: number, title: string, pills: ReviewPill[] = [pill('open')], repository = 'northwind/shop-web'): TrackerPullRequest => ({
-  repository, number, title, url: `https://example.com/${repository}/pull/${number}`, reviewers: [], pills,
+export const pull = (number: number, title: string, pills: ReviewPill[] = [pill('open')], repository = 'northwind/shop-web'): FoundPullRequest => ({
+  repository, number, title, url: `https://example.com/${repository}/pull/${number}`, reviewers: [], pills, movedAt: null,
 });
 export const task = (issueKey: string, title: string, more: Partial<FoundTask> = {}): FoundTask => ({
   id: issueKey.toLowerCase(), issueKey, title, url: `https://example.com/${issueKey}`, stateName: 'To do', stateGroup: 'unstarted', stateColor: null,
-  priority: 'normal', assigneeName: null, labels: [], updatedAt: ago(5), dueDate: null, pullRequests: [], mine: false, ...more,
+  priority: 'normal', assigneeName: null, labels: [], updatedAt: ago(5), dueDate: null, pullRequests: [], mine: false,
+  module: null, parent: null, createdAt: null, startedAt: null, doneAt: null, ...more,
 });
 export const place = (id: string, name: string, more: Partial<WorkPlace> = {}): WorkPlace => ({
   id, kind: 'repository', name, url: `https://example.com/${id}`, part: null, shared: false, ...more,
 });
 export const row = (id: string, groupId: string, more: Partial<FoundWorkstream> = {}): FoundWorkstream => ({
   id, groupId, name: id, namedBy: 'plan', about: null, context: null, backSince: null, pinned: false, standing: 'moving', status: 'It goes on.', next: null,
-  waitsOn: [], asks: 0, askCards: [], counts: { threads: 1, tasks: 0, pullRequests: 0 }, places: [place(`${id}-place`, `northwind/${id}`)], movedAt: ago(1), ...more,
+  waitsOn: [], asks: 0, askCards: [], counts: { threads: 1, tasks: 0, pullRequests: 0 }, progress: null, stages: NO_BUILDS, places: [place(`${id}-place`, `northwind/${id}`)], movedAt: ago(1), ...more,
 });
 export const detailOf = (of: FoundWorkstream, more: Partial<FoundWorkstreamDetail> = {}): FoundWorkstreamDetail => ({
-  ...of, waits: [], tasks: [], pullRequests: [], ...more,
+  ...of, waits: [], tasks: [], pullRequests: [], modules: [], builds: [], older: null, ...more,
 });
 export const group = (id: string, name = id, more: Partial<WorkGroup> = {}): WorkGroup => ({ id, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, ...more });
 export const answer = (groups: WorkGroup[], workstreams: FoundWorkstream[], more: Partial<WorkstreamsAnswer> = {}): WorkstreamsAnswer => ({
@@ -32,3 +36,17 @@ export const answer = (groups: WorkGroup[], workstreams: FoundWorkstream[], more
   finding: { state: 'done', by: 'plan', plan: 'Studio Max', reason: null, note: null, foundAt: ago(1), missing: [] },
   tools: { configured: ['github', 'linear'], syncedAt: ago(0.05), unavailable: [] }, ...more,
 });
+
+/** A question of an agent that waits on the person. */
+export const question = (id: string, words: string, more: Partial<InboxCard> = {}): InboxCard => ({
+  id, fingerprint: id, kind: 'decision', workspace: 'north', groupId: 'north', priority: 'normal', basePriority: 'normal', score: 50, status: 'open',
+  title: `${id}: ${words}`, summary: words, body: words, recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: `ask-${id}`, reversibleDefault: false,
+  items: [{ ask: words, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }], threadId: `thread-${id}`, threadTitle: `Thread ${id}`, threadLink: null, sourceRef: `t3:${id}`,
+  sender: null, channel: 'T3 Thread', buriedTurns: 0, askCreatedAt: ago(1), snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {}, updatedAt: ago(1), ...more,
+});
+export const snapshotOf = (cards: readonly InboxCard[]) => ({
+  syncedAt: ago(0), workspaces: [], counts: {}, pushStatus: {}, voiceStatus: { available: false, model: 'none' }, cards, workstreams: [], projects: [], comms: [], health: [], subscriptions: [],
+  trackers: [], rules: [], recentAudit: [],
+}) as unknown as DashboardSnapshot;
+/** What a card in the panel takes from the app. */
+export const fromApp = (cards: readonly InboxCard[]) => ({ snapshot: snapshotOf(cards), onSnapshot() {}, onOpenHealth() {}, keysEnabled: true });

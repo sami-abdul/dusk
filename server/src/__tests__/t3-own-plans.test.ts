@@ -112,6 +112,15 @@ const off = { enabled: false, installed: false, status: 'disabled', auth: { stat
 const signedOut = { status: 'error', auth: { status: 'unauthenticated' }, usageLimits: undefined, models: [] };
 
 describe('the plans T3 has by itself', () => {
+  it('have the names that T3 gives their models, also where its files know none', async () => {
+    settings({ providerInstances: { codex: { driver: 'codex' } }, defaultModelSelection: { instanceId: 'codex', model: 'gpt-5.6-mini' } });
+    const nameOf = async (...t3: object[]) => {
+      const { providers } = await new ProviderCatalogService(config(), null, undefined, undefined, () => t3Says(...t3)).getCatalog(noSubscriptions);
+      return providers.find(({ providerInstanceId }) => providerInstanceId === 'codex')?.models.find(({ id }) => id === 'gpt-5.6-mini')?.label;
+    };
+    expect([await nameOf(), await nameOf(codex)]).toEqual(['gpt-5.6-mini', 'GPT-5.6 Mini']);
+  });
+
   it('are listed with the name, models and room T3 reports, without the models T3 folds away', () => {
     const [first, second, ...more] = plans(codex, claude);
     expect(more).toEqual([]);

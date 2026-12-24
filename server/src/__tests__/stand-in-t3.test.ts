@@ -32,6 +32,7 @@ async function underTest(): Promise<T3UnderTest> {
       t3.state.plans = [...t3.state.plans, { ...catalog, instanceId }];
       return { instanceId, model: catalog.models[0].slug };
     },
+    opens: async (by) => t3.open('Count the chairs', [{ say: 'Twelve.' }], by === 'agent' ? row.id : undefined),
     readRepositories: async () => { t3.readRepositories(); },
     oldWork: async () => {
       const settledAt = (minute: number) => new Date(Date.parse(date) + minute * 60_000).toISOString();

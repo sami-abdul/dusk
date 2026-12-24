@@ -39,11 +39,11 @@ function planOf(settings: AutomationSettingsState): MaintenanceModelConfig | nul
 }
 
 /**
- * What to say when no card shows the plan the person picked before, or null when one does. A list with
- * notes did not come from T3 just now, so it proves nothing against that plan, its model or its effort.
+ * What to say when no card shows the plan the person picked before, or null when one does, or when there is no T3 to
+ * have it. A list with notes did not come from T3 just now, so it proves nothing against that plan, its model or its effort.
  */
 function missingText(offer: PlanOffer, inUse: MaintenanceModelConfig | null): string | null {
-  if (!inUse) return null;
+  if (!inUse || offer.kind === 'no_t3') return null;
   const left = leftOutRow(offer, inUse.providerInstanceId);
   if (left) return `Tidying cannot use ${left.displayName}, the plan you picked. The reason is below.`;
   if (offer.kind === 'unread') return 'Tidying stays on the plan you picked before.';
@@ -71,7 +71,6 @@ export function TidyingPlanSection({
   settings,
   saving,
   saved,
-  focus = false,
   onSave,
   onReload,
 }: {
@@ -79,8 +78,6 @@ export function TidyingPlanSection({
   saving: boolean;
   /** Said for a moment once a change is saved. */
   saved?: string;
-  /** Bring the cards into view once they are read, as the Needs You card asks. */
-  focus?: boolean;
   onSave: (change: PlanChange) => void;
   /** Reads the settings again: another window, or another T3 profile, may have another plan. */
   onReload: () => void;
@@ -122,6 +119,14 @@ export function TidyingPlanSection({
   }, [read, settings.profile]);
   useEffect(() => () => { newestRead.current += 1; }, []);
   useAgainWhenBack(failed, () => void read(false));
+  // Whoever has no T3 yet sets it up in another window, and comes back to this one.
+  const noT3 = Boolean(plans?.noT3);
+  useEffect(() => {
+    if (!noT3 || typeof window === 'undefined') return;
+    const again = () => void read(true);
+    window.addEventListener('focus', again);
+    return () => window.removeEventListener('focus', again);
+  }, [noT3, read]);
   // A plan picked in another window may be newer in T3 than this list, which then says nothing about it.
   useEffect(() => {
     const now = planOf(settings);
@@ -136,15 +141,7 @@ export function TidyingPlanSection({
     if (pick && samePlan(pick, inUse)) setPick(null);
   });
 
-  const focused = useRef(false);
-  const settled = plans !== null || failed;
-  useEffect(() => {
-    if (!focus || focused.current || !settled) return;
-    focused.current = true;
-    section.current?.scrollIntoView?.({ block: 'start' });
-  }, [focus, settled]);
-
-  const offer = settled ? planOffer(plans, failed) : null;
+  const offer = plans || failed ? planOffer(plans, failed) : null;
   const list = offer?.kind === 'plans' ? { ...offer.plans, inUse } : null;
   // A pick that the newest list no longer offers is none, so the plan in use shows as picked again.
   const shown = planOnScreen(list, pick) ? pick : inUse;
@@ -188,7 +185,7 @@ export function TidyingPlanSection({
   };
 
   return (
-    <div ref={section} className="scroll-mt-4 px-5 py-4" data-tidying-plan aria-busy={reading}>
+    <div ref={section} className="px-5 py-4" data-tidying-plan aria-busy={reading}>
       <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-[13px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
           <Sparkles className="size-3.5 text-[var(--brand-ink)]" aria-hidden />

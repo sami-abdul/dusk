@@ -1,0 +1,166 @@
+import { describe, expect, it } from 'vitest';
+import { classifyDefaultAction, evaluateT3ThreadAsks, isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
+import { validateAndComposeDecisions, type DecisionSelectionInput } from '../services/decisions.js';
+import type { InboxCard, NeedsOperatorItem } from '../types.js';
+
+// A Dusk on another computer reads the same thread and has no record of what this one sent. There the words alone
+// say whether a question is answered, so whoever changes them here has to know that they are still understood.
+
+const item = (ask: string): NeedsOperatorItem => ({ ask, defaultAction: 'Use two retries', hasDefault: true, reversible: true, deadlinePkt: null });
+const sent = (kind: InboxCard['kind'], asks: string[], decisions: DecisionSelectionInput[]): string => {
+  const card = { id: 'card', kind, askMessageId: 'ask', items: asks.map(item), metadata: {} } as unknown as InboxCard;
+  const composed = validateAndComposeDecisions(card, { expectedAskMessageId: 'ask', decisions }, '');
+  if (!composed.ok) throw new Error(composed.error);
+  return composed.message;
+};
+
+it('takes the default of a question that the agent changed only with all that the person saw of it', () => {
+  const card = {
+    id: 'card', kind: 'decision', askMessageId: 'ask', items: [{ ...item('How many retries?'), context: 'The registry is slow.' }], metadata: { changedItemIndices: [0] },
+  } as unknown as InboxCard;
+  const saw = { expectedDefaultAction: 'Use two retries', expectedAsk: 'How many retries?', expectedPriorAnsweredAt: null };
+  const answer = (more: Partial<DecisionSelectionInput>) =>
+    validateAndComposeDecisions(card, { expectedAskMessageId: 'ask', decisions: [{ index: 0, choice: 'default', ...saw, ...more }] }, '');
+  expect(answer({ expectedContext: 'The registry is slow.' })).toMatchObject({ ok: true, message: 'Go with your default: Use two retries' });
+  for (const stale of [{}, { expectedContext: '' }]) {
+    expect(answer(stale)).toEqual({ ok: false, status: 409, error: 'Question 1 changed meanwhile. Look at it again before you send.' });
+  }
+});
+
+describe('the words of an answer, read in the thread by another Dusk', () => {
+  it('"Not now" leaves the question open', () => {
+    const one = sent('decision', ['How many retries?'], [{ index: 0, choice: 'hold' }]);
+    expect(one).toBe('Not now. Do not act on this yet.');
+    const several = sent('decision', ['How many retries?', 'Which region?'], [{ index: 1, choice: 'hold' }]);
+    expect(several).toBe('2. Not now. Do not act on this yet.');
+    for (const words of [one, several]) {
+      expect(isGeneralFollowUp(words)).toBe(true);
+      expect(isAuthFollowUp(words)).toBe(true);
+      expect(isExplicitAuthCompletion(words)).toBe(false);
+    }
+  });
+
+  it('"Done" closes a single step, and one step of several leaves the others open', () => {
+    const one = sent('auth_grant', ['Sign in to the registry'], [{ index: 0, choice: 'done' }]);
+    expect(one).toBe('I did it.');
+    expect(isExplicitAuthCompletion(one)).toBe(true);
+    const steps = [
+      'File the winter grant tonight for 25 December, 09:00 PKT: https://grants.example/apply',
+      'Press Generate at https://ideas.example/draft and tell me if the ideas are any good.',
+      'By 31 December: take one letter through the studio, and get me the staff login.',
+    ];
+    const card = { id: 'card', kind: 'auth_grant', askMessageId: 'ask', items: steps.map(item), metadata: {} } as unknown as InboxCard;
+    const first = validateAndComposeDecisions(card, { expectedAskMessageId: 'ask', decisions: [{ index: 0, choice: 'done' }] }, '');
+    expect(first).toMatchObject({ ok: true, message: '1. Done.', allResolved: false });
+    const all = validateAndComposeDecisions(card, { expectedAskMessageId: 'ask', decisions: [0, 1, 2].map((index) => ({ index, choice: 'done' })) }, '');
+    expect(all).toMatchObject({ ok: true, message: '1. Done.\n2. Done.\n3. Done.', allResolved: true });
+    const half = sent('auth_grant', steps.slice(0, 2), [{ index: 0, choice: 'done' }, { index: 1, choice: 'hold' }]);
+    for (const words of ['1. Done.', half]) expect(isExplicitAuthCompletion(words)).toBe(false);
+  });
+
+  it('"Done" says the word that the agent asked for, and another Dusk takes it as done', () => {
+    const ask = 'file the grant request, then reply "approved" here once it shows under Active access';
+    const press = (asks: string[], kind: InboxCard['kind'] = 'auth_grant') => sent(kind, asks, [{ index: 0, choice: 'done' }]);
+    // As the page shows them beside Send (web, logic.test.ts).
+    expect([
+      press([ask]), press([ask, 'Sign in to the registry']), press(['file the request above and reply "filed" here before 09:05 on Tuesday. Pat also has to approve it'], 'decision'),
+      press(['save the bypass on the settings page and say "done".']), press(['save the bypass on the settings page and say "done".', 'Which region?'], 'decision'),
+      press(['merge #12'], 'decision'), press(['merge #12', 'Which region?'], 'decision'), press(['merge #12, then reply "merged" or "not yet"'], 'decision'),
+    ]).toEqual(['Done: "approved"', '1. Done: "approved"', 'Done: "filed"', 'Done.', '1. Done.', 'I did it.', '1. Done.', 'I did it.']);
+    for (const words of ['Done: "approved"', 'Done: “filed today”.', 'done: "in"']) {
+      expect([isExplicitAuthCompletion(words), isGeneralFollowUp(words)], words).toEqual([true, false]);
+    }
+    // One of several steps leaves the others open, and so do words that say it is not done.
+    for (const words of ['1. Done: "approved"', 'Not done: "approved" is not there yet']) expect(isExplicitAuthCompletion(words), words).toBe(false);
+
+    const open = (text: string, ...replies: string[]) => evaluateT3ThreadAsks({
+      threadId: 'th-word', threadTitle: 'Shop', dispatches: new Map(),
+      messages: [text, ...replies].map((words, i) => ({
+        message_id: `m-${i}`, role: i === 0 ? 'assistant' as const : 'user' as const, created_by: i === 0 ? null : 'user',
+        created_at: `2026-12-20T10:0${i}:00.000Z`, text: words,
+      })),
+    }).unresolvedAsks.length;
+    const steps = `NEEDS YOU\nNeeds operator: ${ask}\nDefault: n/a\n\nNeeds operator: Sign in to the billing portal\nDefault: n/a`;
+    expect([open(steps), open(steps, '1. Done: "approved"'), open(steps, '1. Done: "approved"', '2. Done.'), open(steps, '1. Done: "approved"\n2. Done.')])
+      .toEqual([1, 1, 0, 0]);
+    const one = 'NEEDS YOU\nNeeds operator: file the request above and reply "filed" here before 09:05 on Tuesday\nDefault: n/a';
+    expect([open(one), open(one, 'Done: "filed"')]).toEqual([1, 0]);
+  });
+
+  it('an answer is one, also when it sounds like a wait or a question', () => {
+    const asks = ['How many retries?', 'Which region?'];
+    const answers = [
+      sent('decision', asks.slice(0, 1), [{ index: 0, choice: 'default' }]),
+      sent('decision', asks, [{ index: 0, choice: 'default' }, { index: 1, choice: 'override', overrideText: 'eu-west' }]),
+      sent('decision', asks, [{ index: 1, choice: 'override', overrideText: 'Keep it for now' }]),
+    ];
+    expect(answers).toEqual([
+      'Go with your default: Use two retries', '1. Default: Use two retries\n2. Answer: eu-west', '2. Answer: Keep it for now',
+    ]);
+    for (const words of answers) expect(isGeneralFollowUp(words)).toBe(false);
+  });
+
+  it('keeps a card open on another Dusk when one item is answered and another says Not now, also under [Re: ...]', () => {
+    const mixed = '1. Default: Use two retries\n2. Not now. Do not act on this yet.';
+    expect(isGeneralFollowUp(mixed)).toBe(true);
+    const messages = [
+      {
+        message_id: 'a-1', role: 'assistant' as const, created_by: null, created_at: '2026-12-20T10:00:00.000Z',
+        text: 'NEEDS YOU\nNeeds operator: 1. Retry count? 2. Region?\nDefault: 1. Use two retries 2. Wait',
+      },
+      {
+        message_id: 'a-2', role: 'assistant' as const, created_by: null, created_at: '2026-12-20T10:01:00.000Z',
+        text: 'NEEDS YOU\nNeeds operator: Pick the banner colour?\nDefault: Blue',
+      },
+      {
+        message_id: 'u-1', role: 'user' as const, created_by: 'user', created_at: '2026-12-20T10:02:00.000Z',
+        text: `[Re: Retry count?]\n\n${mixed}`,
+      },
+    ];
+    const evaled = evaluateT3ThreadAsks({ threadId: 'th-1', threadTitle: 'Shop', messages, dispatches: new Map() });
+    expect(evaled.unresolvedAsks.map((a) => a.messageId)).toContain('a-1');
+  });
+
+  it('closes a multi-step sign-in card on another Dusk only once every step is marked Done', () => {
+    const base = {
+      message_id: 'a-1', role: 'assistant' as const, created_by: null, created_at: '2026-12-20T10:00:00.000Z',
+      text: 'NEEDS YOU\nNeeds operator: Sign in to the registry\nDefault: n/a\n\nNeeds operator: Sign in to the billing portal\nDefault: n/a',
+    };
+    const runWith = (...replies: string[]) =>
+      evaluateT3ThreadAsks({
+        threadId: 'th-auth',
+        threadTitle: 'Auth',
+        messages: [
+          base,
+          ...replies.map((text, idx) => ({
+            message_id: `u-${idx + 1}`,
+            role: 'user' as const,
+            created_by: 'user',
+            created_at: `2026-12-20T10:0${idx + 1}:00.000Z`,
+            text,
+          })),
+        ],
+        dispatches: new Map(),
+      }).unresolvedAsks.length;
+    expect(runWith()).toBe(1);
+    expect(runWith('1. Done.')).toBe(1);
+    expect(runWith('1. Done.\n2. Not now. Do not act on this yet.')).toBe(1);
+    expect(runWith('1. Done.\n2. Done.')).toBe(0);
+    expect(runWith('1. Done.', '2. Done.')).toBe(0);
+  });
+
+  it('judges "Use option A / Pick A / Select A" by the named option text and asks once more when absent', () => {
+    const ask = 'Option A: delete the production database. Option B: keep the current layout.';
+    for (const def of ['Use option A', 'Use option A at 22:00', 'Pick Option A', 'Pick Option A at 22:00', 'Select A', 'Option A']) {
+      expect(classifyDefaultAction(def, ask).reversible, def).toBe(false);
+    }
+    for (const def of ['Use option B at 22:00', 'Pick Option B at 22:00', 'Select B', 'Option B']) {
+      expect(classifyDefaultAction(def, ask).reversible, def).toBe(true);
+    }
+    for (const def of ['Use option A at 22:00', 'Select A', 'Option A']) {
+      expect(classifyDefaultAction(def, 'Which option should I run?').reversible, def).toBe(false);
+    }
+    expect(classifyDefaultAction('Pick 1', '1. Delete the production database\n2. Keep it').reversible).toBe(false);
+    expect(classifyDefaultAction('Pick 2', '1. Delete the production database\n2. Keep it').reversible).toBe(true);
+  });
+});

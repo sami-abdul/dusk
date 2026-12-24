@@ -1,4 +1,4 @@
-import type { MachineConnection, SetupMap, SetupMapMachine } from '@dusk/shared';
+import type { MachineConnection, SetupMap, SetupMapMachine, T3InstallState } from '@dusk/shared';
 import {
   defaultOnboardingPreferences,
   type MaintenanceModelCandidate,
@@ -6,6 +6,11 @@ import {
   type OnboardingStateDto,
   type ScanPreviewResult,
 } from '../onboarding-types';
+
+/** What the server says of alerts, with this many browsers that get them. */
+export const pushStatus = (subscriptionCount = 0) => ({
+  enabled: true, subscriptionCount, vapidPublicKey: 'BPk-7_x9', quietHoursPkt: { start: 0, end: 0 },
+});
 
 const low = { value: 'low', label: 'Low' };
 const medium = { value: 'medium', label: 'Medium' };
@@ -111,5 +116,5 @@ export function linkedMachine(label: string, connection: Partial<MachineConnecti
 }
 
 /** `GET /api/environments/setup-map`: this device connected and nothing else, unless told otherwise. */
-export const setupMap = (machines: SetupMapMachine[] = [machine()], looking = false, tailscale = true): SetupMap =>
-  ({ machines, scannedAt: null, looking, tailscale });
+export const setupMap = (machines: SetupMapMachine[] = [machine()], looking = false, tailscale = true, t3: T3InstallState = 'ready'): SetupMap =>
+  ({ machines, scannedAt: null, looking, tailscale, t3 });

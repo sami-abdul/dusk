@@ -6,9 +6,13 @@ import { CommandPalette } from '@/components/CommandPalette';
 import { healthEntries } from '@/components/health/health-words';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { clearDraft, EMPTY_FORM, forgetPendingStart, send, writeDraft } from '@/components/new-thread/starts';
+import { answer, group, place, row } from '@/lib/__tests__/work-builders';
 import { cardOfThread, cardText } from '@/lib/card-search';
+import { readFoundWorkstreams } from '@/lib/found-workstreams-api';
 import { pr11Api } from '@/lib/pr11-api';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
+
+vi.mock('@/lib/found-workstreams-api');
 
 const site = { id: 'p-site', title: 'Northwind site', workspace: 'work', defaultProvider: null, defaultModel: null };
 const nothing = () => {};
@@ -29,12 +33,14 @@ const typeWords = (value: string) => act(async () => {
 });
 
 const onSelectCard = vi.fn();
+const onOpenSettings = vi.fn();
+const onSelectWork = vi.fn();
 const card = (id: string, status: InboxCard['status'], more: Partial<InboxCard> = {}) => ({
   id, status, workspace: 'work', kind: 'decision', title: id, summary: id, body: '', items: [], metadata: {}, priority: 'normal', dueAt: null,
   sender: null, threadId: null, threadTitle: null, askMessageId: null, updatedAt: '2026-12-24T09:00:00.000Z', ...more,
 }) as unknown as InboxCard;
 
-async function open(projects: DashboardSnapshot['projects'], threads: string[] = [], more: Partial<DashboardSnapshot> = {}) {
+async function open(projects: DashboardSnapshot['projects'], threads: string[] = [], more: Partial<DashboardSnapshot> = {}, dark = false) {
   const snapshot = {
     workspaces: [{ id: 'work', label: 'Work' }],
     workstreams: threads.map((title) => ({ id: title, title, workspace: 'work' })),
@@ -44,15 +50,18 @@ async function open(projects: DashboardSnapshot['projects'], threads: string[] =
     const [open, change] = useState(true);
     setOpen = change;
     tree = CommandPalette({
-      open, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard, onSelectComms: nothing,
-      onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing,
+      open, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard, onSelectWork, onSelectComms: nothing,
+      onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing, onOpenSettings, onShowShortcuts: nothing, dark, onToggleTheme: nothing,
     });
     return null;
   }
   await act(async () => root.render(<Harness />));
 }
 
+const foundWork = vi.mocked(readFoundWorkstreams);
+
 beforeEach(() => {
+  foundWork.mockReset().mockResolvedValue(answer([], []));
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('window', {
     HTMLIFrameElement: class {}, removeEventListener: nothing, addEventListener: (_: string, run: typeof press) => { press = run; },
@@ -125,20 +134,29 @@ describe('the command palette', () => {
     ['check everything', 'act_sync'],
     ['sync', 'act_sync'],
     ['refresh now', 'act_sync'],
-    ['automation cleanup', 'act_settings'],
-    ['automation & cleanup', 'act_settings'],
-    ['reconcile', 'act_settings'],
-    ['priority & noise rules', 'act_settings'],
+    ['needs you', 'screen:inbox'],
+    ['inbox', 'screen:inbox'],
+    ['issues', 'screen:workstreams'],
+    ['comms', 'screen:comms'],
+    ['health', 'screen:health'],
     ['settings', 'act_settings'],
-    ['alerts', 'act_settings'],
-    ['quiet hours', 'act_settings'],
-    ['phone', 'act_settings'],
-    ['sign out', 'act_settings'],
-    ['workspaces', 'act_settings'],
-    ['tidying plan', 'act_settings'],
-    ['issues', 'nav_workstreams'],
-    ['connectors', 'act_settings'],
-    ['machines', 'act_settings'],
+    ['alerts', 'settings:alerts'],
+    ['quiet hours', 'settings:alerts'],
+    ['phone', 'settings:signed-in'],
+    ['sign out', 'settings:signed-in'],
+    ['groups', 'settings:groups'],
+    ['workspaces', 'settings:groups'],
+    ['tidying plan', 'settings:tidying'],
+    ['automation & cleanup', 'settings:tidying'],
+    ['reconcile', 'settings:tidying'],
+    ['priority & noise rules', 'settings:rules'],
+    ['dictation', 'settings:voice'],
+    ['machines', 'settings:connections'],
+    ['connectors', 'settings:connectors'],
+    ['setup', 'settings:setup'],
+    ['about', 'settings:about'],
+    ['dark mode', 'act_theme'],
+    ['shortcuts', 'act_shortcuts'],
   ])('finds a command by "%s"', async (words, id) => {
     await open([site]);
     await typeWords(words);
@@ -148,7 +166,7 @@ describe('the command palette', () => {
   // Enter takes the first line.
   it.each([
     ['thread', ['act_new_workstream', 'Repair the threads']],
-    ['connectors', ['act_settings', 'Check the connectors']],
+    ['connectors', ['settings:connectors', 'Check the connectors']],
     ['open recent', ['act_history', 'Close or open recent tabs']],
     ['recent', ['Close or open recent tabs', 'act_history']],
   ])('puts a command that only mentions "%s" below what the words stand for', async (words, ids) => {
@@ -173,7 +191,34 @@ describe('the command palette', () => {
   it('describes Workstreams without a tool that only some computers have', async () => {
     await open([]);
     await typeWords('issues');
-    expect(shown().nav_workstreams.sublabel).toBe('Browse issues from your trackers and pull request reviews');
+    expect(shown()['screen:workstreams'].sublabel).toBe('What you work on, where it stands and what comes next');
+  });
+
+  it('finds a workstream by its name, its context or its repository, with its group beside it, and opens it', async () => {
+    foundWork.mockResolvedValue(answer([group('north', 'Northwind'), group('lumen', 'Lumen'), group('old', 'Old', { hidden: true })], [
+      row('own', 'north', { name: 'Security', status: 'One review waits for you.' }), row('other', 'lumen', { name: 'Security', status: null }),
+      row('shop', 'north', { name: 'Online shop', context: 'Theo knows the tax rules.', places: [place('p1', 'northwind/security-headers')] }),
+      row('hidden', 'old', { name: 'Security of old' }),
+    ]));
+    await open([], ['Repair the shop']);
+    // All of them would leave no room for the threads
+    expect(Object.values(shown()).map(({ group: kind }) => kind)).toEqual(['Action', 'Action', 'Screen', 'Thread']);
+    await typeWords('security');
+    const lines = () => Object.values(shown()).map(({ id, group: kind, sublabel }) => [id, kind, sublabel]);
+    expect(lines()).toEqual([
+      ['own', 'Workstream', 'Northwind · One review waits for you.'], ['other', 'Workstream', 'Lumen · Nothing is open.'], ['shop', 'Workstream', 'Northwind · northwind/security-headers'],
+    ]);
+    await typeWords('tax rules');
+    expect(lines()).toEqual([['shop', 'Workstream', 'Northwind · Theo knows the tax rules.']]);
+    shown().shop.onSelect();
+    expect(onSelectWork).toHaveBeenLastCalledWith('shop');
+  });
+
+  it('finds everything else also when the workstreams cannot be read', async () => {
+    foundWork.mockRejectedValue(new TypeError('Failed to fetch'));
+    await open([], ['Repair the shop']);
+    await typeWords('shop');
+    expect(Object.keys(shown())).toEqual(['Repair the shop']);
   });
 
   it('finds snoozed and closed cards once words are typed, says where they are, and opens them', async () => {
@@ -181,7 +226,7 @@ describe('the command palette', () => {
       card('Round the tax up?', 'open'), card('Pay the tax bill', 'snoozed'), card('Tax rounding', 'done'), card('Old tax note', 'hidden'),
     ];
     await open([], [], { cards });
-    expect(Object.values(shown()).map(({ group }) => group)).toEqual(['Action', 'Action', 'Navigation', 'Needs you']);
+    expect(Object.values(shown()).map(({ group }) => group)).toEqual(['Action', 'Action', 'Screen', 'Needs you']);
     await typeWords('tax');
     expect(Object.values(shown()).map(({ label, group }) => [label, group])).toEqual([
       ['Round the tax up?', 'Needs you'], ['Pay the tax bill', 'Later'], ['Tax rounding', 'Closed'], ['Old tax note', 'Closed'],
@@ -230,7 +275,7 @@ describe('the command palette', () => {
     };
     await open([], [], { workstreams: [thread, { ...thread, id: 'away', stale: true }] as unknown as DashboardSnapshot['workstreams'] });
     await typeWords('tax');
-    expect([shown().w.sublabel, shown().away.sublabel]).toEqual(['Studio · Waiting on others · 2h ago', 'Studio · Out of date · 2h ago']);
+    expect([shown().w.sublabel, shown().away.sublabel]).toEqual(['Studio · Waiting on others · 2h ago', 'Studio · Out of reach · 2h ago']);
   });
 
   it('names what needs a look as Health does at its top, and nothing else of Health', async () => {
@@ -241,6 +286,92 @@ describe('the command palette', () => {
     const [entry] = healthEntries(getActionableHealthSummary({ health, subscriptions: [] } as unknown as DashboardSnapshot));
     expect(Object.values(shown()).filter(({ group }) => group === 'Health').map(({ label, sublabel }) => [label, sublabel])).toEqual([[entry.title, entry.line]]);
     expect(entry.line).not.toContain('500');
+  });
+
+  it('opens Settings at the part whose words were typed', async () => {
+    await open([]);
+    await typeWords('quiet hours');
+    shown()['settings:alerts'].onSelect();
+    expect(onOpenSettings).toHaveBeenLastCalledWith('alerts');
+  });
+
+  it('finds a machine and a tool by name, below what is about them, and opens the row of the tool', async () => {
+    const studio = { id: 'env-studio', name: 'Studio', state: 'connected', route: 'lan', reason: null, silent: false, thisDevice: false, lastSuccessAt: null };
+    const t3 = { state: 'connected', otherProfile: false, machines: [studio] } as unknown as DashboardSnapshot['t3'];
+    const cards = [card('Restart the build', 'open', { body: 'On Studio, from GitHub' })];
+    await open([], [], { t3, cards });
+    await typeWords('studio');
+    expect(Object.values(shown()).map(({ label, group, sublabel }) => [label, group, sublabel]).slice(1))
+      .toEqual([['Studio', 'Machine', 'Connected · Settings, Connections']]);
+    await typeWords('github');
+    expect(Object.keys(shown())).toEqual(['Restart the build', 'settings:tool:github']);
+    shown()['settings:tool:github'].onSelect();
+    expect(onOpenSettings).toHaveBeenLastCalledWith('connectors', 'github');
+  });
+
+  it('tells what is wrong with a machine from the way to its place, so that the keyboard reaches both', async () => {
+    const studio = { id: 'env-studio', name: 'Studio', state: 'refused', route: 'lan', reason: null, silent: false, thisDevice: false, lastSuccessAt: null };
+    const t3 = { state: 'connected', otherProfile: false, machines: [studio] } as unknown as DashboardSnapshot['t3'];
+    await open([], [], { t3 });
+    await typeWords('studio');
+    const lines = inside(tree).flatMap(({ item }) => (item ? [[item.group, item.id]] : []));
+    expect(lines.map(([group]) => group)).toEqual(['Health', 'Machine']);
+    expect(new Set(lines.map(([, id]) => id)).size).toBe(2);
+  });
+
+  it('puts a place or an action before the cards only when the typed words begin its name', async () => {
+    const first = async (words: string) => {
+      await typeWords(words);
+      return Object.values(shown())[0];
+    };
+    const saying = (words: string[]) => open([site], [], { cards: words.map((word) => card(`We ${word} it`, 'open')) });
+    const everyday = [
+      'update', 'version', 'push', 'pair', 'status', 'checks', 'usage', 'plan', 'schedule', 'accounts', 'show', 'hide', 'people', 'mail', 'issues',
+      'machines', 'hours', 'keys', 'mode', 'create', 'in', 'pr',
+    ];
+    await saying(everyday);
+    for (const word of everyday) expect([word, (await first(word)).group]).toEqual([word, 'Needs you']);
+    // They still find it, below the cards.
+    await typeWords('update');
+    expect(Object.keys(shown())).toEqual(['We update it', 'settings:about']);
+
+    const named = {
+      inbox: 'screen:inbox', messages: 'screen:comms', health: 'screen:health', alerts: 'settings:alerts', notifications: 'settings:alerts',
+      'quiet hours': 'settings:alerts', devices: 'settings:signed-in', automation: 'settings:tidying', dictation: 'settings:voice', tour: 'settings:setup',
+      'dark mode': 'act_theme', shortcuts: 'act_shortcuts', sync: 'act_sync', history: 'act_history', new: 'act_new_workstream',
+      'priority & noise rules': 'settings:rules',
+    };
+    await saying(Object.keys(named));
+    for (const [word, place] of Object.entries(named)) expect([word, (await first(word)).id]).toEqual([word, place]);
+  });
+
+  it('puts the switch of the colours first for the mode that it brings, not for the one that is on', async () => {
+    const cards = [card('Try the dark mode', 'open'), card('Try the light mode', 'open')];
+    for (const dark of [false, true]) {
+      await open([], [], { cards }, dark);
+      await typeWords('light mode');
+      expect(Object.keys(shown())).toEqual(dark ? ['act_theme', 'Try the light mode'] : ['Try the light mode', 'act_theme']);
+      await typeWords('dark mode');
+      expect(Object.keys(shown())).toEqual(dark ? ['Try the dark mode', 'act_theme'] : ['act_theme', 'Try the dark mode']);
+    }
+  });
+
+  it('finds a command by one letter only when its name begins with it', async () => {
+    await open([], ['Save the drafts']);
+    await typeWords('s');
+    expect(Object.keys(shown())).toEqual(['act_settings', 'settings:voice', 'act_theme', 'Save the drafts', 'settings:tool:slack']);
+  });
+
+  it('says how many hits it leaves out', async () => {
+    const leftOut = () => inside(tree).filter(({ role }) => role === 'status').map(({ children }) => Children.toArray(children).join(''));
+    await open([], [], { cards: Array.from({ length: 40 }, (_, i) => card(`Invoice ${i}`, 'open')) });
+    // It is there from the start, or a screen reader would miss its first words.
+    expect(leftOut()).toEqual(['']);
+    await typeWords('invoice');
+    expect(Object.keys(shown())).toHaveLength(14);
+    expect(leftOut()).toEqual(['26 more. Add a word to narrow it down.']);
+    await typeWords('invoice 39');
+    expect(leftOut()).toEqual(['']);
   });
 
   it('opens the first hit with Enter, but not with the Enter that ends a word in an input method', async () => {
@@ -274,10 +405,13 @@ describe('what a card is found by', () => {
     const at = (day: number) => `2026-12-${day}T09:00:00.000Z`;
     const of = (id: string, status: InboxCard['status'], day: number, change: Partial<InboxCard> = {}) => card(id, status, { threadId: 't', updatedAt: at(day), ...change });
     // The old one has changed since it was closed.
-    const cards = [of('old', 'done', 21, { resolvedAt: at(10) }), of('newest', 'hidden', 20), of('later', 'snoozed', 11), of('waits', 'open', 12), card('other', 'open', { threadId: 'x' })];
+    const cards = [of('old', 'done', 21, { resolvedAt: at(10) }), of('newest', 'hidden', 20, { resolvedAt: at(20) }),
+      // A rule hid it as it came in, and another rule has written to it since.
+      of('ruled', 'hidden', 22, { askCreatedAt: at(12) }),
+      of('later', 'snoozed', 11, { snoozedUntil: at(27) }), of('sooner', 'snoozed', 10, { snoozedUntil: at(26) }), of('waits', 'open', 12), card('other', 'open', { threadId: 'x' })];
     const first = (...ids: string[]) => cardOfThread(cards.filter(({ id }) => ids.includes(id)), 't')?.id;
-    expect([first('old', 'newest', 'later', 'waits', 'other'), first('old', 'newest', 'later'), first('old', 'newest'), first('other')])
-      .toEqual(['waits', 'later', 'newest', undefined]);
+    expect([first('old', 'newest', 'later', 'waits', 'other'), first('old', 'newest', 'later'), first('later', 'sooner'), first('old', 'newest', 'ruled'), first('other')])
+      .toEqual(['waits', 'later', 'sooner', 'newest', undefined]);
   });
 
   it('leads from a thread to the card that waits at the top of the list, not to the first of the server or the one that changed last', () => {

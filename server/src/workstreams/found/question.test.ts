@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { dataOf, workspace } from '../../__tests__/made-up-plan.js';
-import { facts, machine, project, pull, reviews, row, thread } from '../../__tests__/made-up-work.js';
+import { dataOf } from '../../__tests__/made-up-plan.js';
+import { facts, machine, project, pull, reviews, row, thread, workspace } from '../../__tests__/made-up-work.js';
 import { MARKS_AS_NUMBERS } from '../../services/automation-llm.js';
 import { gather, type WorkFacts } from './facts.js';
 import { asking, QUESTION_CHARS, type Asked } from './question.js';
@@ -33,14 +33,14 @@ describe('what a plan is asked', () => {
       groups: [{ id: 'G1', name: 'Work', fixed: true }, { id: 'G2', name: 'Personal', fixed: true }],
       list: [
         {
-          id: 'W1', name: 'Northwind patient app', group: 'G1', threads: { T1: 'Northwind: Patient app' }, projects: { P1: 'Patient app' }, repositories: { P2: 'patient-app' },
+          id: 'W1', name: 'Northwind patient app', group: 'G1', threads: { T1: 'Northwind: Patient app' }, projects: { P1: 'Patient app (Linear, in Northwind)' }, repositories: { P2: 'patient-app' },
           open: { tasks: 1, pulls: 1, agents: 1 }, tasks: ['Import records'], pulls: ['Correct the footer'],
         },
         { id: 'W2', name: 'Lisbon trip', group: 'G2', threads: { T2: 'Lisbon trip' }, folders: { P3: 'Personal' }, open: { tasks: 0, pulls: 0, agents: 0 } },
-        { id: 'W3', name: 'Billing', group: 'G1', projects: { P4: 'Billing' }, open: { tasks: 1, pulls: 0, agents: 0 }, tasks: ['Retry failed invoices'] },
+        { id: 'W3', name: 'Billing', group: 'G1', projects: { P4: 'Billing (Linear, in Northwind)' }, open: { tasks: 1, pulls: 0, agents: 0 }, tasks: ['Retry failed invoices'] },
       ],
     });
-    expect(text).not.toMatch(/danareyes|dana reyes|studio mac|thread-|github|https?:|linear|NW-/i);
+    expect(text).not.toMatch(/danareyes|dana reyes|studio mac|thread-|github|https?:|linear(?!, )|NW-/i);
   });
 
   it('tells how to read the marks that go out as numbers, and has none of them in its own words', () => {
@@ -87,9 +87,9 @@ describe('a group that the person hid', () => {
   });
 
   it('goes out in no row of another group whose agents were there too', () => {
-    expect(ask(given).row('Reports')).toMatchObject({ workedIn: ['platform', 'shop-web'], pulls: ['Read the orders of the shop'] });
+    expect(ask(given).row('Reports')).toMatchObject({ workedIn: ['northwind/platform', 'contoso/shop-web'], pulls: ['Read the orders of the shop'] });
     const { text, sent, row } = ask(given, { hidden: new Set(['found:contoso']) });
-    expect(row('Reports')).toMatchObject({ threads: { T1: 'Northwind: Reports' }, workedIn: ['platform'], open: { pulls: 1, agents: 1 } });
+    expect(row('Reports')).toMatchObject({ threads: { T1: 'Northwind: Reports' }, workedIn: ['northwind/platform'], open: { pulls: 1, agents: 1 } });
     expect(sent.list.map(({ name }) => name)).toEqual(['Reports', 'Billing']);
     expect(text.slice(text.lastIndexOf('\n'))).not.toMatch(/shop|contoso|newsletter/i);
   });
@@ -134,7 +134,7 @@ describe('what stands for a row', () => {
     expect(rows.size).toBe(4);
     expect(row('Harbour')).toMatchObject({ agents: ['Tide table', 'Berths', 'Fees'], open: { pulls: 1, agents: 3 } });
     expect(row('Ledger')).toMatchObject({ agents: ['Adversarial review of the import'], open: { pulls: 1, agents: 1 } });
-    expect(row('Atlas')).toMatchObject({ repositories: { P4: 'atlas' }, open: { pulls: 1, agents: 1 } });
+    expect(row('Atlas')).toMatchObject({ repositories: { P4: 'northwind/atlas' }, open: { pulls: 1, agents: 1 } });
     expect(row('Atlas')).not.toHaveProperty('agents');
   });
 });

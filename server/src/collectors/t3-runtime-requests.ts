@@ -1,13 +1,16 @@
 import { computeQuestionsHash, normalizeRuntimeQuestions, type RuntimeQuestion } from '@dusk/shared/decisions';
 import { readQuestions } from '@dusk/shared/t3-asks';
+import { signInLine, type CardSignIn } from '@dusk/shared/t3-sign-ins';
 import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
-import { withoutLongRuns } from '../long-texts.js';
+import { lineOf, withoutLongRuns } from '../long-texts.js';
 import { NOT_PENDING } from '../t3-host/asks.js';
-import { headline, howItEnded, keep, questionOf, told, UNREAD_QUESTION, type KeptQuestion } from '../t3-host/questions.js';
+import { headline, howItEnded, keep, questionOf, signInEnd, told, UNREAD_QUESTION, type KeptQuestion } from '../t3-host/questions.js';
+import { withoutCodes } from '../t3-host/sign-ins.js';
+import { signInItem, type SignIn } from '../t3-host/types.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
-import { buildSqlExclusionClauses, cardDeadline, itemDeadline, listedThreadSql, runT3Sql, SETTLED_THREAD_SQL, withT3KeptReads } from './t3.js';
+import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL, TOP_THREAD_SQL, withT3KeptReads } from './t3.js';
 import { eligibleThread, restoreThreadLinks, safeRequestUrl } from './t3-sign-in-links.js';
 
 export { unmaskThreadLinksViaCli } from './t3-sign-in-links.js';
@@ -30,31 +33,33 @@ interface RuntimeRow {
   reason: string | null;
   url: string | null;
   placeholder: string | null;
+  fields_json: string | null;
   prompt: string | null;
   request_kind: string | null;
   questions_json: string | null;
 }
 const REQUEST_COLUMNS = [
   'thread_id', 'run_id', 'thread_title', 'turn_item_id', 'request_id', 'type', 'status', 'created_at', 'label', 'reason', 'url',
-  'placeholder', 'prompt', 'request_kind', 'questions_json',
+  'placeholder', 'fields_json', 'prompt', 'request_kind', 'questions_json',
 ] as const satisfies readonly (keyof RuntimeRow)[];
 
 type RuntimeRequest = { turnItemId: string; status: RequestStatus } & (
-  | { type: 'secret_request'; label: string; reason: string; url: string | null;
-      deviceCode: string | null; placeholder: string | null }
+  | { type: 'secret_request'; label: string }
   | { type: 'user_input_request'; requestId: string; questions: RuntimeQuestion[]; questionsHash: string }
   | { type: 'approval_request'; requestId: string; prompt: string; reason: string; requestKind: string | null }
 );
 
 export type RuntimeCard = CardInput & {
   threadId: string;
-  metadata: { t3RuntimeRequest: RuntimeRequest; t3Question?: KeptQuestion };
+  metadata: { t3RuntimeRequest: RuntimeRequest; t3Question?: KeptQuestion; t3SignIn?: CardSignIn };
 };
 
 export interface RuntimeCollection {
   cards: RuntimeCard[];
   activeRuntimeRequestIds: Set<string>;
   error: string | null;
+  /** The reader ran out of time. */
+  late?: boolean;
 }
 
 /** With this many rows of its own it fits in one start of the reader with the other reads of a pass. */
@@ -63,6 +68,8 @@ const REQUEST_TYPES = "('secret_request', 'user_input_request', 'approval_reques
 const ACTIVE_STATES = "('waiting', 'pending', 'in_progress')";
 /** Where T3 keeps what was answered to a question. */
 const ANSWERS_SQL = "json_extract(i.payload_json, '$.questionAnswer.answers')";
+/** How a sign-in stands. The status of its entry is the same for one that was declined and one whose agent was stopped. */
+const SECRET_SQL = "json_extract(i.payload_json, '$.secretStatus')";
 
 function text(value: unknown, limit = 4000): string {
   return typeof value === 'string' ? withoutLongRuns(value.trim().slice(0, limit)) : '';
@@ -84,57 +91,6 @@ function toItem(question: RuntimeQuestion, index: number, createdAt: string): Ne
   };
 }
 
-const DEVICE_CODE_STOP_WORDS = new Set([
-  'HTTP-ONLY', 'READ-ONLY', 'FULL-AUTO', 'REAL-TIME', 'AUTO-SAVE', 'SIGN-IN', 'LOG-IN',
-  'ONE-TIME', 'USER-ID', 'AUTH-CODE', 'SELF-HOST', 'LONG-TERM', 'HIGH-RISK', 'ZERO-DOWN',
-  'OPEN-AUTH', 'WORK-TREE', 'TEST-ONLY', 'PROD-ONLY', 'NONE-LEFT', 'FULL-TIME', 'PART-TIME',
-  'USER-NAME', 'REAL-NAME', 'FIRST-NAME', 'LAST-NAME', 'HARD-CODE', 'SAFE-MODE', 'DARK-MODE',
-]);
-
-function extractDeviceCode(input: string): string | null {
-  // Match uppercase XXXX-XXXX codes even across newlines or parentheticals after a cue keyword
-  // (e.g. "Then enter the code:\n\nQCFK-NWBX", "Code (expires in 10 minutes): QCFK-NWBX")
-  // while NEVER matching lowercase hyphenated English words like "full-time" or "user-name".
-  const cueRe = /\b(?:code|enter|use|type|input|verify|device|pair|pin)\b/gi;
-  let cueMatch: RegExpExecArray | null;
-  while ((cueMatch = cueRe.exec(input)) !== null) {
-    const windowStr = input.slice(cueMatch.index + cueMatch[0].length, cueMatch.index + cueMatch[0].length + 64);
-    for (const m of windowStr.matchAll(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/g)) {
-      const candidate = m[1];
-      if (!DEVICE_CODE_STOP_WORDS.has(candidate)) {
-        return candidate;
-      }
-    }
-  }
-  for (const m of input.matchAll(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/g)) {
-    const candidate = m[1];
-    if (DEVICE_CODE_STOP_WORDS.has(candidate)) continue;
-    // Standalone codes without explicit context should include a digit so hyphenated headings
-    // like HTTP-ONLY or READ-ONLY never false-match as device codes.
-    if (/\d/.test(candidate)) return candidate;
-  }
-  return null;
-}
-
-function redactSecretLabel(input: string, deviceCode?: string | null, url?: string | null): string {
-  // Always strip full URLs via regex FIRST so a prefix `url` never leaves query parameters behind.
-  let out = input.replace(/https?:\/\/[^\s)]+/gi, '[sign-in link]');
-  if (url) out = out.split(url).join('[sign-in link]');
-  if (deviceCode) {
-    const escaped = deviceCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp(escaped, 'gi'), '[code redacted]');
-  }
-  return out
-    .replace(/(?:(?:device|user|verification)\s*|(?<!\s)\s*)(?:code|enter|use|pair|pin)\s*(?:[:=]\s*)?\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/gi, (m, code) =>
-      DEVICE_CODE_STOP_WORDS.has(String(code).toUpperCase()) ? m : '[code redacted]'
-    )
-    .replace(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/g, (code) =>
-      DEVICE_CODE_STOP_WORDS.has(code) ? code : '[code redacted]'
-    )
-    .replace(/\s+/g, ' ')
-    .trim() || 'Sign-in requested';
-}
-
 function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
   const { thread_id: threadId, thread_title: threadTitle, turn_item_id: turnItemId, type, status } = row;
   const reason = text(row.reason, 12000);
@@ -143,13 +99,11 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
   let body: string;
   let items: NeedsOperatorItem[] = [];
   let question: KeptQuestion | null = null;
+  let signIn: SignIn | null = null;
   if (type === 'secret_request') {
-    const label = text(row.label, 300) || 'Sign-in requested';
-    const url = safeRequestUrl(row.url);
-    const deviceCode = extractDeviceCode(`${reason}\n${label}`);
-    request = { turnItemId, type, label, reason, url, deviceCode, placeholder: text(row.placeholder, 300) || null, status };
-    summary = label;
-    body = [reason, url].filter(Boolean).join('\n\n') || label;
+    signIn = readSignIn(row);
+    request = { turnItemId, type, label: signIn.label, status };
+    summary = body = signInLine(signIn);
   } else if (type === 'user_input_request') {
     const questions = normalizeRuntimeQuestions(row.questions_json);
     const requestId = validItemId(row.request_id) ? row.request_id : turnItemId;
@@ -175,7 +129,7 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
     kind: decision ? 'decision' : 'auth_grant',
     workspace: classifyWorkspace(config, threadTitle),
     priority, basePriority: priority, score: decision ? 85 : 116, status: 'open',
-    title: `${threadTitle}: ${summary}`, summary, body,
+    title: `${threadTitle}: ${lineOf(summary, 300)}`, summary, body,
     recommendedDefault: null,
     ...cardDeadline(request.type === 'approval_request'
       ? [itemDeadline(text(request.prompt || request.reason), null, row.created_at)] : items),
@@ -184,8 +138,17 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
     sourceRef: `t3:${threadId}:request:${turnItemId}`, sender: threadTitle, channel: 'T3 Thread',
     buriedTurns: 0, askCreatedAt: row.created_at, snoozedUntil: null,
     resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
-    metadata: { t3RuntimeRequest: request, ...(question ? { t3Question: question } : {}) },
+    metadata: { t3RuntimeRequest: request, ...(question ? { t3Question: question } : {}),
+      ...(signIn ? { t3SignIn: { id: turnItemId, kind: signIn.kind, label: signIn.label, words: signIn.words } } : {}) },
   };
+}
+
+/** What a sign-in asks for, by the rules of the link. What the history reader hides in a link leaves none that leads anywhere. */
+function readSignIn({ type, label, reason, url, placeholder, fields_json: fields }: RuntimeRow): SignIn {
+  // The card takes its ID from the row. One that the link would not take must not keep all other requests from being read.
+  return signInItem.parse({ type, id: 'item', secretStatus: 'pending', label: label ?? '', reason: reason ?? '', placeholder,
+    // Fields that cannot be read are not the same as none: then the card says that T3 has more.
+    url: url && (safeRequestUrl(url) ?? '[masked:link]'), fields: fields == null ? null : parsed(fields) ?? [] });
 }
 
 /** The words of a question for its card, or null when the history reader does not have all of them. */
@@ -209,10 +172,12 @@ export function activeRuntimeRequestIds(cards: readonly RuntimeCard[]): Set<stri
   return new Set(cards.map((card) => card.metadata.t3RuntimeRequest.turnItemId));
 }
 
+/** Gives a sign-in its link again, also where its reason names the link. */
 async function restoreRequestLinks(config: RuntimeConfig, rows: RuntimeRow[]): Promise<void> {
   const grouped = new Map<string, RuntimeRow[]>();
+  const textsOf = ({ url, reason }: RuntimeRow) => [safeRequestUrl(url) ?? '', reason ?? ''];
   for (const row of rows) {
-    if (row.type !== 'secret_request' || !safeRequestUrl(row.url)?.includes('[masked:')) continue;
+    if (row.type !== 'secret_request' || !textsOf(row).some((one) => one.includes('[masked:'))) continue;
     const group = grouped.get(row.thread_id) ?? [];
     group.push(row);
     grouped.set(row.thread_id, group);
@@ -221,14 +186,16 @@ async function restoreRequestLinks(config: RuntimeConfig, rows: RuntimeRow[]): P
   // Bound simultaneous CLI processes, even if many accounts need a fresh sign-in at once.
   for (let i = 0; i < groups.length; i += 3) {
     await Promise.all(groups.slice(i, i + 3).map(async ([threadId, group]) => {
-      const urls = await restoreThreadLinks(
-        config, threadId, group.map((row) => row.url!), group.map((row) => row.run_id)
-      );
-      group.forEach((row, index) => { row.url = urls[index]; });
+      const texts = await restoreThreadLinks(config, threadId, group.flatMap(textsOf), group.flatMap((row) => [row.run_id, row.run_id]));
+      group.forEach((row, index) => {
+        row.url = texts[2 * index] || row.url;
+        row.reason = texts[2 * index + 1];
+      });
     }));
   }
 }
 
+/** Every question, approval and sign-in T3 itself waits for a person in, also in a thread that an agent opened. */
 export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<RuntimeCollection> {
   const rows = new Map<string, RuntimeRow>();
   const exclusions = buildSqlExclusionClauses(config, 't.title');
@@ -246,6 +213,7 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
         json_extract(i.payload_json, '$.reason') AS reason,
         json_extract(i.payload_json, '$.url') AS url,
         json_extract(i.payload_json, '$.placeholder') AS placeholder,
+        json_extract(i.payload_json, '$.fields') AS fields_json,
         json_extract(i.payload_json, '$.prompt') AS prompt,
         json_extract(i.payload_json, '$.requestKind') AS request_kind,
         json_extract(i.payload_json, '$.questions') AS questions_json
@@ -253,10 +221,7 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
       CROSS JOIN orchestration_v2_projection_turn_items i ON i.thread_id = t.thread_id
       WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
         AND NOT ${SETTLED_THREAD_SQL}
-        AND json_extract(t.payload_json, '$.createdBy') = 'user'
-        AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
-        AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
-        AND ${listedThreadSql('t.thread_id')}
+        AND ${TOP_THREAD_SQL}
         ${exclusions}
         AND i.type IN ${REQUEST_TYPES}
         AND i.status IN ${ACTIVE_STATES}
@@ -265,7 +230,7 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
     const lastId = result.rows.at(-1)?.turn_item_id;
     if (result.error || result.rows.length > PAGE_SIZE ||
         (result.rows.length === PAGE_SIZE && (!lastId || lastId === previousLastId))) {
-      return { cards: [], activeRuntimeRequestIds: new Set(), error: 'Could not read pending T3 requests' };
+      return { cards: [], activeRuntimeRequestIds: new Set(), error: 'Could not read pending T3 requests', late: result.late };
     }
     previousLastId = lastId;
     for (const row of result.rows) {
@@ -423,26 +388,20 @@ export function ensureRuntimeRequestMetadata(card: InboxCard): InboxCard {
 
 /** Keep device codes, sign-in URLs and secret request details on live cards only (never SQLite, archives, or push). */
 export function runtimeCardForStorage(card: RuntimeCard): CardInput {
-  const request = card.metadata.t3RuntimeRequest;
-  if (request.type !== 'secret_request') return card;
-  const { turnItemId, type, status } = request;
-  const safeLabel = redactSecretLabel(request.label, request.deviceCode, request.url);
-  const safeThreadTitle = redactSecretLabel(card.threadTitle ?? 'T3 Thread', request.deviceCode, request.url);
-  const safeTitle = `${safeThreadTitle}: ${safeLabel}`;
+  const { t3SignIn, t3RuntimeRequest: { turnItemId, type, status } } = card.metadata;
+  if (type !== 'secret_request' || !t3SignIn) return card;
+  const { id, kind, words } = t3SignIn;
+  const clean = (text: string) => withoutCodes(text, words?.code, words?.url);
+  const [threadTitle, summary, label] = [card.threadTitle ?? 'T3 Thread', card.summary, t3SignIn.label].map(clean);
   return {
-    ...card,
-    threadTitle: safeThreadTitle,
-    sender: safeThreadTitle,
-    title: safeTitle,
-    summary: safeLabel,
-    body: safeLabel,
-    metadata: { t3RuntimeRequest: { turnItemId, type, label: safeLabel, status } },
+    ...card, threadTitle, sender: threadTitle, title: `${threadTitle}: ${summary}`, summary, body: summary,
+    metadata: { t3RuntimeRequest: { turnItemId, type, label, status }, t3SignIn: { id, kind, label } },
   };
 }
 
 export function withLiveRequest(card: InboxCard, live: ReadonlyMap<string, RuntimeCard>): InboxCard {
   const current = live.get(card.fingerprint);
-  if (card.status !== 'open' || !current || current.threadId !== card.threadId) return card;
+  if ((card.status !== 'open' && card.status !== 'snoozed') || !current || current.threadId !== card.threadId) return card;
   return { ...card, body: current.body, metadata: { ...card.metadata, ...current.metadata } };
 }
 
@@ -491,8 +450,8 @@ export async function resolveFinishedRuntimeRequests(
     const quoted = batch.map((id) => `'${id.replaceAll("'", "''")}'`);
     // Read past kept answers: each miss must come from its own read of T3.
     const result = await withT3KeptReads(null, () => runT3Sql<{
-      turn_item_id: string; thread_id: string; status: string; archived: number; answers_json: string | null;
-    }>(config, `SELECT i.turn_item_id, i.thread_id, i.status, ${ANSWERS_SQL} AS answers_json,
+      turn_item_id: string; thread_id: string; status: string; archived: number; answers_json: string | null; secret_status: string | null;
+    }>(config, `SELECT i.turn_item_id, i.thread_id, i.status, ${ANSWERS_SQL} AS answers_json, ${SECRET_SQL} AS secret_status,
         (t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL) AS archived
       FROM orchestration_v2_projection_turn_items i
       LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
@@ -536,7 +495,8 @@ export async function resolveFinishedRuntimeRequests(
       const answers = question && status === 'completed' ? readAnswers(row?.answers_json) : null;
       // T3 writes "cancelled" on an approval that a person declined too, so here it says no more than that it is over.
       const note = question && answers ? howItEnded({ status: 'resolved', answers }, tried, question.questions)
-        : !question && /^cancell?ed$/.test(status) ? NOT_PENDING : `t3_request_${status}`;
+        : row?.secret_status && status === row.status ? signInEnd(row.secret_status)
+          : !question && /^cancell?ed$/.test(status) ? NOT_PENDING : `t3_request_${status}`;
       store.updateCardMetadata(card.id, {
         ...fresh.metadata,
         ...(question && answers ? { t3Question: { ...question, told: told(question.questions, answers) } } : {}),

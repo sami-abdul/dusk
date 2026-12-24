@@ -21,7 +21,7 @@ import { linkedItemCard } from '../linked-accounts/index.js';
 import { messageReaders } from '../linked-accounts/messages.js';
 import { cutText, readableText } from '../long-texts.js';
 import { canSafelySupersede, cardResolutions } from '../services/card-dedup.js';
-import { readDefaultNote, requiresExplicitAnswer } from '../services/decision-policy.js';
+import { isPlainQuestion, ownDefault, readDefaultNote, requiresExplicitAnswer, stepAsksForWords } from '../services/decision-policy.js';
 import { formatReplyContextSummary } from '../services/reply-context.js';
 import { closedIn, markOf } from '../t3-host/asks.js';
 import { asksTheSame, headline, keep, told } from '../t3-host/questions.js';
@@ -133,7 +133,8 @@ describe('a rule reads a hard text in little time', () => {
       threadLink: null, createdAt: AT, updatedAt: AT }])],
     'a mail in HTML': (text) => [looksLikeHtml(text), stripHtmlToText(text)],
     'the time in a question and in its default': (text) => itemDeadline(text, text, AT),
-    'what a question asks for': (text) => [inferCardKindAndPriority('NEEDS YOU', text, false), requiresExplicitAnswer(text), readDefaultNote(text)],
+    'what a question asks for': (text) => [inferCardKindAndPriority('NEEDS YOU', text, false), requiresExplicitAnswer(text), stepAsksForWords(text),
+      isPlainQuestion(text), readDefaultNote(text)],
     'the question that goes out with an answer': (text) => formatReplyContextSummary(text),
     'a link to sign in': (text) => cardResolutions(twice(`Sign in to https://id.example/x?a=${text}`, { kind: 'auth_grant' })),
     'a text with links': (text) => restoreThreadLinks(NOTHING, 'thread-1', [`[masked:high-entropy] https://id.example/${text}`]),
@@ -169,6 +170,7 @@ describe('a rule reads a hard text in little time', () => {
     ['the end of a sentence with a time', '?', (run) => itemDeadline(`Reply by 5pm ${run}x`, null, AT)],
     ['a time between marks', '`', (run) => itemDeadline(`Reply by 5pm${run}x`, null, AT)],
     ['a default that waits', ', ', (run) => readDefaultNote(`stop pr till${run};`)],
+    ['a default that only waits', 'we will just ', (run) => ownDefault({ hasDefault: false, defaultAction: '', defaultNote: `wait, ${run};` })],
     ['an answer to one of two questions', ' \t', (run) =>
       answered('NEEDS YOU\nNeeds operator: (1) Choose a font; (2) Choose a paper', `[Re:${run}!x`)],
     ['an answer that quotes without an end', 'it said \u201c', (run) => answered('NEEDS YOU\nNeeds operator: Choose a paper.', run)],

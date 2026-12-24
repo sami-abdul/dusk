@@ -2,16 +2,16 @@ import { BRAND } from '@dusk/shared/brand';
 import type { WorkstreamsFinding } from '../../types.js';
 import { layOver } from './last.js';
 import type { Sight } from './look.js';
-import { sortByPlan, type Ask, type PlanAsked, type WhyNot } from './plan.js';
-import type { Sorted } from './rules.js';
-import { asSaid, type Known, type Said } from './said.js';
+import { sortByPlan, type Ask, type WhyNot } from './plan.js';
+import { asSaid, callsOf, type Known } from './said.js';
 import { atOnce } from './slices.js';
 import type { FoundStore, StoredPlanning } from './store.js';
 
 /*
  * Decides when the picked plan is asked to sort the work, and lays its last answer over every later look. A question
  * takes a while and some of the plan's room. So no look waits for one, and none goes out by itself when nothing is new.
- * Both the question and the answer are about the list as the person has it, with all that they changed.
+ * The question is about the list as the person has it, with all that they changed. What is kept of the answer has
+ * nothing of that in it, since their words go over the list at every look.
  */
 
 /** The least time between two questions that nobody asked for. */
@@ -72,12 +72,6 @@ const BROKEN: WhyNot = { reason: 'no_answer', note: `Something went wrong while 
 const none: ReadonlySet<string> = new Set();
 const areSame = (some: ReadonlySet<string>, others: ReadonlySet<string>) => some.size === others.size && [...some].every((one) => others.has(one));
 
-/** The list as the person has it, with the groups by the names that were found, and beside those what the person calls them. */
-const forPlan = ({ sorted, settled, called }: Said): Pick<PlanAsked, 'settled' | 'called'> & { sorted: Sorted } => ({
-  sorted: { ...sorted, groups: sorted.groups.map((group) => ({ ...group, name: called.get(group.key)?.found ?? group.name })) },
-  settled, called: new Map([...called].map(([key, { name }]) => [key, name])),
-});
-
 export class Planning {
   private stored: StoredPlanning;
   private readonly ask?: Ask;
@@ -128,16 +122,15 @@ export class Planning {
   }
 
   /** Lays the last answer over what the rules made of a look. `fresh` are the threads and places that no plan has placed since they came. */
-  lay(sight: Sight, known: Known): { sight: Sight; fresh: ReadonlySet<string> } {
-    const { facts, work } = sight;
+  lay(sight: Sight, { groups }: Pick<Known, 'groups'>): { sight: Sight; fresh: ReadonlySet<string> } {
+    const { facts, work, sorted } = sight;
     const { last } = this.stored;
     if (!last) return { sight, fresh: none };
-    const said = asSaid(sight, known);
     try {
-      const { sorted, fresh } = atOnce(layOver(facts, work, { ...forPlan(said), hidden: facts.hidden }, last));
+      const { sorted: laid, fresh } = atOnce(layOver(facts, work, { sorted, called: callsOf(sight, { groups }), hidden: facts.hidden }, last));
       // From now on the answer is in the list.
       if (!this.run) this.asked = null;
-      return { sight: { ...sight, sorted: said.whole(sorted) }, fresh: new Set([...fresh].filter(([, group]) => !facts.hidden.has(group)).map(([key]) => key)) };
+      return { sight: { ...sight, sorted: laid }, fresh };
     } catch (err) {
       this.deps.warn?.(err);
       // No later look could go on with it either.
@@ -239,10 +232,10 @@ export class Planning {
     const run = new AbortController();
     [this.run, this.hiddenThen] = [run, facts.hidden];
     const { last } = this.stored;
-    const ask = async () => {
-      const { sorted, ...theirs } = forPlan(asSaid(sight, this.deps.known()));
-      return sortByPlan(facts, work, sorted, { ...theirs, last, hidden: facts.hidden, ask: this.ask!, signal: run.signal });
-    };
+    const known = this.deps.known();
+    const ask = async () => sortByPlan(facts, work, sight.sorted, {
+      last, called: callsOf(sight, known), saying: (sorted) => asSaid({ ...sight, sorted }, known), hidden: facts.hidden, ask: this.ask!, signal: run.signal,
+    });
     const got = await ask().catch((err: unknown) => {
       this.deps.warn?.(err);
       return { plan: null, why: BROKEN, last };

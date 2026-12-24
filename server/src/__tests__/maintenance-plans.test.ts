@@ -141,7 +141,7 @@ describe('tidying plan at run time', () => {
     };
     await automation.choosePlan();
     const waiting = card(PICK_CARD_ID);
-    expect(automation.settings.providerNote).toBe('Tidying waits for you to pick a plan. Nothing is sent to a model until you do.');
+    expect(automation.settings.providerNote).toBe('Tidying waits for you to pick a plan. It sends nothing until you do.');
     expect(waiting.summary).toBe(automation.settings.providerNote);
 
     state = [limits('claude-main', 100), limits('codex-main', 10, { auth: 'unauthenticated' })];
@@ -193,7 +193,8 @@ describe('tidying plan at run time', () => {
     expect(store.getCardById(PLAN_CARD_ID)).toMatchObject({ title, summary: none, items: [{ ask: title }] });
     store.updateCardStatus(PLAN_CARD_ID, 'done', { resolutionNote: 'marked_done_in_inbox' });
     const waits = 'Tidying waits for you to pick a T3 plan. Until you do, only the fixed rules run and nothing is sent to a model.';
-    store.upsertCard({ ...store.getCardById(PLAN_CARD_ID)!, id: PICK_CARD_ID, fingerprint: PICK_CARD_ID, status: 'open', title: 'Pick a plan for tidying', summary: waits, body: `${waits}\n\nOpen Settings.` });
+    const waitsSince = 'Tidying waits for you to pick a plan. Nothing is sent to a model until you do.';
+    store.upsertCard({ ...store.getCardById(PLAN_CARD_ID)!, id: PICK_CARD_ID, fingerprint: PICK_CARD_ID, status: 'open', title: 'Pick a plan for tidying', summary: waits, body: `${waitsSince}\n\nOpen Settings.` });
     const ran = 'Closed 2 superseded or resolved cards. No plan is picked for this T3 profile, so only the fixed rules ran.';
     const saved = JSON.parse(store.getMeta('automation_settings')!);
     store.setMeta('automation_settings', JSON.stringify({
@@ -265,6 +266,9 @@ describe('tidying plan at run time', () => {
       expect(ids(automation.settings.recentRuns)).not.toContain('summarize_comms');
       for (const { waitsFor: none, id } of automation.settings.tasks) if (id !== 'summarize_comms') expect(none).toBeUndefined();
     };
+    // No T3 has written anything into this folder yet.
+    await doesNothing('This starts once T3 runs on this computer and you pick one of its plans.');
+    fs.writeFileSync(file('environment-id'), 'fixture');
     await doesNothing('Pick a plan to get summaries.');
     // With nothing else to do either, that is what a run says.
     automation.update({ tasks: Object.fromEntries(others.map((id) => [id, false])) });
@@ -385,6 +389,24 @@ describe('the list of plans setup and Settings show', () => {
     expect(before).toMatchObject({ inUse: null, notes: [], profile: t3ProfileOnDisk(config()) });
     automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
     expect((await list()).inUse).toEqual({ providerInstanceId: 'claude-main', model: 'small-haiku', effort: null });
+  });
+
+  it('is empty without T3 on this computer, says so, and asks nobody', async () => {
+    let without = true;
+    const getCatalog = vi.fn(async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }));
+    const planner = new MaintenancePlanner({
+      getCatalog, t3Limits: async () => [limits('claude-main', 40)], listSubscriptions: () => [], problem: () => null, withoutT3: () => without, t3TtlMs: 0,
+    });
+    const list = () => listTidyingPlans(planner, { profile: () => 'local', inUse: () => null }, { fresh: true });
+    expect(await list()).toEqual({ candidates: [], leftOut: [], inUse: null, profile: 'local', notes: [], noT3: true });
+    expect(await planner.plans({ fresh: true })).toEqual({ plans: [], live: false });
+    expect(getCatalog).not.toHaveBeenCalled();
+    // T3 turns up, and the next look finds its plans.
+    without = false;
+    const found = await list();
+    expect(found.candidates.map((c) => c.providerInstanceId)).toEqual(['claude-main']);
+    expect(found).not.toHaveProperty('noT3');
+    expect((await planner.plans({ fresh: true })).live).toBe(true);
   });
 
   it('asks the programs of the plans that are on before it judges them, and goes on when that fails', async () => {

@@ -27,7 +27,7 @@ function machine(
   } };
 }
 const health = (machines: MachineInput[], patch: Partial<T3HealthInput> = {}) =>
-  t3Health({ machines, looking: false, readsHistory: false, otherProfile: false, ...patch });
+  t3Health({ machines, looking: false, readsHistory: false, otherProfile: false, never: false, ...patch });
 
 describe('how T3 stands', () => {
   it('is connected while one machine answers, and names this computer first and the others by name', () => {
@@ -45,6 +45,19 @@ describe('how T3 stands', () => {
     // No address of a machine goes into the state that every open page gets.
     expect(JSON.stringify(t3)).not.toContain('example.ts.net');
     expect(t3HealthSchema.parse(t3)).toEqual(t3);
+  });
+
+  it('is absent, which is no fault, only on a computer that never had one and with no other machine there', () => {
+    const never = health([], { never: true, looking: true });
+    expect(never).toEqual({ state: 'absent', otherProfile: false, machines: [] });
+    expect(t3HealthSchema.parse(never)).toEqual(never);
+    expect(t3Faults(never)).toEqual([]);
+    // A history that nobody has looked at yet says nothing here.
+    expect(health([], { never: true, readsHistory: true }).state).toBe('absent');
+    const studio = (status: HostStatus) => health([machine('Studio', status)], { never: true });
+    expect(studio('online').state).toBe('connected');
+    expect(studio('degraded').state).toBe('offline');
+    expect(t3Faults(studio('sign_in')).map(({ kind }) => kind)).toEqual(['refused']);
   });
 
   it('is missing only when no machine is there and nothing still looks for one', () => {
@@ -80,6 +93,23 @@ describe('how T3 stands', () => {
 
   it('knows that T3 is gone also while its history is read, because nothing can be answered then', () => {
     expect(health([machine('Zebra', 'compatibility', { thisDevice: true })]).machines[0]).toMatchObject({ state: 'history', silent: true, lastSuccessAt: null });
+  });
+
+  it('says that the threads of this computer show while its history is read, however it was let in and whatever keeps it out', () => {
+    const reason = 'Its T3 ended this connection.';
+    const here = (status: HostStatus, connection: Partial<MachineConnection> = {}, tookNone = false) => {
+      const { state, machines } = health([machine('Zebra', status, { thisDevice: true, connection, tookNone }), machine('Studio', 'degraded')], { readsHistory: true });
+      return [state, machines[0].state, machines[0].silent, machines[0].reason];
+    };
+    expect(here('degraded')).toEqual(['connected', 'history', true, null]);
+    // Why it could not be paired anew says nothing while it is only closed.
+    expect(here('degraded', { state: 'refused', reason: SAY.code })).toEqual(['connected', 'history', true, null]);
+    expect(here('sign_in', { reason })).toEqual(['connected', 'history', true, reason]);
+    // One that answers each check and takes no connection is tried again and again, and its threads show all along.
+    expect(here('degraded', { state: 'connecting' }, true)).toEqual(['connected', 'history', true, null]);
+    // One that has just opened is on its way.
+    expect(here('degraded', { state: 'connecting' })).toEqual(['connecting', 'connecting', false, null]);
+    expect(health([machine('Studio', 'sign_in', { connection: { reason } })], { readsHistory: true }).machines[0]).toMatchObject({ state: 'refused', reason });
   });
 
   it('says what keeps a T3 out that was never paired, and not that it is closed', () => {

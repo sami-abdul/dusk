@@ -39,6 +39,24 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
+const ALERT_BURST_MS = 10000;
+let rangAt = 0;
+let lastTurn = Promise.resolve();
+
+// An alert has a sound only where the server says so, and several at once ring once. A device that slept gets its
+// alerts late, so it asks whether the card still waits. Without an answer in time it rings.
+async function rings({ silent, cardId }) {
+  if (silent !== false || Date.now() - rangAt < ALERT_BURST_MS) return false;
+  try {
+    const said = await fetch(`/api/push/may-ring?card=${encodeURIComponent(cardId)}`, { signal: AbortSignal.timeout(1500) });
+    if ((await said.json()).ring === false) return false;
+  } catch {
+    // It rings. A failure that left here would keep back this alert and all after it.
+  }
+  rangAt = Date.now();
+  return true;
+}
+
 self.addEventListener('push', (event) => {
   if (!event.data) return;
   let data = { title: __BRAND_NAME__, body: 'An item needs your decision.', url: '/' };
@@ -47,15 +65,31 @@ self.addEventListener('push', (event) => {
   } catch {
     data.body = event.data.text();
   }
+  const tag = data.tag || 'command-inbox';
+  // One after the other, or two that come at once would both ring.
+  const turn = (lastTurn = lastTurn.then(() => rings(data)));
   event.waitUntil(
-    self.registration.showNotification(data.title, {
-      body: data.body,
-      tag: data.tag || 'command-inbox',
-      data: { url: data.url || '/' },
-      requireInteraction: false,
-    })
+    turn
+      .then((loud) =>
+        self.registration.showNotification(data.title, {
+          body: data.body,
+          tag,
+          // Without this, one that comes while the last with its tag still stands takes its place unseen.
+          renotify: true,
+          // Always said outright: where nothing is said, Safari on a Mac shows it without a sound and others with one.
+          silent: !loud,
+          data: { url: data.url || '/' },
+          requireInteraction: false,
+        })
+      )
+      .then(() => tellPages({ type: 'ALERT_SHOWN', tag }))
   );
 });
+
+// A page that sent a test says when it came.
+async function tellPages(message) {
+  for (const page of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) page.postMessage(message);
+}
 
 function sendOpenCardWithAck(client, targetUrl, timeoutMs = 450) {
   return new Promise((resolve) => {
