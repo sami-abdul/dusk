@@ -4,7 +4,7 @@ import type { SignedInTracker } from '../collectors/signed-in-trackers.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { LinkedGitHub } from '../linked-accounts/types.js';
 import type { Tracker, TrackerSnapshot, WorkstreamSource } from '../types.js';
-import { attachReviews, readGitHub, readWaiting, repoKey, type Gh, type GitHubPr } from './github.js';
+import { attachReviews, readGitHub, readWaiting, repoKey, type Gh, type GitHubPr, type OpenPulls } from './github.js';
 import {
   readLinear, readPlane, readSignedIn, TrackerReadError,
   type PlaneReadOptions, type SourceWorkstream, type TrackerConfig, type TrackerRead,
@@ -30,6 +30,8 @@ export interface TrackerDependencies {
   retrySoon?: (delayMs: number) => void;
   /** Called after each read of the trackers, also one that gave up. */
   onRead?: () => void;
+  /** Called after each read with the open pull requests that it brought, one list for each way to GitHub that answered. */
+  onPulls?: (open: OpenPulls[]) => void;
 }
 
 export const CACHE_MS = 120_000;
@@ -72,7 +74,7 @@ export type SourceSnapshot = Omit<TrackerSnapshot, 'workstreams'> & { workstream
 /**
  * One source's answer: rows of its own from a tracker, or pull requests still to be placed from GitHub.
  */
-interface SourceRead extends Partial<Omit<TrackerRead, 'rows'>> { rows: SourceWorkstream[]; prs?: GitHubPr[] }
+interface SourceRead extends Partial<Omit<TrackerRead, 'rows'>> { rows: SourceWorkstream[]; prs?: GitHubPr[]; open?: OpenPulls }
 
 /**
  * The account that each source of the last read was asked with, by a name that holds no secret, and whether that read has
@@ -178,7 +180,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     if (linear) sources.set('linear', () => readLinear(config, linear, pinned('linear')));
     const ask = account?.ask;
     if (ask) {
-      sources.set('github', async () => ({ rows: [], prs: await readWaiting(ask, config, previous.get('github')?.prs) }));
+      sources.set('github', async () => ({ rows: [], ...await readWaiting(ask, config, previous.get('github')?.prs) }));
     }
     for (const [tracker, read] of signedIn) sources.set(tracker, () => readSignedIn(config, tracker, read));
     for (const tracker of signedOut) {
@@ -191,6 +193,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     }
     if (!configured.length) {
       previousPrs = [];
+      deps.onPulls?.([]);
       return { result: { configured, workstreams: [], syncedAt: null, unavailable: [] }, cold: false, retryMs: CACHE_MS, stale: false };
     }
 
@@ -245,6 +248,8 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     });
     if (github.partial && !unavailable.includes('github')) unavailable.push('github');
     previousPrs = github.prs;
+    // Whoever takes them asks for the logins, which come with the same read.
+    deps.onPulls?.([...results.flatMap(result => (result.status === 'fulfilled' && result.value.open) || []), github.open]);
     // One that both name is listed once, as the account knows it. Only the GitHub CLI has the names of its teams.
     const prs = new Map(github.prs.map(pr => [pr.url, pr]));
     for (const pr of waiting) {

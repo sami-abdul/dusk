@@ -142,6 +142,8 @@ export function makeThreads(now, size = LARGE) {
       createdAt: updatedAt - HOUR, updatedAt, messages: size.subagentMessages, seed: rng.int(1e9),
     });
   }
+  // Two of five threads opened a pull request, about 2,000 in the large inbox.
+  threads.filter(({ seed }) => seed % 5 < 2).forEach((thread, i) => { thread.pull = i + 1; });
   return { threads, projects };
 }
 
@@ -180,6 +182,22 @@ export function threadMessages(thread) {
 const modelOf = (thread) => (thread.seed % 3 === 0 ? 'claude-sonnet-5-5' : 'claude-opus-5-5');
 const providerOf = (thread) => (thread.seed % 4 === 0 ? 'codex' : 'claude-slot-a');
 
+/** The pull request that a thread opened, as T3 lists it. Those of the person's unsettled threads are open, and the others landed. */
+function pullRequest(thread) {
+  const isOpen = thread.own && thread.state !== 'settled';
+  const [movedAt, landedAt] = [iso(thread.updatedAt), isOpen ? null : iso(thread.updatedAt)];
+  return {
+    host: 'github.com', repository: 'northwind/atlas', number: thread.pull, url: `https://github.com/northwind/atlas/pull/${thread.pull}`,
+    repositoryWebUrl: 'https://github.com/northwind/atlas', source: 'created', linkedAt: iso(thread.createdAt),
+    snapshot: {
+      state: isOpen ? 'open' : 'merged', title: thread.title, headBranch: `feat/${hex(thread.title).slice(0, 10)}`, baseBranch: 'main', isDraft: false,
+      author: { login: 'dana-reyes', name: 'Dana Reyes', avatarUrl: null }, checksState: ['passing', 'failing', 'pending', null][thread.seed % 4],
+      reviewDecision: 'review-required', mergeability: 'mergeable', additions: 120, deletions: 34, changedFiles: 6,
+      updatedAt: movedAt, mergedAt: landedAt, closedAt: landedAt, syncedAt: movedAt,
+    },
+  };
+}
+
 /** What T3 stores beside a thread's columns. The same fields travel in its list. */
 function threadPayload(thread) {
   return {
@@ -194,13 +212,7 @@ function threadPayload(thread) {
       : { parentThreadId: null, rootThreadId: thread.id, relationshipToParent: null },
     parentThreadId: null,
     settledAt: thread.state === 'settled' ? iso(thread.updatedAt) : null, settledOverride: null, snoozedUntil: null,
-    pullRequests: thread.own && thread.seed % 3 === 0
-      ? [{
-          url: `https://github.com/northwind/atlas/pull/${thread.seed % 900}`, number: thread.seed % 900, repository: 'northwind/atlas',
-          title: thread.title, state: thread.state === 'settled' ? 'merged' : 'open',
-          snapshot: { state: thread.state === 'settled' ? 'merged' : 'open', isDraft: false, checksState: 'passing', reviewDecision: 'review-required', additions: 120, deletions: 34 },
-        }]
-      : [],
+    pullRequests: thread.pull ? [pullRequest(thread)] : [],
     issues: [], pinned: false, unread: false,
     contextWindow: { usedTokens: 40_000 + (thread.seed % 120_000), maxTokens: 200_000, percentage: 20 + (thread.seed % 60) },
     checkpoints: Array.from({ length: 8 }, (_, i) => ({
