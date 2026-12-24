@@ -637,6 +637,7 @@ export function NewWorkstreamModal({
   onStarted,
 }: {
   open: boolean;
+  /** Closing keeps the text: the draft was saved as it was typed, and the next opening shows it. */
   onClose: () => void;
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
@@ -794,14 +795,9 @@ export function NewWorkstreamModal({
     return () => {
       unregisterGuard();
       unsubscribeBlocked();
+      setChunkReloadBlocked(false);
     };
   }, [open]);
-
-  // Closing keeps the text: the draft was saved as it was typed, and the next opening shows it.
-  const handleClose = useCallback(() => {
-    setChunkReloadBlocked(false);
-    onClose();
-  }, [onClose]);
 
   /** Puts a stored state into the form. */
   const showState = useCallback(
@@ -1158,12 +1154,12 @@ export function NewWorkstreamModal({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        handleClose();
+        onClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, handleClose]);
+  }, [open, onClose]);
 
   const hasValidFields =
     Boolean(projectId) &&
@@ -1250,7 +1246,7 @@ export function NewWorkstreamModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0, transition: spring.fast.exit }}
           transition={spring.fast}
-          onClick={handleClose}
+          onClick={onClose}
           className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/30 [--gap:12px] pt-[max(var(--gap),var(--edge-top,env(safe-area-inset-top)))] pr-[max(var(--gap),env(safe-area-inset-right))] pb-[max(var(--gap),env(safe-area-inset-bottom))] pl-[max(var(--gap),env(safe-area-inset-left))] backdrop-blur-[2px] sm:[--gap:16px]"
         >
           <motion.div
@@ -1274,7 +1270,7 @@ export function NewWorkstreamModal({
               <button
                 type="button"
                 aria-label="Close modal"
-                onClick={handleClose}
+                onClick={onClose}
                 className="grid size-7 place-items-center rounded-lg text-[var(--ink-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
               >
                 <X className="size-4" />
@@ -1640,7 +1636,7 @@ export function NewWorkstreamModal({
               <div className="flex items-center justify-end gap-2 border-t border-[var(--hairline)] pt-3">
                 <button
                   type="button"
-                  onClick={handleClose}
+                  onClick={onClose}
                   className="rounded-lg border border-[var(--hairline)] px-3.5 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
                 >
                   Close

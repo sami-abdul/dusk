@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { collectLinearTrackers, collectPlaneTrackers } from '../collectors/trackers.js';
+import { collectLinearTrackers, collectPlaneTrackers, type TrackerReadResult } from '../collectors/trackers.js';
 import {
   parseStoredGroups, planeModuleIssueId, resolveTrackerOwners, storedGroups, trackerItemWorkspace,
   type TrackerGroup, type TrackerSelectors,
@@ -174,12 +174,14 @@ describe('Linear Inbox items', () => {
     expect(queries.filter((q) => q.includes('CommandInboxProjectInitiatives'))).toHaveLength(1);
   });
 
-  it('reports a malformed initiative page instead of filing issues without it', async () => {
+  it('leaves an issue whose initiatives cannot be read where it was, and files every other one', async () => {
     const project = { id: 'p1', name: 'Invoices', initiatives: { nodes: [] } };
-    linearApi([linearNode('a-1', { project })]);
+    linearApi([linearNode('a-1', { project }), linearNode('a-2')]);
     const byInitiative = ws('hidden', { trackerSources: ['linear'], linearInitiatives: ['Billing'] });
-    const result = await collectLinearTrackers(runtime([visible, byInitiative]));
-    expect(result).toEqual({ items: [], error: expect.stringMatching(/initiatives response malformed/) });
+    const { items, error, keepIds } = await collectLinearTrackers(runtime([visible, byInitiative]));
+    expect(error).toBeNull();
+    expect(items.map((i) => [i.issueKey, i.workspace])).toEqual([['A-2', 'visible']]);
+    expect(keepIds).toEqual(['linear:a-1']);
   });
 });
 
@@ -224,6 +226,9 @@ const planeIssue = (id: string, sequence: number) => ({
 
 describe('Plane Inbox items', () => {
   const visible = ws('visible', { trackerSources: ['plane'] });
+  /** Whether the stored rows of these work items stay as they were after a read. */
+  const stays = ({ keeps, account }: TrackerReadResult, ...ids: string[]) =>
+    ids.map((id) => keeps?.({ id: `plane:${id}`, issueKey: id, mine: true, account: account ?? null }));
 
   it('files a work item a hidden workspace claims by project under it', async () => {
     planeApi({ issues: { p1: [planeIssue('w1', 1)], p2: [planeIssue('w2', 2)] } });
@@ -260,15 +265,16 @@ describe('Plane Inbox items', () => {
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('module-issues'))).toBe(false);
   });
 
-  it('stores nothing when no module can be read, so a module’s owner never loses its items', async () => {
+  it('files nothing of a project when no module can be read, so a module’s owner never loses its items', async () => {
     planeApi({
       issues: { p1: [planeIssue('w1', 1)], p2: [] },
       modules: { p1: [{ id: 'alerts', name: 'Alerts' }] },
       moduleIssues: { alerts: 404 },
     });
     const hidden = ws('hidden', { trackerSources: ['plane'], planeModules: ['Alerts'] });
-    const { error } = await collectPlaneTrackers(runtime([visible, hidden]));
-    expect(error).toMatch(/PAY module membership unavailable/);
+    const read = await collectPlaneTrackers(runtime([visible, hidden]));
+    expect(read).toMatchObject({ items: [], error: null, unread: 'PAY module membership unavailable' });
+    expect(stays(read, 'p1:w1', 'p2:w9')).toEqual([true, false]);
   });
 
   it('fails a project closed when its module list is missing and a workspace claims by module', async () => {
@@ -277,10 +283,11 @@ describe('Plane Inbox items', () => {
       modules: { p1: 404, p2: [] },
     });
     const hidden = ws('hidden', { trackerSources: ['plane'], planeModules: ['Alerts'] });
-    const { items, error } = await collectPlaneTrackers(runtime([visible, hidden]));
+    const read = await collectPlaneTrackers(runtime([visible, hidden]));
     // PAY's items could belong to the hidden module's owner, so none of them is filed anywhere.
-    expect(error).toMatch(/PAY module list unavailable/);
-    expect(items.map((i) => [i.issueKey, i.workspace])).toEqual([['WEB-2', 'visible']]);
+    expect(read).toMatchObject({ error: null, unread: 'PAY module list unavailable' });
+    expect(read.items.map((i) => [i.issueKey, i.workspace])).toEqual([['WEB-2', 'visible']]);
+    expect(stays(read, 'p1:w1', 'p2:w2')).toEqual([true, false]);
   });
 
   it('fails a project closed when a claimed module\'s members cannot be read, even if other modules can', async () => {
@@ -290,9 +297,9 @@ describe('Plane Inbox items', () => {
       moduleIssues: { alerts: 404, other: [{ id: 'link', issue: 'w2' }] },
     });
     const hidden = ws('hidden', { trackerSources: ['plane'], planeModules: ['Alerts'] });
-    const { items, error } = await collectPlaneTrackers(runtime([visible, hidden]));
-    expect(error).toMatch(/PAY module membership unavailable/);
-    expect(items).toEqual([]);
+    const read = await collectPlaneTrackers(runtime([visible, hidden]));
+    expect(read).toMatchObject({ items: [], error: null, unread: 'PAY module membership unavailable' });
+    expect(stays(read, 'p1:w1', 'p1:w2')).toEqual([true, true]);
   });
 
   it('does not read a project no workspace could own', async () => {
