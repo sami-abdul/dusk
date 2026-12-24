@@ -17,9 +17,11 @@ const REASONS: Record<string, string> = {
   settled_in_t3: 'its thread left the list in T3',
   machine_removed: 'its machine was taken out of Connections',
   suppressed_by_rule: 'one of your rules hides it',
+  superseded_duplicate: 'another card has the same',
+  capped_by_per_thread_limit: 'newer cards of its thread took its place',
 };
 /** Ends that nobody here or in T3 brought about with an answer, so "Done" would be untrue. */
-const BY_ITSELF = /^(?:t3_request_|superseded_in_t3$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$)/;
+const BY_ITSELF = /^(?:t3_request_|superseded_in_t3$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|capped_by_per_thread_limit$)/;
 
 /** What a closed card says it is: "Done" for what a person did or answered, "Closed" for what ended without them. */
 export const doneLabel = (note: string | null): 'Done' | 'Closed' => (note && BY_ITSELF.test(note) ? 'Closed' : 'Done');

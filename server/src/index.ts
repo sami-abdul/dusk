@@ -4416,7 +4416,7 @@ export async function createApp(opts?: {
       answersTo: (raw) => {
         const questions = readQuestions(raw);
         const answers = questions && asksTheSame(question, questions, true) ? answersFor(questions, choicesFor(question.questions, questions, chosen)) : null;
-        if (questions && answers) got = told(questions, answers);
+        if (questions && answers) got = told(questions, answers, question.questions);
         return answers;
       },
       beforeSending: (answers) => {
@@ -4460,6 +4460,7 @@ export async function createApp(opts?: {
           : question.told ? 'This was already answered.' : 'This card is closed. Open it again to answer.');
       }
       if (question.requestId !== requestId || question.mark !== mark) return refuse(409, whyClosed(REWORDED, machine));
+      if (!answersFor(question.questions, answers)) return refuse(400, 'A question still needs an answer.');
       const mask = maskIn(question.questions, answers);
       if (mask) return refuse(400, `Your answer says ${mask}, which stands for something that is hidden here. Write it out, or answer in T3.`);
       const overLink = source !== null || environments.namesReplies();

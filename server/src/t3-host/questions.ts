@@ -37,9 +37,12 @@ export function questionOf(card: { metadata: Record<string, unknown> }): KeptQue
   return question && Array.isArray(question.questions) ? question : null;
 }
 
-/** What was answered, as the card tells it. Tokens are hidden there too. */
-export const told = (questions: readonly T3Question[], answers: Readonly<Record<string, unknown>>): ToldAnswer[] =>
-  toldAnswers(questions, answers).map(({ question, answer }) => ({ question: hide(question), answer: answer.map(hide) }));
+/**
+ * What was answered, as the card tells it. Tokens are hidden there too. `shown`: the words on the card, where the history
+ * reader hid tokens that `hide` does not know.
+ */
+export const told = (questions: readonly T3Question[], answers: Readonly<Record<string, unknown>>, shown = questions): ToldAnswer[] =>
+  toldAnswers(questions, answers, shown).map(({ question, answer }) => ({ question: hide(question), answer: answer.map(hide) }));
 
 /** A token that a reader hid. */
 const HIDDEN = /\[masked:[a-z-]+\]/;

@@ -45,7 +45,12 @@ export async function answerQuestion(way: QuestionWay, chosen: T3Drafts): Promis
 
   /** The request is over: with the answer that set out from here before, or else in a way that keeps this one back. */
   const over = (now: QuestionNow | null): ToldAnswer[] => {
-    if (now?.answers && earlier && answersMark(now.answers) === earlier.answers) return told(now.item?.questions ?? question.questions, now.answers);
+    if (now?.answers && earlier && answersMark(now.answers) === earlier.answers) {
+      const asked = now.item?.questions;
+      if (asked && asksTheSame(question, asked, byReader)) return told(asked, now.answers, question.questions);
+      // The reader hides more than can be told apart in other words than those of its card.
+      return byReader ? [] : told(question.questions, now.answers);
+    }
     // It is news for the card too, which the person looks at next.
     if (now) news({ type: 'runtime-request.updated', threadId, request: now });
     throw new HostError(whyClosed(now ? howItEnded(now, earlier) : NOT_PENDING, machine), 409);
@@ -68,7 +73,7 @@ export async function answerQuestion(way: QuestionWay, chosen: T3Drafts): Promis
       if (!noted) throw new HostError(ANOTHER_ON_ITS_WAY, 409);
       isNew = noted.isNew;
       isOut = true;
-      got = told(questions, answers);
+      got = told(questions, answers, question.questions);
       return { commandId: noted.commandId, answers };
     });
     // T3 says yes to an ID that it took before too, and does nothing then. Only its own record tells whether it still waits.

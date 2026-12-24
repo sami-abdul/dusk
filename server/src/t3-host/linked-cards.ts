@@ -158,7 +158,8 @@ export class LinkedCards {
    * then nothing would ever close them.
    */
   remove(environmentId: string) {
-    const readerReads = environmentId === this.config.t3EnvironmentId && localHistoryState(this.config) !== 'unreadable';
+    const isLocal = environmentId === this.config.t3EnvironmentId;
+    const readerReads = isLocal && localHistoryState(this.config) !== 'unreadable';
     const link = `t3-thread://v2/${environmentId}/`;
     this.store.transaction(() => {
       for (const card of this.unfinished()) {
@@ -169,6 +170,12 @@ export class LinkedCards {
       }
       this.asks.forget(environmentId);
       this.store.answers.forgetThreads(scoped(environmentId, ''));
+      // The threads of this computer have no machine in their names. From now on only the reader hears how its own questions end.
+      for (const { threadId, requestId } of isLocal ? this.store.answers.typed() : []) {
+        const card = threadId.startsWith('@') ? null : this.store.getCardByAsk(threadId, requestId);
+        const isReaders = readerReads && card !== null && !linkedSource(card);
+        if (!threadId.startsWith('@') && !isReaders) this.store.answers.settle(threadId, requestId);
+      }
     });
     this.store.reconcileWorkstreamsFromOpenCards();
   }
@@ -403,7 +410,8 @@ export class LinkedCards {
         buriedTurns: content.buriedTurns ?? 0,
       }),
       metadata: { environment, closingState: said.state, ...draftLines(said), ...(content.runFailed ? { runFailed: true } : {}),
-        ...(content.question ? { t3Question: content.question } : {}) },
+        // Without a value it also takes the words from before off the card, once T3 asks something that no card can show.
+        ...(ask.kind === 'request' ? { t3Question: content.question ?? undefined } : {}) },
     };
   }
 }

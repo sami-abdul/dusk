@@ -35,8 +35,8 @@ type Thread = {
   finished: Set<string>;
   /** What T3 said of how requests ended, until their asks have it. */
   ends: Map<string, RuntimeRequest>;
-  /** The words of its questions, by the ID of the request. */
-  questions: Map<string, KeptQuestion>;
+  /** The words of its questions, by the ID of the request. Null for words that a card cannot show. */
+  questions: Map<string, KeptQuestion | null>;
   queue: Set<string>;
   evidence: ThreadEvidence;
   /** When each run T3 has listed started, by run ID. */
@@ -195,8 +195,8 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
 
 /** Takes in the words of a question. Once it is over, nobody needs them any more. */
 function hear(state: Thread, { id, requestId, questions }: QuestionItem) {
-  if (questions && !state.finished.has(requestId)) state.questions.set(requestId, keep(requestId, id, questions));
-  else state.questions.delete(requestId);
+  if (state.finished.has(requestId)) state.questions.delete(requestId);
+  else state.questions.set(requestId, questions && keep(requestId, id, questions));
 }
 
 /** Takes in that a question or an approval no longer waits, and how it ended. */
@@ -705,8 +705,9 @@ export class EnvironmentAggregator {
       }
       const live = found.filter((ask) => !answers.has(ask));
       for (const ask of live) {
-        // After a start T3 names a question before it sends the words, which are known from before.
-        const before = ask.content.question === null ? stored.find(({ id }) => id === ask.id)?.content : undefined;
+        // After a start T3 names a question before it sends the words, which are known from before. Words that it did
+        // send and that no card can show take the place of those.
+        const before = ask.content.question === null && !state.questions.has(ask.askId) ? stored.find(({ id }) => id === ask.id)?.content : undefined;
         if (before?.question) ask.content = { ...ask.content, summary: before.summary, body: before.body, question: before.question };
         // A full read may open again an ask that an inference closed: a closing block, or the
         // agent's own report on a failed run that is still the thread's latest word. A run's

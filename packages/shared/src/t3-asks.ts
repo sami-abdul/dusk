@@ -204,12 +204,17 @@ export interface ToldAnswer {
   answer: string[];
 }
 
-/** What was answered, question by question. One without an answer is left out. */
-export function toldAnswers(questions: readonly T3Question[], answers: Readonly<Record<string, unknown>>): ToldAnswer[] {
-  return questions.flatMap((q) => {
-    const said = (Object.hasOwn(answers, q.id) ? listed(answers[q.id]) : [])
-      .map((value) => q.options.find((option) => valueOf(option) === value)?.label ?? value).filter((words) => words.trim());
-    return said.length ? [{ question: q.question, answer: said }] : [];
+/**
+ * What was answered, question by question. One without an answer is left out. `shown`: the same questions in the words
+ * that it is told in, where these hide more than the ones that T3 has.
+ */
+export function toldAnswers(questions: readonly T3Question[], answers: Readonly<Record<string, unknown>>, shown = questions): ToldAnswer[] {
+  return questions.flatMap((q, i) => {
+    const said = (Object.hasOwn(answers, q.id) ? listed(answers[q.id]) : []).map((value) => {
+      const picked = q.options.findIndex((option) => valueOf(option) === value);
+      return (picked >= 0 ? shown[i].options[picked].label : value === q.initialAnswer ? shown[i].initialAnswer : null) ?? value;
+    }).filter((words) => words.trim());
+    return said.length ? [{ question: shown[i].question, answer: said }] : [];
   });
 }
 

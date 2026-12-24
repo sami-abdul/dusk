@@ -20,6 +20,8 @@ const WORDS = { id: 'words', header: '', question: 'What should the button say?'
 const own = (text: string) => ({ picks: [], own: text });
 const picks = (...places: number[]) => ({ picks: places, own: null });
 const SECRET = 'sk-ant-api03-' + 'a1B2c3D4'.repeat(6);
+/** One that only the history reader takes for a secret, by how its letters look. */
+const UNKNOWN = 'q7Zt4Kx9Lm2Vb8Nc5Wd1Rf6Hj3Gs0PyT';
 
 /** A thread whose agent waits for an answer to these questions. */
 function asks(t3: Machine, questions: object[] = [COLOUR], request: object = {}) {
@@ -112,6 +114,18 @@ describe('A question that T3 waits on, over the link', () => {
     expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409 });
     expect(await press(d, await card(d), { colour: picks(0) })).toMatchObject({ status: 200 });
     expect(t3.state.responds.map(({ answers }) => answers)).toEqual([{ colour: 'Green' }]);
+  });
+
+  it('says that it cannot show the words once the agent changed them to such, in place of the ones from before', async () => {
+    const t3 = await anotherMachine();
+    asks(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    t3.rewords('header', [{ ...COLOUR, options: [{ label: 'Blue', description: 7 }] }]);
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409 });
+    await vi.waitFor(async () => expect(await card(d)).toMatchObject({ id: found.id, status: 'open', summary: 'The agent asks something in T3' }));
+    expect(questionOf(await card(d))).toBeNull();
+    expect(t3.state.responds).toEqual([]);
   });
 
   it('never sends an answer to another request than the one on the screen', async () => {
@@ -382,6 +396,24 @@ describe('What a person typed for an answer', () => {
     expect(everywhere(d)).not.toContain(SECRET);
   }, 20_000);
 
+  it('is not kept once this computer is taken out of Connections, where only the link hears how it ends', async () => {
+    const history = ownHistory('studio');
+    history.breaks();
+    const t3 = await anotherMachine('studio', 'Studio');
+    asks(t3, [WORDS]);
+    const d = await dusk(t3, database(), history.config);
+    const found = await shown(d);
+    // The store names a thread of this computer without its machine, whoever filed the card.
+    expect(d.store.getCardById(found.id)!.threadId).toBe('header');
+    t3.state.loses = true;
+    expect(await press(d, found, typed)).toMatchObject({ status: 503, mayHaveArrived: true });
+    expect(noted(d)).toMatchObject([{ typed: JSON.stringify(typed) }]);
+    expect((await d.call('DELETE', '/environments/studio')).status).toBe(200);
+    expect(noted(d)).toEqual(forgotten);
+    expect((await closed(d)).note).toBe('machine_removed');
+    expect(everywhere(d)).not.toContain(SECRET);
+  }, 20_000);
+
   it('goes nowhere while it still holds what stands for a hidden token', async () => {
     const t3 = await anotherMachine();
     asks(t3, [{ ...WORDS, initialAnswer: `Use ${SECRET}` }]);
@@ -541,13 +573,27 @@ describe('A question on this computer', () => {
     expect(t3.responds()).toEqual([]);
   });
 
-  it('sends the agent its own words where the history reader hides a token', async () => {
-    const words = (label: string) => [{ ...COLOUR, options: [{ label, description: '' }, { label: 'Use none', description: '' }] }];
-    const { d, t3, found } = await asked(words('Use [masked:api-key]'), words(`Use ${SECRET}`));
-    expect(questionOf(found)!.questions[0].options[0].label).toBe('Use [masked:api-key]');
-    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 200 });
-    expect(t3.responds()).toEqual([{ colour: `Use ${SECRET}` }]);
-    expect(JSON.stringify([d.store.listCards(), d.store.db.prepare('SELECT * FROM t3_answers').all()])).not.toContain(SECRET);
+  /** A question that holds a secret in its words, in a choice and in the text that an answer starts with. */
+  const holding = (secret: string) => [{ ...COLOUR, question: `Which of these, now that ${secret} is old?`, options: [
+    { label: `Use ${secret}`, description: '' }, { label: 'Use none', description: '' }] }, { ...WORDS, initialAnswer: `With ${secret}` }];
+
+  it.each([
+    ['a token', '[masked:api-key]', SECRET],
+    ['a secret of no known form', '[masked:high-entropy]', UNKNOWN],
+  ])('sends the agent its own words where the history reader hides %s, and tells the ones of the card', async (_what, mask, secret) => {
+    const { d, t3, found } = await asked(holding(mask), holding(secret));
+    expect(questionOf(found)!.questions[0].options[0].label).toBe(`Use ${mask}`);
+    expect(await press(d, found, { colour: picks(0), words: own(`With ${mask}`) })).toMatchObject({ status: 200 });
+    expect(t3.responds()).toEqual([{ colour: `Use ${secret}`, words: `With ${secret}` }]);
+    expect(await closed(d)).toEqual({ note: `Use ${mask}, With ${mask}`, told: [
+      { question: `Which of these, now that ${mask} is old?`, answer: [`Use ${mask}`] }, { question: WORDS.question, answer: [`With ${mask}`] }] });
+    expect(JSON.stringify([d.store.listCards(), d.store.db.prepare('SELECT * FROM t3_answers').all()])).not.toContain(secret);
+  });
+
+  it('sends nothing while a question still needs an answer', async () => {
+    const { d, t3, found } = await asked([COLOUR, WORDS]);
+    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 400, error: 'A question still needs an answer.' });
+    expect(t3.responds()).toEqual([]);
   });
 
   it('offers only the same answer again when T3 did not say whether it took it', async () => {
@@ -675,21 +721,22 @@ describe('A question on this computer', () => {
   });
 
   /** This computer is connected with itself, and its history reader works too. */
-  async function connected(scopes = ['orchestration:read', 'orchestration:operate']) {
+  async function connected({ scopes = ['orchestration:read', 'orchestration:operate'], reads = [COLOUR], real = reads }:
+    { scopes?: string[]; reads?: object[]; real?: object[] } = {}) {
     const history = ownHistory('studio');
     const row = listed('header', 'Website header');
     history.hold(row, [said('header-start', 'user', 'Please begin.', 0)]);
-    history.asks('header', 'request-1', [COLOUR]);
+    history.asks('header', 'request-1', reads);
     const t3 = await anotherMachine('studio', 'Studio');
     t3.session.scopes = scopes;
-    t3.asks(row, [COLOUR], { id: 'request-1', createdAt: at(1) }, [said('header-start', 'user', 'Please begin.', 0)]);
+    t3.asks(row, real, { id: 'request-1', createdAt: at(1) }, [said('header-start', 'user', 'Please begin.', 0)]);
     const local = here(history);
     const d = await dusk(t3, database(), history.config);
     await d.sync.syncNow();
     const found = await shown(d);
     expect(found.threadId).toBe('header');
     await online(d);
-    return { t3, local, d, found };
+    return { t3, local, history, d, found };
   }
 
   it('goes over the link when this computer is connected with itself, whichever of the two filed the card', async () => {
@@ -700,8 +747,32 @@ describe('A question on this computer', () => {
     expect(await closed(d)).toMatchObject({ note: 'Green' });
   });
 
+  it('tells over the link too what was answered in the words of the card, where the history reader hides more', async () => {
+    const mask = '[masked:high-entropy]';
+    const { t3, d, found } = await connected({ reads: holding(mask), real: holding(UNKNOWN) });
+    expect(questionOf(found)!.questions[0].options[0].label).toBe(`Use ${mask}`);
+    expect(await press(d, found, { colour: picks(0), words: own(`With ${mask}`) })).toMatchObject({ status: 200 });
+    expect(t3.state.responds.map(({ answers }) => answers)).toEqual([{ colour: `Use ${UNKNOWN}`, words: `With ${UNKNOWN}` }]);
+    expect(await closed(d)).toMatchObject({ note: `Use ${mask}, With ${mask}` });
+    expect(JSON.stringify(d.store.listCards())).not.toContain(UNKNOWN);
+  });
+
+  it('keeps what a person typed for the history reader when this computer is taken out of Connections, and not once that says it is over', async () => {
+    const { t3, history, d, found } = await connected({ reads: [WORDS] });
+    t3.state.loses = true;
+    const typed = { words: own(`Use ${SECRET}`) };
+    expect(await press(d, found, typed)).toMatchObject({ status: 503, mayHaveArrived: true });
+    expect((await d.call('DELETE', '/environments/studio')).status).toBe(200);
+    expect(await card(d)).toMatchObject({ status: 'open' });
+    expect(questionOf(await card(d))!.tried).toEqual(typed);
+    history.answered('request-1', { words: 'Use [masked:api-key]' });
+    await d.sync.syncNow();
+    expect(await closed(d)).toMatchObject({ note: 'answered_in_dusk' });
+    expect(noted(d)).toMatchObject([{ typed: 'null' }]);
+  }, 20_000);
+
   it('names what is left to do when T3 takes no answer from here and this computer is connected only to read', async () => {
-    const { t3, local, d, found } = await connected(['orchestration:read']);
+    const { t3, local, d, found } = await connected({ scopes: ['orchestration:read'] });
     local.tool.instead = { read: DENIED };
     expect(await press(d, found, { colour: picks(1) })).toEqual({ status: 403, mayHaveArrived: undefined,
       error: 'T3 takes no answer to this from here. Answer it in T3, or allow answers in Connections.' });

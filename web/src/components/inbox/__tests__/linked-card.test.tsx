@@ -371,6 +371,12 @@ describe('the card of a paired machine', () => {
     }
   });
 
+  it('is not "Done" when another card took its place', () => {
+    for (const [note, says] of Object.entries({ superseded_duplicate: 'another card has the same', capped_by_per_thread_limit: 'newer cards of its thread took its place' })) {
+      expect(markup(linkedCard({ status: 'done', resolutionNote: note }))).toContain('Status: Closed · ' + says);
+    }
+  });
+
   it('has the keys of every card: E is done with it, P opens its priorities and X opens Hide', async () => {
     const card = linkedCard();
     const sent: string[] = [];
