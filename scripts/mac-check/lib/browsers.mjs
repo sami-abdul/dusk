@@ -1,8 +1,8 @@
 /** Chrome as it is installed on this Mac, and WebKit, the engine Safari runs on, both through Playwright. */
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { installBy } from './outside.mjs';
 
 const PLAYWRIGHT = '1.66.1';
 
@@ -12,8 +12,8 @@ export function installBrowsers(temp) {
   if (!fs.existsSync(path.join(home, 'node_modules', 'playwright'))) {
     fs.mkdirSync(home, { recursive: true });
     fs.writeFileSync(path.join(home, 'package.json'), '{"private":true}\n');
-    execFileSync('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts', `playwright@${PLAYWRIGHT}`], { cwd: home, stdio: 'inherit' });
-    execFileSync('node', ['node_modules/playwright/cli.js', 'install', 'webkit'], { cwd: home, stdio: 'inherit' });
+    installBy('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts', `playwright@${PLAYWRIGHT}`], { cwd: home, stdio: 'inherit' });
+    installBy('node', ['node_modules/playwright/cli.js', 'install', 'webkit'], { cwd: home, stdio: 'inherit' });
   }
   const { chromium, webkit } = createRequire(path.join(home, 'package.json'))('playwright');
   return {

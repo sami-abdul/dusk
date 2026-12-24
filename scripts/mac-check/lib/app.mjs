@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
+import { installBy } from './outside.mjs';
 import { sleep } from './terminal.mjs';
 
 export const PORT = 8470;
@@ -39,7 +40,7 @@ export function listener(port = PORT) {
 export function pnpmFor(temp) {
   const home = path.join(temp, 'pnpm');
   if (!fs.existsSync(path.join(home, 'bin', 'pnpm'))) {
-    execFileSync('npm', ['install', '-g', '--prefix', home, 'pnpm@10'], { stdio: 'pipe' });
+    installBy('npm', ['install', '-g', '--prefix', home, 'pnpm@10'], { stdio: 'pipe' });
   }
   return { ...process.env, PATH: `${path.join(home, 'bin')}:${process.env.PATH}` };
 }
