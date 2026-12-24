@@ -7,10 +7,8 @@ import { connectedCount, findMachines, isRead, machineButton, machineText } from
 import { NoAnswerError } from '@/lib/reach';
 import { connectPlan, EXAMPLE_MACHINES } from '../connect-step';
 import { CONNECT_COPY, ConnectT3Step } from '../ConnectT3Step';
-import { ConnectorsStep } from '../ConnectorsStep';
 import { TIDYING_STEP, TOOLS_STEP } from '../flow-state';
-import { ImportPreviewStep } from '../ImportPreviewStep';
-import { CONNECTING_RESCAN_FOR_MS, CONNECTING_RESCAN_MS, OnboardingFlow, READ_ONLY_NOTE, UNPAIRED_NOTE } from '../OnboardingFlow';
+import { OnboardingFlow, READ_ONLY_NOTE, UNPAIRED_NOTE } from '../OnboardingFlow';
 import type { OnboardingMode } from '../onboarding-types';
 import { PairMachine } from '../PairMachine';
 import { SampleInboxStep } from '../SampleInboxStep';
@@ -164,10 +162,6 @@ function server(machines: SetupMapMachine[], looking = false) {
   const calls: string[] = [];
   const state = {
     map: setupMap(machines, looking), refuse: null as Error | null,
-    /** Machines that can be read, and whose threads a read of T3 does not find yet. */
-    sending: [] as string[],
-    /** A read of T3 fails. */
-    unread: false,
   };
   const set = (id: string, connection: Partial<MachineConnection>) => {
     state.map = { ...state.map, machines: state.map.machines.map((m) => (m.environmentId === id ? withState(m, connection) : m)) };
@@ -347,12 +341,6 @@ describe('step 2 in setup', () => {
     await call(tidying(flow).onPick, codexPick);
     await call(tidying(flow).onContinue);
   }
-  /** From the plans to the screen that shows what came in. */
-  async function toWork(flow: Mounted) {
-    await pickAPlan(flow);
-    await call(byType(flow.view(), ConnectorsStep).onContinue);
-    await settle();
-  }
 
   /** Setup at step 2 of a first run, over a server that keeps the machines. */
   async function atConnect(machines: SetupMapMachine[], { mode = 'first-run' as OnboardingMode, looking = false } = {}) {
@@ -366,13 +354,12 @@ describe('step 2 in setup', () => {
       if (name === 'GET /api/environments/setup-map') return reply(await kept.api.setupMap());
       if (name === 'POST /api/environments/connect') return reply(await kept.api.connect(body.environmentIds as string[]));
       if (name === 'POST /api/onboarding/scan-preview') {
-        if (kept.state.unread) return reply({ ok: false, error: 'T3 could not be read.' }, 500);
         const found = kept.state.map.machines.flatMap((machine) => {
           const { environmentId: id, label: name, source } = machine;
           const here = isRead(machine);
           if (here) paired.add(id);
-          const state = !here ? 'offline' : kept.state.sending.includes(id) ? 'sending' : 'read';
-          return paired.has(id) ? [{ id, name, thisDevice: source === 'this_device', threads: state === 'read' ? 5 : 0, state } as const] : [];
+          const state = here ? 'read' : 'offline';
+          return paired.has(id) ? [{ id, name, thisDevice: source === 'this_device', threads: here ? 5 : 0, state } as const] : [];
         });
         return reply({ ok: true, preview: scanResult({ machines: found }) });
       }
@@ -403,8 +390,8 @@ describe('step 2 in setup', () => {
     set('env-studio', joined);
     await later(MACHINES_MOVING_MS);
     expect(step(flow)).toBe(3);
-    // T3 is read again, so the new machine's threads are there.
-    expect(scans()).toEqual([{ refresh: false }, { refresh: true }]);
+    // The plans are this device's, so another machine brings nothing to read again.
+    expect(scans()).toEqual([{ refresh: false }]);
   });
 
   it('stays until T3 has said which machines it links to, however long that takes', async () => {
@@ -470,7 +457,7 @@ describe('step 2 in setup', () => {
     expect(step(flow)).toBe(3);
   });
 
-  it('follows a press after the person went on, and reads T3 again quietly when the machine connects', async () => {
+  it('follows a press after the person went on, and leaves the plans on screen alone when another machine connects', async () => {
     const { flow, set } = await atConnect([here, studio]);
     await call(main(flow).onContinue);
     await settle();
@@ -479,7 +466,7 @@ describe('step 2 in setup', () => {
     const reads = scans().length;
     set('env-studio', joined);
     await later(MACHINES_MOVING_MS);
-    expect(scans().slice(reads)).toEqual([{ refresh: true }]);
+    expect(scans().slice(reads)).toEqual([]);
     expect(tidying(flow).flow.scan).toMatchObject({ status: 'ready' });
     expect(step(flow)).toBe(3);
   });
@@ -545,7 +532,7 @@ describe('step 2 in setup', () => {
   it('does not go on by itself while T3 is closed here and only its history can be read', async () => {
     const { flow, set, presses } = await atConnect([withState(here, closed)]);
     expect(flow.markup()).toContain('0 of 1 connected');
-    // Its threads are read, for the import screen.
+    // It is read all the same, since its plans may show without T3.
     expect(scans()).toEqual([{ refresh: false }]);
     await call(main(flow).onContinue);
     set('env-here', closed);
@@ -585,84 +572,6 @@ describe('step 2 in setup', () => {
     set('env-studio', joined);
     await later(MACHINES_MOVING_MS);
     expect(step(flow)).toBe(TOOLS_STEP);
-  });
-
-  describe('a machine whose threads come late', () => {
-    /** Time as it passes, with every answer on its way. */
-    const pass = async (ms: number) => {
-      for (let t = 0; t < ms; t += 500) await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-    };
-    const preview = (flow: Mounted) => byType(flow.view(), ImportPreviewStep) as unknown as Parameters<typeof ImportPreviewStep>[0];
-    const shown = (flow: Mounted) => {
-      const { status, result } = preview(flow).scan;
-      return { status, read: result?.machines.filter((m) => m.state === 'read').map((m) => m.name) };
-    };
-
-    it('shows them on the import screen once it wakes up, though another machine brought its own', async () => {
-      const { flow, set, state } = await atConnect([here, withState(studio, asleep)]);
-      await call(main(flow).onWithout);
-      await toWork(flow);
-      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
-      const before = scans().length;
-      await pass(MACHINES_RECHECK_MS * 3);
-      expect(scans()).toHaveLength(before);
-      // It wakes up, and sends its threads a little later than T3 is read.
-      set('env-studio', joined);
-      state.sending = ['env-studio'];
-      await pass(MACHINES_RECHECK_MS + CONNECTING_RESCAN_MS * 3);
-      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
-      state.sending = [];
-      await pass(CONNECTING_RESCAN_MS * 2);
-      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop', 'Studio'] });
-      // Then nothing more is read on its own.
-      const all = scans().length;
-      await pass(MACHINES_RECHECK_MS * 2);
-      expect(scans()).toHaveLength(all);
-    });
-
-    it('waits for them a minute at most, then says they come in by themselves', async () => {
-      const { flow, state } = await atConnect([here, withState(studio, joined)]);
-      await call(main(flow).onContinue);
-      await toWork(flow);
-      state.sending = ['env-studio'];
-      await call(preview(flow).onRescan);
-      await settle();
-      await pass(CONNECTING_RESCAN_FOR_MS + CONNECTING_RESCAN_MS * 2);
-      const all = scans().length;
-      expect(all).toBeGreaterThan(CONNECTING_RESCAN_FOR_MS / CONNECTING_RESCAN_MS / 2);
-      await pass(MACHINES_RECHECK_MS * 4);
-      expect(scans()).toHaveLength(all);
-      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
-      expect(flow.markup()).toContain('You can go on. The threads of Studio come in by themselves.');
-      // Asked for by the person, it is read again, and the threads are there.
-      state.sending = [];
-      await call(preview(flow).onRescan);
-      await settle();
-      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop', 'Studio'] });
-    });
-
-    it('brings them when the machine comes back long after that minute, though T3 cannot be read just then', async () => {
-      const { flow, set, state } = await atConnect([here, withState(studio, joined)]);
-      await call(main(flow).onContinue);
-      await toWork(flow);
-      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop', 'Studio'] });
-      set('env-studio', asleep);
-      await pass(MACHINES_RECHECK_MS);
-      await call(preview(flow).onRescan);
-      await pass(CONNECTING_RESCAN_FOR_MS + MACHINES_RECHECK_MS);
-      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
-      const all = scans().length;
-      await pass(MACHINES_RECHECK_MS * 4);
-      expect(scans()).toHaveLength(all);
-      set('env-studio', joined);
-      state.unread = true;
-      await pass(MACHINES_RECHECK_MS);
-      expect(scans().length).toBeGreaterThan(all);
-      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
-      state.unread = false;
-      await pass(CONNECTING_RESCAN_MS * 2);
-      expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop', 'Studio'] });
-    });
   });
 
   it('says on every later screen that this device is not connected, until it is', async () => {
