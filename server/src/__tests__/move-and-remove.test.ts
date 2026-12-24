@@ -244,9 +244,9 @@ describe('Removing', () => {
     const settings = read(product.home, SETTINGS);
     fs.writeFileSync(path.join(product.home, '.config/command-inbox/linear.env'), 'LINEAR_API_KEY=made-up\n');
     const older = copies(folder);
-    const store = path.join(product.dir, 'elsewhere');
-    fs.mkdirSync(store);
-    fs.writeFileSync(path.join(folder, '.versions/current/node_modules/.modules.yaml'), JSON.stringify({ storeDir: path.join(store, 'v10') }, null, 2));
+    const store = path.join(product.dir, 'elsewhere', 'v10');
+    fs.mkdirSync(store, { recursive: true });
+    fs.writeFileSync(path.join(folder, '.versions/current/node_modules/.modules.yaml'), JSON.stringify({ storeDir: store }, null, 2));
 
     expect(await product.run(folder, 'remove')).toMatchObject({ code: 2, out: expect.stringContaining(`Nothing was changed. To go on without this question, run:\n  ${line(folder, 'remove.sh --yes')}\n`) });
     const said = await product.works(folder, 'remove', '--yes');

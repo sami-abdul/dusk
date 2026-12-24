@@ -44,10 +44,10 @@ describe('Installing', () => {
     const other = http.createServer();
     t.onTestFinished(() => void other.close());
     await new Promise<void>((resolve) => other.listen(product.port, '127.0.0.1', resolve));
-    const refused = await product.run(folder, 'install', '--yes');
+    const refused = await product.run(folder, 'install', '--yes', '--no-service');
     expect(refused.code).toBe(1);
     const free = / --port (\d+)\n$/.exec(refused.out)?.[1];
-    expect(refused.out).toBe(`Another program already uses port ${product.port}. Stop it, or use another port: ${line(folder, `install.sh --port ${free}`)}\n`);
+    expect(refused.out).toBe(`Another program already uses port ${product.port}. Stop it, or use another port: ${line(folder, `install.sh --no-service --port ${free}`)}\n`);
     expect(versions(folder)).toEqual([]);
     // A pnpm in the folder of its installer, which only a new terminal knows.
     const theirs = path.join(product.home, '.local/bin/pnpm');
@@ -189,6 +189,9 @@ describe('Installing', () => {
     expect(installed.out).toContain(`in this terminal instead: ${line(folder, 'start.sh')}`);
     const terminal = product.open(folder, 'start');
     await terminal.says('version 1 is up');
+    // How to have it started at every login is said to those who did not turn that down.
+    expect(await product.works(folder, 'install', '--yes')).toContain(`To start it at every login, stop it with Ctrl+C in its terminal and run:\n  ${line(folder, 'install.sh --yes')}\n`);
+    expect(await product.works(folder, 'install', '--yes', '--no-service')).not.toContain('at every login');
   });
 });
 

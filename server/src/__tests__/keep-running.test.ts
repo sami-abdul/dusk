@@ -183,8 +183,10 @@ describe('Keeping Dusk running', () => {
 
   it.each(['Linux', 'Darwin'] as const)('says on %s when the Node.js of the service does not start', (os) => {
     const s = withNode(os);
-    // The service starts it in the folder of the app, whatever folder the person is in.
-    s.is('[ "${PWD##*/}" = "check out" ] && echo v24.0.0');
+    // The service starts it in the folder of the app and with the PATH in its file, whatever this terminal has.
+    const file = path.join(s.home, os === 'Linux' ? '.config/systemd/user/command-inbox.service' : 'Library/LaunchAgents/command-inbox.plist');
+    writeFileSync(file, readFileSync(file, 'utf8').replace(':/usr/bin:/bin', ':/usr/bin:/bin:/only-there'));
+    s.is('case ${PWD##*/}$PATH in "check out"*:/only-there) echo v24.0.0 ;; esac');
     expect(s.run(os, 'status').out).not.toContain('Node.js');
     // Words that are no version do not count as one.
     s.is('echo Starting; exit 127');

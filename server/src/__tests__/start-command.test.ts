@@ -88,11 +88,20 @@ describe('A command in a terminal whose Node.js', () => {
     fs.renameSync(root, path.join(home, 'apps'));
     root = path.join(home, 'apps');
     // Typed in the folder itself, which a new terminal is not in.
-    const line = (await type('update.sh', '--folder', path.join(home, 'my "old" $copy'), '../new.tar.gz', 'package.json', '--yes')).split('\n').at(-2)!;
-    expect(line).toBe(`  sh ~/apps/scripts/update.sh --folder "${home}/my \\"old\\" \\$copy" ~/apps/../new.tar.gz ~/apps/package.json --yes`);
+    const words = ['--folder', path.join(home, 'my "old" $copy'), '../new.tar.gz', 'package.json', 'gone.tar.gz', '--yes'];
+    const line = (await type('update.sh', ...words)).split('\n').at(-2)!;
+    expect(line).toBe(`  sh ~/apps/scripts/update.sh --folder "${home}/my \\"old\\" \\$copy" ~/apps/../new.tar.gz ~/apps/package.json ~/apps/gone.tar.gz --yes`);
     // The shell of a person makes the same words of it.
     expect(execFileSync('/bin/sh', ['-c', line.replace('sh', "printf '%s\\n'")], { encoding: 'utf8', env: { HOME: home } }).trim().split('\n'))
-      .toEqual([`${root}/scripts/update.sh`, '--folder', `${home}/my "old" $copy`, `${root}/../new.tar.gz`, `${root}/package.json`, '--yes']);
+      .toEqual([`${root}/scripts/update.sh`, '--folder', `${home}/my "old" $copy`, `${root}/../new.tar.gz`, `${root}/package.json`, `${root}/gone.tar.gz`, '--yes']);
+    // What the commands print once they run is the same line.
+    const { out } = await run('--input-type=module', '-e', `
+      import { again } from './scripts/lib/product.mjs';
+      process.env.HOME = ${JSON.stringify(home)};
+      process.argv = ['node', 'update.mjs', ...${JSON.stringify(words)}];
+      console.log(again());
+    `);
+    expect(out).toBe(`\n${line.replace('apps/../', '')}\n`);
   });
 
   it('says more than its number is used all the same', async () => {
@@ -137,13 +146,13 @@ describe('pnpm start', () => {
   it('says so when the last build did not finish', async () => {
     built('');
     await run('scripts/build-stamp.mjs', 'begin');
-    expect(await start()).toEqual({ code: 1, out: `The last build of ${BRAND.name} did not finish. Run pnpm build, then start it again.\n` });
+    expect(await start()).toEqual({ code: 1, out: `The last build of ${BRAND.name} did not finish. Run:\n  cd "${fs.realpathSync(root)}" && pnpm build && sh scripts/start.sh\n` });
   });
 
   it('says so when the packages are not installed, before a build and before a start', async () => {
     built('');
     fs.rmSync(path.join(root, 'web', 'node_modules'), { recursive: true });
-    const line = `The packages ${BRAND.name} needs are not installed. Run pnpm install, then pnpm build.\n`;
+    const line = `The packages ${BRAND.name} needs are not installed. Run:\n  cd "${fs.realpathSync(root)}" && pnpm install && pnpm build\n`;
     expect(await start()).toEqual({ code: 1, out: line });
     expect(await run('scripts/build-stamp.mjs', 'begin')).toEqual({ code: 1, out: line });
   });

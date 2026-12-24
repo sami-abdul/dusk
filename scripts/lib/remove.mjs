@@ -86,7 +86,8 @@ function packageStores(p) {
   const notes = [p.root, ...namesIn(p.versions).map((name) => path.join(p.versions, name))].map((folder) => path.join(folder, 'node_modules', '.modules.yaml'));
   const noted = notes.filter((file) => fs.existsSync(file)).map((file) => /"?storeDir"?: *"?([^"\n]+)/.exec(fs.readFileSync(file, 'utf8'))?.[1]);
   const usual = ['.local/share/pnpm/store', 'Library/pnpm/store'].map((name) => path.join(HOME, name));
-  return new Set([...noted.filter(Boolean).map((store) => path.dirname(store)), ...usual]);
+  // Where a person put it, their own files can lie next to it, so only the folder that pnpm made is named.
+  return new Set([...usual, ...noted.filter((store) => store && !usual.includes(path.dirname(store)))]);
 }
 
 /** What other programs fetched for this one and may use elsewhere too. */

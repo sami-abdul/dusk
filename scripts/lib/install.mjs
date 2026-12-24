@@ -6,7 +6,7 @@ import path from 'node:path';
 import { PARTS, versionIn } from './code.mjs';
 import { keepCopy, nameCopy } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
-import { again, APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
+import { again, APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { answers, closedFolder, howItRuns, keepRunning, lastWords, MAC, otherCopy, otherCopyAt, servicesOf, start, stop, SYSTEMCTL, waitUntilItAnswers } from './running.mjs';
 import { address, saveSettings } from './settings.mjs';
 import { run, tail } from './shell.mjs';
@@ -14,12 +14,15 @@ import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.
 import { tryVersion } from './trial.mjs';
 import { alone, buildOf, currentVersion, folderOf, inPlace, places, pointTo, readState, refuseHalfAnUpdate, removeOthers, writeState } from './versions.mjs';
 
-function folderProblem() {
+/** What a person chose for this install, to type again with another command. */
+const chosen = ({ 'no-service': byHand, port }) => `${byHand ? ' --no-service' : ''}${port ? ` --port ${typed(String(port))}` : ''}`;
+
+function folderProblem(given) {
   const inside = closedFolder(ROOT);
   if (!inside) return null;
   const better = path.join(os.homedir(), path.basename(ROOT));
   return `macOS does not let ${APP} work in the background from your ${inside} folder. Move it first, then install it there:\n` +
-    `  mv "${ROOT}" "${better}" && cd "${better}" && sh scripts/install.sh`;
+    `  mv "${ROOT}" "${better}" && cd "${better}" && sh scripts/install.sh${chosen(given)}`;
 }
 
 const urlOf = ({ host, port }) => `http://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}`;
@@ -31,7 +34,7 @@ const isFree = ({ host, port }) => new Promise((resolve) => {
 });
 
 /** The line for a port that another program has, or null. Asked before a build that takes minutes. */
-async function portProblem(where) {
+async function portProblem(where, given) {
   if (!Number.isInteger(where.port) || where.port < 1 || where.port > 65535) return 'The port must be a number from 1 to 65535.';
   if (await isFree(where)) return null;
   // Not another port then: it would go into the settings, which that copy reads too.
@@ -39,7 +42,7 @@ async function portProblem(where) {
   if (other) return other;
   let free = where.port < 1024 || where.port > 65500 ? 8480 : where.port + 1;
   while (free < 65535 && !(await isFree({ ...where, port: free }))) free++;
-  return `Another program already uses port ${where.port}. Stop it, or use another port: ${command(ROOT, `install.sh --port ${free}`)}`;
+  return `Another program already uses port ${where.port}. Stop it, or use another port: ${command(ROOT, `install.sh${chosen({ ...given, port: free })}`)}`;
 }
 
 /** Whether this computer starts a program at every login without an administrator. */
@@ -55,7 +58,7 @@ async function install(p, given) {
   if (running && (running.kind === 'terminal' || await (running.url ? answers(running.url) : answers(urlOf(address()), inPlace(p)?.id)))) {
     return say(`${APP} is already installed here and runs${running.url ? ` at ${running.url}` : ''}.`,
       `Bring it to the newest version with: ${command(p.root, 'update.sh')}`,
-      ...(running.kind === 'terminal' && (await canServe()) ? [`To start it at every login, stop it with Ctrl+C in its terminal and run:${again()}`] : []));
+      ...(running.kind === 'terminal' && !given['no-service'] && (await canServe()) ? [`To start it at every login, stop it with Ctrl+C in its terminal and run:${again()}`] : []));
   }
   // The files here can still be the old ones, and an old version must not open an inbox that a newer one changed.
   refuseHalfAnUpdate(p);
@@ -69,7 +72,7 @@ async function install(p, given) {
   const now = address();
   const where = { ...now, ...(port && { port: Number(port) }) };
   // A server that runs and does not answer holds its own port until it is stopped below.
-  const busy = running?.url && where.port === now.port ? null : await portProblem(where);
+  const busy = running?.url && where.port === now.port ? null : await portProblem(where, given);
   if (busy) throw new Stop(busy);
 
   const next = await versionIn(p.root, PARTS);
@@ -124,7 +127,7 @@ async function install(p, given) {
 await main(async () => {
   const given = options({ '--yes': 'flag', '--no-service': 'flag', '--port': 'value' }, helpOf('install.sh'));
   const p = places(ROOT);
-  const problem = systemProblem() ?? userProblem() ?? folderProblem() ?? placeProblem(p);
+  const problem = systemProblem() ?? userProblem() ?? folderProblem(given) ?? placeProblem(p);
   if (problem) throw new Stop(problem);
   await alone(p, () => install(p, given));
 });

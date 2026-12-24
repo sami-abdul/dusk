@@ -29,8 +29,11 @@ export function command(root, words) {
 
 /** This command as it was typed, with `more` after it, on a line of its own to copy. A path in it is made whole. */
 export function again(...more) {
-  const words = process.argv.slice(2).map((word) => (/^\.\.?\//.test(word) || fs.existsSync(word) ? path.resolve(word) : word));
-  return `\n  ${command(ROOT, [`${path.basename(process.argv[1], '.mjs')}.sh`, ...[...words, ...more].map(typed)].join(' '))}`;
+  const name = path.basename(process.argv[1], '.mjs');
+  // The words of these two are paths, also when nothing is there: the new folder, or a file that Safari renamed.
+  const isPath = (word) => word && !word.startsWith('-') && (['move', 'update'].includes(name) || /^\.\.?\//.test(word) || fs.existsSync(word));
+  const words = process.argv.slice(2).map((word) => (isPath(word) ? path.resolve(word) : word));
+  return `\n  ${command(ROOT, [`${name}.sh`, ...[...words, ...more].map(typed)].join(' '))}`;
 }
 
 const read = (file) => fs.readFileSync(path.join(CODE, file), 'utf8');
@@ -60,7 +63,7 @@ export const userProblem = () => process.env.SUDO_USER
 /** The line for packages that are not there, or null. */
 export function packagesProblem() {
   const installed = ['packages/shared', 'server', 'web'].every((part) => fs.existsSync(path.join(CODE, part, 'node_modules')));
-  return installed ? null : `The packages ${APP} needs are not installed. Run pnpm install, then pnpm build.`;
+  return installed ? null : `The packages ${APP} needs are not installed. Run:\n  cd ${typed(ROOT)} && pnpm install && pnpm build`;
 }
 
 /** Ends the command with one line instead of a stack trace. */

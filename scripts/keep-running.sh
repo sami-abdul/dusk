@@ -177,12 +177,12 @@ load_mac() {
 find_node() { sh "$ROOT/scripts/lib/run.sh" --which "$INSTALL"; }
 
 # Why the service cannot start again with the Node.js in its file, or nothing. $1 is that Node.js, and
-# empty when the file does not say it.
+# empty when the file does not say it. $2 is the PATH in the file, which a wrapper around Node.js may need.
 node_problem() {
   local version=""
   [ -n "$1" ] || return 0
   # Asked the way the service starts it: in this folder, and without what only this terminal sets.
-  version="$(exec 2>/dev/null; cd "$ROOT"; unset NODE_OPTIONS LD_LIBRARY_PATH; "$1" -v | sed -n '/^v[0-9]/p')" || true
+  version="$(exec 2>/dev/null; cd "$ROOT"; unset NODE_OPTIONS LD_LIBRARY_PATH; PATH="${2:-$PATH}" "$1" -v | sed -n '/^v[0-9]/p')" || true
   [ -z "$version" ] || return 0
   if [ -x "$1" ]; then
     echo "the Node.js of the $NAME service at $1 does not start. Run: $INSTALL"
@@ -293,11 +293,15 @@ uninstall_linux() {
   echo "Removed the $NAME service. $APP no longer starts on its own."
 }
 
-# The Node.js that a unit of this script starts, the other way round from systemd_quote.
+# The other way round from systemd_quote, for what is between the quotes.
+systemd_plain() { sed -e 's/\$\$/$/g' -e 's/%%/%/g' -e 's/\\\(.\)/\1/g'; }
+
+# The Node.js that a unit of this script starts, and the PATH it starts it with.
 linux_node() {
   grep -q "$MARK" "$1" || return 0
-  sed -n 's/^ExecStart="\(.*\)" ".*"$/\1/p' "$1" | sed -e 's/\$\$/$/g' -e 's/%%/%/g' -e 's/\\\(.\)/\1/g'
+  sed -n 's/^ExecStart="\(.*\)" ".*"$/\1/p' "$1" | systemd_plain
 }
+linux_path() { sed -n 's/^Environment="PATH=\(.*\)"$/\1/p' "$1" | systemd_plain; }
 
 status_linux() {
   local unit why
@@ -307,7 +311,7 @@ status_linux() {
     return 0
   fi
   "$SYSTEMCTL" --user --no-pager status "$NAME.service" || true
-  why="$(node_problem "$(linux_node "$unit")")"
+  why="$(node_problem "$(linux_node "$unit")" "$(linux_path "$unit")")"
   [ -z "$why" ] || echo "$APP cannot start again: $why"
 }
 
@@ -380,12 +384,17 @@ uninstall_mac() {
   echo "Removed the $NAME service. $APP no longer starts on its own."
 }
 
+# The other way round from xml_escape.
+xml_plain() { sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e 's/&amp;/\&/g'; }
+
+# The PATH that a plist of this script starts Node.js with.
+mac_path() { sed -n '/<key>PATH<\/key>/{n;s/^[[:space:]]*<string>\(.*\)<\/string>$/\1/p;}' "$1" | xml_plain; }
+
 # The Node.js that a plist of this script starts: the first of its ProgramArguments. Nothing when that
 # is not a full path, since it then means a file in a folder that only launchd knows.
 mac_node() {
   grep -q "$MARK" "$1" || return 0
-  sed -n '/<key>ProgramArguments<\/key>/,/<\/array>/s/^[[:space:]]*<string>\(.*\)<\/string>$/\1/p' "$1" | sed -n '1{/^\//p;}' |
-    sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e 's/&amp;/\&/g'
+  sed -n '/<key>ProgramArguments<\/key>/,/<\/array>/s/^[[:space:]]*<string>\(.*\)<\/string>$/\1/p' "$1" | sed -n '1{/^\//p;}' | xml_plain
 }
 
 status_mac() {
@@ -397,7 +406,7 @@ status_mac() {
   fi
   # 113 says that launchd has no such job. Any other failure says nothing about it.
   job="$("$LAUNCHCTL" print "gui/$(id -u)/$NAME" 2>/dev/null)" || code=$?
-  why="$(node_problem "$(mac_node "$plist")")"
+  why="$(node_problem "$(mac_node "$plist")" "$(mac_path "$plist")")"
   if [ -n "$why" ]; then
     # What runs goes on without the file it was started from, until it is started again.
     if grep -Eq '^[[:space:]]*state = running' <<<"$job"; then

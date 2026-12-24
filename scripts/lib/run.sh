@@ -27,10 +27,11 @@ stop() {
   else
     again="sh $(typed "$root/scripts/$(basename "$script" .mjs).sh")"
     for word in "$@"; do
-      # A new terminal starts in another folder, so a path is made whole.
-      case $word in
-        [/-]*) ;;
-        ./* | ../*) word=$PWD/$word ;;
+      # A new terminal starts in another folder, so a path is made whole. The words of the first two are
+      # paths, also when nothing is there.
+      case $script:$word in
+        *: | *:[/-]*) ;;
+        lib/move.mjs:* | lib/update.mjs:* | *:./* | *:../*) word=$PWD/$word ;;
         *) [ ! -e "$word" ] || word=$PWD/$word ;;
       esac
       again="$again $(typed "$word")"
