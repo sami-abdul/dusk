@@ -138,18 +138,28 @@ export const readNote = (p) => {
   return note && Number.isInteger(note.pid) && isAlive(note.pid) ? note : null;
 };
 
-/** The folder of another copy that runs on this computer at a port, or null. A copy from before the note stays unnamed. */
+/**
+ * The folder of another copy that runs on this computer at a port, or null. A copy from before the note stays
+ * unnamed, and so does one that was started as `node server/dist/start.js`, whose command names no folder.
+ */
 export async function copyAt(port, root) {
   // Without `ww` a Mac cuts long lines off.
   const lines = (await run('ps', ['-axww', '-o', 'args=']).catch(() => '')).split('\n');
   const folders = new Set(lines.filter((line) => /\/server\/dist\/(start|index)\.js/.test(line)).flatMap(foldersOf));
-  return [...folders].find((folder) => folder && folder !== root && new URL(readNote(places(folder))?.url ?? 'http://none').port === String(port)) ?? null;
+  const portOf = (folder) => {
+    // Null for a note that is not there, and for an address no URL can hold. A URL leaves out port 80.
+    const url = URL.parse(readNote(places(folder))?.url ?? '');
+    return url && Number(url.port || 80);
+  };
+  return [...folders].find((folder) => folder && folder !== root && portOf(folder) === port) ?? null;
 }
 
 /** How a person stops the copy in another folder. */
 export function howToStop(folder) {
   const [service] = servicesOf(folder);
   if (!service) return 'press Ctrl+C in the terminal it runs in.';
+  // `keep-running.sh` leaves a service alone that it did not write.
+  if (!service.ours) return `stop the login service ${service.name}, which someone made by hand. Its file is\n  ${service.file}`;
   return `run: ${command(folder, `keep-running.sh uninstall${service.name === NAME ? '' : ` --name ${service.name}`}`)}`;
 }
 

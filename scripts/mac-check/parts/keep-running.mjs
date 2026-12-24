@@ -301,7 +301,8 @@ export default async function run(report, { repo, out, home, temp }) {
     const copied = spawnSync('cp', ['-cR', folder, other], { encoding: 'utf8' });
     check(copied.status === 0, copied.stderr);
     const window = await openWindow('other-copy', other);
-    const started = await window.start('node server/dist/start.js', ADDRESS);
+    // The way a person starts it, which also names the folder in the list of what runs.
+    const started = await window.start('sh scripts/start.sh', ADDRESS);
     try {
       check(started.ready, started.output);
       const installed = await terminal.run(INSTALL, { timeoutMs: 90_000 });

@@ -69,6 +69,12 @@ describe('Installing', () => {
     const taken = `Small already runs from ${folder}, at port ${product.port}, so the copy in this folder could not start. Nothing was changed.\nTo use this one instead, first `;
     expect(await keep()).toEqual({ code: 1, out: `${taken}run: sh "${folder}/scripts/keep-running.sh" uninstall\n` });
     expect(fs.existsSync(path.join(product.home, '.config/systemd/user/second.service'))).toBe(false);
+    // That command leaves a service alone that somebody else wrote, so it is no help there.
+    const unit = path.join(product.home, '.config/systemd/user/command-inbox.service');
+    const written = fs.readFileSync(unit, 'utf8');
+    fs.writeFileSync(unit, written.replace('Written by scripts/keep-running.sh', 'Mine'));
+    expect(await keep()).toEqual({ code: 1, out: `${taken}stop the login service command-inbox, which someone made by hand. Its file is\n  ${unit}\n` });
+    fs.writeFileSync(unit, written);
     // Something of the same name that answers at the address of the settings is not this copy.
     const service = (action: string) => execFileSync(path.join(product.dir, 'bin/systemctl'), ['--user', action, 'command-inbox.service'], { env: product.env });
     service('stop');

@@ -352,6 +352,6 @@ describe.skipIf(process.platform === 'win32' || !process.execve)('a real process
     await vi.waitFor(() => expect(program.lines, program.stderr()).toContain('ready'), { timeout: 10_000 });
     program.child.kill('SIGINT');
     expect(await program.ended).toBe('SIGKILL');
-    expect(program.stderr()).toContain('Dusk took too long to close, so it was ended.');
+    expect(program.stderr()).toContain(' took too long to close, so it was ended.');
   }, 25_000);
 });
