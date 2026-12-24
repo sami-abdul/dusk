@@ -104,12 +104,18 @@ describe('the answer of the Mac check', () => {
     const left = { readme: { finished: true, points: [ok, ok] }, tests: { points: [ok] } };
     const parts = ['readme', 'tests', 'voice'];
     expect(answer(left, parts, { stopped: true })).toEqual({
-      line: 'Stopped before its end, with 3 points ok and none failed. No answer for tests, voice', state: 'pending', failed: [], unfinished: ['tests', 'voice'],
+      line: 'Stopped before its end, with 3 points ok and none failed. No answer for 2 of 3 parts', state: 'pending', failed: [], unfinished: ['tests', 'voice'],
     });
     expect(answer({ ...left, tests: { points: [ok, { ...ok, state: 'failed' }] } }, parts, { stopped: true })).toMatchObject({
-      line: 'Stopped before its end, with 3 points ok and 1 failed. No answer for tests, voice', state: 'failure', failed: ['tests: pnpm install'],
+      line: 'Stopped before its end, with 3 points ok and 1 failed. No answer for 2 of 3 parts', state: 'failure', failed: ['tests: pnpm install'],
     });
     expect(answer({ readme: left.readme }, ['readme'], { stopped: true })).toMatchObject({ line: 'All 2 points are ok: readme', state: 'success' });
+  });
+
+  it('says failed when only a job ended, because its time was up', () => {
+    const outcome = (env: Record<string, string>) => execFileSync(process.execPath, [path.join(folder, 'outcome.mjs'), '/nowhere', 'readme,tests'], { encoding: 'utf8', env });
+    expect(outcome({ MACS: 'cancelled', STOPPED: 'false' })).toContain('2 of 2 points failed: readme, tests');
+    expect(outcome({ MACS: 'cancelled', STOPPED: 'true' })).toContain('No answer for 2 of 2 parts');
   });
 
   it('takes nothing an earlier attempt left when it is told which one counts', () => {

@@ -34,11 +34,14 @@ export function readResults(folder, expected, { attempt, stopped = false } = {})
   const ok = points.filter((point) => point.state === 'ok').length;
   const untried = points.filter((point) => point.state === 'skipped' || point.state === 'not reached').length;
   const open = stopped && unfinished.length > 0;
-  const line = open ? `Stopped before its end, with ${ok} points ok and ${failed.length || 'none'} failed. No answer for ${unfinished.join(', ')}`
+  const line = open ? cutShort(ok, failed.length, `${unfinished.length} of ${results.size} parts`)
     : `${failed.length > 0 ? `${failed.length} of ${points.length + unfinished.length} points failed`
       : untried > 0 ? `${ok} points are ok, ${untried} could not be tried` : `All ${ok} points are ok`}: ${[...results.keys()].join(', ')}`;
   return { results, failed, unfinished, line, open, state: failed.length > 0 ? 'failure' : open ? 'pending' : 'success' };
 }
+
+/** The line of a run that was stopped. The rest did not fail, and has no answer yet. */
+export const cutShort = (ok, failed, rest) => `Stopped before its end, with ${ok} points ok and ${failed || 'none'} failed. No answer for ${rest}`;
 
 /** The status a run of these parts has. Only a run of every part speaks for the commit as a whole. */
 export function statusName(parts) {
@@ -52,8 +55,8 @@ export const mark = { ok: '✅', failed: '❌', skipped: '➖', 'not reached': '
 /** The page of a run: what failed, or the lines in `top`, then every point of every part. */
 export function page(where, { results, failed, line }, top = failed.map(({ part, title }) => `- ❌ ${part}: ${cell(title)}`)) {
   const lines = [`# ${where}. ${line}`, '', ...top, ''];
-  for (const [name, { part, points }] of results) {
-    lines.push(`## ${part ?? name}`, '');
+  for (const [name, { part, points, finished }] of results) {
+    lines.push(`## ${part ?? name}`, '', ...(finished ? [] : ['It did not come to its end.', '']));
     if (points.length > 0) lines.push('| | Point | What was seen | Time |', '|---|---|---|---|');
     for (const point of points) {
       lines.push(`| ${mark[point.state]} | ${cell(point.title)} | ${cell(point.saw.slice(0, 1500))} | ${point.seconds} s |`);

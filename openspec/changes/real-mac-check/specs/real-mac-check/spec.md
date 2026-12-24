@@ -35,7 +35,8 @@ A run SHALL end green and publish its outcome as the commit status `dusk/mac`, u
 
 #### Scenario: A run is stopped
 - **WHEN** a run is cancelled and no point has failed until then
-- **THEN** the commit status stays open, says that the check was stopped and how many points were ok, and names the parts without an answer
+- **THEN** the commit status stays open and says that the check was stopped, how many points were ok, and how many parts have no answer
+- **AND** a part that only used up its own time counts as failed
 
 ### Requirement: One Command To Check Again
 One command SHALL start the check for a branch, wait for it and print each failed point. It SHALL start a part again, at most twice, when GitHub had no Mac for it.

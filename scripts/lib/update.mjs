@@ -45,13 +45,20 @@ async function fromFolder(p, folder, here) {
   return { ...next, changed, inTheWay, gone: [...came].filter((name) => !next.files.includes(name)), unknown: !was };
 }
 
-async function findNext(p, given, here) {
-  const [named] = given.rest;
+/** The file or folder a person named. Safari takes the .gz off a file that it saves, and the guide names it with that. */
+function whatIsNamed(name) {
+  const saved = name.replace(/\.gz$/i, '');
+  if (fs.existsSync(name) || !fs.existsSync(saved)) return name;
+  say(`There is no ${name}. This takes ${saved}, the name that Safari gives it.`);
+  return saved;
+}
+
+async function findNext(p, named, given, here) {
   if (isCheckout(p.root)) {
     if (named || given.folder) throw new Stop(`${p.root} is a git checkout and gets a new version through git. Run in that folder: git pull && sh scripts/update.sh`);
     return fromGit(p);
   }
-  return fromFolder(p, named ? await unpack(path.resolve(named)) : given.folder ? CODE : await newestArchive(p.root), here);
+  return fromFolder(p, named ? await unpack(named) : given.folder ? CODE : await newestArchive(p.root), here);
 }
 
 /** Copies files that a person changed to `backups`, each under its own path. */
@@ -208,8 +215,9 @@ async function update(p, given) {
   if (!inPlace(p)) throw new Stop(`${APP} is not installed in ${p.root} yet. Run: ${command(p.root, 'install.sh')}`);
   const build = buildOf(ran);
   const now = build?.commit ? build : here ? await versionOf(ran) : null;
+  const named = given.rest[0] && whatIsNamed(path.resolve(given.rest[0]));
   const looked = Date.now();
-  const next = await step('Looking for the newest version', () => findNext(p, given, here && ran));
+  const next = await step('Looking for the newest version', () => findNext(p, named, given, here && ran));
   if (now && !build?.changed && now.commit === next.version.commit) return say(`${APP} is already the newest version, ${describe(now)}. Nothing was changed.`);
   // One with changes of its own that is brought in twice cannot take over from itself.
   if (here === next.name) return say(`${APP} is already at that version, ${next.words}. Nothing was changed.`);

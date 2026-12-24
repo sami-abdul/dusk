@@ -13,7 +13,9 @@ if (!/^[0-9a-f]{40}$/.test(commit ?? '')) {
   console.error('Name a commit by its full 40 characters.');
   process.exit(2);
 }
-const answered = () => execFileSync('gh', ['api', `repos/${GITHUB_REPOSITORY}/commits/${commit}/status`, '--jq', '.statuses[].context'], { encoding: 'utf8', timeout: 30_000 }).split('\n');
-const jobs = GITHUB_EVENT_NAME === 'schedule' && answered().includes(STATUS) ? [] : JOBS;
+/** A check that was stopped left an open status, which is no answer. */
+const answered = () => JSON.parse(execFileSync('gh', ['api', `repos/${GITHUB_REPOSITORY}/commits/${commit}/status`], { encoding: 'utf8', timeout: 30_000 }))
+  .statuses.some(({ context, state }) => context === STATUS && state !== 'pending');
+const jobs = GITHUB_EVENT_NAME === 'schedule' && answered() ? [] : JOBS;
 if (GITHUB_OUTPUT) fs.appendFileSync(GITHUB_OUTPUT, `commit=${commit}\njobs=${jobs.length ? JSON.stringify(jobs) : ''}\n`);
 console.log(jobs.length ? `${commit}: ${jobs.length} jobs` : `${commit} was checked before.`);

@@ -58,6 +58,7 @@ async function once(wanted, round, expected) {
   if (expected && commit !== expected) stop(`${branch} got a new commit in the meantime, and this run checks that one. Start it again for every part.`);
   const told = new Map();
   let macs;
+  let stopped;
   let heard = Date.now();
   while (true) {
     await sleep(15);
@@ -74,13 +75,14 @@ async function once(wanted, round, expected) {
       if (told.get(job.name) !== state) console.log(`${new Date().toTimeString().slice(0, 5)}  ${job.name} ${state}`);
       told.set(job.name, state);
     }
+    stopped = now.jobs.some(({ name, conclusion }) => name === 'stopped' && conclusion === 'success');
     if (now.status === 'completed') break;
   }
   macs = macs.filter((job) => job.conclusion !== 'skipped');
   if (macs.length === 0) stop(`This run asked for no Mac. Its page says why: ${url}`);
   download(id, path.join(folder, `${round}`), url);
   // A job that got no Mac did nothing. Then the whole run was cancelled, with the parts on other Macs.
-  return { url, commit, short: macs.some((job) => job.steps.length === 0) };
+  return { url, commit, stopped, short: macs.some((job) => job.steps.length === 0) };
 }
 
 /** Fetches what the parts left. A result that is there and does not arrive must not count as none. */
@@ -100,7 +102,7 @@ let round = 0;
 do {
   round += 1;
   last = await once(outcome?.unfinished ?? parts, round, last?.commit);
-  outcome = readResults(folder, parts, { stopped: last.short });
+  outcome = readResults(folder, parts, { stopped: last.stopped || last.short });
   if (outcome.unfinished.length === 0 || !last.short) break;
   console.log(`GitHub had too few Macs. Without a result: ${outcome.unfinished.join(', ')}.${round < ROUNDS ? ' They start again.' : ''}`);
 } while (round < ROUNDS);

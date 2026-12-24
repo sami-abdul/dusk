@@ -54,7 +54,7 @@ sh scripts/keep-running.sh uninstall
 
 `sh scripts/update.sh` works in the same way for a folder you unpacked and for a git checkout. It copies your inbox and settings to `backups` before it changes over, and keeps the version before for `sh scripts/update.sh --back`.
 
-**A version you have as a file.** Name it: `sh scripts/update.sh ~/Downloads/dusk.tar.gz`.
+**A version you have as a file.** Name it: `sh scripts/update.sh ~/Downloads/dusk.tar.gz`. Safari saves it as `dusk.tar`, and that name works too.
 
 **Files of Dusk that you changed.** The command names them and stops. With `--set-aside` it copies them to `backups` and goes on.
 

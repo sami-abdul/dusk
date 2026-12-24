@@ -9,12 +9,11 @@ import { names, PARTS } from './lib/machines.mjs';
 import { page, publish, readResults } from './lib/results.mjs';
 
 const [folder, wanted = ''] = process.argv.slice(2);
-const { GITHUB_REPOSITORY, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_STEP_SUMMARY, GH_TOKEN, MACS, RUN_URL } = process.env;
+const { GITHUB_REPOSITORY, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_STEP_SUMMARY, GH_TOKEN, MACS, RUN_URL, STOPPED } = process.env;
 // A run that could not even be planned names no parts, and has to answer for all of them.
 const parts = names(wanted).length > 0 ? names(wanted) : PARTS;
-// Nobody saw a fault in a part that was stopped, such as when a Mac did not come. What an earlier
-// attempt of the run left is no answer to this one then.
-const outcome = readResults(folder, parts, MACS === 'cancelled' ? { stopped: true, attempt: GITHUB_RUN_ATTEMPT } : {});
+// When a Mac did not come, what an earlier attempt of the run left is no answer to this one.
+const outcome = readResults(folder, parts, { stopped: STOPPED === 'true', attempt: MACS === 'cancelled' ? GITHUB_RUN_ATTEMPT : undefined });
 const { failed, line } = outcome;
 console.log(`${line}\n${failed.map(({ part, title }) => `  ${part}: ${title}`).join('\n')}`);
 

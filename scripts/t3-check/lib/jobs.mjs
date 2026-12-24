@@ -1,5 +1,6 @@
 /** What GitHub's machines do in one run: a job for each entry, all at the same time. */
 import { APP } from '../../lib/product.mjs';
+import { cutShort } from '../../mac-check/lib/results.mjs';
 
 /** The status a run gives its commit. */
 export const STATUS = `${APP.toLowerCase()}/t3`;
@@ -40,10 +41,12 @@ export function lines(results, stopped = false) {
 }
 
 /** How many of those points hold, in one line. One that a setup could not try is not ok. */
-export function verdict(results) {
-  const states = [...lines(results).values()].map((one) => Object.values(one));
+export function verdict(results, stopped = false) {
+  const states = [...lines(results, stopped).values()].map((one) => Object.values(one));
   const failed = states.filter((one) => one.includes('failed')).length;
   const ok = states.filter((one) => one.every((state) => state === 'ok')).length;
+  const rest = [...results.values()].filter(({ finished }) => !finished).length;
+  if (stopped && rest) return cutShort(ok, failed, `${rest} of ${results.size} jobs`);
   if (failed) return `${failed} of ${states.length} points failed`;
   return ok < states.length ? `${ok} points are ok, ${states.length - ok} could not be tried` : `All ${ok} points are ok`;
 }

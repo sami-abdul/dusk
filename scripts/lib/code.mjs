@@ -261,10 +261,8 @@ export async function download(address) {
 export const newestArchive = (folder) => download(`${repositoryOf(folder)}/archive/refs/heads/main.tar.gz`);
 
 /** The folder with a version in it: an archive is unpacked first, with or without a folder around its files. */
-export async function unpack(named) {
-  // Safari takes the .gz off a file that it saves, and the guide names the file with it.
-  const given = [named, named.replace(/\.gz$/i, '')].find((file) => fs.existsSync(file));
-  if (!given) throw new Stop(`There is no ${named}.`);
+export async function unpack(given) {
+  if (!fs.existsSync(given)) throw new Stop(`There is no ${given}.`);
   let folder = given;
   if (fs.statSync(given).isFile()) {
     folder = scratch();
