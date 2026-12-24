@@ -19,6 +19,8 @@ export interface ChatMessage {
   truncated?: boolean;
   delivery?: ChatDelivery;
   variant?: ChatVariant;
+  /** Its bubble, when that is on the page before the message is known. Without it the id names the bubble. */
+  bubble?: string;
 }
 
 export type ChatRow =
@@ -113,7 +115,7 @@ export function groupChatMessages(messages: ChatMessage[], nowMs: number = Date.
     if (joins && previous) previous.row.last = false;
     const row: Extract<ChatRow, { type: 'message' }> = {
       type: 'message',
-      key: message.id,
+      key: message.bubble ?? message.id,
       message,
       first: !joins,
       last: true,

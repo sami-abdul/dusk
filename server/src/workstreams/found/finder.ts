@@ -3,6 +3,7 @@ import type { WorkstreamsFinding } from '../../types.js';
 import { foundKey } from './groups.js';
 import { keysOf, type KeptWorkstream } from './kept.js';
 import { dismissedOf, listOf, looking, rowsOf, type Before, type FoundList, type Listed, type Sight } from './look.js';
+import { areAlike, plainKey } from './names.js';
 import { Planning, type Sorter } from './planning.js';
 import { Memory } from './seen.js';
 import { looseOf } from './shown.js';
@@ -249,13 +250,16 @@ export class Finder {
   }
 
   /**
-   * The keys of the groups that the person hid. One of the settings file has its ID for a key. Each takes in what is found
-   * under the name that they read of it, which can be one that they gave or that a plan did.
+   * The keys of the groups that the person hid. One of the settings file has its ID for a key, and one that they made can
+   * have that. Each takes in what is found under the name that they read of it, which can be one that they gave or that a
+   * plan did. But when they hide an "Acme 2" beside "Acme", they hide only the one.
    */
   private hidden(): Set<string> {
-    const hidden = this.deps.saved.hiddenGroups();
-    const stored = this.deps.saved.groups().filter(({ id }) => hidden.has(id));
-    return new Set([...hidden, ...stored.flatMap(({ key, foundName, givenName }) => [...(key ? [key] : []), ...[foundName, givenName].flatMap((name) => (name ? [foundKey(name)] : []))])]);
+    const [hidden, stored] = [this.deps.saved.hiddenGroups(), this.deps.saved.groups()];
+    const isAnothers = (name: string) => stored.some((one) => !hidden.has(one.id) && one.key === foundKey(name) && plainKey(one.givenName ?? one.foundName ?? '') !== plainKey(name));
+    return new Set([...hidden, ...stored.filter(({ id }) => hidden.has(id)).flatMap(({ key, foundName, givenName }) => [
+      ...(key ? [key] : []), ...[foundName, givenName].flatMap((name) => (name && !isAnothers(name) ? [foundKey(name)] : [])),
+    ])]);
   }
 
   /** All that a look goes by. Whether a plan can be asked is thought over after each one, so that is in it too. */
@@ -286,7 +290,8 @@ export class Finder {
       this.write(false);
     } catch (err) {
       this.deps.warn?.(err);
-      if (!this.isAsked) this.looked = { ...this.looked, state: 'failed', note: failedNote(this.looked.foundAt !== null) };
+      // The page says itself that the list is the one from before, and offers to look again.
+      if (!this.isAsked) this.looked = { ...this.looked, state: 'failed', note: `Something went wrong while ${BRAND.name} sorted your work.` };
     }
     // The store can be closed by now, and telling the windows reads it.
     if (this.isStopped) return;
@@ -313,7 +318,12 @@ export class Finder {
   /** Keeps the found groups. The name that the person knows stays, unless they asked, a plan gave another one, or the group goes by another one now. */
   private keepGroups({ groups }: FoundList, asked: boolean): void {
     const known = new Map(this.deps.saved.groups().map((group) => [group.id, group]));
-    const news = groups.map(({ id, key, name }) => {
+    /** Whether this look has one only by the name that the person gave it. What it was found by stays, or work that comes under that again would be another group. */
+    const isByGiven = ({ id, key, name }: FoundList['groups'][number]) => {
+      const before = known.get(id);
+      return before !== undefined && before.givenName !== null && before.key !== null && before.key !== id && before.key !== key && areAlike(before.givenName, name);
+    };
+    const news = groups.filter((group) => !isByGiven(group)).map(({ id, key, name }) => {
       const before = known.get(id);
       return { id, key, name: this.planning.nameOf(key) ?? (!asked && before?.key === key && before.foundName ? before.foundName : name) };
     }).filter(({ id, key, name }) => known.get(id)?.key !== key || known.get(id)?.foundName !== name);
@@ -373,5 +383,3 @@ export class Finder {
     [this.written, this.writtenAt] = [said, Date.now()];
   }
 }
-
-const failedNote = (hasList: boolean) => `Something went wrong while ${BRAND.name} sorted your work.${hasList ? ' This is the list from before.' : ''} Try again in a moment.`;
