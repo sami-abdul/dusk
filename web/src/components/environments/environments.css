@@ -108,7 +108,7 @@ button.env-detail:hover strong { color: var(--brand-ink); }
   border: 1px solid var(--hairline-strong);
   border-radius: 20px;
 }
-.env-dialog::backdrop { background: rgb(var(--overlay) / 28%); }
+.env-dialog::backdrop { background: rgb(0 0 0 / 30%); }
 .env-dialog p:not([role="alert"]) { color: var(--ink-secondary); text-wrap: pretty; }
 /* Every button is tall enough for a thumb */
 @media (pointer: coarse) {

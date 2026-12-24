@@ -6,10 +6,10 @@ import { buildCardStatusGuard, buildUndoCardStatusGuard } from '@/components/inb
 import { ConnectMachine } from '@/components/inbox/ConnectMachine';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
+import { Menu, MenuContent } from '@/components/Menu';
 import { SignalMeter } from '@/components/SignalMeter';
 import { Button } from '@/components/ui/button';
-import { MenuContent } from '@/components/Menu';
-import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { useFinger } from '@/hooks/useMediaQuery';
@@ -175,7 +175,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
                 </GlassButtonGroupItem>
               )}
               {canSnooze && (
-                <DropdownMenu size="compact">
+                <Menu size="compact">
                   <DropdownTrigger
                     render={
                       <GlassButtonGroupItem data-action="snooze" disabled={moving !== null}>
@@ -190,7 +190,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
                       <MenuItem key={choice.label} index={index} label={choice.label} onSelect={() => snooze(choice.until())} />
                     ))}
                   </MenuContent>
-                </DropdownMenu>
+                </Menu>
               )}
             </GlassButtonGroup>
           )}

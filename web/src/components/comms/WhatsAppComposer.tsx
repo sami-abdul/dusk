@@ -2,6 +2,7 @@ import { whatsappReplyTarget } from '@dusk/shared/whatsapp';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { markReplyOpened, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
 import type { CommsItem } from '@/lib/types';
 import { openWhatsAppReply } from '@/lib/whatsapp-reply';
@@ -40,6 +41,7 @@ const defaultCopy = (text: string) => navigator.clipboard.writeText(text);
 
 /** A reply to a WhatsApp chat on this Mac. WhatsApp opens with it, and the operator presses Send there. */
 export function WhatsAppComposer({ item, to, menu, onUnsaved, navigate = defaultNavigate, copy = defaultCopy }: WhatsAppComposerProps) {
+  const touch = useFinger();
   const [text, setTextState] = useState(() => readReply(item));
   const [openedWith, setOpenedWith] = useState(() => replyOpenedWith(item));
   const opened = openedWith !== null;
@@ -107,10 +109,12 @@ export function WhatsAppComposer({ item, to, menu, onUnsaved, navigate = default
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
           if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+          // A phone's keyboard has no Shift and Return, so there Return starts a new line.
+          if (touch && !event.metaKey && !event.ctrlKey) return;
           event.preventDefault();
           void open();
         }}
-        enterKeyHint="go"
+        enterKeyHint={touch ? undefined : 'go'}
         aria-label={`Reply to ${to} in WhatsApp`}
         placeholder={`Write to ${to}`}
         rows={2}
