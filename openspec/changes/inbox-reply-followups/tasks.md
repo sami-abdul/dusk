@@ -14,6 +14,7 @@
 - [x] 2.6 A question back, or an answer to one of several items, leaves the card of a linked machine open
 - [x] 2.7 An ask older than the messages T3 returns can be answered
 - [x] 2.8 A default is one message in T3, however often and in however many windows it is taken
+- [x] 2.9 A draft confirmed on a card of a linked machine is one message in T3 too, and names the draft
 
 ## 3. One place, in the browser
 

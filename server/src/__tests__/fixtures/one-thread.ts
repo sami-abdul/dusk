@@ -55,6 +55,8 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     commands: [] as Command[],
     /** How many of the newest messages a read holds. */
     window: 40,
+    /** T3's list speaks of the newest message already, and a read does not hold it yet. */
+    hidesNewest: false,
     title: 'Header colour', updatedAt: at(0), archivedAt: null as string | null,
     /** The question or approval that T3 waits on. */
     pending: null as object | null,
@@ -79,8 +81,9 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   const row = () => ({ ...thread(), latestUserAuthoredMessageAt: messages.findLast((m) => m.createdBy === 'user')?.createdAt ?? null,
     ...(state.unreadable && { status: { of: 'a newer T3' } }) });
   const read = () => {
-    const newest = messages.slice(-state.window);
-    const sent = messages.findLast((m) => m.role === 'user');
+    const shown = state.hidesNewest ? messages.slice(0, -1) : messages;
+    const newest = shown.slice(-state.window);
+    const sent = shown.findLast((m) => m.role === 'user');
     return sent && !newest.includes(sent) ? [...newest, sent] : newest;
   };
 

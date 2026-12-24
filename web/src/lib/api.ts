@@ -255,9 +255,9 @@ export function assertStartThreadResult<
 
 /** What to tell a person whose reply failed. Without an answer it may be through, and the same request is taken once. */
 export function replyFailure(error: unknown): ReplyFailure {
-  return error instanceof ApiError && error.outcome
-    ? { error: error.message, ...error.outcome }
-    : { error: 'The connection broke before an answer came.', repeat: true, mayHaveArrived: true };
+  if (error instanceof ApiError && error.outcome) return { error: error.message, ...error.outcome };
+  const why = error instanceof NoAnswerError ? error.message : 'The connection broke before an answer came.';
+  return { error: why, repeat: true, mayHaveArrived: true };
 }
 
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {

@@ -24,6 +24,9 @@ async function studio(options: Parameters<typeof startInbox>[1] = {}, text?: str
   await inbox.shows(ask);
   return { t3, inbox };
 }
+/** Waits until Dusk has seen in T3 whatever it sent there without answering. */
+const seen = (inbox: Inbox) => vi.waitFor(() =>
+  expect(inbox.store.repliesLeavingAskOpen(THREAD).map((one) => one.writtenAt)).not.toContain(null), { timeout: 5000 });
 const THREE = ['Three things are yours.', '', 'NEEDS YOU', 'Needs operator: 1. Pick a colour 2. Pick a size 3. Pick a font',
   'Default: 1. use blue 2. use large 3. use sans'].join('\n');
 const PLAN = 'Hello Dana, here is the full plan for Friday.';
@@ -140,6 +143,24 @@ describe('An answer to another machine is one message in its T3', () => {
     expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: 'Use blue' });
   });
 
+  it('marks an answered item when the same request comes again after the disk refused that, and sends nothing more', async () => {
+    const { t3, inbox } = await studio({}, THREE);
+    const card = cardOf(t3, inbox);
+    const update = inbox.store.updateCardMetadata.bind(inbox.store);
+    let full = true;
+    vi.spyOn(inbox.store, 'updateCardMetadata').mockImplementation((id, metadata) => {
+      if (full && metadata.answeredDecisions) throw new Error('database or disk is full');
+      return update(id, metadata);
+    });
+    const decide = () => send(inbox, card, 'decide', { decisions: [{ index: 0, choice: 'default', expectedAsk: card.items[0].ask }], clientRequestId: 'd-1' });
+    expect(await decide()).toMatchObject({ status: 500, repeat: true, mayHaveArrived: true });
+    full = false;
+    expect(await decide()).toMatchObject({ status: 200, ok: true, allResolved: false, askSuperseded: false });
+    expect(Object.keys(extractValidAnsweredDecisions(cardOf(t3, inbox)))).toEqual(['0']);
+    expect(await decide()).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toHaveLength(1);
+  });
+
   it('never asks for the same answer again when nothing names it', async () => {
     const { t3, inbox } = await studio();
     vi.spyOn(inbox.store, 'updateCardStatus').mockImplementation(() => { throw new Error('database or disk is full'); });
@@ -237,6 +258,21 @@ describe('An answer to another machine is one message in its T3', () => {
     expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', resolutionNote: 'Confirmed sent.' });
   });
 
+  it('goes the way of Comms for a draft on this computer too, and is one message there', async () => {
+    const t3 = await fakeT3('laptop', 'Send the email to Dana Reyes', DRAFT);
+    const inbox = await startInbox(t3, { own: true, reads: false });
+    inbox.store.db.prepare('UPDATE environment_asks SET card_due = 1').run();
+    t3.update();
+    await inbox.shows('Send the email to Dana Reyes');
+    const card = cardOf(t3, inbox);
+    const draftId = card.metadata.draftId as string;
+    const confirm = () => send(inbox, card, 'reply', { message: 'Confirmed sent.', confirmSent: true, clientRequestId: randomUUID() });
+    expect(await confirm()).toMatchObject({ status: 200, ok: true });
+    expect([cardOf(t3, inbox).status, inbox.store.getCommsById(draftId)?.state]).toEqual(['done', 'approved']);
+    expect(await confirm()).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual([`Sent message to Dana Reyes. This is about your Email draft that reads "${PLAN}".`]);
+  });
+
   it('is not sent over the link after a try through the `t3` command that may have arrived', async () => {
     const { cli, sent } = command('echo "socket hang up" >&2; exit 1');
     const t3 = await fakeT3('laptop', 'Pick a colour');
@@ -314,6 +350,28 @@ describe('The card of a linked machine', () => {
     expect(cardOf(t3, next, size)).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
   });
 
+  it('stays open when a question back to the ask before it reaches T3 after it, and closes with its own answer', async () => {
+    const { t3, inbox } = await studio();
+    t3.state.next = 'slow';
+    expect(await answer(t3, inbox, 'What does the page look like now?')).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    await inbox.online();
+    const size = t3.agent(NEEDS('Pick a size'));
+    await inbox.shows('Pick a size');
+    t3.finish();
+    // T3's list tells of it, and only then T3 shows it.
+    t3.state.hidesNewest = true;
+    t3.update();
+    await later();
+    expect(await inbox.linked()).toEqual(['Pick a size']);
+    t3.state.hidesNewest = false;
+    t3.update();
+    await seen(inbox);
+    expect(await inbox.linked()).toEqual(['Pick a size']);
+    t3.person('Large.');
+    await inbox.shows();
+    expect(cardOf(t3, inbox, size)).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
+  });
+
   it('stays open with what is left after one of three items is answered, whatever the agent writes next, and closes with the last', async () => {
     const { t3, inbox } = await studio({}, THREE);
     const card = cardOf(t3, inbox);
@@ -374,6 +432,25 @@ describe('An answer to an ask that a long run followed', () => {
     const { t3, inbox } = await far((one) => { one.otherAgent('A note from another thread.'); one.goesOn(20); });
     expect(await inbox.linked()).toEqual(['Pick a colour']);
     expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 200, ok: true });
+  });
+
+  it('goes out after two questions back and for one of three items after the other, whoever writes in between', async () => {
+    const { t3, inbox } = await studio({}, THREE);
+    const card = cardOf(t3, inbox);
+    t3.state.window = 6;
+    const item = (index: number) => () => send(inbox, card, 'decide', {
+      decisions: [{ index, choice: 'default', expectedAsk: card.items[index].ask }], clientRequestId: randomUUID() });
+    const ask = (text: string) => () => answer(t3, inbox, text);
+    for (const say of [ask('What does it look like now?'), ask('And on a phone?'), item(0), item(1), item(2)]) {
+      expect(cardOf(t3, inbox).status).toBe('open');
+      expect(await say()).toMatchObject({ status: 200, ok: true });
+      await seen(inbox);
+      t3.otherAgent('A note from another thread.');
+      t3.goesOn(20);
+      await later();
+    }
+    expect(cardOf(t3, inbox).status).toBe('done');
+    expect(t3.answers().filter((text) => !text.startsWith('A note'))).toHaveLength(5);
   });
 
   it.each<[string, (t3: FakeT3) => void]>([
@@ -447,22 +524,22 @@ describe('A read of a thread that does not hold the ask', () => {
   const begin = said('begin', 1, 'person');
   const note = said('note', 14, 'another agent');
   const back = said('back', 12, 'person');
-  const asked: Aside[] = [{ id: 'back', askId: 'ask' }];
-  const askedEarlier: Aside[] = [{ id: 'gone', askId: 'earlier' }];
+  const aside = (id: string, minute: number | null): Aside => ({ id, at: minute === null ? null : Date.parse(at(minute)) });
   it.each<[string, string | null, ReturnType<typeof said>[], ReturnType<typeof held>?, Aside[]?]>([
     ['waits while the agent was last sent something before it', null, [...newest, begin]],
     ['is answered by what a person wrote after it', 'answered_in_t3', [...newest, back]],
-    ['waits when that was a question back from here', null, [...newest, back], held(12), asked],
+    ['waits when that was a question back from here', null, [...newest, back], held(12), [aside('back', 12)]],
     ['waits when another agent wrote last and a person did only before it', null, [...newest, note], held(1)],
     ['is answered when another agent wrote last and a person did after it', 'answered_in_t3', [...newest, note], held(12)],
-    ['waits when another agent wrote last and the person asked back from here', null, [...newest, note], held(12, { messages: [back] }), asked],
-    ['is answered when a person wrote in T3 after they had asked back from here', 'answered_in_t3', [...newest, note], held(13, { messages: [back] }), asked],
-    ['waits when all a person wrote is a question back to an earlier ask', null, [...newest, note], held(5), askedEarlier],
-    ['is answered by a person who wrote after it, whatever they asked back before', 'answered_in_t3', [...newest, note], held(12), askedEarlier],
+    ['waits when another agent wrote last and the person asked back from here', null, [...newest, note], held(12), [aside('back', 12)]],
+    ['is answered when a person wrote in T3 after they had asked back from here', 'answered_in_t3', [...newest, note], held(13), [aside('back', 12)]],
+    ['is answered by a person who wrote after it, whatever they asked back before', 'answered_in_t3', [...newest, note], held(12), [aside('earlier', 5)]],
     ['is out of sight when another agent wrote last and nobody says when a person did', OUT_OF_SIGHT, [...newest, note]],
     ['is out of sight when another agent wrote last and the list is from before that', OUT_OF_SIGHT, [...newest, note], held(1, { listed: 13 })],
     ['waits when the list is as new as what that agent wrote', null, [...newest, note], held(1, { listed: 14 })],
-    ['is out of sight when Dusk does not hold the question back that was sent from here', OUT_OF_SIGHT, [...newest, note], held(12), asked],
+    ['is out of sight while T3 has not shown the question back that it may speak of', OUT_OF_SIGHT, [...newest, note], held(12), [aside('back', null)]],
+    ['waits when it speaks of one that T3 has shown, whatever became of another', null, [...newest, note], held(12), [aside('lost', null), aside('back', 12)]],
+    ['waits when nobody wrote since, whatever became of a question back', null, [...newest, note], held(9), [aside('lost', null)]],
     ['is out of sight when the read names nothing the agent was sent', OUT_OF_SIGHT, newest, held(1)],
   ])('%s', (_what, result, read, before, asides) => {
     expect(closedIn({ kind: 'closing', askId: 'ask', askAt: at(10) }, read, [], before, asides)).toBe(result);

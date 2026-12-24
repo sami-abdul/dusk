@@ -8,6 +8,7 @@ import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { draftStorageKey } from '@/components/decision/logic';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { clearAllScopedDrafts, hasUnsentComposerInput, writeCardDraft } from '@/lib/draft-store';
+import { unreachable } from '@/lib/reach';
 import type { CommsItem, DashboardSnapshot, InboxCard } from '@/lib/types';
 import { FluidProvider } from '@/lib/fluid-provider';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
@@ -429,8 +430,9 @@ describe('Connections', () => {
       for (const [answer, title, says] of [
         [failed(503, 'Studio is offline.', true, false), 'Not sent', 'Studio is offline. ' + once],
         [failed(503, 'T3 did not answer in time.', true, true), 'Not known yet whether it arrived', 'T3 did not answer in time. ' + once],
-        [new TypeError('Failed to fetch'), 'Not known yet whether it arrived', 'The connection broke before an answer came. ' + once],
-        [new Response('<html>Bad gateway</html>', { status: 502 }), 'Not known yet whether it arrived', 'The connection broke before an answer came. ' + once],
+        [new TypeError('Failed to fetch'), 'Not known yet whether it arrived', `${unreachable()} ${once}`],
+        [new Response('<html>Bad gateway</html>', { status: 502 }), 'Not known yet whether it arrived', `${unreachable()} ${once}`],
+        [new Response('{"ok":', { status: 200 }), 'Not known yet whether it arrived', 'The connection broke before an answer came. ' + once],
         [failed(409, 'This card was already answered.', false, false), 'Not sent', 'This card was already answered.'],
         [failed(409, 'This card was already answered.', false, true), 'It may have arrived. Look in T3 before you send it again.', 'This card was already answered.'],
       ] as [Response | Error, string, string][]) {

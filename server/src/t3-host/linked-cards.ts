@@ -8,8 +8,8 @@ import { personTimeZone } from '../person-time.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, LEFT_LIST, NOT_PENDING, OUT_OF_SIGHT, RECOVERED, type EnvironmentAskStore,
-  type RunStart, type StoredAsk } from './asks.js';
+import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, LEFT_LIST, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
+  type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import type { Environment } from './types.js';
 
