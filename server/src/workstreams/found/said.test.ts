@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { away, busy, NOW } from '../../__tests__/made-up-work.js';
+import { away, busy, machine, neighbours, NOW, thread } from '../../__tests__/made-up-work.js';
 import type { FoundWorkstream } from '../../types.js';
 import { brought, dismissed, restored, sayOf } from './changes.js';
 import type { KeptWorkstream } from './kept.js';
@@ -55,7 +55,8 @@ class Standing {
     return this.list.rows.map(({ one }) => one.name).sort();
   }
 }
-const first = new Standing(listOf(sight, { kept: [], groups: [], rows: [], away: away(), asked: true }));
+const begin = (seen: Sight) => new Standing(listOf(seen, { kept: [], groups: [], rows: [], away: away(), asked: true }));
+const first = begin(sight);
 
 const say = (name: string, more: Parameters<typeof sayOf>[2]) => ({ kept, id }: Standing) => sayOf(kept, id(name), more);
 const dismiss = (name: string, why: 'out_of_date' | 'wrong') => ({ kept, list, id, row }: Standing) => dismissed(kept, list.rows, id(name), { why, of: null, group: row(name).group });
@@ -205,10 +206,74 @@ describe('a look that cuts the rows in another way', () => {
     }
   });
 
+  it('leaves a neighbour what is its own when it makes one row of that and a wrong one', () => {
+    const now = first.then(dismiss('Billing', 'wrong'));
+    const later = now.then(undefined, joined('Accounts', 'Billing', 'Staff portal'));
+    expect(later.names).toEqual(now.names);
+    // What agents do for the wrong one is no work of the neighbour.
+    for (const { list } of [now, later]) {
+      const { one, share } = list.rows.find(({ one: { name } }) => name === 'Staff portal')!;
+      expect([one.id, one.threads.map(titleOf), share!.threads.map(({ title }) => title), share!.tasks.map(({ id }) => id).sort()]).toEqual([
+        first.id('Staff portal'), ['Northwind: Staff portal'], ['Northwind: Staff portal'], ['linear:NW-33', 'linear:NW-34'],
+      ]);
+    }
+  });
+
   it('keeps one that the person moved something into, also when it has no row for it any more', () => {
     const now = first.then(move(RETURNS, 'Shop', 'Data cleanup'));
     const later = now.then(undefined, otherwise(['Data cleanup']));
     expect(later.row('Data cleanup')).toMatchObject({ id: now.id('Data cleanup'), places: expect.arrayContaining([expect.objectContaining({ id: RETURNS })]) });
     expect(later.row('Shop').places.map(({ id }) => id)).not.toContain(RETURNS);
+  });
+});
+
+describe('two that each have some tasks of one project', () => {
+  const beside = atOnce(looking(neighbours()));
+  const start = begin(beside);
+  const AUTUMN = 'linear:linearProjects:autumn';
+  const tasksOf = ({ list }: Standing, name: string) => list.rows.find(({ one }) => one.name === name)!.share!.tasks.map(({ id }) => id).sort();
+  /** The same look without the row of the rota, whose tasks nobody has then, and with one for the servers. */
+  const cut: Sight = {
+    ...beside, sorted: {
+      ...beside.sorted, workstreams: [...beside.sorted.workstreams.filter(({ name }) => name !== 'Staff rota'), {
+        name: 'Servers', namedBy: 'rule', others: [], group: beside.sorted.workstreams.find(({ name }) => name === 'Staff rota')!.group, threads: [],
+        places: [{ id: AUTUMN, part: { by: 'chosen', text: null }, tasks: ['linear:NW-5'] }, { id: PLATFORM, part: null }],
+      }],
+    },
+  };
+
+  it('are two things, whatever becomes of one of them', () => {
+    expect([tasksOf(start, 'Order desk'), tasksOf(start, 'Staff rota')]).toEqual([['linear:NW-1', 'linear:NW-2', 'linear:OD-1', 'linear:OD-2', 'plane:REL-1'], ['linear:NW-3', 'linear:NW-4']]);
+    const later = start.then(undefined, cut);
+    expect([later.names.includes('Staff rota'), later.id('Servers') === start.id('Staff rota')]).toEqual([false, false]);
+    // One that is out of date does not take the work of today along either.
+    const gone = start.then(dismiss('Staff rota', 'out_of_date'), beside).then(undefined, cut);
+    expect(tasksOf(gone, 'Servers')).toEqual(['linear:NW-5']);
+  });
+
+  it('keep their own when the person changed one that a look has no row for any more', () => {
+    const later = start.then(say('Staff rota', { name: 'Shifts' }), beside).then(undefined, cut);
+    expect([later.id('Shifts'), tasksOf(later, 'Shifts'), tasksOf(later, 'Servers'), tasksOf(later, 'Order desk')]).toEqual([
+      start.id('Staff rota'), ['linear:NW-3', 'linear:NW-4'], ['linear:NW-5'], tasksOf(start, 'Order desk'),
+    ]);
+  });
+});
+
+describe('new work after one that was wrong', () => {
+  /** The same life with one more thread of the person's. */
+  const more = (title: string, project = 'pf'): Sight => {
+    const { machines, ...rest } = busy();
+    return atOnce(looking({ ...rest, machines: machines.map((one) => (one.label === 'Studio' ? machine('Studio', [...one.projects], [...one.threads, thread(project, title, { id: 'later', made: 5, moved: 0 })]) : one)) }));
+  };
+  const now = first.then(dismiss('Billing', 'wrong'));
+
+  it('is a workstream when its title says the name, without anything of the old one', () => {
+    const seen = more('Northwind: Billing for the kitchen');
+    let later = now.then(undefined, seen);
+    for (let i = 0; i < 3; i++, later = later.then(undefined, seen)) {
+      expect(later.names.filter((name) => !now.names.includes(name))).toEqual(['Billing']);
+      const { one, share } = later.list.rows.find(({ one: { name } }) => name === 'Billing')!;
+      expect([one.threads, one.places.map(({ id }) => id), share!.tasks, share!.pulls, one.id === first.id('Billing')]).toEqual([['Studio:later'], [PLATFORM], [], [], false]);
+    }
   });
 });

@@ -326,6 +326,14 @@ describe('a repository or project', () => {
       expect([called(answer, 'Shop').counts.threads, called(answer, 'Lisbon trip').counts.threads]).toEqual([1, 2]);
       expect(['shop', 'cart'].map((id) => found.filing().groupOf('Studio', id)?.workstreamId)).toEqual([shop, trip]);
     }
+    // They stay there, whatever becomes of the one that they were in.
+    for (const why of ['wrong', 'out_of_date']) {
+      const { undo } = await send('POST', `/${shop}/dismiss`, { why });
+      for (const answer of [await list(), await look()]) {
+        expect([why, called(answer, 'Lisbon trip').counts.threads, found.filing().groupOf('Studio', 'cart')?.workstreamId]).toEqual([why, 2, trip]);
+      }
+      await send('POST', '/undo', { undo });
+    }
   });
 
   it.each([
