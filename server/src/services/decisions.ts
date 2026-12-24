@@ -72,9 +72,24 @@ export function staleDecisionError(itemNumber: number, answer?: StoredAnsweredDe
 export const isPressedAfter = (answer: StoredAnsweredDecision | undefined, pressedAt: number | null): boolean =>
   answer?.by === 'words' && pressedAt !== null && pressedAt > Date.parse(answer.answeredAt);
 
+/**
+ * Where each question of an ask stood on its card, when an older version took other questions from the same text of the agent: the only one
+ * there was, or the one with the same words of its own. -1 for none.
+ */
+export function placesBefore(before: readonly Pick<NeedsOperatorItem, 'ask'>[], now: readonly Pick<NeedsOperatorItem, 'ask'>[]): number[] {
+  const [was, is] = [before, now].map((items) => items.map(({ ask }) => ask.trim()));
+  const isOnce = (all: readonly string[], words: string) => all.indexOf(words) >= 0 && all.indexOf(words) === all.lastIndexOf(words);
+  return is.map((words) => (was.length === 1 ? 0 : isOnce(was, words) && isOnce(is, words) ? was.indexOf(words) : -1));
+}
+
+/**
+ * What the person did with each question of a card. `previousItems`: the questions it had until now. `isSameText`: the message has the
+ * text that they saw on it, and only the rules read it another way.
+ */
 export function extractDecisionProgress(
   card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>,
-  previousItems = card.items
+  previousItems = card.items,
+  isSameText = false
 ): DecisionProgress {
   const progress: DecisionProgress = { askMessageId: card.askMessageId ?? null, items: {}, revisions: {} };
   const raw = card.metadata?.answeredDecisions;
@@ -95,6 +110,7 @@ export function extractDecisionProgress(
     for (const h of prevHashes) prevHashCounts.set(h, (prevHashCounts.get(h) ?? 0) + 1);
     for (const h of nextHashes) nextHashCounts.set(h, (nextHashCounts.get(h) ?? 0) + 1);
   }
+  const places = remapping && isSameText ? placesBefore(previousItems, card.items) : [];
 
   for (let i = 0; i < card.items.length; i++) {
     const expectedHash = nextHashes[i];
@@ -106,22 +122,25 @@ export function extractDecisionProgress(
         // Carry over saved receipts and deferral revisions when parser cleanup removes an
         // informational row and shifts remaining items, ONLY when the question+default pair is unique.
         srcIdx = prevHashes.indexOf(expectedHash);
+      } else if (places[i] >= 0) {
+        srcIdx = places[i];
       } else {
         continue;
       }
     }
+    const storedHash = prevHashes?.[srcIdx] ?? expectedHash;
     const stored = entries[srcIdx];
     const moved = stored ? undefined : state?.moved?.[srcIdx];
-    if (moved?.itemHash === expectedHash) (progress.moved ??= {})[i] = moved;
+    if (moved?.itemHash === storedHash) (progress.moved ??= {})[i] = { ...moved, itemHash: expectedHash };
     const revision = state?.revisions?.[srcIdx] ?? stored?.answeredAt;
     if (!stored && !revision) continue;
-    const legacyHash = legacyHashDecisionItem(card.items[i]);
-    if (stored?.itemHash && stored.itemHash !== expectedHash && stored.itemHash !== legacyHash) {
+    const legacyHash = legacyHashDecisionItem(previousItems[srcIdx] ?? card.items[i]);
+    if (stored?.itemHash && stored.itemHash !== storedHash && stored.itemHash !== legacyHash) {
       continue;
     }
     // The words of a default that names no step are not in the hash. Who agreed with other ones has not answered these.
     const step = card.items[i].hasDefault && proposedDefaultAction(card.items[i].defaultAction);
-    if (stored?.choice === 'default' && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
+    if (stored?.choice === 'default' && storedHash === expectedHash && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
     if (typeof revision === 'string' && revision) progress.revisions[i] = revision;
     if (!stored && state?.held?.[srcIdx] === revision) (progress.held ??= {})[i] = revision!;
     if (!stored || typeof stored !== 'object') {

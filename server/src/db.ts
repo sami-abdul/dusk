@@ -351,6 +351,8 @@ export class Store {
   private readonly changedComms = new Set<string>();
   /** Counts what other processes wrote to the database file. */
   private commsDataVersion: number | null = null;
+  /** Hears of a card right before it gets other questions from the same text of the agent, as the rules read it now. */
+  whenReadAnew: ((before: InboxCard, now: Pick<InboxCard, 'askMessageId' | 'items' | 'summary' | 'recommendedDefault'>) => void) | null = null;
 
   constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
@@ -1908,13 +1910,14 @@ export class Store {
       const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
       const nextItemHashes = input.items.map((it) => hashDecisionItem(it));
       const isReadAnew = isSameText && !isDeepStrictEqual(existingItemHashes, nextItemHashes);
+      if (isReadAnew) this.whenReadAnew?.(existing, input);
       const preservedForReopenCheck =
         sameAskMessageEarly
           ? extractDecisionProgress({
               askMessageId: input.askMessageId ?? null,
               items: input.items,
               metadata: existing.metadata,
-            }, existing.items)
+            }, existing.items, isSameText)
           : null;
       const terminalExternalClosures = new Set([
         'answered_in_t3',

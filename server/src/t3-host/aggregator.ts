@@ -1610,8 +1610,10 @@ export class EnvironmentAggregator {
     if (own ? !own.streaming && !own.unread && !isAsking(own) : began > undone.after && began <= undone.until) return false;
     const { cardId } = this.asks.get(ask.id) ?? {};
     const card = cardId ? this.store.getCardById(cardId) : null;
-    const settled = { ...(card?.askMessageId === askId ? extractDecisionProgress(card).items : {}), ...read?.answered?.items };
-    const open = itemsOf(this.cards.asShown(ask)).filter(({ index }) => !settled[index]);
+    const shown = this.cards.asShown(ask);
+    const onCard = card?.askMessageId === askId ? extractDecisionProgress({ ...card, items: shown.items }, card.items, card.body === shown.body).items : {};
+    const settled = { ...onCard, ...read?.answered?.items };
+    const open = itemsOf(shown).filter(({ index }) => !settled[index]);
     return !marks.some((later) => {
       if (later.id === askId || !isAsking(later) || time(later.writtenAt) <= began) return false;
       const asked = new Set(itemsOf(this.cards.asShown(askIn(later, ask))).map(({ mark }) => mark));

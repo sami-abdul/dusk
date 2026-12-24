@@ -39,8 +39,8 @@ vi.mock('../services/push.js', () => ({
 const older = vi.hoisted(() => ({ is: false }));
 vi.mock('../collectors/closing-lines.js', async (original) => {
   const now = await original<typeof import('../collectors/closing-lines.js')>();
-  const { asOneQuestion } = await import('./fixtures/older-lists.js');
-  return { ...now, readClosingPairs: (...args: Parameters<typeof now.readClosingPairs>) => (older.is ? asOneQuestion(now.readClosingPairs) : now.readClosingPairs)(...args) };
+  const { asBefore } = await import('./fixtures/older-lists.js');
+  return { ...now, readClosingPairs: (...args: Parameters<typeof now.readClosingPairs>) => (older.is ? asBefore(now) : now.readClosingPairs)(...args) };
 });
 
 const PARTS = 'Reply "accept A, B and C", or "no" to any one of them.';
@@ -1146,11 +1146,11 @@ describe('an ask that was one question before an update and is a list since', { 
   const ONE = `Two things: ${LIST.map((ask) => `- ${ask}`).join(' ')}`;
   const TEXT = `Here is where it stands.\n\nNEEDS YOU\nNeeds operator: Two things:\n${LIST.map((ask) => `- ${ask}`).join('\n')}\nDefault: wait`;
   /** The version before the update shows it as one question. Then `meanwhile` happens, and the update. */
-  async function updated(meanwhile: (askId: string) => Promise<unknown> = async () => {}) {
+  async function updated(meanwhile: (askId: string) => Promise<unknown> = async () => {}, { text = TEXT, was = [ONE], reads = false } = {}) {
     older.is = true;
-    const askId = await agent.ends((await sends('Plan the Friday evening.')).run, TEXT);
-    await opens({ reads: false });
-    expect(shown()).toEqual([{ open: [ONE], settled: {} }]);
+    const askId = await agent.ends((await sends('Plan the Friday evening.')).run, text);
+    await opens({ reads });
+    expect(shown()).toEqual([{ open: was, settled: {} }]);
     await meanwhile(askId);
     await sync();
     const left = shown();
@@ -1214,6 +1214,27 @@ describe('an ask that was one question before an update and is a list since', { 
     expect(all()).toMatchObject([{ id: before.id, priority: 'urgent', manualPriorityOverride: true, score: before.score, askCreatedAt: before.askCreatedAt }]);
     // It has no question that is new or was changed.
     expect(all()[0].metadata.changedItemIndices).toBeUndefined();
+  });
+
+  const TUESDAY = personToday(new Date(Date.now() + 5 * 86_400_000));
+  it.each<[string, () => Promise<Sent>]>([['on its card', () => answers('1. Move to Tuesday next week.')], ['in T3', () => sends('Move it to Tuesday, please.')]])(
+    'keeps the day that the person gave the one question %s, for all that it asks', async (_where, write) => {
+      moves = { [ONE]: { words: 'Move', day: TUESDAY } };
+      const { left } = await updated(write, { reads: true });
+      expect(left).toEqual([{ open: [ONE], settled: {} }]);
+      const days = () => open().map((card) => card.items.map((item) => [item.ask, item.needed?.day]));
+      expect(days()).toEqual([LIST.map((ask) => [ask, TUESDAY])]);
+      // A DONE of the agent takes it off the list no more than before the update.
+      await agent.done((await sends('Thanks.')).run);
+      await sync();
+      expect(days()).toEqual([LIST.map((ask) => [ask, TUESDAY])]);
+    });
+
+  it('keeps the answer to one of two questions that have a default since', async () => {
+    const TWO = ['Paint the door?', 'Order the lamp?'];
+    await updated(() => presses(TWO[0], 'yes, in blue'), { text: `Here is where it stands.\n\nNEEDS YOU\nNeeds operator: (1) ${TWO[0]} (2) ${TWO[1]}\nDefault: I leave both for now`, was: TWO });
+    expect(shown()).toEqual([{ open: [TWO[1]], settled: { [TWO[0]]: 'yes, in blue' } }]);
+    expect(open()[0].items.map((item) => item.defaultAction)).toEqual(TWO.map(() => 'I leave both for now'));
   });
 
   it('is open again when the person opens the card once more after the update', async () => {
