@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../db.js';
+import { emptyEvidence, noteMessage, noteWindow, openClosingAsk } from '../t3-host/asks.js';
 import { anotherMachine, at, cleanUp, dusk, later, listed, NEEDS, said, type Machine, type Said } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
@@ -130,6 +131,51 @@ describe('An ask in the middle of a run that goes on', () => {
     await later();
     expect(inbox.asks()).toEqual(open('agent', 'before'));
   }, 20_000);
+
+  it('stays open when T3 no longer sends it while messages from before it still wait for their run', async () => {
+    const { t3, inbox } = await seen();
+    await inbox.close();
+    const [, , , on] = work('colour', false);
+    t3.state.runs.set('colour', [{ id: 'run:1', status: 'running', startedAt: at(0) },
+      ...[2, 3].map((run) => ({ id: `run:${run}`, status: 'queued', startedAt: null }))]);
+    t3.hold(row('colour', 1.7, running), [{ ...on, streaming: false }, inRun(1, 'more', 'assistant', 'One more step.', 4, 5),
+      inRun(2, 'first', 'user', 'Do the footer too.', 1.5), inRun(3, 'second', 'user', 'And the title.', 1.7)]);
+    const again = await dusk(t3, inbox.dbPath);
+    await settle(async () => expect(t3.state.subscribed).toEqual(['colour', 'colour']));
+    await later();
+    expect([await again.cards(), again.asks()]).toEqual([['colour'], open('colour')]);
+  }, 20_000);
+
+  it('closes when T3 took it out of the thread, also after its run had ended', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(row('colour', 0), work('colour'));
+    const inbox = await dusk(t3);
+    await settle(async () => expect(await inbox.cards()).toEqual(['colour']));
+    // The newest messages, and after them the one that began the run, which is older.
+    const [task, look, , on] = work('colour');
+    t3.hold(row('colour', 0, { updatedAt: at(13) }), [look, on, task]);
+    t3.send(t3.updated(t3.rows.get('colour')!));
+    await settle(async () => expect(inbox.asks()).toEqual({ 'colour/ask-colour': 'superseded_in_t3' }));
+  }, 20_000);
+
+  it('opens again when a read shows that what closed it came first, in the very same moment', async () => {
+    const { t3, inbox } = await seen();
+    const [task, look, ask, on] = work('colour');
+    const same = { ...sent('colour', 3), runId: 'run:1' };
+    t3.live('colour', 'message.updated', same);
+    await settle(async () => expect(inbox.asks()).toEqual({ 'colour/ask-colour': 'answered_in_t3' }));
+    t3.hold(row('colour', 3), [task, look, same, ask, on]);
+    t3.send(t3.updated(t3.rows.get('colour')!));
+    await settle(async () => expect(inbox.asks()).toEqual(open('colour')));
+  }, 20_000);
+
+  it('keeps the words the agent changed when a read from before arrives late', () => {
+    const evidence = emptyEvidence();
+    noteWindow(evidence, work('colour'));
+    noteMessage(evidence, { ...work('colour')[2], text: NEEDS('pick a size'), updatedAt: at(20) });
+    noteWindow(evidence, work('colour'));
+    expect(openClosingAsk(evidence)?.text).toContain('pick a size');
+  });
 
   it('closes at the next read when an earlier version filed it with the time of the run\'s end', async () => {
     const { t3, inbox } = await seen();

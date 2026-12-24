@@ -5,7 +5,7 @@ import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workst
 import type { T3HostAdapter } from './adapter.js';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
-  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, inOrder, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
+  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, inOrder, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
   notAnswers, noteHuman, noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
   sameMomentBefore, stands, tellsOfFailure, time, withAsides, LEFT_LIST, NOT_PENDING, RECOVERED,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
@@ -223,7 +223,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     const { messages } = inOrder(projection.messages);
     const latest = messages.at(-1);
     if (latest && latest.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) row.latestVisibleMessage = latest;
-    return { ids: [event.threadId], fresh: !late && messages.length > 0, window: messages.map(markOf) };
+    return { ids: [event.threadId], fresh: !late && messages.length > 0, window: finishedInTurn(messages.map(markOf)) };
   } else if (event.type === 'runtime-request.updated') {
     said.requests = event.sequence ?? said.requests;
     if (event.request.status === 'pending') state.requests.set(event.request.id, event.request);
@@ -306,7 +306,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     // Its run tells two failures in the same words apart.
     const itsRun = saysFailed ? runOfMark(state, closing) : null;
     const summary = closing.closing.items[0]?.ask ?? 'Reply requested';
-    asks.push(make('closing', closing.id, closing.updatedAt, {
+    asks.push(make('closing', closing.id, closing.finishedAt, {
       cardKind: saysFailed ? 'failed_run' : 'decision', summary, body: closing.text || summary, items: closing.closing.items,
       priority: 'high', ...wrote(closing),
       ...(itsRun ? { runId: itsRun.id, runStartedAt: itsRun.startedAt } : {}),
@@ -342,7 +342,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     // A placeholder's ID keeps what the thread list named, so it stays one card while T3's run list
     // fills in the rest. Only its content names the run, and no code reads a run out of the ID.
     asks.push(make('failed', report ? report.id : 'failed:' + (row.latestRunId || row.latestRunStartedAt || 'run'),
-      report ? report.updatedAt : row.latestRunCompletedAt ?? row.updatedAt, {
+      report ? report.finishedAt : row.latestRunCompletedAt ?? row.updatedAt, {
         cardKind: 'failed_run', summary, body: words?.text ?? (otherReport ? null : latest?.text) ?? summary, items: [],
         priority: 'urgent', runId: own.id, runStartedAt: own.startedAt, ...(untied ? { untiedReport: untied } : {}),
         ...(words ? wrote(words) : {}),
