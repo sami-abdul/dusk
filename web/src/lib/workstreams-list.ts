@@ -49,9 +49,9 @@ const byStanding = (a: WorkHit, b: WorkHit) => rank(a.row.standing) - rank(b.row
 /** Where everything stood when the list was last put in order. */
 export interface WorkOrder {
   /** The place of each group. */
-  groups: ReadonlyMap<string, number>;
+  groups: Map<string, number>;
   /** The place of each row, how it stood when it got that place, and whether it was among the quiet ones. */
-  rows: ReadonlyMap<string, { at: number; standing: WorkstreamStanding; folded: boolean }>;
+  rows: Map<string, { at: number; standing: WorkstreamStanding; folded: boolean }>;
 }
 
 export function orderOf(sections: readonly WorkSection[]): WorkOrder {
@@ -60,6 +60,22 @@ export function orderOf(sections: readonly WorkSection[]): WorkOrder {
     groups: new Map(sections.map(({ id }, at) => [id, at])),
     rows: new Map(rows.map(({ row: { id, standing }, folded }, at) => [id, { at, standing, folded }])),
   };
+}
+/**
+ * Gives a place to what came into the list since, right where it stands: what is new, and a row that came out from behind
+ * the line of the quiet ones. Without one it would go somewhere else as soon as the person has answered it.
+ */
+export function takeIn(order: WorkOrder, sections: readonly WorkSection[]): void {
+  let nextGroup = Math.max(-1, ...order.groups.values()) + 1;
+  let nextRow = Math.max(-1, ...[...order.rows.values()].map(({ at }) => at)) + 1;
+  for (const { id, rows, quiet } of sections) {
+    if (!order.groups.has(id)) order.groups.set(id, nextGroup++);
+    for (const { row } of [...rows, ...quiet]) {
+      const place = order.rows.get(row.id);
+      if (place && !(place.folded && row.standing !== 'quiet')) continue;
+      order.rows.set(row.id, { at: nextRow++, standing: row.standing, folded: quiet.some((hit) => hit.row.id === row.id) });
+    }
+  }
 }
 /** What had no place stands after everything that had one. */
 const LAST = Number.MAX_SAFE_INTEGER;

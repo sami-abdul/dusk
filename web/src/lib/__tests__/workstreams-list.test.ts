@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { FoundWorkstream } from '@/lib/types';
 import {
   contentsOf, countWork, firstToShow, groupsNamed, listWork, orderOf, otherPlaces, otherWork, partShown, partsOf, partWith, pillsInOrder, placesInOrder, pullsWith,
-  pullTurn, rowsInOrder, shownWork, type ListedWork, type WorkSection,
+  pullTurn, rowsInOrder, shownWork, takeIn, type ListedWork, type WorkSection,
 } from '@/lib/workstreams-list';
 import { group, pill, place, pull, row, task, waitsOn } from './work-builders';
 
@@ -92,6 +92,16 @@ describe('the places that the list keeps while a person is at work in it', () =>
     expect(after({}, { order }, [row('gifts', 'north', { standing: 'needs_you' })])).toEqual(['north shop gifts prices (stores)', 'harbor archive (letter)']);
     expect(after({ letter: { standing: 'needs_you' } }, { order })).toEqual(['north shop prices (stores)', 'harbor letter archive']);
     expect(after({ prices: { standing: 'needs_you' } }, { order: kept({ tab: 'needs_you' }), tab: 'needs_you' })).toEqual(['north shop prices']);
+  });
+
+  it('keeps the place of what came in since, once that is answered too', () => {
+    const order = kept();
+    const gifts = (standing: FoundWorkstream['standing']) => [row('gifts', 'north', { standing })];
+    const came = shownWork({ groups, workstreams: [...gifts('needs_you'), ...rows].map((one) => (one.id === 'letter' ? { ...one, standing: 'needs_you' as const } : one)) });
+    takeIn(order, list({ order }, came));
+    const stands = ['north shop gifts prices (stores)', 'harbor letter archive'];
+    expect(names(list({ order }, came))).toEqual(stands);
+    expect(after({}, { order }, gifts('moving'))).toEqual(stands);
   });
 
   it('follows what the person moves, pins or dismisses', () => {

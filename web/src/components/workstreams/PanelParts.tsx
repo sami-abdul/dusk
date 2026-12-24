@@ -31,10 +31,11 @@ export function useNeeded(needs: number): boolean {
   return needed;
 }
 
-export const NoneLeft = () => (
+/** `rows`: some workstream of the group needs the person for something that only its own panel shows. */
+export const NoneLeft = ({ rows = false }: { rows?: boolean }) => (
   <p role="status" data-work-none-left className="flex items-center gap-2 px-2 pt-3 pb-1 text-[13px] leading-[18px] text-[var(--ink-secondary)]">
     <Check className="size-3.5 shrink-0 text-[var(--ok)]" strokeWidth={2.2} aria-hidden />
-    Nothing waits on you here.
+    {rows ? 'No question is left here. A row that says “Needs you” still has a review or a task for you.' : 'Nothing waits on you here.'}
   </p>
 );
 
