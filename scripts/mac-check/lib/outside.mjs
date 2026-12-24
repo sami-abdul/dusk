@@ -11,7 +11,8 @@ const TRIES = 4;
 const PAUSE_MS = 20_000;
 /** No try begins later than this after the first, so that a slow one still ends within those 20 minutes. */
 const LAST_START_MS = 4 * 60_000;
-const FILE_MS = 5 * 60_000;
+/** Shorter than that, so that a download that stands still is begun once more. */
+const FILE_MS = 3 * 60_000;
 
 /** A fault that another try does not change. */
 class Settled extends Error {}

@@ -29,6 +29,10 @@ A run SHALL end green and publish its outcome as the commit status `dusk/mac`, u
 - **WHEN** a point fails and the setting for red runs is off
 - **THEN** the run ends green and the commit status is red and names how many points failed
 
+#### Scenario: A site does not answer
+- **WHEN** the Mac finds no site for a while as a point installs a program from its maker
+- **THEN** it is tried again a few times and the log shows each try, and when no try succeeds the point fails and names the site
+
 #### Scenario: No Mac is free
 - **WHEN** a job of the run has waited 13 minutes for a Mac
 - **THEN** the run is cancelled before GitHub ends it as failed, and its parts count as without a result

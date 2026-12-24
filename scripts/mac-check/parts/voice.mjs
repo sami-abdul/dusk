@@ -56,7 +56,9 @@ export default async function run(report, { repo, out, home, temp }) {
   await report.point(tool, async () => {
     await installWith(terminal, 'curl -LsSf https://astral.sh/uv/install.sh | sh', { timeoutMs: 5 * 60_000 });
     await openTerminal('terminal-with-uv');
-    return (await terminal.run('whence -p uv && uv --version')).output;
+    const found = await terminal.run('whence -p uv && uv --version');
+    check(found.status === 0, said(found));
+    return found.output;
   }, { needs: installed });
 
   const prepare = () => readme(path.join(repo, 'docs', 'features.md')).commandsOf('Dictation')[0][0];
