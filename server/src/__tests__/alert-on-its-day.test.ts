@@ -173,6 +173,19 @@ describe('an ask for a later day', () => {
       expect([await look(), await look('2026-12-30T09:00:00Z')]).toEqual([[], []]);
     });
 
+    it('says nothing after an update for a day that was over before it', async () => {
+      // This version started for the first time on Friday, and the phone had alerts before.
+      vi.setSystemTime(new Date('2026-12-22T10:00:00Z'));
+      store.savePushSubscription({ endpoint: `${LAPTOP}-phone`, p256dh: 'key', auth: 'auth', letInAs: THIS_COMPUTER });
+      const { askCreatedAt } = cardOf('old', []);
+      ask('old', [null], { askCreatedAt, threadTitle: 'Ask old' });
+      store.markPushSent(pushKey(store.getCardById('old')!), 'old');
+      move('old', '2026-12-23');
+      vi.setSystemTime(new Date(FRIDAY));
+      const told = await look();
+      expect(['Ask a: ', 'Ask old: '].map((start) => told.some((words) => words.startsWith(start)))).toEqual([true, false]);
+    });
+
     it('does not have the card alert again for its other ask, which is for today', async () => {
       await look();
       vi.setSystemTime(new Date('2026-12-26T08:00:00Z'));

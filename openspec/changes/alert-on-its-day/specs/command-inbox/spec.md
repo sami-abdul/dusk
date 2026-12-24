@@ -52,5 +52,5 @@ An open ask that stands under a later day in Needs you SHALL NOT alert before th
 - **THEN** it alerts at once
 
 #### Scenario: The first start with this version
-- **WHEN** a person updates while asks stand under Overdue and Today that alerted before
+- **WHEN** a person updates while asks stand under Overdue and Today that alerted before, one of them moved by the person to a day that was over by then
 - **THEN** none of them alerts again

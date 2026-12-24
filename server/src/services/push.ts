@@ -210,6 +210,8 @@ export interface AlertAccess {
  * a pull request, a merge or a deploy, and Apple refused every one of theirs.
  */
 const NOBODY_LEFT_OUT_SINCE_KEY = 'alerts_leave_nobody_out_since';
+/** The first start of a version that alerts when the day of an ask has come. What was due before it is no news. */
+const DAYS_ALERT_SINCE_KEY = 'alerts_on_its_day_since';
 /** The cards that alert together with the others of their machine, by their ID. */
 const TOGETHER_KEY = 'alerts_together';
 
@@ -218,6 +220,7 @@ export class PushService {
   /** The last alert each browser's push service refused, until one gets through. */
   private readonly refusals = new Map<string, AlertRefusal>();
   private readonly nobodyLeftOutSince: string;
+  private readonly daysAlertSince: string;
   /** The open pages, which hear of a card first. */
   readonly openPages = new PageAlerts((card) => this.stillWaits(card), (browser, cards) => this.notifies(browser, cards));
 
@@ -227,8 +230,13 @@ export class PushService {
     private readonly dataDir: string | null,
     private readonly access: AlertAccess
   ) {
-    this.nobodyLeftOutSince = store.getMeta(NOBODY_LEFT_OUT_SINCE_KEY) ?? new Date().toISOString();
-    store.setMeta(NOBODY_LEFT_OUT_SINCE_KEY, this.nobodyLeftOutSince);
+    const firstStart = (key: string) => {
+      const since = store.getMeta(key) ?? new Date().toISOString();
+      store.setMeta(key, since);
+      return since;
+    };
+    this.nobodyLeftOutSince = firstStart(NOBODY_LEFT_OUT_SINCE_KEY);
+    this.daysAlertSince = firstStart(DAYS_ALERT_SINCE_KEY);
     this.initVapid();
   }
 
@@ -391,7 +399,8 @@ export class PushService {
     };
     // What the person opened again or gave another day themself is no news to them. A later question on the same card is.
     const isKnownSince = (time: number) => [card.reopenedAt ?? '', ...moves.map(({ movedAt }) => movedAt)].some((at) => Date.parse(at) >= time);
-    if (day && (asks.some((key) => isTaken(waitsKey(day.names, key))) || moves.some(isMovedTo) || cameBefore())) {
+    const wasMissed = () => day!.alertsAt >= Date.parse(this.daysAlertSince) && (moves.some(isMovedTo) || cameBefore());
+    if (day && (asks.some((key) => isTaken(waitsKey(day.names, key))) || wasMissed())) {
       if (day.alertsAt <= nowDate.getTime()) {
         if (days.some(isTaken) || isKnownSince(day.alertsAt)) return null;
         const since = new Date(day.alertsAt).toISOString();
@@ -429,7 +438,7 @@ export class PushService {
     return (!card || (card.status === 'open' && !askDay(card, nowDate.getTime(), quietHours)?.waits)) && !isQuietAt(quietHours, nowDate);
   }
 
-  /** Whether `notifyForCard` would send for this card now, without claiming or sending anything. */
+  /** Whether an alert would go out for this card now, by itself or with the others of its day, without claiming or sending anything. */
   wouldNotify(card: InboxCard, nowDate = new Date(), quietHours = this.quietHours()): boolean {
     if (!isTier1PushWorthy(card, nowDate, quietHours).shouldSend) return false;
     const news = this.newsOf(card, nowDate);
