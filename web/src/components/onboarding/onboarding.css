@@ -118,6 +118,10 @@
 .onb-dash:disabled {
   cursor: default;
 }
+@media (pointer: coarse) {
+  .onb-dashes { gap: 0; }
+  .onb-dash { padding-inline: 13px; }
+}
 .onb-count {
   font-variant-numeric: tabular-nums;
   font-size: 11px;

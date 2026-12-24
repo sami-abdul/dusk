@@ -494,10 +494,10 @@ export function InboxQueue({
         'min-h-0 w-full flex-1 flex-col border-[var(--hairline)] lg:w-[360px] lg:flex-none lg:border-r'
       )}
     >
-      {/* On a phone that lies on its side all of this is one line, or it leaves room for a single card. */}
+      {/* On a phone that lies on its side all of this is one line, or it leaves room for a single card. The side bar names the list there. */}
       <div className="px-3.5 pt-3.5 pb-2.5 turned:flex turned:flex-wrap turned:items-center turned:gap-x-3 turned:gap-y-2 turned:pt-2 turned:pb-1.5">
         <div className="flex min-h-7 items-center justify-between gap-2 turned:contents">
-          <h1 className="text-[17px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
+          <h1 className="text-[17px] leading-none text-[var(--ink)] turned:sr-only" style={{ fontVariationSettings: '"wght" 620' }}>
             Needs you
           </h1>
           {(selectMode || cards.length > 0) && (

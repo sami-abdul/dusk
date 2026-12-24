@@ -10,7 +10,7 @@ An open card and Comms were made for a thumb already. The rest was not.
 - With a finger, no text is smaller than 12 pixels, and the text of a field has 16, so an iPhone does not zoom.
 - The page uses the whole screen of a phone. What can be read or pressed keeps clear of the notch, the round corners and the home bar.
 - With a finger, the button for keyboard shortcuts and the key caps in the side bar are gone.
-- On a phone that lies on its side, the heading of the list, its tabs, its filter and "Select" share one line. Before, there was room for one card below them.
+- On a phone that lies on its side, the tabs of the list, its filter and "Select" share one line. Before, there was room for one card below them.
 - The tabs of Settings fit one line on a phone.
 - With a mouse every size stays as it is, at any width. Only the tabs of Settings lose their pictures in a window of 480 pixels or less.
 

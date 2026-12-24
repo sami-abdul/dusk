@@ -38,7 +38,7 @@ The page SHALL use the whole screen of a phone. Everything that can be read or p
 - **THEN** the last button is above the home bar
 
 ### Requirement: Room For The List On A Turned Phone
-On a phone that lies on its side the heading of the list, its tabs, its filter and "Select" SHALL share one line, and the four actions for selected cards SHALL share one row.
+On a phone that lies on its side the tabs of the list, its filter and "Select" SHALL share one line, also between a notch and the edge across from it, and the four actions for selected cards SHALL share one row. The side bar names the list there, so the heading SHALL be for screen readers alone.
 
 #### Scenario: The list on its side
 - **WHEN** the list is open at 844 by 390 with a finger, below a notice about a sign-in
