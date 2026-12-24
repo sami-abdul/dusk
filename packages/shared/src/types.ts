@@ -74,10 +74,20 @@ export interface NeedsOperatorItem {
   reversible: boolean;
   /** Requires a human action. A plan approval must leave this item open. */
   sensitive?: boolean;
+  /**
+   * Of an item that no plan has read: by its words, its default or a yes to it may reach somebody or cannot be taken
+   * back, so the page asks for a second press. One that was read says so for each answer, in `reading`.
+   */
+  onceMore?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
   /** What the picked plan read of this item. Only on a card with `askReading`. */
   reading?: AskItem;
+  /**
+   * An earlier message of the same conversation asks for it, and the newest one does not say it again. Such items stand
+   * behind those of the newest message, and the card folds them into one line.
+   */
+  askedBefore?: { messageId: string; at: string | null };
 }
 
 export interface InboxCard {

@@ -167,6 +167,15 @@ export function asksOnceMore(
     [ask, reading.quote].some((asked) => !classifyDefaultAction(withoutMerges(does), withoutMerges(asked)).reversible);
 }
 
+/**
+ * The same for an item that no plan has read: whether its default, or else a yes to it, may reach somebody or cannot be
+ * taken back, as far as its words tell. Only the page asks once more for it.
+ */
+export function wordsAskOnceMore({ ask, context, defaultAction, hasDefault }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'hasDefault'>): boolean {
+  const does = (hasDefault && proposedDefaultAction(defaultAction)) || PLAIN_ANSWERS.yes;
+  return !classifyDefaultAction(withoutMerges(does), withoutMerges(`${ask} ${context ?? ''}`)).reversible;
+}
+
 // Keep the original item indices for subsequent decisions and stale-ask checks.
 export function remainingDecisionSummary(card: InboxCard) {
   const { items: answered, revisions } = extractDecisionProgress(card);

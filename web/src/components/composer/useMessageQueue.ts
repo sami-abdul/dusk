@@ -705,8 +705,8 @@ export function useCardOutboxBadges(): Map<string, CardOutboxBadge> {
 export interface UseMessageQueueArgs {
   card: Pick<InboxCard, 'id' | 'title' | 'summary' | 'threadId' | 'askMessageId'>;
   timelineMessages: ThreadMessageItem[];
-  /** Called immediately after enqueue so the composer clears without waiting for the network. */
-  onClearComposer?: () => void;
+  /** Called immediately after enqueue, with what goes out, so the composer clears without waiting for the network. */
+  onClearComposer?: (sent: QueueDispatchPayload) => void;
   /** Called when the operator taps Edit on a failed/queued bubble to restore text, files, decisions, and uploaded attachment paths. */
   onRestoreDraft?: (
     text: string,
@@ -1155,7 +1155,7 @@ export function useMessageQueue({
           (prev) => updateQueueItemInPlace(prev, editingTarget.id, payload),
           targetCard.id
         );
-        onClearComposer?.();
+        onClearComposer?.(payload);
         const stillPaused =
           outboxPausedCards.has(targetCard.id) &&
           nextList.some((entry) => entry.delivery === 'queued' || entry.delivery === 'failed');
@@ -1187,7 +1187,7 @@ export function useMessageQueue({
         outboxPausedCards.delete(targetCard.id);
       }
       updateItems((prev) => [...prev, item], targetCard.id);
-      onClearComposer?.();
+      onClearComposer?.(payload);
       if (hasPausedHold) {
         cardToast.info('Added to paused queue', {
           ...cardToastRef(targetCard),

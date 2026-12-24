@@ -25,11 +25,14 @@ import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { fieldIn, fieldKeeper, footIn, placeKeeper } from '@/components/inbox/place-keeper';
 import {
+  askedNow,
   hasMultipleDecisionAsksInPlay,
+  holdsWork,
   reconcileDecisionDraftAfterConflict,
   type DecisionDraft,
 } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
+import { atQuestions, useSteadyAsk } from '@/components/decision/useSteadyAsk';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { ApprovalRequestBanner, parseT3Approval } from '@/components/inbox/ApprovalRequestBanner';
 import { AnswerInT3, asksInT3, questionOf, T3Question } from '@/components/inbox/T3Question';
@@ -69,7 +72,7 @@ import {
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import type { Source } from '@/lib/environments-api';
 import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
-import { useArrived } from '@/lib/outgoing';
+import { outgoing, useArrived } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
 import type { DashboardSnapshot, InboxCard, Priority, ThreadMessageItem, TrackerItem } from '@/lib/types';
@@ -301,7 +304,9 @@ export function CardDetail({
     // While the machine is away the reads fail, and the page says why. As soon as it is back they work again.
     void refreshTimeline();
   }, [stale, refreshTimeline]);
-  const decision = useDecisionDraft(useAnswersOnTheirWay(card));
+  const atWork = useRef<() => boolean>(() => false);
+  const { ask, reads } = useSteadyAsk(card, atWork);
+  const decision = useDecisionDraft(useAnswersOnTheirWay(ask));
   const outbox = useOutbox(card, decision);
   const cardRef = useRef(card);
   cardRef.current = card;
@@ -338,6 +343,10 @@ export function CardDetail({
     nonRetryable?: boolean;
   } | null>(null);
 
+  // A refused answer shows the questions as they are now.
+  atWork.current = () => !decisionConflict && !outgoing().some(({ cardId, stopped }) => cardId === card.id && stopped) &&
+    (decision.draft.reopened.length > 0 || Object.values(decision.draft.rows).some(holdsWork) || atQuestions(detailRef.current));
+
   const clearAfterEnqueueRef = useRef<() => void>(() => undefined);
   const restoreStagedRef = useRef<(files: File[], opts?: { lane?: 'min' | 'max' | null; replaceExisting?: boolean }) => void>(() => undefined);
   const unconfirmedFromQueueRef = useRef<(payload: QueueDispatchPayload, startedAt: number) => void>(() => undefined);
@@ -350,9 +359,9 @@ export function CardDetail({
     hasQueuedMessages: timeline.hasQueuedMessages,
     disableInternalPolling: true,
     online,
-    onClearComposer: () => {
+    onClearComposer: ({ decisions }) => {
       lastClearedDecisionDraftRef.current = { cardId: card.id, draft: decisionRef.current.draft };
-      decision.clear();
+      decision.clear(decisions);
       clearAfterEnqueueRef.current();
     },
     onRestoreDraft: (text, files, decisions, attachments, opts) => {
@@ -985,7 +994,7 @@ export function CardDetail({
   const { link: threadLink, inBrowser: threadInBrowser, place: threadPlace } = useOpenInT3()(card.threadLink);
 
   // Decisions that still need the person: no complete answer is chosen yet, or the chosen one has to be reviewed.
-  const unchosen = decision.pending.filter(
+  const unchosen = askedNow(decision.pending).filter(
     ({ index }) => !decision.selections.some((s) => s.index === index) || decision.staleRows.some((row) => row.index === index)
   ).length;
 
@@ -1051,6 +1060,8 @@ export function CardDetail({
       onSend={() => void reply.submit()}
       onSendSelections={sendAtOnce}
       gone={gone}
+      reads={reads}
+      onOpenComms={onOpenComms}
       keysEnabled={keysEnabled}
       phone={phone}
       sendSlot={sendSlot}
@@ -1228,7 +1239,7 @@ export function CardDetail({
         <div
           role="alert"
           data-thread-state="error"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-4 py-2 text-xs text-[var(--u-high-ink)]"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-4 py-2 text-xs text-[var(--u-high-ink)]"
         >
           <span>
             {timeline.error === 'tooLong'
@@ -1547,7 +1558,11 @@ export function CardDetail({
         className={
           phone
             ? 'flex max-h-[62%] shrink-0 flex-col overflow-y-auto overscroll-contain border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2 pb-[max(8px,env(safe-area-inset-bottom))] has-[>div:empty]:hidden'
-            : 'flex max-h-[min(60dvh,500px)] shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible has-[>div:empty]:hidden'
+            : cn(
+                'flex shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible has-[>div:empty]:hidden',
+                // Questions that were read say all of the message themselves, so its last lines are enough above them.
+                ask.askReading ? 'max-h-[calc(100%-140px)]' : 'max-h-[66%]'
+              )
         }
       >
         {/* On a phone the dock scrolls, so its column keeps its height, and the padding at the foot with it */}
@@ -1582,7 +1597,7 @@ export function CardDetail({
             <div
               role="alert"
               data-uncertain-confirm
-              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
             >
               <span>
                 A previous T3 confirmation for this draft had an uncertain outcome. Check the thread first, then retry to notify the agent without sending a client message.
@@ -1692,7 +1707,7 @@ export function CardDetail({
             <div
               role="alert"
               data-ask-full-error
-              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
             >
               <span>The middle of this long ask was shortened and could not be loaded.</span>
               <Button
@@ -1715,7 +1730,7 @@ export function CardDetail({
               <div
                 role="alert"
                 data-decision-conflict
-                className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+                className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <p className="font-medium">

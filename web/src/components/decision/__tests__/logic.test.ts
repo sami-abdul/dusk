@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import {
+  agentsTime,
+  answerKey,
   answerWords,
   applyReviewLatestToDraft,
   buildRowModels,
@@ -8,8 +10,10 @@ import {
   canTakeAllDefaults,
   choiceLabel,
   choicesFor,
+  chosenAs,
   draftStorageKey,
   emptyDraft,
+  goesAtOnce,
   hasMultipleDecisionAsksInPlay,
   isDraftEmpty,
   isRowDefaultStale,
@@ -26,11 +30,14 @@ import {
   rowDraftStaleReason,
   rowDue,
   safeDefaultRows,
+  saysMore,
+  selectionFor,
   selectSafeDefaults,
   sendsWords,
   sendSummary,
   storedDraft,
   willResolve,
+  withoutSent,
   type DecisionDraft,
 } from '../logic';
 
@@ -43,7 +50,7 @@ const item = (ask: string, extra: Partial<NeedsOperatorItem> = {}): NeedsOperato
   ...extra,
 });
 
-type CardBits = Pick<InboxCard, 'kind' | 'askMessageId' | 'items' | 'metadata'>;
+type CardBits = Pick<InboxCard, 'kind' | 'askMessageId' | 'items' | 'metadata' | 'askReading'>;
 const card = (items: NeedsOperatorItem[], extra: Partial<CardBits> = {}): CardBits => ({
   kind: 'decision',
   askMessageId: 'msg_1',
@@ -192,10 +199,10 @@ describe('row models', () => {
       item('E', { deadlinePkt: '22:05 PKT' }),
     ]));
     const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' }).format(Date.parse('2026-12-23T17:05:00.000Z'));
-    expect(rowDue(timed, now)?.label).toMatch(new RegExp(`^Due \\w+ ${clock}$`));
+    expect(rowDue(timed, now)?.label).toMatch(new RegExp(`^\\w+ ${clock}$`));
     expect(rowDue(timed, now)?.label).not.toContain('PKT');
     expect(rowDue(timed, Date.parse('2026-12-23T19:05:00.000Z'))?.label).toBe('Overdue 2h');
-    expect(rowDue(dayOnly, now)?.label).toBe('Due 25 Dec');
+    expect(rowDue(dayOnly, now)?.label).toBe('25 Dec');
     expect(rowDue(urgent, now)?.label).toBe('Now');
     expect(rowDue(open, now)).toBeNull();
     expect(rowDue(bare, now)).toBeNull();
@@ -496,7 +503,7 @@ describe('reply preview', () => {
     expect(previewReply([one], answered.slice(0, 1))).toBe('2. amend rule 9');
     // The server takes no plain approval of such an item, so the page offers none.
     const [read] = buildRowModels(card([item('Merge it?', { defaultAction: 'I merge it.', hasDefault: true, reversible: true, reading })]));
-    expect([read.proposal, choicesFor(read)]).toEqual(['will', ['override', 'hold']]);
+    expect(choicesFor(read)).toEqual(['offered', 'offered', 'override', 'hold']);
     expect([willResolve(rows, answered), remainingAfter(rows, answered)]).toEqual([false, 1]);
   });
 
@@ -801,5 +808,125 @@ describe('stored drafts', () => {
       baseAsk: 'Pick retry count',
       baseContext: '',
     });
+  });
+});
+
+describe('a question that the plan read', () => {
+  type Read = NonNullable<NeedsOperatorItem['reading']>;
+  const ANSWERS = { effect: 'none', confirm: false } as const;
+  const TEXT = { what: 'message', to: 'Nora', via: 'WhatsApp', text: 'We take the matt one.', messageId: 'msg_1', writtenAt: null } as const;
+  const SENT = { label: 'I sent it', says: 'I sent the text to Nora.', sent: true, ...ANSWERS } as const;
+  const read = (ask: string, reading: Partial<Read> = {}, extra: Partial<NeedsOperatorItem> = {}) => item(ask, {
+    defaultAction: reading.default?.does ?? '',
+    hasDefault: Boolean(reading.default),
+    reading: { kind: 'ask', number: 1, oneOfSeveral: false, about: '', quote: ask, open: false, answers: [], default: null, brings: [], missing: null, priority: 'normal', ...reading },
+    ...extra,
+  });
+  const rowsOf = (items: NeedsOperatorItem[], id = 'reading-1') =>
+    buildRowModels(card(items, { askReading: { id, title: '', needsYou: true, by: 'Plan', at: '' } }));
+  const names = (row: ReturnType<typeof buildRowModels>[number]) => row.presses.map(({ label }) => label);
+  const EMAIL = { does: 'email, from tomorrow on', says: 'Go with your default: email, from tomorrow on', waits: false, ...ANSWERS };
+
+  it('has the default first, then each answer of the message, and one button for two that say the same', () => {
+    const [byWord, byPlan, apart, none] = rowsOf([
+      read('Where do customers write their review?', { default: { ...EMAIL, does: 'email' }, answers: [{ label: 'Browser', says: 'browser', ...ANSWERS }, { label: 'Email', says: 'Email.', ...ANSWERS }] }),
+      read('And the next ones?', { default: EMAIL, answers: [{ label: 'email', says: 'email', asDefault: true, ...ANSWERS }, { label: 'Browser', says: 'browser', ...ANSWERS }] }),
+      // One of the two asks for a second press, so they are not the same.
+      read('And in the shop?', { default: { ...EMAIL, does: 'email' }, answers: [{ label: 'email', says: 'email', effect: 'outside', confirm: true }] }),
+      read('Which colour?', { open: true }),
+    ]);
+    expect([byWord, byPlan, apart, none].map(names)).toEqual([
+      ['Approve default', 'Browser'], ['Approve default', 'Browser'], ['Approve default', 'email'], [],
+    ]);
+    expect(proposalLine(byPlan)).toEqual({ lead: 'Default:', text: 'email, from tomorrow on' });
+    expect(proposalLine(none)).toEqual({ lead: 'Nothing happens until you answer.', text: null });
+    expect([byWord, none].map((row) => choiceLabel('override', row))).toEqual(['Something else', 'Answer']);
+    expect(byWord.presses.map(answerKey)).toEqual(['offered:default', 'offered:0']);
+  });
+
+  it('waits for nothing on an offer, so there is nothing to put off', () => {
+    const [offer] = rowsOf([read('Translate them as well?', { kind: 'offer', answers: [{ label: 'Yes', says: 'Yes.', ...ANSWERS }] })]);
+    expect([choicesFor(offer), proposalLine(offer).lead]).toEqual([['offered', 'override'], 'An offer of the agent. Nothing waits for it.']);
+  });
+
+  it('asks once more only for an answer that the plan says so of, and for a yes that no plan has read', () => {
+    const [outside, unsure, here] = rowsOf([
+      read('Do the texts go live?', { answers: [{ label: 'Accept all', says: 'accept all', effect: 'outside', confirm: true }] }),
+      read('Buy it?', { answers: [{ label: 'Yes', says: 'Yes.', effect: 'unsure', confirm: true }] }),
+      read('Rename it?', { answers: [{ label: 'Yes', says: 'Yes.', effect: 'here', confirm: false }] }),
+    ]);
+    expect([outside, unsure, here].map(({ presses: [press] }) => [press.once, goesAtOnce(press)])).toEqual([['outside', false], ['unsure', false], [undefined, true]]);
+    const [plain, wordy, safe] = buildRowModels(card([
+      item('Shall I email the three clients about the delay?', { hasDefault: false, defaultAction: '' }),
+      item('Deploy it?', { hasDefault: false, defaultAction: '', onceMore: true }),
+      item('Pick the retry count'),
+    ]));
+    expect([plain, wordy, safe].map(({ presses: [press] }) => [press.once, press.unread, goesAtOnce(press)])).toEqual([
+      [undefined, true, false], ['unsure', undefined, false], [undefined, undefined, true],
+    ]);
+  });
+
+  it('sends the answer under the name of its reading, confirmed when the card asked once more, with the text as it was changed', () => {
+    const rows = rowsOf([
+      read('Do the texts go live?', { answers: [{ label: 'Accept all', says: 'accept all', effect: 'outside', confirm: true }] }),
+      read('Send Nora the text', { kind: 'do', number: 2, answers: [SENT], brings: [TEXT] }),
+    ]);
+    const draft: DecisionDraft = { ...emptyDraft('msg_1'), rows: {
+      0: { ...chosenAs(rows[0].presses[0]), text: '', baseAnsweredAt: null },
+      1: { ...chosenAs(rows[1].presses[0]), text: '', changed: ' We take both. ', baseAnsweredAt: null },
+    } };
+    expect(buildSelections(rows, draft)).toEqual({ problems: [], selections: [
+      { index: 0, choice: 'offered', offered: 0, reading: 'reading-1', confirmed: true, expectedAsk: 'Do the texts go live?', expectedContext: '', expectedPriorAnsweredAt: null },
+      { index: 1, choice: 'offered', offered: 0, reading: 'reading-1', overrideText: 'We take both.', expectedAsk: 'Send Nora the text', expectedContext: '', expectedPriorAnsweredAt: null },
+    ] });
+    expect(previewReply(rows, buildSelections(rows, draft).selections)).toContain('We take both.');
+    draft.rows[1].changed = ' ';
+    expect(buildSelections(rows, draft).problems).toEqual([{ index: 1, number: 2, message: 'Question 2 needs the text that you sent' }]);
+  });
+
+  it('keeps a chosen answer under another reading that has it too, and asks again when it says something else', () => {
+    const answers = [{ label: 'Browser', says: 'browser', ...ANSWERS }];
+    const [before] = rowsOf([read('Where?', { answers })]);
+    const entry = { ...chosenAs(before.presses[0]), text: '', baseAsk: 'Where?', baseContext: '', baseAnsweredAt: null };
+    const [same] = rowsOf([read('Where?', { answers })], 'reading-2');
+    const [other] = rowsOf([read('Where?', { answers: [{ ...answers[0], says: 'the browser of the shop' }] })], 'reading-2');
+    expect([same, other].map((row) => rowDraftStaleReason(row, entry, false))).toEqual([null, 'answers_changed']);
+    expect(selectionFor(same, same.presses[0], { ...emptyDraft('msg_1'), rows: { 0: entry } }).reading).toBe('reading-2');
+    const again = applyReviewLatestToDraft(other, { ...emptyDraft('msg_1'), rows: { 0: { ...entry, text: 'Or a letter' } } });
+    expect(again.rows[0]).toMatchObject({ choice: null, text: 'Or a letter' });
+  });
+
+  it('loses no text that the person changed: with other answers sent, after a refusal, and in storage', () => {
+    const items = [read('Rename it?', { answers: [{ label: 'Yes', says: 'Yes.', ...ANSWERS }] }), read('Send Nora the text', { answers: [SENT], brings: [TEXT] })];
+    const rows = rowsOf(items);
+    const draft: DecisionDraft = { ...emptyDraft('msg_1'), note: 'thanks', rows: {
+      0: { ...chosenAs(rows[0].presses[0]), text: '' }, 1: { ...chosenAs(rows[1].presses[0]), text: '', changed: 'We take both.' },
+    } };
+    expect(withoutSent(draft, [{ index: 0 }], 'msg_1')).toEqual({ ...emptyDraft('msg_1'), rows: { 1: draft.rows[1] } });
+    expect(isDraftEmpty(withoutSent(draft, [{ index: 0 }, { index: 1 }], 'msg_1'))).toBe(true);
+    expect(parseStoredDraft(storedDraft(draft, items), 'msg_1').rows[1]).toMatchObject({ choice: 'offered', offered: 0, says: SENT.says, changed: 'We take both.' });
+
+    const refused = (now: NeedsOperatorItem[], id: string) => reconcileDecisionDraftAfterConflict({
+      currentDraft: emptyDraft('msg_1'), submittedDecisions: [selectionFor(rows[1], rows[1].presses[0], draft)],
+      refreshedCard: { ...card(now, { askReading: { id, title: '', needsYou: true, by: 'Plan', at: '' } }), status: 'open' },
+    });
+    expect(refused(items, 'reading-1').rows[1]).toMatchObject({ choice: 'offered', offered: 0, changed: 'We take both.' });
+    // Another reading: chosen anew, with the text still in its place, or in the reply box when that is gone.
+    expect(refused(items, 'reading-2').rows[1]).toMatchObject({ choice: null, changed: 'We take both.' });
+    expect(refused([items[0], read('Send Nora the text')], 'reading-2')).toMatchObject({ rows: {}, note: '2. We take both.' });
+  });
+
+  it('says the time of the agent beside the own one, only where the two clocks differ', () => {
+    const at = new Date(2026, 11, 24, 20, 30).toISOString();
+    const said = (deadlinePkt: string) => agentsTime({ deadline: { deadlineAt: at, deadlinePkt } });
+    expect(['18:30 Istanbul', 'today 18:30 in Istanbul', '6:30 pm New York time', '18:30 PKT', '18:30 Amsterdam', 'Friday 7pm'].map(said)).toEqual([
+      '18:30 in Istanbul', '18:30 in Istanbul', '6:30 pm in New York', '18:30 PKT', '18:30 in Amsterdam', 'Friday 7pm',
+    ]);
+    expect(['20:30 PKT', '8:30 pm', 'Friday', '24 Dec'].map(said)).toEqual([null, null, null, null]);
+  });
+
+  it('spells an answer out when its button does not hold all of it', () => {
+    const [row] = rowsOf([read('Which?', { answers: [{ label: 'Yes', says: 'Yes.', ...ANSWERS }, { label: 'The blue one', says: 'the blue one, with the old frame', ...ANSWERS }, SENT], brings: [TEXT] })]);
+    expect(row.presses.map(saysMore)).toEqual([false, true, false]);
   });
 });

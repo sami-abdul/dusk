@@ -263,7 +263,8 @@ describe('the default of the only question, taken at one press', () => {
     server();
     await open({ ...one, items: [{ ...one.items[0], context: 'The shop opens in spring.' }] });
     const panel = await mount(() => DecisionPanel(questions()));
-    await act(async () => void (byType(panel.view(), DecisionRow).onTake as () => Promise<void>)());
+    const { row, onAnswer } = byType(panel.view(), DecisionRow) as unknown as ComponentProps<typeof DecisionRow>;
+    await act(async () => onAnswer(row.presses[0]));
     expect(vi.mocked(api.decideCard).mock.calls[0][1].decisions).toEqual([{ ...TAKES[0], expectedContext: 'The shop opens in spring.' }]);
   });
 

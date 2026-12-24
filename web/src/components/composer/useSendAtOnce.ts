@@ -64,10 +64,11 @@ function linkedMessages(card: InboxCard): Message[] {
 }
 
 /** What the agent gets of some answers. */
-const said = (answers: DecisionSelection[]) => JSON.stringify(answers.map(({ index, choice, overrideText }) => [index, choice, overrideText]));
+const said = (answers: DecisionSelection[]) => JSON.stringify(answers.map(({ index, choice, offered, overrideText }) => [index, choice, offered, overrideText]));
 /** What their questions were when they were given. */
 const given = (answers: DecisionSelection[]) => JSON.stringify(answers.map(
-  ({ expectedAsk, expectedContext, expectedDefaultAction, expectedPriorAnsweredAt }) => [expectedAsk, expectedContext, expectedDefaultAction, expectedPriorAnsweredAt]
+  ({ reading, expectedAsk, expectedContext, expectedDefaultAction, expectedPriorAnsweredAt }) =>
+    [reading, expectedAsk, expectedContext, expectedDefaultAction, expectedPriorAnsweredAt]
 ));
 
 /**

@@ -76,9 +76,11 @@ export const needsOperatorItemSchema = z.object({
   defaultNote: nullableText.optional(),
   reversible: z.boolean(),
   sensitive: z.boolean().optional(),
+  onceMore: z.boolean().optional(),
   deadlinePkt: nullableText,
   deadlineAt: nullableText.optional(),
   reading: askItemSchema.optional(),
+  askedBefore: z.object({ messageId: z.string(), at: nullableText }).optional(),
 }) satisfies z.ZodType<NeedsOperatorItem>;
 
 export const inboxCardSchema = z.object({

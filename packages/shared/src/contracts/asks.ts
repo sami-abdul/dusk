@@ -38,10 +38,12 @@ export interface OfferedAnswer {
   confirm: boolean;
   /** It says that the person sent the message in `brings`. Only with this one can the text be changed first. */
   sent?: true;
+  /** It says the same as the default, as "email" does beside "email, from tomorrow on". The card has one button for both. */
+  asDefault?: true;
 }
 
 /** What the agent does when nobody answers. Its button is "Approve default". */
-export interface OfferedDefault extends Omit<OfferedAnswer, 'label' | 'sent'> {
+export interface OfferedDefault extends Omit<OfferedAnswer, 'label' | 'sent' | 'asDefault'> {
   /** The agent's own words for it, as they stand in the message. */
   does: string;
   /** It only waits. Approving that leaves things as they are, and the item is answered all the same. */

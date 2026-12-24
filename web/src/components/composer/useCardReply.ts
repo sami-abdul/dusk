@@ -1039,7 +1039,7 @@ export function useCardReply({
           // Preserve any NEW text typed by the operator while the request was in flight!
           const liveNote = noteRef.current;
           const typedWhileInFlight = liveNote.trim() && liveNote.trim() !== payload.note.trim() ? liveNote : '';
-          decision.clear();
+          decision.clear(payload.selections);
           if (typedWhileInFlight) decision.setNote(typedWhileInFlight);
           clearDraftAfterEnqueue();
           setUnconfirmedState(null);
@@ -1357,7 +1357,7 @@ export function useCardReply({
         if (queue.waits) {
           rememberSentForScope(historyScopeKey, text);
           setHistory(getScopedSentHistory(historyScopeKey));
-          decision.clear();
+          decision.clear(selections);
           clearDraftAfterEnqueue();
         }
         return true;

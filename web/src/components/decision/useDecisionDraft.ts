@@ -7,9 +7,11 @@ import {
   applyReviewLatestToDraft,
   buildRowModels,
   buildSelections,
+  chosenAs,
   draftStorageKey,
   EMPTY_ROW,
   emptyDraft,
+  holdsWork,
   isDraftEmpty,
   isRowDraftStale,
   parseStoredDraft,
@@ -22,8 +24,10 @@ import {
   storedDraft,
   type AskChangedMark,
   type DecisionDraft,
+  type Press,
   withNote,
   withoutAgain,
+  withoutSent,
   type RowDraft,
   type RowModel,
 } from './logic';
@@ -82,6 +86,8 @@ export function useDecisionDraft(card: InboxCard | null) {
     setDraft(load());
   }
 
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const itemsRef = useRef<InboxCard['items']>([]);
   itemsRef.current = card?.items ?? [];
   const askRef = useRef(askMessageId);
@@ -122,7 +128,8 @@ export function useDecisionDraft(card: InboxCard | null) {
     [rows, draft]
   );
 
-  const setChoice = useCallback((index: number, choice: DecisionChoice | null) => {
+  /** Chooses an answer. One that was read comes with its `press`, so another one of them is another choice. */
+  const setChoice = useCallback((index: number, choice: DecisionChoice | null, press?: Press) => {
     const currentRow = rowsRef.current.find((r) => r.index === index);
     const prior = currentRow ? rowRevision(currentRow) : null;
     const currentDefault = currentRow ? rowDefaultAction(currentRow, choice) : '';
@@ -132,15 +139,14 @@ export function useDecisionDraft(card: InboxCard | null) {
       const current = withoutAgain(before);
       const row = current.rows[String(index)] ?? EMPTY_ROW;
       // Picking the chosen option again clears it.
-      const next = row.choice === choice ? null : choice;
+      const next = row.choice === choice && row.offered === press?.offered ? null : choice;
       const isReopened = current.reopened.includes(index);
-      if (next === null && row.text.trim() === '' && !isReopened) {
+      if (next === null && !isReopened && !holdsWork({ ...row, choice: null })) {
         const rest = { ...current.rows };
         delete rest[String(index)];
         return { ...current, rows: rest };
       }
-      const hadLegacyDraft =
-        isReopened || row.choice !== null || row.text.trim().length > 0;
+      const hadLegacyDraft = isReopened || holdsWork(row);
       const baseAnsweredAt =
         row.baseAnsweredAt !== undefined
           ? row.baseAnsweredAt
@@ -160,8 +166,9 @@ export function useDecisionDraft(card: InboxCard | null) {
             ? undefined
             : currentContext;
       const nextRow: RowDraft = {
-        choice: next,
+        ...(next && press ? chosenAs(press) : { choice: next }),
         text: row.text,
+        ...(row.changed !== undefined && { changed: row.changed }),
         baseAnsweredAt,
         ...(baseAsk !== undefined ? { baseAsk } : {}),
         ...(baseContext !== undefined ? { baseContext } : {}),
@@ -179,7 +186,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     });
   }, []);
 
-  const setText = useCallback((index: number, text: string) => {
+  const write = useCallback((index: number, words: Pick<RowDraft, 'text'> | Pick<RowDraft, 'changed'>) => {
     const currentRow = rowsRef.current.find((r) => r.index === index);
     const prior = currentRow ? rowRevision(currentRow) : null;
     const currentAsk = currentRow ? rowAskText(currentRow) : '';
@@ -188,8 +195,7 @@ export function useDecisionDraft(card: InboxCard | null) {
       const current = withoutAgain(before);
       const row = current.rows[String(index)] ?? EMPTY_ROW;
       const isReopened = current.reopened.includes(index);
-      const hadLegacyDraft =
-        isReopened || row.choice !== null || row.text.trim().length > 0;
+      const hadLegacyDraft = isReopened || holdsWork(row);
       const baseAnsweredAt =
         row.baseAnsweredAt !== undefined
           ? row.baseAnsweredAt
@@ -214,7 +220,7 @@ export function useDecisionDraft(card: InboxCard | null) {
           ...current.rows,
           [String(index)]: {
             ...row,
-            text,
+            ...words,
             baseAnsweredAt,
             ...(baseAsk !== undefined ? { baseAsk } : {}),
             ...(baseContext !== undefined ? { baseContext } : {}),
@@ -223,6 +229,11 @@ export function useDecisionDraft(card: InboxCard | null) {
       };
     });
   }, []);
+
+  /** The person's own answer to an item. */
+  const setText = useCallback((index: number, text: string) => write(index, { text }), [write]);
+  /** The agent's text for somebody, as the person changes it. Without one the agent's own counts again. */
+  const setChanged = useCallback((index: number, changed: string | undefined) => write(index, { changed }), [write]);
 
   /**
    * `askChanged` marks text put back under a newer ask. `keepAskChanged` keeps the mark the note
@@ -264,30 +275,30 @@ export function useDecisionDraft(card: InboxCard | null) {
       const currentRows = rowsRef.current;
       setDraft((current) => {
         const nextRows: Record<string, RowDraft> = opts?.replaceExisting ? {} : { ...current.rows };
+        const placeless: string[] = [];
         const nextReopened = opts?.replaceExisting ? [] : current.reopened.slice();
         for (const sel of selectionsToRestore) {
           const rowModel = currentRows.find((r) => r.index === sel.index);
           if (rowModel?.answered) continue;
-          if (
-            sel.choice !== 'default' &&
-            sel.choice !== 'approve' &&
-            sel.choice !== 'override' &&
-            sel.choice !== 'hold' &&
-            sel.choice !== 'done'
-          ) {
-            continue;
-          }
+          const read = sel.choice === 'offered';
+          // An answer of another reading is chosen anew. The text that the person changed for it stays.
+          const press = read && sel.reading === rowModel?.readingId ? rowModel?.presses.find(({ offered }) => offered === sel.offered) : undefined;
+          const changed = read && sel.overrideText;
+          const hasPlace = rowModel?.presses.some(({ sent }) => sent);
+          if (changed && !hasPlace) placeless.push(changed);
+          if (read && !press && !(changed && hasPlace)) continue;
           const priorRevision = rowModel ? rowRevision(rowModel) : null;
           const baseAnsweredAt =
             sel.expectedPriorAnsweredAt !== undefined
               ? sel.expectedPriorAnsweredAt
               : priorRevision;
           const restored: RowDraft = {
-            choice: sel.choice,
+            ...(press ? chosenAs(press) : { choice: read ? null : sel.choice }),
             text:
               sel.choice === 'override' && typeof sel.overrideText === 'string'
                 ? sel.overrideText
                 : '',
+            ...(changed && { changed }),
             baseAnsweredAt,
             ...(sel.expectedAsk !== undefined ? { baseAsk: sel.expectedAsk } : {}),
             ...(typeof sel.expectedContext === 'string' ? { baseContext: sel.expectedContext } : {}),
@@ -310,6 +321,7 @@ export function useDecisionDraft(card: InboxCard | null) {
           ...current,
           rows: nextRows,
           reopened: nextReopened,
+          note: [current.note, ...placeless].filter(Boolean).join('\n\n'),
         };
       });
     },
@@ -324,9 +336,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     const currentContext = currentRow ? rowContextText(currentRow) : '';
     setDraft((current) => {
       const existing = current.rows[String(index)];
-      const hadLegacyDraft =
-        current.reopened.includes(index) ||
-        Boolean(existing && (existing.choice !== null || existing.text.trim().length > 0));
+      const hadLegacyDraft = current.reopened.includes(index) || holdsWork(existing);
       const baseAnsweredAt =
         existing?.baseAnsweredAt !== undefined
           ? existing.baseAnsweredAt
@@ -357,8 +367,8 @@ export function useDecisionDraft(card: InboxCard | null) {
         (baseAsk !== undefined && existing.baseAsk === undefined) ||
         (baseContext !== undefined && existing.baseContext === undefined);
       const nextRow: RowDraft = {
-        choice: existing?.choice ?? null,
-        text: existing?.text ?? '',
+        ...EMPTY_ROW,
+        ...existing,
         baseAnsweredAt,
         ...(baseDefaultAction !== undefined ? { baseDefaultAction } : {}),
         ...(baseAsk !== undefined ? { baseAsk } : {}),
@@ -397,8 +407,9 @@ export function useDecisionDraft(card: InboxCard | null) {
     });
   }, []);
 
-  const selectSafe = useCallback(() => {
-    setDraft((current) => selectSafeDefaults(rows, current));
+  /** Chooses the default of every row in `among` where one press can take it. */
+  const selectSafe = useCallback((among: RowModel[] = rows) => {
+    setDraft((current) => selectSafeDefaults(among, current));
   }, [rows]);
 
   const replaceDraft = useCallback(
@@ -409,11 +420,12 @@ export function useDecisionDraft(card: InboxCard | null) {
     [cardId]
   );
 
-  const clear = useCallback(() => {
+  /** Empties the box once a message set out. `sent` are the answers in it. */
+  const clear = useCallback((sent: readonly DecisionSelection[] = []) => {
     // The answer that is through set out before the ask that the card may show by now.
-    const empty = emptyDraft(askRef.current);
-    setDraft(empty);
-    if (cardId) writeStored(cardId, empty, []);
+    const left = withoutSent(draftRef.current, sent, askRef.current);
+    setDraft(left);
+    if (cardId) writeStored(cardId, left, itemsRef.current, questionRef.current);
   }, [cardId]);
 
   return {
@@ -427,6 +439,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     problems: built.problems,
     setChoice,
     setText,
+    setChanged,
     setNote,
     acknowledgeNativeQuestion,
     restoreSelections,
