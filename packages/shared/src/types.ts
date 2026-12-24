@@ -10,6 +10,7 @@ import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { T3Health } from './contracts/environments.js';
 import type { WorkstreamsFoundEvent } from './contracts/found-workstreams.js';
+import type { Needed } from './contracts/needed.js';
 import type { AlertRefusal, AlertSettings, TidyingFault } from './contracts/onboarding.js';
 import type { PageAlert } from './contracts/page-alerts.js';
 import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
@@ -21,6 +22,7 @@ export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
 export * from './contracts/found-workstreams.js';
+export * from './contracts/needed.js';
 export * from './contracts/onboarding.js';
 export * from './contracts/page-alerts.js';
 export * from './contracts/sign-in.js';
@@ -83,6 +85,8 @@ export interface NeedsOperatorItem {
   onceMore?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
+  /** When the person is needed for it, where somebody read that. It goes before `deadlineAt`, which the rules found. */
+  needed?: Needed | null;
   /** What the picked plan read of this item. Only on a card with `askReading`. */
   reading?: AskItem;
   /**
@@ -140,6 +144,8 @@ export interface InboxCard {
   updatedAt: string;
   /** When the person opened this card again by hand. Only what came later closes it. */
   reopenedAt?: string;
+  /** The picked plan reads right now which of the items the person's own words settle, for about ten seconds at most. */
+  reading?: { since: string };
   /** What the picked plan read in the message behind this card. Without it, the card is as the rules made it. */
   askReading?: AskReading;
   /** Since when the picked plan reads that message. The buttons wait for it for `ASK_READ_WAIT_MS` at most. */

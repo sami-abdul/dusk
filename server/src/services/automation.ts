@@ -20,6 +20,7 @@ import { namesOf } from '../comms/own-messages.js';
 import { summarizeWhoWaits } from '../comms/summaries.js';
 import { isHidden } from '../contexts/service.js';
 import { alertCard, resolveRecoveredHealth, type AlertCard } from './alert-cards.js';
+import type { NotAsked } from './ask-at-once.js';
 import {
   arrayOf, EFFORT_PATTERN, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, questionSize, runStructuredLlm, stringSchema,
   UNREADABLE, withoutLinksAndKeys, type LlmResult, type SendCheck,
@@ -149,6 +150,9 @@ export class PickProfileChangedError extends Error {
   }
 }
 
+/** What says where a text belongs. */
+type Row = { workspace: string; groupId?: string | null };
+
 interface TaskContext {
   store: Store;
   config: RuntimeConfig;
@@ -165,7 +169,7 @@ interface TaskContext {
    * Which rows a plan may read now: those of a workspace in the person's settings that stand in no group they hid.
    * The fixed rules read all. Ask before a row is read, because that brings its group up to date.
    */
-  mayRead: () => (row: { workspace: string; groupId?: string | null }) => boolean;
+  mayRead: () => (row: Row) => boolean;
   /** The cards that this run closed. They are kept here, so they are known also when the rest of a part fails. */
   closed: CardStateSnapshot[];
 }
@@ -331,11 +335,15 @@ function suggestedFrom(value: unknown): AutomationSuggestedPlan | null {
 
 export class AutomationService {
   private readonly active = new Map<string, AbortController>();
+  /** For the questions that go on outside of a run. */
+  private atOnce = new AbortController();
   private stopping = false;
   /** A run of everything goes on. It is at one part at a time, so `active` alone does not tell. */
   private whole = false;
   /** The names T3 gave its plans, by their IDs. */
   private readonly planNames = new Map<string, string>();
+  /** The models of each plan, by its ID. */
+  private readonly planModels = new Map<string, MaintenanceModelCandidate['models']>();
   /** Its plan is the newest pick, whichever profile that was made under. Read `settings` for the plan that counts now. */
   private readonly state: AutomationSettingsState;
   private readonly picks: Picks;
@@ -428,6 +436,49 @@ export class AutomationService {
   close() {
     this.stopping = true;
     for (const controller of this.active.values()) controller.abort();
+    this.stopAtOnce();
+  }
+
+  /** Ends the questions that go on outside of a run. */
+  private stopAtOnce() {
+    this.atOnce.abort();
+    this.atOnce = new AbortController();
+  }
+
+  /** Whether a plan may be asked outside of a run, as far as that is known without a word from T3. */
+  get mayAskAtOnce(): boolean {
+    return this.state.enabled && !this.stopping && t3ProfileProblem(this.config) === null && this.currentPick() !== null;
+  }
+
+  /**
+   * The plan for one question that does not wait for the next run: the one a run would take now. `quick` has its model think
+   * as little as it can. `allow` says why nothing may go out any more, or null, and is asked right before the send. While none
+   * can serve, the card that asks for one is up by the time this answers.
+   */
+  async planAtOnce(about: Row, signal?: AbortSignal, quick = false): Promise<NotAsked | { plan: Plan; name: string; signal: AbortSignal; allow: SendCheck }> {
+    if (this.stopping) return { none: 'stopped', why: STOPPED_SHORT };
+    if (!this.state.enabled) return { none: 'no-plan', why: 'Tidying is off.' };
+    const { signal: changed } = this.atOnce;
+    const chosen = await this.choosePlan().catch(() => null);
+    // Read after the wait, as a run reads it: a pick made while T3 answered counts.
+    const pick = this.currentPick();
+    if (!pick) return { none: 'no-plan', why: NO_PICK };
+    const taken = chosen ?? pick;
+    if (!taken.provider || !taken.model) return { none: 'no-room', why: `${NONE_CAN}.` };
+    const model = this.planModels.get(taken.provider)?.find(({ id }) => id === taken.model);
+    const plan = quick && model?.efforts.some(({ value }) => value === 'low') ? { ...taken, effort: 'low' } : taken;
+    const basis = { ...pick, profile: profileOnDisk(this.config) };
+    const stop = signal ? AbortSignal.any([signal, changed]) : changed;
+    return {
+      plan, name: this.planNames.get(plan.provider) ?? plan.provider, signal: stop,
+      allow: () => (this.state.enabled ? this.permit(basis, stop) : INTERRUPTED) ?? (this.mayRead()(about) ? null : STOPPED_GONE),
+    };
+  }
+
+  /** Which rows a plan may read now, see `TaskContext`. */
+  private mayRead(): (row: Row) => boolean {
+    const hidden = this.comms?.hiddenGroups() ?? new Set<string>();
+    return (row) => this.config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, hidden);
   }
 
   /** The plan tidying runs on, or null while no pick of the person's holds for the T3 profile on disk. */
@@ -460,6 +511,7 @@ export class AutomationService {
     for (const [id, controller] of this.active) {
       if (changedProvider || enabled?.[id] === false || options.enabled === false) controller.abort();
     }
+    if (changedProvider || options.enabled === false) this.stopAtOnce();
     Object.assign(this.state, options);
     // The operator picked a plan: the note about Dusk's own pick no longer applies, and nothing
     // waits for a pick.
@@ -571,7 +623,10 @@ export class AutomationService {
     const { candidates, leftOut, live } = await this.planner.candidates({ inUse: () => this.planInUse() });
     // Read the saved plan after the wait: the operator may have picked one while T3 answered.
     const saved = this.currentPick() ?? rulesOnly;
-    for (const { providerInstanceId, displayName } of candidates) this.planNames.set(providerInstanceId, displayName);
+    for (const { providerInstanceId: id, displayName, models } of candidates) {
+      this.planNames.set(id, displayName);
+      this.planModels.set(id, models);
+    }
     // Plans read under a profile the folder no longer names are not offered or acted on here.
     if (profileOnDisk(this.config) !== asked) {
       // An offer and its Needs You card from a profile the folder no longer names are withdrawn.
@@ -774,10 +829,7 @@ export class AutomationService {
           store: this.store, config: this.config, settings, signal: controller.signal,
           planName: this.planNames.get(settings.provider) ?? settings.provider,
           permit: () => this.permit(basis, controller.signal), byHand: trigger !== 'scheduled', comms: this.comms,
-          mayRead: () => {
-            const hidden = this.comms?.hiddenGroups() ?? new Set<string>();
-            return (row) => this.config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, hidden);
-          },
+          mayRead: () => this.mayRead(),
         });
         record.status = result.error ? 'error' : 'ok';
         record.summary = result.summary || null;

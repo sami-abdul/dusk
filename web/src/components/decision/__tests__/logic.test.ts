@@ -199,13 +199,30 @@ describe('row models', () => {
       item('E', { deadlinePkt: '22:05 PKT' }),
     ]));
     const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' }).format(Date.parse('2026-12-23T17:05:00.000Z'));
-    expect(rowDue(timed, now)?.label).toMatch(new RegExp(`^\\w+ ${clock}$`));
+    expect(rowDue(timed, now)?.label).toMatch(new RegExp(`^Due \\w+ ${clock}$`));
     expect(rowDue(timed, now)?.label).not.toContain('PKT');
     expect(rowDue(timed, Date.parse('2026-12-23T19:05:00.000Z'))?.label).toBe('Overdue 2h');
-    expect(rowDue(dayOnly, now)?.label).toBe('25 Dec');
+    expect(rowDue(dayOnly, now)?.label).toBe('Due 25 Dec');
     expect(rowDue(urgent, now)?.label).toBe('Now');
     expect(rowDue(open, now)).toBeNull();
     expect(rowDue(bare, now)).toBeNull();
+
+    // `needed` takes precedence over `deadlineAt`, converts to viewer zone, and never shows 00:00 or 18:00 when `at` is null.
+    const [neededTimed, neededDayOnly] = buildRowModels(card([
+      item('F', {
+        deadlinePkt: '18:00 PKT',
+        deadlineAt: '2026-12-23T13:00:00.000Z',
+        needed: { day: '2026-12-29', at: '2026-12-29T05:00:00.000Z', is: 'by', quote: 'Tue 10:00 PKT', messageId: 'm1', saidBy: 'person' },
+      }),
+      item('G', {
+        deadlinePkt: '18:00 PKT',
+        deadlineAt: '2026-12-23T13:00:00.000Z',
+        needed: { day: '2026-12-29', at: null, is: 'from', quote: 'Tuesday next week', messageId: 'm2', saidBy: 'person' },
+      }),
+    ]));
+    expect(rowDue(neededTimed, now, 'Europe/Istanbul')?.label).toBe('Due Tue 08:00');
+    expect(rowDue(neededDayOnly, now, 'Europe/Istanbul')?.label).toBe('From 29 Dec');
+    expect(rowDue(neededDayOnly, now, 'Europe/Istanbul')?.label).not.toMatch(/00:00|18:00/);
   });
 
   it.each([
@@ -1025,6 +1042,9 @@ describe('a question that the plan read', () => {
       '18:30 in Istanbul', '18:30 in Istanbul', '6:30 pm in New York', '18:30 PKT', '18:30 in Amsterdam', 'Friday 7pm',
     ]);
     expect(['20:30 PKT', '8:30 pm', 'Friday', '24 Dec'].map(said)).toEqual([null, null, null, null]);
+    // The words of the agent name the time that it had before somebody moved it.
+    const moved = (day: string | null) => agentsTime({ deadline: { deadlineAt: at, deadlinePkt: '18:30 Istanbul', needed: { day: '2026-12-29', at: day, is: 'by', quote: '', messageId: null, saidBy: 'person' } } });
+    expect([moved(at), moved(null), moved('2026-12-29T09:00:00.000Z')]).toEqual(['18:30 in Istanbul', null, null]);
   });
 
   it('spells an answer out when its button does not hold all of it', () => {

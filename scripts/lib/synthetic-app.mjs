@@ -920,6 +920,17 @@ function threadRows(nowMs, mediaPath) {
 function seedCards(store, nowMs, threads) {
   const iso = (agoMs) => new Date(nowMs - agoMs).toISOString();
   const inIso = (aheadMs) => new Date(nowMs + aheadMs).toISOString();
+  const localNow = new Date(nowMs);
+  const localToday = `${localNow.getFullYear()}-${String(localNow.getMonth() + 1).padStart(2, '0')}-${String(localNow.getDate()).padStart(2, '0')}`;
+  const localEndOfToday = new Date(
+    localNow.getFullYear(),
+    localNow.getMonth(),
+    localNow.getDate(),
+    23,
+    59,
+    59,
+    0
+  ).toISOString();
   const base = {
     recommendedDefault: null,
     defaultDeadlinePkt: null,
@@ -961,7 +972,7 @@ function seedCards(store, nowMs, threads) {
     body: threads.cutoverAsk,
     recommendedDefault: 'Run the production cutover at 22:00 PKT',
     defaultDeadlinePkt: '18:00 PKT',
-    dueAt: inIso(2 * HOUR),
+    dueAt: iso(30 * MINUTE),
     askMessageId: FIXTURE.cutoverAskId,
     askCreatedAt: iso(18 * MINUTE),
     items: [
@@ -973,7 +984,7 @@ function seedCards(store, nowMs, threads) {
         hasDefault: true,
         reversible: false,
         deadlinePkt: '18:00 PKT',
-        deadlineAt: inIso(2 * HOUR),
+        deadlineAt: iso(30 * MINUTE),
       },
       {
         itemNumber: 2,
@@ -1020,8 +1031,8 @@ function seedCards(store, nowMs, threads) {
     title: 'Client Thread: Confirm Thursday call',
     summary: 'Send draft confirmation to Partner One',
     body: threads.draftAsk,
-    defaultDeadlinePkt: '18:00 PKT',
-    dueAt: inIso(4 * HOUR),
+    defaultDeadlinePkt: localToday,
+    dueAt: localEndOfToday,
     askMessageId: 'msg-cli-ask',
     askCreatedAt: iso(64 * MINUTE),
     items: [
@@ -1030,8 +1041,8 @@ function seedCards(store, nowMs, threads) {
         defaultAction: '',
         hasDefault: false,
         reversible: false,
-        deadlinePkt: '18:00 PKT',
-        deadlineAt: inIso(4 * HOUR),
+        deadlinePkt: localToday,
+        deadlineAt: localEndOfToday,
       },
     ],
     metadata: {
@@ -1544,8 +1555,10 @@ export async function bootSyntheticApp(options = {}) {
 
   seedCards(store, nowMs, threads);
   seedEverythingElse(store, nowMs);
-  // It never reads its sources, so what it holds counts as read when it was made.
+  // It never reads its sources, so what it holds counts as read when it was made. The stand-in for T3's history knows
+  // no list of threads, so a look at them after an answer would take what the fixture made for gone.
   sync.lastSyncedAt = new Date(nowMs).toISOString();
+  sync.weighAgain = () => undefined;
   const vault = collectVaultComms({ ...config, metaThreadTitlePatterns: [], linearEnvVar: 'LINEAR_API_KEY' });
   assert.equal(vault.scannedOk, true, 'The synthetic vault should scan cleanly');
   for (const item of vault.items) store.upsertCommsItem(item);

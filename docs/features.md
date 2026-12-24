@@ -4,9 +4,11 @@ Dusk has four screens, **Needs you**, **Workstreams**, **Comms** and **Health**,
 
 ## Needs you
 
-This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one. Your agents need no setup for this. [What your agents write](agents.md) says what becomes a card, and has a few lines for their instructions that make the cards exact.
+This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. Open cards stand under headings by day on your own clock: **Overdue**, **Today**, **Tomorrow**, each later day that has something, then each month from the third week on, and **No date** last for offers and for reviews that no agent waits for. Today also holds what waits right now without a date. The number at **Needs you** counts Overdue and Today only, and when nothing is left for today a calm line at the top says when the next one comes. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one. Your agents need no setup for this. [What your agents write](agents.md) says what becomes a card, and has a few lines for their instructions that make the cards exact.
 
 Open a card and you see the whole question with the conversation it comes from. **Approve default** sends what the agent proposes, at one press when that can be undone. Else you see the words before they go out, as with an answer of your own or **Not now**. When a card asks several things, you answer each on its own, and your answers go back to the agent as one message.
+
+You can also answer in your own words, such as "yes to the first, take Friday for the second". They go to the agent at once. With a plan for tidying, that plan reads which points they settle. A few seconds later those fold, with your words under them, and the others stay open. The card leaves once nothing is left, and **Undo** brings it back. "Move the third to Tuesday" leaves that one open under its new day, with **Undo** beside it.
 
 Some agents ask with a form of T3. The card then has that form, with the agent's choices and what it says about each, and one press sends all answers. It closes once T3 is done with the question and says how that ended.
 
