@@ -367,15 +367,15 @@ export function WorkstreamsPage({
 
   /** One that was picked in another place still has to come into view. */
   const [arriving, setArriving] = useState(false);
-  useWorkJump(work, { jump, onJumped }, ({ id, groupId: its }) => {
+  useWorkJump(work, { jump, onJumped }, ({ id, groupId: its, standing }) => {
     // Whatever would leave it out
     if (groupId !== null && its !== groupId) onWorkspaceFilter?.('all');
     setQuery('');
     setTab('all');
     setChosen({ kind: 'work', id });
     if (phone) return showSide();
-    // Its group unfolds with it, in case it is a quiet one
-    setOpen(id);
+    // Among the quiet ones it would stay behind their line
+    if (standing === 'quiet') setQuiet((now) => (now.has(its) ? now : new Set(now).add(its)));
     setArriving(true);
   });
   useEffect(() => {
@@ -386,6 +386,8 @@ export function WorkstreamsPage({
     setArriving(false);
     focusLine(listRef.current, current);
     line.scrollIntoView({ block: 'nearest' });
+    // From here its line stays where it is, while the one that was open before folds and its own tasks come out
+    requestAnimationFrame(() => steady(current, () => setOpen(current.id)));
   });
 
   // ---- By keyboard ----

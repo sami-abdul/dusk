@@ -862,6 +862,10 @@ export function App() {
     setView('workstreams');
   }, []);
   const handleWorkJumped = useCallback(() => setWorkJump(null), []);
+  // Whoever left before the page was there does not land on it the next time
+  useEffect(() => {
+    if (view !== 'workstreams') setWorkJump(null);
+  }, [view]);
 
   const navRef = useRef<HTMLDivElement>(null);
   const navHover = useFluidHover(navRef, { axis: 'y' });

@@ -253,7 +253,9 @@ export class CdpClient {
     })()`, `a visible element to drag from or to: ${selector}`);
     const mouse = (type, point, more) => this.send('Input.dispatchMouseEvent', { type, ...point, ...more });
     let data = null;
-    this.on('Input.dragIntercepted', (event) => { data = event.data; });
+    // One listener for every drag, or the ones before would hear this one too
+    if (!this.dragged) this.on('Input.dragIntercepted', (event) => this.dragged(event.data));
+    this.dragged = (started) => { data = started; };
     await this.send('Input.setInterceptDrags', { enabled: true });
     const start = await middleOf(from);
     await mouse('mouseMoved', start);
@@ -267,6 +269,7 @@ export class CdpClient {
     const end = await middleOf(to);
     for (const type of ['dragEnter', 'dragOver', 'drop']) await this.send('Input.dispatchDragEvent', { type, ...end, data });
     await this.send('Input.setInterceptDrags', { enabled: false });
+    await mouse('mouseReleased', end, { button: 'left', clickCount: 1 });
   }
 
   /**

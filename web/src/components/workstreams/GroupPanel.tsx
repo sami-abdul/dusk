@@ -36,6 +36,21 @@ function More({ left, onMore }: { left: number; onMore: () => void }) {
   return <Button ref={ref} type="button" variant="ghost" className={MORE_IN_PANEL} data-work-more={left} onClick={onMore}>{`Show ${left} more`}</Button>;
 }
 
+/**
+ * What stands in the search of the panel. The words of a search on the page come in here, and go again once that
+ * search is over. What the person typed here themself stays.
+ */
+export function useSoughtWords(sought: { words: string } | null) {
+  const [query, setQuery] = useState(sought?.words ?? '');
+  const given = useRef(sought?.words);
+  useEffect(() => {
+    const was = given.current;
+    given.current = sought?.words;
+    setQuery((now) => (sought ? sought.words : now === was ? '' : now));
+  }, [sought]);
+  return [query, setQuery] as const;
+}
+
 export interface GroupPanelProps {
   group: WorkGroup;
   /** Its name, where the page has no title of its own for it. */
@@ -54,13 +69,12 @@ export interface GroupPanelProps {
 export function GroupPanel({ group, title, context, detail, failed, onRetry, nowMs, sought = null }: GroupPanelProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
-  const [query, setQuery] = useState(sought?.words ?? '');
+  const [query, setQuery] = useSoughtWords(sought);
   /** Until the person picks one, the tab that has something. */
   const [picked, setPicked] = useState<'tasks' | 'pulls' | null>(null);
   const [reach, setReach] = useState(STEP);
   useEffect(() => {
     if (!sought) return;
-    setQuery(sought.words);
     setPicked(null);
     setReach(STEP);
   }, [sought]);

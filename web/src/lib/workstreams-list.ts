@@ -119,7 +119,8 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
 
 /** What a search finds among the work of a group that belongs to no workstream. Beside other words, those of the group's name need not stand in it. */
 function looseWith(words: readonly string[], groupName: string, inside: WorkInside | undefined): Pick<WorkSection, 'loose' | 'looseFound'> {
-  const own = words.filter((word) => !holds([word], [groupName]));
+  const ofName = searchWords(groupName);
+  const own = words.filter((word) => !ofName.some((part) => part.startsWith(word)));
   const rest = (own.length > 0 ? own : words).join(' ');
   const tasks = tasksWith(rest, inside?.tasks ?? []);
   const pulls = pullsWith(rest, inside?.pullRequests ?? []);

@@ -11,12 +11,12 @@ const lists = {
   before: answer([group('north'), old], [row('shop', 'north'), row('archive', 'old')]),
   now: answer([group('north'), { ...old, hidden: false }], [row('shop', 'old'), row('stores', 'north'), row('archive', 'old')]),
 };
-const goTo = vi.fn();
+const [goTo, again] = [vi.fn(), vi.fn()];
 const went = () => goTo.mock.calls.map(([{ id, groupId }]) => `${id} in ${groupId}`);
 /** What was picked, as the app keeps it until the page has gone there. */
 let jump: { id: string } | null = null;
 const onJumped = vi.fn(() => { jump = null; });
-const show = (list: keyof typeof lists, reading: boolean, failed = false) => () => useWorkJump({ answer: lists[list], reading, failed }, { jump, onJumped }, goTo);
+const show = (list: keyof typeof lists, reading: boolean, failed = false) => () => useWorkJump({ answer: lists[list], reading, failed, again }, { jump, onJumped }, goTo);
 let view: Awaited<ReturnType<typeof mount>>;
 
 beforeEach(() => {
@@ -55,6 +55,21 @@ it('says so when it is gone by then', async () => {
   expect(toast).not.toHaveBeenCalled();
   await view.again(show('now', false));
   expect([went(), vi.mocked(toast).mock.calls]).toEqual([[], [['This workstream is not in your list']]]);
+});
+
+it('asks for the list once more before it calls one gone, because this window can have missed it', async () => {
+  jump = { id: 'stores' };
+  view = await mount(show('before', false));
+  expect([went(), again.mock.calls.length, onJumped.mock.calls.length]).toEqual([[], 1, 0]);
+  await view.again(show('before', true));
+  await view.again(show('now', false));
+  expect([went(), again.mock.calls.length, onJumped.mock.calls.length, vi.mocked(toast).mock.calls.length]).toEqual([['stores in north'], 1, 1, 0]);
+  // The next one that is gone is asked for anew too, and once is enough
+  jump = { id: 'gone' };
+  await view.again(show('now', false));
+  await view.again(show('now', true));
+  await view.again(show('now', false));
+  expect([again.mock.calls.length, vi.mocked(toast).mock.calls]).toEqual([2, [['This workstream is not in your list']]]);
 });
 
 it('does not call it gone when the list could not be read', async () => {
