@@ -510,6 +510,8 @@ function cardDraft({ metadata }: InboxCard) {
 }
 
 const isClosed = (status: InboxCard['status']) => status === 'done' || status === 'hidden';
+/** The tab that lists a card, as the page names it. */
+const CARD_TAB: Record<InboxCard['status'], string> = { open: 'Open', snoozed: 'Later', done: 'Closed', hidden: 'Closed' };
 
 function draftContactKey(contact: string | null) {
   return contact?.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ') ?? null;
@@ -3750,6 +3752,7 @@ export async function createApp(opts?: {
         expectedStatus: e.expectedStatus,
         expectedSnoozedUntil: e.expectedSnoozedUntil,
         expectedResolutionNote: e.expectedResolutionNote,
+        expectedAskMessageId: e.expectedAskMessageId,
       }))
     );
     // Undoing a snooze neither closes nor opens a card, so its draft stays as it is.
@@ -3766,8 +3769,10 @@ export async function createApp(opts?: {
         action: 'batch_card_undo',
         targetType: 'card',
         targetId: body.entries[0].id,
-        summary: `Restored ${restoredCount} card${restoredCount === 1 ? '' : 's'} from batch action`,
-        detail: skippedCount > 0 ? `${skippedCount} skipped because card changed since batch` : null,
+        summary: body.entries.length === 1
+          ? `Put "${store.getCardById(body.entries[0].id)?.title.slice(0, 60)}" back in ${CARD_TAB[body.entries[0].status]}`
+          : `Put ${restoredCount} card${restoredCount === 1 ? ' back where it was' : 's back where they were'}`,
+        detail: skippedCount > 0 ? `${skippedCount} had changed since and stayed as ${skippedCount === 1 ? 'it was' : 'they were'}` : null,
       });
     }
 
