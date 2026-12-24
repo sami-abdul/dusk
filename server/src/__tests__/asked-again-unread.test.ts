@@ -660,6 +660,48 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     expect(shown()).toEqual([{ open: TASKS, settled: {} }]);
   });
 
+  it.each<[string, () => Promise<Sent>]>([['beside Defer on the card', besideDefer], ['on the card', () => answers(MOVED.join('\n'))], ['in T3', () => sends(MOVED.join('\n'), { waits: true })],
+    ['in T3, without numbers', () => sends('Move the first two to Tuesday next week.', { waits: true })]])(
+    'stays also when the agent was done before the plan had read it: written %s', async (where, write) => {
+      const words = 'Move the first two to Tuesday next week.';
+      if (where.includes('without')) moves = { [TASKS[0]]: { words, day: TUESDAY }, [TASKS[1]]: { words, day: TUESDAY } };
+      await start(TASKS);
+      const { run } = await sends('Look at the lights too.', { by: 'agent' });
+      await sync();
+      let goesOn = () => {};
+      hold = new Promise<void>((resolve) => { goesOn = resolve; });
+      const waiting = await write();
+      await server.sync.syncNow(true);
+      await agent.done(run);
+      await queue.begins(waiting);
+      await agent.done(waiting.run);
+      await server.sync.syncNow(true);
+      goesOn();
+      await sync();
+      const wanted = where.includes('without') ? [{ ...ALL[0], [TASKS[2]]: null }] : ALL;
+      expect(days()).toEqual(wanted);
+      await sync();
+      expect(days()).toEqual(wanted);
+    });
+
+  it('stays after an update too when the plan takes a while', async () => {
+    await olderVersion(TASKS, MOVED.join('\n'), async (sent, run) => {
+      await agent.done(run);
+      await queue.begins(sent);
+      await agent.done(sent.run);
+    });
+    let goesOn = () => {};
+    hold = new Promise<void>((resolve) => { goesOn = resolve; });
+    server = await createApp({ dbPath: t3.file('dusk.sqlite'), disableTimer: true, configOverride: t3.config, uploadsDir: t3.dir, readAnswer: plan });
+    await server.sync.syncNow(true);
+    await server.sync.syncNow(true);
+    goesOn();
+    await sync();
+    expect(days()).toEqual(ALL);
+    await sync();
+    expect(days()).toEqual(ALL);
+  });
+
   it('is open again without that day when the words never reach the agent, and an answer to it closes the card', async () => {
     const { waiting } = await meanwhile(() => answers(MOVED.join('\n')));
     await queue.drops(waiting);

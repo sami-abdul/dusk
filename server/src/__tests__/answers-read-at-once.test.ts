@@ -231,8 +231,8 @@ describe('An item that the person moves to another day', () => {
     expect(await undoMove(0)).toMatchObject({ status: 200, ok: true, snapshot: { cards: expect.any(Array) } });
     expect(days()).toEqual([null, TUESDAY, LAST]);
     expect(now().items[0]).toEqual(before.items[0]);
-    expect(now().dueAt).toBe(before.dueAt);
-    expect(await undoMove(0)).toMatchObject({ status: 409 });
+    expect(now().dueAt).toBe(today);
+    expect(await undoMove(0, { day: TUESDAY, messageId: t3.answerIds()[0] })).toMatchObject({ status: 409 });
     expect(t3.answers()).toHaveLength(1);
   });
 
@@ -398,7 +398,7 @@ describe('The person goes on while their words are read, or after they closed th
   it('leaves alone what they had pressed when a question back opens the card without a plan', async () => {
     const { reply, press, now, answered } = await laptop({}, false);
     expect(await press(0, 'override', 0)).toMatchObject({ status: 200, allResolved: false });
-    expect(await reply('2. yes\n3. I am signed in')).toMatchObject({ status: 200, keptOpen: true });
+    expect(await reply('2. yes\n3. done')).toMatchObject({ status: 200, keptOpen: true });
     await soon(() => expect(now().status).toBe('done'));
     await reply('wait, what does B cost?');
     expect([now().status, answered()]).toEqual(['open', [[1, 'override', 'no']]]);
