@@ -106,7 +106,8 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
 
-  const text = fullText ?? message.text;
+  // An ask comes in the words that an answer is for. What was loaded before it became the ask can be older.
+  const text = isAsk ? message.text : (fullText ?? message.text);
   // An ask is the thing to read: it never folds. Everything else folds past the line budget.
   const foldable = !isAsk && !isDraft && !children && (Boolean(message.truncated) || exceedsLineBudget(message.text, CLAMP_LINES));
   const folded = foldable && !expanded;

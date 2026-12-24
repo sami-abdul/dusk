@@ -11,7 +11,7 @@ A plan the person already has can sort that work and give it names a person woul
 - The screen of threads becomes the Workstreams step: the areas of the person's work, each with its workstreams and how many threads, pull requests and tasks they have. No row is a machine, a repository's address or "No project".
 - The person can rename, merge and move right there, dismiss a workstream that is out of date, a duplicate or wrong, and write what one is about.
 - Without a plan the step says that Dusk can only sort by T3 project, and has a button that goes back to the plan.
-- The plan step says what sorting sends: names and titles, never a message. An agreement from before says nothing about that, so it does not count for it.
+- The plan step says what sorting sends: names, titles, numbers and the person's own context, never a message. An agreement from before says nothing about that, so it does not count for it.
 
 ## Capabilities
 

@@ -1123,8 +1123,8 @@ button.work-name:hover { background: var(--hover); }
     background: var(--surface-raised);
   }
   .onb-float .plan-none { padding-bottom: 14px; }
-  /* A card brought into view, by a pick or the Tab key, stops above that foot */
-  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: 170px; }
+  /* A card brought into view, by a pick or the Tab key, stops above that foot, also where a narrow phone breaks its sentence into more lines */
+  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: 250px; }
   .onb-float[data-onb-work] :is(button, input) { scroll-margin-block: 12px 130px; }
   .onb-float[data-onb-work] .onb-float-body { padding-bottom: 14px; }
   .onb-float[data-onb-work] > .onb-float-foot > .onb-btn { justify-content: center; min-height: 40px; }
