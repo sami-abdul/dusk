@@ -254,15 +254,15 @@ export function letGo(p) {
 
 // ---- Does it answer ----
 
-function get(url, file) {
+/** The server answers to the name of this computer whatever address it listens on. */
+function get(url, file, name = '127.0.0.1') {
   return new Promise((resolve, reject) => {
     const { hostname, port } = new URL(url);
     const request = http.get({
       host: hostname.replace(/^\[|\]$/g, ''), port, path: file, signal: AbortSignal.timeout(5000),
       // Without the proxy that this shell may name, which cannot reach this computer.
       agent: false,
-      // The server answers to this name whatever address it listens on.
-      headers: { host: `127.0.0.1:${port}` },
+      headers: { host: `${name}:${port}` },
     }, (response) => {
       let body = '';
       response.setEncoding('utf8').on('data', (part) => (body += part)).on('error', reject)
@@ -283,6 +283,9 @@ export async function answers(url, build) {
     return false;
   }
 }
+
+/** Whether the server that answers at `url` lets in other devices that open it at `address`. */
+export const opensAt = (url, address) => get(url, '/api/health', new URL(address).hostname).then(() => true, () => false);
 
 /**
  * Waits until the server answers with the build that was started, and still does a moment later, so

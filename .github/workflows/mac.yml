@@ -29,6 +29,7 @@ on:
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - scripts/*
+      - scripts/ci/try-commands.mjs
       - scripts/lib/**
       - scripts/mac-check/**
       - server/src/build-info.ts

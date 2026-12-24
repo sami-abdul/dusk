@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { isStateChanges, stateName, withChanges } from '@dusk/shared/state-changes';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { extractValidAnsweredDecisions } from '../services/decisions.js';
 import { T3HostAdapter } from '../t3-host/adapter.js';
 import { closedIn, emptyEvidence, inOrder, noteHuman, noteWindow, OUT_OF_SIGHT, type Aside } from '../t3-host/asks.js';
-import type { InboxCard } from '../types.js';
+import type { DashboardSnapshot, InboxCard } from '../types.js';
 import { at, cleanUp, command, fakeT3, later, NEEDS, pair, startInbox, type FakeT3, type Inbox } from './fixtures/one-thread.js';
 
 afterEach(cleanUp);
@@ -446,6 +447,67 @@ describe('The card of a linked machine', () => {
     const text = 'A long answer. '.repeat(1400).trim();
     expect(await answer(t3, inbox, text)).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toEqual([text]);
+  });
+});
+
+/** An open page. It says which state it has, and is sent what changed since, with its answers and on the live stream. */
+async function openPage(inbox: Inbox) {
+  const origin = await inbox.app.listen({ port: 0, host: '127.0.0.1' });
+  const states: DashboardSnapshot[] = [];
+  const leadsTo = (message: unknown, from: DashboardSnapshot | null) => {
+    if (isStateChanges(message)) expect(message.from).toBe(from && stateName(from));
+    states.push(isStateChanges(message) ? withChanges(from!, message) : message as DashboardSnapshot);
+    return states.at(-1)!;
+  };
+  /** What the page shows: the newest state it was given. */
+  const shown = () => states.reduce((a, b) => (b.snapshotSeq! >= a.snapshotSeq! ? b : a));
+  const stream = (await fetch(origin + '/api/events?changes=1')).body!.pipeThrough(new TextDecoderStream()).getReader();
+  void (async () => {
+    let [text, last] = ['', null as DashboardSnapshot | null];
+    for (let part = await stream.read(); !part.done; part = await stream.read()) {
+      const messages = (text += part.value).split('\n\n');
+      text = messages.pop()!;
+      for (const [, event, data] of messages.map((message) => /^event: (\S+)\ndata: (.*)$/.exec(message) ?? [])) {
+        if (event === 'snapshot' || event === 'changes') last = leadsTo(JSON.parse(data), last);
+      }
+    }
+  })().catch(() => undefined);
+  await vi.waitFor(() => expect(states).not.toEqual([]));
+  const post = async (url: string, body: object) => {
+    const known = shown();
+    const res = await fetch(origin + url, { method: 'POST', body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', 'X-State': stateName(known)! } });
+    const { snapshot, ...said } = await res.json() as { snapshot?: unknown };
+    expect(isStateChanges(snapshot)).toBe(true);
+    return { ...said, state: leadsTo(snapshot, known) };
+  };
+  return { shown, post, since: (first: DashboardSnapshot) => states.filter((state) => state.snapshotSeq! >= first.snapshotSeq!) };
+}
+
+describe('A page that was open before a card was answered', () => {
+  it('is without that card from then on, whatever the machine tells next', async () => {
+    const { t3, inbox } = await studio();
+    const page = await openPage(inbox);
+    const card = cardOf(t3, inbox);
+    const status = (state: DashboardSnapshot) => state.cards.find(({ id }) => id === card.id)?.status ?? 'gone';
+    expect(status(page.shown())).toBe('open');
+    const { state } = await page.post(`/api/cards/${encodeURIComponent(card.id)}/reply`,
+      { message: 'Use blue', clientRequestId: 'r-1', expectedAskMessageId: card.askMessageId, markDone: true });
+    expect(status(state)).not.toBe('open');
+
+    // T3 tells of the answer, the agent goes on, the connection breaks and comes back, and the agent asks something else.
+    await later();
+    t3.goesOn(3);
+    await later();
+    await t3.stop();
+    await t3.start();
+    await inbox.online();
+    t3.agent(NEEDS('Pick a size'));
+    await vi.waitFor(() => expect(page.shown().cards.filter((one) => one.status === 'open').map((one) => one.summary)).toEqual(['Pick a size']),
+      { timeout: 5000 });
+    const after = page.since(state);
+    expect(after.length).toBeGreaterThan(2);
+    expect(after.map(status)).not.toContain('open');
   });
 });
 

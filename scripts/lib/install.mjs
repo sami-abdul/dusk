@@ -6,9 +6,9 @@ import path from 'node:path';
 import { PARTS, versionIn } from './code.mjs';
 import { keepCopy, nameCopy } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
-import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
+import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
 import { answers, closedFolder, howItRuns, keepRunning, lastWords, MAC, otherCopy, servicesOf, start, stop, SYSTEMCTL, waitUntilItAnswers } from './running.mjs';
-import { address, savePort } from './settings.mjs';
+import { address, saveSettings } from './settings.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { tryVersion } from './trial.mjs';
@@ -36,7 +36,7 @@ async function portProblem(where) {
   if (await isFree(where)) return null;
   let free = where.port < 1024 || where.port > 65500 ? 8480 : where.port + 1;
   while (free < 65535 && !(await isFree({ ...where, port: free }))) free++;
-  return `Another program already uses port ${where.port}. Stop it, or use another port: sh scripts/install.sh --port ${free}`;
+  return `Another program already uses port ${where.port}. Stop it, or use another port: ${command(ROOT, `install.sh --port ${free}`)}`;
 }
 
 /** Whether this computer starts a program at every login without an administrator. */
@@ -51,7 +51,7 @@ async function install(p, given) {
   // settings can be that of another copy, so there only the build that is in place here counts.
   if (running && (running.kind === 'terminal' || await (running.url ? answers(running.url) : answers(urlOf(address()), inPlace(p)?.id)))) {
     return say(`${APP} is already installed here and runs${running.url ? ` at ${running.url}` : ''}.`,
-      'Bring it to the newest version with: sh scripts/update.sh',
+      `Bring it to the newest version with: ${command(p.root, 'update.sh')}`,
       ...(running.kind === 'terminal' && (await canServe()) ? ['To start it at every login, stop it with Ctrl+C in its terminal and run this again.'] : []));
   }
   // The files here can still be the old ones, and an old version must not open an inbox that a newer one changed.
@@ -59,7 +59,7 @@ async function install(p, given) {
   // A copy with a login service of its own is one that this mends, whatever else is installed.
   const other = servicesOf(p.root).length ? null : otherCopy(p.root);
   if (other) {
-    throw new Stop(`${APP} is already installed in ${other}. To bring that copy to the version in this folder, run:\n  sh scripts/update.sh --folder "${other}"`);
+    throw new Stop(`${APP} is already installed in ${other}. To bring that copy to the version in this folder, run:\n  ${command(p.root, `update.sh --folder "${other}"`)}`);
   }
   // A login service knows nothing of this terminal, so a port that is set only here is kept too.
   const port = given.port ?? process.env.COMMAND_INBOX_PORT;
@@ -87,7 +87,7 @@ async function install(p, given) {
     throw err instanceof Stop ? err : new Stop(`${APP} could not be stopped, and nothing was changed. The last lines were:\n${tail(err.output ?? err.message)}`);
   }));
   const at = await toTheEnd(async () => {
-    if (port) savePort(where.port);
+    if (port) saveSettings({ port: where.port });
     const before = currentVersion(p);
     const copy = fs.existsSync(p.inbox) ? nameCopy(p, 'before-update') : null;
     if (copy) await keepCopy(p, copy);
@@ -103,7 +103,7 @@ async function install(p, given) {
       // One that someone made by hand stays as it is.
       const [own] = servicesOf(p.root);
       await (own && !own.ours ? start(p, own) : keepRunning(p.root, 'install', own?.name)).catch((err) => {
-        throw new Stop(`The login service could not be set up:\n${tail(err.output ?? err.message)}\nTo run ${APP} in this terminal instead: sh scripts/start.sh`);
+        throw new Stop(`The login service could not be set up:\n${tail(err.output ?? err.message)}\nTo run ${APP} in this terminal instead: ${command(p.root, 'start.sh')}`);
       });
       const [made] = servicesOf(p.root);
       const answer = await waitUntilItAnswers(p, made, buildOf(folder).id, 60);
@@ -112,7 +112,7 @@ async function install(p, given) {
     });
   });
   say('', at ? `${APP} runs at ${at.url} and starts by itself whenever you log in. Open it in your browser.`
-    : `${APP} is ready. Start it with: sh scripts/start.sh\nThen open ${url} in your browser.`);
+    : `${APP} is ready. Start it with: ${command(p.root, 'start.sh')}\nThen open ${url} in your browser.`);
   if (t3) say(t3);
   if (at && endsAtLogout()) say(`It ends when you log out. To let it go on then too, run: loginctl enable-linger`);
 }
