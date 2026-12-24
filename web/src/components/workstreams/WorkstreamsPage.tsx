@@ -12,6 +12,7 @@ import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import type { Point } from '@/hooks/useHold';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
+import { isTypingTarget } from '@/lib/key-scope';
 import { spring } from '@/lib/springs';
 import type { ContextVisibilityEntry, DismissedWorkstream, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamsAnswer } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -470,15 +471,21 @@ export function WorkstreamsPage({
     const { undone } = goingTo(null, null);
     /** Until the new one is there the page goes nowhere, so one that is refused has nowhere to come back from. */
     let there = false;
+    const change = placeAlone(place, into, answer.workstreams.filter(({ groupId }) => groupId === into.id), (id) => {
+      // Whoever went on meanwhile, or types something, stays where they are
+      if (!same(latest.current.current, { kind: 'work', id: own.id }) || isTypingTarget(document.activeElement)) return;
+      const made: Chosen = { kind: 'work', id };
+      there = true;
+      setChosen(made);
+      requestAnimationFrame(() => startNaming(made, 'row'));
+    });
     void changes.make({
-      ...placeAlone(place, into, answer.workstreams.filter(({ groupId }) => groupId === into.id), (id) => {
-        const made: Chosen = { kind: 'work', id };
-        there = true;
+      ...change,
+      arrived: (changed) => {
+        change.arrived?.(changed);
         // Among the quiet ones it would stand behind their line
-        setQuiet((now) => new Set(now).add(into.id));
-        setChosen(made);
-        requestAnimationFrame(() => startNaming(made, 'row'));
-      }),
+        if (there && changed.workstreams.some(({ id, standing }) => id === changed.made && standing === 'quiet')) setQuiet((now) => new Set(now).add(into.id));
+      },
       undone: () => {
         if (there) undone?.();
       },

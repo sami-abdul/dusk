@@ -48,7 +48,7 @@ function joined(row: FoundWorkstream, gone: FoundWorkstream): FoundWorkstream {
       tasks: row.counts.tasks + gone.counts.tasks,
       pullRequests: row.counts.pullRequests + gone.counts.pullRequests,
     },
-    places: [...row.places, ...gone.places],
+    places: [...row.places, ...gone.places.filter(({ id }) => !row.places.some((one) => one.id === id))],
     movedAt: later(row.movedAt, gone.movedAt),
   };
 }
@@ -148,7 +148,7 @@ export const moveWork = (own: FoundWorkstream, to: Pick<WorkGroup, 'id' | 'name'
 });
 
 /** What the panel calls a place: the name, or the part of a project that belongs here. */
-const placeName = ({ name, part }: WorkPlace) => (part?.text ? `“${part.text}” in ${name}` : name);
+export const placeName = ({ name, part }: WorkPlace) => (part?.text ? `“${part.text}” in ${name}` : name);
 
 export const movePlaceInto = (place: WorkPlace, into: Pick<FoundWorkstream, 'id' | 'name'>): WorkChange => ({
   send: () => movePlace(place.id, { workstreamId: into.id }),

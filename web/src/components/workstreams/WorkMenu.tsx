@@ -8,7 +8,7 @@ import { MenuContent } from '@/components/Menu';
 import { DropdownEmpty, DropdownLabel, DropdownSearch, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
 import { safeHttpUrl } from '@/lib/api';
 import type { FoundWorkstream, WorkGroup, WorkPlace, WorkstreamDismiss } from '@/lib/types';
-import { nameOfPlace } from '@/lib/workstreams-changes';
+import { nameOfPlace, placeName } from '@/lib/workstreams-changes';
 import { groupsNamed, otherPlaces, otherWork } from '@/lib/workstreams-list';
 import { DISMISS_WORDS, GOES_ON, PLACE_TOOLS, SHARED_PLACE, partWords } from '@/lib/workstreams-words';
 import { PLACE_ICONS } from './WorkMarks';
@@ -174,7 +174,7 @@ export function MenuPages({ open, menu, groups, rows, without, onAct }: Required
       const shared = place.shared && !place.part;
       return (
         <>
-          {title(place.name)}
+          {title(placeName(place))}
           {line(FolderInput, 'Move to another workstream', 'place_to')}
           {row.places.length > 1 && line(Split, 'Make it a workstream of its own', { do: 'alone', place })}
           {(url || shared) && <DropdownSeparator />}
@@ -231,7 +231,7 @@ export function MenuPages({ open, menu, groups, rows, without, onAct }: Required
       const others = otherWork(row, rows, groups, query, place && nameOfPlace(place));
       return (
         <>
-          {title(place && page === 'place_to' ? `${TITLES.move} ${place.name} to` : page === 'merge' ? `${TITLES.merge} “${name.current}” into` : TITLES.duplicate)}
+          {title(place && page === 'place_to' ? `${TITLES.move} ${placeName(place)} to` : page === 'merge' ? `${TITLES.merge} “${name.current}” into` : TITLES.duplicate)}
           {search('Find a workstream', others[0] && (() => take(others[0].row.id)))}
           {others.length === 0 && <DropdownEmpty>Nothing by that name.</DropdownEmpty>}
           {others.map(({ row: other, groupName }, at) => (
