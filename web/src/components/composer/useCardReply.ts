@@ -26,7 +26,6 @@ import {
   type UploadState,
 } from '@/lib/draft-store';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
-import { unlinkedCardNote } from '@/lib/card-kinds';
 import {
   clearStaleOutboxForAsk,
   resolveUnconfirmedOutboxItems,
@@ -1163,8 +1162,6 @@ export function useCardReply({
     [card, decision, keepOpen, includeAskContext, onSnapshot, onSent, refresh, clearDraftAfterEnqueue, historyScopeKey, toastLink]
   );
 
-  const noThreadLinked = !card.threadId && (card.kind === 'auth_grant' || card.kind === 'connector_alert');
-
   /**
    * Send what the operator has prepared. With `only`, send exactly those answers (the "Take all
    * defaults" button) together with the note and files. Returns whether it went out.
@@ -1181,7 +1178,7 @@ export function useCardReply({
       if (selections.length === 0 && hasUnavailableReplyDestination(card, text)) {
         cardToast.error('No T3 thread is linked to this card', {
           ...toastLink,
-          description: unlinkedCardNote(card),
+          description: 'No agent waits for an answer here. What you typed is kept.',
         });
         return false;
       }
@@ -1567,7 +1564,6 @@ export function useCardReply({
     setLane,
     sending: effectiveSending,
     open,
-    destinationUnavailable: noThreadLinked,
     canSendText,
     previewText,
     history,

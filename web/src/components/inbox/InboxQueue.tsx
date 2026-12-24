@@ -357,7 +357,7 @@ function QueueList({
     >
       {cards.length === 0 ? (
         <p data-queue-empty className="px-4 py-10 text-center text-[13px] text-[var(--ink-tertiary)]">
-          No {statusTab} cards in this view.
+          {selectMode ? 'No cards to select here.' : `No ${statusTab} cards in this view.`}
         </p>
       ) : (
         <div
@@ -417,7 +417,7 @@ export interface InboxQueueProps {
   sections: OpenCardSection[] | null;
   activeCardId: string | null;
   nowMs: number;
-  workspaceLabelFor: ((card: InboxCard) => string) | null;
+  workspaceLabelFor: ((card: InboxCard) => string | null) | null;
   selectMode: boolean;
   selectedIds: Set<string>;
   selectedCount: number;

@@ -42,7 +42,7 @@ import { MessageScroller, MessageScrollerContent } from '@/components/ui/message
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
-import { cardHeadline, cardSource, KIND_META, opensTidyingPlan, URGENCY_TONE } from '@/lib/card-kinds';
+import { cardHeadline, cardSource, KIND_META, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import {
   clearScopedDraft,
@@ -182,8 +182,6 @@ export interface CardDetailProps {
   keysEnabled: boolean;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
   onOpenHealth: () => void;
-  /** Opens Settings on the tidying plan picker, for the card that asks for a plan. */
-  onOpenTidyingPlan?: () => void;
   onBusyChange?: (busy: boolean) => void;
   /** On a phone: back to the queue. */
   onBack?: () => void;
@@ -246,7 +244,6 @@ export function CardDetail({
   keysEnabled,
   onSnapshot,
   onOpenHealth,
-  onOpenTidyingPlan,
   onBusyChange,
   onBack,
   providerCatalog = [],
@@ -1500,7 +1497,7 @@ export function CardDetail({
                       request={runtimeRequest}
                       scopeKey={`${card.workspace}::${card.id}`}
                       threadLink={card.threadLink}
-                      disabled={!open || !online || reply.destinationUnavailable}
+                      disabled={!open || !online}
                       onSubmitAnswers={canSubmitNativeUserInput ? submitNativeUserInput : undefined}
                       onInsertIntoComposer={(answer) => {
                         const existing = decision.draft.note.trim();
@@ -1588,23 +1585,6 @@ export function CardDetail({
                   <Button key="reply" className="mt-3" size="compact" variant="secondary" onClick={() => onOpenComms(commsId)}>
                     Reply in Comms
                   </Button>
-                );
-              }
-              if (card.kind === 'connector_alert' && opensTidyingPlan(card) && onOpenTidyingPlan) {
-                blocks.push(
-                  <div key="tidying-plan" className="mt-3">
-                    <Button type="button" size="compact" variant="secondary" data-open-tidying-plan onClick={onOpenTidyingPlan}>
-                      Pick a plan in Settings
-                    </Button>
-                  </div>
-                );
-              } else if (card.kind === 'connector_alert') {
-                blocks.push(
-                  <div key="connector-health" className="mt-3">
-                    <Button type="button" size="compact" variant="secondary" onClick={onOpenHealth}>
-                      Inspect health and subscriptions
-                    </Button>
-                  </div>
                 );
               }
               return blocks.length > 0 ? <>{blocks}</> : undefined;

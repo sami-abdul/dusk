@@ -111,11 +111,24 @@ When an agent gives a reason for having no default, the card SHALL show it.
 - **THEN** the question says that the agent waits, and why
 
 ### Requirement: Alerts Stay Until Their Cause Is Gone
-An alert about a plan, an account or a reader SHALL say what stopped, since when and what that means for the person, SHALL have one button that leads to the repair, and SHALL close when the cause is gone and only then. It SHALL offer Snooze and SHALL NOT offer Done, Hide, Priority or an answer. Its words SHALL NOT change while its cause stays the same.
+An alert about a plan, an account, a machine or a reader SHALL say what stopped, since when and what that means for the person. When the repair is made in Dusk, one button SHALL lead to it, and else the card SHALL say where it is made. When looking again can find that it works, the alert SHALL offer Check again, which SHALL say what it found. An alert SHALL close when its cause is gone or was taken away, and only then, and the page SHALL say so when that happens while the person looks at it. It SHALL offer Snooze and SHALL NOT offer Done, Hide, Priority or an answer, and Dusk SHALL refuse Done, Hide and an answer from a page that still offers them. Its words SHALL NOT change while its cause stays the same. A card that asks for a plan for tidying is about a choice and SHALL keep Done.
 
 #### Scenario: Plan signed out
 - **WHEN** the Gemini plan is signed out
-- **THEN** the card reads "Sign in to Gemini", says since when, and stays until the plan works again
+- **THEN** the card reads "Sign in to Gemini again", says since when, and stays until the plan works again
+
+#### Scenario: Check again
+- **WHEN** the person presses Check again and the plan is still signed out
+- **THEN** the card says "No change yet" and when it was looked at
+- **AND** it closes when the plan works
+
+#### Scenario: A tool that refused
+- **WHEN** GitHub no longer accepts the sign-in it was connected with
+- **THEN** the card reads "Connect GitHub again", its button opens GitHub in Settings, and it closes once GitHub is connected again or removed
+
+#### Scenario: Several cards ticked
+- **WHEN** the person selects cards to mark them done
+- **THEN** alerts are not among the cards that can be ticked
 
 #### Scenario: The bar over the app
 - **WHEN** the Gemini plan is signed out

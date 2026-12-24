@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ClipboardEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, ChevronDown, Gauge, Info, Loader2, Mic, Paperclip, RotateCw, X } from 'lucide-react';
+import { Check, ChevronDown, Gauge, Loader2, Mic, Paperclip, RotateCw, X } from 'lucide-react';
 import { AskChangedLine } from '@/components/composer/AskChangedLine';
 import { ComposerEdgeBanners } from '@/components/composer/ComposerEdgeBanners';
 import {
@@ -31,7 +31,6 @@ import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { formatElapsed } from '@/lib/voice-levels';
-import { unlinkedCardNote } from '@/lib/card-kinds';
 import { fileKey, MAX_REPLY_CHARS, type CardReplyState } from './useCardReply';
 
 const PILL =
@@ -445,11 +444,9 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     placeholder ??
     (!reply.open
       ? 'Reopen this card to reply'
-      : reply.destinationUnavailable
-        ? 'No T3 thread linked to this card'
-        : card.threadId
-          ? 'Reply to the agent'
-          : 'Add a note to this card');
+      : card.threadId
+        ? 'Reply to the agent'
+        : 'Add a note to this card');
 
   return (
     <div data-prompt-composer data-sending={reply.sending ? 'true' : undefined} className="@container/composer min-w-0">
@@ -458,14 +455,6 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         onSwitchProvider={workstream ? () => setPickerOpen(true) : undefined}
         onOpenHealth={onOpenHealth}
       />
-      {reply.destinationUnavailable && reply.open && (
-        <Banner status="info" size="compact" icon={Info} className="mb-2" data-missing-destination>
-          <BannerTitle>No T3 thread is linked to this item</BannerTitle>
-          <BannerDescription>
-            {unlinkedCardNote(card)}
-          </BannerDescription>
-        </Banner>
-      )}
       {reply.askChangedLine && reply.open && <AskChangedLine mark={reply.askChangedLine} />}
       {reply.nativeQuestionChanged && reply.open && (
         <Banner

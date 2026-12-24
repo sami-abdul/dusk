@@ -80,7 +80,8 @@ export function alertWords(check: Pick<HealthCheck, 'id' | 'name' | 'summary' | 
   }
 
   if (check.id.startsWith('sub-auth:')) {
-    const plan = check.id.slice('sub-auth:'.length);
+    // A name in small letters alone, such as "gemini", is a word here.
+    const plan = check.id.slice('sub-auth:'.length).replace(/^[a-z]+$/, (word) => word[0].toUpperCase() + word.slice(1));
     return words(`Sign in to ${plan} again`, SIGN_IN.line, { who: plan, steps: SIGN_IN.steps });
   }
 

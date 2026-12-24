@@ -10,6 +10,7 @@ const check = (id: string, called: string, over: Partial<Asked> = {}): Asked =>
 /** Every kind of check that can raise an alert, each refused and only broken where both exist. */
 const ALERTS: [Asked, boolean, { who: string; title: string; button: string | null }][] = [
   [check('sub-auth:acct-a', 'Subscription Auth: acct-a'), true, { who: 'acct-a', title: 'Sign in to acct-a again', button: null }],
+  [check('sub-auth:gemini', 'Subscription Auth: gemini'), true, { who: 'Gemini', title: 'Sign in to Gemini again', button: null }],
   [check('wattson:logins', 'Logins'), true, { who: 'Your plans', title: 'A plan needs a new sign-in', button: null }],
   [check('t3:history-reader', 'T3 History Connector'), false, { who: 'T3', title: "T3's history could not be read", button: null }],
   [check('t3:runtime-requests', 'T3 requests'), false, { who: 'T3', title: "T3's questions could not be read", button: null }],
