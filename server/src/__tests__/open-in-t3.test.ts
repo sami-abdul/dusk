@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -19,6 +19,7 @@ afterEach(async () => {
   vi.useRealTimers();
   for (const f of cleanup.splice(0).reverse()) await f();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 const STUDIO = 'https://studio.example.ts.net';
@@ -77,6 +78,17 @@ describe('Where threads open in a browser', () => {
       { kind: 'local', origin: d.laptop.origin }, { kind: 'tailscale', origin: 'https://laptop.example.ts.net' },
       { kind: 'lan', origin: 'http://192.168.1.20:3773' }, { kind: 'tailscale', origin: 'http://100.101.102.103:3773' },
     ] });
+  });
+
+  it('says that T3\'s app is on this computer, on a Mac and on Linux', async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'has-t3-app-'));
+    cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+    mkdirSync(path.join(home, 'Applications', 'T3 Code.app'), { recursive: true });
+    mkdirSync(path.join(home, 'applications'), { recursive: true });
+    writeFileSync(path.join(home, 'applications', 'com.t3tools.T3Code.desktop'), `[Desktop Entry]\nExec=${process.execPath} %U\n`);
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('XDG_DATA_HOME', home);
+    expect(await (await dusk()).openIn()).toMatchObject({ here: 'laptop', app: true });
   });
 
   it('is said for another machine only with the addresses at which it was reached from here', async () => {

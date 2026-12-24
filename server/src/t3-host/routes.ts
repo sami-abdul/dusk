@@ -130,6 +130,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentCheckPlan = async (machine, plan) => get({ id: machine }).refreshPlan(plan);
   /** The checks that a start or a finished setup asked for. While one runs, a T3 that is not there may still turn up. */
   let searching = 0;
+  /** Whether T3's app is on this computer, as of the server's last check. Every state of the inbox says it, and reads no file for that. */
+  let hasApp = false;
   sync.environmentHealth = () => ({
     ...t3Health({
       machines: [...hosts.values()].map((adapter) => (
@@ -261,7 +263,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     for (const { host, downMs, pages } of hosts.values()) {
       if (host.enabled) machines[host.id] = { linkOut: host.linkOut, pages: downMs < AWAY_MS ? pages : [], linked: linked.has(host.id) };
     }
-    return { here: config.t3EnvironmentId, app: t3AppInstalled(), machines };
+    return { here: config.t3EnvironmentId, app: hasApp, machines };
   }
 
   /** Tells each connected machine the addresses this device's T3 has for it. */
@@ -775,6 +777,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    * added. A pass that ends after the server began closing does nothing more.
    */
   async function checkPass(force: boolean) {
+    hasApp = t3AppInstalled();
     if (force) searching++;
     try {
       const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !disconnected());
