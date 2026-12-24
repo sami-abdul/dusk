@@ -28,8 +28,10 @@ export interface Delivery {
   busy?: boolean;
 }
 
-/** `before` is the message of the same card that has to go first. */
-export function deliveryOf(message: Outgoing, before: Outgoing | undefined, now: number, online: boolean): Delivery {
+/** `before` is the message of the same conversation that has to go first. */
+export function deliveryOf(
+  message: Pick<Outgoing, 'stopped' | 'mayHaveArrived' | 'reason' | 'since' | 'machine'>, before: Pick<Outgoing, 'stopped'> | undefined, now: number, online: boolean,
+): Delivery {
   const { stopped, mayHaveArrived, reason, since, machine } = message;
   if (stopped) {
     if (!mayHaveArrived) return { state: 'failed', label: 'Not sent', why: reason };
@@ -52,8 +54,10 @@ export function deliveryOf(message: Outgoing, before: Outgoing | undefined, now:
 const ICONS: Record<Delivery['state'], LucideIcon> = { sending: Loader2, queued: Clock, failed: AlertCircle, sent: Check };
 
 /** One message of the person's, in the look of the conversation, with what became of it so far. */
-export function OutgoingRow({ id, at, text, delivery: { state, label, why, busy = false }, children }: {
+export function OutgoingRow({ id, at, text, delivery: { state, label, why, busy = false }, footer, children }: {
   id: string; at: number; text: string; delivery: Delivery;
+  /** Under the text, such as what it is about. */
+  footer?: ReactNode;
   /** What the person can do with it. */
   children?: ReactNode;
 }) {
@@ -86,6 +90,7 @@ export function OutgoingRow({ id, at, text, delivery: { state, label, why, busy 
       >
         <div className="text-[13px] leading-[20px] text-[var(--ink)]">
           <RichContent content={text} />
+          {footer}
         </div>
         <div className="mt-1.5 flex flex-wrap items-center justify-end gap-2 text-[11px] leading-[14px] text-[var(--ink-tertiary)]">
           <time dateTime={sentAt} className="font-mono text-[10.5px] tabular-nums">{localClock(sentAt)}</time>

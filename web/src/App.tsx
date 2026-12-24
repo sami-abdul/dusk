@@ -93,7 +93,7 @@ import { HealthStrip } from '@/components/health/HealthStrip';
 import { allGroupsLabel, areAllContextsHidden } from '@/lib/contexts-api';
 import { resolveFilter, shownGroups } from '@/lib/groups';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
-import { closeChat, openChat, useMaintenanceChat } from '@/lib/maintenance-chat';
+import { closeChat, openChat, startSaying, useMaintenanceChat } from '@/lib/maintenance-chat';
 import { follow, openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -406,6 +406,7 @@ export function App() {
   // An answered card closes in the same moment as its message leaves the browser, so it never looks open again.
   useEffect(() => (letIn ? startSending((next) => flushSync(() => setSnapshot(next))) : undefined), [letIn, setSnapshot]);
   useEffect(() => noteMachines(snapshot?.cards ?? []), [snapshot?.cards]);
+  useEffect(() => (letIn ? startSaying() : undefined), [letIn]);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
   const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.

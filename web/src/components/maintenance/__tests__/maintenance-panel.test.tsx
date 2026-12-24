@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { byAttr, byType, call, click, findAll, hasAttr, mount, settle, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { closeChat, forgetChatForTest, openChat, say, showsNow, stateForTest, write } from '@/lib/maintenance-chat';
+import { closeChat, forgetChatForTest, openChat, say, showsNow, startSaying, stateForTest, write } from '@/lib/maintenance-chat';
 import type { MaintenanceAnswer, MaintenanceChat as Chat, MaintenanceMessage, MaintenancePlan } from '@/lib/types';
 import { ChatBox } from '../ChatBox';
 import { MaintenanceChat, type MaintenanceChatProps } from '../MaintenanceChat';
@@ -15,6 +15,7 @@ const answer = (to: string, rest: Partial<MaintenanceAnswer> = {}): MaintenanceA
 });
 
 let win: ReturnType<typeof stubWindow>;
+let stop: () => void;
 let answers: (() => Response | Promise<Response>)[];
 const http = vi.fn<typeof fetch>(async () => (answers.length > 1 ? answers.shift()! : answers[0])());
 const gives = (...what: (Chat | number)[]) => {
@@ -50,9 +51,11 @@ beforeEach(() => {
   vi.stubGlobal('fetch', http);
   gives(chat());
   forgetChatForTest();
+  stop = startSaying();
 });
 afterEach(async () => {
   await unmountAll();
+  stop();
   forgetChatForTest();
   vi.clearAllMocks();
   vi.restoreAllMocks();
@@ -126,21 +129,46 @@ describe('the chat with the maintenance agent', () => {
     expect(byType(page.view(), ChatBox)).toBeTruthy();
   });
 
-  it('keeps words in sight that did not get through, with what can be done about them', async () => {
+  it('keeps words in sight that wait for Dusk, with why, what they are about and what can be done with them', async () => {
+    gives(chat([mine('w1', 'Hide both.'), answer('w1', { state: 'failed', text: 'Studio Max gave no answer. Nothing was changed.' })]));
     openChat();
     const page = await show();
-    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    expect(page.markup()).toContain('data-maintenance-again');
+    answers = [() => Promise.reject(new TypeError('Failed to fetch'))];
+    await call(() => showsNow({ kind: 'card', id: 'c1', name: 'Approve the price list' }));
+    await call(() => say('This is closed long ago.'));
+    await call(() => say('And hide the newsletter.'));
+    await settle();
+    const html = words(page.markup());
+    expect(html).toMatch(/This is closed long ago\.\nAbout the card\nApprove the price list\n[\d:]+\nWaiting\n.* does not answer\. It goes out again by itself, and arrives only once\.\nEdit\nRemove/);
+    expect(html).toMatch(/And hide the newsletter\.\n(?:.*\n)*Waiting\nIt goes out after the one above\.\nEdit\nRemove/);
+    // The person has gone on, and a second press would say the same twice
+    expect(page.markup()).not.toContain('data-maintenance-again');
+
+    const said = vi.spyOn(toast, 'info').mockReturnValue('id');
+    const talk = await partOf(page.view(), 'Talk');
+    const button = (label: string, index = 0) => findAll(talk.view(), ({ props }) => props.children === label)[index].props;
+    await click(button('Remove', 1));
+    expect(said.mock.calls[0]).toMatchObject(['Message removed', { action: { label: 'Undo' } }]);
+    expect(stateForTest().unsent).toHaveLength(1);
+    await call(said.mock.calls[0][1]!.action!.onAction);
+    expect(stateForTest().unsent).toHaveLength(2);
+    await click(button('Edit'));
+    expect(stateForTest()).toMatchObject({ text: 'This is closed long ago.', unsent: [{ text: 'And hide the newsletter.' }] });
+    expect(said.mock.calls.at(-1)).toMatchObject(['It may already have arrived', {}]);
+  });
+
+  it('keeps words in sight that Dusk refuses, and sends them once more on a press', async () => {
+    openChat();
+    const page = await show();
+    gives(500);
     await call(() => say('Pin the price list.'));
     await settle();
-    expect(words(page.markup())).toMatch(/Pin the price list\.\n(?:.*\n)*Not sent\n(?:.*\n)*Send again\nEdit\nRemove/);
+    expect(words(page.markup())).toMatch(/Pin the price list\.\n(?:.*\n)*Not sent\nNot now\nSend again\nEdit\nRemove/);
     const talk = await partOf(page.view(), 'Talk');
-    const [again, edit] = ['Send again', 'Edit'].map((label) => findAll(talk.view(), ({ props }) => props.children === label)[0].props);
-    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-    await click(again);
+    await click(findAll(talk.view(), ({ props }) => props.children === 'Send again')[0].props);
     await settle();
     expect(http.mock.calls.filter(([url]) => String(url).endsWith('/say'))).toHaveLength(2);
-    await click(edit);
-    expect(stateForTest()).toMatchObject({ text: 'Pin the price list.', unsent: [] });
   });
 
   it('offers to ask again only under the last answer', async () => {

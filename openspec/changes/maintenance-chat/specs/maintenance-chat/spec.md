@@ -67,11 +67,15 @@ From the moment the words are sent the conversation SHALL show that they are rea
 - **THEN** the conversation says so, says that nothing was changed, and has a button that asks again
 
 ### Requirement: Nothing Typed Is Lost
-What stands in the box SHALL survive closing the chat, going to another page and a reload. A message that did not get through SHALL stay in the conversation as not sent, with a way to send it again and to change it. A second try SHALL never do anything twice.
+What stands in the box SHALL survive closing the chat, going to another page and a reload. A message that gets no answer from Dusk SHALL wait in the conversation, say why, and go out by itself when Dusk answers again, as a reply to a card does. Messages that wait SHALL go out in the order in which they were written, also after a reload. One that Dusk refuses SHALL stay as not sent with the reason, and with a way to send it again. Both SHALL have a way to change and to remove them, and a removal SHALL have "Undo". A second try SHALL never do anything twice.
 
 #### Scenario: Dusk does not answer
-- **WHEN** the person sends a message while Dusk cannot be reached
-- **THEN** the message stands in the conversation as not sent, with "Send again" and "Edit"
+- **WHEN** the person sends two messages while Dusk cannot be reached
+- **THEN** both wait in the conversation with "Edit" and "Remove", and go out one after the other when Dusk answers again
+
+#### Scenario: Dusk refuses
+- **WHEN** Dusk answers that it does not take a message
+- **THEN** the message stands as not sent with that reason, "Send again", "Edit" and "Remove"
 
 ### Requirement: One Conversation on Every Device
 Every open page SHALL show the same conversation, and SHALL show a change on another device within two seconds. "New conversation" SHALL empty it everywhere. What was done SHALL stay done and in Recent activity.

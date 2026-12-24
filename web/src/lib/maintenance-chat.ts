@@ -1,11 +1,14 @@
 import { useSyncExternalStore } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { newsWords } from '@/components/maintenance/maintenance-words';
-import { failedWords, newTryId } from './access-api';
-import { ApiError } from './api';
+import { isAnswer, newTryId } from './access-api';
+import { ApiError, replyFailure } from './api';
 import { registerUnsentWorkGuard } from './chunk-recovery';
 import { subscribeMaintenance } from './live-events';
 import { maintenanceApi } from './maintenance-api';
+import type { Outgoing } from './outgoing';
+import { canReach, subscribeReach } from './reach';
+import { waitAfter } from './sending';
 import type { MaintenanceAbout, MaintenanceChat, MaintenanceSay } from './types';
 
 /**
@@ -13,12 +16,9 @@ import type { MaintenanceAbout, MaintenanceChat, MaintenanceSay } from './types'
  * that it stays as it is while the person goes from page to page.
  */
 
-/** The person's words that the server is not known to have. */
-export interface Unsent extends Pick<MaintenanceSay, 'id' | 'text' | 'picks'> {
-  at: string;
+/** The person's words that the server is not known to have. How far they are is told as it is of a reply to a card. */
+export interface Unsent extends Pick<MaintenanceSay, 'id' | 'text' | 'picks'>, Pick<Outgoing, 'at' | 'since' | 'stopped' | 'mayHaveArrived' | 'reason'> {
   about: MaintenanceAbout | null;
-  /** Why they did not get through. Null while they are on their way. */
-  failed: string | null;
 }
 
 export interface ChatState {
@@ -45,6 +45,8 @@ export interface ChatState {
 }
 
 const KEPT = 'ci.maintenance';
+/** Each message that is not through has a place of its own, so two windows never write over each other's. */
+const WORDS = 'ci.maintenance.';
 /** Whether it is open in this window: a page that loads itself anew after an update finds it as it was. */
 const OPEN = 'ci.maintenance-open';
 const NOTE = 'maintenance';
@@ -52,15 +54,30 @@ const START: ChatState = {
   open: false, calls: 0, chat: null, lost: false, unsent: [], text: '', pressed: null, shown: null, held: undefined, dropped: null, news: false,
 };
 
-/** What a reload brings back: the words in the box, and those that did not get through. */
+/** What a reload brings back: the words in the box, and those that are not through. */
 function kept(): Partial<ChatState> {
   try {
-    const open = window.sessionStorage.getItem(OPEN) !== null;
-    const { text = '', held, unsent = [] } = JSON.parse(window.localStorage.getItem(KEPT) ?? '{}') as Partial<ChatState>;
-    // Whether the ones that were on their way arrived is not known. The same ID never does anything twice.
-    return { open, text, held: text ? held ?? null : undefined, unsent: unsent.map((one) => ({ ...one, failed: one.failed ?? 'The page was closed before it got through.' })) };
+    const { localStorage, sessionStorage } = window;
+    const read = <T,>(key: string) => JSON.parse(localStorage.getItem(key) ?? '{}') as T;
+    const { text = '', held } = read<Partial<ChatState>>(KEPT);
+    const unsent = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index) ?? '')
+      .filter((key) => key.startsWith(WORDS))
+      .map((key) => read<Unsent>(key))
+      // Nobody heard what became of a try that was under way.
+      .map((one) => (one.since === undefined ? one : { ...one, since: undefined, mayHaveArrived: true }))
+      .sort((a, b) => a.at - b.at);
+    return { open: sessionStorage.getItem(OPEN) !== null, text, held: text ? held ?? null : undefined, unsent };
   } catch {
     return {};
+  }
+}
+
+function keep(key: string, value: object | null): void {
+  try {
+    if (value) window.localStorage.setItem(key, JSON.stringify(value));
+    else window.localStorage.removeItem(key);
+  } catch {
+    // Storage can be blocked. The words then last as long as the page.
   }
 }
 
@@ -83,13 +100,10 @@ function set(part: Partial<ChatState>): void {
       // Storage can be blocked. A reload then finds it closed.
     }
   }
-  if (text !== state.text || held !== state.held || pressed !== state.pressed || unsent !== state.unsent) {
-    try {
-      if (state.text || state.unsent.length > 0) window.localStorage.setItem(KEPT, JSON.stringify({ text: state.text, held: aboutOf(state), unsent: state.unsent }));
-      else window.localStorage.removeItem(KEPT);
-    } catch {
-      // Storage can be blocked. The words then last as long as the page.
-    }
+  if (text !== state.text || held !== state.held || pressed !== state.pressed) keep(KEPT, state.text ? { text: state.text, held: aboutOf(state) } : null);
+  if (unsent !== state.unsent) {
+    for (const { id } of unsent) if (!state.unsent.some((one) => one.id === id)) keep(WORDS + id, null);
+    for (const one of state.unsent) if (!unsent.includes(one)) keep(WORDS + one.id, one);
   }
   for (const reader of [...readers]) reader();
 }
@@ -174,7 +188,7 @@ function take(chat: MaintenanceChat): void {
 /** What was sent from this page and has no answer yet. */
 const asked = new Set<string>();
 // Words on their way would be cut off by a page that loads itself anew.
-registerUnsentWorkGuard(() => state.unsent.some(({ failed }) => !failed));
+registerUnsentWorkGuard(() => state.unsent.some(({ stopped }) => !stopped));
 
 /** Says that an answer came to somebody who closed the chat meanwhile. */
 function tell({ messages }: MaintenanceChat): void {
@@ -216,38 +230,100 @@ export function say(text: string): void {
 
 /** Sends words that a button stands for. What is being typed meanwhile stays in the box. */
 export function sayAbout(text: string, about: MaintenanceAbout | null, picks?: MaintenanceSay['picks']): void {
-  const words: Unsent = { id: newTryId(), at: new Date().toISOString(), text, about, ...(picks && { picks }), failed: null };
-  set({ unsent: [...now().unsent, words] });
-  void bring(words);
+  // A clock that was set back must not change the order.
+  const at = Math.max(Date.now(), (now().unsent.at(-1)?.at ?? 0) + 1);
+  add({ id: newTryId(), at, text, about, ...(picks && { picks }) });
 }
 
-/** Sends words once more that did not get through, under the ID that they had. */
+function add(words: Unsent): void {
+  set({ unsent: [...now().unsent, words].sort((a, b) => a.at - b.at) });
+  hurry();
+}
+/** Undo of a removal. They go on where they were. */
+export const putBack = add;
+
+const change = (id: string, part: Partial<Unsent>) => set({ unsent: now().unsent.map((one) => (one.id === id ? { ...one, ...part } : one)) });
+
+/** Sends words once more that were refused, under the ID that they had. */
 export function sayAgain(id: string): void {
-  const words = now().unsent.find((one) => one.id === id);
-  if (!words) return;
-  set({ unsent: state.unsent.map((one) => (one.id === id ? { ...one, failed: null } : one)) });
-  void bring(words);
+  change(id, { stopped: false, reason: undefined });
+  hurry();
 }
 
-async function bring({ id, text, about, picks }: Unsent, again = true): Promise<void> {
-  const chat = state.chat?.id ?? '';
+/** The words that go out next. Those that were refused hold back nobody. */
+const nextOf = () => now().unsent.find(({ stopped }) => !stopped);
+/** Whether somebody is let in. Until then nothing goes out. */
+let isOn = false;
+let isGoing = false;
+let misses = 0;
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+/** Brings the words to the server, one after the other. Those that get no answer go out again by themselves. */
+async function bringAll(): Promise<void> {
+  clearTimeout(timer);
+  if (!isOn || isGoing || !nextOf() || !canReach()) return;
+  isGoing = true;
+  followChat();
+  // The conversation that they belong to goes along. After a reload it has to be read first.
+  if (!state.chat) await (reading ?? readChat());
+  let next = nextOf();
+  while (isOn && next && state.chat && canReach() && (await bring(next, state.chat.id))) next = nextOf();
+  isGoing = false;
+  if (isOn && next && canReach()) timer = setTimeout(() => void bringAll(), waitAfter(misses++));
+}
+
+/** Nothing has to wait longer for what stood in its way until now. */
+function hurry(): void {
+  misses = 0;
+  void bringAll();
+}
+
+/** One try. False when no answer came, so the same words are next again. The same ID never does anything twice. */
+async function bring(words: Unsent, chat: string, again = true): Promise<boolean> {
+  const { id, text, about, picks } = words;
   asked.add(id);
+  change(id, { since: Date.now() });
   try {
     const thing = about && { kind: about.kind, id: about.id, ...(about.within && { within: about.within }) };
     take(await maintenanceApi.say({ chat, id, text, about: thing, ...(picks && { picks }), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }));
-    // The server has them, also when a new conversation began in the same moment
-    dropUnsent(id);
   } catch (err) {
+    const status = err instanceof ApiError ? err.status : 0;
     // Another device began a new conversation. These words are the first of it then.
-    if (again && err instanceof ApiError && err.status === 409) {
+    if (again && status === 409) {
       await readChat();
-      if (state.chat && state.chat.id !== chat && state.chat.plan.state === 'ready') return bring({ id, text, about, picks, at: '', failed: null }, false);
+      if (state.chat && state.chat.id !== chat && state.chat.plan.state === 'ready') return bring(words, state.chat.id, false);
     }
-    set({ unsent: state.unsent.map((one) => (one.id === id ? { ...one, failed: failedWords(err) } : one)) });
+    // Whoever is not let in is asked to sign in, and that says nothing of the words.
+    const refused = isAnswer(err) && status !== 401;
+    change(id, { since: undefined, ...(status !== 401 && { stopped: refused, mayHaveArrived: !refused, reason: refused ? err.message : replyFailure(err).error }) });
+    if (refused && !state.open) {
+      set({ news: true });
+      toast.error('Your message was not sent', { id: NOTE, description: err.message, action: { label: 'Open', onAction: () => openChat() } });
+    }
+    return refused;
   }
+  // The server has them, also when a new conversation began in the same moment
+  dropUnsent(id);
+  return true;
 }
 
-/** Takes words out of the conversation that did not get through. */
+/** Sends as long as the page is let in, also with the chat closed. Returns how to stop. */
+export function startSaying(): () => void {
+  isOn = true;
+  // Another window brought them through, or took them back.
+  const gone = ({ key, newValue }: StorageEvent) => { if (key?.startsWith(WORDS) && newValue === null) dropUnsent(key.slice(WORDS.length)); };
+  window.addEventListener('storage', gone);
+  const leave = subscribeReach(hurry);
+  hurry();
+  return () => {
+    isOn = false;
+    clearTimeout(timer);
+    leave();
+    window.removeEventListener('storage', gone);
+  };
+}
+
+/** Takes words out of the conversation that are not through. */
 export const dropUnsent = (id: string): void => set({ unsent: now().unsent.filter((one) => one.id !== id) });
 
 /** Puts them back into the box, in front of what stands there. */
@@ -264,10 +340,10 @@ export function editUnsent(id: string): void {
 }
 
 /** What a request about the conversation answers replaces it. A refused one throws. */
-const change = async (request: Promise<MaintenanceChat>): Promise<void> => take(await request);
-export const undoChanges = (answer: string, changes: string[]) => change(maintenanceApi.undo(answer, changes));
-export const stopAnswer = (answer: string) => change(maintenanceApi.stop(answer));
-export const startOver = () => change(maintenanceApi.startOver(now().chat?.id ?? ''));
+const taken = async (request: Promise<MaintenanceChat>): Promise<void> => take(await request);
+export const undoChanges = (answer: string, changes: string[]) => taken(maintenanceApi.undo(answer, changes));
+export const stopAnswer = (answer: string) => taken(maintenanceApi.stop(answer));
+export const startOver = () => taken(maintenanceApi.startOver(now().chat?.id ?? ''));
 
 /** What a component reads with `useMaintenanceChat`. */
 export const stateForTest = (): ChatState => now();
@@ -277,6 +353,8 @@ export function forgetChatForTest(): void {
   following?.();
   following = null;
   asked.clear();
+  clearTimeout(timer);
+  isGoing = false;
   reading = null;
   owed = false;
   state = START;

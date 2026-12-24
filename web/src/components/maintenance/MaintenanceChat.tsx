@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared/brand';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, CornerRightDown, Loader2, MessageCircle, Pencil, RotateCw, SquarePen, Unplug, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -5,7 +6,7 @@ import { CenterState } from '@/components/center-state';
 import { ChatThread } from '@/components/chat/ChatThread';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
-import { OutgoingRow } from '@/components/chat/OutgoingRows';
+import { deliveryOf, OutgoingRow, type Delivery } from '@/components/chat/OutgoingRows';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -24,7 +25,8 @@ import { useFinger } from '@/hooks/useMediaQuery';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { failedWords } from '@/lib/access-api';
 import { useAgainWhenBack } from '@/lib/away';
-import { closeChat, dropUnsent, editUnsent, followChat, readChat, sayAbout, sayAgain, startOver, useMaintenanceChat, write, type Unsent } from '@/lib/maintenance-chat';
+import { closeChat, dropUnsent, editUnsent, followChat, putBack, readChat, sayAbout, sayAgain, startOver, useMaintenanceChat, write, type Unsent } from '@/lib/maintenance-chat';
+import { useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
 import type { MaintenanceAbout, MaintenanceAnswer, MaintenanceChat as Chat, MaintenanceDoor, MaintenancePlan } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -126,22 +128,43 @@ function GoesToEnd({ newest }: { newest: string | null }) {
   return null;
 }
 
-function Talk({ chat, unsent, onOpen }: { chat: Chat; unsent: readonly Unsent[]; onOpen: (to: MaintenanceDoor) => void }) {
+function Talk({ chat, unsent, onOpen, onEdit }: { chat: Chat; unsent: readonly Unsent[]; onOpen: (to: MaintenanceDoor) => void; onEdit: () => void }) {
+  const online = useCanReach();
   const { messages } = chat;
   const answers = useMemo(() => new Map(messages.flatMap((one) => (one.from === 'agent' ? [[one.id, one] as const] : []))), [messages]);
   const abouts = useMemo(() => new Map([...messages, ...unsent].flatMap((one) => ('about' in one && one.about ? [[one.id, one.about] as const] : []))), [messages, unsent]);
-  const underWay = unsent.filter(({ failed }) => !failed);
+  const underWay: Unsent[] = [];
+  const held: { words: Unsent; delivery: Delivery }[] = [];
+  for (const words of unsent) {
+    // Those that were refused hold back nobody
+    const before = held.findLast((one) => !one.words.stopped)?.words;
+    const delivery = deliveryOf({ ...words, machine: BRAND.name }, before, Date.now(), online);
+    if (delivery.state === 'sending') underWay.push(words);
+    else held.push({ words, delivery });
+  }
   const rows: ChatMessage[] = [
     ...messages.map((one): ChatMessage => (one.from === 'you'
       ? { id: one.id, side: 'out', sender: 'You', sentAt: one.at, text: one.text }
       : { id: one.id, side: 'in', sender: AGENT, sentAt: one.state === 'reading' || one.state === 'waits' ? null : one.at, text: one.text })),
-    ...underWay.map(({ id, at, text }): ChatMessage => ({ id, side: 'out', sender: 'You', sentAt: at, text, delivery: 'pending' })),
+    ...underWay.map(({ id, at, text }): ChatMessage => ({ id, side: 'out', sender: 'You', sentAt: new Date(at).toISOString(), text, delivery: 'pending' })),
   ];
   /** Asks the same once more. Only the newest answer offers it: for an older one the person has gone on. */
   const again = (answer: MaintenanceAnswer) => {
     const words = messages.find(({ id }) => id === answer.to);
-    if (messages.at(-1) !== answer || words?.from !== 'you') return null;
+    if (unsent.length > 0 || messages.at(-1) !== answer || words?.from !== 'you') return null;
     return () => sayAbout(words.text, words.about);
+  };
+  const edit = ({ id, mayHaveArrived }: Unsent) => {
+    editUnsent(id);
+    onEdit();
+    if (mayHaveArrived) toast.info('It may already have arrived', { description: `The conversation shows it once ${BRAND.name} answers.` });
+  };
+  const remove = (words: Unsent) => {
+    dropUnsent(words.id);
+    toast.info('Message removed', {
+      ...(words.mayHaveArrived && { description: 'It may already have arrived.' }),
+      action: { label: 'Undo', onAction: () => putBack(words) },
+    });
   };
   return (
     <>
@@ -157,11 +180,11 @@ function Talk({ chat, unsent, onOpen }: { chat: Chat; unsent: readonly Unsent[];
           return about && <AboutTag about={about} />;
         }}
       />
-      {unsent.map(({ id, at, text, failed }) => failed && (
-        <OutgoingRow key={id} id={id} at={Date.parse(at)} text={text} delivery={{ state: 'failed', label: 'Not sent', why: failed }}>
-          <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCw} onClick={() => sayAgain(id)}>Send again</Button>
-          <Button type="button" size="compact" variant="tertiary" leadingIcon={Pencil} onClick={() => editUnsent(id)}>Edit</Button>
-          <Button type="button" size="compact" variant="ghost" leadingIcon={X} onClick={() => dropUnsent(id)}>Remove</Button>
+      {held.map(({ words, delivery }) => (
+        <OutgoingRow key={words.id} id={words.id} at={words.at} text={words.text} delivery={delivery} footer={words.about && <AboutTag about={words.about} />}>
+          {words.stopped && <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCw} onClick={() => sayAgain(words.id)}>Send again</Button>}
+          <Button type="button" size="compact" variant="tertiary" leadingIcon={Pencil} disabled={delivery.busy} onClick={() => edit(words)}>Edit</Button>
+          <Button type="button" size="compact" variant="ghost" leadingIcon={X} disabled={delivery.busy} onClick={() => remove(words)}>Remove</Button>
         </OutgoingRow>
       ))}
       <GoesToEnd newest={unsent.at(-1)?.id ?? null} />
@@ -270,7 +293,7 @@ export function MaintenanceChat({ phone, covered, onOpen, onOpenPlan }: Maintena
           <Head plan={chat?.plan ?? null} fresh={messages.length === 0} touch={touch} onOpenPlan={onOpenPlan} />
           {!chat ? (
             lost ? (
-              <CenterState data-maintenance-lost="" icon={Unplug} tone="care" title="The conversation could not be read" line="What you typed is kept. It comes back by itself once Dusk answers.">
+              <CenterState data-maintenance-lost="" icon={Unplug} tone="care" title="The conversation could not be read" line={`What you typed is kept. It comes back by itself once ${BRAND.name} answers.`}>
                 <Button type="button" size="default" variant="secondary" leadingIcon={RotateCw} onClick={() => void readChat()}>Try again</Button>
               </CenterState>
             ) : (
@@ -292,7 +315,7 @@ export function MaintenanceChat({ phone, covered, onOpen, onOpenPlan }: Maintena
                         box.current?.focus();
                       }}
                     />
-                  ) : <Talk chat={chat} unsent={unsent} onOpen={onOpen} />}
+                  ) : <Talk chat={chat} unsent={unsent} onOpen={onOpen} onEdit={() => box.current?.focus()} />}
                 </MessageScrollerContent>
                 <JumpToLatest />
               </MessageScroller>

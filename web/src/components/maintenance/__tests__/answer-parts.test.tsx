@@ -110,13 +110,11 @@ describe('a question back', () => {
     expect(sayAbout).toHaveBeenCalledOnce();
   });
 
-  it('can be answered again once a press that did not get through was taken away', async () => {
-    vi.mocked(fetch).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  it('can be answered again once a press that is not through was taken away', async () => {
     const page = await partOf({ question }, 'Question');
     await click(optionsOf(page.view())[1]);
-    await settle();
-    // Its words stand below as not sent, with a way to send them again
-    expect(stateForTest().unsent).toMatchObject([{ text: 'Website', failed: expect.any(String) }]);
+    // Its words wait below, with a way to remove them
+    expect(stateForTest().unsent).toMatchObject([{ text: 'Website' }]);
     expect(optionsOf(page.view()).map((one) => one.disabled)).toEqual([true, false]);
     await call(() => dropUnsent(stateForTest().unsent[0].id));
     await click(optionsOf(page.view())[0]);

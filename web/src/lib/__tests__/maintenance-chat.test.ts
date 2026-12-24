@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installBrowser } from '@/components/comms/__tests__/harness';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { notifyMaintenance } from '@/lib/live-events';
 import {
-  aboutNothing, aboutOf, aboutShown, closeChat, dropUnsent, editUnsent, forgetChatForTest, openChat, openedSince, readChat, say, sayAgain, showsNow, startOver, stateForTest, undoChanges, write,
+  aboutNothing, aboutOf, aboutShown, closeChat, dropUnsent, editUnsent, forgetChatForTest, openChat, openedSince, putBack, readChat, say, sayAgain, showsNow, startOver, startSaying, stateForTest, undoChanges, write,
 } from '@/lib/maintenance-chat';
 import { hasUnsentWork } from '@/lib/chunk-recovery';
 import type { MaintenanceAbout, MaintenanceAnswer, MaintenanceChat, MaintenanceMessage } from '@/lib/types';
@@ -24,10 +24,20 @@ const http = vi.fn<typeof fetch>(async () => (answers.length > 1 ? answers.shift
 const gives = (...what: (MaintenanceChat | number)[]) => {
   answers = what.map((one) => () => (typeof one === 'number' ? Response.json({ error: 'This is another conversation now' }, { status: one }) : Response.json(one)));
 };
+/** Dusk takes the words that were sent last. */
+const takes = (revision: number, id = 'one') => async () => Response.json(chat([mine(sent().at(-1)!.id as string)], { revision, id }));
+const silence = async () => { throw new TypeError('Failed to fetch'); };
 const sent = () => http.mock.calls.filter(([url]) => String(url).endsWith('/say')).map(([, init]) => JSON.parse(String(init?.body)) as Record<string, unknown>);
 const settled = async () => { for (let turn = 0; turn < 12; turn++) await new Promise((resolve) => setImmediate(resolve)); };
 
 let said: { type: string; title: unknown; description?: string; action?: { label: string; onAction: () => void } }[];
+let stop: () => void;
+/** The page is loaded anew: only what the browser keeps stays. */
+const reload = () => {
+  stop();
+  forgetChatForTest();
+  stop = startSaying();
+};
 beforeEach(async () => {
   installBrowser();
   vi.stubGlobal('fetch', http);
@@ -40,10 +50,13 @@ beforeEach(async () => {
   }
   gives(chat());
   forgetChatForTest();
+  stop = startSaying();
 });
 afterEach(() => {
+  stop();
   forgetChatForTest();
-  http.mockClear();
+  vi.useRealTimers();
+  http.mockReset().mockImplementation(async () => (answers.length > 1 ? answers.shift()! : answers[0])());
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -56,7 +69,7 @@ it('sends what is in the box with what is open, and keeps the words in sight unt
   let through = () => {};
   http.mockImplementationOnce(() => new Promise((resolve) => { through = () => resolve(Response.json(chat([mine(sent()[0].id as string)], { revision: 2 }))); }));
   say('Merge this into the price list.');
-  expect(stateForTest()).toMatchObject({ text: '', unsent: [{ text: 'Merge this into the price list.', about: shop, failed: null }] });
+  expect(stateForTest()).toMatchObject({ text: '', unsent: [{ text: 'Merge this into the price list.', about: shop, since: expect.any(Number) }] });
   // A page that loads itself anew now would cut them off
   expect(hasUnsentWork()).toBe(true);
   expect(sent()).toEqual([{ chat: 'one', id: expect.any(String), text: 'Merge this into the price list.', about: { kind: 'workstream', id: 'shop' }, timeZone: expect.any(String) }]);
@@ -105,9 +118,9 @@ it('names what "Tell the maintenance agent" was pressed on, until that is sent',
   showsNow(shop);
   expect([stateForTest().text, aboutOf(stateForTest())]).toEqual(['Halfway', card]);
   say('It is closed long ago.');
-  expect(sent()).toMatchObject([{ about: { kind: 'card', id: 'card-1' } }]);
   expect(aboutOf(stateForTest())).toEqual(shop);
   await settled();
+  expect(sent()).toMatchObject([{ about: { kind: 'card', id: 'card-1' } }]);
 });
 
 it('names what is open when it is opened again with an empty box', async () => {
@@ -122,32 +135,143 @@ it('names what is open when it is opened again with an empty box', async () => {
   await settled();
 });
 
-it('keeps words that did not get through, to send once more under their own ID, to change or to remove', async () => {
+describe('words that Dusk does not answer', () => {
+  it('go out again by themselves, one after the other and under their own IDs', async () => {
+    openChat();
+    await settled();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    http.mockImplementationOnce(silence);
+    say('Pin the price list.');
+    say('Then hide the newsletter.');
+    await settled();
+    // Any try may have brought them
+    expect(stateForTest().unsent).toMatchObject([{ text: 'Pin the price list.', since: undefined, mayHaveArrived: true, stopped: false }, { text: 'Then hide the newsletter.' }]);
+    expect(sent()).toHaveLength(1);
+    expect(hasUnsentWork()).toBe(true);
+
+    http.mockImplementationOnce(silence);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await settled();
+    // Longer after each
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(sent()).toHaveLength(2);
+    http.mockImplementationOnce(takes(2)).mockImplementationOnce(takes(3));
+    await vi.advanceTimersByTimeAsync(100);
+    await settled();
+    expect(sent().map(({ text }) => text)).toEqual(['Pin the price list.', 'Pin the price list.', 'Pin the price list.', 'Then hide the newsletter.']);
+    expect(new Set(sent().map(({ id }) => id)).size).toBe(2);
+    expect(stateForTest().unsent).toEqual([]);
+    expect(hasUnsentWork()).toBe(false);
+  });
+
+  it('go out at once when the network is back', async () => {
+    openChat();
+    await settled();
+    vi.stubGlobal('navigator', { onLine: false });
+    say('Pin the price list.');
+    await settled();
+    expect([sent(), stateForTest().unsent.length]).toEqual([[], 1]);
+    vi.stubGlobal('navigator', { onLine: true });
+    http.mockImplementationOnce(takes(2));
+    window.dispatchEvent(new Event('online'));
+    await settled();
+    expect([sent().length, stateForTest().unsent]).toEqual([1, []]);
+  });
+
+  it('go out after a reload too, in their order and with the chat closed', async () => {
+    openChat();
+    await settled();
+    http.mockImplementationOnce(() => new Promise(() => {}));
+    say('Pin the price list.');
+    say('Then hide the newsletter.');
+    const ids = stateForTest().unsent.map(({ id }) => id);
+    closeChat();
+    http.mockClear();
+    http.mockImplementationOnce(async () => Response.json(chat([], { id: 'two' }))).mockImplementationOnce(takes(2, 'two')).mockImplementationOnce(takes(3, 'two'));
+    reload();
+    expect(stateForTest().unsent).toMatchObject([{ id: ids[0], mayHaveArrived: true }, { id: ids[1] }]);
+    await settled();
+    // To the conversation that is there by now
+    expect(sent()).toMatchObject([{ id: ids[0], chat: 'two' }, { id: ids[1], chat: 'two' }]);
+    expect(stateForTest()).toMatchObject({ open: false, unsent: [] });
+    reload();
+    expect(stateForTest().unsent).toEqual([]);
+  });
+
+  it('stay while nobody is let in', async () => {
+    openChat();
+    await settled();
+    gives(401, chat());
+    say('Pin the price list.');
+    await settled();
+    stop();
+    expect(stateForTest().unsent).toEqual([expect.not.objectContaining({ reason: expect.any(String) })]);
+    http.mockClear();
+    sayAgain(stateForTest().unsent[0].id);
+    await settled();
+    expect(sent()).toEqual([]);
+    http.mockImplementationOnce(takes(2));
+    stop = startSaying();
+    await settled();
+    expect([sent().length, stateForTest().unsent]).toEqual([1, []]);
+  });
+
+  it('can be changed, or removed and brought back to their place', async () => {
+    openChat();
+    await settled();
+    vi.stubGlobal('navigator', { onLine: false });
+    showsNow(shop);
+    say('Hide the newsletter.');
+    showsNow(card);
+    say('Never mind');
+    write('And the blog');
+    const [first, second] = stateForTest().unsent;
+    dropUnsent(first.id);
+    expect(stateForTest().unsent).toEqual([second]);
+    putBack(first);
+    expect(stateForTest().unsent).toEqual([first, second]);
+    editUnsent(first.id);
+    expect(stateForTest()).toMatchObject({ text: 'Hide the newsletter.\nAnd the blog', held: shop, unsent: [second] });
+  });
+
+  it('are let go of when another window brought them through', async () => {
+    openChat();
+    await settled();
+    vi.stubGlobal('navigator', { onLine: false });
+    say('Pin the price list.');
+    say('Then hide the newsletter.');
+    const [first, second] = stateForTest().unsent;
+    window.dispatchEvent(Object.assign(new Event('storage'), { key: `ci.maintenance.${second.id}`, newValue: '{}' }));
+    window.dispatchEvent(Object.assign(new Event('storage'), { key: `ci.maintenance.${first.id}`, newValue: null }));
+    expect(stateForTest().unsent).toEqual([second]);
+  });
+});
+
+it('keeps words that Dusk refuses with its reason, and brings them once more on a press', async () => {
   openChat();
   await settled();
-  http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  gives(500);
   say('Pin the price list.');
   await settled();
   const [lost] = stateForTest().unsent;
-  expect(lost).toMatchObject({ text: 'Pin the price list.', failed: expect.any(String) });
-
-  http.mockImplementationOnce(async () => Response.json(chat([mine(lost.id)], { revision: 2 })));
-  sayAgain(lost.id);
-  await settled();
-  expect(sent().map(({ id }) => id)).toEqual([lost.id, lost.id]);
-  expect(stateForTest().unsent).toEqual([]);
-
-  http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  expect(lost).toMatchObject({ text: 'Pin the price list.', stopped: true, mayHaveArrived: false, reason: 'This is another conversation now' });
+  // They hold back nobody
+  http.mockImplementationOnce(takes(2));
   say('Hide the newsletter.');
   await settled();
-  write('And the blog');
-  editUnsent(stateForTest().unsent[0].id);
-  expect(stateForTest()).toMatchObject({ text: 'Hide the newsletter.\nAnd the blog', unsent: [] });
+  expect(stateForTest().unsent).toEqual([lost]);
+  expect(said).toEqual([]);
 
-  http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-  say('Never mind');
+  // With the chat closed a notice says so
+  closeChat();
+  sayAgain(lost.id);
   await settled();
-  dropUnsent(stateForTest().unsent[0].id);
+  expect(said).toMatchObject([{ type: 'error', title: 'Your message was not sent', description: 'This is another conversation now', action: { label: 'Open' } }]);
+  expect(stateForTest().news).toBe(true);
+  http.mockImplementationOnce(takes(3));
+  sayAgain(lost.id);
+  await settled();
+  expect(sent().filter(({ id }) => id === lost.id)).toHaveLength(3);
   expect(stateForTest().unsent).toEqual([]);
 });
 
@@ -170,7 +294,7 @@ it('takes its words along into a conversation that another device began, once', 
   say('And the menu.');
   await settled();
   expect(sent()).toHaveLength(3);
-  expect(stateForTest().unsent).toMatchObject([{ text: 'And the menu.', failed: expect.any(String) }]);
+  expect(stateForTest().unsent).toMatchObject([{ text: 'And the menu.', stopped: true }]);
 });
 
 it('never lets an older answer replace a newer one', async () => {
@@ -224,7 +348,7 @@ it('reads once more for many changes that come while it reads', async () => {
   expect(http).toHaveBeenCalledTimes(2);
 });
 
-it('is as it was after a reload: open, with what was typed, what that is about and what did not get through', async () => {
+it('is as it was after a reload: open, with what was typed, what that is about and what is not through', async () => {
   openChat();
   await settled();
   http.mockImplementationOnce(() => new Promise(() => {}));
@@ -233,9 +357,7 @@ it('is as it was after a reload: open, with what was typed, what that is about a
   write('And this one');
   const { id } = stateForTest().unsent[0];
   forgetChatForTest();
-  expect(stateForTest()).toMatchObject({
-    open: true, calls: 0, text: 'And this one', held: shop, unsent: [{ id, text: 'Pin the price list.', failed: 'The page was closed before it got through.' }],
-  });
+  expect(stateForTest()).toMatchObject({ open: true, calls: 0, text: 'And this one', held: shop, unsent: [{ id, text: 'Pin the price list.' }] });
   closeChat();
   forgetChatForTest();
   expect(stateForTest().open).toBe(false);
