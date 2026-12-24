@@ -125,6 +125,12 @@ describe('setup without a T3 on this computer', () => {
     await again();
     // And all the way from the end, one screen for each time.
     await walkTo(flow, LAST);
+    // The marks lead back to what was seen, and T3 is not asked for again.
+    for (const place of [2, WORK_STEP, 2, LAST]) {
+      await click(byAttr(flow.view(), 'data-onb-dash', place));
+      await settle();
+      expect(at(flow)).toBe(place);
+    }
     const seen = [];
     while (at(flow) !== 1) {
       await goBack(flow);

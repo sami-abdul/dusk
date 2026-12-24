@@ -11,6 +11,7 @@ While no T3 is set up on the computer that Dusk runs on, setup SHALL leave out t
 #### Scenario: Back
 - **WHEN** they go back from the screen for the tools, with its button, the back gesture or a mark
 - **THEN** the connect screen opens
+- **AND** the mark of a screen they have seen after it opens that screen, without asking for T3 again
 
 #### Scenario: Another computer is connected
 - **WHEN** a computer elsewhere is connected and no T3 is on this one

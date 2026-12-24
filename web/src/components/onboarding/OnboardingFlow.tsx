@@ -412,8 +412,8 @@ export function OnboardingFlow({
   const leaveConnect = useCallback((step?: number) => {
     if (flowRef.current.step !== 2) return;
     const { machines: now, plan: { main }, missing: noT3 } = connectRef.current;
-    // Who has gone on without T3 before goes on to a later step again. There is nothing here to finish first.
-    if (noT3 && step) go(step);
+    // Whoever has no T3 here was on that later step without it, and is not asked for one again.
+    if (step && (noT3 || !flowRef.current.hasT3)) go(step);
     else if (main.kind === 'get') {
       window.open(T3_DOWNLOAD, '_blank', 'noopener,noreferrer');
       ask();

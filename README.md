@@ -39,7 +39,7 @@ The command builds Dusk and starts it, which takes a few minutes. It ends with t
 Dusk begins with a sample inbox to try. Then choose **Set up mine**:
 
 1. Dusk connects to T3 Code.
-2. You pick a plan for tidying. A plan is the subscription your agents run on, such as Claude or ChatGPT. Tidying sorts your work, closes cards that no longer need you and sums up who waits for you. Without it nothing goes to a plan, Dusk sorts only by T3 project, and you close more cards yourself.
+2. You pick a plan for tidying. A plan is the subscription your agents run on, such as Claude or ChatGPT. Tidying sorts your work, closes cards that no longer need you and sums up who waits for you. Without it nothing goes to a plan, Dusk sorts only by T3 project, and you close more cards yourself. Setup leaves this step out while no T3 Code is on this computer.
 3. You connect the tools you use: GitHub, GitLab, Linear, Jira, Plane, Slack, Missive and, on a Mac, WhatsApp.
 4. Dusk shows what you work on, sorted into groups. You rename, move or merge what is not right, and dismiss what is over.
 5. You turn on alerts in your browser and choose when they may come.
