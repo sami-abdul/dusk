@@ -4620,7 +4620,7 @@ export async function createApp(opts?: {
       const now = await lookupT3RuntimeRequest(config, threadId, requestId);
       if (!now.terminal) return null;
       if (now.answers && earlier && answersMark(now.answers) === earlier.answers) return { told: told(question.questions, now.answers) };
-      const note = howItEnded({ status: now.status ?? null, answers: now.answers ?? null }, earlier);
+      const note = howItEnded(now, earlier);
       return { status: 409, payload: { error: whyClosed(note, 'This device'), dispatchFailedBeforeDelivery: true } };
     };
     const before = earlier && await over();
@@ -4712,8 +4712,9 @@ export async function createApp(opts?: {
       const source = linkedSource(card);
       const machine = source?.environmentName ?? 'This device';
       if (card.status === 'done') {
-        return refuse(409, question.told ? 'This was already answered.'
-          : closedByThread(card) ? whyClosed(card.resolutionNote, machine) : 'This card is closed. Open it again to answer.');
+        const isOver = closedByThread(card) !== null || /^(?:t3_request_|answered_in_)/.test(card.resolutionNote ?? '');
+        return refuse(409, isOver ? whyClosed(card.resolutionNote, machine)
+          : question.told ? 'This was already answered.' : 'This card is closed. Open it again to answer.');
       }
       if (question.requestId !== requestId || question.mark !== mark) return refuse(409, whyClosed(REWORDED, machine));
       const overLink = source !== null || environments.namesReplies();

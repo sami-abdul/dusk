@@ -1,7 +1,7 @@
 import { answersMark, questionsMark, toldAnswers, type CardQuestion, type T3Drafts, type T3Question, type ToldAnswer } from '@dusk/shared/t3-asks';
 import { NOT_PENDING } from './asks.js';
 import type { TriedAnswer } from './tried-answers.js';
-import { hide, type QuestionItem } from './types.js';
+import { hide } from './types.js';
 
 /**
  * The questions an agent asks with T3's own form. T3 keeps the words in one entry of the thread, and in another record
@@ -90,7 +90,7 @@ export function choicesFor(shown: readonly T3Question[], now: readonly T3Questio
 export const REQUEST_ENDS = { expired: 't3_request_expired', cancelled: 't3_request_cancelled' } as const;
 
 /** How a request ended, by the note that its card closes with. `tried`: the answer that set out from here. */
-export function howItEnded({ status, answers }: Pick<QuestionItem, 'answers'> & { status: string | null }, tried: Pick<TriedAnswer, 'answers'> | null): string {
+export function howItEnded({ status, answers }: { status?: string | null; answers?: Record<string, unknown> | null }, tried: Pick<TriedAnswer, 'answers'> | null): string {
   if (status === 'expired' || status === 'cancelled') return REQUEST_ENDS[status];
   if (!answers) return NOT_PENDING;
   return tried?.answers === answersMark(answers) ? 'answered_in_dusk' : 'answered_in_t3';

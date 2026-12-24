@@ -1033,7 +1033,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const machine = adapter?.host.name ?? source?.environmentName ?? 'This device';
       if (!adapter) throw unreachable(machine);
       try {
-        return await answerQuestion({ adapter, machine, threadId, cardThreadId: card.threadId!, question, tried: store.answers,
+        return await answerQuestion({ adapter, machine, threadId, cardThreadId: card.threadId!, question, tried: deps.store.answers,
           byReader: Boolean(card.metadata.t3RuntimeRequest), news: (event) => publish(environmentId, event) }, chosen);
       } catch (error) {
         if (error instanceof UnknownOutcome) throw error;

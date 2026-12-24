@@ -145,7 +145,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       return respond({ environmentId: id, label: name, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2 });
     }
     if (state.signedOut || req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
-    if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] });
+    if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: session.scopes });
     if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() - state.behindMs + 60_000).toISOString() });
     const url = new URL(req.url!, 'http://t3');
     const [, threadId = '', kind] = /^\/api\/orchestration\/threads\/([^/]+)\/(bounded|history)$/.exec(url.pathname) ?? [];
@@ -344,7 +344,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       rows.set(row.id, { ...row, status: 'waiting', activeRunId: `run:${row.id}:1`, pendingRuntimeRequest: pending });
       messages.set(row.id, said);
       requests.set(row.id, [pending]);
-      asked.set(row.id, [{ id: `entry-${pending.id}`, threadId: row.id, type: 'user_input_request', requestId: pending.id, questions, status: 'waiting' }]);
+      asked.set(row.id, [{ id: `item-${pending.id}`, threadId: row.id, type: 'user_input_request', requestId: pending.id, questions, status: 'waiting' }]);
     },
     /** The words of a question change, as when T3 asks again under the same ID. Nothing is sent. */
     rewords: (threadId: string, questions: object[]) => { asked.get(threadId)![0].questions = questions; },
