@@ -10,6 +10,8 @@ Open a card and you see the whole question with the conversation it comes from. 
 
 Some agents ask with a form of T3. The card then has that form, with the agent's choices and what it says about each, and one press sends all answers. It closes once T3 is done with the question and says how that ended.
 
+An agent can also ask you to sign in somewhere, or for a key or a password. The card says what for and why, with a button that names the page it opens, the code for that page, and what T3 wants to have typed. You type it in T3. The alert on your phone names what it is for and never the link or the code, and Dusk stores neither.
+
 Every other card has a field for a reply. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
 
 What you type for a card stays in its field until you send or delete it, also when you close Dusk in between. Every window of the same browser shows it. When the agent asks something newer before you send it, your words go to the new card. When the card closes for another reason, they stand in the list under **Not sent**, where you copy or delete them.
