@@ -1,7 +1,8 @@
 import { api, ApiError, replyFailure, type CardDecideResult, type CardReplyResult } from './api';
 import { cardToast } from './cardToast';
 import type { Source } from './environments-api';
-import { change, LIMIT_MS, nextOf, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, type Outgoing } from './outgoing';
+import { takeOverOldOutbox } from './old-outbox';
+import { change, LIMIT_MS, nextOf, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, unheard, type Outgoing } from './outgoing';
 import { canReach, subscribeReach } from './reach';
 import type { DashboardSnapshot, InboxCard } from './types';
 import { getRemainingDecisionItems } from './urgency';
@@ -53,7 +54,7 @@ function sayStopped(message: Outgoing, status: number): void {
 
 /** One try. The card closes with the last message that waits for its ask, because a closed card takes no more. */
 async function bring(message: Outgoing): Promise<CardReplyResult | CardDecideResult> {
-  const { id, cardId, ask, at, request, sentAnyway } = message;
+  const { id, cardId, ask, at, request, sentAnyway, knows } = message;
   const more = outgoing().some((other) => other.cardId === cardId && other.ask === ask && other.at > at);
   const each = {
     clientRequestId: id,
@@ -62,7 +63,7 @@ async function bring(message: Outgoing): Promise<CardReplyResult | CardDecideRes
     ...(sentAnyway && { confirmNotDelivered: true }),
   };
   return request.to === 'reply'
-    ? api.replyCard(cardId, request.message, { ...request.options, ...each })
+    ? api.replyCard(cardId, request.message, { ...request.options, ...each, ...(knows && { sendAnyway: knows }) })
     : api.decideCard(cardId, { ...request.options, ...each });
 }
 
@@ -74,7 +75,7 @@ async function tryNext(cardId: string, alone: boolean): Promise<void> {
   let message = nextOf(cardId);
   if (message?.since !== undefined && (alone || !underWay(message))) {
     // The window that made this try went away before an answer came.
-    message = change(message.id, (one) => ({ ...one, since: undefined, mayHaveArrived: true }));
+    message = change(message.id, unheard);
   }
   if (!message || message.since !== undefined || !onSnapshot || !canReach() || message.nextAt > Date.now()) return;
   const { id } = message;
@@ -91,8 +92,9 @@ async function tryNext(cardId: string, alone: boolean): Promise<void> {
       tries: one.tries + 1,
       nextAt: Date.now() + WAITS_MS[Math.min(one.tries, WAITS_MS.length - 1)],
       mayHaveArrived: one.mayHaveArrived || mayHaveArrived,
+      sentAnyway: one.sentAnyway && !mayHaveArrived,
       // Whoever is not let in is asked to sign in, and that says nothing of the message.
-      ...(status !== 401 && { reason: error, stopped: !repeat }),
+      ...(status !== 401 && { reason: error, stopped: !repeat, later: err instanceof ApiError ? err.laterActivity : undefined }),
     }));
     if (failed?.stopped) sayStopped(failed, status);
     return;
@@ -174,6 +176,7 @@ export function noteMachines(cards: readonly InboxCard[]): void {
 
 /** Sends as long as the page is let in, whichever of its views is open. Returns how to stop. */
 export function startSending(take: (snapshot: DashboardSnapshot) => void): () => void {
+  takeOverOldOutbox();
   onSnapshot = take;
   let could = canReach();
   const leave = [
