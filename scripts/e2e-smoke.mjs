@@ -985,9 +985,8 @@ async function main() {
         'the tabs count them by how they stand'
       );
       const row = (await text(PAYMENTS)).replace(/\s+/g, ' ');
-      for (const words of ['Needs you', 'One review waits for you.', 'Review: PAY-42 Show invoice total', 'Waits on Morgan']) {
-        check(row.includes(words), `a row says "${words}"`);
-      }
+      for (const words of ['Needs you', 'One review waits for you.', 'Review: PAY-42 Show invoice total']) check(row.includes(words), `a row says "${words}"`);
+      check(!row.includes('Waits on'), 'a row whose work goes on names nobody that it waits on');
       check(!row.includes('PAY-44'), 'its tasks stay folded until a press');
       equal(await navBadge('workstreams'), 0, 'no count on Workstreams');
 
