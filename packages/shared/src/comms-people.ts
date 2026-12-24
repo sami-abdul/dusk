@@ -328,7 +328,7 @@ export function readCommsRow(
   const account = item.linkedReply?.from ?? /^email:([^:]+@[^:]+)/.exec(item.conversationKey ?? '')?.[1] ?? null;
   const name = group?.startsWith('Slack:') ? flat(item.subject) || commsDisplayName(item.contact) : commsDisplayName(item.contact);
   const directChat = !group && !isDraft && channelGroup === 'Slack' && item.conversationKey ? item.conversationKey : null;
-  const subject = flat(item.subject.replace(/\s+·\s+\d{4}-\d{2}-\d{2}$/, '').replace(/\s+\(group\)$/, ''));
+  const subject = flat(item.subject).replace(/ · \d{4}-\d{2}-\d{2}$/, '').replace(/ \(group\)$/, '');
   // A mail whose sender could not be read is filed under the title of its log, which names nobody.
   const isMail = item.conversationKey?.startsWith('email:');
   const sender = isMail ? mailSender(item.conversationKey!) : null;

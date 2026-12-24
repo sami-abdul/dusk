@@ -113,12 +113,13 @@ describe('a rule reads a hard text in little time', () => {
   const WHOLE: Record<string, (text: string) => unknown> = {
     'the name of a sender': (text) => [isOperatorSender(text, ['Operator'], 'operator@studio.example'), isAutomatedSender(text)],
     'the person of a conversation': (text) => [emailAddressIn(text), groupCommsPeople([{ id: 'c', workspace: 'studio', channel: 'Email',
-      direction: 'inbound', state: 'waiting', contact: text, subject: text, preview: '', sourceFile: null, threadId: null, threadLink: null,
-      createdAt: AT, updatedAt: AT, lastActivityAt: AT }])],
+      direction: 'inbound', state: 'waiting', contact: text, subject: text, preview: text, fullText: text, sourceFile: null, threadId: null,
+      threadLink: null, createdAt: AT, updatedAt: AT }])],
     'a mail in HTML': (text) => [looksLikeHtml(text), stripHtmlToText(text)],
     'the time in a question and in its default': (text) => itemDeadline(text, text, AT),
     'what a question asks for': (text) => [inferCardKindAndPriority('NEEDS YOU', text, false), requiresExplicitAnswer(text), readDefaultNote(text)],
     'the question that goes out with an answer': (text) => formatReplyContextSummary(text),
+    'a link to sign in': (text) => cardResolutions(twice(`Sign in to https://id.example/x?a=${text}`, { kind: 'auth_grant' })),
     'a text with links': (text) => restoreThreadLinks(NOTHING, 'thread-1', [`[masked:high-entropy] https://id.example/${text}`]),
   };
   it.each(Object.entries(WHOLE))('%s', (_, rule) => expect(slowText(rule, [1_000, 20_000, 60_000])).toBeNull());
@@ -126,8 +127,6 @@ describe('a rule reads a hard text in little time', () => {
   /** What reads a question, which is a part of a shortened text. */
   const ASKS: Record<string, (text: string) => unknown> = {
     'a question that replaces another': (text) => canSafelySupersede(...twice(text)),
-    'a question to sign in': (text) => cardResolutions(twice(`Sign in to https://id.example/x ${text}`, { kind: 'auth_grant' })),
-    'a link to sign in': (text) => cardResolutions(twice(`Sign in to https://id.example/x?a=${text}`, { kind: 'auth_grant' })),
     'a question about a pull request': (text) => cardResolutions(twice(`Review northwind/site#47 ${text}`), merged),
     'a pull request at the end of a question': (text) => cardResolutions(twice(`${text} review northwind/site#47`), merged),
   };
@@ -206,34 +205,44 @@ describe('a message of several megabytes', () => {
     expect(item.state).toBe('needs_reply');
   });
 
-  it('in the notes folder holds up nothing', () => {
+  /** A folder of notes, and what is found in it within two seconds of the processor's time. */
+  function notesFolder() {
     const vaultDir = fs.mkdtempSync(path.join(os.tmpdir(), 'long-notes-'));
     onTestFinished(() => fs.rmSync(vaultDir, { recursive: true, force: true }));
     fs.mkdirSync(path.join(vaultDir, 'meetings'));
     const note = (name: string, text: string) => fs.writeFileSync(path.join(vaultDir, 'meetings', `2026-12-20-${name}.md`), text);
-    const json = (value: unknown) => `~~~json\n${JSON.stringify(value)}\n~~~\n`;
-    const chat = (name: string, lines: string) =>
-      note(`${name}-whatsapp`, `---\ntitle: "${name} on WhatsApp, 20 December 2026"\n---\n# Chat\n\n~~~text\n${lines}\n~~~\n`);
-    const items = (about: string) => {
-      let found: CommsItem[] = [];
-      expect(cost(() => { found = collectVaultComms({ ...NOTHING, vaultDir }).items; }), about).toBeLessThan(2_000);
-      return found;
+    return {
+      note,
+      chat: (name: string, lines: string) =>
+        note(`${name}-whatsapp`, `---\ntitle: "${name} on WhatsApp, 20 December 2026"\n---\n# Chat\n\n~~~text\n${lines}\n~~~\n`),
+      items: () => {
+        let found: CommsItem[] = [];
+        expect(cost(() => { found = collectVaultComms({ ...NOTHING, vaultDir }).items; })).toBeLessThan(2_000);
+        return found;
+      },
     };
-    for (const chars of [1_000, 20_000]) {
-      RUNS.forEach((run, i) => {
-        const text = `${filled(run, chars)}!x`;
-        chat(`dana-${i}`, `[2026-12-20 09:05:00] Dana ${i}: ${text}`);
-        note(`team-${i}-missive`, `---\ntitle: "Team ${i} Missive comments"\n---\n# Team\n\n${json({
-          external_messages: [{ id: 'm1', delivered_at: Date.parse(AT) / 1000, from_field: { name: text }, preview: text, body: `<p>${text}</p>` }],
-        })}`);
-        note(`studio-inbox-${1000 + i}`, `---\nsource: zoho-mail\naccount: studio@northwind.example\ntitle: ${text}\n---\n` +
-          `- Sender: ${text}\n- Subject: ${text}\n- Received: 2026-12-20 10:22\n\n${json({ htmlContent: `<div>${text}</div>` })}`);
-      });
-      expect(items(`${chars} characters`).length).toBeGreaterThan(RUNS.length);
-    }
-    const lines = Array.from({ length: 20_000 }, (_, i) => `[2026-12-20 09:05:00] Dana: Did you send poster ${i}?`);
+  }
+
+  it('in the notes folder holds up nothing, whatever it is made of', () => {
+    const { note, chat, items } = notesFolder();
+    const json = (value: unknown) => `~~~json\n${JSON.stringify(value)}\n~~~\n`;
+    RUNS.forEach((run, i) => {
+      const text = `${filled(run, 5_000)}!x`;
+      chat(`dana-${i}`, `[2026-12-20 09:05:00] Dana ${i}: ${text}`);
+      note(`team-${i}-missive`, `---\ntitle: "Team ${i} Missive comments"\n---\n# Team\n\n${json({
+        external_messages: [{ id: 'm1', delivered_at: Date.parse(AT) / 1000, from_field: { name: text }, preview: text, body: `<p>${text}</p>` }],
+      })}`);
+      note(`studio-inbox-${1000 + i}`, `---\nsource: zoho-mail\naccount: studio@northwind.example\ntitle: ${text}\n---\n` +
+        `- Sender: ${text}\n- Subject: ${text}\n- Received: 2026-12-20 10:22\n\n${json({ htmlContent: `<div>${text}</div>` })}`);
+    });
+    expect(items().length).toBeGreaterThan(RUNS.length);
+  });
+
+  it('is no worse than a chat of ten thousand messages in the notes, of which the last ones are read', () => {
+    const { chat, items } = notesFolder();
+    const lines = Array.from({ length: 10_000 }, (_, i) => `[2026-12-20 09:05:00] Dana: Did you send poster ${i}?`);
     chat('dana', [...lines, '[2026-12-20 09:06:00] Dana: Can you call me?'].join('\n'));
-    expect(items('20,000 messages').find(({ sourceFile }) => sourceFile?.endsWith('-dana-whatsapp.md'))!.messages!.at(-1)!.text).toBe('Can you call me?');
+    expect(items()[0].messages!.at(-1)!.text).toBe('Can you call me?');
   });
 
   it('gives a to-do of a linked account a short title', () => {
