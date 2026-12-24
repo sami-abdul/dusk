@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import type { CardStateSnapshot } from '@/lib/api';
-import { moveCards, noticesWithRoom, openCardsWith, prioritizeCard, sayAnswered, takeBackLast, takesBackNext } from '@/lib/card-moves';
+import { moveCards, noticesWithRoom, openCardsWith, prioritizeCard, sayAnswered, sayMoved, takeBackLast, takesBackNext } from '@/lib/card-moves';
 import { extractCardToastData } from '@/lib/cardToast';
 import { change, send, take } from '@/lib/outgoing';
 import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule } from '@/lib/types';
@@ -537,6 +537,48 @@ describe('a card that the words of the person closed', () => {
     expect(notices()).toEqual(['Your answers closed 2 cards | Undo']);
     await pressZ();
     expect([dusk.card('a').status, dusk.card('b').status]).toEqual(['open', 'open']);
+  });
+});
+
+describe('a card that moved because the words on it asked for that', () => {
+  const MONDAY = new Date(2026, 11, 28, 9, 0).toISOString();
+  const LEFT = 'The tasks stay as they are in Linear.';
+  const back = (to: CardStatus, until: string | null = null): CardStateSnapshot => ({
+    id: 'a', status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null, expectedStatus: to, expectedSnoozedUntil: until, expectedResolutionNote: 'asked',
+  });
+  const page = () => ({ cards: [card('a')], workspaces: [], rules: [] }) as unknown as DashboardSnapshot;
+
+  it('is told like one that a press moved, with what became of the rest, and Undo brings it back', async () => {
+    const dusk = serve(card('a', { status: 'snoozed', snoozedUntil: MONDAY, resolutionNote: 'asked' }));
+    sayMoved(card('a'), { back: back('snoozed', MONDAY), priority: null }, page(), show, LEFT);
+    expect(notices()).toEqual([`Snoozed until Monday at 09:00 | Pick a colour for a | ${LEFT} | Undo`]);
+    await press();
+    expect(dusk.card('a')).toMatchObject({ status: 'open', snoozedUntil: null });
+    expect(notices()).toEqual(['Back in Open | Pick a colour for a']);
+  });
+
+  it('comes back with the key Z too, and offers what a hidden card offers', async () => {
+    const dusk = serve(card('a', { status: 'hidden', resolutionNote: 'asked' }));
+    sayMoved(card('a'), { back: back('hidden'), priority: null }, page(), show);
+    expect(notices()).toEqual(['Hidden | Pick a colour for a | Always hide this thread | Undo']);
+    await pressZ();
+    expect(dusk.card('a').status).toBe('open');
+  });
+
+  it('has its new priority in the same notice, and none to take back when that was all', () => {
+    serve(card('a'));
+    sayMoved(card('a'), { back: back('snoozed', MONDAY), priority: 'high' }, page(), show, LEFT);
+    sayMoved(card('a'), { back: null, priority: 'low' }, page(), show, 'An agent works on the rest.');
+    expect(notices()).toEqual([
+      'Priority is now low | Pick a colour for a | An agent works on the rest.',
+      `Snoozed until Monday at 09:00 | Pick a colour for a | Priority is now high. ${LEFT} | Undo`,
+    ]);
+  });
+
+  it('says so when nothing moved, because it had changed or the time was over', () => {
+    serve(card('a'));
+    sayMoved(card('a'), { back: null, priority: null }, page(), show, LEFT);
+    expect(notices()).toEqual(['This card stays here | Pick a colour for a | It has changed since, or the time you named is over.']);
   });
 });
 
