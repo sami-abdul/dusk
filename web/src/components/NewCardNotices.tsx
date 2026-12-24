@@ -9,6 +9,7 @@ import { usePageAlerts } from '@/hooks/usePageAlerts';
 import { chosenAlerts } from '@/lib/alert-choice';
 import { onSoundAllowed, playSound, soundAllowed } from '@/lib/alert-sound';
 import { cardHeadline, cardSource } from '@/lib/card-kinds';
+import { agentState, linkedCard } from '@/lib/card-request';
 import { cardToastRef } from '@/lib/cardToast';
 import { groupNamer } from '@/lib/groups';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -26,6 +27,9 @@ const PRESS_MS = 500;
 /** On a computer the notices of the page stand in the sidebar, and these have a place and a queue of their own. */
 const topRight = createToaster<ReactNode>();
 
+/** What asks on a card: the agent that it went to, or else the card itself. */
+const asking = (card: InboxCard) => card.request?.ask ?? card;
+
 const nameOf = (card: InboxCard) => cardToastRef(card).cardTitle ?? cardSource(card);
 
 /**
@@ -41,7 +45,7 @@ export function newCardWords(
     const [areNew, areOfTheDay] = [!cards.some(ofTheDay), cards.every(ofTheDay)];
     const parts = [...new Set(cards.map(areOfTheDay ? nameOf : cardSource))];
     const more = parts.length - 3;
-    const when = areOfTheDay ? neededTogether(cards) : '';
+    const when = areOfTheDay ? neededTogether(cards.map(asking)) : '';
     return {
       title: `${cards.length} ${beside && when === 'today' ? 'more ' : ''}${areNew ? 'new ' : ''}cards need you${when && ` ${when}`}`,
       from: more > 0 ? `${parts.slice(0, 3).join(', ')} and ${more} more` : parts.join(', '),
@@ -50,13 +54,17 @@ export function newCardWords(
   const source = cardSource(card);
   const title = nameOf(card);
   // Where the thread names the card, its headline is only a state, such as "Run failed".
-  const from = [ofTheDay(card) && neededWords(card), title === source ? cardHeadline(card) : source, groupOf(card)];
+  const from = [
+    ofTheDay(card) && neededWords(asking(card)),
+    (card.request && agentState(card.request)?.words) ?? (title === source ? cardHeadline(card) : source),
+    groupOf(card),
+  ];
   return { title, from: from.filter((words) => words && words !== title).join(' · ') };
 }
 
 /** For when a card is needed, as a text that changes once the card is moved. */
 function dueOf(card: InboxCard): string {
-  const { item } = whenCardNeeded(card);
+  const { item } = whenCardNeeded(asking(card));
   return `${item?.day.iso} ${item?.atMs}`;
 }
 
@@ -87,21 +95,28 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
 
   const update = () => {
     const cards: InboxCard[] = [];
-    const open = snapshot?.cards.find(({ id }) => id === openCardId);
+    const ofTheDay = new Set<InboxCard>();
+    const onPage = snapshot?.cards ?? [];
+    const open = onPage.find(({ id }) => id === openCardId);
     // A strip in the open card leads to a newer one of its thread.
-    const inStrip = open && newerInThread(snapshot?.cards ?? [], open)?.id;
+    const inStrip = open && newerInThread(onPage, open)?.id;
     for (const [id, news] of fresh.current) {
-      const card = snapshot?.cards.find((one) => one.id === id && one.status === 'open');
-      const ask = `${card?.askCreatedAt} ${news.day ?? ''}`;
-      if (card && (id === openCardId || id === inStrip)) told.current.set(id, ask);
-      if (card && told.current.get(id) !== ask && (!news.day || (news.due ??= dueOf(card)) === dueOf(card))) {
-        news.ask = ask;
-        cards.push(card);
-        // What it asks now can be on its way to the page.
-      } else if (news.ask || Date.now() - news.at > COMES_WITHIN_MS) fresh.current.delete(id);
+      const card = linkedCard(onPage, id);
+      if (card?.status === 'open') {
+        const ask = `${asking(card).askCreatedAt} ${news.day ?? ''}`;
+        if (card.id === openCardId || card.id === inStrip) told.current.set(id, ask);
+        if (told.current.get(id) !== ask && (!news.day || (news.due ??= dueOf(card)) === dueOf(card))) {
+          news.ask = ask;
+          if (news.day) ofTheDay.add(card);
+          if (!cards.includes(card)) cards.push(card);
+          continue;
+        }
+      }
+      // What it asks now can be on its way to the page.
+      if (news.ask || Date.now() - news.at > COMES_WITHIN_MS) fresh.current.delete(id);
     }
     const words = snapshot && cards.length > 0 && !covered ? newCardWords(cards, groupNamer(snapshot),
-      ({ id }) => Boolean(fresh.current.get(id)?.day), open?.status === 'open' && isNeededTodayOrOverdue(open)) : null;
+      (card) => ofTheDay.has(card), open?.status === 'open' && isNeededTodayOrOverdue(open)) : null;
     const next = words ? JSON.stringify([words, cards[0].id]) : '';
     if (next !== said.current) {
       said.current = next;
@@ -143,7 +158,7 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
   const latest = useRef(update);
   latest.current = update;
 
-  usePageAlerts({ openCardId, covered }, (cardIds, days) => {
+  usePageAlerts({ shows: (id) => linkedCard(snapshot?.cards ?? [], id)?.id === openCardId, covered }, (cardIds, days) => {
     for (const id of cardIds) fresh.current.set(id, { at: Date.now(), day: days[id] });
     latest.current();
   }, () => {

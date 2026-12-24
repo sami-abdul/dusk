@@ -31,6 +31,16 @@ it('gathers for a group what waits in its workstreams and in none of them, and n
   expect(ids(waitingIn({ id: 'harbor' }, streams, cards))).toEqual(['site-1']);
 });
 
+it('takes the card of due tasks for the question of the agent that works on them, as it stands in there', () => {
+  const its = question('question', 'Which of the two?', { groupId: 'north' });
+  const cards = [question('tasks', 'Two tasks are late', { kind: 'tracker_triage', groupId: null, request: {
+    words: 'Close them', askedAt: ago(5), press: 'press', messageId: 'message', machine: 'Laptop', project: 'website', state: 'asks', ask: its,
+  } })];
+  expect(ids(waitingOf(['question'], cards))).toEqual(['tasks']);
+  expect(ids(waitingIn({ id: 'north' }, [row('shop', 'north', { askCards: ['question'] })], cards))).toEqual(['tasks']);
+  expect(waitingIn({ id: 'north' }, [row('shop', 'north')], cards)).toEqual([]);
+});
+
 it('stands in the order of Needs you, with the newest question of a thread first and its older ones right after', () => {
   const cards = [
     question('old', 'Asked first', { threadId: 'one', askCreatedAt: ago(9), priority: 'high', score: 80 }),

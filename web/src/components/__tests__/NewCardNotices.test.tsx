@@ -142,6 +142,21 @@ describe('a new card while the page is open', () => {
     expect(opened).toHaveBeenCalledExactlyOnceWith('a');
   });
 
+  it('is the card of the tasks when the agent at work on them asks', async () => {
+    const request = { words: 'Close the first', askedAt: '', press: 'p', messageId: 'm', machine: 'Studio', project: 'Website', state: 'asks', ask: card('ask') } as const;
+    cards = [card('tasks', { kind: 'tracker_triage', title: '3 tracker items due', summary: '3 tracker items due', request })];
+    await open();
+    await comes('ask');
+    expect(seen()).toEqual([['3 tracker items due', 'The agent asks you · Northwind', 'Open']]);
+    queues.own.shown[0].action.onAction();
+    expect(opened).toHaveBeenCalledExactlyOnceWith('tasks');
+    // On the screen it needs neither a notice nor a sound.
+    chooseAlerts('sound');
+    await turn({ openCardId: 'tasks' });
+    await comes('ask');
+    expect([seen(), answers.at(-1)?.sound]).toEqual([[], 'off']);
+  });
+
   it('is one notice with the others that come with it or soon after, and says how many there are', async () => {
     cards[1] = card('b', { threadTitle: 'Invoices' });
     await open();
@@ -282,6 +297,15 @@ describe('a card whose day has come while the page is open', () => {
     expect(seen()).toEqual([]);
     await dayComes({ b: TUESDAY });
     expect(seen()).toEqual([['Pick b', 'Needed today, 20:00 · Print shop · Northwind', 'Open']]);
+  });
+
+  it('is the card that the asking agent works on, with the time of what the agent asks', async () => {
+    const ask = card('ask', neededOn(TUESDAY, new Date(2026, 11, 29, 20).toISOString()));
+    const request = { words: 'Close the first', askedAt: '', press: 'p', messageId: 'm', machine: 'Studio', project: 'Website', state: 'asks', ask } as const;
+    cards = [card('tasks', { kind: 'tracker_triage', title: '3 tracker items due', summary: '3 tracker items due', request, ...neededOn('2026-12-28') })];
+    await open();
+    await dayComes({ ask: TUESDAY });
+    expect(seen()).toEqual([['3 tracker items due', 'Needed today, 20:00 · The agent asks you · Northwind', 'Open']]);
   });
 
   it('says on the evening before what has to be done early the next day, and only counts it with one for today', async () => {
