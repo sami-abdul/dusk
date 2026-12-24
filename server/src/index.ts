@@ -5395,8 +5395,11 @@ export async function createApp(opts?: {
     onDisconnected: (connectorId) => {
       void sync.accountChanged(connectorId);
       if (inWorkstreams(connectorId)) refreshWorkstreams(connectorId);
+      sync.announce();
     },
     onConnected: (connectorId) => {
+      // An Inbox that said that nothing is connected says so no more, before the first read is in.
+      sync.announce();
       if (!readsAtOnce) return;
       void sync.accountChanged(connectorId);
       // The account may take over from another one, whose rows must not stay in open windows.
@@ -5473,6 +5476,11 @@ export async function createApp(opts?: {
     signIns, address: ownAddress, apiToken: config.apiToken, withoutSignIn, refuse, push, store, onboarding, pages, tools: connectorRuntime, sync,
   });
   sync.toolReads = toolReads;
+  sync.unconnected = () => {
+    if (whatsapp.connected || connectorRuntime.setup.anyConnected()) return null;
+    const t3 = t3InstallState(config);
+    return t3 === 'ready' ? null : t3;
+  };
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {
     ...opts?.linkedAccounts, openMessages: () => store.listComms(), now: opts?.connectors?.now,

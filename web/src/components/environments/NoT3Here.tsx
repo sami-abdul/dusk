@@ -1,5 +1,6 @@
-import { ExternalLink, Monitor } from 'lucide-react';
-import { T3_DOWNLOAD, type T3InstallState } from '@dusk/shared';
+import { Monitor } from 'lucide-react';
+import type { T3InstallState } from '@dusk/shared';
+import { GetT3Button } from '@/components/GetT3Button';
 import { Button } from '@/components/ui/button';
 
 /**
@@ -20,11 +21,7 @@ export function NoT3Here({ name, t3, onPair }: {
         {unopened ? `T3 Code is on ${name ?? 'this computer'}, but it has not been opened yet. Open it once, and it shows up here by itself.`
           : `T3 Code is not on ${name ?? 'this computer'}. Get it and open it once, and it shows up here by itself.`}
       </p>
-      {!unopened && (
-        <Button asChild size="compact" variant={onPair ? 'primary' : 'secondary'} trailingIcon={ExternalLink} data-env-get>
-          <a href={T3_DOWNLOAD} target="_blank" rel="noopener noreferrer">Get T3 Code</a>
-        </Button>
-      )}
+      {!unopened && <GetT3Button size="compact" variant={onPair ? 'primary' : 'secondary'} />}
       {onPair && (
         <Button type="button" size="compact" variant="secondary" leadingIcon={Monitor} data-env-elsewhere onClick={onPair}>
           My T3 is on another computer

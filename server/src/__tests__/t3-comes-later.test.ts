@@ -44,18 +44,25 @@ async function withoutT3() {
   const laptop = await standInT3('laptop', cleanup);
   laptop.state.label = 'Laptop';
   laptop.state.plans = [codex] as unknown as typeof laptop.state.plans;
-  const { app, store, environments } = await createApp({ dbPath: path.join(root, 'inbox.sqlite'), disableTimer: true,
-    uploadsDir: path.join(root, 'uploads'), configOverride: { apiToken: null, t3HistoryBin: path.join(root, 'no-reader') } });
+  const { app, store, environments, sync } = await createApp({ dbPath: path.join(root, 'inbox.sqlite'), disableTimer: true,
+    uploadsDir: path.join(root, 'uploads'), configOverride: {
+      apiToken: null, t3HistoryBin: path.join(root, 'no-reader'), linearEnvFile: path.join(root, 'linear.env'), planeEnvFile: path.join(root, 'plane.env'),
+    },
+    connectors: { probeTransport: { probe: async () => ({ status: 200, ok: true, body: '{"data":{"viewer":{"email":"dana@example.test"}}}' }) } },
+    whatsapp: {
+      platform: 'darwin', macos: { fullDiskAccess: async () => ({ program: 'Terminal', known: true }) } as never,
+      paths: { dbPath: path.join(root, 'chats.sqlite'), settingsPath: path.join(root, 'settings.plist'), appPaths: [root] },
+    } });
   cleanup.push(() => app.close());
   const get = async <T,>(url: string) => (await app.inject({ method: 'GET', url })).json() as T;
   const map = () => get<SetupMap>('/api/environments/setup-map');
   const snapshot = () => get<DashboardSnapshot>('/api/snapshot');
-  const press = (id: string) => app.inject({ method: 'POST', url: '/api/environments/connect', payload: { environmentIds: [id] } });
+  const post = (url: string, payload: Record<string, unknown> = {}) => app.inject({ method: 'POST', url, payload });
+  const press = (id: string) => post('/api/environments/connect', { environmentIds: [id] });
   /** The person leaves setup: at its end, or with Skip. */
   const leave = async (how: { skipped?: true } = {}) => {
     const { state } = await get<{ state: { version: number } }>('/api/onboarding/state');
-    const res = await app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: state.version, ...how } });
-    expect(res.statusCode).toBe(200);
+    expect((await post('/api/onboarding/complete', { expectedVersion: state.version, ...how })).statusCode).toBe(200);
   };
   const install = () => {
     mkdirSync(path.join(home, 'bin'), { recursive: true });
@@ -68,7 +75,7 @@ async function withoutT3() {
   };
   const t3 = async () => (await snapshot()).t3!;
   const asked = () => store.listCards('open').filter((card) => card.source === 'health').map((card) => card.title);
-  return { laptop, map, press, install, open, leave, snapshot, t3, asked, check: environments.checkLocal };
+  return { laptop, map, post, press, install, open, leave, snapshot, t3, asked, check: environments.checkLocal, sync };
 }
 
 describe('A T3 that comes after this app', () => {
@@ -125,6 +132,31 @@ describe('A T3 that comes after this app', () => {
     await d.check();
     await vi.waitFor(async () => expect(await d.t3()).toMatchObject({ state: 'connected', machines: [{ name: 'Laptop', thisDevice: true }] }), PATIENT);
     await vi.waitFor(() => expect(d.asked()).toEqual(['Pick a plan for tidying']), PATIENT);
+  });
+
+  it('leaves the Inbox with nothing to come in until a tool is connected, and every open page hears of each change at once', async () => {
+    const d = await withoutT3();
+    await d.leave();
+    const unconnected = async () => (await d.snapshot()).unconnected;
+    expect(await unconnected()).toBe('not_installed');
+    d.install();
+    expect(await unconnected()).toBe('not_opened');
+
+    /** What an open page, which looks only when it is told to, shows once the press is answered. */
+    const after = async (url: string, payload?: Record<string, unknown>) => {
+      const seen: string[] = [];
+      const stop = d.sync.subscribe(() => seen.push(d.sync.buildSnapshot().unconnected ?? 'something'));
+      expect((await d.post(url, payload)).statusCode).toBe(200);
+      stop();
+      return seen.at(-1);
+    };
+    expect(await after('/api/connectors/linear/connect', { method: 'api_key', values: { apiKey: 'made-up' } })).toBe('something');
+    expect(await after('/api/connectors/linear/revoke')).toBe('not_opened');
+    expect(await after('/api/whatsapp/connect')).toBe('something');
+    expect(await after('/api/whatsapp/disconnect')).toBe('not_opened');
+
+    d.open();
+    expect(await unconnected()).toBeUndefined();
   });
 
   it('is missed once it has not let this app in for a minute, and at once by somebody who left setup early', async () => {
