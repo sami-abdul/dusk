@@ -66,6 +66,96 @@ const ZONE_HOURS: Record<string, number> = {
 const ZONE_PLACES: Record<string, string> = {
   ET: 'America/New_York', CT: 'America/Chicago', MT: 'America/Denver', PT: 'America/Los_Angeles',
 };
+const normalizePlace = (place: string) => place.normalize('NFD').replace(/\p{Mn}/gu, '');
+
+/** Places taken from the runtime's time zones: "Istanbul" -> ["Europe/Istanbul"], "New York" -> ["America/New_York"]. */
+export function placeZonesFrom(timeZones: readonly string[]): Map<string, string[]> {
+  const byPlace = new Map<string, string[]>();
+  for (const zone of timeZones) {
+    if (!zone.includes('/') || zone.startsWith('Etc/')) continue;
+    const place = normalizePlace(zone.split('/').at(-1)!.replace(/_/g, ' '));
+    if (!/^[A-Z]/.test(place)) continue;
+    const list = byPlace.get(place);
+    if (list) list.push(zone);
+    else byPlace.set(place, [zone]);
+  }
+  return byPlace;
+}
+
+const PLACE_ZONES = placeZonesFrom(typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : []);
+
+/** Offset of a named place at `at`, or null when unknown or shared by zones with different offsets at that moment. */
+export function placeZoneOffsetMs(
+  place: string,
+  at: number,
+  zones: ReadonlyMap<string, readonly string[]> = PLACE_ZONES,
+  offsetOf: (zone: string, date: Date) => number = timeZoneOffsetMinutes,
+): number | null {
+  const candidates = zones.get(normalizePlace(place));
+  if (!candidates?.length) return null;
+  let shared: number | null = null;
+  const date = new Date(at);
+  for (const zone of candidates) {
+    let minutes: number;
+    try {
+      minutes = offsetOf(zone, date);
+    } catch {
+      return null;
+    }
+    if (shared === null) shared = minutes;
+    else if (shared !== minutes) return null;
+  }
+  return shared === null ? null : shared * 60_000;
+}
+
+/** Maximum characters peeked after a clock to check for a place zone and its boundary. */
+const PLACE_PEEK = 120;
+const PLACE_LEAD = /^[*_`]{0,20}(?:[ \t]{1,20}[*_`(\[]{0,20}|[(\[][*_`]{0,20})/;
+const PLACE_WORDS = /^(\p{Lu}\p{L}*(?:-\p{L}+)*)(?:[ \t]+(\p{L}+(?:-\p{L}+)*))?(?:[ \t]+(\p{L}+(?:-\p{L}+)*))?/u;
+const PLACE_TIME = /^[*_`]{0,20}[ \t]+time\b/i;
+const PLACE_DAY = new RegExp(
+  String.raw`^(?:[Oo]n[ \t]+)?(?:\d{4}-\d{2}-\d{2}|\d{1,2}[ \t]+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b|(?:[Tt]oday|[Tt]omorrow|(?:[Ss]un|[Mm]on|[Tt]ues|[Ww]ednes|[Tt]hurs|[Ff]ri|[Ss]atur)day|Sun|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat)\b)`
+);
+const PLACE_PUNCT = /^(?:[.,;:?!)\]\r\n]|[ \t]*[(\[]|["\u201d\u00bb](?:$|[\s.,;:?!)\]]))/;
+
+/** Reads a capitalized runtime place name right after a clock when cleanly bounded, in O(1). */
+function readPlaceZone(text: string, from: number): { consumed: number; zone: string } | null {
+  const head = text.slice(from, from + PLACE_PEEK);
+  const atEnd = from + PLACE_PEEK >= text.length;
+  const lead = PLACE_LEAD.exec(head);
+  if (!lead) return null;
+  const start = lead[0].length;
+  const rest = head.slice(start);
+  const words = PLACE_WORDS.exec(rest);
+  if (!words) return null;
+  const parts = [words[1], words[2], words[3]].filter((word): word is string => word !== undefined);
+  for (let count = parts.length; count >= 1; count--) {
+    let end = words[1].length;
+    for (let i = 1; i < count; i++) {
+      end = rest.indexOf(parts[i], end) + parts[i].length;
+    }
+    const candidate = parts.slice(0, count).join(' ');
+    if (!PLACE_ZONES.has(normalizePlace(candidate))) continue;
+    const tail = rest.slice(end);
+    const withTime = PLACE_TIME.exec(tail);
+    if (withTime && (atEnd || withTime[0].length < tail.length)) {
+      return { consumed: start + end + withTime[0].length, zone: `${candidate} time` };
+    }
+    const afterMarks = tail.replace(/^[*_`]{0,20}/, '');
+    const punct = afterMarks === '' ? atEnd : PLACE_PUNCT.exec(afterMarks);
+    if (punct && (punct === true || atEnd || punct[0].length < afterMarks.length || !/["\u201d\u00bb]$/.test(punct[0]))) {
+      return { consumed: start + end, zone: candidate };
+    }
+    if (/^[ \t]+/.test(afterMarks)) {
+      const afterSpace = afterMarks.replace(/^[ \t]+/, '');
+      const day = PLACE_DAY.exec(afterSpace);
+      if (day && (atEnd || day[0].length < afterSpace.length)) {
+        return { consumed: start + end, zone: candidate };
+      }
+    }
+  }
+  return null;
+}
 /** Where a short name of the first list means the person's own zone. */
 const OWN_NAMES: Record<string, RegExp> = {
   BST: /^Asia\/Dhaka$/, CST: /^(?:Asia\/(?:Shanghai|Taipei|Macau)|America\/Havana)$/,
@@ -106,9 +196,9 @@ const MAX_TIMES = 40;
 const NEAR_CHARS = 400;
 const wordsBefore = (text: string, index: number) => text.slice(Math.max(0, index - NEAR_CHARS), index);
 /** "5:00 p.m. ET" is one time. A dot that ends a sentence there stays. */
-const DOTTED = new RegExp(
-  String.raw`(?<=\d\s?)([AaPp])\.([Mm])\b(?:\.(?=\S|\s+(?:[a-z\d(\u2013\u2014-]|[*_\x60]*(?:${ZONE}|${DAY_TOKEN.source})\b)))?`,
-  'g'
+const DOTTED = /(?<=\d\s?)([AaPp])\.([Mm])\b(\.)?/g;
+const DOTTED_CONTINUES = new RegExp(
+  String.raw`^(?:\S|\s+(?:[a-z\d(\u2013\u2014-]|[*_\x60]*(?:${ZONE}|${DAY_TOKEN.source})\b))`
 );
 /** "2026-12-26 18:00-05:00" ends with a zone, "2026-12-26 09:00-11:00" with the end of a span. */
 const DATED_ZONE = /(\d{4}-\d\d-\d\d\s+(\d\d:\d\d))-(?=(\d\d:\d\d)\b)/g;
@@ -270,13 +360,49 @@ function isSpan(before: string, start: RegExpMatchArray, joint: string, end: Reg
   return !/\s[-\u2013\u2014]\s|and|or/i.test(joint) || /\bbetween\s+[*_`]*$/i.test(before) || !SUBJECT.test(after);
 }
 
+/** Finds clock tokens in `text`, extending bare clocks with a following runtime place zone in O(1) each. */
+function matchClocks(text: string, limit = Infinity): RegExpExecArray[] {
+  const out: RegExpExecArray[] = [];
+  CLOCK_TOKEN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while (out.length < limit && (match = CLOCK_TOKEN.exec(text)) !== null) {
+    if (!match[7]) {
+      const end = match.index + match[0].length;
+      const place = readPlaceZone(text, end);
+      if (place) {
+        match[0] += text.slice(end, end + place.consumed);
+        match[7] = place.zone;
+        CLOCK_TOKEN.lastIndex = end + place.consumed;
+      }
+    }
+    out.push(match);
+  }
+  return out;
+}
+
+function stripClocks(text: string): string {
+  const clocks = matchClocks(text);
+  if (!clocks.length) return text;
+  let out = '';
+  let done = 0;
+  for (const clock of clocks) {
+    out += text.slice(done, clock.index) + ' ';
+    done = clock.index + clock[0].length;
+  }
+  return out + text.slice(done);
+}
+
 /**
  * A line with each time in one form, before anything reads it or cuts it into parts: "5 p.m. (ET)" as
  * "5 pm ET", and a span with all that its start and its end share after it, "1 to 3 pm ET" as "1 pm-3 pm ET".
  */
 function plainLine(raw: string): string {
   const text = raw
-    .replace(DOTTED, '$1$2')
+    .replace(DOTTED, (whole, a: string, m: string, dot: string | undefined, at: number, line: string) => {
+      if (!dot) return `${a}${m}`;
+      const after = line.slice(at + whole.length, at + whole.length + PLACE_PEEK);
+      return DOTTED_CONTINUES.test(after) || readPlaceZone(line, at + whole.length) !== null ? `${a}${m}` : `${a}${m}.`;
+    })
     .replace(DATED_ZONE, (dated, start, clock, other) => (other > clock ? dated : `${start} -`))
     .replace(NO_HALF, (start, hour, minute, joint, endHour, endMinute, half, at, line) => {
       if (hour < 1 || hour > 12 || (!minute && joint.length > 1 && !HOUR_NEXT.test(wordsBefore(line, at)))) return start;
@@ -286,7 +412,7 @@ function plainLine(raw: string): string {
       const later = (hour % 12) * 60 + Number(minute ?? 0) > (endHour % 12) * 60 + Number(endMinute ?? 0);
       return `${start} ${!later ? half : /a/i.test(half) ? 'pm' : 'am'}`;
     });
-  const clocks = [...text.matchAll(CLOCK_TOKEN)];
+  const clocks = matchClocks(text);
   let plain = '';
   let done = 0;
   for (let index = 0; index < clocks.length; index++) {
@@ -313,7 +439,7 @@ function plainLine(raw: string): string {
 const plainTimes = (raw: string) => (HAS_CLOCK.test(raw) ? raw.replace(/[^\r\n]+/g, plainLine) : raw);
 
 const isTimeOnly = (text: string) =>
-  !/[\p{L}\p{N}]/u.test(text.replace(CLOCK_TOKEN, ' ').replace(DAY_TOKEN, ' ').replace(TIME_WORDS, ' '));
+  !/[\p{L}\p{N}]/u.test(stripClocks(text).replace(DAY_TOKEN, ' ').replace(TIME_WORDS, ' '));
 
 /** A quoted text is something to write or say, so a time in it is not the agent's own. A quoted time is. */
 const withoutQuotes = (text: string) => text.replace(QUOTED, (quoted) => (isTimeOnly(quoted) ? quoted : ' '));
@@ -386,7 +512,7 @@ function readDeadline(plain: string, line: Line): DeadlineReading | null {
       if (/^[a-z]{3,5}$/i.test(word) && word.toLowerCase() !== 'today') return /^[A-Z]/.test(word);
       return !/^\d+\s+[a-z]/.test(word);
     }).slice(0, MAX_TIMES);
-    for (const clock of [...sentence.matchAll(CLOCK_TOKEN)].slice(0, MAX_TIMES)) {
+    for (const clock of matchClocks(sentence, MAX_TIMES)) {
       // "From 09:00 to 11:00" says when something happens, "from 09:00" alone since when.
       const prefix = clock[4] ? wordsBefore(sentence, clock.index).replace(FROM, '') : wordsBefore(sentence, clock.index);
       if (isEvent(prefix) || RECURRING_CLOCK.test(prefix) || RECURRING_AFTER.test(sentence.slice(clock.index + clock[0].length))) continue;
@@ -471,6 +597,9 @@ function clockOffsetMs(zone: string | undefined, at: number): number {
   if (offset) return (offset[1] === '+' ? 1 : -1) * (Number(offset[2]) * 60 + Number(offset[3] ?? 0)) * 60_000;
   const name = zone.toUpperCase();
   if (name in ZONE_HOURS) return OWN_NAMES[name]?.test(personTimeZone() ?? '') ? personOffsetMs(at) : ZONE_HOURS[name] * 3600_000;
+  const place = zone.replace(/[ \t]+time$/i, '');
+  const placeOffset = placeZoneOffsetMs(place, at);
+  if (placeOffset !== null) return placeOffset;
   try {
     return timeZoneOffsetMinutes(ZONE_PLACES[name] ?? zone, new Date(at)) * 60_000;
   } catch {

@@ -45,7 +45,7 @@ const filled = (piece: string, chars: number) => piece.repeat(Math.ceil(chars / 
 const RUNS = [
   ' ', '\t', '\r\n', ' \n', 'a', 'a ', 'a-', 'a_', 'a.', 'a/', 'a@', '@', '.', '? ', ', ', '-', '👍',
   '[', '[a](', '<', '</', '<a ', '<style>', '<blockquote>', '~~~json\n', 'a -> b ', 'Did you send it? ',
-  '** ', '```\n', 'review ', 'by 5pm ', '10:00 ', 'Mon ',
+  '** ', '```\n', 'review ', 'by 5pm ', '10:00 ', '10:00 Istanbul ', 'Mon ',
 ];
 /** Settings of a copy with nothing behind it. */
 const NOTHING = { workspaces: [], operatorNames: ['Operator'] } as unknown as RuntimeConfig;

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { placeZoneOffsetMs, placeZonesFrom } from '../collectors/deadlines.js';
 import { itemDeadline, parseClosingBlock } from '../collectors/t3.js';
 import { setPersonTimeZone } from '../person-time.js';
 
@@ -409,5 +410,90 @@ describe('a time without a zone is the person\'s own', () => {
     for (let minute = 10; minute < 60; minute += 1) read('Which banner goes up?', `the winter one on Friday at 18:${minute}`);
     expect(made.mock.calls.length).toBeLessThanOrEqual(1);
     made.mockRestore();
+  });
+});
+
+describe('a place right after a clock is a time zone', () => {
+  // Asked on Wednesday 23 December 2026 at 15:30Z (20:30 Karachi, 18:30 Istanbul, 15:30 London, 10:30 New York).
+  const inKarachi = (ask: string, fallback: string | null = 'none', at = asked) => {
+    setPersonTimeZone('Asia/Karachi');
+    return itemDeadline(ask, fallback, at);
+  };
+
+  it.each([
+    ['Please approve the invoice by 18:30 Istanbul', '2026-12-23T15:30:00.000Z'],
+    ['Please approve the invoice by 18:30 Istanbul.', '2026-12-23T15:30:00.000Z'],
+    ['Please approve the invoice by 18:30 Istanbul, before the bank closes.', '2026-12-23T15:30:00.000Z'],
+    ['Can you confirm by 18:30 Istanbul?', '2026-12-23T15:30:00.000Z'],
+    ['Approve by 18:30 (Istanbul) please.', '2026-12-23T15:30:00.000Z'],
+    ['Approve by 18:30 Istanbul (please confirm).', '2026-12-23T15:30:00.000Z'],
+    ['Approve by 18:30 Istanbul (20:30 PKT).', '2026-12-23T15:30:00.000Z'],
+    ['Approve by 18:30 **Istanbul**.', '2026-12-23T15:30:00.000Z'],
+    ['Please reply by 10:00 London tomorrow.', '2026-12-24T10:00:00.000Z'],
+    ['Please reply by 10:00 London Tuesday.', '2026-12-29T10:00:00.000Z'],
+    ['Please reply by 10:00 London on 29 Dec.', '2026-12-29T10:00:00.000Z'],
+    ['Please reply by 09:00 New York time.', '2026-12-24T14:00:00.000Z'],
+    ['Please reply by 09:00 New York time tomorrow.', '2026-12-24T14:00:00.000Z'],
+    ['Please reply by 09:00 New York time on 29 Dec.', '2026-12-29T14:00:00.000Z'],
+    ['Please reply by 9:00 a.m. New York time.', '2026-12-24T14:00:00.000Z'],
+    ['Please reply by 5:00 p.m. London.', '2026-12-23T17:00:00.000Z'],
+    ['By 18:30 Istanbul, which plan do you want?', '2026-12-23T15:30:00.000Z'],
+    ['Please confirm by 18:00 Sao Paulo.', '2026-12-23T21:00:00.000Z'],
+    ['Please confirm by 18:00 São Paulo.', '2026-12-23T21:00:00.000Z'],
+    ['Please confirm by 18:00 Dar es Salaam.', '2026-12-23T15:00:00.000Z'],
+    ['Please confirm by 18:00 Porto-Novo.', '2026-12-23T17:00:00.000Z'],
+    ['Please reply between 09:00 and 11:00 London tomorrow.', '2026-12-24T09:00:00.000Z'],
+    ['Please reply from 09:00 to 11:00 New York time tomorrow.', '2026-12-24T14:00:00.000Z'],
+  ])('reads %s as %s', (ask, expected) => {
+    expect(inKarachi(ask).deadlineAt).toBe(expected);
+  });
+
+  it('reads a place zone in the default line and in an agreed question', () => {
+    expect(inKarachi('Which plan goes up?', 'Plan A at 18:30 Istanbul').deadlineAt).toBe('2026-12-23T15:30:00.000Z');
+    expect(inKarachi('Deploy at 18:30 Istanbul?', 'yes').deadlineAt).toBe('2026-12-23T15:30:00.000Z');
+  });
+
+  it('follows summer time for named places', () => {
+    // 1 July 2026: London is UTC+1, New York is UTC-4.
+    const summer = '2026-07-01T08:00:00.000Z';
+    expect(inKarachi('Please reply by 10:00 London.', 'none', summer).deadlineAt).toBe('2026-07-01T09:00:00.000Z');
+    expect(inKarachi('Please reply by 09:00 New York time.', 'none', summer).deadlineAt).toBe('2026-07-01T13:00:00.000Z');
+  });
+
+  it.each([
+    // Not capitalized.
+    'Please reply by 21:00 istanbul.',
+    // Location or person name, not bounded as a time zone.
+    'Meet at 21:00 Paris office.',
+    'Please reply by 21:00 Jordan calls.',
+    'Please reply by 21:00 Casey calls.',
+    'Please reply by 21:00 Casey sat down.',
+    "Please reply by 21:00 Casey's review.",
+    'Please reply by 21:00 London-based team.',
+    // Separated by comma or sentence break.
+    'Please reply by 21:00, London is next.',
+    'Please reply by 21:00. London is next.',
+  ])('keeps the person clock when the place is not a zone there: %s', (ask) => {
+    // 21:00 Karachi on 23 Dec 2026 is 16:00Z.
+    expect(inKarachi(ask).deadlineAt).toBe('2026-12-23T16:00:00.000Z');
+  });
+
+  it('uses a place shared by two zones only when both have the same offset at that moment', () => {
+    // Same offset always (alias zones).
+    const same = placeZonesFrom(['America/Cordoba', 'America/Argentina/Cordoba']);
+    expect(placeZoneOffsetMs('Cordoba', Date.parse('2026-12-23T15:30:00.000Z'), same)).toBe(-180 * 60_000);
+    // Same offset in winter (-7h for Denver and Phoenix), different in summer (-6h vs -7h).
+    const seasonal = new Map<string, readonly string[]>([['Mountainville', ['America/Denver', 'America/Phoenix']]]);
+    expect(placeZoneOffsetMs('Mountainville', Date.parse('2026-12-23T15:30:00.000Z'), seasonal)).toBe(-420 * 60_000);
+    expect(placeZoneOffsetMs('Mountainville', Date.parse('2026-07-01T15:30:00.000Z'), seasonal)).toBeNull();
+  });
+
+  it('stays fast on long texts with repeated clocks and place names', () => {
+    const repeated = `Please reply by 18:30 Istanbul, ${'10:00 London office '.repeat(4_000)}and 09:00 New York time.`;
+    const before = process.cpuUsage();
+    const res = inKarachi(repeated);
+    const used = process.cpuUsage(before);
+    expect((used.user + used.system) / 1000).toBeLessThan(1_000);
+    expect(res.deadlineAt).toBe('2026-12-23T15:30:00.000Z');
   });
 });
