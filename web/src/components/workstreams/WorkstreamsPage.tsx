@@ -998,92 +998,92 @@ export function WorkstreamsPage({
       />
       <div className="relative flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-        {!phone && nextUp}
-        <div
-          ref={listRef}
-          inert={covered}
-          id={`${WORK_TAB_PREFIX}-panel-${WORK_TABS.indexOf(tab)}`}
-          role={nothing ? undefined : 'tabpanel'}
-          aria-labelledby={nothing ? undefined : `${WORK_TAB_PREFIX}-tab-${WORK_TABS.indexOf(tab)}`}
-          data-work-list
-          onScroll={({ currentTarget: list }) => {
-            giveBackRoom(list);
-            left = { ...left, scroll: list.scrollTop };
-          }}
-          className="work-list relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pt-1.5 pb-10 max-md:px-1.5"
-        >
-          {phone && nextUp}
-          {notes}
-          {unsentElsewhere && <div className="mx-0.5 mt-1.5 grid gap-1.5">{unsentElsewhere}</div>}
-          {nothing ? looking ? (
-            <div data-work-first aria-hidden className="pt-9">
-              {Array.from({ length: 6 }, (_, at) => <WorkRowBones key={at} />)}
-            </div>
-          ) : (
-            <CenterState
-              data-work-empty="nothing"
-              icon={ListChecks}
-              tone="quiet"
-              title={gone.length > 0 ? 'No workstream is left' : 'No workstreams yet'}
-              line={gone.length > 0 ? 'What you dismissed stands below. New work comes up here on its own.' : answer.tools.configured.length > 0
-                ? 'Start a thread in T3, or an issue or a pull request, and your work comes up here.'
-                : 'Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.'}
-            >
-              {answer.tools.configured.length === 0 && onOpenConnectors && (
-                <Button type="button" size="default" variant="primary" leadingIcon={Plug} onClick={() => onOpenConnectors(null)}>Connect a tool</Button>
-              )}
-              <Button type="button" size="default" variant="secondary" leadingIcon={RefreshCw} loading={work.asking} disabled={work.asking || offline} onClick={work.sort}>{answer.finding.state === 'never' ? 'Look now' : 'Look again'}</Button>
-            </CenterState>
-          ) : sections.length === 0 ? empty() : (
-            <WorkList
-              sections={sections}
-              groupName={groupName}
-              chosen={phone ? null : current}
-              open={phone ? null : open}
-              pulls={pullsShown}
-              phone={phone}
-              unfolded={quiet}
-              unsent={unsent}
-              moving={moving}
-              nowMs={listMs}
-              hoverRef={hoverRef}
-              held={menu?.from === 'row' ? menu : null}
-              naming={naming?.from === 'row' ? naming : null}
-              drags={drags}
-              onMenu={onMenu}
-              onNamed={onNamed}
-              typedName={typedName}
-              onOpen={openWork}
-              onFold={foldWork}
-              onPulls={openPulls}
-              onNeed={onNeed}
-              onOpenGroup={openGroup}
-              onNear={near}
-              onUnfold={unfold}
-            >
-              {opened && (
-                <WorkItems
-                  key={opened.id}
-                  inside={details.work(opened.id)}
-                  counts={opened.counts}
-                  failed={details.failed({ kind: 'work', id: opened.id })}
-                  onRetry={() => ask({ kind: 'work', id: opened.id })}
-                  nowMs={nowMs}
-                />
-              )}
-            </WorkList>
-          )}
-          {!nothing && sections.length > 0 && unread > 0 && (
-            <p role="status" className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">Looking in more tasks and pull requests.</p>
-          )}
-          {!nothing && sections.length > 0 && unread === 0 && lost > 0 && (
-            <p role="status" data-work-search-lost={lost} className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">
-              Some tasks and pull requests could not be read.
-              <Button type="button" variant="ghost" className="ml-0.5 text-[var(--brand-ink)]" onClick={() => askAll(every)}>Try again</Button>
-            </p>
-          )}
-          {foot}
-        </div>
+          {!phone && nextUp}
+          <div
+            ref={listRef}
+            inert={covered}
+            id={`${WORK_TAB_PREFIX}-panel-${WORK_TABS.indexOf(tab)}`}
+            role={nothing ? undefined : 'tabpanel'}
+            aria-labelledby={nothing ? undefined : `${WORK_TAB_PREFIX}-tab-${WORK_TABS.indexOf(tab)}`}
+            data-work-list
+            onScroll={({ currentTarget: list }) => {
+              giveBackRoom(list);
+              left = { ...left, scroll: list.scrollTop };
+            }}
+            className="work-list relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pt-1.5 pb-10 max-md:px-1.5"
+          >
+            {phone && nextUp}
+            {notes}
+            {unsentElsewhere && <div className="mx-0.5 mt-1.5 grid gap-1.5">{unsentElsewhere}</div>}
+            {nothing ? looking ? (
+              <div data-work-first aria-hidden className="pt-9">
+                {Array.from({ length: 6 }, (_, at) => <WorkRowBones key={at} />)}
+              </div>
+            ) : (
+              <CenterState
+                data-work-empty="nothing"
+                icon={ListChecks}
+                tone="quiet"
+                title={gone.length > 0 ? 'No workstream is left' : 'No workstreams yet'}
+                line={gone.length > 0 ? 'What you dismissed stands below. New work comes up here on its own.' : answer.tools.configured.length > 0
+                  ? 'Start a thread in T3, or an issue or a pull request, and your work comes up here.'
+                  : 'Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.'}
+              >
+                {answer.tools.configured.length === 0 && onOpenConnectors && (
+                  <Button type="button" size="default" variant="primary" leadingIcon={Plug} onClick={() => onOpenConnectors(null)}>Connect a tool</Button>
+                )}
+                <Button type="button" size="default" variant="secondary" leadingIcon={RefreshCw} loading={work.asking} disabled={work.asking || offline} onClick={work.sort}>{answer.finding.state === 'never' ? 'Look now' : 'Look again'}</Button>
+              </CenterState>
+            ) : sections.length === 0 ? empty() : (
+              <WorkList
+                sections={sections}
+                groupName={groupName}
+                chosen={phone ? null : current}
+                open={phone ? null : open}
+                pulls={pullsShown}
+                phone={phone}
+                unfolded={quiet}
+                unsent={unsent}
+                moving={moving}
+                nowMs={listMs}
+                hoverRef={hoverRef}
+                held={menu?.from === 'row' ? menu : null}
+                naming={naming?.from === 'row' ? naming : null}
+                drags={drags}
+                onMenu={onMenu}
+                onNamed={onNamed}
+                typedName={typedName}
+                onOpen={openWork}
+                onFold={foldWork}
+                onPulls={openPulls}
+                onNeed={onNeed}
+                onOpenGroup={openGroup}
+                onNear={near}
+                onUnfold={unfold}
+              >
+                {opened && (
+                  <WorkItems
+                    key={opened.id}
+                    inside={details.work(opened.id)}
+                    counts={opened.counts}
+                    failed={details.failed({ kind: 'work', id: opened.id })}
+                    onRetry={() => ask({ kind: 'work', id: opened.id })}
+                    nowMs={nowMs}
+                  />
+                )}
+              </WorkList>
+            )}
+            {!nothing && sections.length > 0 && unread > 0 && (
+              <p role="status" className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">Looking in more tasks and pull requests.</p>
+            )}
+            {!nothing && sections.length > 0 && unread === 0 && lost > 0 && (
+              <p role="status" data-work-search-lost={lost} className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">
+                Some tasks and pull requests could not be read.
+                <Button type="button" variant="ghost" className="ml-0.5 text-[var(--brand-ink)]" onClick={() => askAll(every)}>Try again</Button>
+              </p>
+            )}
+            {foot}
+          </div>
         </div>
         {WORK_TABS.map((key, index) => key !== tab && <div key={key} id={`${WORK_TAB_PREFIX}-panel-${index}`} role="tabpanel" aria-labelledby={`${WORK_TAB_PREFIX}-tab-${index}`} hidden />)}
         {wide && !nothing && (

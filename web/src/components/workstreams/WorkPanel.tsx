@@ -131,7 +131,6 @@ function NeedLine({ need, onOpen, index, register, nowMs }: {
   return (
     <WorkLine
       data-work-wait="you"
-      data-brief=""
       mark={<CalendarClock className="size-3.5 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-hidden />}
       title={whatOf(need)}
       says={when}

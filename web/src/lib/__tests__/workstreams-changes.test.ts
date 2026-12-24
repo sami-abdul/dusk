@@ -4,7 +4,7 @@ import {
   NEW_GROUP, answered, describeWork, dismissWork, hideGroup, looksGood, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import { AGENT_HAS_IT, GOES_ON } from '@/lib/workstreams-words';
-import { ago, answer, group, piece, place, row } from './work-builders';
+import { ago, answer, group, need, piece, place, row, stands } from './work-builders';
 
 vi.mock('@/lib/found-workstreams-api');
 beforeEach(() => void vi.clearAllMocks());
@@ -145,6 +145,16 @@ it('shows a repository once when two workstreams that share it become one', () =
   expect(next.workstreams.map(({ places }) => places.map(({ id }) => id))).toEqual([['web']]);
 });
 
+it('needs the person for the two of them when the first of them does', () => {
+  const on = (id: string, day: string | null) => row(id, 'north', { nextNeeded: day === null ? null : need(`For ${id}`, { day }) });
+  const both = (a: string | null, b: string | null) => {
+    const [gone, into] = [on('gone', a), on('into', b)];
+    return after(mergeWork(gone, into), answer([north], [gone, into])).workstreams[0].nextNeeded?.what ?? null;
+  };
+  expect([both('2026-12-29', '2027-01-04'), both('2027-01-04', '2026-12-29'), both(null, '2026-12-29'), both('2026-12-29', null), both(null, null)])
+    .toEqual(['For gone', 'For into', 'For into', 'For gone', null]);
+});
+
 describe('what goes out, and what the page says', () => {
   it('sends the text that the person saw together with their own', () => {
     void describeWork('work', 'shop', 'Mine', 'Older').send();
@@ -179,16 +189,19 @@ describe('what an agent finished', () => {
   it('leaves the list once it looks good, and its workstream rests when nothing else is finished there', () => {
     const once = after(looksGood(flow), done);
     expect(once.workstreams).toEqual([{ ...booked, finished: [prices] }, billing]);
-    expect(after(looksGood(prices), once).workstreams[0]).toEqual({ ...booked, finished: [], standing: 'quiet' });
+    expect(after(looksGood(prices), once).workstreams[0]).toEqual({ ...stands(booked, 'quiet'), finished: [] });
     // The server's own list can be there already
     expect(after(looksGood(flow), once)).toBe(once);
-    // A question of the same work still waits
-    const asks = answer([north], [{ ...booked, standing: 'needs_you', finished: [flow] }]);
-    expect(after(looksGood(flow), asks).workstreams).toMatchObject([{ standing: 'needs_you', finished: [] }]);
+    // A question of the same work still waits, today or on another day
+    const asks = { ...stands(booked, 'needs_you'), apart: 'done' as const, finished: [flow] };
+    const later = { ...booked, finished: [flow], nextNeeded: need('File the grant', { day: '2026-12-29' }) };
+    expect(after(looksGood(flow), answer([north], [asks, later])).workstreams).toEqual([
+      { ...asks, apart: 'quiet', finished: [] }, { ...later, standing: 'quiet', apart: 'quiet', finished: [] },
+    ]);
   });
 
   it('is with its agent again once that has what to change', () => {
-    expect(answered(new Set(['flow', 'prices']))(done).workstreams[0]).toEqual({ ...booked, finished: [], standing: 'moving', status: AGENT_HAS_IT, next: null });
+    expect(answered(new Set(['flow', 'prices']))(done).workstreams[0]).toEqual({ ...stands(booked, 'moving'), finished: [], status: AGENT_HAS_IT, next: null });
     expect(answered(new Set(['flow']))(done).workstreams[0]).toEqual({ ...booked, finished: [prices] });
     expect(answered(new Set())(done)).toBe(done);
   });
