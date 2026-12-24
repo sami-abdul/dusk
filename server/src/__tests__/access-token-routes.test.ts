@@ -57,7 +57,7 @@ describe('The token check follows the matched route', () => {
     for (const [method, url] of [
       ['POST', '/api/health'], ['DELETE', '/api/health'],
       ['GET', '/api/auth/session'], ['DELETE', '/api/auth/session'],
-      ['GET', '/api/onboarding/mobile-pair-redeem'],
+      ['GET', '/api/access'], ['POST', '/api/access/code'],
       ['POST', '/api/connectors/linear/sign-in/open'], ['HEAD', '/api/connectors/linear/sign-in/return'],
       // The token of an attempt that is called `open` or `return` is no way in.
       ['POST', '/api/connectors/linear/sign-in/open/return'], ['POST', '/api/connectors/linear/sign-in/return'],
