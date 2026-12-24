@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCheck } from 'lucide-react';
 import { inGroup, isHostAlert, onlyClosesByItself } from '@dusk/shared';
+import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AlertCard } from '@/components/inbox/AlertCard';
 import { CardDetail } from '@/components/inbox/CardDetail';
@@ -281,6 +282,19 @@ function linkedCard(cards: readonly InboxCard[], id: string): InboxCard | undefi
     const run = (c.metadata?.environment as Source | undefined)?.runId;
     return run !== undefined && id === `${c.threadId}/failed:${run}`;
   });
+}
+
+/** On a narrow screen the open card covers the list, and what stands in its place still leads back to it. */
+export function BackToList({ onBack }: { onBack: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onBack}
+      className="min-h-11 px-3 text-[12.5px] text-[var(--brand-ink)] underline-offset-2 hover:underline lg:hidden"
+    >
+      Back to Needs you
+    </button>
+  );
 }
 
 export function InboxView({
@@ -727,59 +741,59 @@ export function InboxView({
               </Button>
             </div>
           </div>
-        ) : activeCard && isHostAlert(activeCard) ? (
-          <AlertCard
-            key={activeCard.id}
-            card={activeCard}
-            nowMs={nowMs}
-            keysEnabled={keysEnabled}
-            onSnapshot={onSnapshot}
-            onOpenConnectors={onOpenConnectors}
-            onOpenTidyingPlan={onOpenTidyingPlan}
-            onBack={() => setMobileDetailOpen(false)}
-          />
         ) : activeCard ? (
-          <CardDetail
+          // A card that cannot be drawn leaves the list alone, and every other card in it.
+          <ChunkErrorBoundary
             key={activeCard.id}
-            card={activeCard}
-            snapshot={snapshot}
-            nowMs={nowMs}
-            workspaceLabel={groupLabel(activeCard)}
-            threadCount={activeCard.threadId ? (threadCardCounts.get(activeCard.threadId) ?? 0) : 0}
-            threadFilterActive={Boolean(threadFilter && threadFilter.threadId === activeCard.threadId)}
-            onToggleThreadFilter={() => {
-              const threadId = activeCard.threadId;
-              if (!threadId) return;
-              setThreadFilter((current) =>
-                current?.threadId === threadId ? null : { threadId, title: activeCard.threadTitle ?? 'Thread' }
-              );
-            }}
-            keysEnabled={keysEnabled}
-            onSnapshot={onSnapshot}
-            onOpenHealth={onOpenHealth}
-            onBusyChange={setDetailBusy}
-            onBack={() => setMobileDetailOpen(false)}
-            providerCatalog={providerCatalog}
-            onRefreshCatalog={onRefreshCatalog}
-            connectorNudges={connectorNudges}
-            onOpenComms={onOpenComms}
-            onOpenConnectors={onOpenConnectors}
-          />
+            label="this card"
+            resetKey={activeCard.updatedAt}
+            back={<BackToList onBack={() => setMobileDetailOpen(false)} />}
+          >
+            {isHostAlert(activeCard) ? (
+              <AlertCard
+                card={activeCard}
+                nowMs={nowMs}
+                keysEnabled={keysEnabled}
+                onSnapshot={onSnapshot}
+                onOpenConnectors={onOpenConnectors}
+                onOpenTidyingPlan={onOpenTidyingPlan}
+                onBack={() => setMobileDetailOpen(false)}
+              />
+            ) : (
+              <CardDetail
+                card={activeCard}
+                snapshot={snapshot}
+                nowMs={nowMs}
+                workspaceLabel={groupLabel(activeCard)}
+                threadCount={activeCard.threadId ? (threadCardCounts.get(activeCard.threadId) ?? 0) : 0}
+                threadFilterActive={Boolean(threadFilter && threadFilter.threadId === activeCard.threadId)}
+                onToggleThreadFilter={() => {
+                  const threadId = activeCard.threadId;
+                  if (!threadId) return;
+                  setThreadFilter((current) =>
+                    current?.threadId === threadId ? null : { threadId, title: activeCard.threadTitle ?? 'Thread' }
+                  );
+                }}
+                keysEnabled={keysEnabled}
+                onSnapshot={onSnapshot}
+                onOpenHealth={onOpenHealth}
+                onBusyChange={setDetailBusy}
+                onBack={() => setMobileDetailOpen(false)}
+                providerCatalog={providerCatalog}
+                onRefreshCatalog={onRefreshCatalog}
+                connectorNudges={connectorNudges}
+                onOpenComms={onOpenComms}
+                onOpenConnectors={onOpenConnectors}
+              />
+            )}
+          </ChunkErrorBoundary>
         ) : (
           <div
             data-inbox-empty
             data-inbox-empty-partial={partialOpenEmpty ? 'true' : undefined}
             className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center"
           >
-            {mobileDetailOpen && (
-              <button
-                type="button"
-                onClick={() => setMobileDetailOpen(false)}
-                className="mb-6 min-h-11 px-3 text-[12.5px] text-[var(--brand-ink)] underline-offset-2 hover:underline lg:hidden"
-              >
-                Back to Needs you
-              </button>
-            )}
+            {mobileDetailOpen && <div className="mb-6"><BackToList onBack={() => setMobileDetailOpen(false)} /></div>}
             <div
               className={`mx-auto mb-4 flex size-11 items-center justify-center rounded-2xl ${
                 partialOpenEmpty

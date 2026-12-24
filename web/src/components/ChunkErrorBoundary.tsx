@@ -27,6 +27,8 @@ export interface ChunkErrorBoundaryProps {
   /** Called right before Retry resets boundary state so lazy chunks can re-fetch with a fresh attempt. */
   onRetry?: (error: unknown) => void;
   onDismiss?: () => void;
+  /** The way back to what this covers on a small screen. */
+  back?: ReactNode;
   /** Optional hook for tests to intercept guarded reload attempts. */
   onGuardedReload?: () => boolean;
   /** Optional hook for tests to intercept explicit Reload button clicks. */
@@ -250,7 +252,7 @@ export class ChunkErrorBoundary extends Component<
             {displayMessage}
             {hasUnsentComposerInput() && ' You have unsent work. Finish your draft first or reattach files after reloading.'}
           </p>
-          <div className="mt-4 flex items-center justify-center">
+          <div className="mt-4 flex flex-col items-center justify-center gap-1">
             <button
               type="button"
               data-chunk-reload
@@ -260,6 +262,7 @@ export class ChunkErrorBoundary extends Component<
               <RefreshCw className="size-3.5" aria-hidden="true" />
               {`Reload ${BRAND.name}`}
             </button>
+            {this.props.back}
           </div>
         </div>
       </div>
