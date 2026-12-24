@@ -2,8 +2,8 @@
 import path from 'node:path';
 import { openBrowser, sleep } from '../../lib/synthetic-app.mjs';
 
-/** The field for an answer: the composer, or the plain one that a card of a linked machine has. */
-const FIELD = '[data-prompt-composer] textarea, [data-linked-reply] textarea';
+/** The field for an answer. */
+const FIELD = '[data-prompt-composer] textarea';
 
 export class Page {
   constructor(browser, url, out) {
@@ -33,12 +33,7 @@ export class Page {
     await cdp.type(text);
     await cdp.waitFor(`${find(FIELD)}?.value === ${JSON.stringify(text)}`, 'the typed answer in the field');
     await this.picture(`${name}-typed`);
-    if (await cdp.evalJs(`Boolean(${find('[data-prompt-composer] textarea')})`)) await cdp.press('Enter');
-    else {
-      await cdp.clickText('Review reply');
-      await sleep(300);
-      await cdp.clickText('Confirm and send');
-    }
+    await cdp.press('Enter');
     for (let i = 0; i < 150 && !this.status; i++) await sleep(100);
     await sleep(500);
     await this.picture(`${name}-sent`);
