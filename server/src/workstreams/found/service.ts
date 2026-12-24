@@ -12,6 +12,7 @@ import { brought, dismissed, restored, sayOf } from './changes.js';
 import { Filer, type Filing } from './filing.js';
 import { Finder, type Stand } from './finder.js';
 import { newId, type KeptWorkstream } from './kept.js';
+import { plainKey } from './names.js';
 import { People } from './people.js';
 import type { Sorter } from './planning.js';
 import { detailOf, looseOf, placeIdOf, showRows } from './shown.js';
@@ -68,7 +69,7 @@ function checkContext(stored: string | null, { context, contextWas }: Pick<WorkG
 }
 
 /** Two names that a person reads as one. */
-const isSame = (one: string, other: string) => one.trim().toLowerCase() === other.trim().toLowerCase();
+const isSame = (one: string, other: string) => plainKey(one) === plainKey(other);
 const nobody = new People([]);
 
 /** What a press of the person's makes of what is kept. */
@@ -304,9 +305,9 @@ export class FoundWorkstreams {
     return { ...this.changed(), ...answer };
   }
 
-  /** All that the person said, to tell whether a press changed anything of it. */
+  /** All that the person said, to tell whether a press changed anything of it. A look can put the rows in another order. */
   private said(): string {
-    const kept = this.finder.now.kept.flatMap(({ id, given }) => (given ? [[id, given]] : []));
+    const kept = this.finder.now.kept.flatMap(({ id, given }) => (given ? [[id, given] as const] : [])).sort(([a], [b]) => a.localeCompare(b));
     const groups = this.saved.groups().flatMap(({ id, givenName, context }) => (givenName ?? context) !== null ? [[id, givenName, context]] : []);
     return JSON.stringify([kept, groups, [...this.saved.hiddenGroups()].sort()]);
   }

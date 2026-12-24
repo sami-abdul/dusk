@@ -78,6 +78,14 @@ describe('the Comms screen', () => {
     expect(markup).toContain('data-comms-id="mira"');
   });
 
+  it('opens an archived conversation for an entry of Recent activity, while a link says that it is over', () => {
+    const items = [dana, closed('kim', 'Kim Lund', 5, false)];
+    const led = (jump: { tab?: 'all' }) => drawn(items, { selectedId: 'kim', jumpRequest: { commsId: 'kim', nonce: 1, ...jump } }).markup;
+    expect(led({ tab: 'all' })).toContain('data-comms-detail="true" data-comms-id="kim"');
+    expect(led({ tab: 'all' })).not.toContain('data-comms-missing');
+    expect(led({})).toContain('data-comms-missing="archived"');
+  });
+
   it('offers the next person once the open one was answered from here, also under All', () => {
     const kim = chat({ id: 'kim', contact: 'Kim Lund', lines: [[3 * HOUR, 'them', 'Any news?']] });
     const offered = (first: CommsItem) => drawn([first, kim], { initialTab: 'all' }).markup.match(/data-open-next[^>]*>[\s\S]*?(Next: \w+)/)?.[1];

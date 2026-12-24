@@ -531,7 +531,7 @@ export function CommandPalette({
                 <Kbd>Esc</Kbd>
               )}
             </div>
-            <div className="max-h-[55vh] overflow-y-auto p-2">
+            <div className="max-h-[55vh] scroll-py-2 overflow-y-auto p-2">
               <div
                 id="command-palette-listbox"
                 role="listbox"
