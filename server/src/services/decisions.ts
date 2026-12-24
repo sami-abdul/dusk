@@ -152,6 +152,9 @@ export function asksOnceMore(
   if (!reading || !press || offered === 'missing') return false;
   if (press.confirm || (press.effect !== 'none' && press.effect !== 'here')) return true;
   let does = press.says;
+  // "email" in 'reply "browser" or "email"' says nothing about "browser".
+  const others = typeof offered === 'number' ? reading.answers.flatMap(({ says }, index) => (index === offered || says.length < 3 ? [] : [says])) : [];
+  const [itemAsk, quote] = [ask, reading.quote].map((words) => others.reduce((left, says) => left.replaceAll(says, ' '), words));
   if (typeof offered === 'number') {
     if (reading.answers[offered].sent || does === PLAIN_ANSWERS.done) return false;
     const holdsBack = does === PLAIN_ANSWERS.no || does === PLAIN_ANSWERS.noToAll;
@@ -160,8 +163,8 @@ export function asksOnceMore(
     does = reading.default!.does;
     if (reading.default!.waits && !proposedDefaultAction(does)) return false;
   }
-  return sensitiveCard || isDecisionItemSensitive({ ask: `${ask}\n${reading.quote}`, context, defaultAction: `${defaultAction}\n${does}` }) ||
-    [ask, reading.quote].some((asked) => !classifyDefaultAction(withoutMerges(does), withoutMerges(asked)).reversible);
+  return sensitiveCard || isDecisionItemSensitive({ ask: `${itemAsk}\n${quote}`, context, defaultAction: `${defaultAction}\n${does}` }) ||
+    [itemAsk, quote].some((asked) => !classifyDefaultAction(withoutMerges(does), withoutMerges(asked)).reversible);
 }
 
 // Keep the original item indices for subsequent decisions and stale-ask checks.
@@ -322,7 +325,7 @@ export function validateAndComposeDecisions(
 
     const sensitiveCard = card.kind === 'outbound_draft' || card.kind === 'auth_grant';
     const requiresOperator = sensitiveItem || (sensitiveCard && !card.items.some(isDecisionItemSensitive));
-    if (press && !d.confirmed && asksOnceMore(item, d.offered, requiresOperator)) {
+    if (press && !d.confirmed && asksOnceMore(item, d.offered, requiresOperator && !sensitiveItem)) {
       return { ok: false, status: 400, error: `Item ${itemNum} reaches somebody else or cannot be taken back, so confirm it once more.` };
     }
     if (d.awaitOperator) {

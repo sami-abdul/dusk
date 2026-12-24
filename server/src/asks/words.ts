@@ -78,6 +78,22 @@ export class SentText {
     }
   }
 
+  /** Where each line of the message stands that says something. */
+  get lines(): Span[] {
+    let at = 0;
+    return this.text.split('\n').flatMap((line) => {
+      const start = at;
+      at += line.length + 1;
+      return line.trim() ? [{ start: this.from[start], end: this.to[start + line.length - 1] }] : [];
+    });
+  }
+
+  /** The text with a number before each of those lines, so that a plan can name a passage instead of copying it. */
+  numbered(first: number): string {
+    let number = first;
+    return this.text.split('\n').map((line) => (line.trim() ? `${number++}| ${line}` : '')).join('\n');
+  }
+
   /** Every place where these words stand in the message. */
   find(words: string): Span[] {
     const wanted = loose(readMarks(words)).text;
@@ -93,8 +109,8 @@ export class SentText {
   private searched?: { text: string; at: number[] };
 }
 
-/** `$` and `@` go out as `\u0024` and `\u0040`, and a plan sometimes copies them that way. */
-const readMarks = (words: string) => words.replace(/\\u00(24|40)/gi, (_, code: string) => (code === '24' ? '$' : '@'));
+/** `$` and `@` go out as `\u0024` and `\u0040`, and a plan sometimes copies them that way, or the number of a line. */
+const readMarks = (words: string) => words.replace(/\\u00(24|40)/gi, (_, code: string) => (code === '24' ? '$' : '@')).replace(/(^|\n)\s*\d{1,4}\| ?/g, '$1');
 
 const SAME: Record<string, string> = {
   '\u2018': "'", '\u2019': "'", '\u201a': "'", '\u201b': "'", '\u201c': '"', '\u201d': '"', '\u201e': '"', '\u201f': '"',
