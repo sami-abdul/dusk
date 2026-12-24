@@ -36,6 +36,8 @@ export interface LinkedAccountsProvider {
   reportRefused(connectorId: string, generation?: number): boolean;
   /** Records that an account answered a read, so a check that failed before says nothing any more. */
   reportRead(connectorId: string, generation: number): void;
+  /** Lets the next read of this account ask its service, also when the last one failed a moment ago. */
+  askAgain(connectorId: string): void;
   /** The connector's generation now. A read that started on another one belongs to a gone account. */
   generation(connectorId: string): number;
   /** Where every message of this account goes. Null for one whose items are filed one by one. */
@@ -61,9 +63,10 @@ export function createLinkedAccountsProvider(
   const { signIn } = runtime;
   const credentials =
     opts.credentials ?? connectorCredentialSource({ connectorStore: runtime.connectorStore, tokenStore: runtime.tokenStore, now: opts.now });
+  const messages = messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages);
   const readers: Record<string, LinkedReader> = {
     ...(signIn ? withSignIns(CODE_HOST_READERS, signIn) : CODE_HOST_READERS),
-    ...messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages),
+    ...messages.readers,
     ...opts.readers,
   };
   /** A tracker with no key to send: a browser sign-in, or an account that waits for a new one. */
@@ -145,6 +148,10 @@ export function createLinkedAccountsProvider(
     },
     reportRead(connectorId, generation) {
       runtime.healthMonitor.clearFailedCheck(connectorId, generation);
+    },
+    askAgain(connectorId) {
+      signIn?.askAgain(connectorId);
+      messages.askAgain(connectorId);
     },
     generation(connectorId) {
       return runtime.connectorStore.getGeneration(connectorId);

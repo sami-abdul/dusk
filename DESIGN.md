@@ -90,6 +90,7 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - Words in the composer that are taller than their room fade at the edge where they go on, and a line ends them there. The line somebody types in never fades.
 - An open conversation is never swapped for another one. When it closes elsewhere, it stays in its last form and the next person is offered.
 - Words that were typed and whose field closed stand above the composer until someone uses, copies or drops them.
+- A draft that was copied or slid and closes meanwhile stays in the composer and asks whether it was sent. The newer draft opens after the answer, so it never counts as sent in its place. Until then the person's row says "Sent?" where it said "Draft", and the tab of its channel has a dot, as when somebody waits there.
 - The logo of a tool (`web/src/components/logos`) stands only beside its name: in the channel tabs and in the channel filter. Avatars and messages carry the quiet icon of the channel's kind.
 - The conversation and the panel each add one entry to the browser's history on a phone, so the back gesture closes the top layer and never leaves the app.
 - Buttons are 28px high beside a mouse. Where a finger works the screen, on a phone and on a tablet, every target is at least 44px high. `web/src/components/comms/controls.tsx` holds both sizes. Where that makes the row short, the person's name comes before the smaller words beside it.

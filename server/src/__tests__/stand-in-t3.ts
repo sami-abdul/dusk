@@ -7,8 +7,8 @@ import { vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 import * as address from '../t3-host/address.js';
 import type { ShellThread } from '../t3-host/types.js';
-import { COMMAND, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, THREAD, WATCH, fits, listItem, listRow, settingsItem, threadItem, threadRead,
-  type AgentStep } from './t3-contract.js';
+import { COMMAND, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, THREAD, WATCH, fits, isSubagent, listItem, listRow, settingsItem, threadItem,
+  threadRead, type AgentStep } from './t3-contract.js';
 
 /*
  * A stand-in for T3's server and its `t3` command. What it allows, refuses and answers is what T3
@@ -56,6 +56,19 @@ function rowOf(held: Held): Fields {
     modelSelection: { instanceId: told.providerInstanceId, ...told.modelSelection },
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: told.id, ...told.lineage },
   };
+}
+const works = (row: Fields) => isLive(row.status) || row.pendingRuntimeRequest !== null;
+/**
+ * What T3 leaves out when a client asks it to: subagents that do nothing, and settled threads beyond the 25
+ * newest. Such a one stays when it is pinned, snoozed or at work, or when a listed subagent came from it.
+ */
+function shortened(rows: Fields[], { omitIdleSubagents, omitOlderSettled }: Fields): Fields[] {
+  const now = new Date().toISOString();
+  const [oldest] = rows.filter((row) => row.settledAt && !isSubagent(row)).map((row) => row.settledAt).sort().slice(-25);
+  const shown = rows.filter((row) => works(row) || (isSubagent(row) ? !omitIdleSubagents
+    : !omitOlderSettled || !row.settledAt || row.settledAt >= oldest || row.pinnedAt || row.snoozedUntil > now));
+  const parents = new Set(shown.filter(isSubagent).map(({ lineage }) => lineage.parentThreadId));
+  return rows.filter((row) => shown.includes(row) || parents.has(row.id));
 }
 /** What only the list says of a thread. */
 const LIST_ONLY = ['status', 'latestRunId', 'latestRunStartedAt', 'latestRunCompletedAt', 'activeRunId', 'pendingRuntimeRequest',
@@ -188,6 +201,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     program: {} as Fields,
     /** How long the thread list's first snapshot waits before it goes out. */
     shellDelayMs: 0,
+    /** Ends each new connection at once and answers everything else, as behind a proxy that passes no sockets. */
+    hangsUp: false,
     /** The machines this T3 links to. */
     get links() { return links; },
     set links(value: Link[]) { links = value; saveLinks(); },
@@ -315,7 +330,9 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   });
 
   /** A client's connection and the streams it has open. `ahead` counts what it did not acknowledge. */
-  interface Stream { tag: string; threadId?: string; ahead: number; held: Fields[][] }
+  interface Stream { tag: string; threadId?: string; ahead: number; held: Fields[][];
+    /** What the client asked the list to leave out, and the threads it was told of. */
+    options: Fields; told: Set<string> }
   const lines = new Map<WebSocket, { asking: Session; streams: Map<string, Stream> }>();
   /** The connection that streams the thread list. Others ask one thing and close. */
   let socket: WebSocket;
@@ -324,6 +341,21 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     stream.ahead++;
     client.send(JSON.stringify({ _tag: 'Chunk', requestId, values }));
   };
+  /**
+   * What one client gets when the list changes. When a subagent works and the client's short list left out the
+   * thread it came from, T3 sends the whole list again.
+   */
+  function forList({ options, told }: Stream, value: Fields): Fields {
+    const { thread } = value;
+    const parent = thread && isSubagent(thread) && works(thread) ? thread.lineage.parentThreadId : null;
+    const again = parent && (options.omitIdleSubagents || options.omitOlderSettled) && !told.has(parent);
+    const sent = again ? list(options) : value;
+    if (sent.snapshot && !sent.resolvedRepositoryIdentityRoots) told.clear();
+    if (parent) told.add(parent);
+    for (const one of sent.thread ? [sent.thread] : sent.snapshot?.threads ?? []) told.add(one.id);
+    if (sent.kind === 'thread.removed') told.delete(sent.threadId);
+    return sent;
+  }
   /** Tells everybody who has this stream open, as T3 does. Says how many that are. */
   const tell = (tag: string, threadId: string | undefined, ...values: Fields[]) => {
     let heard = 0;
@@ -331,7 +363,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       for (const [requestId, stream] of streams) {
         if (stream.tag !== tag || stream.threadId !== threadId) continue;
         heard++;
-        chunk(client, requestId, stream, values);
+        chunk(client, requestId, stream, tag === SHELL ? values.map((value) => forList(stream, value)) : values);
       }
     }
     return heard;
@@ -417,8 +449,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     sent.forEach(CHECKS[tag]);
     if (!tell(tag, tag === WATCH ? values[0].threadId ?? row.id : undefined, ...sent)) throw new Error(`Nobody follows ${tag}`);
   }
-  const list = () => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: sequence, eventLogId: 'events-1', archivedThreads: [],
-    projects: [project], threads: [...threads.values()].filter((one) => one.place === 'list').map(rowOf) } });
+  const list = (options: Fields): Fields => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: sequence, eventLogId: 'events-1',
+    archivedThreads: [], projects: [project], threads: shortened([...threads.values()].filter((one) => one.place === 'list').map(rowOf), options) } });
   /** T3 learned about the repositories. It says so to everybody with the list open, in a list that names no thread. */
   const readRepositories = () => tell(SHELL, undefined, { kind: 'snapshot', resolvedRepositoryIdentityRoots: [project.workspaceRoot],
     snapshot: { schemaVersion: 2, snapshotSequence: sequence, archivedThreads: [], projects: [project], threads: [] } });
@@ -442,7 +474,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       latestRunId: id, latestRunStartedAt: startedAt ?? null, latestRunCompletedAt: completedAt ?? null, ...more } }));
   }
 
-  /** A person's message starts a turn, or waits for the one that runs. */
+  /** A person's message starts a turn, or waits for the one that runs. It brings a settled or snoozed thread back. */
   function write({ threadId, messageId, text }: Fields) {
     const held = threads.get(threadId)!;
     const waits = isLive(rowOf(held).status);
@@ -450,7 +482,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const run = { id: `run:${messageId}`, userMessageId: messageId, requestedAt: at };
     happened(held, 'run.created', { ...run, status: waits ? 'queued' : 'starting' });
     happened(held, 'message.updated', { id: messageId, role: 'user', text, updatedAt: at });
-    inList(held, at, { latestUserMessageAt: at, latestUserAuthoredMessageAt: at });
+    inList(held, at, { latestUserMessageAt: at, latestUserAuthoredMessageAt: at, settledAt: null, settledOverride: null, snoozedUntil: null });
     if (!waits) void work(held, run.id);
   }
 
@@ -545,6 +577,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   server.on('upgrade', (req, raw, head) => {
     // Node leaves this socket to us. A client that is gone before it reads a refusal must not end the tests.
     raw.on('error', () => undefined);
+    if (state.hangsUp) return raw.destroy();
     const url = new URL(req.url!, 'http://localhost');
     const refuse = (status: string, body: object) => raw.end(
       `HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n${JSON.stringify(body)}`);
@@ -635,7 +668,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         state.beforeRead?.();
         return exit(success(read(threadId, payload.fields)));
       }
-      const stream: Stream = { tag, threadId, ahead: 0, held: [] };
+      const stream: Stream = { tag, threadId, ahead: 0, held: [], options: payload, told: new Set() };
       streams.set(frame.id, stream);
       const first = (value: Fields) => chunk(client, frame.id, stream, [value]);
       if (tag === SETTINGS) return first({ type: 'snapshot', config });
@@ -644,7 +677,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
           latestLocalTurnOrdinal: null });
       }
       socket = client;
-      const send = () => { first(list()); readRepositories(); };
+      const send = () => { first(forList(stream, list(payload))); readRepositories(); };
       if (state.shellDelayMs) setTimeout(send, state.shellDelayMs);
       else send();
     });
@@ -667,6 +700,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     script(threadId: string, steps: AgentStep[]) { scripts.set(threadId, steps); },
     /** A person answers the question that a thread waits on, in T3 itself. */
     answer(threadId: string, text: string) { questions.get(threadId)!(text); },
+    /** Adds a thread to the list, before anybody asks for that. */
+    add(fields: Fields) { hold({ ...row, latestVisibleMessage: null, settledOverride: fields.settledAt ? 'settled' : null, ...fields }); },
     /** Adds a thread that is no longer in the list. */
     putAway(threadId: string, place: 'archived' | 'deleted') {
       threads.set(threadId, { ...isNew(threadId), place, told: { ...row, id: threadId, [place === 'archived' ? 'archivedAt' : 'deletedAt']: date } });

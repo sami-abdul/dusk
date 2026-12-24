@@ -36,6 +36,8 @@ export interface QueueDispatchPayload {
   lane: 'min' | 'max' | null;
   attachments: ReplyAttachment[];
   decisions?: DecisionSelection[];
+  /** The number of every item the ask had. A refused answer comes back with its own, whatever the card asks by then. */
+  itemNumbers?: number[];
   /** Optional counts for decide toast wording. */
   remainingAfterDecide?: number;
   /** Message IDs present before enqueue, used to verify delivery safely across timeouts/reloads. */

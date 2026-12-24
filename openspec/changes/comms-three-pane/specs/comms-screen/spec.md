@@ -78,7 +78,7 @@ Below every conversation the composer SHALL say in one line what will happen and
 - **THEN** the composer says where to answer and shows no text field
 
 ### Requirement: Nothing Twice And Nothing Unseen
-A confirmation or a reply SHALL name the exact text the operator saw. A reply SHALL be locked from the moment it leaves. When its outcome is unknown, it SHALL stay locked with its text, across a reload and in every tab of the browser, until the operator says whether it arrived or its words stand in the conversation. Text of a reply that can no longer go out SHALL stay in view until the operator uses, copies or drops it, and so SHALL changes to a draft that closed elsewhere, for as long as the page stays open.
+A confirmation or a reply SHALL name the exact text the operator saw. A reply SHALL be locked from the moment it leaves. When its outcome is unknown, it SHALL stay locked with its text, across a reload and in every tab of the browser, until the operator says whether it arrived or its words stand in the conversation. Text of a reply that can no longer go out SHALL stay in view until the operator uses, copies or drops it, and so SHALL changes to a draft that closed elsewhere, for as long as the page stays open. A draft that was copied, by the button or by hand, or slid, and closes meanwhile, SHALL stay in the composer until the operator says whether it was sent, so that a newer one never counts as sent in its place. Until then its person SHALL stay under "Drafts" and "All" in one row, marked with the question, Archive SHALL leave the drafts that wait behind it, and the page SHALL NOT reload by itself. It goes without a question when it was confirmed elsewhere or T3 no longer holds it.
 
 #### Scenario: Delivery unknown
 - **WHEN** a reply ends with an answer that leaves its delivery open
@@ -99,6 +99,30 @@ A confirmation or a reply SHALL name the exact text the operator saw. A reply SH
 #### Scenario: A draft closes while it is changed
 - **WHEN** the operator changed a draft, it closes elsewhere, and the conversation can still be answered from here
 - **THEN** the changed text stays above the composer, and one press puts it into the field before the words that stand there already
+
+#### Scenario: A draft closes after it was copied
+- **WHEN** the operator copied a draft, and the agent writes a newer one or finishes before the operator slid
+- **THEN** the copied draft stays in the composer and asks whether it was sent, and the newer one opens after the answer, also when a card, a link or the panel leads to it
+
+#### Scenario: Somebody else is opened before the answer
+- **WHEN** a copied draft closed, nothing else waits with that person, and the operator opens somebody else
+- **THEN** the person stays on the list, marked "Sent?", and opening them asks the question again
+
+#### Scenario: A person with a single name
+- **WHEN** a copied draft for "Dana" closes, and the newer one in the same thread is for "Dana" too
+- **THEN** one row has that name, and the newer draft opens after the answer
+
+#### Scenario: The app was updated before the answer
+- **WHEN** a part of the page does not load after an update while a copied draft is in the composer
+- **THEN** the page stays as it is, and that part offers the reload
+
+#### Scenario: Archive before the answer
+- **WHEN** the operator archives a conversation in which a closed draft asks and a newer one waits
+- **THEN** the messages are put away, the closed draft still asks, and the newer one is still there to be read
+
+#### Scenario: A draft closes while its confirmation is on the way
+- **WHEN** a sync closes the draft that was just slid, and the server asks about something that came after it
+- **THEN** the question stands with that draft, and the answer confirms that draft
 
 ### Requirement: Copy Asks First
 Before a draft goes to the clipboard, the screen SHALL ask when something came after the draft in its thread, with the same question a confirmation asks. When that cannot be read, Copy SHALL work and say so.
@@ -150,6 +174,6 @@ Comms SHALL say what is true and what to do next while it loads, when no account
 - **WHEN** no conversation is stored and no account that brings conversations is connected
 - **THEN** the screen says so and one press leads to connecting one
 
-#### Scenario: Offline
+#### Scenario: The server does not answer
 - **WHEN** the page has no connection to the server
-- **THEN** the title line says so with the time of the last read, and nothing can be sent
+- **THEN** the line on top of the app says so with the time of what is shown, nothing can be sent, and what was typed stays

@@ -1,5 +1,5 @@
 import { act, useState } from 'react';
-import { alertWords, PICK_PLAN, type HealthCheck } from '@dusk/shared';
+import { alertWords, BRAND, PICK_PLAN, type HealthCheck } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AlertCard, type AlertCardProps } from '@/components/inbox/AlertCard';
 import * as toasts from '@/components/liquid-glass/glass-toast';
@@ -35,7 +35,7 @@ const pickPlan = (extra: Partial<InboxCard> = {}) => ({
 }) as InboxCard;
 const pairAgain = () => ({
   ...plan(), id: '@signin/studio', source: 't3', sourceRef: '@signin/studio', title: 'Connect Studio again', sender: 'Studio',
-  summary: 'T3 there no longer lets Dusk in.', body: 'T3 there no longer lets Dusk in.', items: [],
+  summary: `T3 there no longer lets ${BRAND.name} in.`, body: `T3 there no longer lets ${BRAND.name} in.`, items: [],
   metadata: { environment: { environmentId: 'studio', environmentName: 'Studio', signIn: true }, alert: { fix: { text: 'Connect it again', to: 'connections' }, since: null } },
 }) as unknown as InboxCard;
 
@@ -110,6 +110,13 @@ describe('the card of an alert', () => {
       // On a phone Snooze stands behind More.
       expect(html).toContain(onPhone ? 'aria-label="More"' : 'data-action="snooze"');
     }
+  });
+
+  it('may be done with when it says only that nothing new came, since the person may no longer use it', async () => {
+    const html = (await show(alertOf({ id: 'connector:whatsapp-bridge', name: 'WhatsApp Bridge', lastSuccessAt: MONDAY }, false))).markup();
+    expect(words(html)).toMatch(/^WhatsApp\nSince Monday\n/);
+    expect(actionsOn(html)).toEqual(['done', 'snooze']);
+    expect(html).toContain('data-check-again');
   });
 
   it('leads to the tool that has to be connected again, and does not ask a tool that refused once more', async () => {
@@ -187,7 +194,7 @@ describe('Check again', () => {
     const page = await show(linear(), { onSnapshot });
     await checkAgain(page);
     expect(byAttr(page.view(), 'data-check-again').loading).toBe(true);
-    expect(result(page)).toBe('Dusk is checking.');
+    expect(result(page)).toBe(`${BRAND.name} is checking.`);
 
     const after = snapshotOf(linear());
     await act(async () => arrive(json({ state: 'same', checkedAt: '2026-12-16T11:59:50.000Z', snapshot: after })));

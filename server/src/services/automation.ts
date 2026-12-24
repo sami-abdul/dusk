@@ -8,7 +8,7 @@ import type {
   AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CommsItem, CommsMessage,
   HealthCheck, InboxCard, RuntimeConfig,
 } from '../types.js';
-import { PICK_PLAN, type AlertFix, type AlertInfo } from '@dusk/shared/alerts';
+import { alertKind, isOwnTool, passesByItself, PICK_PLAN, type AlertFix, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import {
   TIDYING_DISCLOSURE,
@@ -16,7 +16,7 @@ import {
 } from '@dusk/shared/types';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { summarizeWhoWaits, type CommsAccess } from '../comms/summaries.js';
-import { alertCard, alertKind, isOwnTool, passesByItself, resolveRecoveredHealth, type AlertCard } from './alert-cards.js';
+import { alertCard, resolveRecoveredHealth, type AlertCard } from './alert-cards.js';
 import {
   arrayOf, EFFORT_PATTERN, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, stringSchema, UNREADABLE,
   withoutLinksAndKeys, type LlmResult, type SendCheck,
@@ -238,6 +238,8 @@ export class AutomationService {
   /** Its plan is the newest pick, whichever profile that was made under. Read `settings` for the plan that counts now. */
   private readonly state: AutomationSettingsState;
   private readonly picks: Picks;
+  /** Goes up with each change of the settings, so whoever keeps what it made of them knows when to look again. */
+  changes = 0;
 
   constructor(
     private readonly store: Store,
@@ -344,6 +346,7 @@ export class AutomationService {
     for (const task of this.state.tasks) {
       if (enabled && Object.hasOwn(enabled, task.id)) task.enabled = enabled[task.id];
     }
+    this.changes += 1;
     this.state.updatedAt = new Date().toISOString();
     if (plan) this.savePicks();
     else this.save();
@@ -902,7 +905,7 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
   }
   for (const sub of signedOut) {
     const id = `sub-auth:${sub.name}`;
-    alerts.set(id, alertCard(config, {
+    if (!alerts.has(id)) alerts.set(id, alertCard(config, {
       id, category: 't3', name: sub.name, state: 'broken', summary: '', detail: null, repairHint: null,
       lastCheckedAt: sub.updatedAt, lastSuccessAt: null,
     }));

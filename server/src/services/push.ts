@@ -105,6 +105,7 @@ export function isTier1PushWorthy(
     if (
       checkId &&
       !checkId.startsWith('connector:') &&
+      !checkId.startsWith('linked:') &&
       !checkId.startsWith('vault-connector:') &&
       !checkId.startsWith('sub-auth:') &&
       checkId !== 'wattson:updater' &&
@@ -224,6 +225,25 @@ export class PushService {
 
   get deviceCount(): number {
     return this.devices().length;
+  }
+
+  /**
+   * The browsers that signed up with the access token, before each had a sign-in of its own. They go
+   * on so that nobody misses an alert, and are in no list. One that signs in again is no more among them.
+   */
+  private fromBefore() {
+    return this.devices().filter(({ letInAs }) => letInAs?.kind === 'token');
+  }
+
+  get oldAlerts(): number {
+    return this.fromBefore().length;
+  }
+
+  /** Ends them, and says how many there were. */
+  endOldAlerts(): number {
+    const old = this.fromBefore();
+    for (const { endpoint } of old) this.forget(endpoint);
+    return old.length;
   }
 
   /** Finds out again who would be let in, when there is a browser to ask about. */

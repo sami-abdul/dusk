@@ -1,7 +1,7 @@
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCheck } from 'lucide-react';
-import { closesByItself, isHostAlert } from '@dusk/shared';
+import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AlertCard } from '@/components/inbox/AlertCard';
 import { CardDetail } from '@/components/inbox/CardDetail';
@@ -558,7 +558,7 @@ export function InboxView({
     return statusScopedCards.filter((c) => {
       // An alert closes once its cause is gone, and not by a tick. Only its row leaves the list
       // while a person ticks others, so the card itself stays open.
-      if (selectMode && closesByItself(c)) return false;
+      if (selectMode && onlyClosesByItself(c)) return false;
       if (threadFilter && c.threadId !== threadFilter.threadId) return false;
       if (q) {
         const trackerIds = Array.isArray(c.metadata?.trackerItemIds)

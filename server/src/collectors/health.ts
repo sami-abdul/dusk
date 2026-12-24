@@ -1,7 +1,8 @@
 import os from 'node:os';
+import { asksForSignIn } from '@dusk/shared/alerts';
 import { createSourceAdapters, type SourceAdapters, type UsageRouting } from '../adapters/index.js';
-import { hostMemory } from '../adapters/memory.js';
-import { alertCard, asksForSignIn } from '../services/alert-cards.js';
+import { hostMemory, type HostMemory } from '../adapters/memory.js';
+import { alertCard } from '../services/alert-cards.js';
 import type { HealthCheck, InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 
 export interface VaultStatusClassification {
@@ -46,19 +47,26 @@ export interface HealthAndUsageResult {
   excludedVaultConnectorCheckIds?: string[];
 }
 
-export function isActionableHealthIssue(check: Pick<HealthCheck, 'id' | 'category' | 'state'>): boolean {
-  if (check.state !== 'broken') return false;
-  if (check.category === 'connector') return true;
-  if (check.id.startsWith('sub-auth:') || check.id === 'wattson:logins') return true;
-  return false;
+// What counts, and what an error text means, is decided once for the server and the page.
+export { isActionableHealthCheck as isActionableHealthIssue, isTrackerAuthError } from '@dusk/shared/sorting';
+
+/** The memory of the computer this server runs on, for the last line of Health. */
+export function hostRow(hostName: string, now: string, { used, short }: HostMemory, total = os.totalmem()): HealthCheck {
+  const gb = (bytes: number) => Math.round(bytes / 1024 ** 3);
+  return {
+    id: 'host:local-resources', category: 'host', name: hostName.replace(/\.local$/i, ''),
+    state: short ? 'degraded' : 'ok',
+    summary: `${gb(used)} of ${gb(total)} GB of memory in use.`,
+    detail: null, repairHint: short ? 'Memory is short. Close programs you do not need.' : null,
+    // An alert says since when from this, so while memory is short it is not now.
+    lastCheckedAt: now, lastSuccessAt: short ? null : now,
+  };
 }
 
-export function isTrackerAuthError(errorMsg: string | null | undefined): boolean {
-  if (!errorMsg) return false;
-  return /\b(?:http\s*(?:401|403)|status\s*(?:401|403)|unauthorized|forbidden|invalid\s+(?:api\s+)?(?:key|token)|(?:token|key|session)\s+expired|revoked|authentication\s+failed|bad\s+credentials)\b/i.test(
-    errorMsg
-  );
-}
+/** The programs that read the plans and this computer write every few minutes. What one wrote longer ago says nothing of now. */
+const OLD_READING_MS = 24 * 3600_000;
+/** The same for the one that fills the agents' notes, which runs once a day. */
+const OLD_SOURCES_MS = 7 * OLD_READING_MS;
 
 export const EXCLUDED_VAULT_SOURCES = new Set(['granola', 'trello', 'slack', 'linear']);
 
@@ -334,9 +342,16 @@ export function reconcileVaultConnectorSources(
   }
 
   // Preserve non-excluded failing/degraded underlying sources omitted from a partial snapshot so
-  // neither a healthy sibling nor a retained unrelated connector can clear an unresolved outage.
+  // neither a healthy sibling nor a retained unrelated connector can clear an unresolved outage. One
+  // that is still left out a day later was removed, and nobody could close its alert.
+  const newestMs = Math.max(...incoming.map((inc) => Date.parse(inc.lastAttemptAt ?? ''))
+    .filter((ms) => ms <= Date.now() + 5 * 60_000));
   for (const [key, prev] of Object.entries(nextWatermarks)) {
     if (incomingKeys.has(key)) continue;
+    if (prev.state !== 'ok' && newestMs - Date.parse(prev.lastAttemptAt ?? '') > OLD_READING_MS) {
+      delete nextWatermarks[key];
+      continue;
+    }
     if (prev.state === 'broken' || prev.state === 'degraded') {
       displaySources.push(prev);
     }
@@ -467,7 +482,7 @@ export async function collectHealthAndUsage(
 
   try {
     const reading = adapters.quota.readUsage();
-    if (reading === null) {
+    if (reading === null || Date.now() - Date.parse(reading.at ?? '') > OLD_READING_MS) {
       // Without a readable usage reading, preserve existing re-auth alerts and subscriptions until recovery is confirmed
       failedSourcePrefixes.push('health:sub-auth:');
       preserveHealthPrefixes.push('sub-auth:');
@@ -617,11 +632,12 @@ export async function collectHealthAndUsage(
           lastSuccessAt: checkedAt,
         });
       }
-      if (!Array.isArray(data.checks) || data.checks.length === 0) {
+      const checks = Array.isArray(data.checks) && Date.now() - checkedMs <= OLD_READING_MS ? data.checks : [];
+      if (checks.length === 0) {
         failedSourcePrefixes.push('health:wattson:');
         preserveHealthPrefixes.push('wattson:');
       }
-      for (const chk of data.checks ?? []) {
+      for (const chk of checks) {
         if (!chk || typeof chk !== 'object') continue;
         const chkName = typeof chk.name === 'string' && chk.name.trim() ? chk.name.trim() : 'unknown';
         const chkState = typeof chk.state === 'string' ? chk.state : 'unknown';
@@ -763,7 +779,11 @@ export async function collectHealthAndUsage(
           ? raw.sources
           : null;
       const sourceEntries = sourcesObj ? Object.entries(sourcesObj) : [];
-      if (sourceEntries.length === 0) {
+      const newestMs = Math.max(...sourceEntries.flatMap(([, val]) => [val?.last_attempt_at, val?.last_successful_ingestion])
+        .map((at) => Date.parse(String(at))).filter(Number.isFinite));
+      // A list without any time counts as new.
+      const leftBehind = Number.isFinite(newestMs) && Date.now() - newestMs > OLD_SOURCES_MS;
+      if (sourceEntries.length === 0 || leftBehind) {
         failedSourcePrefixes.push('health:vault-connector:');
         preserveHealthPrefixes.push('vault-connector:');
       } else {
@@ -864,21 +884,7 @@ export async function collectHealthAndUsage(
     failedSourcePrefixes.push('health:connector:whatsapp-bridge');
   }
 
-  // 5. Local Host resources (uptime, RAM, load)
-  const memTotalGb = os.totalmem() / 1024 ** 3;
-  const memory = await hostMemory();
-  const load1 = os.loadavg()[0];
-  health.push({
-    id: 'host:local-resources',
-    category: 'host',
-    name: `Host: ${hostName}`,
-    state: memory.short ? 'degraded' : 'ok',
-    summary: `RAM ${(memory.used / 1024 ** 3).toFixed(1)}/${memTotalGb.toFixed(0)} GiB · Load ${load1.toFixed(2)} · Up ${(os.uptime() / 3600).toFixed(0)}h`,
-    detail: null,
-    repairHint: memory.short ? 'Memory is short. Close programs you do not need.' : null,
-    lastCheckedAt: now,
-    lastSuccessAt: now,
-  });
+  health.push(hostRow(hostName, now, await hostMemory()));
 
   return {
     health,

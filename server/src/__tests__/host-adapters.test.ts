@@ -3,14 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSourceAdapters, HostAdapterRegistry, type HostAdapterSet } from '../adapters/index.js';
+import { createLanesAdapter } from '../adapters/lanes.js';
 import { collectHealthAndUsage } from '../collectors/health.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
 import { VoiceService, type VoiceServiceOptions } from '../services/voice.js';
 import type { RuntimeConfig } from '../types.js';
 
-const NONE = { quota: false, watch: false, vault: false, voice: false };
-const ALL = { quota: true, watch: true, vault: true, voice: true };
+const NONE = { quota: false, watch: false, vault: false, voice: false, lanes: false };
+const ALL = { quota: true, watch: true, vault: true, voice: true, lanes: true };
 /** Words that would tell an operator about a tool this host never had. */
 const OPTIONAL_TOOLS = /usage|quota|wattson|t3-watch|vault|whatsapp|whisper|dictation/i;
 
@@ -128,6 +129,7 @@ describe('a host that has only T3', () => {
     expect(snapshot.comms).toEqual([]);
     expect(snapshot.cards).toEqual([]);
     expect(snapshot.voiceStatus).toMatchObject({ available: false, warm: false });
+    expect(snapshot).not.toHaveProperty('lanes');
     expect(snapshot.health.map((check) => check.id)).toContain('host:local-resources');
     expect(snapshot.health.map((check) => `${check.id} ${check.name} ${check.summary}`).join('\n')).not.toMatch(OPTIONAL_TOOLS);
     expect(logged.flatMap((spy) => spy.mock.calls.flat()).join('\n')).not.toMatch(OPTIONAL_TOOLS);
@@ -172,6 +174,7 @@ describe('a host that has only T3', () => {
         .toEqual([null, null, null, null]);
       await expect(watch.readStatus()).resolves.toBeNull();
       expect(vault.collectComms().items).toEqual([]);
+      expect(createLanesAdapter(config).isAvailable()).toBe(false);
     } finally {
       process.chdir(previous);
     }
@@ -186,7 +189,7 @@ describe('a host that has only T3', () => {
 });
 
 describe('GET /api/health', () => {
-  it('keeps its earlier fields and adds four booleans', async () => {
+  it('keeps its earlier fields and adds one boolean for each tool', async () => {
     const { app } = await start();
     const response = await app.inject({ method: 'GET', url: '/api/health' });
     expect(response.statusCode).toBe(200);
@@ -213,7 +216,7 @@ describe('GET /api/health', () => {
   it('reports a tool whose check throws as missing', () => {
     const broken = { isAvailable: () => { throw new Error('disk error'); } };
     const registry = new HostAdapterRegistry({
-      quota: broken, watch: broken, vault: broken, voice: broken,
+      quota: broken, watch: broken, vault: broken, voice: broken, lanes: broken,
     } as unknown as HostAdapterSet);
     expect(registry.capabilities()).toEqual(NONE);
   });
@@ -238,6 +241,7 @@ describe('a tool that appears while the server is running', () => {
     );
     expect(snapshot.comms.map((item) => item.channel)).toEqual(['WhatsApp']);
     expect(snapshot.voiceStatus.available).toBe(true);
+    expect(snapshot.lanes).toBe(true);
 
     const dictated = await dictate(app);
     expect(dictated.statusCode).toBe(200);

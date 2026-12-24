@@ -91,6 +91,7 @@ export function buildSetupMap(input: {
   elsewhere: MachineConnection;
   scannedAt: string | null;
   looking: boolean;
+  tailscale: boolean;
 }): SetupMap {
   const out = new Map<string, SetupMapMachine>();
   const add = (machine: SetupMapMachine) => { if (!out.has(machine.environmentId)) out.set(machine.environmentId, machine); };
@@ -123,5 +124,6 @@ export function buildSetupMap(input: {
     if (!known) add({ environmentId, label, source: 'tailnet', paired: false, connection: input.elsewhere, routes: [{ kind, origin }] });
     else if (!known.routes.some((r) => r.origin === origin)) known.routes.push({ kind, origin });
   }
-  return { machines: [...out.values()], scannedAt: input.scannedAt, looking: input.looking };
+  const { scannedAt, looking, tailscale } = input;
+  return { machines: [...out.values()], scannedAt, looking, tailscale };
 }

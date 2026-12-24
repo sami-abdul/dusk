@@ -406,6 +406,14 @@ describe('snapshot of a hidden context', () => {
     expect(hidden.recentAudit.map((entry) => entry.targetId)).toEqual(['alpha-done']);
   });
 
+  it('lists what happened in the same millisecond newest first, as without one', async () => {
+    for (const id of ['first', 'second', 'third']) addAudit('system', id);
+    server.store.db.exec("UPDATE audit_log SET created_at = '2026-01-01T00:00:00.000Z'");
+    const listed = (snap: DashboardSnapshot) => snap.recentAudit.map((entry) => entry.targetId);
+    expect(listed(await snapshot())).toEqual(['third', 'second', 'first']);
+    expect(listed(await setHidden('Studio', true))).toEqual(['third', 'second', 'first']);
+  });
+
   it('keeps host alerts in view while any context is', async () => {
     addCard('expired-sign-in', 'services', { kind: 'auth_grant', sourceRef: 'health:sub-auth:slot' });
     addAudit('card', 'expired-sign-in');

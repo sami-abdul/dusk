@@ -10,6 +10,7 @@ import {
   linkedItemCard,
   linkedItemWorkspace,
   messageWorkspace,
+  unreadHealthCheck,
   type NewCard,
 } from './cards.js';
 import type {
@@ -220,7 +221,7 @@ export async function collectLinkedAccounts(
     }
     outcomes.set(id, { read: !res.error, words: res.error ? res.why : res.note });
     if (res.error) {
-      health.push(linkedHealthCheck(id, 'degraded', `${connectorName(id)} ${res.error}. Its cards stay as they were.`, nowIso));
+      health.push(unreadHealthCheck(id, res.error, nowIso));
       continue;
     }
     if (res.afterStored) acknowledgements.set(id, res.afterStored);

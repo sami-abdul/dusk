@@ -111,11 +111,19 @@ When an agent gives a reason for having no default, the card SHALL show it.
 - **THEN** the question says that the agent waits, and why
 
 ### Requirement: Alerts Stay Until Their Cause Is Gone
-An alert about a plan, an account, a machine or a reader SHALL say what stopped, since when and what that means for the person. When the repair is made in Dusk, one button SHALL lead to it, and else the card SHALL say where it is made. When looking again can find that it works, the alert SHALL offer Check again, which SHALL say what it found. An alert SHALL close when its cause is gone or was taken away, and only then, and the page SHALL say so when that happens while the person looks at it. It SHALL offer Snooze and SHALL NOT offer Done, Hide, Priority or an answer, and Dusk SHALL refuse Done, Hide and an answer from a page that still offers them. Its words SHALL NOT change while its cause stays the same. A card that asks for a plan for tidying is about a choice and SHALL keep Done.
+An alert about a plan, an account, a machine or a reader SHALL say what stopped, since when and what that means for the person. When the repair is made in Dusk, one button SHALL lead to it, and else the card SHALL say where it is made. When looking again can find that it works, the alert SHALL offer Check again, which SHALL say what it found. An alert SHALL close when its cause is gone or was taken away, and only then, and the page SHALL say so when that happens while the person looks at it. It SHALL offer Snooze and SHALL NOT offer Done, Hide, Priority or an answer, and Dusk SHALL refuse Done, Hide and an answer from a page that still offers them. Its words SHALL NOT change while its cause stays the same, and Health SHALL use the same ones. A card that asks for a plan for tidying is about a choice and SHALL keep Done. So SHALL an alert that says only that nothing new came, because the person may no longer use what it is about.
 
 #### Scenario: Plan signed out
 - **WHEN** the Gemini plan is signed out
 - **THEN** the card reads "Sign in to Gemini again", says since when, and stays until the plan works again
+
+#### Scenario: Plan signed out on a linked machine
+- **WHEN** a plan that was signed in on Laptop is signed out in T3 there for a minute
+- **THEN** the card names the plan and Laptop, says where in T3 the person signs in, and closes once T3 calls the plan signed in or the person turned it off there
+
+#### Scenario: A plan nobody ever used
+- **WHEN** T3 lists a plan that was never signed in to
+- **THEN** there is no alert about it
 
 #### Scenario: Check again
 - **WHEN** the person presses Check again and the plan is still signed out
@@ -126,13 +134,37 @@ An alert about a plan, an account, a machine or a reader SHALL say what stopped,
 - **WHEN** GitHub no longer accepts the sign-in it was connected with
 - **THEN** the card reads "Connect GitHub again", its button opens GitHub in Settings, and it closes once GitHub is connected again or removed
 
+#### Scenario: A tool that does not answer
+- **WHEN** GitHub has not answered for 15 minutes while other tools answer
+- **THEN** the card reads "Nothing new from GitHub for a while", says since when, goes to the phone, and closes with the first answer
+
+#### Scenario: A limit that was reached
+- **WHEN** GitHub asks to wait because the limit for this hour is used up
+- **THEN** there is an alert only if that lasts for two hours
+
+#### Scenario: A computer without a network
+- **WHEN** not one of three connected tools answers for an hour
+- **THEN** no tool gets an alert
+
+#### Scenario: Something the person no longer uses
+- **WHEN** no WhatsApp message came for three days and the person presses Done
+- **THEN** the card is closed, and comes back only after messages came again and stopped
+
+#### Scenario: A program that was removed
+- **WHEN** the program that said that the Gemini plan is signed out was removed from the computer
+- **THEN** the card closes by itself once the computer was on for a day
+
 #### Scenario: Several cards ticked
 - **WHEN** the person selects cards to mark them done
 - **THEN** alerts are not among the cards that can be ticked
 
 #### Scenario: The bar over the app
 - **WHEN** the Gemini plan is signed out
-- **THEN** the bar over the app says that Gemini is signed out, in plain words, and leads to the same repair
+- **THEN** the bar over the app says "Sign in to Gemini again", as the card and Health do, and opens Health
+
+#### Scenario: One project that refuses
+- **WHEN** the key for Plane reads one project and is refused by another
+- **THEN** there is no alert, Plane goes on being read, and Health says that not everything in it could be read
 
 ### Requirement: Tracker Changes Can Be Undone
 Close and Tomorrow on a tracker item SHALL wait a few seconds with an Undo before they reach the tracker, and SHALL be sent when the person leaves the card or the page first. While the card is open its rows SHALL keep their places, and each changed row SHALL say what happened to it. A change the tracker refused SHALL say so and offer to try again.

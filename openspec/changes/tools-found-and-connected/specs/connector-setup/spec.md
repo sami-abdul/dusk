@@ -258,7 +258,7 @@ A tool SHALL show as connected only with an account, a key or a sign-in that Dus
 - **THEN** Dusk starts, and the made-up account is gone
 
 ### Requirement: Real Logo for Every Tool and Plan
-Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be drawn with the company's own mark wherever it is drawn, readable in light and dark. The source and terms of each mark SHALL be recorded in one file next to them. A test SHALL fail when a tool in the catalog or a plan Dusk knows falls back to letters. The list where a person picks a plan and a model SHALL name each plan in full next to its mark, and SHALL say in words when a plan cannot serve.
+Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be drawn with the company's own mark wherever it is drawn, readable in light and dark. The source and terms of each mark SHALL be recorded in one file next to them. A test SHALL fail when a tool in the catalog or a plan Dusk knows falls back to letters. The list where a person picks a plan and a model SHALL name each plan in full next to its mark, and SHALL say in words when a plan cannot serve. It SHALL say how much is left in each plan that T3 gives numbers for, whatever program the plan runs, and when a full plan has room again, as T3 last read it. A limit that has reset since then SHALL count as unused. The list SHALL read this again whenever it opens, and each minute while it stays open. A plan SHALL be full where T3 itself calls it full: a limit for some of its models, or for spending beside the plan, does not make it full. When some of its models have less, the list SHALL say so. While T3 does not answer, the list SHALL show no number, neither T3's from before nor one of another reader. Where T3 does not know the room of a plan, the list SHALL say nothing about it, unless Dusk's last check found the plan full. A plan which that check found signed out SHALL say so first, as the line above the reply box does.
 
 #### Scenario: A tool is added without a logo
 - **WHEN** a new tool enters the catalog and has no mark
@@ -267,6 +267,39 @@ Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be
 #### Scenario: Picking a plan
 - **WHEN** the person opens the plan and model list and one plan is signed out
 - **THEN** every plan shows its logo and its full name, and the one that is signed out says so
+
+#### Scenario: One plan is full
+- **WHEN** the person opens the list, one plan used 37% of its week, and another used all of it until tonight
+- **THEN** the first says "63% left", and the second says at what time it has room again
+- **AND** "Out of room" stands above the models of the second while the person looks at them
+
+#### Scenario: One model of a plan is used up
+- **WHEN** a Claude plan used 30% of its week, and all of the week that Claude gives one of its models
+- **THEN** the plan says "Up to 70% left", and is not called out of room
+
+#### Scenario: A limit has reset
+- **WHEN** a plan used up its five hours until 14:00, half of its week is left, and the list opens at 14:05 before T3 has read the plan again
+- **THEN** the plan says "50% left"
+
+#### Scenario: The only limit has reset
+- **WHEN** a plan used up its only limit until 14:00, Dusk's last check found it full at 13:30, and the list opens at 14:05 before T3 has read the plan again
+- **THEN** the plan says "100% left", and is not called out of room
+
+#### Scenario: One of two kinds of models has room again
+- **WHEN** a plan counts two kinds of models apart, one is used up, and the limit of the other has reset since T3 read it
+- **THEN** the plan says "Up to 100% left"
+
+#### Scenario: The list stays open
+- **WHEN** the list says that a plan has room again at 14:00, and stays open past that time
+- **THEN** within a minute it says how much is left instead
+
+#### Scenario: The room cannot be read
+- **WHEN** the list opens while T3 does not answer, and T3 gave numbers an hour ago
+- **THEN** the plans can be picked as before, and none shows a number
+
+#### Scenario: T3 answers late
+- **WHEN** the list opens again and the numbers come a few seconds later
+- **THEN** meanwhile no plan shows its old number or says that it is full, and none moves when the new ones appear
 
 #### Scenario: Two plans of one company in a narrow reply box
 - **WHEN** a thread runs on the plan "Claude Work", there is also a plan "Claude Home", and the reply box is narrow

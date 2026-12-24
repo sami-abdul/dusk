@@ -81,6 +81,7 @@ vi.mock('../collectors/trackers.js', async (importOriginal) => {
 });
 
 const tempDirs: string[] = [];
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 function createFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-connector-freshness-'));
@@ -205,7 +206,7 @@ describe('Connector status parsing & per-source freshness (connector-freshness.m
         fx.writeSyncState({
           'missive:acct-a': {
             status,
-            last_attempt_at: '2026-12-20T03:00:00.000Z',
+            last_attempt_at: minutesAgo(60),
           },
         });
 
@@ -246,7 +247,7 @@ describe('Connector status parsing & per-source freshness (connector-freshness.m
           fx.writeSyncState({
             'missive:acct-a': {
               status,
-              last_attempt_at: '2026-12-20T03:00:00.000Z',
+              last_attempt_at: minutesAgo(60),
             },
           });
           const snap = await fx.engine.syncNow(false);
@@ -291,10 +292,7 @@ describe('Connector status parsing & per-source freshness (connector-freshness.m
   });
 
   describe('2. Per-underlying-source last_attempt_at freshness ordering', () => {
-    const T1 = '2026-12-20T01:00:00.000Z';
-    const T2 = '2026-12-20T02:00:00.000Z';
-    const T3 = '2026-12-20T03:00:00.000Z';
-    const T4 = '2026-12-20T04:00:00.000Z';
+    const [T1, T2, T3, T4] = [240, 180, 120, 60].map(minutesAgo);
 
     it('ignores older ok (T1 < T2) after newer unauthorized / token_expired (T2), including across restart', async () => {
       const fx = createFixture();
@@ -433,10 +431,7 @@ describe('Connector status parsing & per-source freshness (connector-freshness.m
   });
 
   describe('3. Partial-snapshot preservation, multi-source isolation & explicit exclusions', () => {
-    const T1 = '2026-12-20T01:00:00.000Z';
-    const T2 = '2026-12-20T02:00:00.000Z';
-    const T3 = '2026-12-20T03:00:00.000Z';
-    const T4 = '2026-12-20T04:00:00.000Z';
+    const [T1, T2, T3, T4] = [240, 180, 120, 60].map(minutesAgo);
 
     it('two-source partial omission: healthy sibling missive:acct-b never clears omitted failing missive:acct-a', async () => {
       const fx = createFixture();
@@ -530,6 +525,42 @@ describe('Connector status parsing & per-source freshness (connector-freshness.m
         expect(snapRecovered.counts.brokenHealth).toBe(0);
         expect(snapRecovered.counts.healthIssues).toBe(0);
         expect(snapRecovered.cards.filter((c) => c.status === 'open')).toHaveLength(0);
+      } finally {
+        fx.store.close();
+      }
+    });
+
+    it('closes the alert of a source that the file has left out for more than a day', async () => {
+      const github = (hours: number) => ({ 'github:org-a': { status: 'ok', last_attempt_at: minutesAgo(hours * 60) } });
+      const fx = createFixture();
+      try {
+        fx.writeSyncState({ 'missive:acct-a': { status: 'unauthorized', last_attempt_at: minutesAgo(30 * 60) }, ...github(30) });
+        await fx.engine.syncNow(false);
+        const status = () => fx.store.getCardById('auto-health:vault-connector:missive')?.status;
+        fx.writeSyncState(github(8));
+        for (let round = 0; round < 3; round++) await fx.engine.syncNow(false);
+        expect(status()).toBe('open');
+        fx.writeSyncState(github(1));
+        for (let round = 0; round < 3; round++) await fx.engine.syncNow(false);
+        expect(status()).toBe('done');
+      } finally {
+        fx.store.close();
+      }
+    });
+
+    it('does not read a file that nobody has written for a week', async () => {
+      const fx = createFixture();
+      const readAfter = async (days: number) => {
+        fx.writeSyncState({
+          'missive:acct-a': { status: 'unauthorized', last_attempt_at: minutesAgo(days * 24 * 60) },
+          'github:org-a': { status: 'ok', last_successful_ingestion: minutesAgo((days + 1) * 24 * 60) },
+        });
+        const { vaultConnectorSnapshotRead, alertCards, failedSourcePrefixes } = await collectHealthAndUsage(fx.config, new Map());
+        return [vaultConnectorSnapshotRead, alertCards.length, failedSourcePrefixes.includes('health:vault-connector:')];
+      };
+      try {
+        expect(await readAfter(6)).toEqual([true, 1, false]);
+        expect(await readAfter(8)).toEqual([false, 0, true]);
       } finally {
         fx.store.close();
       }
@@ -674,7 +705,7 @@ describe('Connector status parsing & per-source freshness (connector-freshness.m
         fx.writeSyncState({
           'missive:acct-a': {
             status: 'unauthorized',
-            last_attempt_at: '2026-12-20T04:03:51.000Z',
+            last_attempt_at: minutesAgo(60),
           },
         });
         await fx.engine.syncNow(false);
@@ -692,7 +723,7 @@ describe('Connector status parsing & per-source freshness (connector-freshness.m
         fx.writeSyncState({
           'missive:acct-a': {
             status: 'ok',
-            last_attempt_at: '2026-12-20T04:03:11.000Z',
+            last_attempt_at: minutesAgo(61),
           },
         });
         const snap = await engine2.syncNow(false);
@@ -705,11 +736,11 @@ describe('Connector status parsing & per-source freshness (connector-freshness.m
         );
         expect(loginCards).toHaveLength(1);
 
-        // Fresh recovery strictly after 04:03:51 clears cleanly
+        // A recovery after the failure clears cleanly
         fx.writeSyncState({
           'missive:acct-a': {
             status: 'ok',
-            last_attempt_at: '2026-12-20T04:05:00.000Z',
+            last_attempt_at: minutesAgo(59),
           },
         });
         const recovered = await engine2.syncNow(false);

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, CheckCheck, Clock, ExternalLink, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
-import { alertInfo, BRAND, canCheckAgain, closesByItself, type AlertFix } from '@dusk/shared';
+import { alertInfo, BRAND, canCheckAgain, closesByItself, onlyClosesByItself, type AlertFix } from '@dusk/shared';
 import { SNOOZE_CHOICES } from '@/components/inbox/card-actions';
 import { buildCardStatusGuard, buildUndoCardStatusGuard } from '@/components/inbox/CardDetail';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
@@ -51,8 +51,8 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
 
   const { fix, since } = alertInfo(card);
   const open = card.status === 'open';
-  // Whoever wants no tidying may be done with the card that asks for a plan. Every other alert is about something that is broken.
-  const canClose = !closesByItself(card);
+  // Whoever wants no tidying, or no longer uses what brings nothing new, may be done with the card. Any other says that something is broken.
+  const canClose = !onlyClosesByItself(card);
   // A machine that has to be connected again is no stored card, so there is nothing to put off.
   const canSnooze = !(card.metadata.environment as Partial<Source> | undefined)?.signIn;
   const over = card.resolutionNote === 'recovered_automatically';
@@ -114,8 +114,11 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
   }, [keysEnabled, open, canClose]);
 
   const level = getUrgencyLevel(card, nowMs);
-  const time = capital(canClose || over ? momentWords(card.askCreatedAt, nowMs) : sinceWords(since ?? card.askCreatedAt, nowMs));
-  const fullTime = formatLocalTime(canClose || over ? card.askCreatedAt : since ?? card.askCreatedAt);
+  // Since when it does not work, or when a card came that is about no fault or whose fault is over.
+  const lasts = closesByItself(card) && !over;
+  const shownAt = (lasts && since) || card.askCreatedAt;
+  const time = capital((lasts ? sinceWords : momentWords)(shownAt, nowMs));
+  const fullTime = formatLocalTime(shownAt);
   const roomy = phone ? 'h-11 w-full' : undefined;
 
   return (
@@ -155,7 +158,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
               {cardSource(card)}
             </h2>
             <p data-card-context className="truncate text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
-              <time dateTime={since ?? card.askCreatedAt} title={fullTime}>{time}</time>
+              <time dateTime={shownAt} title={fullTime}>{time}</time>
             </p>
           </div>
           {open && (canClose || canSnooze) && (

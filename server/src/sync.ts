@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { planMachine } from '@dusk/shared/alerts';
+import { t3Faults } from '@dusk/shared/sorting';
+import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
 import { classifyStoredCommsItem } from './collectors/comms.js';
@@ -50,7 +52,7 @@ import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.
 import { classifyWorkspace, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
 import { quietHoursToPkt } from './onboarding/quiet-hours.js';
-import { alertCard, closeAlertsWithoutCheck, immediateHealthCards, resolveRecoveredHealth } from './services/alert-cards.js';
+import { alertCard, closeAlertsWithoutCheck, immediateHealthCards, longUnread, resolveRecoveredHealth } from './services/alert-cards.js';
 import { reconcileCards } from './services/card-dedup.js';
 import { isDecisionItemSensitive } from './services/decisions.js';
 import { evaluateCardWithRules } from './services/preferences.js';
@@ -131,8 +133,12 @@ export class SyncEngine {
   environmentPlans?: (readings: readonly SubscriptionStatus[]) => PlanReport;
   /** Has a paired machine's T3 look again at one plan. */
   environmentCheckPlan?: (machine: string, plan: string) => Promise<void>;
+  /** How T3 and each machine in Connections stand now. */
+  environmentHealth?: () => T3Health;
+  /** The plan picked for tidying while it cannot run. */
+  tidyingFault?: (subscriptions: readonly SubscriptionStatus[]) => TidyingFault | null;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
-  whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'>;
+  whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'> & Partial<Pick<WhatsAppIntake, 'health'>>;
   /** Accounts linked in Settings, Connectors. Their items and sign-in alerts reach Needs You. */
   linkedAccounts?: LinkedAccountsProvider;
   /** Told what each read of an account brought, once that is stored. */
@@ -1483,7 +1489,7 @@ export class SyncEngine {
     if (machine) await this.environmentCheckPlan?.(machine, checkId.slice(checkId.indexOf('/') + 1));
     if (!this.accountReads.ownsHealthRow(checkId)) await this.syncAll(false, { accounts: false, cached: true });
     else if (checkId === 'linked:collection') await this.accountReads.start({ notify: false });
-    else await this.accountReads.restart(checkId.slice(checkId.indexOf(':') + 1));
+    else await this.accountReads.lookAgain(checkId.slice(checkId.indexOf(':') + 1));
   }
 
   /** A sync that nobody waits for. Open pages hear of what it finds, so no state is returned. */
@@ -1697,6 +1703,12 @@ export class SyncEngine {
       else this.store.deleteMeta('t3_coverage');
     }
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h, this.adapters);
+    const gone = longUnread(this.store, healthRes.failedSourcePrefixes);
+    if (gone.size > 0) {
+      healthRes.failedSourcePrefixes = healthRes.failedSourcePrefixes.filter((source) => !gone.has(source));
+      healthRes.preserveHealthPrefixes = healthRes.preserveHealthPrefixes?.filter((checks) => !gone.has(`health:${checks}`));
+      if (gone.has('health:sub-auth:')) healthRes.preserveSubscriptions = false;
+    }
     const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
     const whatsappComms = (await this.whatsapp?.collect())?.items ?? [];
@@ -1712,6 +1724,11 @@ export class SyncEngine {
         repairHint: null, lastCheckedAt: nowIso, lastSuccessAt: nowIso,
       });
     };
+    // Checks that are up to date again have no row that says so, and a card the person was done with waits for it too.
+    if (!gone.has('health:wattson:') && !healthRes.failedSourcePrefixes.includes('health:wattson:') &&
+        !healthRes.health.some((check) => check.id === 'wattson:stale')) {
+      reportRecovery('wattson:stale', 'Host: fleet-health timer', 'host');
+    }
     // Absence from a bounded message scan is never proof of settlement.
     const inactive = await this.findInactive(t3Res, [
       ...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId),
@@ -1723,12 +1740,12 @@ export class SyncEngine {
     const historyReader = t3HistoryAvailable(this.config);
     if (runtime.error && historyReader) {
       extraHealth.push({
-        id: 't3:runtime-requests', category: 't3', name: 'T3 requests', state: 'degraded',
+        id: 't3:runtime-requests', category: 'connector', name: 'T3 requests', state: 'degraded',
         summary: runtime.error, detail: null, repairHint: 'Check the T3 history reader.',
         lastCheckedAt: nowIso, lastSuccessAt: null,
       });
     } else if (!runtime.error) {
-      reportRecovery('t3:runtime-requests', 'T3 requests', 't3');
+      reportRecovery('t3:runtime-requests', 'T3 requests', 'connector');
       this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
     }
 
@@ -1788,8 +1805,8 @@ export class SyncEngine {
     const retainedRealSubIds = new Set<string>();
     const nextSyntheticSubIds = new Set<string>();
     // A reading that leaves out a signed-out account says nothing about it. After a day of readings
-    // without it the account is gone, and with it the alert that nobody could close.
-    const newestReadingMs = Math.max(...healthRes.subscriptions
+    // without it, or of none at all, the account is gone, and with it the alert that nobody could close.
+    const newestReadingMs = gone.has('health:sub-auth:') ? Infinity : Math.max(...healthRes.subscriptions
       .filter((sub) => !syntheticRunsOnlySubIds.has(sub.id)).map((sub) => Date.parse(sub.updatedAt)).filter(Number.isFinite));
     const mergedSubsRaw = healthRes.preserveSubscriptions
       ? [
@@ -1848,7 +1865,8 @@ export class SyncEngine {
               retainedRealSubIds.add(fresh.id);
               return [fresh];
             }
-            if (!fresh && newestReadingMs - prevMs > 24 * 3600_000) return [];
+            const named = fresh && !syntheticRunsOnlySubIds.has(fresh.id);
+            if (!named && newestReadingMs - prevMs > 24 * 3600_000) return [];
             // Both `can_serve` AND an explicit quota-limited reading (never unknown/error/empty
             // coerced to limited, and never a synthetic runs.jsonl fallback with null quota fields)
             // prove the account is signed in.
@@ -2019,7 +2037,7 @@ export class SyncEngine {
       this.retireDrafts(t3Res, initialDispatchIds);
     }
 
-    // An alert has no Done, so one whose cause is gone closes here, also while no new ones are raised.
+    // Most alerts have no Done, so one whose cause is gone closes here, also while no new ones are raised.
     resolveRecoveredHealth(this.store);
     const storedIds = new Set(storedHealth.map((check) => check.id));
     closeAlertsWithoutCheck(this.store, (id) => !clearedExcludedVaultCheckIds.has(id) && !settledRows.has(id) && !planMachine(id) && (
@@ -2228,8 +2246,10 @@ export class SyncEngine {
       ? filterItemsByVisibleWorkspaces(this.store.listProjects(), hidden)
       : [];
     const comms = this.store.listComms(hiddenIds);
-    const health = this.store.listHealthChecks();
+    const health = [...this.store.listHealthChecks(), ...(this.whatsapp?.health?.() ?? [])];
+    const t3 = this.environmentHealth?.();
     const subscriptions = this.store.listSubscriptions();
+    const tidyingFault = this.tidyingFault?.(subscriptions);
     const trackers = filterItemsByVisibleWorkspaces(this.store.listTrackerItems(), hidden);
     const rules = this.store.listRules().filter((r) => !r.workspace || !isWorkspaceHidden(r.workspace, hidden));
     const recentAudit = this.store.listRecentAudit(30, hiddenIds);
@@ -2242,7 +2262,7 @@ export class SyncEngine {
       workstreams.reduce((sum, w) => sum + w.waitingOnOthersCount, 0) +
       trackers.filter((t) => t.ownerBucket === 'others').length;
 
-    const healthIssues = health.filter(isActionableHealthIssue).length;
+    const healthIssues = health.filter(isActionableHealthIssue).length + t3Faults(t3).length;
     const commsActionableByWorkspace = Object.fromEntries(
       Object.entries(this.store.countActionableCommsByWorkspace()).filter(([id]) => !isWorkspaceHidden(id, hidden))
     );
@@ -2282,6 +2302,8 @@ export class SyncEngine {
       comms,
       people: this.people.list(hiddenIds),
       health,
+      ...(t3 ? { t3 } : {}),
+      ...(tidyingFault ? { tidyingFault } : {}),
       subscriptions,
       trackers,
       rules,
@@ -2295,6 +2317,7 @@ export class SyncEngine {
         refusal: this.push.lastRefusal?.() ?? null,
       },
       voiceStatus: this.adapters.voice.getStatus(),
+      ...(this.adapters.lanes.isAvailable() ? { lanes: true } : {}),
     };
     return this.environmentFeed?.(snapshot, hidden) ?? snapshot;
   }

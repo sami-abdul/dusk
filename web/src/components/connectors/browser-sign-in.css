@@ -8,9 +8,7 @@
 .sign-in-paste { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; width: 100%; }
 .sign-in-paste > label { flex: 1 1 200px; }
 .sign-in-paste > p { flex: 1 1 100%; }
-/* The rows have these two of their own, and Settings does not load the styles of the rows. */
-.sign-in .onb-btn[aria-disabled="true"] { opacity: 0.55; cursor: default; transform: none; }
+/* As tall for a thumb as the buttons beside them */
 @media (pointer: coarse) {
-  .sign-in .onb-btn { min-height: 44px; padding-inline: 13px; }
-  .sign-in-paste .onb-input, .onb-link:is([data-onb-no-return], [data-onb-use-key]) { min-height: 44px; }
+  .onb-link:is([data-onb-no-return], [data-onb-use-key]) { min-height: 44px; }
 }

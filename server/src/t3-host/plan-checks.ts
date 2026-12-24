@@ -1,3 +1,4 @@
+import { planCheckId } from '@dusk/shared/sorting';
 import { z } from 'zod';
 import type { Store } from '../db.js';
 import type { HealthCheck, SubscriptionStatus } from '../types.js';
@@ -101,9 +102,10 @@ export class PlanChecks {
     };
     const signedOut = on.flatMap((machine) => Object.entries(after).flatMap(([key, { name, out }]): HealthCheck[] => {
       const own = `${machine.environmentId}/`;
-      if (!out || !key.startsWith(own) || now - Date.parse(out) < SIGNED_OUT_MS || kitSays(machine, key.slice(own.length))) return [];
+      const plan = key.slice(own.length);
+      if (!out || !key.startsWith(own) || now - Date.parse(out) < SIGNED_OUT_MS || kitSays(machine, plan)) return [];
       return [{
-        id: `sub-auth:@${key}`, category: 't3', name: on.length > 1 || !here(machine) ? `${name} on ${machine.name}` : name, state: 'broken',
+        id: planCheckId(machine.environmentId, plan), category: 't3', name: on.length > 1 || !here(machine) ? `${name} on ${machine.name}` : name, state: 'broken',
         summary: 'Signed out in T3.', detail: null, repairHint: 'Sign in to it in T3, under Settings, Providers.',
         lastCheckedAt: machine.toldAt > 0 ? new Date(machine.toldAt).toISOString() : out, lastSuccessAt: out,
       }];
