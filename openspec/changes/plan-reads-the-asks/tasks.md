@@ -13,7 +13,7 @@
 - [x] 3.2 Each word, number, address and name is checked against the thread, what does not hold is left out, and an ask of the rules that the plan says nothing about stays
 - [x] 3.3 What an item points at is cut out of the thread, or named as missing
 - [x] 3.4 An answer counts as soon as Claude Code took it, not when the program is gone
-- [x] 3.5 A thing to do carries the word that the agent wants to hear, two matters in one sentence come apart, and what lost a piece is not shown
+- [x] 3.5 A thing to do has the button "Done", which sends the word that the agent wants to hear, two matters in one sentence come apart, and what lost a piece is not shown
 - [x] 3.6 The second press goes by what the plan says that an answer sets off
 - [x] 3.7 What is finished, and how to look at it
 
