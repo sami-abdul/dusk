@@ -750,5 +750,81 @@ describe('Dismiss in Comms', () => {
     expect(u.statusCode).toBe(409);
     expect(store.getCommsById(slackItem.id)).toMatchObject({ state: 'waiting', waitReason: 'dismissed' });
     expect(store.getCardById('card-slack-cleared')).toMatchObject({ status: 'done', resolutionNote: 'comms_closed' });
+
+    // When the same live message comes back on the next poll (noteListed clears linkedMissingSince
+    // while keeping linkedGoneFor), Undo succeeds again.
+    store.resolveStaleLinkedItems(
+      new Set([slackItem.id]),
+      new Set(['slack']),
+      new Map([['slack', { account: 'workspace-1', scope: '' }]])
+    );
+    const cardAfterReturn = store.getCardById('card-slack-cleared');
+    expect(cardAfterReturn?.metadata.linkedMissingSince).toBeUndefined();
+    expect(cardAfterReturn?.metadata.linkedGoneFor).toEqual(['workspace-1']);
+
+    const u2 = await app.inject({
+      method: 'POST',
+      url: `/api/comms/${slackItem.id}/action`,
+      payload: {
+        action: 'undismiss',
+        expectedEventId: slackItem.sourceMessageId,
+        expectedLastInboundAt: slackItem.lastInboundAt,
+      },
+    });
+    expect(u2.statusCode).toBe(200);
+    expect(store.getCommsById(slackItem.id)).toMatchObject({ state: 'needs_reply', waitReason: null });
+    expect(store.getCardById('card-slack-cleared')).toMatchObject({ status: 'open' });
+  });
+
+  it('keeps upgraded linked rows already settled by tidying (resolved_by_reconciler) settled across unchanged polls', () => {
+    const store = new Store(path.join(tempDir(), 'reconciler-upgrade.sqlite'));
+    try {
+      const mailItem = whatsappChat({
+        id: 'linked:outlook:msg-old-1',
+        channel: 'Outlook',
+        conversationKey: 'outlook:thread-legacy',
+        sourceMessageId: 'mail-1',
+        lastInboundAt: '2026-12-24T10:00:00.000Z',
+        lastActivityAt: '2026-12-24T10:00:00.000Z',
+        fullText: 'Can you confirm?',
+        messages: [
+          { id: 'mail-1', sender: 'Dana Reyes', text: 'Can you confirm?', sentAt: '2026-12-24T10:00:00.000Z', isOperator: false },
+        ],
+        linkedReply: {
+          connectorId: 'outlook',
+          generation: 1,
+          recipient: 'dana@example.test',
+          subject: 'Confirm',
+        },
+      });
+      store.upsertCommsItem(mailItem);
+      // Simulate a pre-upgrade row settled by tidying with kv_meta stored under the old conversationKey
+      store.resolveCommsEvent(mailItem, 'resolved_by_reconciler');
+      store.setMeta('comms_suppression:studio:outlook:outlook:thread-legacy', 'old-key');
+      // Overwrite the new item.id key to match pre-upgrade state
+      store.setMeta(`comms_suppression:studio:outlook:${mailItem.id}`, '');
+      expect(store.getCommsById(mailItem.id)).toMatchObject({ state: 'waiting', waitReason: 'resolved_by_reconciler' });
+
+      // Next unchanged poll keeps it settled as resolved_by_reconciler
+      store.upsertCommsItem(mailItem);
+      expect(store.getCommsById(mailItem.id)).toMatchObject({ state: 'waiting', waitReason: 'resolved_by_reconciler' });
+
+      // A genuinely newer waiting message still reopens it
+      const newer: CommsItem = {
+        ...mailItem,
+        sourceMessageId: 'mail-2',
+        lastInboundAt: '2026-12-24T12:00:00.000Z',
+        lastActivityAt: '2026-12-24T12:00:00.000Z',
+        fullText: 'Still need this today?',
+        messages: [
+          ...mailItem.messages!,
+          { id: 'mail-2', sender: 'Dana Reyes', text: 'Still need this today?', sentAt: '2026-12-24T12:00:00.000Z', isOperator: false },
+        ],
+      };
+      store.upsertCommsItem(newer);
+      expect(store.getCommsById(mailItem.id)).toMatchObject({ state: 'needs_reply', waitReason: null });
+    } finally {
+      store.close();
+    }
   });
 });

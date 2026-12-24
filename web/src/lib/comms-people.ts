@@ -721,6 +721,39 @@ export function personItemsToDismiss(
   });
 }
 
+/**
+ * The person as the open group and channel filter show them: only matching conversations decide
+ * whose turn it is and since when, so a filtered row never says "Your turn" when what waits is hidden.
+ */
+export function personInFilter(
+  person: CommsPerson,
+  group = 'all',
+  channel: ChannelFilter = 'all',
+  items?: ReadonlyMap<string, CommsItem>
+): CommsPerson {
+  if (group === 'all' && channel === 'all') return person;
+  const matching = onlyOn(conversationsIn(person, group), channel);
+  if (matching.length === 0 || matching.length === person.conversations.length) return person;
+  const open = matching.filter(({ archived }) => !archived);
+  const active = open.length > 0 ? open : matching;
+  const waiting = active.filter(({ next }) => next === 'you');
+  const talk = active.filter(({ kind, next }) => kind !== 'call' && next !== 'draft');
+  const newest = talk[0] ?? active[0];
+  const next: CommsPerson['next'] = waiting.length > 0 ? 'you'
+    : active.some(({ next: n }) => n === 'draft') ? 'draft'
+    : newest.next;
+  const waitingSince = next === 'you'
+    ? waiting
+        .map((conversation) => {
+          const item = items?.get(conversation.itemId);
+          return (item ? waitingSinceOf(item) : null) ?? conversation.lastActivityAt;
+        })
+        .filter((at): at is string => Boolean(at))
+        .sort((a, b) => timeOf(a) - timeOf(b))[0] ?? null
+    : null;
+  return { ...person, conversations: [...active], next, waitingSince };
+}
+
 /** When the oldest message without an answer came. */
 export function waitingSinceOf(item: CommsItem): string | null {
   if (!isWaitingOnOperator(item)) return null;

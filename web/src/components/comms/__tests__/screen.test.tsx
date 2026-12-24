@@ -7,6 +7,7 @@ import { CommsView } from '@/components/CommsView';
 import { useCommsKeys } from '@/components/comms/useCommsKeys';
 import { AboutPanel } from '@/components/comms/AboutPanel';
 import { ConversationColumn, type ConversationColumnProps } from '@/components/comms/ConversationColumn';
+import { PersonRow } from '@/components/comms/PersonRow';
 import { PeopleColumn, type PeopleColumnProps } from '@/components/comms/PeopleColumn';
 import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
 import { api } from '@/lib/api';
@@ -281,25 +282,62 @@ describe('the Comms screen', () => {
     expect(phoneDetail.markup).toContain('data-comms-dismiss="conversation"');
   });
 
-  it('hides row Dismiss under All when a group or channel filter leaves only resting conversations for that person', async () => {
-    // Workspace filter: Dana waits in studio, rests in northwind
+  it('hides row Dismiss, Your turn, and waiting time under All when a group or channel filter leaves only resting conversations for that person', async () => {
+    // Group filter within one workspace: Dana waits in studio (2 days ago), rests in northwind (1h ago)
+    const danaStudioWait = chat({
+      id: 'dana-st',
+      workspace: 'studio',
+      groupId: 'studio',
+      contact: 'Dana Reyes',
+      lines: [[2 * DAY, 'them', 'Does Thursday work?'], [30, 'them', 'Checking in again.']],
+    });
     const danaNorthwind = chat({
       id: 'dana-nw',
-      workspace: 'northwind',
+      workspace: 'studio',
+      groupId: 'northwind',
       contact: 'Dana Reyes',
       channel: 'Email',
       subject: 'Invoice',
       lines: [[HOUR, 'me', 'Sent it over.']],
     });
-    const byGroup = drawn([dana, danaNorthwind], { initialTab: 'all', workspaceFilter: 'northwind' });
+    const byGroup = drawn([danaStudioWait, danaNorthwind], { initialTab: 'all', workspaceFilter: 'northwind' });
     expect(byGroup.markup).toContain('Dana Reyes');
     expect(byGroup.markup).not.toContain('data-comms-dismiss="row"');
+    expect(byGroup.markup).not.toContain('data-turn="you"');
+    expect(byGroup.markup).not.toContain('data-row-waits');
+    expect(byGroup.markup).toContain('data-turn="them"');
+    expect(byGroup.markup).toContain('data-next="them"');
+    expect(byGroup.markup).toContain('data-attention="quiet"');
 
-    // Channel filter: Dana waits on WhatsApp, rests on Email
+    // Channel filter: Dana waits on WhatsApp (2 days ago), rests on Email (1h ago)
     installBrowser();
     const danaQuietMail = chat({ id: 'dana-mail-q', contact: 'Dana Reyes', channel: 'Email', subject: 'Invoice', lines: [[HOUR, 'me', 'Sent it over.']] });
+    const dir = directoryOf([danaStudioWait, danaQuietMail]);
+    const filteredRow = renderToStaticMarkup(
+      <PersonRow
+        hit={{ person: dir.people[0]!, found: null }}
+        index={0}
+        selected={false}
+        nowMs={NOW}
+        query=""
+        sort="newest"
+        inNeedsYou={new Set()}
+        groupLabel={null}
+        group="all"
+        channel="Email"
+        items={dir.items}
+        registerItem={() => {}}
+        onOpen={() => {}}
+      />
+    );
+    expect(filteredRow).not.toContain('data-turn="you"');
+    expect(filteredRow).not.toContain('data-row-waits');
+    expect(filteredRow).not.toContain('data-comms-dismiss="row"');
+    expect(filteredRow).toContain('data-turn="them"');
+    expect(filteredRow).toContain('data-next="them"');
+
     const screen = await mount(() =>
-      CommsView({ snapshot: snapshotOf([dana, danaQuietMail]), workspaceFilter: 'all', initialTab: 'all', onSnapshot: () => {}, nowMs: NOW })
+      CommsView({ snapshot: snapshotOf([danaStudioWait, danaQuietMail]), workspaceFilter: 'all', initialTab: 'all', onSnapshot: () => {}, nowMs: NOW })
     );
     const list = () => find(screen.now(), (_, kind) => kind === PeopleColumn) as unknown as PeopleColumnProps;
     expect(list().canDismiss!(list().hits[0]!.person)).toBe(true);

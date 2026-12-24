@@ -14,4 +14,4 @@
 ## 3. Verification
 
 - [x] 3.1 Add server and web unit tests covering dismiss, undo, stale-message rejection, persistence across re-reads/renames/own-name repairs/tidying, reopening on a new message, drafts staying untouched, and keyboard shortcut.
-- [ ] 3.2 Run typechecks, targeted tests, GitHub `dusk/tests`, and browser screenshots on GitHub across 1440x900, 1100x760, and 390x844 in light and dark mode.
+- [x] 3.2 Run typechecks, targeted tests, GitHub `dusk/tests`, and browser screenshots on GitHub across 1440x900, 1100x760, and 390x844 in light and dark mode.

@@ -334,7 +334,7 @@ export function CommsView({
   );
   const activeView = lost ? null : view;
   const archive = useArchive({ view: activeView, onSnapshot, onArchived: goOn });
-  const dismiss = useDismiss({ view: activeView, directory, group: workspaceFilter, channel, onSnapshot, onDismissed: goOn });
+  const dismiss = useDismiss({ view: activeView, directory, tab, group: workspaceFilter, channel, onSnapshot, onDismissed: goOn });
   const dismissByKey = useCallback(() => {
     const focused = document.activeElement?.closest<HTMLElement>('[data-comms-row], [data-comms-dismiss="row"]');
     const id = focused?.dataset.personId;
@@ -500,6 +500,7 @@ export function CommsView({
               onGroup={onWorkspaceFilter}
               nameOf={nameOf}
               inNeedsYou={directory.inNeedsYou}
+              items={directory.items}
               onOpen={showPerson}
               onDismiss={dismiss.dismissRow}
               canDismiss={dismiss.canDismissPerson}

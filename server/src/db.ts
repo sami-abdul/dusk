@@ -3813,12 +3813,17 @@ export class Store {
           (storedSuppression.key === legacyCommsEventKey(existing) || storedSuppression.key === notedKey) &&
           commsEventKey(existing) === eventKey))
     );
-    // Slack stores one row per message sharing one conversationKey, so kv_meta alone only holds
-    // one event per channel. An unchanged row that is already dismissed stays dismissed.
-    const sameDismissed = Boolean(
-      inbound && !changed && existing?.state === 'waiting' && existing.waitReason === 'dismissed'
-    );
-    const suppressed = suppressedByMeta || sameDismissed;
+    // Linked connectors store one row per message sharing one conversationKey, so kv_meta alone
+    // only holds one event per channel (and older reconciler rows used conversationKey).
+    // An unchanged row already settled by Dismiss or tidying stays settled with its reason.
+    const sameSettledReason: SuppressedWaitReason | null =
+      inbound &&
+      !changed &&
+      existing?.state === 'waiting' &&
+      (existing.waitReason === 'dismissed' || existing.waitReason === 'resolved_by_reconciler')
+        ? existing.waitReason
+        : null;
+    const suppressed = suppressedByMeta || sameSettledReason !== null;
     if (changed && !suppressed) this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
 
     // A draft's ID is made of its words, so a new version is another draft and a closed one stays closed.
@@ -3826,11 +3831,8 @@ export class Store {
       (existing.state === 'archived' && !(inbound && changed)))
       ? existing.state
       : suppressed ? 'waiting' : item.state;
-    const suppressedReason: SuppressedWaitReason | null = sameDismissed
-      ? 'dismissed'
-      : suppressedByMeta
-        ? storedSuppression!.reason
-        : null;
+    const suppressedReason: SuppressedWaitReason | null = sameSettledReason
+      ?? (suppressedByMeta ? storedSuppression!.reason : null);
     const waitReason: CommsWaitReason | null = state !== 'waiting' ? null
       : suppressedReason ?? item.waitReason ?? null;
     const effectiveUpdatedAt =
@@ -3959,10 +3961,8 @@ export class Store {
         current.waitReason !== 'dismissed' || current.workspace !== item.workspace ||
         commsEventKey(current) !== commsEventKey(item)) return false;
     const card = current.linkedReply ? this.getCardByFingerprint(item.id) : null;
-    if (card?.kind === 'linked_item') {
-      const missingSince = typeof card.metadata.linkedMissingSince === 'string' && card.metadata.linkedMissingSince.length > 0;
-      const goneFor = Array.isArray(card.metadata.linkedGoneFor) && card.metadata.linkedGoneFor.length > 0;
-      if (missingSince || goneFor) return false;
+    if (card?.kind === 'linked_item' && typeof card.metadata.linkedMissingSince === 'string' && card.metadata.linkedMissingSince.length > 0) {
+      return false;
     }
     this.runInTransaction(() => {
       const suppression = suppressionKey(current);

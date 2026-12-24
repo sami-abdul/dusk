@@ -420,7 +420,7 @@ describe('Dismiss', () => {
       return {
         view,
         hits,
-        dismiss: useDismiss({ view, directory, group: 'all', channel, onSnapshot, onDismissed }),
+        dismiss: useDismiss({ view, directory, tab, group: 'all', channel, onSnapshot, onDismissed }),
       };
     });
     return { ...hook, onSnapshot, onDismissed };
@@ -500,7 +500,7 @@ describe('Dismiss', () => {
     expect(confirm.mock.calls.slice(4).map(([id, action]) => [id, action])).toEqual([['dana-mail', 'undismiss']]);
   });
 
-  it('blocks a rapid second row dismiss on the next person within the cooldown window', async () => {
+  it('blocks a rapid second row dismiss on the next person within the cooldown window when a row leaves Waiting on you', async () => {
     vi.useFakeTimers();
     const confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([dismissed(dana), mira]) });
     const view = await dismissing([dana, mira]);
@@ -511,6 +511,29 @@ describe('Dismiss', () => {
     await act(async () => vi.advanceTimersByTimeAsync(500));
     await act(async () => view.now().dismiss.dismissRow(second!));
     expect(confirm).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it('does not block row clicks after a failed Dismiss or under All where rows stay in place', async () => {
+    vi.useFakeTimers();
+    const confirm = vi.spyOn(api, 'confirmComms')
+      .mockRejectedValueOnce(new Error('Could not reach server'))
+      .mockResolvedValue({ ok: true, snapshot: snapshotOf([dismissed(dana), mira]) });
+    const waitingView = await dismissing([dana, mira], { tab: 'waiting_on_you' });
+    const [first, second] = waitingView.now().hits.map(({ person }) => person);
+    await act(async () => waitingView.now().dismiss.dismissRow(first!));
+    // Failed dismiss must not engage the cooldown
+    await act(async () => waitingView.now().dismiss.dismissRow(second!));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    await waitingView.unmount();
+
+    confirm.mockClear();
+    const allView = await dismissing([dana, mira], { tab: 'all' });
+    const [allFirst, allSecond] = allView.now().hits.map(({ person }) => person);
+    await act(async () => allView.now().dismiss.dismissRow(allFirst!));
+    await act(async () => allView.now().dismiss.dismissRow(allSecond!));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    await allView.unmount();
     vi.useRealTimers();
   });
 });

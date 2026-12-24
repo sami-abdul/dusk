@@ -2,7 +2,8 @@ import { memo, useRef } from 'react';
 import { Loader2 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
-import { isClosedDraft, rowTimes, type CommsPerson, type PeopleSort, type PersonHit } from '@/lib/comms-people';
+import { isClosedDraft, personInFilter, rowTimes, type ChannelFilter, type CommsPerson, type PeopleSort, type PersonHit } from '@/lib/comms-people';
+import type { CommsItem } from '@/lib/types';
 import { fullMoment, plainLine, shortAge, shortName, TURN_WORDS, type Turn } from '@/lib/comms-words';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
@@ -49,6 +50,10 @@ export interface PersonRowProps {
   inNeedsYou: ReadonlySet<string>;
   /** Shown when two people on the list share a name. */
   groupLabel: string | null;
+  /** Active group and channel filters, so row turn and wait time match what is in view. */
+  group?: string;
+  channel?: ChannelFilter;
+  items?: ReadonlyMap<string, CommsItem>;
   registerItem: (index: number, el: HTMLElement | null) => void;
   onOpen: (hit: PersonHit) => void;
   /** Clears waiting conversations of this person from "Waiting on you". Omitted on touch rows. */
@@ -58,20 +63,21 @@ export interface PersonRowProps {
 
 /** One person: who they are, whose turn it is and since when, and the last line. */
 export const PersonRow = memo(function PersonRow({
-  hit, index, selected, nowMs, query, sort, inNeedsYou, groupLabel, registerItem, onOpen, onDismiss, dismissing = false,
+  hit, index, selected, nowMs, query, sort, inNeedsYou, groupLabel, group = 'all', channel = 'all', items, registerItem, onOpen, onDismiss, dismissing = false,
 }: PersonRowProps) {
   const ref = useRef<HTMLDivElement>(null);
   useRegisterFluidHoverItem(registerItem, index, ref);
   const { person, found } = hit;
-  const closed = person.conversations.some(isClosedDraft);
-  const { turn, word } = turnOf(person, inNeedsYou, closed);
-  const { at, waitingSince } = rowTimes(person, sort);
+  const shown = personInFilter(person, group, channel, items);
+  const closed = shown.conversations.some(isClosedDraft);
+  const { turn, word } = turnOf(shown, inNeedsYou, closed);
+  const { at, waitingSince } = rowTimes(shown, sort);
   const line = found ?? person.lastLine;
-  const spoken = person.conversations.find(({ kind }) => kind === 'chat') ?? person.conversations[0];
+  const spoken = shown.conversations.find(({ kind }) => kind === 'chat') ?? shown.conversations[0];
   const unsent = !found && person.lastLine?.unsent ? (closed ? 'Draft: ' : 'Not sent: ') : null;
   const sender = !found && person.lastLine?.sender ? `${shortName({ kind: 'person', name: person.lastLine.sender })}: ` : '';
   const heavy = selected || turn === 'you';
-  const moment = turn === 'you' ? `Your turn since ${fullMoment(person.waitingSince ?? at)}` : fullMoment(at);
+  const moment = turn === 'you' ? `Your turn since ${fullMoment(shown.waitingSince ?? at)}` : fullMoment(at);
   const canDismiss = turn === 'you' && Boolean(onDismiss);
 
   return (
@@ -89,9 +95,9 @@ export const PersonRow = memo(function PersonRow({
         aria-current={selected ? 'true' : undefined}
         data-comms-row
         data-person-id={person.id}
-        data-comms-id={found?.itemId ?? person.conversations[0]?.itemId}
-        data-next={person.next}
-        data-attention={person.next === 'you' ? 'waiting_on_you' : person.next === 'draft' ? 'draft' : 'quiet'}
+        data-comms-id={found?.itemId ?? shown.conversations[0]?.itemId}
+        data-next={shown.next}
+        data-attention={shown.next === 'you' ? 'waiting_on_you' : shown.next === 'draft' ? 'draft' : 'quiet'}
         className="relative flex h-full w-full items-center gap-2.5 rounded-xl pr-2.5 pl-2 text-left focus-ring-on-top"
       >
         <PersonAvatar

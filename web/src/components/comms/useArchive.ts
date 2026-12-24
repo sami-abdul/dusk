@@ -13,6 +13,7 @@ import {
   type ChannelFilter,
   type CommsPerson,
   type PeopleDirectory,
+  type PeopleTab,
 } from '@/lib/comms-people';
 import { clearUncertainCommsRevision } from '@/lib/comms-revision';
 import { forgetTyped } from '@/lib/comms-typed';
@@ -86,9 +87,10 @@ const ROW_DISMISS_COOLDOWN_MS = 500;
  * drafts alone. Sends the last seen event so a newly arrived message is never dismissed unseen,
  * and offers Undo on the toast.
  */
-export function useDismiss({ view, directory, group, channel, onSnapshot, onDismissed }: {
+export function useDismiss({ view, directory, tab = 'waiting_on_you', group, channel, onSnapshot, onDismissed }: {
   view: OpenView | null;
   directory: PeopleDirectory;
+  tab?: PeopleTab;
   group: string;
   channel: ChannelFilter;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
@@ -146,7 +148,6 @@ export function useDismiss({ view, directory, group, channel, onSnapshot, onDism
   const dismissItems = useCallback(async (person: CommsPerson, items: readonly CommsItem[], isOpenPerson: boolean, fromRow = false) => {
     if (items.length === 0 || busyRef.current.has(person.id)) return;
     if (fromRow && Date.now() < rowCooldownUntilRef.current) return;
-    if (fromRow) rowCooldownUntilRef.current = Date.now() + ROW_DISMISS_COOLDOWN_MS;
     setBusy(person.id, true);
     const done: CommsItem[] = [];
     let after: DashboardSnapshot | undefined;
@@ -168,6 +169,9 @@ export function useDismiss({ view, directory, group, channel, onSnapshot, onDism
         after?.people?.find(({ conversations }) => conversations.some(({ itemId }) => done.some((d) => d.id === itemId)));
       const stillWaitsElsewhere = Boolean(afterPerson && afterPerson.next === 'you');
       const stillWaitsHere = Boolean(afterPerson && inTab(afterPerson, 'waiting_on_you', directory.inNeedsYou, channel, group));
+      if (fromRow && tab === 'waiting_on_you' && done.length > 0 && !stillWaitsHere) {
+        rowCooldownUntilRef.current = Date.now() + ROW_DISMISS_COOLDOWN_MS;
+      }
       toast('Dismissed', {
         description: stillWaitsElsewhere
           ? `${name} still waits on another channel.`
@@ -185,10 +189,9 @@ export function useDismiss({ view, directory, group, channel, onSnapshot, onDism
         toast.error('Not dismissed', { description: errorWords(error) });
       }
     } finally {
-      if (fromRow) rowCooldownUntilRef.current = Date.now() + ROW_DISMISS_COOLDOWN_MS;
       setBusy(person.id, false);
     }
-  }, [setBusy, onSnapshot, restore, directory.inNeedsYou, channel, group, onDismissed]);
+  }, [setBusy, onSnapshot, restore, directory.inNeedsYou, tab, channel, group, onDismissed]);
 
   const openItems = view && view.status === 'open' ? itemsToDismiss(view.thread) : [];
   const conversation: DismissAction | null = view && openItems.length > 0
