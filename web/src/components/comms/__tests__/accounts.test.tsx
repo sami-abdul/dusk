@@ -9,7 +9,7 @@ import { find, installBrowser, mount, withData, wordsOf } from './harness';
 
 /** What Comms says while nobody wrote yet: which tools bring messages, and whether one is connected. */
 
-type Tools = Record<string, ConnectorConnectionStatus | 'expired, no way in' | 'connected, last read failed'>;
+type Tools = Record<string, ConnectorConnectionStatus | 'expired, no way in' | 'connected, last read failed' | 'connected, locked'>;
 type WhatsApp = Pick<WhatsAppStatusResponse, 'state'> & Partial<Pick<WhatsAppStatusResponse, 'connected' | 'selection'>>;
 const NAMES: Record<string, string> = { github: 'GitHub', slack: 'Slack', missive: 'Missive', 'outlook-zoho': 'Outlook' };
 
@@ -24,6 +24,7 @@ function answers(tools: Tools | null, whatsapp: WhatsApp | null, computer = { na
   const services = Object.entries(tools ?? {}).map(([id, status]) => ({
     id, name: NAMES[id], status: status.split(',')[0], methods: status.endsWith('no way in') ? [] : ['api_key'], usedBy: [],
     intake: status.endsWith('failed') ? { state: 'failed', line: 'It could not be read just now.' } : null,
+    ...(status.endsWith('locked') ? { locked: true } : {}),
   }));
   const setup = vi.spyOn(connectorsApi, 'getSetup');
   const mac = vi.spyOn(whatsappApi, 'status');
@@ -91,6 +92,7 @@ it.each<[string, Tools | null, WhatsApp | null, string]>([
   ['macOS no longer lets it read WhatsApp', NONE, CLOSED, 'WhatsApp right now, so its messages'],
   ['WhatsApp changed how it keeps its chats', null, { ...CLOSED, state: 'schema_mismatch' }, 'WhatsApp right now, so its messages'],
   ['the last read of Slack failed', { ...NONE, slack: 'connected, last read failed' }, LINUX, 'Slack right now, so its messages'],
+  ['the saved sign-in of Slack cannot be opened', { ...NONE, slack: 'connected, locked' }, LINUX, 'Slack right now, so its messages'],
   ['nobody can say how the Mac stands', { ...NONE, slack: 'expired' }, null, 'Slack right now, so its messages'],
 ])('names the account it cannot read when %s', async (_, tools, whatsapp, middle) => {
   expect(await empty(tools, whatsapp, MAC)).toEqual(['stuck', `${BRAND.name} cannot read ${middle} do not show up here.`, 'See what to do, Check now']);

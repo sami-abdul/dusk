@@ -4,8 +4,9 @@ import { filterCardsForView, filterItemsByVisibleWorkspaces, isWorkspaceHidden }
 import type { Store } from '../db.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
-import { isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
+import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
+import { planMachine } from '@dusk/shared/sorting';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
@@ -16,7 +17,9 @@ import {
 } from './asks.js';
 import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
 import { linkedSource, type LinkedSource } from './linked-source.js';
+import type { MachinePlans } from './plan-checks.js';
 import type { Projection, Provider, Run, ShellThread, StreamEvent } from './types.js';
+import type { MachineWork } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
 type Thread = {
@@ -93,6 +96,8 @@ function waitingOn(thread: Workstream, cards: readonly InboxCard[]): Workstream 
 }
 type Host = {
   adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[];
+  /** When T3 last sent its list of plans, or 0. */
+  plansAt: number;
   /** When T3 last sent anything. What it holds is known up to then. */
   heardAt: number;
   /** T3 sent its whole list at least once since this server started, however empty. */
@@ -188,7 +193,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
  */
 function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean; window?: MessageMark[] } {
   const touched = (ids: string[]) => ({ ids, fresh: false });
-  if (event.type === 'catalog') { host.providers = event.providers; return touched([]); }
+  if (event.type === 'catalog') { Object.assign(host, { providers: event.providers, plansAt: host.heardAt }); return touched([]); }
   if (event.type === 'snapshot') {
     // A thread listed in a row that could not be read stays as it was.
     const unread = new Set(event.unread);
@@ -441,7 +446,7 @@ export class EnvironmentAggregator {
   attach(adapter: T3HostAdapter) {
     const prior = this.hosts.get(adapter.host.id);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
-      heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false });
+      plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false });
   }
 
   /** A machine taken out of Connections takes its cards off the list. Closed says why. */
@@ -866,6 +871,21 @@ export class EnvironmentAggregator {
     return [...this.hosts.values()].filter(({ adapter }) => adapter.refusedFor(REFUSED_MS)).map(({ adapter }) => signInCard(this.config, adapter));
   }
 
+  /** The plans of every machine in Connections, as its T3 last listed them. */
+  plans(): MachinePlans[] {
+    return [...this.hosts.values()].map(({ adapter: { host, connectedSince }, providers, plansAt }) =>
+      ({ environmentId: host.id, name: host.name, enabled: host.enabled, connected: connectedSince !== null, providers, toldAt: plansAt }));
+  }
+
+  /** The card of a signed-out plan, with the way to T3's own page for it while the person opens that machine's threads on the web. */
+  private withPlansPage(card: InboxCard): InboxCard {
+    const checkId = String(card.metadata.checkId ?? '');
+    const machine = planMachine(checkId) ?? (checkId.startsWith('sub-auth:') ? this.config.t3EnvironmentId : '');
+    if (this.hosts.get(machine)?.adapter.host.linkOut !== 'web') return card;
+    const alert: AlertInfo = { ...alertInfo(card), fix: { text: 'Open Providers in T3', to: 't3-plans', machine } };
+    return { ...card, metadata: { ...card.metadata, alert } };
+  }
+
   /**
    * The workspace a paired machine's thread belongs to, for a thread key such as `@machine/thread`.
    * A thread removed from T3 keeps the workspace it had, so its removal stays out of a hidden context.
@@ -917,6 +937,12 @@ export class EnvironmentAggregator {
       state: listState(adapter),
       threads: adapter.host.enabled ? [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })) : [],
     }));
+  }
+
+  /** What each machine's T3 says of its projects and threads, an agent's too. One turned off in Connections says nothing. */
+  workLists(): MachineWork[] {
+    return [...this.hosts.values()].filter(({ adapter }) => adapter.host.enabled)
+      .map(({ adapter }) => ({ environmentId: adapter.host.id, label: adapter.host.name, ...adapter.work.all }));
   }
 
   /** A linked card as the page shows it: with the name and the connection its machine has now. */
@@ -1037,7 +1063,8 @@ export class EnvironmentAggregator {
         // A thread of this device goes by the ID it is listed under.
         return [this.tagged(c, source.environmentId === localId && active && listed.has(source.threadId) ? source.threadId : undefined)];
       }
-      if (!c.threadId || c.source === 'health') return [c];
+      if (c.source === 'health') return [this.withPlansPage(c)];
+      if (!c.threadId) return [c];
       return active && this.ownCard(c, localId) ? [{ ...c, ...localMeta(c.threadId) }] : [];
     });
     const feed = this.feed();

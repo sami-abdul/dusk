@@ -12,6 +12,9 @@ export interface MachineInput {
   tookNone: boolean;
 }
 
+/** The reasons that say no more than that the machine sleeps, which its state says already. */
+const ASLEEP: ReadonlySet<string | null> = new Set([SAY.asleep, SAY.asleepOnTailscale]);
+
 export interface T3HealthInput {
   machines: readonly MachineInput[];
   /** The server still looks for the T3 on this computer, after a start or after setup. */
@@ -36,8 +39,7 @@ function machineHealth({ view, downMs, tookNone }: MachineInput): MachineHealth 
   if (!thisDevice && status === 'sign_in' && state === 'asleep') shown = 'refused';
   return {
     id, name, kind, thisDevice, route, state: shown,
-    // That it is asleep or closed is what its state says.
-    reason: reason === SAY.asleep || closed ? null : reason,
+    reason: ASLEEP.has(reason) || closed ? null : reason,
     // One that answers again is on its way, however long it was away. Not when that has come to nothing before.
     silent: (down || status === 'compatibility') && (state !== 'connecting' || tookNone) && downMs >= SILENT_MS,
     lastSuccessAt: answered || null,

@@ -22,6 +22,12 @@ describe('the state of a tool', () => {
     }
   });
 
+  it('is locked while its saved key cannot be looked at, whatever was known of it before', () => {
+    for (const status of ['connected', 'error', 'expired'] as const) {
+      expect(toolState({ ...tool(status, []), locked: true }), status).toBe('locked');
+    }
+  });
+
   it('is found when a sign-in on the computer can be used, or an agent app uses the tool', () => {
     expect(toolState(tool('disconnected', ['gh_cli', 'api_key']))).toBe('found');
     expect(toolState(tool('disconnected', ['settings_file', 'api_key']))).toBe('found');

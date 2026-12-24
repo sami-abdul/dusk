@@ -5,7 +5,7 @@ import { describe } from './code.mjs';
 import { holdsInbox, putBack, sizeOf, undo, usedBy } from './copies.mjs';
 import { rightsProblem, roomProblem } from './make.mjs';
 import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
-import { canStart, howItRuns, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
+import { canStart, howItRuns, howToStart, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
 import { settingsIn, takeSettings } from './settings.mjs';
 import { tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
@@ -76,7 +76,7 @@ async function startOver(p, given) {
     'Your settings stay as they are, and nothing changes in T3 Code.', '');
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
   const { before, settings, at } = await toTheEnd(() => exchange(p, runner, copy));
-  say('', `${APP} ${copy ? 'has the inbox of that copy' : 'has an empty inbox'} now. ${at?.url ? `Open ${at.url} in your browser, or reload its page there.` : `Start it with: ${command(p.root, 'start.sh')}`}`);
+  say('', `${APP} ${copy ? 'has the inbox of that copy' : 'has an empty inbox'} now. ${at?.url ? `Open ${at.url} in your browser, or reload its page there.` : await howToStart(p.root)}`);
   if (settings.length) say(`Your settings from that copy are back in ${settings.join(' and ')}`);
   else if (copy && path.dirname(copy) !== p.backups && settingsIn(copy).length) say(`The settings on this computer stay as they are. Those of the copy are in ${copy}`);
   say(`The inbox from before is in ${before}`, `To take it back, run: ${command(p.root, `start-over.sh --with ${path.basename(before)}`)}`);

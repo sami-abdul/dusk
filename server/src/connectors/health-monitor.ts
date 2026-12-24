@@ -1,7 +1,8 @@
 import { CONNECTOR_CATALOG, getConnectorCatalogEntry } from './catalog.js';
+import { savedCounts } from './closed.js';
 import type { ConnectorStore } from './store.js';
-import type { EncryptedTokenStore } from './token-store.js';
-import type { ConnectorHealthEventRow, ConnectorProbeResult, ConnectorRecoveryAlertCard } from './types.js';
+import { nothingSaved, type EncryptedTokenStore } from './token-store.js';
+import type { ConnectorHealthEventRow, ConnectorProbeResult, ConnectorRecoveryAlertCard, ConnectorStateRow } from './types.js';
 
 import { BRAND } from '@dusk/shared/brand';
 import { ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
@@ -124,6 +125,8 @@ export interface ConnectorHealthMonitorOptions {
   ghSignIn?: () => Promise<GhSignIn>;
   /** Whether Dusk's own settings file still holds a key, for a service connected through it. */
   settingsFileHasKey?: (serviceId: 'linear' | 'plane') => boolean;
+  /** Whether a tool that was connected another way is read with the key in its settings file now. */
+  fileKeyWins?: (connectorId: string) => boolean;
   /** Asks a service whether a browser sign-in still works. */
   checkSignIn?: (connectorId: string, generation: number) => Promise<SignInCheck>;
 }
@@ -137,6 +140,16 @@ export interface SignInCheck {
 export function recoveryAlertFingerprint(connectorId: string): string {
   return `connector_auth_recovery:${connectorId}`;
 }
+
+/** Said of a tool whose key or sign-in is not in Dusk's file any more. */
+function goneWords(connectorId: string): string {
+  const name = getConnectorCatalogEntry(connectorId)?.name ?? connectorId;
+  return `${BRAND.name} no longer has your ${name} key or sign-in. Connect ${name} again.`;
+}
+
+/** Whether a tool waits only because its key or sign-in was gone from the file, so it goes on once that is back. */
+export const waitsForFile = (state: Pick<ConnectorStateRow, 'id' | 'status' | 'lastProbeError'> | null): boolean =>
+  state?.status === 'expired' && state.lastProbeError === goneWords(state.id);
 
 export class ConnectorHealthMonitor {
   private readonly connectorStore: ConnectorStore;
@@ -155,11 +168,13 @@ export class ConnectorHealthMonitor {
     this.onRecoveryAlertResolved = opts.onRecoveryAlertResolved;
     this.ghSignIn = opts.ghSignIn ?? (() => ghSignIn());
     this.settingsFileHasKey = opts.settingsFileHasKey ?? (() => false);
+    this.fileKeyWins = opts.fileKeyWins ?? (() => false);
     this.checkSignIn = opts.checkSignIn;
   }
 
   private readonly ghSignIn: () => Promise<GhSignIn>;
   private readonly settingsFileHasKey: (serviceId: 'linear' | 'plane') => boolean;
+  private readonly fileKeyWins: (connectorId: string) => boolean;
   private readonly checkSignIn: ConnectorHealthMonitorOptions['checkSignIn'];
 
   /** A connection that keeps no token: through the GitHub CLI, or a key in Dusk's own settings file. */
@@ -301,9 +316,10 @@ export class ConnectorHealthMonitor {
     alertCard: ConnectorRecoveryAlertCard | null;
   } {
     const state = this.connectorStore.getConnector(connectorId);
-    const meta = this.tokenStore.getTokenMetadata(connectorId, this.now());
-
     const tokenless = this.tokenlessMode(connectorId);
+    // A connection that keeps no token is checked also while the saved ones cannot be opened.
+    const meta = savedCounts(state) ? this.tokenStore.getTokenMetadata(connectorId, this.now()) : nothingSaved();
+
     if (!meta.hasToken && tokenless) {
       if (state?.status === 'disconnected' || state?.status === 'disabled') return { status: 'disconnected', alertCard: null };
       // The GitHub CLI is asked in the live check. A settings file is read here: a key that went
@@ -320,12 +336,9 @@ export class ConnectorHealthMonitor {
     }
 
     if (!meta.hasToken) {
-      if (state && (state.status === 'connected' || state.status === 'expired')) {
-        const { card } = this.fileRecoveryAlert(
-          connectorId,
-          'token_revoked',
-          `${getConnectorCatalogEntry(connectorId)?.name ?? connectorId} token is no longer present in the local vault. Sign in again to restore.`
-        );
+      // Also for one whose last check failed: without the alert its cards would close.
+      if (state && state.status !== 'disconnected' && state.status !== 'disabled') {
+        const { card } = this.fileRecoveryAlert(connectorId, 'token_revoked', goneWords(connectorId));
         return { status: 'expired', alertCard: card };
       }
       return { status: 'disconnected', alertCard: null };
@@ -336,10 +349,19 @@ export class ConnectorHealthMonitor {
       return { status: 'expired', alertCard: card };
     }
 
+    if (waitsForFile(state)) {
+      this.connectorStore.upsertConnector({
+        id: connectorId, tier: 'tier_b', status: 'connected', lastProbeOk: null, lastProbeError: null, updatedAt: new Date(this.now()).toISOString(),
+      });
+      this.clearRecoveryAlert(connectorId, false);
+    }
     return { status: 'connected', alertCard: null };
   }
 
-  /** Checks one connector's stored sign-in, as `scanAllConnectors` does for each. Null when it has none, or none that is read. */
+  /**
+   * Checks one connector's stored sign-in, as `scanAllConnectors` does for each. Null when it has none,
+   * none that is read, or one that nobody can look at now, which says nothing about it.
+   */
   scanConnector(connectorId: string): 'connected' | 'disconnected' | 'expired' | null {
     // Nobody has to sign in again to a tool Dusk does not read. An older version may have asked for it.
     if (!isSetupService(connectorId)) {
@@ -347,8 +369,9 @@ export class ConnectorHealthMonitor {
       return null;
     }
     const state = this.connectorStore.getConnector(connectorId);
-    const hasToken = this.tokenStore.hasToken(connectorId);
-    if (!hasToken && (!state || state.status === 'disconnected' || state.status === 'disabled')) return null;
+    const saved = savedCounts(state) ? this.tokenStore.lookUp(connectorId, this.now()) : nothingSaved();
+    if (!saved) return null;
+    if (!saved.hasToken && (!state || state.status === 'disconnected' || state.status === 'disabled')) return null;
     return this.checkTokenExpiration(connectorId).status;
   }
 
@@ -444,7 +467,7 @@ export class ConnectorHealthMonitor {
 
     const startMs = this.now();
     const checkedAt = new Date(startMs).toISOString();
-    const token = this.tokenStore.getToken(connectorId);
+    const token = savedCounts(this.connectorStore.getConnector(entry.id)) ? this.tokenStore.getToken(connectorId) : null;
     const generation = this.connectorStore.getGeneration(entry.id);
     // A disconnect while the request was in flight wins: the answer must not mark it connected.
     const disconnectedMeanwhile = (latencyMs: number): ConnectorProbeResult | null =>
@@ -694,8 +717,9 @@ export class ConnectorHealthMonitor {
     }
   }
 
+  /** The tools that need a new sign-in. Not one that goes on with the key in its settings file. */
   listRecoveryAlertCards(): ConnectorRecoveryAlertCard[] {
-    const open = this.connectorStore.listOpenAlerts();
+    const open = this.connectorStore.listOpenAlerts().filter((event) => !this.fileKeyWins(event.connectorId));
     const seenFingerprints = new Set<string>();
     const cards: ConnectorRecoveryAlertCard[] = [];
     for (const event of open) {

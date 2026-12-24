@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { t3Faults } from '@dusk/shared/sorting';
+import { planMachine, t3Faults } from '@dusk/shared/sorting';
 import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
@@ -61,6 +61,7 @@ import { evaluateCardWithRules } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
 import { linkedSource } from './t3-host/linked-source.js';
+import type { PlanReport } from './t3-host/plan-checks.js';
 import type { WhatsAppIntake } from './whatsapp/intake.js';
 import type {
   ActiveRunInfo,
@@ -130,6 +131,10 @@ export class SyncEngine {
   environmentAlerts?: () => InboxCard[];
   /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
   environmentThreadWorkspace?: (key: string) => string | null;
+  /** The plans that T3 calls signed out on a paired machine, and those of this computer that nobody has to sign in to. The kit's readings go first. */
+  environmentPlans?: (readings: readonly SubscriptionStatus[]) => PlanReport;
+  /** Has a paired machine's T3 look again at one plan. */
+  environmentCheckPlan?: (machine: string, plan: string) => Promise<void>;
   /**
    * What this computer's T3 last said of each of its threads over the link: a name that changes with everything
    * their conversations show, or null for a thread the link does not hold. Null as a whole while there is no link
@@ -1511,9 +1516,19 @@ export class SyncEngine {
     if (!opts?.cached) return this.buildSnapshot();
   }
 
-  /** Looks again at what one alert is about: at the tool, or at what this computer says of itself. */
+  /** Looks again at what one alert is about: at the tool, at a plan in T3, or at what this computer says of itself. */
   async checkAgain(checkId: string): Promise<void> {
-    if (!this.accountReads.ownsHealthRow(checkId)) await this.syncAll(false, { accounts: false, cached: true });
+    const pass = () => this.syncAll(false, { accounts: false, cached: true });
+    const machine = planMachine(checkId);
+    if (machine) await this.environmentCheckPlan?.(machine, checkId.slice(checkId.indexOf('/') + 1));
+    else if (checkId.startsWith('sub-auth:')) {
+      // The kit's own readings decide about its plans, and are there at once. T3 may know more by now, and need not be there.
+      await pass();
+      const plan = this.store.listSubscriptions().find((sub) => sub.state === 'signed_out' && checkId === `sub-auth:${sub.name}`);
+      if (!plan) return;
+      await this.environmentCheckPlan?.(this.config.t3EnvironmentId, plan.providerId).catch(() => undefined);
+    }
+    if (!this.accountReads.ownsHealthRow(checkId)) await pass();
     else if (checkId === 'linked:collection') await this.accountReads.start({ notify: false });
     else await this.accountReads.lookAgain(checkId.slice(checkId.indexOf(':') + 1));
   }
@@ -1950,6 +1965,15 @@ export class SyncEngine {
     }
     this.store.setMeta('synthetic_sub_ids', JSON.stringify(Array.from(nextSyntheticSubIds)));
 
+    // T3 says over the link which plans are signed out there, and which of this computer nobody has to sign in to.
+    // Such a one is no signed-out plan here, whatever its last reading said, and its alert is over.
+    const plans = this.environmentPlans?.(mergedSubs);
+    const shownSubs = mergedSubs.filter((sub) => !plans?.overrules(sub));
+    const stillOut = new Set(shownSubs.filter((sub) => sub.state === 'signed_out').map((sub) => sub.name));
+    const settledRows = new Set(mergedSubs.filter((sub) => !shownSubs.includes(sub) && !stillOut.has(sub.name)).map((sub) => `sub-auth:${sub.name}`));
+    extraHealth.push(...plans?.signedOut ?? []);
+    extraAlertCards.push(...(plans?.signedOut ?? []).map((check) => alertCard(this.config, check)));
+
     // Reconcile per-underlying-source vault connector watermarks (keyed by underlying source key,
     // e.g. `missive:acct-a`, `missive:acct-b`) so older readings never overwrite newer ones and
     // partial snapshots never clear unresolved non-excluded outages or split Health from Needs You.
@@ -2007,6 +2031,7 @@ export class SyncEngine {
         : healthRes.health;
     const freshHealth = [...baseHealth, ...extraHealth].filter(
       (h) =>
+        !settledRows.has(h.id) &&
         !(
           h.id.startsWith('sub-auth:') &&
           ignoredStaleSignedOutNames.has(h.id.slice('sub-auth:'.length))
@@ -2015,7 +2040,8 @@ export class SyncEngine {
     const freshHealthIds = new Set(freshHealth.map((h) => h.id));
     const preservePrefixes = healthRes.preserveHealthPrefixes ?? [];
     const preservedHealth = storedHealth.filter((h) => {
-      if (freshHealthIds.has(h.id)) return false;
+      // What T3 says of its plans is whole in every pass.
+      if (freshHealthIds.has(h.id) || settledRows.has(h.id) || planMachine(h.id)) return false;
       // An account's row is written by that account's own read.
       if (this.accountReads.ownsHealthRow(h.id)) return true;
       if (preservePrefixes.some((prefix) => h.id.startsWith(prefix))) return true;
@@ -2024,10 +2050,16 @@ export class SyncEngine {
       }
       return false;
     });
-    const mergedHealth = [...freshHealth, ...preservedHealth];
+    const allHealth = [...freshHealth, ...preservedHealth];
+    // The kit can say no more than that some plan here is signed out. Once it is known which one, that says nothing.
+    const here = this.config.t3EnvironmentId;
+    const isNamed = allHealth.some((h) => h.id.startsWith('sub-auth:') && h.state === 'broken' && (planMachine(h.id) ?? here) === here);
+    const vague = allHealth.find((h) => h.id === 'wattson:logins' && h.state !== 'ok' && (isNamed || plans?.names(h.lastCheckedAt)));
+    if (vague) settledRows.add(vague.id);
+    const mergedHealth = allHealth.filter((h) => h !== vague);
     const preservedSubAuthSources = Array.from(retainedSignedOutNames).map((name) => `health:sub-auth:${name}`);
     this.store.replaceHealthChecks(mergedHealth);
-    this.store.replaceSubscriptions(mergedSubs);
+    this.store.replaceSubscriptions(shownSubs);
     const refreshedEvalByThread = await this.reconcileT3AnsweredAndDrafts(t3Res, initialDispatchIds);
     // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded hourly snapshots & drafts
     // WhatsApp was read before the waits above: keep only chats the user still allows now.
@@ -2051,7 +2083,7 @@ export class SyncEngine {
     // Most alerts have no Done, so one whose cause is gone closes here, also while no new ones are raised.
     resolveRecoveredHealth(this.store);
     const storedIds = new Set(storedHealth.map((check) => check.id));
-    closeAlertsWithoutCheck(this.store, (id) => !clearedExcludedVaultCheckIds.has(id) && (
+    closeAlertsWithoutCheck(this.store, (id) => !clearedExcludedVaultCheckIds.has(id) && !settledRows.has(id) && !planMachine(id) && (
       // A check missing from one pass alone can be a file that was just being written.
       storedIds.has(id) || this.accountReads.ownsHealthRow(id) ||
       healthRes.failedSourcePrefixes.some((prefix) => `health:${id}`.startsWith(prefix))

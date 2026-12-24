@@ -91,9 +91,9 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
 
   app.get('/api/access', async (req) => state(req));
 
-  app.post('/api/access/code', async (req, reply): Promise<PhoneCodeResponse | FastifyReply> => {
-    const found = await address.forPhone();
-    // That can take seconds, so the rule is asked again before the code is handed out.
+  /** Finding the address can take seconds, so the rule is asked again before the code is handed out. */
+  const codeAt = async (req: FastifyRequest, reply: FastifyReply, looking: ReturnType<OwnAddress['forPhone']>): Promise<PhoneCodeResponse | FastifyReply> => {
+    const found = await looking;
     if (!askerStillIn()) return refuse(req, reply);
     if ('missing' in found) return { code: null, missing: found.missing };
     const { id, link, letters, until } = code.show();
@@ -106,7 +106,12 @@ export function registerAccessRoutes(app: FastifyInstance, deps: AccessRouteDeps
       },
       missing: null,
     };
-  });
+  };
+
+  app.post('/api/access/code', (req, reply) => codeAt(req, reply, address.forPhone()));
+
+  // Who gets in at that address is decided like anywhere else.
+  app.post('/api/access/address', (req, reply) => codeAt(req, reply, address.setUp()));
 
   app.get('/api/access/code/:id', async (req): Promise<PhoneCodeFate> => code.fate((req.params as { id: string }).id));
 
