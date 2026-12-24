@@ -11,7 +11,6 @@ import { BRAND, brandPageTitle, findCommsPerson } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
-  AlertTriangle,
   History,
   Inbox,
   Keyboard,
@@ -49,7 +48,7 @@ import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
-import { ApiError, api, isValidDashboardSnapshot } from '@/lib/api';
+import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
@@ -76,9 +75,9 @@ import {
 import {
   type BadgeTone,
   computeRailBadges,
-  getActionableHealthSummary,
   isSnapshotStale,
 } from '@/lib/badges';
+import { HealthStrip } from '@/components/health/HealthStrip';
 import { areAllContextsHidden } from '@/lib/contexts-api';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
@@ -273,7 +272,7 @@ export function App() {
   }, []);
   // Set when a card asks Settings to open on the tidying plan picker; cleared on leaving Settings.
   const [settingsFocus, setSettingsFocus] = useState<'tidying-plan' | null>(null);
-  // The tool a suggestion in the inbox named, for Settings to open at its row.
+  // The tool that a suggestion in the inbox or Health named, for Settings to open at its row.
   const [toolToConnect, setToolToConnect] = useState<string | null>(null);
   useEffect(() => {
     if (view !== 'settings') {
@@ -282,16 +281,14 @@ export function App() {
       setToolToConnect(null);
     }
   }, [view]);
-  const openTidyingPlan = useCallback(() => {
-    setSettingsSection('general');
-    setSettingsFocus('tidying-plan');
-    setView('settings');
-  }, []);
-  const openConnectors = useCallback((toolId: string | null) => {
-    setSettingsSection('connectors');
+  const openSettingsAt = useCallback((place: SettingsSectionId | 'tidying-plan', toolId: string | null = null) => {
+    setSettingsSection(place === 'tidying-plan' ? 'general' : place);
+    setSettingsFocus(place === 'tidying-plan' ? place : null);
     setToolToConnect(toolId);
     setView('settings');
   }, []);
+  const openTidyingPlan = useCallback(() => openSettingsAt('tidying-plan'), [openSettingsAt]);
+  const openConnectors = useCallback((toolId: string | null) => openSettingsAt('connectors', toolId), [openSettingsAt]);
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
   // The T3 profile the catalog was read under, so Settings can tell when its plans are out of date.
   const [providerCatalogProfile, setProviderCatalogProfile] = useState<string | null>(null);
@@ -745,15 +742,16 @@ export function App() {
     onboardingOpen,
   ]);
 
-  const handleSync = useCallback(async () => {
+  /** Reads every source again. `quiet` is for a page that shows by itself that it is new. */
+  const handleSync = useCallback(async (quiet = false) => {
     setSyncing(true);
     try {
       const snap = await api.syncNow({ everything: true });
       setSnapshot(snap);
       refreshProviderCatalog(true);
-      toast.success('Synced live state');
+      if (!quiet) toast.success('Checked everything again');
     } catch (err) {
-      toast.error('Sync failed', { description: (err as Error).message });
+      toast.error('Could not check again', { description: failureText(err) });
     } finally {
       setSyncing(false);
     }
@@ -840,10 +838,6 @@ export function App() {
     }
     document.title = brandPageTitle(railBadges.inbox.count);
   }, [authRequired, railBadges.inbox.count]);
-
-  const healthSummary = useMemo(() => getActionableHealthSummary(snapshot), [snapshot]);
-  const actionableHealthAlerts = healthSummary.criticalLabels;
-  const degradedOrUncheckedCount = healthSummary.nonOkConnectors.length;
 
   const isDesktop = useIsDesktop();
   const phone = usePhoneLayout();
@@ -1068,36 +1062,12 @@ export function App() {
         {/* The inset workspace: one rounded card the views live in */}
         <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${isDesktop ? 'py-2 pr-2' : 'px-2'}`}>
           <main className="ha-workspace" data-workspace-surface>
-            {/* Shown only for broken connectors or subscriptions that need a new sign-in */}
-            <AnimatePresence>
-              {!authRequired && actionableHealthAlerts.length > 0 && (
-                <motion.div
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  transition={spring.fast}
-                  data-health-strip
-                  inert={barsCovered || undefined}
-                  className="shrink-0 overflow-hidden border-b border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)]"
-                >
-                  <div className="flex items-center justify-between gap-3 px-4 py-1.5 text-[12.5px] text-[var(--u-urgent-ink)]">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
-                      <span className="truncate">
-                        {actionableHealthAlerts.length} connector or auth issue
-                        {actionableHealthAlerts.length === 1 ? '' : 's'}: {actionableHealthAlerts.join(', ')}
-                        {degradedOrUncheckedCount > 0
-                          ? ` · ${degradedOrUncheckedCount} degraded or unchecked`
-                          : ''}
-                      </span>
-                    </div>
-                    <Button type="button" size="compact" variant="tertiary" onClick={() => setView('health')}>
-                      Inspect
-                    </Button>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+            <HealthStrip
+              snapshot={snapshot}
+              hidden={authRequired || view === 'health'}
+              inert={barsCovered || undefined}
+              onOpen={() => setView('health')}
+            />
 
             <div className="min-h-0 flex-1 overflow-hidden">
             {authRequired && !lock ? (
@@ -1152,25 +1122,27 @@ export function App() {
             ) : view !== 'health' && view !== 'settings' && areAllContextsHidden(snapshot) ? (
               <AllContextsHidden onOpenSettings={() => setView('settings')} />
             ) : view === 'inbox' ? (
-              <InboxView
-                snapshot={snapshot}
-                workspaceFilter={workspaceFilter}
-                selectedCardId={selectedCardId}
-                jumpRequest={jumpRequest}
-                onJumpHandled={() => setJumpRequest(null)}
-                paletteOpen={paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen}
-                onSelectCard={setSelectedCardId}
-                onSnapshot={setSnapshot}
-                onOpenHealth={() => setView('health')}
-                onOpenTidyingPlan={openTidyingPlan}
-                onBusyChange={setInboxBusy}
-                providerCatalog={providerCatalog}
-                onRefreshCatalog={refreshProviderCatalog}
-                connectorNudges={connectorNudges}
-                onOpenComms={handleJumpToComms}
-                onOpenConnectors={openConnectors}
-                onCover={setBarsCovered}
-              />
+              <ChunkErrorBoundary key="inbox" label="Inbox" resetKey={`${selectedCardId} ${jumpRequest?.nonce}`}>
+                <InboxView
+                  snapshot={snapshot}
+                  workspaceFilter={workspaceFilter}
+                  selectedCardId={selectedCardId}
+                  jumpRequest={jumpRequest}
+                  onJumpHandled={() => setJumpRequest(null)}
+                  paletteOpen={paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen}
+                  onSelectCard={setSelectedCardId}
+                  onSnapshot={setSnapshot}
+                  onOpenHealth={() => setView('health')}
+                  onOpenTidyingPlan={openTidyingPlan}
+                  onBusyChange={setInboxBusy}
+                  providerCatalog={providerCatalog}
+                  onRefreshCatalog={refreshProviderCatalog}
+                  connectorNudges={connectorNudges}
+                  onOpenComms={handleJumpToComms}
+                  onOpenConnectors={openConnectors}
+                  onCover={setBarsCovered}
+                />
+              </ChunkErrorBoundary>
             ) : view === 'workstreams' ? (
               <ChunkErrorBoundary key="workstreams" label="Workstreams">
                 <Suspense fallback={<ViewSkeleton view="workstreams" />}>
@@ -1209,12 +1181,11 @@ export function App() {
                 <Suspense fallback={<ViewSkeleton view="health" />}>
                   <HealthView
                     snapshot={snapshot}
-                    workspaceFilter={workspaceFilter}
-                    onSnapshot={setSnapshot}
-                    onOpenSettings={() => setView('settings')}
-                    onSyncNow={() => void handleSync()}
+                    lost={sseDisconnected || away !== null}
                     syncing={syncing}
-                    onOpenActivity={() => setActivityOpen(true)}
+                    onCheckNow={() => handleSync(true)}
+                    onOpenSettings={openSettingsAt}
+                    nowMs={clockMs}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
