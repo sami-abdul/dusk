@@ -6,6 +6,7 @@ import {
   offeredPress,
   offeredWords,
   putOffWords,
+  shownNumber,
   type DecisionChoice,
   type DecisionSelectionInput,
   type StoredAnsweredDecision,
@@ -354,7 +355,7 @@ export function validateAndComposeDecisions(
       };
     }
     const item = card.items[d.index];
-    const itemNum = item.itemNumber ?? d.index + 1;
+    const itemNum = shownNumber(item, d.index) ?? d.index + 1;
     if (seenIndices.has(d.index)) {
       return {
         ok: false,
@@ -540,7 +541,7 @@ export function validateAndComposeDecisions(
 
   for (const d of sortedDecisions) {
     const item = card.items[d.index];
-    const itemNum = item.itemNumber ?? d.index + 1;
+    const itemNum = shownNumber(item, d.index) ?? d.index + 1;
     const numPrefix = itemPrefix(item, d.index, card.items.length > 1);
     let line = '';
     let storedText = '';

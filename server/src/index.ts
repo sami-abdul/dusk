@@ -23,7 +23,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canCheckAgain, isHostAlert, onlyClosesByItself } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
-import { askTextHash, matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from '@dusk/shared/decisions';
+import { askTextHash, matchesDraftBodyHash, normalizeDraftReceiptBodyHash, shownNumber } from '@dusk/shared/decisions';
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
 import { isCut } from '@dusk/shared/long-text';
@@ -1262,7 +1262,7 @@ export async function createApp(opts?: {
         const current = liveItems[idx];
         if (!expected || !current || hashDecisionItem(current) !== hashDecisionItem(expected) ||
             (opts.defaultsTaken?.includes(idx) && !sameOwnDefaults(liveItems, card.items, [idx]))) {
-          const itemNum = expected?.itemNumber ?? idx + 1;
+          const itemNum = (expected && shownNumber(expected, idx)) ?? idx + 1;
           reply.code(409).send({
             error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
             dispatchFailedBeforeDelivery: true,
@@ -3559,7 +3559,7 @@ export async function createApp(opts?: {
           : [];
         for (const idx of pendingIndices) {
           const item = card.items[idx];
-          const itemNum = item.itemNumber ?? idx + 1;
+          const itemNum = shownNumber(item, idx) ?? idx + 1;
           // This route takes every default at once and need not say which words the person saw. The card does.
           if (ownDefault(item) || isImplicitReferenceApproval(item.ask)) {
             return reply.code(400).send({ error: `Item ${itemNum} needs a press of its own. Open the card to answer it.` });

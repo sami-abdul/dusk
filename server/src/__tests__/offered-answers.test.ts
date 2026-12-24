@@ -78,6 +78,12 @@ describe('an answer that was read in the message', () => {
     for (const offered of [2, 'default', 'missing', undefined] as const) expect(say(card([item(read())]), { offered })).toMatchObject(stale);
   });
 
+  it('is refused with the number that stands on its question', () => {
+    const on = card([{ ...item(read({ number: 4 })), itemNumber: 1 }, { ...item(read({ number: 5 })), itemNumber: 2 }]);
+    expect(say(on, {}, { offered: 0, reading: 'reading-0' })).toMatchObject({ status: 409, error: expect.stringContaining('Question 4 ') });
+    expect(say(on, { offered: 0 }, { offered: 7 })).toMatchObject({ status: 409, error: expect.stringContaining('Question 5 ') });
+  });
+
   it('is asked for once more when it reaches somebody or cannot be taken back', () => {
     const on = card([item(read({ answers: [answer('Yes', { says: 'Yes.', effect: 'outside', confirm: true })] }))]);
     expect(say(on, { offered: 0 })).toMatchObject({ ok: false, status: 400 });
