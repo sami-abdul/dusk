@@ -28,5 +28,6 @@ What tidying does, and how often it runs by itself, stays as it is.
 - `web/src/lib/tidy-now.ts`, `web/src/components/tidying/TidyNowButton.tsx`: the run, its words and the button.
 - `web/src/lib/pr11-api.ts`, `web/src/lib/pr11-types.ts`: read the answer to a run.
 - `web/src/App.tsx`, `web/src/components/AutomationSettingsView.tsx`: the two places of the button.
+- `web/src/components/settings/TidyingPlanSection.tsx`: says when the plans are read, so Settings can go to what stands below them.
 - `web/src/lib/card-moves.ts`: takes back what tidying closed.
-- `server/src/__tests__/tidy-now.test.ts`, `web/src/lib/__tests__/tidy-now.test.tsx`, `web/src/lib/__tests__/settings-race.test.tsx`: the tests.
+- `server/src/__tests__/tidy-now.test.ts`, `server/src/__tests__/comms-summaries.test.ts`, `web/src/lib/__tests__/tidy-now.test.tsx`, `web/src/lib/__tests__/settings-race.test.tsx`: the tests.
