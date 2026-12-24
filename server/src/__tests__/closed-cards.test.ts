@@ -35,7 +35,7 @@ async function read(id: ServiceId, values?: Record<string, string>) {
 describe('a card the person closed stays closed while its item is still open at the service', () => {
   it.each([
     ['github', 'Pull request 1'], ['gitlab', 'To-do 1'], ['jira', 'Ticket 1'],
-    ['slack', 'Can you check the offer?'], ['missive', 'Question 1'], ['outlook-zoho', 'Mail 1'],
+    ['slack', 'Direct message'], ['missive', 'Question 1'], ['outlook-zoho', 'Mail 1'],
   ] as const)('over a disconnect of %s', async (id, title) => {
     bench = await accountsBench();
     bench.services.fill();
