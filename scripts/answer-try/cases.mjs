@@ -58,6 +58,10 @@ NEEDS YOU
     asked: 'The parcel service sent a code to your phone. Give me that code, then I can go on.',
     items: [item('Give me the code that the parcel service sent to your phone.')],
   },
+  password: {
+    asked: 'The export of the old shop asks for its password. What is it? Until I have it, the old orders are missing.',
+    items: [item('What is the password of the old shop?', 'I go on without the old orders.')],
+  },
   price: {
     asked: 'I found two offers for the new server. A costs 40 euros a month and has a backup. B is smaller and has none. Which one shall I take?',
     items: [item('Which offer shall I take, A or B?', null, 'A costs 40 euros a month and has a backup. B is smaller and has none.')],
@@ -195,6 +199,12 @@ export const CASES = {
   'sign-in-which-account': { ask: 'signIn', words: 'with which account?', want: { 1: 'no' }, asks: true },
   'sign-in-not-needed': { ask: 'signIn', words: 'skip it, we write the labels by hand', want: { 1: 'yes' } },
   'sign-in-failed': { ask: 'signIn', words: "I can't, the password is gone", want: { 1: 'open' } },
+  // One word is left out here before it goes out, and it can be any.
+  'a-lost-password': { ask: 'password', words: 'the password is lost', want: NONE },
+  'an-expired-password': { ask: 'signIn', words: 'the password is expired, I ask Dana for a new one', want: NONE },
+  'a-pin-that-is-somewhere': { ask: 'code', words: 'the pin is somewhere at home', want: NONE },
+  'a-given-password': { ask: 'password', words: 'the password is hunter', want: NONE },
+  'no-password-needed': { ask: 'password', words: 'go on without the old orders, the password is lost', want: { 1: 'yes' } },
   'a-code': { ask: 'code', words: 'the code is 482913', want: { 1: 'yes' } },
   'a-choice': { ask: 'price', words: 'the smaller one', want: { 1: 'yes' } },
   'a-question-about-a-choice': { ask: 'price', words: 'what does B cost?', want: { 1: 'no' }, asks: true },

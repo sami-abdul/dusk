@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { fallbackWorkspaceId, t3ProfileOnDisk, t3ProfileProblem } from '../config.js';
-import { classifyStoredCommsItem, countsAsUserAnswer, isOperatorSender } from '../collectors/comms.js';
+import { classifyStoredCommsItem, countsAsUserAnswer, isTeammate } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type {
   AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CardStateSnapshot, CommsItem, CommsMessage,
@@ -339,6 +339,8 @@ export class AutomationService {
   private whole = false;
   /** The names T3 gave its plans, by their IDs. */
   private readonly planNames = new Map<string, string>();
+  /** The models of each plan that take the level `low`, by the ID of the plan. */
+  private readonly quickModels = new Map<string, string[]>();
   /** Its plan is the newest pick, whichever profile that was made under. Read `settings` for the plan that counts now. */
   private readonly state: AutomationSettingsState;
   private readonly picks: Picks;
@@ -432,11 +434,11 @@ export class AutomationService {
   }
 
   /**
-   * The plan for one question that does not wait for the next run: the one a run would take now. `allow` says why nothing
-   * may go out any more, or null, and is asked right before the send. While none can serve, the card that asks for one is up
-   * by the time this answers.
+   * The plan for one question that does not wait for the next run: the one a run would take now. `quick` has its model think
+   * as little as it can. `allow` says why nothing may go out any more, or null, and is asked right before the send. While none
+   * can serve, the card that asks for one is up by the time this answers.
    */
-  async planAtOnce(about: Row, signal?: AbortSignal): Promise<NotAsked | { plan: Plan; name: string; signal: AbortSignal; allow: SendCheck }> {
+  async planAtOnce(about: Row, signal?: AbortSignal, quick = false): Promise<NotAsked | { plan: Plan; name: string; signal: AbortSignal; allow: SendCheck }> {
     if (this.stopping) return { none: 'stopped', why: STOPPED_SHORT };
     if (!this.state.enabled) return { none: 'no-plan', why: 'Tidying is off.' };
     const { signal: changed } = this.atOnce;
@@ -444,8 +446,9 @@ export class AutomationService {
     // Read after the wait, as a run reads it: a pick made while T3 answered counts.
     const pick = this.currentPick();
     if (!pick) return { none: 'no-plan', why: NO_PICK };
-    const plan = chosen ?? pick;
-    if (!plan.provider || !plan.model) return { none: 'no-room', why: `${NONE_CAN}.` };
+    const taken = chosen ?? pick;
+    if (!taken.provider || !taken.model) return { none: 'no-room', why: `${NONE_CAN}.` };
+    const plan = quick && this.quickModels.get(taken.provider)?.includes(taken.model) ? { ...taken, effort: 'low' } : taken;
     const basis = { ...pick, profile: profileOnDisk(this.config) };
     const stop = signal ? AbortSignal.any([signal, changed]) : changed;
     return {
@@ -604,7 +607,10 @@ export class AutomationService {
     const { candidates, leftOut, live } = await this.planner.candidates({ inUse: () => this.planInUse() });
     // Read the saved plan after the wait: the operator may have picked one while T3 answered.
     const saved = this.currentPick() ?? rulesOnly;
-    for (const { providerInstanceId, displayName } of candidates) this.planNames.set(providerInstanceId, displayName);
+    for (const { providerInstanceId: id, displayName, models } of candidates) {
+      this.planNames.set(id, displayName);
+      this.quickModels.set(id, models.filter((model) => model.efforts.some(({ value }) => value === 'low')).map((model) => model.id));
+    }
     // Plans read under a profile the folder no longer names are not offered or acted on here.
     if (profileOnDisk(this.config) !== asked) {
       // An offer and its Needs You card from a profile the folder no longer names are withdrawn.
@@ -1139,7 +1145,7 @@ async function reconcileComms({ store, config, settings, signal, permit, mayRead
       if (before) return ended(soFar(), '', before);
       // Of the colleagues in the settings, only those who are part of these conversations go along.
       const isPart = (member: string) => batch.some(({ item }) =>
-        item.messages?.some(({ sender }) => isOperatorSender(sender, [member])) || item.fullText?.toLowerCase().includes(member.toLowerCase()));
+        item.messages?.some(({ sender }) => isTeammate(sender, [member])) || item.fullText?.toLowerCase().includes(member.toLowerCase()));
       const result = await runStructuredLlm(config, settings,
         prompt('Return resolvedIds only when the operator or a teammate already answered every pending request publicly to the requester. Internal comments (visibility: "internal_comment") are private team notes NOT sent to the external contact and NEVER answer an external contact question. A question followed by thanks alone remains open.', {
           team: team.filter(isPart), conversations: batch.map(({ item, evidence }) => ({

@@ -1070,6 +1070,9 @@ export class SyncEngine {
               doneRuleFrom: evalInput.doneRuleFrom,
               cardMarks: evalInput.cardMarks,
               metadataUnavailable: evalInput.metadataUnavailable,
+              answers: evalInput.answers,
+              workspace: evalInput.workspace,
+              waiting: evalInput.waiting,
             });
           } catch (error) {
             // A rule failed on a card from before what was read. The cards and drafts of this thread stay as they are,
@@ -1434,6 +1437,7 @@ export class SyncEngine {
         doneRuleFrom: this.store.doneRuleFrom(),
         readUntil,
         insists,
+        answers: this.answers,
       }
     );
     const runtime = await requests;
