@@ -1,63 +1,67 @@
 ## MODIFIED Requirements
 
 ### Requirement: Setup Connects This Device
-In a first run, the connect screen's main button SHALL connect this device when T3 is found on it and it is not paired yet, together with the machines its T3 links to. If connecting fails, the screen SHALL stay, SHALL say why and SHALL offer to try again; only its separate button goes on without this device, and a later visit SHALL offer to connect it again. A connection that ends after the operator left the screen SHALL NOT move the flow. The import preview SHALL show a connected T3 with no threads as empty, and SHALL show the sample only when no T3 is connected. In a first run with nothing paired, the connect screen SHALL NOT read T3's threads, each pairing on it SHALL read them again, and the marker of any later step SHALL connect as the main button does. The preview SHALL wait briefly for a paired machine that is still connecting. While it still connects, the preview SHALL say so and show no threads, no sample and no counts, and SHALL read again while the preview or the tidying step is open, for one minute of waiting; then it SHALL say the threads have not arrived and offer to scan again. Leaving both SHALL stop those reads. The later screens SHALL go on asking how the machines stand. A machine that connects by then, or again after it was away, SHALL be read, on whatever screen the operator is, and while it still sends its threads the open preview SHALL wait for them as it does for any other. Such a read SHALL keep what is on the screen while it runs and when it fails. The preview SHALL NOT show the sample once any machine is paired, however long that machine takes to answer, and no read SHALL return a cached sample after a pairing. A read that starts after a pairing or a change in Connections SHALL NOT join or reuse a scan that started before it. A machine turned off in Connections SHALL count as paired: the preview SHALL say it is turned off, list none of its threads and show no sample. When the history reader fails its check, the preview SHALL read the paired machines' lists instead. Setup SHALL read the machine list again while a machine is connecting, and SHALL NOT count a machine that is found but not paired, or not online, as live.
+In a first run, the connect screen's main button SHALL connect this device when T3 is found on it and it is not paired yet, together with the machines its T3 links to. If connecting fails, the screen SHALL stay, SHALL say why and SHALL offer to try again; only its separate button goes on without this device, and a later visit SHALL offer to connect it again. A connection that ends after the operator left the screen SHALL NOT move the flow. In a first run with nothing paired, the connect screen SHALL NOT read T3, connecting this device on it SHALL read its plans, and the marker of any later step SHALL connect as the main button does.
+
+While this device still connects or is offline, the tidying step SHALL say so and SHALL read again by itself as long as it is open, for one minute of waiting; then what was read stands, and the operator can press Check again. Leaving the step SHALL stop those reads. The later screens SHALL go on asking how the machines stand. When this device connects by then, or again after it was away, its plans SHALL be read again, on whatever screen the operator is. Such a read SHALL keep what is on the screen while it runs and when it fails.
+
+A scan SHALL wait briefly for a paired machine that is still connecting. It SHALL answer with the sample only while no machine is paired, however long a paired one takes to answer, and no read SHALL return a cached sample after a pairing. A read that starts after a pairing or a change in Connections SHALL NOT join or reuse a scan that started before it. A machine turned off in Connections SHALL count as paired, and the scan SHALL list none of its threads. When the history reader fails its check, the scan SHALL read the paired machines' lists instead. Setup SHALL read the machine list again while a machine is connecting, and SHALL NOT count a machine that is found but not paired, or not online, as live.
 
 #### Scenario: Continue on a machine with T3
 - **WHEN** the operator presses the main button of the connect screen and T3 answers on this device
-- **THEN** this device is paired before the next step opens, and the import preview shows its threads
+- **THEN** this device is paired before the next step opens, and that step lists the plans of its T3
 
 #### Scenario: Connected T3 with no threads
-- **WHEN** this device is paired and T3 has no threads
-- **THEN** the import preview says that T3 has no open threads to import, lists this device, and shows no sample
+- **WHEN** a first run pairs a T3 with no threads on the connect screen
+- **THEN** the tidying step lists its plans, and the step with the operator's workstreams says that there is nothing yet and shows no sample
 
 #### Scenario: Pairing fails, then T3 starts
 - **WHEN** pairing this device fails because T3 is stopped, and the operator starts T3 and presses Try again
-- **THEN** this device is paired and the import preview shows its threads
+- **THEN** this device is paired and the tidying step lists its plans
 
 #### Scenario: Back while pairing
 - **WHEN** the operator presses the main button, then Back while this device is pairing, and the pairing then ends
 - **THEN** the flow stays on the screen the operator went to
 
-#### Scenario: Paired machine still connecting
-- **WHEN** the import preview opens while a paired machine is still sending its threads
-- **THEN** the preview says T3 is still sending its threads, shows no sample, and shows the threads once they arrive
+#### Scenario: This device is still connecting
+- **WHEN** the tidying step opens while this device is still connecting
+- **THEN** the step says so and lists the plans once they arrive, without a press
 
-#### Scenario: Machine that never finishes connecting
-- **WHEN** a paired machine is still connecting a minute after the import preview opened
-- **THEN** the preview stops reading, says the threads have not arrived yet, and offers Scan again
+#### Scenario: This device never finishes connecting
+- **WHEN** this device is still connecting a minute after the tidying step opened
+- **THEN** the step stops reading and leaves Check again to the operator
 
-#### Scenario: Machine that wakes up later
-- **WHEN** the import preview shows the threads of one machine, and another one that was asleep wakes up, however long that took
-- **THEN** its threads appear in the preview without a press
+#### Scenario: This device wakes up later
+- **WHEN** this device's T3 was away as the plans were read, and it connects while the operator is on a later screen
+- **THEN** its plans are read again, and the screen the operator is on stays as it is
 
-#### Scenario: Leaving the import preview
-- **WHEN** the operator goes to another screen than the preview and the tidying step while a paired machine is still sending its threads
-- **THEN** setup reads nothing more until the operator comes back to the preview or the tidying step
+#### Scenario: Leaving the tidying step
+- **WHEN** the operator goes to another screen while this device is still connecting
+- **THEN** setup reads the plans no more until the operator comes back to the step or this device is connected
+
+#### Scenario: Another machine is slow
+- **WHEN** this device's plans are listed and another machine is still sending its threads
+- **THEN** the tidying step reads nothing again for it
 
 #### Scenario: Slow first answer
-- **WHEN** a paired machine's first thread list takes longer than the preview's own wait
-- **THEN** every read, ordinary or forced, shows connecting or the live result, never the sample
+- **WHEN** a paired machine's first thread list takes longer than the scan's own wait
+- **THEN** every read, ordinary or forced, says that the machine is still sending or gives the live result, never the sample
 
 #### Scenario: Ordinary read after a pairing
-- **WHEN** a scan that started before a pairing is still waiting on the model list, and the preview asks again without forcing a new scan once the machine is online
-- **THEN** the preview starts a new scan and shows the machine's threads, not the sample
+- **WHEN** a scan that started before a pairing is still waiting on the model list, and setup reads again without forcing a new scan once the machine is online
+- **THEN** a new scan starts, and its answer holds the machine and not the sample
 
 #### Scenario: Machine turned off in Connections
-- **WHEN** the only paired machine is turned off in Connections and the preview reads, ordinary or forced
-- **THEN** the preview says the machine is turned off in Connections, lists no threads and shows no sample, and the pairing stays stored
+- **WHEN** the only paired machine is turned off in Connections and setup reads, ordinary or forced
+- **THEN** the answer lists the machine as turned off with no threads and holds no sample, and the pairing stays stored
 
 #### Scenario: Reader that fails its check in setup
 - **WHEN** the history reader fails its check and a paired machine has threads
-- **THEN** the preview shows that machine's threads, not an empty T3
+- **THEN** the scan reads that machine's list, and its answer is not an empty T3
 
 #### Scenario: T3 stopped on the connect screen
 - **WHEN** T3 is found on this device but is not paired or not online
 - **THEN** the setup map does not count it as live
-
-#### Scenario: Fresh T3 paired during setup
-- **WHEN** a first run pairs a T3 with no threads on the connect screen and the import preview opens
-- **THEN** the preview shows T3 connected with no threads, not the sample
 
 ### Requirement: Address Examples The Server Accepts
 Address examples in setup and the add-machine dialog SHALL be ones the server accepts, such as https addresses.

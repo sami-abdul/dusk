@@ -141,7 +141,7 @@ describe('tidying plan at run time', () => {
     };
     await automation.choosePlan();
     const waiting = card(PICK_CARD_ID);
-    expect(automation.settings.providerNote).toBe('Tidying waits for you to pick a plan. Nothing is sent to a model until you do.');
+    expect(automation.settings.providerNote).toBe('Tidying waits for you to pick a plan. It sends nothing until you do.');
     expect(waiting.summary).toBe(automation.settings.providerNote);
 
     state = [limits('claude-main', 100), limits('codex-main', 10, { auth: 'unauthenticated' })];
@@ -193,7 +193,8 @@ describe('tidying plan at run time', () => {
     expect(store.getCardById(PLAN_CARD_ID)).toMatchObject({ title, summary: none, items: [{ ask: title }] });
     store.updateCardStatus(PLAN_CARD_ID, 'done', { resolutionNote: 'marked_done_in_inbox' });
     const waits = 'Tidying waits for you to pick a T3 plan. Until you do, only the fixed rules run and nothing is sent to a model.';
-    store.upsertCard({ ...store.getCardById(PLAN_CARD_ID)!, id: PICK_CARD_ID, fingerprint: PICK_CARD_ID, status: 'open', title: 'Pick a plan for tidying', summary: waits, body: `${waits}\n\nOpen Settings.` });
+    const waitsSince = 'Tidying waits for you to pick a plan. Nothing is sent to a model until you do.';
+    store.upsertCard({ ...store.getCardById(PLAN_CARD_ID)!, id: PICK_CARD_ID, fingerprint: PICK_CARD_ID, status: 'open', title: 'Pick a plan for tidying', summary: waits, body: `${waitsSince}\n\nOpen Settings.` });
     const ran = 'Closed 2 superseded or resolved cards. No plan is picked for this T3 profile, so only the fixed rules ran.';
     const saved = JSON.parse(store.getMeta('automation_settings')!);
     store.setMeta('automation_settings', JSON.stringify({

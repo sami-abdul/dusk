@@ -115,43 +115,8 @@ A plan and the agreement to it SHALL be saved and merged as one. When another wi
 - **WHEN** this window agreed to plan A and another window pressed "Pick a plan later"
 - **THEN** this window returns to the tidying step with plan A picked, and one press records it again
 
-### Requirement: Import Names Each Machine
-The import step SHALL list each machine, also when there is only one, with its name and how many threads came from it, or that it is still sending them, offline, turned off or needs connecting again. For machines that are away and brought no threads, one line SHALL say what brings them in. While a machine is still sending or is offline, the step SHALL read again by itself for up to a minute, so that its line changes once its threads are here. When setup stops waiting for a machine that is still sending, its line SHALL say that its threads are not here yet, and the step SHALL say that the person can go on and that they come in by themselves. A read that setup starts by itself and that fails SHALL take nothing off the step, and the wait SHALL go on.
-
-#### Scenario: Second machine still sending
-- **WHEN** two machines are connected and the second has not sent its threads yet
-- **THEN** the step shows the first with its number of threads and the second as still sending them
-
-#### Scenario: Second machine takes longer than setup waits
-- **WHEN** the second machine has still sent nothing after a minute
-- **THEN** its line says that its threads are not here yet, the first machine keeps its number, and the step says that the person can go on
-
-#### Scenario: Connection drops while the threads come
-- **WHEN** the second machine goes offline before its threads are here and is back within a minute
-- **THEN** its line says that it is offline and then how many threads came from it, with nothing pressed
-
-#### Scenario: No thread at all after a minute
-- **WHEN** no machine has sent a thread after a minute
-- **THEN** the step says so and offers to scan again, and each machine keeps its line with the reason
-
-#### Scenario: One machine
-- **WHEN** only this device is connected and its threads are read
-- **THEN** the step shows this device by its name with its number of threads
-
-#### Scenario: The only machine is turned off
-- **WHEN** the only machine in Connections is turned off there
-- **THEN** the step shows its name as turned off and says where to turn it on
-
-#### Scenario: A machine that must be connected again
-- **WHEN** a second machine no longer takes its pairing and sent no threads
-- **THEN** its line says that it needs connecting again, and a line below says where to connect it again
-
-### Requirement: Import Asks For Nothing
-The import step SHALL show how many threads the person started in T3 and SHALL ask for no choice about them. It SHALL NOT sort them into workspaces to rename, merge or split, since nothing used such a choice after setup. A setup that an earlier build saved with such choices SHALL open and finish with its other choices kept, and a window that an earlier build left open SHALL still save its other choices.
-
-#### Scenario: Threads of several projects
-- **WHEN** the person's threads belong to three projects on two machines
-- **THEN** the step shows how many there are and one line for each machine, and nothing to rename or merge
+### Requirement: Choices Of An Earlier Import Are Dropped
+Builds before this one let the person rename, merge and split what setup read from T3, and nothing used such a choice after setup. A setup that an earlier build saved with such choices SHALL open and finish with its other choices kept, and a window that an earlier build left open SHALL still save its other choices.
 
 #### Scenario: Setup saved by an earlier build
 - **WHEN** a setup saved by an earlier build holds renamed and merged workspaces
@@ -161,17 +126,6 @@ The import step SHALL show how many threads the person started in T3 and SHALL a
 - **WHEN** a window that an earlier build served saves new quiet hours together with a renamed workspace
 - **THEN** the quiet hours are saved and the workspace is dropped
 - **AND** that window takes the answer, so it saves its next choice, reads the threads again and finishes setup
-
-### Requirement: Import Says Which Asks Are Easy To Miss
-When open asks have newer messages after them, the import step SHALL say how many, that this makes them easy to miss, and that Dusk brings them back. It SHALL show no such number when there are none and when nobody could count them. When the number covers only the most recent threads, one line SHALL say so, and no such line SHALL stand without the number. Setup SHALL NOT call such an ask buried.
-
-#### Scenario: Three asks
-- **WHEN** an agent went on after three asks that the person has not answered
-- **THEN** the step says that 3 asks are easy to miss, because newer messages came after them
-
-#### Scenario: Nobody could count
-- **WHEN** the threads come from the machines' live lists, which hold no messages
-- **THEN** the step shows the number of threads and says nothing about asks that are easy to miss
 
 ### Requirement: A Setup Card Ends With Its Content
 A part of setup that scrolls SHALL end with the last thing a person can see in it. Text that only a screen reader reads SHALL scroll with the part it stands in, and SHALL NOT make anything around that part scroll.
@@ -183,45 +137,16 @@ A part of setup that scrolls SHALL end with the last thing a person can see in i
 ## RENAMED Requirements
 
 - FROM: `### Requirement: Plain Words on Screens One and Three`
-- TO: `### Requirement: Plain Words on the First and the Import Screen`
+- TO: `### Requirement: Plain Words on the First Screen`
 
 ## MODIFIED Requirements
 
-### Requirement: Plain Words on the First and the Import Screen
-Screen 1 SHALL explain under its title that Dusk reads the operator's T3 threads and pulls out every ask that needs them, which waits until they answer. The import screen SHALL say what to do on that screen and nothing about tidying, and SHALL NOT show a read-only pill. It SHALL say in one line how many threads it leaves out and why, with the threads agents started described as such. Once a read has ended and no thread came in, its title SHALL say that there is nothing to import yet, and its button SHALL go on without the word Import. A sample SHALL be marked as one.
+### Requirement: Plain Words on the First Screen
+Screen 1 SHALL explain under its title that Dusk reads the operator's T3 threads and pulls out every ask that needs them, which waits until they answer. A sample SHALL be marked as one.
 
 #### Scenario: First screen
 - **WHEN** the sample inbox opens
 - **THEN** the copy says what Dusk does with T3 threads and how many sample threads need the operator, without the old "nothing here gets sent" line
-
-#### Scenario: Left-out threads
-- **WHEN** the scan leaves out threads that agents started
-- **THEN** one line under the numbers says how many agents started, without a hover and without the word subagents
-
-#### Scenario: Import screen
-- **WHEN** the scan finishes on the import screen
-- **THEN** the text says what Dusk does with the threads and to press Import, and no plan is named on the screen
-
-#### Scenario: No T3 connected
-- **WHEN** the person went on without connecting a T3
-- **THEN** the title says there is nothing to import yet, the text says to connect T3 on step 2, the numbers are marked as a sample, and the button reads Continue
-
-#### Scenario: Replay without T3
-- **WHEN** the person replays setup from Settings while no T3 is connected
-- **THEN** the text says to connect T3 in Settings, Connections, since step 2 of a replay connects nothing
-
-#### Scenario: A read that fails
-- **WHEN** the step shows 15 threads, and the person presses Scan again while Dusk does not answer
-- **THEN** the title says that the threads could not be read, not that there is nothing to import, the card says why and offers to scan again, and the button reads Continue
-
-#### Scenario: Scan again with the keyboard
-- **WHEN** the person reaches Scan again with the keyboard and presses it
-- **THEN** the button stays in its place while the scan runs, and does nothing until it ends
-
-#### Scenario: T3 without open threads
-- **WHEN** T3 is connected and has no threads yet, or every thread there is settled, was started by an agent or is one that the settings skip
-- **THEN** the title says there is nothing to import yet, and the text says that T3 has no open threads to import and that Dusk picks up new ones by itself
-- **AND** nothing on the step says that the person has no open threads, since the skipped ones may be open
 
 ### Requirement: Every Subscription With Its Logo
 The tidying step SHALL list every subscription that can run tidying, with no fold, each with its provider's own logo when Dusk has one, and SHALL NOT pick one for the person.

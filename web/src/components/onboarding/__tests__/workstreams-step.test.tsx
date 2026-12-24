@@ -61,6 +61,7 @@ const why = (screen: Mounted) => part(screen.markup(), /data-work-why="[^"]*"><p
 const notes = (screen: Mounted) => [...screen.markup().matchAll(/data-work-note="true">(.*?)<\/p>/g)].map((m) => plain(m[1]));
 const said = (screen: Mounted) => part(screen.markup(), /data-work-said="true">(.*?)<\/p>/);
 const refused = (screen: Mounted) => part(screen.markup(), /data-work-refused="true">(.*?)<\/p>/);
+const COUNTED = 'Only your own open threads count, not settled ones or those that agents started.';
 /** Each group with its rows, as they are read. */
 const rows = (screen: Mounted) => [...screen.markup().matchAll(/<section[^>]*data-work-group.*?<\/section>/g)].map(([html]) => [
   part(html, /<h2[^>]*>(.*?)<\/h2>/), ...[...html.matchAll(/<li[^>]*>(.*?)<\/li>/g)].map((m) => plain(m[1])),
@@ -98,6 +99,7 @@ describe('what the workstreams step shows', () => {
     ]);
     expect(screen.markup()).toContain('Sorted by Studio Max');
     expect(why(screen)).toBe('');
+    expect(notes(screen)).toEqual([COUNTED]);
     expect(screen.markup()).not.toMatch(/workspace|machine|import/i);
     // Reading the list changes nothing on the server.
     expect(server.asked).toEqual(['GET']);
@@ -186,7 +188,7 @@ describe('what the workstreams step shows', () => {
     const screen = await openStep(foundWork({ finding: { by: 'rules', reason, ...more } }));
     expect(why(screen)).toBe(text);
     expect(screen.markup()).not.toContain('Sorted by');
-    expect(notes(screen)).toEqual([]);
+    expect(notes(screen)).toEqual([COUNTED]);
     expect(hasAttr(screen.view(), 'data-onb-pick-plan')).toBe(button !== null);
     if (!button) return;
     expect(part(screen.markup(), /data-onb-pick-plan="true"[^>]*>(.*?)<\/button>/)).toBe(button);
@@ -201,6 +203,7 @@ describe('what the workstreams step shows', () => {
     expect(notes(screen)).toEqual([
       'Linear waits for a new sign-in. The work from there may be old or missing.',
       'Tower has not sent its threads yet. Its work comes in as soon as they are here.',
+      COUNTED,
     ]);
     server.refusals.push({ status: 500, error: 'It did not answer.' });
     await news();

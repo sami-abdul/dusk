@@ -1,6 +1,6 @@
 import { BRAND } from '@dusk/shared';
 import { describe, expect, it } from 'vitest';
-import { arrangeWork, countsText, hiddenText, listed, looseText, matches, missingText, sameName, toolTexts } from '../work-words';
+import { arrangeWork, countsText, hiddenText, listed, looseText, matches, missingText, sameName, threadsText, toolTexts } from '../work-words';
 import { foundWork, group, workstream } from './found-work';
 
 describe('found workstreams in words', () => {
@@ -10,6 +10,14 @@ describe('found workstreams in words', () => {
     expect(countsText({ threads: 0, pullRequests: 0, tasks: 0 })).toBe('Nothing open');
     expect(looseText({ tasks: 1, pullRequests: 2 })).toBe('1 task and 2 pull requests without a workstream');
     expect(looseText({ tasks: 0, pullRequests: 0 })).toBeNull();
+  });
+
+  it('says which threads count as long as a number of threads shows', () => {
+    const shown = (threads: number, hidden = false) => arrangeWork(foundWork({
+      workstreams: [workstream('w1', 'g1', 'Billing', { counts: { threads, tasks: 2, pullRequests: 0 }, hidden }), workstream('w2', 'g1', 'Hiring')],
+    })).shown;
+    expect(threadsText(shown(1))).toBe('Only your own open threads count, not settled ones or those that agents started.');
+    expect([threadsText(shown(0)), threadsText(shown(3, true)), threadsText([])]).toEqual([null, null, null]);
   });
 
   it('names machines and tools whose work is not there, in one line for each thing that helps', () => {

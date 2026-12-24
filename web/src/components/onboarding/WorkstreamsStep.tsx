@@ -6,7 +6,7 @@ import { ApiError, failureText } from '@/lib/api';
 import { changeWorkGroup, changeWorkstream, findWorkstreams, mergeWorkstream, undoWorkstreams } from '@/lib/found-workstreams-api';
 import type { FoundWorkstream, WorkGroup, WorkstreamsAnswer, WorkstreamsChanged } from '@/lib/types';
 import type { Saver } from '../whatsapp/WhatsAppSetupRow';
-import { arrangeWork, counted, countsText, hiddenText, looseText, missingText, toolTexts } from '../workstreams/work-words';
+import { arrangeWork, counted, countsText, hiddenText, looseText, missingText, threadsText, toolTexts } from '../workstreams/work-words';
 import { GroupMenu, WorkMenu } from '../workstreams/WorkMenu';
 import { WorkNameField } from '../workstreams/WorkNameField';
 import { WORK_STEP } from './flow-state';
@@ -150,7 +150,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
     ...(failed ? ['The newest list could not be read, so this one may be old.'] : []),
     ...(state === 'failed' && view === 'list' ? [answer.finding.note ?? 'The last look did not work, so this list may be old.'] : []),
     ...toolTexts(answer.tools),
-    ...[missingText(answer.finding.missing)].filter((text) => text !== null),
+    ...[missingText(answer.finding.missing), threadsText(shown)].filter((text) => text !== null),
   ].filter((text) => text !== reason) : [];
 
   /** The rows that the keyboard can go on to when this one leaves the list: those after it, then those before it. */

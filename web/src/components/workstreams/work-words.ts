@@ -49,6 +49,12 @@ export function hiddenText({ groups, workstreams }: ReturnType<typeof arrangeWor
   return parts.length ? `${listed(parts)} hidden` : null;
 }
 
+/** Which threads the numbers count, for somebody who knows that T3 has many more. Null while no such number shows. */
+export function threadsText(work: readonly GroupedWork[]): string | null {
+  return work.some(({ rows }) => rows.some(({ counts }) => counts.threads > 0))
+    ? 'Only your own open threads count, not settled ones or those that agents started.' : null;
+}
+
 /** The machines whose work is not in the list. Null when there are none. */
 export function missingText(missing: readonly string[]): string | null {
   if (!missing.length) return null;
