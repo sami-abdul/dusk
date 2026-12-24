@@ -198,6 +198,12 @@ describe('which cards alert', () => {
     expect(sizes()[0]).toBeLessThan(3_900);
   });
 
+  it('says its question in plain words, since a locked phone draws no mark', async () => {
+    const { push } = copy();
+    await push.notifyForCard(card({ title: '**Shop**: Approve **the new pri…', summary: 'Approve **the new prices** in `prices.csv`, see [the plan](https://plan.northwind.example)', askCreatedAt: new Date().toISOString() }));
+    expect(JSON.parse(String(vi.mocked(webpush.sendNotification).mock.lastCall![1]))).toMatchObject({ title: 'Shop: Approve the new pri…', body: 'Approve the new prices in prices.csv, see the plan' });
+  });
+
   it('those that a computer brings at once make one alert, for the most urgent or the newest of them', async () => {
     const { push, alerted } = copy();
     const words = () => vi.mocked(webpush.sendNotification).mock.calls.map(([, body]) => JSON.parse(String(body)).title);
