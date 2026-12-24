@@ -11,4 +11,4 @@
 - [x] 2.2 One client's part out of a workstream over two, with more of the other client put to the rest
 - [x] 2.3 An entry that does not get what it names, and one that gets it after all
 - [x] 2.4 A workstream that is only called otherwise, and one that is named by all that it has
-- [ ] 2.5 The time with 5,600 threads of eight clients is what it was
+- [x] 2.5 The time with 5,600 threads of eight clients is what it was

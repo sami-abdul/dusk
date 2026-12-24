@@ -224,6 +224,34 @@ describe('an answer that takes things out of a row', () => {
       expect(withThis(one, OWN)).toEqual([expect.arrayContaining(['Launch: Security'])]);
     }
   });
+
+  it('keeps a row in the group that the settings file names when the entry taking its project out is dropped', async () => {
+    const given = life({ own: true, isOpen: false });
+    const got = await askPlan(given, (ids) => but(ids, [
+      { name: '', group: groupOf(ids, 'Security'), has: [ids.place(PROJECT)] },
+      { name: 'Door agents', group: groupOf(ids, 'Launch security'), has: [ids.row('Door agents')] },
+    ], [], ['Door agents']));
+    expect(got.list.Fabrikam).toContain('Door agents');
+    expect(withThis(got, 'plane: Door agents')).toEqual([[OWN, 'plane: Door agents']]);
+  });
+
+  it('does not pull a client repository along when an unowned thread beside it moves to another client', async () => {
+    const { machines: [one], ...rest } = clients();
+    const given = {
+      ...rest,
+      machines: [{
+        ...one,
+        projects: [...one.projects, project('f-door', 'door', 'fabrikam-labs/door')],
+        threads: [...one.threads, thread('rocket', 'Door', { id: 'door', made: 20 }), thread('f-door', 'Check the door', { id: 'door-a', by: 'agent', made: 40, moved: 30 })],
+      }],
+    };
+    const got = await askPlan(given, (ids) => but(ids, [
+      { name: 'Boiler Shop', group: groupOf(ids, 'Boiler Shop'), has: [ids.row('Boiler Shop'), ids.thread('Door')] },
+    ], [], ['Door']));
+    expect(withThis(got, 'Door')).toEqual([expect.arrayContaining(['Boiler Shop HQ'])]);
+    expect(withThis(got, 'fabrikam-labs/door')).toEqual([['fabrikam-labs/door']]);
+    expect(mixed(got)).toEqual([]);
+  });
 });
 
 describe('where a thread works for two owners', () => {
