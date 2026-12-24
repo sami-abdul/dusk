@@ -313,12 +313,15 @@ describe('onboarding store: draft, commit, replay', () => {
 
   it('keeps a finished setup finished when a window opened earlier skips afterwards', () => {
     const { store, onboarding, advance } = clockStore();
-    const draft = onboarding.patch({ currentStep: 4 });
+    const plan = { providerInstanceId: 'slot', model: 'small-model', effort: 'low' };
+    const draft = onboarding.patch({ currentStep: 4, maintenanceModel: plan, maintenanceConsent: { plan, profile: 'A' } });
     const done = onboarding.complete({ expectedVersion: draft.version });
     advance(60_000);
     const late = onboarding.complete({ skipped: true });
     expect(late.record).toMatchObject({ status: 'completed', completedAt: done.record.completedAt });
     expect(late.record.committedPreferences).toEqual(done.committed);
+    // A third window that is still open does not hear of a plan taken away.
+    expect(late.record.preferences.maintenanceConsent).toEqual({ plan, profile: 'A' });
     store.close();
   });
 

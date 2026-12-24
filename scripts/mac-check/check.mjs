@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { Report } from './lib/report.mjs';
+import './lib/steady-fetch.mjs';
 import { runWatched } from './lib/watched.mjs';
 
 /** A part prints each point as it ends, and none takes this long. */

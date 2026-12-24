@@ -2,7 +2,7 @@
 
 ## Mode and visual world
 
-- **Impeccable mode:** Operate. Scanning speed, a clear urgency order and fast task flow outrank decoration.
+- **What comes first:** Scanning speed, a clear urgency order and fast task flow outrank decoration.
 - **Soft Light (`:root`, the default):** warm paper canvas `#F7F5F0`, fog rail `#F6F5F2`, surfaces `#FEFEFE` / `#FFFFFF` / `#F4F4F7`, selection `#EAEEF7`, hairlines `rgba(17,25,48,0.075)` and `rgba(17,25,48,0.13)`, ink `#12182A` / `#4A5266` / `#767E94`, slate-indigo brand `#3F5F9A`.
 - **Soft Velvet Charcoal (`.dark`, by toggle):** canvas `#1A1C1F`, rail `#202226`, surfaces `#24262A` / `#2C2F34` / `#1F2125`, selection `#30333A`, hairlines `rgba(255,255,255,0.09)` and `rgba(255,255,255,0.16)`, ink `#EDEEF0` / `#B4B8C0` / `#848993`, brand `#8FB2EA`.
 - The choice is stored under `command-inbox-theme-v2`. A script in `web/index.html` applies it and sets `theme-color` (`#F7F5F0` light, `#1A1C1F` dark) before the first paint. There is no ambient aura and no third theme.

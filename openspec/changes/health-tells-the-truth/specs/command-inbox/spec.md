@@ -72,7 +72,7 @@ Health SHALL list each paired machine by its name and state, which is the state 
 - **THEN** Health says that no machine is connected, in neutral colours, and the badge stays as it is
 
 ### Requirement: Health Shows Tools And Plans As They Are
-Health SHALL show for each connected tool what came in from it, or that it could not be read. It SHALL list every plan that the T3 on this computer has turned on, and for each how much is left, that it is out of room and until when, that it is signed out, or that its room is not known. Only a state that was read SHALL be shown as good. A plan that is out of room or signed out in T3 SHALL NOT count as something that needs a look, unless it is the one picked for tidying.
+Health SHALL show for each connected tool what came in from it, or that it could not be read. It SHALL list every plan that the T3 on this computer has turned on, and for each how much is left, that it is out of room and until when, that it is signed out, or that its room is not known. Only a state that was read SHALL be shown as good. A plan that is out of room, or that was never signed in to, SHALL NOT count as something that needs a look, unless it is the one picked for tidying. One that was signed in and is not any more has an alert in the Inbox, and SHALL count.
 
 #### Scenario: A plan that ran out
 - **WHEN** a plan has nothing left until 18:40
