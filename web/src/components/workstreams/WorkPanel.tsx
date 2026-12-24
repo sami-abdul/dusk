@@ -1,10 +1,9 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { AlarmClock, ArrowRight, CalendarClock, Check, ChevronDown, ChevronRight, Ellipsis, GitPullRequest, Inbox, MessageSquare, Plus, type LucideIcon } from 'lucide-react';
-import { Button, TabsItem, useTabSize } from '@/components/comms/controls';
+import { Button } from '@/components/comms/controls';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { SideLine, SideSection, type RegisterLine } from '@/components/side-panel';
-import { Tabs } from '@/components/ui/tabs';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
 import { safeHttpUrl } from '@/lib/api';
 import { fullMoment } from '@/lib/comms-words';
@@ -15,6 +14,7 @@ import { needsIn, partShown, partsOf, placesInOrder, type PanelPart } from '@/li
 import { PLACE_TOOLS, briefWaitWords, counted, movedWords, partWords, statusLine, waitLineWords } from '@/lib/workstreams-words';
 import { NameField, type NameFieldProps } from './NameField';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
+import { PanelParts } from './PanelParts';
 import { WorkLine } from './WorkLine';
 import { WorkPulls } from './WorkPulls';
 import { FirstFew, WorkItems } from './WorkItems';
@@ -74,9 +74,6 @@ export function PanelTitle({ name, under, onMenu, moves = false, renaming = null
     </div>
   );
 }
-
-const PART_WORDS: Record<PanelPart, string> = { needs: 'Needs you', pulls: 'Pull requests', about: 'About' };
-const PART_PREFIX = 'work-part';
 
 /** Everybody else that something waits on there. Two of them with the same first letters get faces that differ. */
 const othersIn = (detail: FoundWorkstreamDetail | undefined) => [...new Set((detail?.waits ?? []).filter(({ on }) => on !== 'you').map(({ on }) => on))];
@@ -251,42 +248,24 @@ export interface WorkPanelProps {
 /** Everything about one workstream: what needs the person, its pull requests, and what it is about. */
 export function WorkPanel({ title, part, onPart, onOpenCard, ...about }: WorkPanelProps) {
   const { row, detail, failed, onRetry, nowMs, page = false } = about;
-  const tabSize = useTabSize();
   const needs = needsIn(row, detail);
   /** Something here needed the person, so the panel says when nothing is left. */
   const [needed, setNeeded] = useState(false);
   if (needs > 0 && !needed) setNeeded(true);
-  const counts: Record<PanelPart, number> = { needs, pulls: row.counts.pullRequests, about: 0 };
+  const pulls = row.counts.pullRequests;
   const parts = partsOf(row, detail);
   const shown = partShown(parts, part);
-  const at = parts.indexOf(shown);
   return (
-    <div data-work-panel={row.id} data-work-part={shown} className="flex min-h-0 flex-1 flex-col">
-      {title && <div className="shrink-0 px-3 pt-3">{title}</div>}
-      {parts.length > 1 && (
-        <div className="shrink-0 overflow-x-auto border-b border-[var(--hairline)] px-3 pt-2 pb-2 [scrollbar-width:none] max-md:px-2.5 max-md:pt-1 max-md:pb-1">
-          <Tabs size={tabSize} aria-label={`What to see of ${row.name}`} idPrefix={PART_PREFIX} selectedIndex={at} onSelect={(index) => onPart(parts[index] ?? 'about')}>
-            {parts.map((one, index) => <TabsItem key={one} index={index} label={counts[one] > 0 ? `${PART_WORDS[one]} ${counts[one]}` : PART_WORDS[one]} data-work-part-tab={one} />)}
-          </Tabs>
-        </div>
+    <PanelParts of={row} title={title} parts={parts} counts={{ needs, pulls }} shown={shown} onPart={onPart}>
+      {needed && !parts.includes('needs') && part !== 'pulls' && part !== 'about' && (
+        <p role="status" data-work-none-left className="flex items-center gap-2 px-2 pt-3 pb-1 text-[13px] leading-[18px] text-[var(--ink-secondary)]">
+          <Check className="size-3.5 shrink-0 text-[var(--ok)]" strokeWidth={2.2} aria-hidden />
+          Nothing waits on you here.
+        </p>
       )}
-      <div
-        key={shown}
-        role={parts.length > 1 ? 'tabpanel' : undefined}
-        id={`${PART_PREFIX}-panel-${at}`}
-        aria-labelledby={parts.length > 1 ? `${PART_PREFIX}-tab-${at}` : undefined}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5"
-      >
-        {needed && !parts.includes('needs') && part !== 'pulls' && part !== 'about' && (
-          <p role="status" data-work-none-left className="flex items-center gap-2 px-2 pt-3 pb-1 text-[13px] leading-[18px] text-[var(--ink-secondary)]">
-            <Check className="size-3.5 shrink-0 text-[var(--ok)]" strokeWidth={2.2} aria-hidden />
-            Nothing waits on you here.
-          </p>
-        )}
-        {shown === 'needs' && <NeedsPart row={row} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} onOpenCard={onOpenCard} />}
-        {shown === 'pulls' && <WorkPulls detail={detail} count={counts.pulls} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}
-        {shown === 'about' && <AboutPart {...about} page={page} />}
-      </div>
-    </div>
+      {shown === 'needs' && <NeedsPart row={row} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} onOpenCard={onOpenCard} />}
+      {shown === 'pulls' && <WorkPulls detail={detail} count={pulls} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}
+      {shown === 'about' && <AboutPart {...about} page={page} />}
+    </PanelParts>
   );
 }
