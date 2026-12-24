@@ -282,7 +282,7 @@ describe('a second look', () => {
 
   it('starts from what the first one made of the list, and says so', async () => {
     // It is kept in a file until then.
-    const last = JSON.parse(JSON.stringify(await first()));
+    const last: LastList = JSON.parse(JSON.stringify(await first()));
     const { question, list, sorted } = await askPlan(studio(), (ids) => ids.same(), { last });
     expect(list).toEqual(THEN);
     expect(sorted.workstreams.map(({ name, namedBy }) => [name, namedBy])).toEqual(last.workstreams.map(({ name, namedBy }) => [name, namedBy]));
