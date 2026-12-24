@@ -138,7 +138,7 @@ describe('the messages under a conversation', () => {
     expect([outgoing(), rows(page)]).toEqual([[], []]);
     const [said, { description, action }] = vi.mocked(cardToast.info).mock.calls[0];
     expect([said, description]).toEqual(['Message removed', 'It may already have reached the agent.']);
-    await call(() => (action as { onAction: () => void }).onAction());
+    await call(() => (action as unknown as { onAction: () => void }).onAction());
     expect(outgoing()).toEqual([message]);
   });
 

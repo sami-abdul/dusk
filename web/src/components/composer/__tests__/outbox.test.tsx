@@ -8,7 +8,8 @@ import { sha256Hex } from '@/lib/draft-store';
 import { askOf, change, outgoing, send, take, type Outgoing } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
 import { LOOK_MS, useCardReply, type CardReplyState } from '../useCardReply';
-import { useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay } from '../useOutbox';
+import type { CardOutboxBadge } from '../useMessageQueue';
+import { badgesOf, useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay } from '../useOutbox';
 import { card } from './card-harness';
 
 vi.mock('@/lib/cardToast', async (load) => ({
@@ -217,7 +218,7 @@ describe('Edit of a message', () => {
     expect(outgoing()).toMatchObject([{ request: { message: 'See the attached files.', options: { attachments: [{ path: '/uploads/plan.pdf' }] } } }]);
     expect(pane.reply.files).toEqual([]);
     await edit(outgoing()[0]);
-    expect([pane.reply.files, vi.mocked(cardToast).warning.mock.calls]).toEqual([[file], []]);
+    expect([pane.reply.files, vi.mocked(cardToast.warning).mock.calls]).toEqual([[file], []]);
     await on(() => pane.reply.setFiles([]));
     // Sent by a page that was closed since.
     const { id: _, at, tries, nextAt, ...message } = { ...outgoing()[0], cardId: 'card-1', title: '', asked: '', machine: 'Studio', ask: askOf(one()), text: '', draft: '{}',
@@ -225,5 +226,21 @@ describe('Edit of a message', () => {
     await on(() => send(message));
     await edit(outgoing()[0]);
     expect(vi.mocked(cardToast).warning).toHaveBeenCalledWith('Attach your files again', expect.objectContaining({ cardId: 'card-1' }));
+  });
+});
+
+describe('A card in the list', () => {
+  const message = (cardId: string, more: Partial<Outgoing> = {}) => ({ cardId, tries: 0, ...more }) as Outgoing;
+
+  it.each<[string, Partial<Outgoing>[], boolean, CardOutboxBadge]>([
+    ['is sending its first try', [{}, {}], true, { status: 'sending', count: 2 }],
+    ['waits while Dusk is away', [{}], false, { status: 'queued', count: 1 }],
+    ['waits after a try that did not get through', [{ tries: 1 }, {}], true, { status: 'queued', count: 2 }],
+    ['has a message that was refused, also next to one that goes out', [{ stopped: true }, {}], true, { status: 'failed', count: 1 }],
+    ['has a message that may have arrived', [{ stopped: true }, { stopped: true, mayHaveArrived: true }], true, { status: 'unconfirmed', count: 0 }],
+  ])('says that it %s', (_what, messages, online, badge) => {
+    const others = [message('card-2'), message('card-2', { stopped: true, mayHaveArrived: true })];
+    const badges = badgesOf([others[0], ...messages.map((more) => message('card-1', more)), others[1]], online);
+    expect([badges.get('card-1'), badges.get('card-3'), badges.size]).toEqual([badge, undefined, 2]);
   });
 });

@@ -19,6 +19,14 @@ Text a person typed for an Inbox card SHALL be either in that card's reply box o
 - **WHEN** the same card is open in two windows and the person types or sends in one
 - **THEN** the other shows the same text in the box and the same messages with the same lines
 
+#### Scenario: Edit of a message with others behind it
+- **WHEN** three messages for one ask wait, and the person presses Edit on the second
+- **THEN** the words of the second and the third are in the box in that order, next to what was typed there since, and only the first goes out by itself
+
+#### Scenario: Remove by mistake
+- **WHEN** a person removes a message that waits and presses Undo
+- **THEN** it is back in its place and goes out as before
+
 ### Requirement: One Send Is One Message In T3
 A message SHALL get its ID when the person presses Send and SHALL keep it in T3. Sending it again, by the person, by the browser on its own, after a reload or from a second window, SHALL NOT make a second message or a second turn. A message SHALL count as sent when T3 holds its ID, and only then leave the browser. While T3 or Dusk cannot be reached or gives no answer, the browser SHALL say so at the message and SHALL send it again on its own with the same ID. A message Dusk sent SHALL be recognised in T3 by its ID, and text typed by hand in T3 SHALL NOT be taken for it, whatever its words.
 
@@ -45,6 +53,10 @@ A message SHALL get its ID when the person presses Send and SHALL keep it in T3.
 #### Scenario: Sent through the `t3` command without an answer
 - **WHEN** this device has no connection to its own T3 for more than a minute and the `t3` command gives no answer
 - **THEN** the message, or the default, says that it may have arrived and to check the thread, and is sent again only when the person says so
+
+#### Scenario: One message stops in front of others
+- **WHEN** T3 refuses a message, and behind it wait one for the same ask and one for a newer ask of that card
+- **THEN** the one for the newer ask goes out, and the other says that it waits for the one above
 
 #### Scenario: Dusk stops while a default is under way
 - **WHEN** Dusk is stopped after a person took a default and before it went to T3, and the person takes it again
@@ -81,6 +93,18 @@ A message SHALL carry the ask that was on the card when the person pressed Send,
 - **WHEN** the person presses Edit on a message whose ask changed
 - **THEN** its text is in the box with the line that the ask changed, and nothing is sent until the person sends it
 
+#### Scenario: Edit of a message that may have arrived
+- **WHEN** a message stopped after a try that got no answer, and the person presses Edit
+- **THEN** its words and choices are in the box with the line that they may have reached the agent already, also after a reload
+
+#### Scenario: The ask changes under a press
+- **WHEN** the open card shows another ask, and the person presses Send within a second and a half
+- **THEN** nothing is sent, and the text stays with the line that the ask changed
+
+#### Scenario: An answer that is on its way
+- **WHEN** a person answered one of three questions, and T3 does not have the answer yet
+- **THEN** that question shows the answer as given and offers no other, also after a reload, and the other two can be answered
+
 ### Requirement: Text Of A Closed Card Is Kept
 When a card closes while it holds unsent text, the text SHALL move to the box of the same thread's next open ask, with the line that the ask changed. Without one, it SHALL show in the Inbox under "Not sent" with the thread's title, Copy and Delete. A card that is open on screen with text in its box SHALL stay on screen when it closes, and say that it is closed.
 
@@ -89,7 +113,23 @@ When a card closes while it holds unsent text, the text SHALL move to the box of
 - **THEN** the card stays on screen with the text and the line that the ask is closed, and no key press reaches another card
 
 ### Requirement: Cards Of Linked Machines Use The Same Reply Box
-A card of a linked machine SHALL have the same reply box, messages and lines as a card of this device, and its text SHALL survive a change of card and a reload. Its replies, choices and defaults SHALL go through the same routes, over that machine's link alone, and SHALL reach T3 there once. Before each send the thread SHALL be read on that machine, and nothing SHALL go out when a person answered the ask there, the agent asked something newer, or T3 waits on a question or an approval of its own. An ask older than the messages T3 returns SHALL still take an answer in the person's own words, which quotes it, while nothing later answers it. It SHALL take no approval and no default, because the agent may wait for something else by then.
+A card of a linked machine SHALL have the same reply box, decisions, messages and lines as a card of this device, and its text SHALL survive a change of card and a reload. Its box SHALL name the machine that the answer goes to. It SHALL offer no plan, model or lane, which are set in the T3 of that machine, and it SHALL take files only for an agent on this device. Its replies, choices and defaults SHALL go through the same routes, over that machine's link alone, and SHALL reach T3 there once. Before each send the thread SHALL be read on that machine, and nothing SHALL go out when a person answered the ask there, the agent asked something newer, or T3 waits on a question or an approval of its own. An ask older than the messages T3 returns SHALL still take an answer in the person's own words, which quotes it, while nothing later answers it. It SHALL take no approval and no default, because the agent may wait for something else by then.
+
+#### Scenario: Three questions of a linked machine
+- **WHEN** the card of a linked machine asks three things, two of them with a default
+- **THEN** each has a row of its own with its default, and one press sends all answers as one message
+
+#### Scenario: A file for another computer
+- **WHEN** a person pastes or drops a file on the card of another computer
+- **THEN** nothing is attached, the page says that files stay on this computer, and the typed text stays
+
+#### Scenario: A plan or a lane for a linked thread
+- **WHEN** a page asks to change the plan, the model or the lane of a linked thread
+- **THEN** nothing changes, and the answer says that they are set in T3, on the computer that runs the thread
+
+#### Scenario: The link becomes read-only while the person types
+- **WHEN** a machine takes no more answers from here, and the box of one of its cards holds typed text
+- **THEN** the text stays in reach on that card until it is sent or cleared
 
 #### Scenario: Machine offline
 - **WHEN** a person sends a reply on a card of a machine that is offline

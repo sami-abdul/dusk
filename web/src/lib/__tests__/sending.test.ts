@@ -19,10 +19,11 @@ let requests: Request[];
 /** What the server makes of a request. Without anything here it takes each. */
 let answers: ((request: Request) => Answer | Promise<Answer>)[];
 let openCards: string[];
+let openItems: object[];
 
 const state = () => ({
   serverBootId: 'boot', snapshotSeq: 1, syncedAt: '2026-01-01T00:00:00Z', counts: {}, workspaces: [], workstreams: [], projects: [],
-  cards: openCards.map((id) => ({ id, title: id, workspace: 'w', kind: 'decision', status: 'open', summary: '', items: [], metadata: {} })),
+  cards: openCards.map((id) => ({ id, title: id, workspace: 'w', kind: 'decision', status: 'open', summary: '', items: openItems, metadata: {} })),
   comms: [], health: [], subscriptions: [], trackers: [], rules: [], recentAudit: [], pushStatus: {}, voiceStatus: {},
 });
 const taken = ({ clientRequestId }: Request) =>
@@ -56,7 +57,7 @@ async function openWindow() {
   const { cardToast } = await import('@/lib/cardToast');
   const shown: DashboardSnapshot[] = [];
   const stop = startSending((snapshot) => shown.push(snapshot));
-  return { ...store, startSending, stop, shown, toast: vi.mocked(cardToast) };
+  return { ...store, startSending, stop, shown, toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
 }
 type Page = Awaited<ReturnType<typeof openWindow>>;
 
@@ -82,6 +83,7 @@ beforeEach(() => {
   requests = [];
   answers = [];
   openCards = [];
+  openItems = [];
   const told = (key: string) => setTimeout(() => fire('storage', { key }), 1);
   vi.stubGlobal('window', {
     location: { hostname: 'dusk.example' },
@@ -225,6 +227,19 @@ describe('a message from the Inbox', () => {
     await pass(2_000);
     expect(requests.slice(2).map(({ message, markDone }) => [message, markDone])).toEqual([['Red', false], ['And bold', true]]);
     expect(page.toast.success.mock.calls.map(([said]) => said)).toEqual(['Reply sent', 'Reply sent to Studio', 'Reply sent to Studio']);
+  });
+
+  it('says what is left to do on a card that it leaves open', async () => {
+    openCards = ['card'];
+    const page = await openWindow();
+    for (const left of [0, 1, 2]) {
+      openItems = Array.from({ length: left }, (_, i) => ({ ask: `Question ${i + 1}` }));
+      write(page, 'What do you mean?');
+      await pass();
+    }
+    expect(page.toast.success.mock.calls.map(([, more]) => more?.description)).toEqual([
+      'This card stays open.', '1 item is still open on this card.', '2 items are still open on this card.',
+    ]);
   });
 
   it('that is refused holds back the next one for its ask, and none for another', async () => {
