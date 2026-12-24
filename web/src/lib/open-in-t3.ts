@@ -119,6 +119,18 @@ export function openThread(
 /** What the server last said of T3, for every button that opens a thread. */
 export const T3State = createContext<T3Health | undefined>(undefined);
 
+/**
+ * What a person should know before they type a secret into this page, or null: over plain http others on its network can
+ * read along. Tailscale lets nobody do that, and on the computer the server runs on there is no network between them.
+ */
+export function readAlong(t3: T3Health | undefined, { protocol, hostname }: Partial<Pick<Location, 'protocol' | 'hostname'>> = globalThis.window?.location ?? {}): string | null {
+  if (protocol !== 'http:' || !hostname || onDuskComputer(hostname)) return null;
+  const network = networkOf(hostname, t3?.openIn?.machines ?? {});
+  if (network === 'tailscale') return null;
+  const others = 'others on the same network could read what you type here.';
+  return network || hostname.includes('.') ? `The address of this page starts with http, so ${others}` : `Unless you opened this page over Tailscale, ${others}`;
+}
+
 /** How threads open from this page. */
 export function useOpenInT3(): (threadLink: string | null | undefined) => OpenThread {
   const t3 = useContext(T3State);

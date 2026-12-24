@@ -1,3 +1,4 @@
+import { inOneDirection } from '@dusk/shared/t3-sign-ins';
 import {
   classifyLocalPath,
   fileNameOf,
@@ -206,6 +207,20 @@ export function remarkLocalMedia() {
     convertInline(tree);
     liftMedia(tree);
   };
+}
+
+/** A remark plugin that takes the signs that turn the reading direction out of all words. */
+export function remarkInOneDirection() {
+  const clean = (node: MdNode): void => {
+    if (node.value) node.value = inOneDirection(node.value);
+    if (node.alt) node.alt = inOneDirection(node.alt);
+    if (node.title) node.title = inOneDirection(node.title);
+    // The address of a file shows as its path.
+    const path = node.url ? localPathFromUrl(node.url) : null;
+    if (path) node.url = pathToUrl(inOneDirection(path));
+    node.children?.forEach(clean);
+  };
+  return clean;
 }
 
 /** Run the plugin's transform on a tree. Exported for tests. */
