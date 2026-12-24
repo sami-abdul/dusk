@@ -39,7 +39,7 @@
 
 - [x] 6.1 Build the environment and route store in `server/src/t3-host`, and test that one server added over two routes stays one environment
 - [x] 6.2 Probe routes and fail over between them, and test failure, recovery and an unstable route
-- [x] 6.3 Connect by T3 Connect sign-in and by direct pairing, and test that no credential reaches a response, live event or log
+- [x] 6.3 Connect by direct pairing, and test that no credential reaches a response, live event or log
 - [x] 6.4 Read threads and asks through T3's own interface without the kit's `t3-history` command, and test on a host that lacks it
 - [x] 6.5 Carry the environment identity on threads, cards and replies, and test two environments that share a thread identifier
 - [x] 6.6 Add environment and route status to the interface in `web/src/components/environments`

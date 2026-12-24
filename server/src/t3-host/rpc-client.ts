@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import { z } from 'zod';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
-import { authorization, requestJson, safeLookup, socketUrl, type Target } from './transport.js';
+import { socketOptions } from './address.js';
+import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
   AuthError, HostError, UnknownOutcome, dispatchPayload, message, projection, provider, run, runtimeRequest, sequence, shellThread,
   threadId, threadPart, type AuthSession, type Dispatch, type ShellThread, type StreamEvent,
@@ -52,13 +53,16 @@ const READ_AGAIN_MS = [5_000, 15_000];
 /** How long a part of a thread may take on a slow line, and how large it may be. T3 ends one at about 2 MB. */
 const PART_MS = 60_000;
 const PART_BYTES = 8 * 1024 * 1024;
-// `peerLinks.list` adds addresses and a status to what `peerLinks.names` gives. Access, dates and
+// `peerLinks.list` adds addresses, access and a status to what `peerLinks.names` gives. Dates and
 // errors are not read.
 const peerLink = z.object({
   environmentId: z.string().max(200), label: z.string().max(400),
   urls: z.array(z.string().max(2048)).max(32).optional(), status: z.string().max(40).optional(),
+  access: z.string().max(40).optional(),
 });
 const LINK_STATUSES = ['reachable', 'unreachable', 'expired'] as const;
+/** Far more machines than a person links to. It only bounds an answer that makes no sense. */
+export const MOST_LINKS = 1_000;
 
 /** An environment the server links to, as it reported it. The adapter checks the fields before use. */
 export interface PeerLink {
@@ -66,6 +70,19 @@ export interface PeerLink {
   label: string;
   urls: string[];
   status: (typeof LINK_STATUSES)[number] | 'unknown';
+  /** What the link may do on that machine, such as `full-access` or `read-only`, when T3 said it. */
+  access?: string;
+}
+
+/** The linked environments in what T3 answered, over its interface or through its `t3` command. */
+export function readPeerLinks(entries: readonly unknown[]): PeerLink[] {
+  return entries.slice(0, MOST_LINKS).flatMap((entry) => {
+    const parsed = peerLink.safeParse(entry);
+    if (!parsed.success) return [];
+    const { environmentId, label, urls = [], status, access } = parsed.data;
+    const known = LINK_STATUSES.find((s) => s === status);
+    return [{ environmentId, label, urls, status: known ?? 'unknown', ...(access ? { access } : {}) }];
+  });
 }
 
 export function reconnectDelay(attempt: number, random = Math.random) {
@@ -149,7 +166,7 @@ export class RpcClient {
       if (controller.signal.aborted) return;
       const socket = this.socket = new WebSocket(url, {
         handshakeTimeout: 6000, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false,
-        followRedirects: false, lookup: safeLookup(target.kind), family: 4,
+        followRedirects: false, ...socketOptions(target),
       });
       const lost = () => { if (socket === this.socket) this.disconnected(); };
       socket.on('error', lost);
@@ -477,14 +494,7 @@ export class RpcClient {
       }
     }
     raw ??= await this.call('peerLinks.names', {});
-    const links = z.object({ links: z.array(z.unknown()).max(500) }).parse(raw).links;
-    return links.flatMap((entry) => {
-      const parsed = peerLink.safeParse(entry);
-      if (!parsed.success) return [];
-      const { environmentId, label, urls = [], status } = parsed.data;
-      const known = LINK_STATUSES.find((s) => s === status);
-      return [{ environmentId, label, urls, status: known ?? 'unknown' }];
-    });
+    return readPeerLinks(z.object({ links: z.array(z.unknown()) }).parse(raw).links);
   }
 
   async timeline(id: string) {
@@ -509,7 +519,7 @@ export class RpcClient {
     // What the tools gave back is most of a part, and nobody reads it here.
     const query = new URLSearchParams(cursor === null ? { compactTurnItems: '1', compactItemBodies: '1' } : { cursor, view: 'conversation' });
     const answer = await requestJson(target, `${path}?${query}`, AbortSignal.any([this.controller!.signal, AbortSignal.timeout(PART_MS)]), {
-      headers: authorization(session, 'GET', target.origin + path), maxBytes: PART_BYTES,
+      headers: authorization(session), maxBytes: PART_BYTES,
     }).catch(() => null);
     const part = threadPart.safeParse(answer?.data).data;
     if (!part) throw new HostError('T3 did not give the earlier messages.', 502);

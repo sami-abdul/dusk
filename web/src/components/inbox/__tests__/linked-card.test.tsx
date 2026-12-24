@@ -107,7 +107,7 @@ describe('the card of a paired machine', () => {
   });
 
   it('is not the card of a machine that needs pairing, which only leads to Connections', async () => {
-    const signIn = linkedCard({ id: '@signin/studio', kind: 'auth_grant', threadId: null, title: 'Pair Studio again' }, { signIn: true });
+    const signIn = linkedCard({ id: '@signin/studio', kind: 'auth_grant', threadId: null, title: 'Connect Studio again' }, { signIn: true });
     const snapshot = snapshotOf([linkedCard(), signIn]);
     for (const [selectedCardId, view] of [['card-1', CardDetail], [signIn.id, SignInCard]] as const) {
       const inbox = await mount(() => InboxView({ snapshot, workspaceFilter: 'all', selectedCardId, jumpRequest: null, paletteOpen: false,
@@ -198,6 +198,15 @@ describe('the card of a paired machine', () => {
     await settle();
     expect(words(page.markup())).toContain('Studio cannot be reached right now. Showing saved messages.');
     expect(page.markup()).toContain('I look at the paint samples.');
+  });
+
+  it('says where replies are allowed when its machine can only be read', () => {
+    const html = markup(linkedCard({}, { readOnly: true }));
+    expect(html).toMatch(/data-read-only="true">Studio can be read, but not answered from here\. <a[^>]*href="\?view=settings&amp;tab=connections">Allow replies in Connections<\/a>/);
+    expect(html).not.toContain('<textarea');
+    expect(askOf(html)[0]).toContain('The shop has two shades of blue.');
+    // While the machine is away, that comes first.
+    expect(markup(linkedCard({}, { readOnly: true, stale: true }))).not.toContain('data-read-only');
   });
 
   it('names the machine and says that it is out of reach on a phone too', () => {
