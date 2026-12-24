@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { classifyWorkspace } from '../config.js';
+import { momentOf, personClock } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
 
 export type VaultCommsChannel = 'WhatsApp' | 'Missive' | 'Email' | 'Calls';
@@ -1666,12 +1667,37 @@ export interface ParsedMessageBlock {
   lastSenderAddress?: string;
 }
 
-function parseWaTimestampToIso(rawTs: string): string | null {
+type WrittenAt = Pick<CommsMessage, 'sentAt' | 'keyAt'>;
+const isoOf = (ms: number): string | null => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
+
+/**
+ * A clock without a zone is the person's own. `wall` is that clock written as if it were UTC, and
+ * `earlier` the moment earlier versions took it for.
+ */
+function onPersonClock(wall: number, earlier: number): WrittenAt {
+  const sentAt = isoOf(momentOf(wall));
+  const keyAt = isoOf(earlier);
+  return keyAt === null || keyAt === sentAt ? { sentAt } : { sentAt, keyAt };
+}
+
+function parseWaTimestamp(rawTs: string): WrittenAt {
   const m = rawTs.trim().match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?::(\d{2}))?(?:\s+([+-]\d{2}:\d{2}))?$/);
-  if (!m) return null;
-  const isoCandidate = `${m[1]}T${m[2]}:${m[3] ?? '00'}${m[4] ?? '+05:00'}`;
-  const ms = Date.parse(isoCandidate);
-  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  if (!m) return { sentAt: null };
+  const clock = `${m[1]}T${m[2]}:${m[3] ?? '00'}`;
+  return m[4]
+    ? { sentAt: isoOf(Date.parse(clock + m[4])) }
+    : onPersonClock(Date.parse(`${clock}Z`), Date.parse(`${clock}+05:00`));
+}
+
+/** The text ends with a clock, or with the year behind it, so no zone is named. */
+const NO_ZONE_RE = /(?<![+\-\d])\d{1,2}:\d\d(?::\d\d(?:\.\d+)?)?(?:\s*[ap]m)?(?:\s+\d{4})?$/i;
+
+function parseMailTime(text: string): WrittenAt {
+  // This takes a clock without a zone for the server's own.
+  const read = Date.parse(text);
+  return NO_ZONE_RE.test(text)
+    ? onPersonClock(Date.parse(`${text} UTC`) || Date.parse(`${text}Z`), read)
+    : { sentAt: isoOf(read) };
 }
 
 const MAX_COMMS_MSG_CHARS = 4000;
@@ -1682,20 +1708,6 @@ function makeStableCommsMsgId(prefix: string, sender: string, sentAt: string | n
     .update(`${sender}|${sentAt ?? ''}|${text.slice(0, 96)}`)
     .digest('hex')
     .slice(0, 12)}`;
-}
-
-function formatEpochPkt(epochSec: number | undefined): string {
-  if (!epochSec || !Number.isFinite(epochSec)) return '';
-  try {
-    return new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Karachi',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(new Date(epochSec * 1000));
-  } catch {
-    return '';
-  }
 }
 
 export function decodeHtmlEntities(input: string): string {
@@ -1911,10 +1923,7 @@ function parseMissiveBody(
         const last = entries[entries.length - 1];
         const formatted = entries
           .slice(-10)
-          .map((e) => {
-            const hm = formatEpochPkt(e.ts);
-            return `${hm ? `[${hm} PKT] ` : ''}${e.sender}: ${e.text}`;
-          })
+          .map((e) => `${e.ts > 0 ? `[${personClock(e.ts * 1000)}] ` : ''}${e.sender}: ${e.text}`)
           .join('\n');
         const fullBlock = proseIntro ? `${proseIntro}\n\n${formatted}` : formatted;
         const structuredMessages: CommsMessage[] = entries.map((e) => {
@@ -2104,10 +2113,7 @@ function parseEmailBody(
   const isOp = isOperatorSender(resolvedSender, operatorNames, operatorEmail);
   const sourceId = topSection.match(/^(?:-[ \t]*)?(?:\*\*)?Message[- ]?ID(?:\*\*)?:[ \t]*(.*)$/im)?.[1].trim();
   const receivedMatch = topSection.match(/^(?:-[ \t]*)?(?:\*\*)?(?:Received|Date)(?:\*\*)?:[ \t]*(.*)$/im);
-  const parsedReceived =
-    receivedMatch && Number.isFinite(Date.parse(receivedMatch[1].replace(/[`*]/g, '').trim()))
-      ? new Date(Date.parse(receivedMatch[1].replace(/[`*]/g, '').trim())).toISOString()
-      : null;
+  const received = parseMailTime(receivedMatch?.[1].replace(/[`*]/g, '').trim() ?? '');
   return {
     lastSender: resolvedSender,
     lastLine: (subject ? `${subject} - ${firstMeaningfulLine}` : firstMeaningfulLine).slice(0, 260),
@@ -2119,10 +2125,10 @@ function parseEmailBody(
     bodyLooksAutomated: isAutomatedEmailBody(decodedBody || combined, resolvedSender),
     messages: [
       {
-        id: sourceId || makeStableCommsMsgId('email', resolvedSender, parsedReceived, combined),
+        id: sourceId || makeStableCommsMsgId('email', resolvedSender, received.keyAt ?? received.sentAt, combined),
         sender: resolvedSender,
         isOperator: isOp,
-        sentAt: parsedReceived,
+        ...received,
         text: combined.slice(0, MAX_COMMS_MSG_CHARS),
         ...(combined.length > MAX_COMMS_MSG_CHARS ? { truncated: true } : {}),
         ...(!sourceId ? { syntheticId: true } : {}),
@@ -2202,14 +2208,7 @@ export function extractLastMessages(
   if (rawLines.length === 0) return null;
 
   // Parse timestamped bridge lines: [2026-12-17 22:47:55 +03:00] [id HEX] Sender Name: text
-  const messages: {
-    id: string;
-    hasExplicitId: boolean;
-    time: string;
-    sentAt: string | null;
-    sender: string;
-    text: string;
-  }[] = [];
+  const messages: ({ id: string; hasExplicitId: boolean; time: string; sender: string; text: string } & WrittenAt)[] = [];
   for (const line of rawLines) {
     const waMatch = line.match(
       /^\[(\d{4}-\d{2}-\d{2}\s+(\d{2}:\d{2})(?::\d{2})?(?:\s+[+-]\d{2}:\d{2})?)\]\s*(?:\[id\s+([^\]]+)\]\s*)?([^:]{1,64}):\s*(.+)$/
@@ -2220,7 +2219,7 @@ export function extractLastMessages(
         id: explicitId || `wa_${messages.length}`,
         hasExplicitId: Boolean(explicitId),
         time: waMatch[2],
-        sentAt: parseWaTimestampToIso(waMatch[1]),
+        ...parseWaTimestamp(waMatch[1]),
         sender: waMatch[4].trim(),
         text: waMatch[5].trim(),
       });
@@ -2245,7 +2244,7 @@ export function extractLastMessages(
           id: `wa_${messages.length}`,
           hasExplicitId: false,
           time: simpleMatch[1].trim(),
-          sentAt: parseWaTimestampToIso(simpleMatch[1]),
+          ...parseWaTimestamp(simpleMatch[1]),
           sender: simpleMatch[2].trim(),
           text: simpleMatch[3].trim(),
         });
@@ -2272,10 +2271,11 @@ export function extractLastMessages(
     const truncated = m.text.length > MAX_COMMS_MSG_CHARS;
     const boundedText = truncated ? m.text.slice(0, MAX_COMMS_MSG_CHARS) : m.text;
     return {
-      id: m.hasExplicitId ? m.id : makeStableCommsMsgId('wa', m.sender, m.sentAt, boundedText),
+      id: m.hasExplicitId ? m.id : makeStableCommsMsgId('wa', m.sender, m.keyAt ?? m.sentAt, boundedText),
       sender: m.sender,
       isOperator: isOperatorSender(m.sender, operatorNames, operatorEmail),
       sentAt: m.sentAt,
+      ...(m.keyAt ? { keyAt: m.keyAt } : {}),
       text: boundedText,
       ...(truncated ? { truncated: true } : {}),
       ...(m.hasExplicitId ? { syntheticId: false } : { syntheticId: true }),

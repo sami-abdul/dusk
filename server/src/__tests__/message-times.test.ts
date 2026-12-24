@@ -1,0 +1,147 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { collectVaultComms } from '../collectors/comms.js';
+import { Store } from '../db.js';
+import { setPersonTimeZone } from '../person-time.js';
+import type { CommsItem, RuntimeConfig } from '../types.js';
+
+let vaultDir: string;
+let store: Store;
+beforeEach(() => {
+  vaultDir = fs.mkdtempSync(path.join(os.tmpdir(), 'message-times-'));
+  fs.mkdirSync(path.join(vaultDir, 'meetings'));
+  store = new Store(':memory:');
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-17T20:00:00.000Z') });
+});
+afterEach(() => {
+  setPersonTimeZone(null);
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  store.db.close();
+  fs.rmSync(vaultDir, { recursive: true, force: true });
+});
+
+/** Dusk runs on a computer with the clock of `server`, for someone who lives in `person`. */
+const runs = (server: string, person: string) => {
+  vi.stubEnv('TZ', server);
+  setPersonTimeZone(person);
+};
+const write = (name: string, text: string) => {
+  const file = path.join(vaultDir, 'meetings', name);
+  fs.writeFileSync(file, text);
+  fs.utimesSync(file, new Date('2026-12-17T19:30:00.000Z'), new Date('2026-12-17T19:30:00.000Z'));
+};
+const CHAT = [
+  '[2026-12-17 09:05:00] Dana Reyes: Can you send the menu?', '[2026-12-17 09:20] Operator: Here it is.',
+  '[2026-12-17 18:30:10] Dana Reyes: Can you also send the price list?',
+];
+const chat = (lines = CHAT) =>
+  write('2026-12-17-dana-reyes-whatsapp.md', `---\ntitle: "Dana Reyes on WhatsApp, 17 December 2026"\n---\n# Dana Reyes on WhatsApp\n\n~~~text\n${lines.join('\n')}\n~~~\n`);
+const mail = (received = '2026-12-17 10:22') => write('2026-12-17-studio-inbox-0900.md', '---\nsource: zoho-mail\naccount: studio@northwind.example\n' +
+  `title: Team Inbox\n---\n- Sender: Omar Haddad <omar@lumen.example>\n- Subject: Banner\n- Received: ${received}\n\nCan you approve the banner?\n`);
+const teamMail = (at: string) => write('2026-12-17-northwind-missive.md', `---\ntitle: "Northwind Missive comments"\n---\n# Northwind\n\n~~~json\n${JSON.stringify({
+  external_messages: [{ id: 'm1', delivered_at: Date.parse(at) / 1000, from_field: { name: 'Mina Park' }, preview: 'Could you call me tomorrow?' }],
+})}\n~~~\n`);
+
+const read = (): Record<string, CommsItem> => {
+  const { items } = collectVaultComms({
+    vaultDir, operatorNames: ['Operator'],
+    workspaces: [{ id: 'studio', label: 'Studio', commsFilePatterns: [], threadTitlePatterns: [], trackerSources: [], teamMemberNames: [] }],
+  } as unknown as RuntimeConfig);
+  return Object.fromEntries(items.map((item) => [item.channel, item]));
+};
+const times = (item: CommsItem) => item.messages!.map(({ sentAt }) => sentAt);
+
+describe('the times of chats and mails', () => {
+  it('stay as they were where earlier versions counted them', () => {
+    runs('Asia/Karachi', 'Asia/Karachi');
+    chat();
+    mail();
+    teamMail('2026-12-17T19:05:00.000Z');
+    const { WhatsApp, Email, Missive } = read();
+    // As the version before this one read these files.
+    expect(WhatsApp.messages).toEqual([
+      { id: 'wa_da100889d11a', sender: 'Dana Reyes', isOperator: false, sentAt: '2026-12-17T04:05:00.000Z', text: 'Can you send the menu?', syntheticId: true },
+      { id: 'wa_4f7a7852256b', sender: 'Operator', isOperator: true, sentAt: '2026-12-17T04:20:00.000Z', text: 'Here it is.', syntheticId: true },
+      { id: 'wa_a8e0a2a163bd', sender: 'Dana Reyes', isOperator: false, sentAt: '2026-12-17T13:30:10.000Z', text: 'Can you also send the price list?', syntheticId: true },
+    ]);
+    expect(Email.messages).toEqual([{
+      id: 'email_14bc1cfbc5d3', sender: 'Omar Haddad <omar@lumen.example>', isOperator: false, sentAt: '2026-12-17T05:22:00.000Z', text: 'Can you approve the banner?', syntheticId: true,
+    }]);
+    expect(Missive.fullText).toBe('[00:05] Mina Park: Could you call me tomorrow?');
+  });
+
+  it.each([
+    ['Europe/Berlin', '2026-12-17T17:30:10.000Z', '2026-12-17T09:22:00.000Z', '20:05'],
+    ['America/New_York', '2026-12-17T23:30:10.000Z', '2026-12-17T15:22:00.000Z', '14:05'],
+    ['Asia/Tokyo', '2026-12-17T09:30:10.000Z', '2026-12-17T01:22:00.000Z', '04:05'],
+  ])('are the clock of a person in %s, whose Dusk runs on a computer on UTC', (person, chatAt, mailAt, clock) => {
+    runs('UTC', person);
+    chat();
+    mail();
+    teamMail('2026-12-17T19:05:00.000Z');
+    const { WhatsApp, Email, Missive } = read();
+    expect([WhatsApp.lastInboundAt, times(WhatsApp).at(-1), WhatsApp.updatedAt]).toEqual([chatAt, chatAt, chatAt]);
+    expect(times(Email)).toEqual([mailAt]);
+    expect(Missive.fullText).toBe(`[${clock}] Mina Park: Could you call me tomorrow?`);
+    expect(times(Missive)).toEqual(['2026-12-17T19:05:00.000Z']);
+  });
+
+  it('are read as they say when they name a zone', () => {
+    runs('UTC', 'America/New_York');
+    chat(['[2026-12-17 22:47:55 +03:00] Dana Reyes: Can you send the menu?', '[2026-12-17 22:50 -08:00] [id A2] Dana Reyes: And the price list?']);
+    expect(times(read().WhatsApp)).toEqual(['2026-12-17T19:47:55.000Z', '2026-12-18T06:50:00.000Z']);
+    for (const named of ['2026-12-17T10:22:00+05:00', '2026-12-17T05:22:00Z', 'Thu, 17 Dec 2026 10:22:00 +0500', '2026-12-17 05:22 UTC', '2026-12-17 00:22 EST']) {
+      mail(named);
+      expect([named, times(read().Email)]).toEqual([named, ['2026-12-17T05:22:00.000Z']]);
+    }
+    for (const own of ['2026-12-17T10:22', 'Thu, 17 Dec 2026 10:22:00', 'December 17, 2026 10:22 AM', 'Thu Dec 17 10:22:00 2026']) {
+      mail(own);
+      expect([own, times(read().Email)]).toEqual([own, ['2026-12-17T15:22:00.000Z']]);
+    }
+  });
+});
+
+describe('a message whose time moves', () => {
+  const pass = () => {
+    for (const item of Object.values(read())) store.upsertCommsItem(item);
+    return Object.fromEntries(store.listComms().map((item) => [item.channel, item]));
+  };
+
+  it.each(['Europe/Berlin', 'Asia/Tokyo', 'America/New_York'])('does not come in again when the person turns out to live in %s', (person) => {
+    // The clock on which earlier versions read chats and, on this computer, mails.
+    runs('Asia/Karachi', 'Asia/Karachi');
+    chat();
+    mail();
+    const before = pass();
+    store.updateCommsState(before.WhatsApp.id, 'archived');
+    expect(store.resolveCommsEvent(before.Email, 'resolved_by_reconciler')).toBe(true);
+
+    for (const zone of [person, 'Asia/Karachi', 'Pacific/Auckland', person]) {
+      setPersonTimeZone(zone);
+      pass();
+      const now = pass();
+      expect([zone, now.WhatsApp.state, now.Email.state]).toEqual([zone, 'archived', 'waiting']);
+      expect(now.WhatsApp.messages!.map(({ id }) => id)).toEqual(before.WhatsApp.messages!.map(({ id }) => id));
+      expect(now.Email.sourceMessageId).toBe(before.Email.sourceMessageId);
+      expect(now.Email.lastInboundAt).toBe(read().Email.lastInboundAt);
+      expect(now.WhatsApp.lastInboundAt).toBe(read().WhatsApp.lastInboundAt);
+    }
+  });
+
+  it('does not hold up the next one', () => {
+    runs('UTC', 'Asia/Karachi');
+    chat();
+    store.updateCommsState(pass().WhatsApp.id, 'archived');
+    // An hour later on the same clock, which is three hours before the time stored above.
+    setPersonTimeZone('Asia/Tokyo');
+    chat([...CHAT, '[2026-12-17 19:30:00] Dana Reyes: Where is the price list?']);
+    expect(pass().WhatsApp).toMatchObject({ state: 'needs_reply', lastInboundAt: '2026-12-17T10:30:00.000Z' });
+
+    // An older copy of the log still changes nothing.
+    chat();
+    expect(pass().WhatsApp.messages).toHaveLength(4);
+  });
+});

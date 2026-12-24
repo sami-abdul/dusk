@@ -11,6 +11,7 @@ import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
+import { setPersonTimeZone } from '../person-time.js';
 import * as llm from '../services/automation-llm.js';
 import { AutomationService } from '../services/automation.js';
 import type { CommsAbout, CommsItem, CommsMessage, RuntimeConfig, WorkspaceDefinition } from '../types.js';
@@ -69,6 +70,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setPersonTimeZone(null);
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -173,6 +175,16 @@ describe('what goes to a plan', () => {
     });
     // What the plan never saw is still listed.
     expect(about(item).summary?.waitingOnThem).toMatchObject([{ text: 'Which size is it?' }]);
+  });
+
+  it('names the day it was where the person is', async () => {
+    agree();
+    setPersonTimeZone('Pacific/Auckland');
+    const asked = plan();
+    chat('Dana Reyes', PRICE);
+    await summarize();
+    // Shortly before noon on UTC is one in the morning of the next day there.
+    expect(asked[0].conversations[0].messages.at(-1)!.day).toBe('Wednesday, 16 December 2026');
   });
 
   it('holds nothing of a context the person hid, also when they hide it meanwhile', async () => {

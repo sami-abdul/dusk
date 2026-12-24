@@ -209,6 +209,7 @@ export const commsMessageSchema = z.object({
   automatedEvidence: z.boolean().optional(),
   truncated: z.boolean().optional(),
   syntheticId: z.boolean().optional(),
+  keyAt: z.string().optional(),
 }) satisfies z.ZodType<CommsMessage>;
 
 export const commsItemSchema = z.object({

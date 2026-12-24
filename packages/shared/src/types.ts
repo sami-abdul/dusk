@@ -179,6 +179,11 @@ export interface CommsMessage {
   truncated?: boolean;
   /** True when `id` was synthesized locally rather than read from an explicit source event ID. */
   syntheticId?: boolean;
+  /**
+   * The time this message has in keys. Set when its source names no zone and `sentAt` is not the time
+   * earlier versions read, so it stays the same message when the person's zone moves its time.
+   */
+  keyAt?: string;
 }
 
 /**

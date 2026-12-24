@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { clipLine, commsDisplayName } from '@dusk/shared/comms-people';
 import { ownWords, teamBesides, teamOrMachine } from '../collectors/comms.js';
 import type { Store } from '../db.js';
+import { personOffsetMs } from '../person-time.js';
 import {
   arrayOf, INTERRUPTED, objectSchema, prompt, stringSchema, withoutLinksAndKeys, type LlmResult, type SendCheck,
 } from '../services/automation-llm.js';
@@ -97,7 +98,9 @@ Write short, plain English, whatever language the messages are in, and no format
 "found" lists what a simple search took for open, each with an ID and the number of its message. "covers" holds the IDs of those that a point says in its own words, with the reminders of the same thing, at most four. "needNothing" holds the IDs of those that ask for nothing and leave nothing to do, such as "See you there". The reader sees all others as well, so never name one that is about something else.
 Say only what the messages say. When a message names a day, such as "by Friday", add its date, such as "by Friday 18 December", counted from the day of that message. Words in square brackets stand for a photo, a file, a voice note or a link that you cannot see. A text that ends in … was cut.`;
 
-const DAY_WORDS = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const DAY_WORDS = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+/** The day the person's clock had then, such as "Friday 18 December 2026". */
+const dayWords = (at: number) => DAY_WORDS.format(at + personOffsetMs(at));
 
 /** A link that does not begin with "https://" can hold a key as well. */
 const BARE_LINKS = [
@@ -164,7 +167,7 @@ function questionAbout({ chats, isGroup, state }: Covered, team: string[], open:
           number: numbered.push({ itemId: item.id, message, by }),
           by,
           ...(isOperator || !name || NO_NAME_RE.test(name) ? {} : { name }),
-          ...(ms(sentAt) ? { day: DAY_WORDS.format(ms(sentAt)) } : {}),
+          ...(ms(sentAt) ? { day: dayWords(ms(sentAt)) } : {}),
           text: words.length > MESSAGE_CHARS ? `${words.slice(0, MESSAGE_CHARS)}…` : words,
         };
       }),

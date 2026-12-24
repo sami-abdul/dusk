@@ -58,11 +58,18 @@ function normalizeCommsEventText(value: string | null | undefined): string {
   return typeof value === 'string' ? value.normalize('NFKC').trim().replace(/\s+/g, ' ') : '';
 }
 
+/** When the newest message was written, by the time it has in keys. */
+function commsEventAt(item: CommsItem): string | null | undefined {
+  const messages = item.messages ?? [];
+  const newest = item.sourceMessageId ? messages.findLast((m) => m.id === item.sourceMessageId) : messages.at(-1);
+  return newest?.keyAt ?? item.lastInboundAt ?? item.lastActivityAt;
+}
+
 function legacyCommsEventKey(item: CommsItem): string {
   const message = item.messages?.findLast((m) => !m.isOperator);
   const id = item.sourceMessageId || message?.id;
   const latestId = message?.id && message.id !== id ? message.id : null;
-  const at = item.lastInboundAt ?? item.lastActivityAt ?? (item.sourceMessageId ? null : message?.sentAt);
+  const at = commsEventAt(item) ?? (item.sourceMessageId ? null : message?.sentAt);
   const identity = id || at ? [id, latestId, at] : [item.contact, item.fullText, item.state === 'waiting'];
   return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
@@ -75,7 +82,7 @@ export function commsEventKey(item: CommsItem, keepMediaNotes = false): string {
   const id = item.sourceMessageId || message?.id;
   // An appended transcript can be newer than the envelope copied from the previous snapshot.
   const latestId = message?.id && message.id !== id ? message.id : null;
-  const at = item.lastInboundAt ?? item.lastActivityAt ?? (item.sourceMessageId ? null : message?.sentAt);
+  const at = commsEventAt(item) ?? (item.sourceMessageId ? null : message?.sentAt);
   let inboundTexts: string[] | null = null;
   if (msgs.length > 0) {
     const allInbound = msgs.filter((m) => !m.isOperator);
@@ -3205,9 +3212,10 @@ export class Store {
           : commsEventKey(existing))
       : null;
     const changed = Boolean(existing && existingEventKey !== eventKey);
-    const priorAt = existing?.lastInboundAt ?? existing?.lastActivityAt;
-    const incomingAt = item.lastInboundAt ?? item.lastActivityAt;
-    if (changed && priorAt && incomingAt && Date.parse(incomingAt) < Date.parse(priorAt)) return;
+    // A time without a zone may have been read on another clock before, so an older copy is older by both times.
+    const isOlder = (at: (of: CommsItem) => string | null | undefined) =>
+      Boolean(existing && Date.parse(at(item) ?? '') < Date.parse(at(existing) ?? ''));
+    if (changed && isOlder(commsEventAt) && isOlder((of) => of.lastInboundAt ?? of.lastActivityAt)) return;
 
     const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
     const storedSuppression = this.getMeta(suppression);
