@@ -1367,7 +1367,7 @@ export async function createApp(opts?: {
     return state;
   });
   sync.subscribe(() => pages.changed());
-  push.openPages.follow(pages);
+  push.openPages?.follow(pages);
   // A page that says which state it has gets what changed since, in every answer that holds the state.
   app.addHook('preSerialization', async (req, _reply, payload) => {
     const has = req.headers['x-state'];

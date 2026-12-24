@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The Last Screen Turns Alerts On
-The last screen of setup SHALL say whether this browser gets alerts, and SHALL turn them on with one press, as Settings does. Until a browser of the person's gets alerts, nothing on the screen SHALL read as if alerts were on: it SHALL say that the kinds of alert and the quiet hours count once alerts are on. Where notifications cannot reach this browser, the screen SHALL say why and what to do beside the choice. Setup SHALL finish with alerts off when the person does not turn them on.
+The last screen of setup SHALL say whether this browser gets alerts, and SHALL turn them on with one press, as Settings does. While this browser stands at "Off" and no other one gets alerts, nothing on the screen SHALL read as if alerts were on: it SHALL say that the kinds of alert and the quiet hours count once alerts are on. Where notifications cannot reach this browser, the screen SHALL say why and what to do beside the choice. Setup SHALL finish with alerts off when the person does not turn them on.
 
 #### Scenario: Nothing pressed
 - **WHEN** a person reaches the last screen in a browser that never asked them about notifications

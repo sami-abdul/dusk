@@ -4,6 +4,7 @@ import { OnThisPhone } from '@/components/access/HomeScreenSteps';
 import { PhoneCode } from '@/components/access/PhoneCode';
 import { DuskLogo } from '@/components/DuskLogo';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
+import { useAlertChoice } from '@/lib/alert-choice';
 import { thisDevice } from '@/lib/this-device';
 import type { DashboardSnapshot } from '@/lib/types';
 import { BrowserAlertsRow } from './BrowserAlertsRow';
@@ -48,6 +49,9 @@ export function QuietHoursMobileStep({
   const quiet = prefs.quietHours;
   const alerts = prefs.alerts;
   const zone = quiet.timezone ?? timeZone;
+  const chosen = useAlertChoice() ?? 'off';
+  // While the app is open, new cards show without a sign-up.
+  const isOff = pushStatus.subscriptionCount === 0 && chosen === 'off';
 
   const setQuiet = (patch: Partial<QuietHoursConfig>) =>
     onPrefsChange({ quietHours: { ...patch, ...(timeZone ? { timezone: timeZone } : {}) } });
@@ -64,7 +68,7 @@ export function QuietHoursMobileStep({
       extra={
         <>
           <BrowserAlertsRow live={live} pushStatus={pushStatus} alerts={renewed} />
-          {pushStatus.subscriptionCount === 0 && (
+          {isOff && (
             <span className="onb-note" data-onb-alerts-wait>
               These choices count once alerts are on.
             </span>
