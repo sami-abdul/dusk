@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import webpush from 'web-push';
 import { BRAND, brandLink } from '@dusk/shared/brand';
+import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { TEST_ALERT_TAG, type AlertRefusal, type AlertSettings, type QuietHoursConfig, type TestAlertResult } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import { cutText } from '../long-texts.js';
@@ -155,7 +156,7 @@ export function askPushAlias(card: InboxCard, localEnvironmentId: string): strin
   const request = card.metadata?.t3RuntimeRequest as { requestId?: unknown } | undefined;
   const environmentId = env ? env.environmentId : localEnvironmentId;
   const threadId = env ? env.threadId : card.threadId;
-  const askId = env ? env.askId : card.askMessageId ?? (typeof request?.requestId === 'string' ? request.requestId : null);
+  const askId = env ? env.askId : card.askMessageId ?? (typeof request?.requestId === 'string' ? request.requestId : signInOf(card)?.id ?? null);
   return environmentId && threadId && askId ? `t3-ask:${environmentId}:${threadId}:${askId}` : null;
 }
 

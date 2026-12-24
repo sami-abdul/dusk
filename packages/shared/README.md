@@ -22,6 +22,7 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/long-text` | How a very long message is cut for a card and for a page |
 | `@dusk/shared/restart` | What the server says about starting itself again |
 | `@dusk/shared/t3-asks` | What an agent asks with T3's own form, and what counts as an answer |
+| `@dusk/shared/t3-sign-ins` | What T3 asks for on its card for a sign-in, a key or another machine |
 | `@dusk/shared/whatsapp` | The states of the WhatsApp connection on a Mac, and its chat list |
 | `@dusk/shared/about` | What the server says about the version that runs |
 
