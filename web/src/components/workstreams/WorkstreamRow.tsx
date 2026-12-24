@@ -26,9 +26,10 @@ function External({ url, title, children, className }: {
     : <span className={className}>{children}</span>;
 }
 
-/** What a finger may press around a line of text. The pill below a title comes later on the page, so it wins where the two meet. */
-const TITLE_REACH = 'relative pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3';
-const PILL_REACH = 'relative pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2.5';
+/** What a finger may press around a title: the padding above it, and the 10px between it and a review below. */
+const TITLE_REACH = 'relative pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-top-3.5 pointer-coarse:after:-bottom-2.5';
+/** A review takes the press on the line below it, which nobody can press, and leaves the gap above to the title. */
+const PILL_REACH = 'relative pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:top-0 pointer-coarse:after:-bottom-[18px]';
 
 function StatusDot({ color }: { color: string | null }) {
   return <span aria-hidden className="inline-block size-2 shrink-0 rounded-full ring-1 ring-hairline"
