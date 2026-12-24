@@ -1,8 +1,9 @@
 /**
- * What someone does who has T3 on a Mac and gets an archive of the code: unpack it, install it with one
- * command, set it up, update it with a newer archive, go back, and meet a version that does not start.
- * Then move it, start over, remove it and come back. Last, the update for those who installed it before
- * there was an update command. The lines typed here are the README's, so one that does not work fails here.
+ * What someone does who has T3 on a Mac and gets an archive of the code: unpack it, install it, set it up,
+ * update it with a newer archive, go back, and meet a version that does not start. Then move it, start
+ * over, remove it and come back. Last, the update for those who installed it before there was an update
+ * command. The lines typed here are those of README.md and docs/running.md, so one that does not work
+ * fails here.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -20,22 +21,22 @@ import { sleep, Terminal } from '../lib/terminal.mjs';
 
 export const title = 'A newcomer installs, sets up, updates, goes back and leaves';
 
-const INSTALL = 'sh scripts/install.sh';
 const RUNS = /runs at http:\/\/127\.0\.0\.1:8470/;
 const ASKING = ['one-ask', 'approval', 'failed-run'];
 
 export default async function run(report, { repo, out, home, temp }) {
   const text = readme(path.join(repo, 'README.md'));
+  const more = readme(path.join(repo, 'docs', 'running.md'));
   const downloads = path.join(home, 'Downloads');
   const archive = path.join(downloads, 'dusk.tar.gz');
   const source = path.join(temp, 'versions-to-hand-out');
   const git = (...args) => execFileSync('git', ['-C', source, '-c', 'user.name=Dana Reyes', '-c', 'user.email=dana@example.test', ...args], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
-  /** A command that stands in the middle of the README's text. */
-  const lineIn = (section, pattern) => {
-    const line = pattern.exec(text.all.find((one) => one.title === section)?.text ?? '')?.[1];
-    check(line, `The README's section "${section}" no longer names that command.`);
+  /** A command that stands in the middle of a text. */
+  const lineIn = (page, section, pattern) => {
+    const line = pattern.exec(page.all.find((one) => one.title === section)?.text ?? '')?.[1];
+    check(line, `The section "${section}" no longer names that command.`);
     return line;
   };
 
@@ -68,11 +69,13 @@ export default async function run(report, { repo, out, home, temp }) {
   await report.point(node, () => installNodeFromItsSite(temp));
   const versions = 'The archives: this version, a newer one, and one that does not start';
   const files = {};
+  const oldGuide = path.join(temp, 'README-before.md');
+  let head;
   let before;
   await report.point(versions, () => {
     // The job fetched one commit, and the copies from before the update command need an older one.
     const at = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
-    const head = at('rev-parse', 'HEAD');
+    head = at('rev-parse', 'HEAD');
     if (at('rev-parse', '--is-shallow-repository') === 'true') at('fetch', '--quiet', '--unshallow', '--no-tags', 'origin', head);
     execFileSync('git', ['clone', '--quiet', repo, source], { stdio: 'pipe' });
     before = git('rev-parse', `${git('log', '--diff-filter=A', '--format=%H', '--', 'scripts/update.sh').split('\n').at(-1)}^`);
@@ -86,6 +89,7 @@ export default async function run(report, { repo, out, home, temp }) {
       pack(name);
     };
     pack('old', before);
+    fs.writeFileSync(oldGuide, git('show', `${before}:README.md`));
     pack('this');
     git('branch', 'handed-out');
     change('newer', 'README.md', (now) => `${now}\nA newer version.\n`);
@@ -170,26 +174,32 @@ export default async function run(report, { repo, out, home, temp }) {
   // ---- The newcomer ----
 
   const folder = path.join(home, 'dusk');
-  const update = () => lineIn(`Update ${APP}`, /`(sh scripts\/update\.sh ~[^`]+)`/);
-  const back = () => text.commandsOf(`Update ${APP}`).flat().find((command) => command.includes('--back'));
+  const OTHER = 'More about updates';
+  /** The README's commands name `~/dusk`. Whoever has it elsewhere puts that folder there. */
+  const there = (command, place) => command.replace('~/dusk/', `${place.replace(home, '~')}/`);
+  const update = () => lineIn(more, OTHER, /`(sh scripts\/update\.sh ~[^`]+)`/);
+  const back = (place) => there(text.commandsOf('Update')[1][0], place);
+  /** The README's block, with the line for those who got a file in place of the one that downloads. */
+  const installing = () => {
+    const block = [...text.commandsOf('Install')[0]];
+    block[block.findIndex((command) => command.startsWith('curl'))] = lineIn(text, 'Install', /`(tar [^`]+)`/);
+    return { unpack: block.slice(0, -1), install: block.at(-1) };
+  };
 
-  const unpacked = 'Unpack the archive as the README says';
+  const unpacked = 'Unpack a file as the README says';
   await report.point(unpacked, async () => {
     fs.copyFileSync(files.this, archive);
     await openWindow('newcomer');
-    const [command] = text.commandsOf('On a Mac').at(-1);
-    await type(command);
+    const lines = [];
+    for (const command of installing().unpack) lines.push(`$ ${command}`, await type(command));
+    check(/^v(2[4-9]|[3-9]\d)\./.test(lines[1]), `Node.js is ${lines[1]}.`);
     check(fs.existsSync(path.join(folder, 'scripts', 'install.sh')) && !fs.existsSync(path.join(folder, '.git')), `In ${folder}: ${fs.readdirSync(folder).join(', ')}`);
-    return `$ ${command}`;
+    return lines.filter(Boolean).join('\n');
   }, { needs: [node, versions] });
-
-  await report.point('The README names the command that installs', () => {
-    check(text.all.some((section) => section.text.includes(INSTALL)), `Nothing in it says "${INSTALL}". Its quick start still has ${text.commandsOf('Build and run on either system')[0].join(', ')}.`);
-  });
 
   const installed = 'Install it with one command';
   await report.point(installed, async () => {
-    const answer = await agree(terminal, INSTALL);
+    const answer = await agree(terminal, installing().install);
     check(answer.status === 0 && RUNS.test(answer.output), said(answer));
     return `${said(answer)}\nafter ${answer.seconds.toFixed(0)} s. ${runsHere(folder)}`;
   }, { needs: unpacked });
@@ -237,12 +247,13 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point('Go back to the version before', async () => {
     await addRule('from after');
-    const answer = await agree(terminal, back());
-    check(answer.status === 0, said(answer));
+    const command = back(folder);
+    const answer = await agree(terminal, command);
+    check(answer.status === 0, `$ ${command}\n${said(answer)}`);
     check((await build()) === first, `Another version runs.\n${said(answer)}`);
     await holdsStill(mine, answer);
     await opens('4-went-back');
-    return `$ ${back()}\n${said(answer)}\n${runsHere(folder)}`;
+    return `$ ${command}\n${said(answer)}\n${runsHere(folder)}`;
   }, { needs: updated });
 
   await report.point('A version that does not start goes back by itself', async () => {
@@ -271,14 +282,13 @@ export default async function run(report, { repo, out, home, temp }) {
 
   // ---- Moving, starting over and leaving ----
 
-  /** The commands of that section, in its order: move, start over, remove. */
-  const leaving = () => text.commandsOf(`Move, start over or remove ${APP}`).flat();
   let place = folder;
+  /** The README's command that runs that script, for the folder it is in now. */
+  const leaving = (script) => there(text.commandsOf(`Start over, move or remove ${APP}`).flat().find((command) => command.includes(script)), place);
   let last;
-  const moved = 'Move it to another folder';
-  await report.point(moved, async () => {
+  await report.point('Move it to another folder', async () => {
     last = await holding();
-    const [command] = leaving();
+    const command = leaving('move.sh');
     const answer = await agree(terminal, command);
     check(answer.status === 0, `$ ${command}\n${said(answer)}`);
     place = command.split(' ').at(-1).replace('~', home);
@@ -289,14 +299,13 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: ready });
 
   await report.point('Start over with an empty inbox, and take the old one back', async () => {
-    await type(`cd ${JSON.stringify(place)}`);
-    const [, command] = leaving();
+    const command = leaving('start-over.sh');
     const answer = await agree(terminal, command);
     check(answer.status === 0, `$ ${command}\n${said(answer)}`);
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
     await page.locator('[data-onboarding]').waitFor({ timeout: 20_000 });
     await shot('8-started-over');
-    const undo = /run: (sh scripts\/start-over\.sh --with \S+)/.exec(answer.output)?.[1];
+    const undo = /run: (sh \S*scripts\/start-over\.sh --with \S+)/.exec(answer.output)?.[1];
     check(undo, `It does not say how to take the old inbox back.\n${said(answer)}`);
     const again = await agree(terminal, undo);
     check(again.status === 0, `$ ${undo}\n${said(again)}`);
@@ -308,7 +317,7 @@ export default async function run(report, { repo, out, home, temp }) {
   const removed = 'Remove it, and keep what is mine';
   let kept;
   await report.point(removed, async () => {
-    const command = leaving()[2];
+    const command = leaving('remove.sh');
     const answer = await agree(terminal, command, { asks: /Remove .*\[y\/N\]/, word: 'y' });
     kept = /What is yours is in (.*)/.exec(answer.output)?.[1]?.trim();
     const files = ['Library/LaunchAgents', 'Library/Logs', '.config'].flatMap((dir) => fs.readdirSync(path.join(home, dir)).filter((name) => /command-inbox|dusk/i.test(name)).map((name) => `~/${dir}/${name}`));
@@ -321,8 +330,9 @@ export default async function run(report, { repo, out, home, temp }) {
   await report.point('Install it again, with that inbox', async () => {
     fs.copyFileSync(files.this, archive);
     await comeBack('again');
-    await type(text.commandsOf('On a Mac').at(-1)[0]);
-    const answer = await agree(terminal, INSTALL);
+    const { unpack, install } = installing();
+    for (const command of unpack) await type(command);
+    const answer = await agree(terminal, install);
     check(answer.status === 0, said(answer));
     const take = `sh scripts/start-over.sh --with ${JSON.stringify(kept)}`;
     const again = await agree(terminal, take);
@@ -335,18 +345,18 @@ export default async function run(report, { repo, out, home, temp }) {
 
   // ---- Those who came before the update command ----
 
-  /** Installs the last version without the command by its own README, and then follows today's. */
+  /** Installs the last version without the command by its own README, and then follows today's page. */
   const fromBefore = async (kind, name, { place, unpack, renew }) => {
-    const there = `${kind} from before the update command`;
-    let old;
+    const old = `${kind} from before the update command`;
+    let was;
     let held;
-    await report.point(there, async () => {
+    await report.point(old, async () => {
       await takeAway(home);
       fs.rmSync(folder, { recursive: true, force: true });
       threads = { ...threads, 'one-ask': await t3.thread({ title: 'Pick the picture for the home page', project: 'Website', text: 'Two pictures, please.', steps: [{ say: 'Both are ready.\n\nNEEDS YOU\nNeeds operator: Pick picture 1 or picture 2\nDefault: picture 1' }] }) };
       await openWindow(name);
       await unpack();
-      const its = readme(path.join(place, 'README.md'));
+      const its = readme(oldGuide);
       const lines = [
         `cd ${JSON.stringify(place)}`,
         ...its.commandsOf('On a Mac')[1],
@@ -357,31 +367,29 @@ export default async function run(report, { repo, out, home, temp }) {
       check((await waitFor(true)) !== null, `It does not answer half a minute after its install. launchd says ${JSON.stringify(job())}.`);
       const seen = await setUp(name);
       held = await holding();
-      old = await build();
+      was = await build();
       return `${lines.map((line) => `$ ${line}`).join('\n')}\n${seen}\nIt holds:\n${held}\n${runsHere(place)}`;
     }, { needs: [versions, t3Open, 'Chrome is there'] });
-    const renewed = `${kind}: update as the README says`;
+    const renewed = `${kind}: update as docs/running.md says`;
     await report.point(renewed, async () => {
       const silence = watchSilence();
       const { command, answer } = await renew();
       const away = await silence();
       check(answer.status === 0 && RUNS.test(answer.output), `$ ${command}\n${said(answer)}`);
-      check((await build()) !== old, `The old version still runs.\n${said(answer)}`);
+      check((await build()) !== was, `The old version still runs.\n${said(answer)}`);
       await holdsStill(held, answer);
       await opens(`${name}-updated`);
       return `$ ${command}\n${said(answer)}\nafter ${answer.seconds.toFixed(0)} s, of which ${APP} did not answer for ${away} s. ${runsHere(place)}`;
-    }, { needs: there });
+    }, { needs: old });
     await report.point(`${kind}: go back`, async () => {
-      await type(`cd ${JSON.stringify(place)}`);
-      const answer = await agree(terminal, back());
+      const answer = await agree(terminal, back(place));
       check(answer.status === 0, said(answer));
-      check((await build()) === old, `Another version runs.\n${said(answer)}`);
+      check((await build()) === was, `Another version runs.\n${said(answer)}`);
       await holdsStill(held, answer);
       return `${said(answer)}\n${runsHere(place)}`;
     }, { needs: renewed });
   };
 
-  const section = 'A copy from before this command';
   const origin = path.join(temp, 'origin.git');
   const checkout = path.join(home, 'Projects', 'dusk');
   await fromBefore('A git checkout', '11-checkout', {
@@ -394,7 +402,7 @@ export default async function run(report, { repo, out, home, temp }) {
     renew: async () => {
       git('push', '--quiet', origin, 'handed-out:refs/heads/main');
       await comeBack('11-checkout-update', checkout);
-      const command = lineIn(section, /`(git pull[^`]+)`/);
+      const command = lineIn(more, OTHER, /`(git pull[^`]+)`/);
       return { command, answer: await agree(terminal, command) };
     },
   });
@@ -402,14 +410,18 @@ export default async function run(report, { repo, out, home, temp }) {
     place: folder,
     unpack: async () => {
       fs.copyFileSync(files.old, archive);
-      await type(text.commandsOf('On a Mac').at(-1)[0]);
+      await type(readme(oldGuide).commandsOf('On a Mac').at(-1)[0]);
     },
     renew: async () => {
-      fs.copyFileSync(files.this, archive);
       await comeBack('12-archive-update');
-      const [unpack, command] = text.commandsOf(section)[0];
-      await type(unpack);
-      return { command: `${unpack}\n$ ${command}`, answer: await agree(terminal, command) };
+      // The page fetches the newest version of main. This is about the pushed commit.
+      const lines = more.commandsOf(OTHER)[0].map((line) => line.replace('refs/heads/main', head));
+      const command = lines.pop();
+      for (const line of lines) await type(line);
+      const answer = await agree(terminal, command);
+      // "After that you can delete it", says the page.
+      fs.rmSync(path.join(home, 'dusk-new'), { recursive: true });
+      return { command: [...lines, command].join('\n$ '), answer };
     },
   });
 

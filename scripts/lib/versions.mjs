@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { command } from './product.mjs';
 import { run } from './shell.mjs';
 import { Stop } from './talk.mjs';
 
@@ -170,7 +171,7 @@ export const writeState = (p, change) => writeWhole(p.state, JSON.stringify({ ..
 
 /** Only the update command knows how to go on after an update that was cut off. */
 export function refuseHalfAnUpdate(p) {
-  if (readState(p).pending && inPlace(p)) throw new Stop('The last update was cut off. End it first, with: sh scripts/update.sh');
+  if (readState(p).pending && inPlace(p)) throw new Stop(`The last update was cut off. End it first, with: ${command(p.root, 'update.sh')}`);
 }
 
 export function isAlive(pid) {

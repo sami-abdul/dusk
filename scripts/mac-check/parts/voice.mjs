@@ -1,5 +1,5 @@
 /**
- * Dictation on a Mac, set up as the README says. This Mac speaks a sentence into a file. Chrome takes it
+ * Dictation on a Mac, set up as docs/features.md says. This Mac speaks a sentence into a file. Chrome takes it
  * as the microphone and records it on Dusk's page, and the server gets it once more as Safari records it.
  */
 import { execFile, execFileSync } from 'node:child_process';
@@ -59,8 +59,8 @@ export default async function run(report, { repo, out, home, temp }) {
     return (await terminal.run('whence -p uv && uv --version')).output;
   }, { needs: installed });
 
-  const prepare = () => readme(path.join(repo, 'README.md')).commandsOf('Dictation')[0][0];
-  await report.point("The README's command for dictation, stopped with Ctrl+C on its way", async () => {
+  const prepare = () => readme(path.join(repo, 'docs', 'features.md')).commandsOf('Dictation')[0][0];
+  await report.point('The command for dictation, stopped with Ctrl+C on its way', async () => {
     const mark = path.join(folder, 'voice', '.venv', 'preparing');
     const from = Date.now();
     const running = terminal.start(prepare(), /Dictation is ready/, { timeoutMs: 10 * 60_000 });
@@ -77,7 +77,7 @@ export default async function run(report, { repo, out, home, temp }) {
     return story;
   }, { needs: tool });
 
-  const prepared = "The README's command for dictation";
+  const prepared = 'The command for dictation';
   await report.point(prepared, async () => {
     const command = prepare();
     const from = Date.now();

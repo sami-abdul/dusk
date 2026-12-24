@@ -18,22 +18,29 @@ const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(fo
 
 describe('the README the Mac check types', () => {
   const text = readme(path.join(root, 'README.md'));
+  const more = readme(path.join(root, 'docs', 'running.md'));
 
   it('has the sections and blocks the check follows', () => {
-    expect(text.commandsOf('Build and run on either system')[0]).toEqual(['pnpm install', 'pnpm build', 'pnpm start']);
-    const [tools, pnpm, unpack] = text.commandsOf('On a Mac');
-    expect(tools).toEqual(['node --version', 'pnpm --version']);
-    expect(pnpm.at(-1)).toBe('pnpm --version');
-    expect(unpack).toHaveLength(1);
-    const [, back] = text.commandsOf(`Update ${BRAND.name}`);
-    expect(back).toEqual(['sh scripts/update.sh --back']);
-    expect(text.commandsOf('A copy from before this command')[0]).toHaveLength(2);
+    const [install] = text.commandsOf('Install');
+    expect(install).toHaveLength(5);
+    // The check puts the pushed commit there, or the line for those who got a file.
+    expect(install[2]).toMatch(/^curl .*refs\/heads\/main/);
+    expect(install.at(-1)).toBe('sh scripts/install.sh');
+    expect(text.commandsOf('Access from another machine')[1]).toEqual(['sh ~/dusk/scripts/address.sh https://laptop.example.ts.net']);
+    expect(text.commandsOf('Update')).toEqual([['sh ~/dusk/scripts/update.sh'], ['sh ~/dusk/scripts/update.sh --back']]);
+    expect(text.commandsOf(`Start over, move or remove ${BRAND.name}`)).toEqual([
+      ['sh ~/dusk/scripts/start-over.sh'], ['sh ~/dusk/scripts/move.sh ~/dusk-moved'], ['sh ~/dusk/scripts/remove.sh'],
+    ]);
+    expect(more.commandsOf('More about updates')[0]).toEqual([
+      'mkdir ~/dusk-new', expect.stringContaining('refs/heads/main'), 'sh ~/dusk-new/scripts/update.sh --folder ~/dusk',
+    ]);
   });
 
-  it('names the two commands the check looks for in its text', () => {
-    const says = (title: string) => text.all.find((section: { title: string }) => section.title === title).text;
-    expect(says(`Update ${BRAND.name}`)).toMatch(/`sh scripts\/update\.sh ~[^`]+`/);
-    expect(says('A copy from before this command')).toMatch(/`git pull[^`]+`/);
+  it('names the commands the check looks for in a sentence', () => {
+    const says = (page: typeof text, title: string) => page.all.find((section: { title: string }) => section.title === title).text;
+    expect(says(text, 'Install')).toMatch(/`tar -xzf ~\/Downloads\/[^`]+`/);
+    expect(says(more, 'More about updates')).toMatch(/`sh scripts\/update\.sh ~[^`]+`/);
+    expect(says(more, 'More about updates')).toMatch(/`git pull[^`]+`/);
   });
 
   it('names what is gone when a section was renamed', () => {

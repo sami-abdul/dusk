@@ -22,13 +22,13 @@ It also starts by itself when a change to what sets Dusk up on a Mac reaches `ma
 
 | Part | What it does | Takes |
 |---|---|---|
-| `readme` | Unpacks an archive of the branch and types the README's own blocks into zsh, with Node.js from its site. Opens Dusk in Chrome and in Safari's engine, walks through setup, closes the window. | 3 min |
-| `newcomer` | With the real T3 for Mac open: unpacks an archive, installs with one command, sets Dusk up, updates with a newer archive, goes back, and meets a version that does not start. Moves Dusk to another folder, starts over with an empty inbox and takes the old one back, removes Dusk and installs it again with its inbox. Then the update of a git checkout and of an archive from before the update command. After each step the pairing, the cards and the settings must still be there. | 20 min |
+| `readme` | Types the README's own commands into zsh, with Node.js from its site: install, start over, the address for other devices, move and remove. Goes through setup in Chrome and in Safari's engine. | 5 min |
+| `newcomer` | With the real T3 for Mac open: unpacks a file as the README says, installs, sets Dusk up, updates with a newer file, goes back, and meets a version that does not start. Moves Dusk to another folder, starts over with an empty inbox and takes the old one back, removes Dusk and installs it again with its inbox. Then the update of a git checkout and of an unpacked archive from before the update command, as `docs/running.md` says. After each step the pairing, the cards and the settings must still be there. | 20 min |
 | `keep-running` | The login service: install, install again, status, kill, restart, remove, with Node.js from Homebrew, from nvm and from its site, in a folder with a space, and while another copy runs. | 6 min |
 | `commands` | The trial of the commands that also runs on Linux, what Safari leaves in Downloads, an install from there, and an update while Dusk runs in a Terminal window. | 15 min |
 | `tests` | Type check, build and every test of the suite. | 13 min |
 | `sign-ins` | Where Claude Code and Codex keep their sign-in when a home folder is set, with made-up entries in the Keychain. | 4 min |
-| `voice` | Dictation as the README sets it up. The Mac speaks a sentence, and the words have to come back from Chrome's recording, from Safari's, and in the reply field of a card. | 8 min |
+| `voice` | Dictation as `docs/features.md` sets it up. The Mac speaks a sentence, and the words have to come back from Chrome's recording, from Safari's, and in the reply field of a card. | 8 min |
 | `t3` | The real T3 for Mac: found, paired, threads that ask, an answer from Dusk, both programs restarted in both orders. | 6 min |
 | `linked` | A second T3 on the same Mac, under a name and a certificate of its own, that this Mac's T3 is linked to: connected in setup, its threads and cards in Dusk, an answer from Dusk, each of the three programs restarted. | 5 min |
 | `tidying` | Claude Code from its maker with a made-up sign-in in the Keychain, in T3 for Mac and picked in setup. A stand-in on the same Mac answers for Claude: which sign-in it gets, what it gets to read, and what Dusk does with the answer. | 6 min |

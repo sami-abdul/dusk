@@ -1,10 +1,10 @@
-/** A stranger's first hour: the README word for word, then setup in Chrome and in Safari's engine. */
+/** A stranger's first hour: the README word for word, with setup in Chrome and in Safari's engine on the way. */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
 import { installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
-import { ADDRESS, answers, api, BASE } from '../lib/app.mjs';
+import { ADDRESS, answers, api, BASE, job, listener } from '../lib/app.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { readme } from '../lib/readme.mjs';
 import { check } from '../lib/report.mjs';
@@ -14,71 +14,62 @@ export const title = 'The README, word for word';
 
 export default async function run(report, { repo, out, home, temp }) {
   const text = readme(path.join(repo, 'README.md'));
+  // The README fetches the newest version of main. This is about the pushed commit.
+  const commit = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const list = (folder) => (fs.existsSync(folder) ? fs.readdirSync(folder) : []);
   let terminal;
+  let windows = 0;
 
-  await report.point('An archive of the code, saved in Downloads', () => {
-    fs.mkdirSync(path.join(home, 'Downloads'), { recursive: true });
-    const file = path.join(home, 'Downloads', 'dusk.tar.gz');
-    execFileSync('git', ['-C', repo, 'archive', '--format=tar.gz', '-o', file, 'HEAD']);
-    return `${Math.round(fs.statSync(file).size / 1024)} KB`;
-  });
+  const openWindow = async () => {
+    windows += 1;
+    terminal = await Terminal.open({ log: path.join(out, `terminal-${windows}.txt`), home });
+    return (await terminal.run('sw_vers -productVersion; which node; print -r -- $PATH')).output;
+  };
 
-  await report.point('Node.js from the installer on its site', () => installNodeFromItsSite(temp));
-
-  const step = async (section, index, expect = {}) => {
+  /** Types a command. When it asks whether to go on, the answer is yes. */
+  const type = async (command) => {
+    const started = Date.now();
+    const asked = await terminal.start(command, /\[(Y\/n|y\/N)\]$/, { timeoutMs: 10 * 60_000 });
+    const answered = asked.ready ? await terminal.run('y', { timeoutMs: 10 * 60_000 }) : { status: asked.status, output: '' };
+    const said = `$ ${command}\n${[asked.output, answered.output].filter(Boolean).join('\n')}`;
+    check(answered.status === 0, `${said}\nended with ${answered.status}`);
+    return `${said}\n(${Math.round((Date.now() - started) / 1000)} s)`;
+  };
+  const typeBlock = async (section, index = 0) => {
     const block = text.commandsOf(section)[index];
     check(block, `The README's section "${section}" has no block ${index + 1}.`);
     const seen = [];
-    for (const command of block) {
-      const { status, seconds, output } = await terminal.run(command, { timeoutMs: 10 * 60_000 });
-      const wanted = expect[command];
-      const result = `$ ${command}\n${output.split('\n').slice(-12).join('\n')}\nended with ${status} after ${seconds.toFixed(1)} s`;
-      if (wanted === 'missing' ? status !== 127 : status !== 0) throw new Error(result);
-      seen.push(`$ ${command.split('\n')[0]} (${seconds.toFixed(1)} s)`);
-    }
+    for (const command of block) seen.push(await type(command.replace('refs/heads/main', commit)));
     return seen.join('\n');
   };
 
-  await report.point('A new Terminal window opens', async () => {
-    terminal = await Terminal.open({ log: path.join(out, 'terminal.txt'), home });
-    return (await terminal.run('sw_vers -productVersion; which node; print -r -- $PATH')).output;
-  });
-  // pnpm is not there yet. The README checks for it and then says how to get it.
-  await report.point('On a Mac, block 1: check the tools', () => step('On a Mac', 0, { 'pnpm --version': 'missing' }), { needs: 'A new Terminal window opens' });
-  await report.point('On a Mac, block 2: get pnpm', () => step('On a Mac', 1), { needs: 'A new Terminal window opens' });
-  await report.point('On a Mac, block 3: unpack the archive', () => step('On a Mac', 2), {
-    needs: ['A new Terminal window opens', 'An archive of the code, saved in Downloads'],
-  });
-
-  const build = 'Build and run on either system';
-  await report.point('pnpm install', async () => {
-    const [install] = text.commandsOf(build)[0];
-    const { status, seconds, output } = await terminal.run(install, { timeoutMs: 10 * 60_000 });
-    check(status === 0, `ended with ${status}\n${output.split('\n').slice(-30).join('\n')}`);
-    const warnings = output.split('\n').filter((line) => /warn|ignored|approve|deprecated/i.test(line));
-    return [`${seconds.toFixed(0)} s`, ...warnings].join('\n');
-  }, { needs: ['On a Mac, block 2: get pnpm', 'On a Mac, block 3: unpack the archive'] });
-  await report.point('pnpm build', async () => {
-    const [, command] = text.commandsOf(build)[0];
-    const { status, seconds, output } = await terminal.run(command, { timeoutMs: 10 * 60_000 });
-    check(status === 0, `ended with ${status}\n${output.split('\n').slice(-30).join('\n')}`);
-    return `${seconds.toFixed(0)} s`;
-  }, { needs: 'pnpm install' });
-  await report.point('pnpm start prints its address', async () => {
-    const [, , command] = text.commandsOf(build)[0];
-    const { ready, output } = await terminal.start(command, ADDRESS, { timeoutMs: 60_000 });
-    check(ready, output);
-    return output;
-  }, { needs: 'pnpm build' });
-  await report.point(`${APP} answers on that address`, async () => {
-    const health = await (await fetch(`${BASE}/api/health`)).json();
+  await report.point('Node.js from the installer on its site', () => installNodeFromItsSite(temp));
+  const window = 'A new Terminal window opens';
+  await report.point(window, openWindow);
+  const installed = 'Install';
+  await report.point(installed, async () => {
+    const said = await typeBlock('Install');
+    check(ADDRESS.test(said), `It does not end with the address.\n${said}`);
+    return said;
+  }, { needs: window });
+  await report.point(`${APP} answers on the address it ended with`, async () => {
+    const health = await api('/api/health');
     fs.writeFileSync(path.join(out, 'health.json'), JSON.stringify(health, null, 2));
     check(health.ok === true, JSON.stringify(health));
     return `It finds ${JSON.stringify(health.capabilities ?? {})}`;
-  }, { needs: 'pnpm start prints its address' });
+  }, { needs: installed });
+  const goesOn = `${APP} goes on when the Terminal window is closed`;
+  await report.point(goesOn, async () => {
+    await terminal.close();
+    await sleep(3000);
+    check(await answers(), 'It does not answer three seconds after the window was closed.');
+    check(job()?.pid === listener(), `launchd says ${JSON.stringify(job())}, and ${listener()} listens.`);
+    return `launchd runs it as process ${job().pid}`;
+  }, { needs: installed });
 
   let browsers;
-  await report.point('Chrome and WebKit are there', () => {
+  const engines = 'Chrome and WebKit are there';
+  await report.point(engines, () => {
     browsers = installBrowsers(temp);
   });
   const walk = async (kind, options) => {
@@ -103,39 +94,33 @@ export default async function run(report, { repo, out, home, temp }) {
       await browser.close();
     }
   };
-  await report.point('Setup from start to end in Chrome', () => walk('chrome'), {
-    needs: ['Chrome and WebKit are there', `${APP} answers on that address`],
-  });
+  await report.point('Setup from start to end in Chrome', () => walk('chrome'), { needs: [engines, installed] });
 
   await report.point('Health says how full the memory is, as macOS does', async () => {
     const { state, summary } = (await api('/api/snapshot')).health.find((one) => one.id === 'host:local-resources');
     const [, used, all] = /RAM ([\d.]+)\/(\d+) GiB/.exec(summary);
     const read = (command, ...args) => execFileSync(command, args, { encoding: 'utf8' }).trim();
-    const free = Number(read('/usr/sbin/sysctl', '-n', 'kern.memorystatus_level'));
-    const lines = `${APP}: ${summary}, ${state}. macOS: ${free}% free.`;
-    fs.writeFileSync(path.join(out, 'memory.txt'), [
-      lines, read('/usr/bin/vm_stat'), read('/usr/bin/memory_pressure', '-Q'),
-      `Node.js: ${read('/usr/local/bin/node', '-p', "[process.version, os.totalmem(), os.freemem(), process.availableMemory()].join(' ')")}`,
-    ].join('\n\n'));
-    check(Math.abs((1 - used / all) * 100 - free) < 15 && (state === 'ok') === (free > 8), lines);
+    const stat = read('/usr/bin/vm_stat');
+    const pages = (name) => Number(new RegExp(`^${name}: +(\\d+)\\.$`, 'm').exec(stat)[1]) * Number(/page size of (\d+)/.exec(stat)[1]) / 1024 ** 3;
+    // Counted from the other end: all of it, without what is free and the files macOS only keeps at hand.
+    const taken = all - ['Pages free', 'Pages speculative', 'File-backed pages', 'Pages purgeable'].reduce((sum, name) => sum + pages(name), 0);
+    const level = Number(read('/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level'));
+    const lines = `${APP}: ${summary}, ${state}. macOS: about ${taken.toFixed(1)} GiB are taken, and its level of pressure is ${level}.`;
+    fs.writeFileSync(path.join(out, 'memory.txt'), [lines, stat, read('/usr/bin/memory_pressure', '-Q')].join('\n\n'));
+    check(Math.abs(used - taken) < 1.5 && (state === 'ok') === (level < 4), lines);
     return lines;
-  }, { needs: `${APP} answers on that address` });
+  }, { needs: installed });
 
-  await report.point(`Ctrl+C in Terminal stops ${APP}`, async () => {
-    const status = await terminal.interrupt();
-    check(status !== null, 'The command still runs 20 seconds after Ctrl+C.');
-    check(!(await answers()), 'It still answers.');
-    return `the command ended with ${status}`;
-  }, { needs: 'pnpm start prints its address' });
-  await report.point('A fresh data folder starts setup again', async () => {
-    check((await terminal.run('mv data data-first')).status === 0, 'data could not be moved');
-    const [, , command] = text.commandsOf(build)[0];
-    const { ready, output } = await terminal.start(command, ADDRESS);
-    check(ready, output);
-  }, { needs: `Ctrl+C in Terminal stops ${APP}` });
-  await report.point("Setup from start to end in Safari's engine", () => walk('safari'), {
-    needs: ['Chrome and WebKit are there', 'A fresh data folder starts setup again'],
-  });
+  const again = 'A new Terminal window opens for the other commands';
+  await report.point(again, openWindow, { needs: goesOn });
+  const others = 'Start over, move or remove Dusk';
+  const fresh = 'Start over, and setup begins again';
+  await report.point(fresh, async () => {
+    const said = await typeBlock(others, 0);
+    check(list(path.join(home, 'dusk', 'backups')).length === 1, `The old inbox is not in backups.\n${said}`);
+    return said;
+  }, { needs: again });
+  await report.point("Setup from start to end in Safari's engine", () => walk('safari'), { needs: [engines, fresh] });
   await report.point("The inbox at a phone's size in Safari's engine", async () => {
     const browser = await browsers.safari.launch();
     try {
@@ -150,10 +135,42 @@ export default async function run(report, { repo, out, home, temp }) {
     } finally {
       await browser.close();
     }
-  }, { needs: ['Chrome and WebKit are there', 'A fresh data folder starts setup again'] });
-  await report.point(`Closing the Terminal window stops ${APP}`, async () => {
-    await terminal.close();
-    for (let i = 0; i < 50 && (await answers()); i++) await sleep(200);
-    check(!(await answers()), 'It still answers ten seconds after the window was closed.');
-  }, { needs: 'A fresh data folder starts setup again' });
+  }, { needs: [engines, fresh] });
+
+  const told = 'Tell it the address for other devices';
+  await report.point(told, async () => {
+    const said = await typeBlock('Access from another machine', 1);
+    check(await answers(), `It does not answer.\n${said}`);
+    return said;
+  }, { needs: again });
+  await report.point('Every file is where the README says', () => {
+    const places = ['dusk/data', 'dusk/backups', '.config/command-inbox', 'Library/LaunchAgents/command-inbox.plist', 'Library/Logs/command-inbox.log'];
+    const { text: table } = text.all.find((section) => section.title === 'Where your data is') ?? { text: '' };
+    for (const place of places) {
+      check(fs.existsSync(path.join(home, place)), `There is no ~/${place}.`);
+      check(table.includes(`\`~/${place}\``) || /^dusk\//.test(place), `The README does not name ~/${place}.`);
+    }
+    return places.map((place) => `~/${place}`).join('\n');
+  }, { needs: [fresh, told] });
+  const moved = 'Move it, and back';
+  await report.point(moved, async () => {
+    const [there] = text.commandsOf(others)[1];
+    const to = path.join(home, 'dusk-moved');
+    const said = await type(there);
+    check(await answers() && fs.existsSync(to) && !fs.existsSync(path.join(home, 'dusk')), `It is not in ${to}.\n${said}`);
+    const back = await type(`sh ${to}/scripts/move.sh ~/dusk`);
+    check(await answers() && !fs.existsSync(to), `It is still in ${to}.\n${back}`);
+    return `${said}\n${back}`;
+  }, { needs: again });
+  await report.point('Remove it, and only the copy is left', async () => {
+    const said = await typeBlock(others, 2);
+    check(!(await answers()) && job() === null, `It still runs.\n${said}`);
+    const left = [
+      ...['dusk', '.config/command-inbox'].filter((name) => fs.existsSync(path.join(home, name))),
+      ...['Library/LaunchAgents', 'Library/Logs'].flatMap((folder) => list(path.join(home, folder)).filter((name) => name.includes('command-inbox'))),
+    ];
+    check(left.length === 0, `This is still there: ${left.join(', ')}\n${said}`);
+    check(list(home).filter((name) => name.startsWith(`${APP.toLowerCase()}-copy-`)).length === 1, `There is no copy.\n${said}`);
+    return said;
+  }, { needs: moved });
 }

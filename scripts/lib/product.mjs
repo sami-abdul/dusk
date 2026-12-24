@@ -3,6 +3,7 @@
  * are used here.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -11,6 +12,24 @@ export const CODE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 
 /** The folder a person knows, with the inbox and the commands in it. */
 export const ROOT = path.basename(path.dirname(CODE)) === '.versions' ? path.resolve(CODE, '..', '..') : CODE;
+
+/** The folder the person is in, or null when it is gone. Some commands leave it later, because they delete or move it. */
+const HERE = (() => {
+  try {
+    return process.cwd();
+  } catch {
+    return null;
+  }
+})();
+
+/** One of the commands of the copy in `root`, as the person can type it in the folder they are in. */
+export function command(root, words) {
+  if (HERE === root) return `sh scripts/${words}`;
+  const [name, ...rest] = words.split(' ');
+  const file = path.join(root, 'scripts', name);
+  const inHome = path.relative(os.homedir(), file);
+  return ['sh', /^\w[\w./-]*$/.test(inHome) ? `~/${inHome}` : `"${file}"`, ...rest].join(' ');
+}
 
 const read = (file) => fs.readFileSync(path.join(CODE, file), 'utf8');
 

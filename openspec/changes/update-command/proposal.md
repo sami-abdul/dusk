@@ -10,6 +10,7 @@ A person who gets Dusk as a public repository or as an unpacked archive has no s
 - `pnpm start` runs a small parent that names each known fault in one line and starts the server again when it asks for a restart.
 - `NOTICES.md` holds the licence texts that the shipped artwork and code ask for, and Settings shows it under "About" with the version that runs.
 - The README is rewritten for someone who has never seen Dusk. What only some people need moves to pages under `docs/`.
+- `scripts/address.sh` tells Dusk the address at which a phone opens it, so nobody edits a settings file for that.
 - Each T3 profile keeps its own tidying plan.
 
 ## Capabilities
@@ -17,10 +18,12 @@ A person who gets Dusk as a public repository or as an unpacked archive has no s
 ### New Capabilities
 - `update-command`: install, update, move, start over and remove, one command each.
 - `notices`: the licences of what Dusk ships, and where a person reads them.
+- `newcomer-readme`: what the README holds and how it stays right.
 - `tidying-plan-per-profile`: one tidying plan for each T3 profile.
 
 ### Modified Capabilities
 - `archive-updates`: an archive is updated by the same command, not by steps in the README.
+- `portable-setup`, `t3-setup`: building by hand and the login service are described in `docs/running.md`.
 
 ## Impact
 

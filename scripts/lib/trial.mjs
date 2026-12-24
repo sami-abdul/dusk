@@ -1,6 +1,7 @@
 /** Tries a version while the other one still runs, on a copy of the inbox. */
 import fs from 'node:fs';
 import path from 'node:path';
+import { command } from './product.mjs';
 import { run, tail } from './shell.mjs';
 import { step, Stop } from './talk.mjs';
 import { currentVersion, readState, removeFolder } from './versions.mjs';
@@ -19,7 +20,7 @@ export async function copyInbox(from, to) {
 /** SQLite's codes for a file with faults in it, and for one that is no inbox at all. */
 function explainDamage(err, p) {
   if (![11, 26].includes(err.errcode & 0xff)) throw err;
-  throw new Stop(`Your inbox in ${p.data} is damaged. Nothing was changed. To begin with an empty one, or with a kept copy, run: sh scripts/start-over.sh`);
+  throw new Stop(`Your inbox in ${p.data} is damaged. Nothing was changed. To begin with an empty one, or with a kept copy, run: ${command(p.root, 'start-over.sh')}`);
 }
 
 /**

@@ -131,6 +131,8 @@ async function main() {
       if (step === 4) {
         await cdp.click('[data-plan]', 'pick a plan for tidying');
         await shot('setup-tidying-light');
+        // While what tidying sends is out of view, the button only brings it there.
+        await cdp.evalJs(`document.querySelector('[data-onb-tidy-foot]').scrollIntoView()`);
       }
       await cdp.click('[data-onb-continue]', `continue from step ${step}`);
     }

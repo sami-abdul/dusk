@@ -15,7 +15,7 @@ const dist = path.join(root, '.versions', 'current', 'server', 'dist');
 // The oldest versions have no start.js.
 const entry = ['start.js', 'index.js'].map((name) => path.join(dist, name)).find((file) => fs.existsSync(file));
 if (!entry) {
-  console.error('The version that should run is not in the .versions folder. Run: sh scripts/install.sh');
+  console.error(`The version that should run is not in the .versions folder. Run: sh "${path.join(root, 'scripts', 'install.sh')}"`);
   process.exit(1);
 }
 // The real path, because a version compares it with its own to know that it was started and not loaded.
