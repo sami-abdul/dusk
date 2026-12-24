@@ -70,7 +70,8 @@ function partsOf(text: string): Part[] {
     // Its beginning says what kind of line it is, and what it asks comes last.
     const line = whole.length <= LONGEST_LINE ? whole : `${whole.slice(0, LONGEST_LINE / 2)}. ${whole.slice(-LONGEST_LINE / 2)}`;
     read += whole.length + 1;
-    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1] ?? null;
+    // With more backticks behind the first ones, all of the code is in this line.
+    const mark = /^\s*(`{3,}(?!.*`)|~{3,})/.exec(line)?.[1] ?? null;
     if (fence) {
       if (mark?.startsWith(fence) && line.trim() === mark) fence = null;
       continue;
@@ -137,17 +138,18 @@ function sentencesOf({ raw, seen }: Part, part: number): Sentence[] {
  */
 const OTHERS: Record<'needs' | 'asks' | 'leave' | 'wish' | 'extra' | 'answered' | 'open', string>[] = [
   { // German
-    needs: 'ich (?:\\p{L}+ ){0,2}(?:brauche|benötige)|(?:brauche|benötige|bräuchte) ich|mir fehl(?:t|en)|(?:fragen|entscheidungen?) (?:für|an) (?:dich|sie)|warte (?:\\p{L}+ )?auf (?:deine?|ihre?)',
+    needs: '(?:ich (?:\\p{L}+ ){0,2}(?:brauche|benötige)|(?:brauche|benötige|bräuchte) ich|mir fehl(?:t|en))(?! (?:\\p{L}+ ){0,3}(?:nichts|kein))'
+      + '|(?<!keine )(?:fragen|entscheidungen?) (?:für|an) (?:dich|sie)|warte (?!nicht )(?:\\p{L}+ )?auf (?:deine?|ihre?)',
     asks: '(?:sag|nenn|gib|schick|zeig)(?:e|en sie)? mir|geben sie mir|lass(?:en sie)? mich wissen|bitte (?:bestätig|wähl|entscheid|nenn|teil|sag|schick)',
     leave: 'soll ich|darf ich|(?:möchtest|willst) du, dass ich|möchten sie, dass ich',
     wish: 'wenn (?:du|sie) (?:magst|möchte\\p{L}*|will\\p{L}*|wollen)|bei bedarf|auf wunsch|bescheid, (?:wenn|falls)', extra: 'auch|zusätzlich', answered: 'ja|nein',
     open: 'noch nichts?|(?:habe|kann|konnte) [^.]{0,40}(?:nicht|nichts)',
   },
   { // Spanish
-    needs: 'necesito|me faltan?|(?:decisiones|preguntas) para (?:ti|usted)|espero (?:tu|su)',
+    needs: '(?<!no )(?:necesito|me faltan?)|(?:decisiones|preguntas) para (?:ti|usted)|espero (?:tu|su)',
     asks: '(?:dime|dígame|indícame|indíqueme|confírmame|confírmeme|envíame|envíeme|mándame|pásame)|por favor,? (?:confirma|confirme|elige|elija|decide|indica|indique)',
     leave: '(?:quieres|quiere) que|¿(?:puedo|debo)',
-    wish: 'si (?:l[oa]s? )?(?:quieres|quiere|deseas|desea|prefieres|prefiere)', extra: 'también|además', answered: 'sí|no,',
+    wish: 'si (?:l[oa]s? )?(?:quieres|quiere|deseas|desea|prefieres|prefiere)', extra: 'también|además', answered: 'sí|no',
     open: '(?:todavía|aún) no|nada todavía|no (?:l[aoe]s? )?(?:he|pude|puedo)',
   },
   { // French
@@ -162,12 +164,12 @@ const OTHERS: Record<'needs' | 'asks' | 'leave' | 'wish' | 'extra' | 'answered' 
     leave: 'しましょうか', wish: '場合は|必要であれば|よろしければ', extra: 'ついでに|あわせて', answered: 'はい|いいえ', open: 'まだ|ていません|できません',
   },
   { // Arabic
-    needs: 'أحتاج|يلزمني|ينقصني|أنتظر', asks: 'أخبرني|أرسل لي|أعطني|زودني|حدد لي|أك[ّ]?د لي|قل لي',
-    leave: 'هل (?:تريد|ترغب|تود)[^؟]{0,12} أن أ|هل أ', wish: '(?:إن|إذا) (?:أردت|رغبت|أحببت)', extra: 'أيض[ًا]+|كذلك', answered: 'نعم|لا،', open: 'لم أ|لا يمكنني|لا أستطيع',
+    needs: '(?<!لا )(?:أحتاج|يلزمني|ينقصني|أنتظر)', asks: 'أخبرني|أرسل لي|أعطني|زودني|حدد لي|أك[ّ]?د لي|قل لي',
+    leave: 'هل (?:تريد|ترغب|تود)[^؟]{0,12} أن أ|هل أ', wish: '(?:إن|إذا) (?:أردت|رغبت|أحببت)', extra: 'أيض[ًا]+|كذلك', answered: 'نعم|لا', open: 'لم أ|لا يمكنني|لا أستطيع',
   },
   { // Hindi
-    needs: '(?:मुझे|आपसे|आपका|आपकी|आपके) [^।]*(?:चाहिए|ज़रूरत|जरूरत)', asks: 'बताइए|बताइये|बताएँ|बताएं|बता दें|बता दीजिए|भेजें|भेजिए|भेज दें|चुनें|चुनिए|पुष्टि करें',
-    leave: 'क्या मैं', wish: 'चाहें तो|अगर आप चाहें', extra: 'भी', answered: 'हाँ|हां|नहीं,', open: 'नहीं (?:किया|की|कर)|अभी (?:तक )?(?:कुछ )?नहीं',
+    needs: '(?:मुझे|आपसे|आपका|आपकी|आपके) (?:(?!नहीं)[^।])*(?:चाहिए|ज़रूरत|जरूरत)(?! नहीं)', asks: 'बताइए|बताइये|बताएँ|बताएं|बता दें|बता दीजिए|भेजें|भेजिए|भेज दें|चुनें|चुनिए|पुष्टि करें',
+    leave: 'क्या मैं', wish: 'चाहें तो|अगर आप चाहें', extra: 'भी', answered: 'हाँ|हां|नहीं', open: 'नहीं (?:किया|की|कर)|अभी (?:तक )?(?:कुछ )?नहीं',
   },
 ];
 /** Latin letters begin a word there. Japanese has no spaces, and Arabic writes "and" onto its word. */
@@ -181,14 +183,27 @@ const SETTLE = '(?:confirm|approve|decide|answer|choose|pick|select|agree|reply|
 const GOES_ON = "(?:i|we)(?:'ll| will)";
 
 const NEEDS = any(
-  "\\bi(?:'m)? (?!no\\b)(?:\\w+ ){0,2}(?:need|missing)\\b(?! to\\b(?! know\\b| hear\\b))",
-  `(?<!nothing |'d |would )\\bneeds? (?:you to\\b|your (?:\\w+ )?${YOURS}\\b|(?:an?|one|the|some) (?:\\w+ )?${YOURS}\\b|(?:\\w+ ){0,3}from you\\b)`,
+  "\\bi(?:'m)? (?:\\w+ ){0,2}(?:need|missing)\\b(?! to\\b(?! know\\b| hear\\b))",
+  `(?<!'d |would )\\bneeds? (?:you to\\b|your (?:\\w+ )?${YOURS}\\b|(?:an?|one|the|some) (?:\\w+ )?${YOURS}\\b|(?:\\w+ ){0,3}from you\\b)`,
   '^still (?:needed|missing|required)\\b', '\\bstill needs? .{0,40}\\byour\\b', '\\b(?:need|needed|missing|required) from you\\b',
   '\\b(?:questions?|decisions?|choices?)\\b.{0,30}\\b(?:for you|from you|before i)\\b', '^(?:open|my|a few|some|two|three|four) (?:\\w+ )?questions\\b.{0,30}$',
   "\\byou(?:'ll| will)? (?:need|have) to (?:decide|approve|choose between|pick (?:one|which|between))\\b", '\\bup to you\\b',
   "\\b(?:is|it's|that's|but) your (?:call|choice|decision)\\b", '^your (?:call|choice|decision)\\W*$', `\\bready for your ${YOURS}\\b`,
   '^to (?:continue|proceed|go on|go ahead|move forward|unblock|let me)\\b[^,:]*[,:]', inOthers('needs'),
 );
+
+/** Words after which something else is said. */
+const JOINS = '(?:and|but|so|as|since|because|until|unless|while|if|once)\\b';
+/** What says that something is not needed, up to the end of that thought: "No action needed from you", "I don't need anything else". */
+const NOT_NEEDED = new RegExp([
+  `(?:(?:\\b(?:not|never|no longer)|n't)(?: (?:really|actually|currently|even))? (?:needs?|needed|required|missing|waiting|holding|blocked|pending)`,
+  `|\\bno(?: (?!(?:i|we)\\b|${JOINS})[\\w']+){0,3} (?:needs?|needed|required)|\\bno (?:\\w+ )?(?:questions?|decisions?|choices?)`,
+  `|\\b(?:nothing|none|neither)(?: (?!${JOINS})[\\w']+){0,2} (?:needs?|needed|required)`,
+  '|\\b(?:nothing|none)(?: (?:else|more|is|left))* (?:missing|waiting|blocked|pending)|\\bneeds? (?:no|nothing))',
+  // "I need nothing but the date" asks for the date.
+  `\\b(?!(?: [\\w']+){0,3} (?:than|but|except)\\b)(?:(?!\\b${JOINS})[^,;:])*`,
+  '|^[^:]*: (?:nothing|none)(?: (?:else|more|right now|for now|at the moment|today))?\\W*$',
+].join(''), 'gu');
 
 /** The agent says itself that it waits. */
 const WAITS = any(
@@ -255,12 +270,17 @@ const BY_ITSELF = /^(?:\w+,? )?(?:let me|let's|i'll|i will|i'm going to)\b/;
 /** The person, in the languages here. */
 const YOU = /\byou(?:rs?|'\w+)?\b|(?<!\p{L})(?:dich|dir|deine?\p{L}?|ti|usted|toi|vous|votre)(?!\p{L})|あなた|ご|منك|आप/u;
 /** What somebody else asked, as the agent tells it: "The customer wrote: Can you send the invoice again?" */
-const REPORTED = /^(?!.*\bi (?:wrote|asked)\b)[^:]{1,60}\b(?:wrote|writes|asked|asks|replied|commented)(?: [^:]{1,30})?: /;
+const REPORTED = /^(?!.*\b(?:i|you) (?:wrote|asked)\b)[^:]{1,60}\b(?:wrote|writes|asked|asks|replied|commented)(?: [^:]{1,30})?: /;
 const TOLD = /\b(?:you (?:asked|wanted to know|said|wrote|mentioned)|asked myself)\b/;
-const ANSWERED = any(
-  '^(?:yes|yep|yeah|no|nope|because|not (?:really|yet|any ?more)|it (?:depends|was|is|does|did)|there (?:is|are|was|were)|turns out|short answer|in short)\\b',
-  `^${inOthers('answered')}(?!\\p{L})`,
+const YES_OR_NO = any(
+  '^(?:yes|yep|yeah|no|nope|not (?:really|yet|any ?more))\\s*(?:[,.:;!–—-]|$)', '^(?:short answer|in short)\\b',
+  `^${inOthers('answered')}\\s*(?:[,.:;!–—،।。、-]|$)`,
 );
+const ANSWERED = any(
+  YES_OR_NO.source, '^(?:yes|no|because|not (?:really|yet|any ?more)|it (?:depends|was|is|does|did)|there (?:is|are|was|were)|turns out)\\b',
+);
+/** "How do you turn it off?" is a question of every reader, and a report answers it. */
+const HOW_TO = /\b(?:how|where|when|why) (?:do|can|could) you\b(?! (?:want|like|prefer|think|feel|mean|need)\b)/;
 
 /** What says that the asked work is not done, in the first paragraph of a message. */
 const OPEN = any(
@@ -279,10 +299,13 @@ function plain(raw: string): string {
 }
 
 function actOf({ words, question }: Sentence, next: string, heading: boolean, before: Act | null): Act | null {
-  if (NEEDS.test(words)) return 'needs';
+  const asked = words.replace(NOT_NEEDED, '');
+  if (NEEDS.test(asked)) return 'needs';
   if (heading) return null;
   if (question || LEADS_LIST.test(words)) {
-    if (REPORTED.test(words) || COURTESY.test(words) || (next && (ANSWERED.test(next) || TOLD.test(words)))) return null;
+    // Only the person knows whether they want it, whatever the agent says of it next.
+    const answer = (LEAVE.test(words) || TO_PERSON.test(words)) && !HOW_TO.test(words) ? YES_OR_NO : ANSWERED;
+    if (REPORTED.test(words) || COURTESY.test(words) || (next && (answer.test(next) || TOLD.test(words)))) return null;
     // A choice such as "Should I keep it, or start anew?" is no plain yes.
     if (LEAVE.test(words) && !ASKS_WHAT.test(words) && !/\bor\b/.test(words)) return EXTRA.test(words) ? 'offers' : 'leave';
     // A question that ends the message is for its reader. Any other may be one that the report answers itself.
@@ -292,7 +315,7 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
   if (WISH.test(words)) return LEAVE.test(words) && STEP.test(words) ? 'leave' : 'offers';
   const request = REQUEST.test(words);
   if (request && !ON_CONDITION.test(words)) return 'asks';
-  if (WAITS.test(words) || (request && /^if (?:you|that|this)\b/.test(words))) return 'waits';
+  if (WAITS.test(asked) || (request && /^if (?:you|that|this)\b/.test(words))) return 'waits';
   // "I can add them if you like. I'd need the prices for that."
   if (WOULD_NEED.test(words)) return before === 'offers' ? 'offers' : 'leave';
   return !request && THEN.test(words) ? 'leave' : null;
