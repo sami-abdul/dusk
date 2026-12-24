@@ -122,6 +122,26 @@ it('takes back a change that is still on its way once it is done, and none in pl
   expect(undone).toHaveBeenCalledTimes(1);
 });
 
+it('leaves a change alone when something else was done after it, also after a refused change', async () => {
+  let now = 1_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  sent.mockResolvedValueOnce({ ...inLumen, undo: 'token' });
+  undone.mockResolvedValue(list);
+  await act(async () => void view.now().make(moveWork(shop, lumen)));
+  await settle();
+  // A refused change later does not let an earlier one step ahead of a card move made in between
+  now = 7_000;
+  sent.mockRejectedValueOnce(new ApiError('No.', 409));
+  await act(async () => void (await view.now().make(pinWork(shop, 'Northwind'))));
+  await settle();
+  // An answer that was marked done at 5_000 is what ⌘Z means
+  now = 9_000;
+  expect([view.now().undo(5_000), undone.mock.calls.length]).toEqual([false, 0]);
+  await act(async () => expect(view.now().undo(500)).toBe(true));
+  await settle();
+  expect(undone.mock.calls).toEqual([['token']]);
+});
+
 it('takes a change back before the next one goes out, however fast the person is', async () => {
   const asked: string[] = [];
   const waiting: (() => void)[] = [];
