@@ -1,6 +1,6 @@
 import { isOperatorRootThread, STARTING_WORKSPACES } from '../config.js';
 import { readWorkProject, readWorkThread, type WorkProject, type WorkThread } from '../t3-host/work-list.js';
-import type { RuntimeConfig, StateGroup, TrackerPullRequest } from '../types.js';
+import type { RuntimeConfig, StateGroup, TrackerPullRequest, WorkspaceDefinition } from '../types.js';
 import type { BoardRow, WorkFacts } from '../workstreams/found/facts.js';
 import type { Away, WorkSource } from '../workstreams/found/source.js';
 
@@ -186,6 +186,45 @@ export const neighbours = () => facts({
     row('linear:linearProjects', 'Order desk', 'Northwind', [['OD-1', 'Take orders by phone', { by: 'Dana Reyes' }], ['OD-2', 'Sum up the day']]),
     row('linear:linearProjects', 'Autumn', 'Northwind', [['NW-1', 'Print the slips'], ['NW-2', 'Sound for a new slip'], ['NW-3', 'Swap two shifts'], ['NW-4', 'Show the holidays'], ['NW-5', 'Move the servers']]),
     row('plane:planeModules', 'First release', 'Northwind', [['REL-1', 'A logo on the slips'], ['REL-2', 'Terms of use'], ['REL-3', 'Help pages'], ['REL-4', 'Mail to everybody']]),
+  ],
+});
+
+/** A group of a settings file. */
+export const workspace = (id: string, label: string, more: object = {}): WorkspaceDefinition => ({
+  id, label, description: '', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [], isolated: false, ...more,
+} as WorkspaceDefinition);
+
+/** A client that the settings file calls by three letters and keeps apart, with repositories under a longer name, and a product beside it. */
+export const mixed = () => facts({
+  ownWorkspaces: true,
+  workspaces: [
+    workspace('abc', 'ABC', { threadTitlePatterns: ['^abc'], trackerSources: ['plane'], isolated: true }),
+    workspace('globex', 'Globex', { threadTitlePatterns: ['globex', 'portal'], trackerSources: ['linear'], githubOrgs: ['globex'], fallback: true }),
+  ],
+  machines: [machine('Studio', [
+    project('api', 'abc-api', 'abc-laboratories/abc-api'), project('web', 'abc-web', 'abc-laboratories/abc-web'), project('rec', 'recorder', 'abc-laboratories/recorder'),
+    project('portal', 'patient-portal', 'abc-laboratories/patient-portal'), project('bill', 'billing-service', 'globex/billing-service'), project('engine', 'engine-core', 'globex/engine-core'),
+    project('cli', 'cli', 'orbit-tools/cli'), project('docs', 'docs', 'orbit-tools/docs'), project('forms', 'abc-forms', 'abc-laboratories/abc-forms'),
+  ], [
+    thread('api', 'WIKI HQ', { id: 'wiki', pinned: true, made: 60 }), ...many(9, (letter) => thread('api', `Page ${letter}`, { by: 'agent', from: 'Studio:wiki' })),
+    ...['ABC: Intake', 'ABC: Lab orders', 'ABC: Insurance', 'ABC: Consent'].map((title, i) => thread('api', title, { made: 20, ...(i ? {} : { id: 'intake' }) })),
+    thread('api', 'Checking the old exports: what is left', { by: 'agent', made: 45, said: 1 }), thread('web', 'Look at the fonts', { made: 2 }),
+    ...many(4, (letter) => thread('rec', `Cut part ${letter}`, { by: 'agent' })), ...many(6, (letter) => thread('portal', `Form ${letter}`, { by: 'agent', from: 'Studio:intake' })),
+    thread('bill', 'Globex: Invoices', { id: 'invoices', made: 30 }), ...many(3, (letter) => thread('bill', `Invoice table ${letter}`, { by: 'agent', from: 'Studio:invoices' })),
+    thread('api', 'Copy the login', { by: 'agent', from: 'Studio:invoices', pulls: [['abc-laboratories/abc-api', 70, 'Copy the login']] }),
+    thread('engine', 'Rocket HQ', { made: 40, moved: 6, settled: true }), thread('engine', 'Tidy the core', { by: 'agent', pulls: [['globex/engine-core', 8, 'Tidy the core']] }),
+    thread('cli', 'Add a flag', { by: 'agent', pulls: [['orbit-tools/cli', 9, 'Add a flag']] }), thread('docs', 'Correct a page', { by: 'agent', pulls: [['orbit-tools/docs', 5, 'Correct a page']] }),
+  ])],
+  board: [
+    row('plane:planeProjects', 'What Wiki knows', null, [['WIKI-1', 'Collect the pages'], ['WIKI-2', 'Ask the nurses']], 'abc'),
+    row('plane:planeProjects', 'ABC Command Centre', null, [['ABC-1', 'Plan the week', { by: 'Dana Reyes' }]], 'abc'),
+    row('plane:planeProjects', 'Recorder', null, [['REC-1', 'Longer recordings'], ['REC-2', 'Intake: old import', { state: 'completed' }]], 'abc'),
+    row('plane:planeProjects', 'Rollout', null, [['RO-1', 'Pick a date'], ['RO-2', 'Tell everyone']], 'abc'), row('plane:planeProjects', 'Rollout - Labels', null, [['LAB-1', 'Print them']], 'abc'),
+    row('plane:planeProjects', 'Rollout - Training', null, many(4, (letter, i) => [`TRA-${i}`, `Lesson ${letter}`]), 'abc'),
+    row('plane:planeProjects', 'Rollout - Devices', null, many(5, (letter, i) => [`DEV-${i}`, `Order device ${letter}`]), 'abc'),
+    row('plane:planeProjects', 'Old forms', null, [['OLD-1', 'Throw them away', { state: 'completed', moved: 3 }]], 'abc'),
+    row('linear:linearProjects', 'Money flows', null, [['GLO-1', 'Invoices: retry'], ['GLO-2', 'Invoices: reminders'], ['GLO-3', 'Invoices: VAT'], ['GLO-4', 'Ask the bank', { pulls: [pull('globex/billing-service', 3, 'GLO-4 Ask the bank')] }]], 'globex'),
+    row('linear:linearProjects', 'Orbit tools', null, [['GLO-7', 'Name the release']], 'globex'),
   ],
 });
 

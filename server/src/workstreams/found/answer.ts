@@ -4,7 +4,7 @@ import { mayHold, ownerOf, type Place, type Thread, type Work, type WorkFacts } 
 import { foundKey, Groups, type SortedGroup } from './groups.js';
 import { joinPlaces } from './kept.js';
 import { namedInSettings } from './named.js';
-import { after, inside, isFolder, isPeriod, nameKey, partsOf, shown, tidy } from './names.js';
+import { after, inside, isFolder, isPeriod, nameKey, partsOf, plainKey, shown, tidy } from './names.js';
 import { isChanged, isOpen, LATELY, owning, type AskedRow, type AskedThing, type Numbered } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
@@ -167,6 +167,8 @@ export interface Before {
   stood?: ReadonlyMap<string, string>;
   /** The groups that the person hid. Of the last list each stays the one that it was, also when another has its name now. */
   hidden?: ReadonlySet<string>;
+  /** The groups that the person named. Only the very name means one of these: they can have an "Acme 2" beside "Acme". */
+  given?: ReadonlySet<string>;
 }
 
 /** A row that has everything but its name. */
@@ -193,6 +195,7 @@ export class Answering {
   private readonly named = new Map<string, { key: string; name: string }[]>();
   private readonly stood: ReadonlyMap<string, string> | undefined;
   private readonly hidden: ReadonlySet<string>;
+  private readonly given: ReadonlySet<string>;
   private readonly rowOf: ReadonlyMap<SortedWorkstream, AskedRow>;
   private readonly isOwn: ReturnType<typeof owning>;
   /** What can be taken out of each row, and with null out of none. */
@@ -212,10 +215,11 @@ export class Answering {
   private readonly clients: ReadonlySet<string>;
 
   constructor(
-    private readonly facts: WorkFacts, private readonly work: Work, private readonly sorted: Sorted, private readonly asked: Numbered, private readonly answer: PlanAnswer, { groups = [], stood, hidden = new Set<string>() }: Before = {},
+    private readonly facts: WorkFacts, private readonly work: Work, private readonly sorted: Sorted, private readonly asked: Numbered, private readonly answer: PlanAnswer, { groups = [], stood, hidden = new Set(), given = new Set() }: Before = {},
   ) {
     this.stood = stood;
     this.hidden = hidden;
+    this.given = given;
     this.rowOf = new Map([...asked.rows.values()].map((row) => [row.stream, row]));
     this.isOwn = owning(sorted.workstreams);
     this.thingsOf = Map.groupBy(asked.things.values(), ({ row }) => row);
@@ -263,7 +267,8 @@ export class Answering {
   }
 
   private groupCalled(name: string): string | undefined {
-    return [...this.groupNames].find(([, one]) => nameKey(one) === nameKey(name))?.[0];
+    const all = [...this.groupNames];
+    return (all.find(([, one]) => plainKey(one) === plainKey(name)) ?? all.find(([key, one]) => !this.given.has(key) && nameKey(one) === nameKey(name)))?.[0];
   }
 
   /** The group that an entry names, by its ID or by its name. */

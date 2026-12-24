@@ -14,6 +14,7 @@ import { picks, type PlaceShare } from './shares.js';
 /** Some of a workstream, as one row of the look had it. Nothing in it crosses the border of this group, unless the person put it there. */
 export interface Part extends Things {
   group: string | null;
+  foundIn?: readonly string[];
 }
 
 export interface Laid {
@@ -364,7 +365,7 @@ class Overlaying {
 
     const makesRow = places.some((place) => (place.part ? place.part.by !== 'chosen' : isTracker(place) || place.main || place.starts?.length))
       || threads.some((ref) => this.isOpenThread(ref));
-    const part = { group: row.group, threads, places };
+    const part = { group: row.group, foundIn: row.foundIn, threads, places };
     if (takers.size && !makesRow) {
       const [[most]] = [...takers].sort((a, b) => b[1] - a[1]);
       this.at(most).parts.push(part);

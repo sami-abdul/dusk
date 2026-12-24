@@ -153,12 +153,12 @@ class Matching {
 
 /**
  * The rules' list, with what they found under the name that a plan gave to another group in that group, since titles
- * say what the person reads. What the person hid stays apart from what they see. Each row that is a copy then goes by
- * the one that it was.
+ * say what the person reads. What the person hid stays apart from what they see, and so does a group that they named.
+ * Each row that is a copy then goes by the one that it was.
  */
-function underOneName(sorted: Sorted, last: LastList, hidden: ReadonlySet<string>): { sorted: Sorted; was: ReadonlyMap<SortedWorkstream, SortedWorkstream> } {
+function underOneName(sorted: Sorted, last: LastList, { hidden, called }: { hidden: ReadonlySet<string>; called: ReadonlyMap<string, string> }): { sorted: Sorted; was: ReadonlyMap<SortedWorkstream, SortedWorkstream> } {
   const [here, known] = [sorted, last].map(({ groups }) => new Set(groups.map(({ key }) => key)));
-  const goesTo = new Map(sorted.groups.filter(({ key, configured }) => !configured && !known.has(key)).flatMap(({ key, name }) => {
+  const goesTo = new Map(sorted.groups.filter(({ key, configured }) => !configured && !known.has(key) && !called.has(key)).flatMap(({ key, name }) => {
     const its = last.groups.find((one) => here.has(one.key) && nameKey(one.name) === nameKey(name));
     return its && (!hidden.has(key) || hidden.has(its.key)) ? [[key, its.key] as const] : [];
   }));
@@ -189,7 +189,7 @@ export interface LaidOver extends Pick<Asked, 'sorted' | 'settled' | 'still'> {
 export function* layOver(
   facts: WorkFacts, work: Work, { sorted: found, settled: settledOf, core = (row) => row, hidden, called = new Map() }: Pick<Asked, 'sorted' | 'settled' | 'hidden'> & Pick<PlanAsked, 'core' | 'called'>, last: LastList,
 ): Slices<LaidOver> {
-  const { sorted, was: origin } = underOneName(found, last, hidden);
+  const { sorted, was: origin } = underOneName(found, last, { hidden, called });
   const settled = (row: SortedWorkstream) => settledOf(origin.get(row) ?? row);
   const given = [...called].map(([key, name]) => ({ key, name }));
   const matching = new Matching(work, last, (group) => [...sorted.groups, ...given].flatMap(({ key, name }) => (key === group ? name : [])));
@@ -239,7 +239,7 @@ export function* layOver(
     workstreams: [...has].map(([row, its]) => ({ name: nameOf(row), group: idOf(row.group), has: its })),
   };
   const stood = new Map(last.groups.map(({ key }) => [idOf(key), key]));
-  const { sorted: laid, from, said } = yield* new Answering(facts, work, sorted, asked, answer, { groups: [...last.groups, ...given], stood, hidden }).result();
+  const { sorted: laid, from, said } = yield* new Answering(facts, work, sorted, asked, answer, { groups: [...last.groups, ...given], stood, hidden, given: new Set(called.keys()) }).result();
   const changed = new Map([...from].map(([row, rows]) => [row, rows.reduce<Settled>((all, one) => {
     const { name, group, parts } = settled(one) ?? {};
     return { name: all.name || name, group: all.group || group, parts: all.parts || parts };
