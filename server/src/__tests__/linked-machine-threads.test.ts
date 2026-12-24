@@ -15,6 +15,7 @@ import {
   anotherMachine, at, cleanUp, cleanup, database, DONE, dusk, FAILED, later, listed, NEEDS, pair, project, said, type Listed,
   type Machine, type Said,
 } from './fixtures/linked-machine.js';
+import { SHORT_LIST } from './t3-contract.js';
 
 afterEach(cleanUp);
 
@@ -825,7 +826,8 @@ describe('The first list of a machine', () => {
   it('is asked for without the threads the inbox never shows', async () => {
     const t3 = await twoThreads();
     await connect(t3);
-    expect(t3.state.listOptions).toEqual([{ omitIdleSubagents: true, omitOlderSettled: true }]);
+    // The checks that a real T3 has to pass ask for the same list.
+    expect(t3.state.listOptions).toEqual([SHORT_LIST]);
   }, 20_000);
 
   it('gets all the time it needs while it is arriving', async () => {
