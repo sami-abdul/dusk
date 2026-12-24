@@ -100,6 +100,28 @@
 .work-group .work-name-field { width: 240px; font-size: 13px; font-variation-settings: "wght" 620; }
 .work-group > .work-dots { margin-left: auto; }
 
+/* A repository or project in the panel. Its menu takes the place of the arrow while the mouse is over the line */
+.work-place { position: relative; border-radius: 8px; }
+.work-place > .work-dots { position: absolute; z-index: 11; top: 3px; right: 2px; }
+@media not all and (pointer: coarse) {
+  .work-place:hover > .work-dots { opacity: 1; }
+  .work-place:is(:hover, [data-work-held], :has(.work-dots:focus-visible)) [data-side-end] { opacity: 0; }
+  /* One without a page has no arrow, so its name leaves the room for the menu itself */
+  .work-place > :first-child:not(a) { padding-right: 30px; }
+}
+
+/* A narrow window makes the line as high as a finger needs, also beside a mouse, and its words stand in the middle */
+@media (max-width: 767px) {
+  .work-place > .work-dots { top: 0; bottom: 0; margin-block: auto; }
+}
+
+/* What is dragged stays pale where it was, a small card goes along with the mouse, and what takes it is marked */
+.work-card { position: fixed; top: -100px; left: 0; max-width: 260px; overflow: hidden; padding: 7px 12px; border-radius: 9px; border: 1px solid var(--hairline-strong); background: var(--surface); color: var(--ink); font-size: 13px; line-height: 20px; font-variation-settings: "wght" 530; text-overflow: ellipsis; white-space: nowrap; }
+[data-work-taken] { opacity: 0.45; }
+[data-work-dragging] [data-slot="fluid-hover-highlight"] { display: none; }
+[data-work-group][data-work-over] { border-radius: 11px; background: var(--brand-soft); }
+[data-work-row][data-work-over] > .work-row { background: var(--brand-soft); box-shadow: inset 0 0 0 1.5px var(--brand); }
+
 /* What a workstream holds, unfolded under its row */
 .work-more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
 [data-work-open] > .work-more { grid-template-rows: 1fr; }
@@ -178,7 +200,10 @@
 }
 /* A finger has no way to be over a line. A group has its menu in sight, a workstream on the page that opens */
 @media (pointer: coarse) {
-  .work-group > .work-dots { display: grid; width: 44px; height: 44px; }
+  .work-group > .work-dots, .work-place > .work-dots { display: grid; width: 44px; height: 44px; }
+  .work-place > .work-dots { top: 0; right: 0; }
+  /* One without a page is no link, and has to be as high as its menu all the same */
+  .work-place > :first-child { display: flex; flex-direction: column; justify-content: center; min-height: 44px; padding-right: 48px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

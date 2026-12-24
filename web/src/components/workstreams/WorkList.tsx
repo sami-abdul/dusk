@@ -65,6 +65,8 @@ export interface WorkListProps extends LineActs {
   held: Chosen | null;
   /** The one whose name is being typed in the list. */
   naming: Chosen | null;
+  /** Whether the mouse can take a workstream to another group. */
+  drags: boolean;
   /** The workstream that shows its tasks. */
   open: string | null;
   /** On a phone a press opens a page and nothing unfolds. */
@@ -85,7 +87,7 @@ export interface WorkListProps extends LineActs {
 
 /** The groups with their workstreams. The quiet ones of a group stand behind one line. */
 export function WorkList({
-  sections, groupName, chosen, held, naming, open, phone, unfolded, moving, nowMs, hoverRef, onOpen, onOpenGroup, onNear, onUnfold, onMenu, onNamed, typedName, children,
+  sections, groupName, chosen, held, naming, drags, open, phone, unfolded, moving, nowMs, hoverRef, onOpen, onOpenGroup, onNear, onUnfold, onMenu, onNamed, typedName, children,
 }: WorkListProps) {
   const hover = useFluidHover(hoverRef, { axis: 'y' });
   /** The line of a group that was pressed. Its name and what belongs to no workstream open the same panel, and one of them is marked. */
@@ -106,6 +108,7 @@ export function WorkList({
       groupName={pinned ? groupName(hit.row.groupId) : null}
       held={is(held, 'work', hit.row.id)}
       naming={is(naming, 'work', hit.row.id)}
+      drags={drags}
       nowMs={nowMs}
       registerItem={hover.registerItem}
       onOpen={onOpen}

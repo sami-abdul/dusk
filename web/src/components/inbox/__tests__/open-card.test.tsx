@@ -26,8 +26,8 @@ function cards(...rows: [id: string, extra?: Partial<InboxCard>][]): InboxCard[]
   }) as unknown as InboxCard);
 }
 
-const snapshotOf = (list: InboxCard[]) => ({
-  syncedAt: '2026-01-01T00:00:00Z', workspaces: Object.values(WS).map((id) => ({ id, label: id })),
+const snapshotOf = (list: InboxCard[], groups: string[] = Object.values(WS)) => ({
+  syncedAt: '2026-01-01T00:00:00Z', workspaces: groups.map((id) => ({ id, label: id })),
   cards: list, trackers: [], workstreams: [], comms: [], health: [], subscriptions: [], projects: [], rules: [],
 }) as unknown as DashboardSnapshot;
 
@@ -40,7 +40,7 @@ const OFFER = { source: 'health', kind: 'connector_alert', metadata: { checkId: 
 let root: Root | undefined;
 let view: ReactNode;
 let page: {
-  receive: (list: InboxCard[]) => void;
+  receive: (list: InboxCard[], groups?: string[]) => void;
   setWorkspace: (id: string) => void;
   jump: (cardId: string) => void;
 };
@@ -53,7 +53,7 @@ function Page({ list, workspace: first, chosen }: { list: InboxCard[]; workspace
   const [selectedCardId, setSelectedCardId] = useState(chosen);
   const [jumpRequest, setJumpRequest] = useState<{ cardId: string; nonce: number } | null>(null);
   page = {
-    receive: (next) => setSnapshot(snapshotOf(next)),
+    receive: (next, groups) => setSnapshot(snapshotOf(next, groups)),
     setWorkspace,
     jump: (cardId) => {
       setSelectedCardId(cardId);
@@ -110,6 +110,9 @@ const openAlert = () => find<ComponentProps<typeof AlertCard>>(AlertCard, view)?
 const press = (id: string) => act(async () => queue().onOpenCard(id));
 const tab = (name: 'open' | 'later' | 'closed') => act(async () => queue().onStatusTab(name));
 const receive = (list: InboxCard[]) => act(async () => page.receive(list));
+const openLabel = () => find<ComponentProps<typeof CardDetail>>(CardDetail, view)?.workspaceLabel ?? null;
+/** The list as the server sends it once the thread of these cards is in the other group. */
+const move = (list: InboxCard[], ...ids: string[]) => list.map((card) => (ids.includes(card.id) ? { ...card, groupId: WS.shop } : card));
 /** The list as the server sends it once these cards have another status. */
 const change = (list: InboxCard[], status: CardStatus, ...ids: string[]) =>
   list.map((card) => (ids.includes(card.id) ? { ...card, status } : card));
@@ -190,7 +193,7 @@ describe('which card opens', () => {
     }
   });
 
-  it('shows an alert as one, with no workspace, and every other card as before', async () => {
+  it('shows an alert as one, with no group, and every other card as before', async () => {
     await mount(cards(['a'], ['pair', PAIR], ['alert', ALERT], ['pick', PICK]));
     expect([openCard(), openAlert()]).toEqual(['a', null]);
     for (const id of ['pair', 'alert', 'pick']) {
@@ -243,6 +246,40 @@ describe('which card opens', () => {
     expect(openCard()).toBe('c');
     await press('d');
     await returnFromAnotherView(list);
+    expect(openCard()).toBe('b');
+  });
+
+  it('stays open when its thread goes to another group, names that one, and is followed by the next in the list', async () => {
+    const list = cards(['a'], ['b'], ['c'], ['z', { workspace: WS.shop }]);
+    await mount(list, WS.studio);
+    await press('b');
+    expect(openLabel()).toBeNull();
+    await receive(move(list, 'b'));
+    expect([openCard(), openLabel(), queue().cards.map(({ id }) => id)]).toEqual(['b', 'shop', ['a', 'c']]);
+    await receive(change(move(list, 'b'), 'done', 'b'));
+    expect(openCard()).toBe('c');
+
+    // Nobody looks at it in another view, and a filter that the person changes leaves it.
+    await receive(move(list, 'c'));
+    expect(openCard()).toBe('c');
+    await act(async () => page.setWorkspace(WS.shop));
+    await act(async () => page.setWorkspace(WS.studio));
+    expect(openCard()).toBe('a');
+    await receive(move(list, 'a', 'c'));
+    await returnFromAnotherView(move(list, 'a', 'c'), WS.studio);
+    expect(openCard()).toBe('b');
+  });
+
+  it('stays open when the filter goes where its group went', async () => {
+    const list = cards(['a'], ['b'], ['z', { workspace: WS.shop }]);
+    await mount(list);
+    await act(async () => page.setWorkspace(WS.studio));
+    await press('b');
+    // Another window hides the other group. With one left there is no filter any more.
+    await act(async () => {
+      page.receive(list.slice(0, 2), [WS.studio]);
+      page.setWorkspace('all');
+    });
     expect(openCard()).toBe('b');
   });
 

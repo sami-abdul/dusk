@@ -1,20 +1,30 @@
 import { WORK_NAME_MAX } from '@dusk/shared';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { CalendarX, ChevronLeft, CircleX, Copy, EyeOff, FolderInput, Info, Merge, NotebookPen, Pencil, Pin, PinOff, Plus, Unlink, type LucideIcon } from 'lucide-react';
+import {
+  ArrowUpRight, CalendarX, ChevronLeft, CircleX, Copy, EyeOff, FolderInput, Info, Merge, NotebookPen, Pencil, Pin, PinOff, Plus, Split, Unlink, type LucideIcon,
+} from 'lucide-react';
 import { Menu, MenuItem, useFingers } from '@/components/comms/controls';
 import { MenuContent } from '@/components/Menu';
 import { DropdownEmpty, DropdownLabel, DropdownSearch, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
-import type { FoundWorkstream, WorkGroup, WorkstreamDismiss } from '@/lib/types';
-import { groupsNamed, otherWork } from '@/lib/workstreams-list';
-import { DISMISS_WORDS, GOES_ON } from '@/lib/workstreams-words';
+import { safeHttpUrl } from '@/lib/api';
+import type { FoundWorkstream, WorkGroup, WorkPlace, WorkstreamDismiss } from '@/lib/types';
+import { nameOfPlace, placeName } from '@/lib/workstreams-changes';
+import { groupsNamed, otherPlaces, otherWork } from '@/lib/workstreams-list';
+import { DISMISS_WORDS, GOES_ON, PLACE_TOOLS, SHARED_PLACE, partWords } from '@/lib/workstreams-words';
+import { PLACE_ICONS } from './WorkMarks';
 
-/** What the menu shows. Those behind the first one take its place, so that it works the same with a finger. */
-export type MenuPage = 'all' | 'move' | 'merge' | 'dismiss' | 'duplicate';
+/**
+ * What the menu shows. Those behind the first one take its place, so that it works the same with a finger. `place` is
+ * about one repository or project of the workstream, `place_to` picks another workstream for it, and `add` brings one in.
+ */
+export type MenuPage = 'all' | 'move' | 'merge' | 'dismiss' | 'duplicate' | 'place' | 'place_to' | 'add';
 
 export interface OpenMenu {
   kind: 'work' | 'group';
   id: string;
   page: MenuPage;
+  /** The ID of the repository or project that it is about. */
+  place?: string;
   /** Where it hangs, in the window: under a button, or at the mouse. */
   at: { left: number; top: number; width: number; height: number };
   /** It hangs from the right edge of that place. */
@@ -31,7 +41,10 @@ export type WorkAct =
   | { do: 'move'; groupId: string }
   | { do: 'newGroup'; name: string }
   | { do: 'merge'; into: string }
-  | { do: 'dismiss'; how: WorkstreamDismiss };
+  | { do: 'dismiss'; how: WorkstreamDismiss }
+  /** A repository or project goes to another workstream, or becomes one of its own. */
+  | { do: 'place'; place: WorkPlace; into: string }
+  | { do: 'alone'; place: WorkPlace };
 
 export interface WorkMenuProps {
   menu: OpenMenu | null;
@@ -45,6 +58,10 @@ export interface WorkMenuProps {
 }
 
 const TITLES = { move: 'Move', merge: 'Merge', dismiss: 'Dismiss', duplicate: 'Part of which one?' };
+/** The page that each one comes from. The others come from the first one. */
+const BEFORE: Partial<Record<MenuPage, MenuPage>> = { duplicate: 'dismiss', place_to: 'place' };
+/** More than so many are found faster by typing. */
+const MANY = 60;
 
 /** Everything that can be done with one workstream or one group. */
 export function WorkMenu({ menu, groups, rows, without = [], onClose, onAct }: WorkMenuProps) {
@@ -78,6 +95,7 @@ export function MenuPages({ open, menu, groups, rows, without, onAct }: Required
   const fingers = useFingers();
   const row = menu.kind === 'work' ? rows.find(({ id }) => id === menu.id) : undefined;
   const group = menu.kind === 'group' ? groups.find(({ id }) => id === menu.id) : undefined;
+  const place = row?.places.find(({ id }) => id === menu.place);
   // It may have gone meanwhile, for example in another window
   const name = useRef('');
   name.current = row?.name ?? group?.name ?? name.current;
@@ -105,7 +123,7 @@ export function MenuPages({ open, menu, groups, rows, without, onAct }: Required
     setQuery('');
     setPage(to);
   };
-  const back = page === menu.page ? null : page === 'duplicate' && menu.page !== 'duplicate' ? 'dismiss' : 'all';
+  const back = page === menu.page ? null : BEFORE[page] ?? 'all';
   const key = (letter: string) => (fingers ? undefined : letter);
   let index = 0;
 
@@ -150,7 +168,45 @@ export function MenuPages({ open, menu, groups, rows, without, onAct }: Required
         </>
       );
     }
-    if (!row) return <DropdownEmpty>This one is no longer in the list.</DropdownEmpty>;
+    if (!row || (!place && (page === 'place' || page === 'place_to'))) return <DropdownEmpty>This one is no longer in the list.</DropdownEmpty>;
+    if (place && page === 'place') {
+      const url = safeHttpUrl(place.url);
+      const shared = place.shared && !place.part;
+      return (
+        <>
+          {title(placeName(place))}
+          {line(FolderInput, 'Move to another workstream', 'place_to')}
+          {row.places.length > 1 && line(Split, 'Make it a workstream of its own', { do: 'alone', place })}
+          {(url || shared) && <DropdownSeparator />}
+          {url && <MenuItem index={index++} icon={ArrowUpRight} label={`Open in ${PLACE_TOOLS[place.kind]}`} data-work-pick="open" onSelect={() => window.open(url, '_blank', 'noopener')} />}
+          {shared && <p className="px-2 pt-1 pb-1.5 text-[12px] leading-[16px] text-[var(--ink-tertiary)]">{SHARED_PLACE}</p>}
+        </>
+      );
+    }
+    if (page === 'add') {
+      const found = otherPlaces(row, rows, groups, query);
+      return (
+        <>
+          {title(`Add to “${name.current}”`)}
+          {search('Find a repository or project', found[0] && (() => onAct({ do: 'place', place: found[0].place, into: row.id })))}
+          {found.length === 0 && <DropdownEmpty>{query.trim() ? 'Nothing by that name.' : 'No other workstream has one.'}</DropdownEmpty>}
+          {found.slice(0, MANY).map(({ place: other, holder }, at) => (
+            <MenuItem
+              key={other.id}
+              index={index++}
+              icon={PLACE_ICONS[other.kind]}
+              label={other.name}
+              description={partWords(other) ?? undefined}
+              hint={holder.name}
+              data-work-pick={other.id}
+              shortcut={at === 0 && query.trim() ? key('↵') : undefined}
+              onSelect={() => onAct({ do: 'place', place: other, into: row.id })}
+            />
+          ))}
+          {found.length > MANY && <p className="px-2 pt-1 pb-1.5 text-[12px] leading-[16px] text-[var(--ink-tertiary)]">{`Type a name to see the other ${found.length - MANY}.`}</p>}
+        </>
+      );
+    }
     if (page === 'move') {
       const typed = query.replace(/\s+/g, ' ').trim();
       const { found, same } = groupsNamed(groups, typed);
@@ -170,12 +226,12 @@ export function MenuPages({ open, menu, groups, rows, without, onAct }: Required
         </>
       );
     }
-    if (page === 'merge' || page === 'duplicate') {
-      const take = (id: string) => onAct(page === 'merge' ? { do: 'merge', into: id } : { do: 'dismiss', how: { why: 'duplicate', of: id } });
-      const others = otherWork(row, rows, groups, query);
+    if (page === 'merge' || page === 'duplicate' || page === 'place_to') {
+      const take = (id: string) => onAct(place && page === 'place_to' ? { do: 'place', place, into: id } : page === 'merge' ? { do: 'merge', into: id } : { do: 'dismiss', how: { why: 'duplicate', of: id } });
+      const others = otherWork(row, rows, groups, query, place && nameOfPlace(place));
       return (
         <>
-          {title(page === 'merge' ? `${TITLES.merge} “${name.current}” into` : TITLES.duplicate)}
+          {title(place && page === 'place_to' ? `${TITLES.move} ${placeName(place)} to` : page === 'merge' ? `${TITLES.merge} “${name.current}” into` : TITLES.duplicate)}
           {search('Find a workstream', others[0] && (() => take(others[0].row.id)))}
           {others.length === 0 && <DropdownEmpty>Nothing by that name.</DropdownEmpty>}
           {others.map(({ row: other, groupName }, at) => (

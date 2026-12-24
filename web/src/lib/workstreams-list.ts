@@ -1,6 +1,6 @@
 import { WORKSTREAM_STANDINGS } from '@dusk/shared';
 import type {
-  ContextVisibilityEntry, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
+  FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
   WorkstreamsAnswer, WorkstreamStanding,
 } from './types';
 
@@ -43,15 +43,6 @@ export const PINNED = 'pinned';
 const rank = (standing: WorkstreamStanding) => WORKSTREAM_STANDINGS.indexOf(standing);
 /** The one that needs the person first. The server's order stands among equals. */
 const byStanding = (a: WorkHit, b: WorkHit) => rank(a.row.standing) - rank(b.row.standing);
-
-/**
- * The group that the app's own filter means. A group from the settings file has the ID of its context,
- * and the filter names one of the context's workspaces.
- */
-export function pickedGroup(filter: string, contexts: readonly ContextVisibilityEntry[] = []): string | null {
-  if (!filter || filter === 'all') return null;
-  return contexts.find((context) => context.workspaceIds.includes(filter))?.contextId ?? filter;
-}
 
 export interface ShownWork {
   groups: WorkGroup[];
@@ -195,15 +186,42 @@ const alike = (a: string, b: string) => {
   return one.includes(other) || other.includes(one) || tellingWords(a).some((word) => tellingWords(b).includes(word));
 };
 
-/** The ones that a workstream may be part of: those with a like name first, then those of its own group, then the others. */
-export function otherWork(row: FoundWorkstream, rows: readonly FoundWorkstream[], groups: readonly WorkGroup[], query = ''): OtherWork[] {
+/**
+ * The ones that a workstream may be part of: those with a like name first, then those of its own group, then the others.
+ * `name` is what they are compared with, for a repository or project that goes to one of them.
+ */
+export function otherWork(row: FoundWorkstream, rows: readonly FoundWorkstream[], groups: readonly WorkGroup[], query = '', name = row.name): OtherWork[] {
   const words = searchWords(query);
-  const names = new Map(groups.filter(({ hidden }) => !hidden).map(({ id, name }) => [id, name]));
-  const near = (other: FoundWorkstream) => (alike(row.name, other.name) ? 0 : other.groupId === row.groupId ? 1 : 2);
+  const names = new Map(groups.filter(({ hidden }) => !hidden).map(({ id, name: group }) => [id, group]));
+  const near = (other: FoundWorkstream) => (alike(name, other.name) ? 0 : other.groupId === row.groupId ? 1 : 2);
   return rows
     .filter((other) => other.id !== row.id && names.has(other.groupId) && holds(words, [other.name, names.get(other.groupId)]))
     .sort((a, b) => exactly(a.name, query) - exactly(b.name, query) || near(a) - near(b))
     .map((other) => ({ row: other, groupName: names.get(other.groupId)! }));
+}
+
+export interface OtherPlace {
+  place: WorkPlace;
+  /** The first of the workstreams that hold it. */
+  holder: FoundWorkstream;
+}
+
+/** The repositories and projects that a workstream does not have yet: those of its own group first, each once. */
+export function otherPlaces(row: FoundWorkstream, rows: readonly FoundWorkstream[], groups: readonly WorkGroup[], query = ''): OtherPlace[] {
+  const words = searchWords(query);
+  const names = new Map(groups.filter(({ hidden }) => !hidden).map(({ id, name }) => [id, name]));
+  const seen = new Set(row.places.map(({ id }) => id));
+  /** Zero for a repository that is called just what was typed, also without its owner. */
+  const called = ({ place: { name } }: OtherPlace) => Math.min(exactly(name, query), exactly(name.split('/').at(-1)!, query));
+  return rows
+    .filter((other) => other.id !== row.id && names.has(other.groupId))
+    .sort((a, b) => Number(a.groupId !== row.groupId) - Number(b.groupId !== row.groupId))
+    .flatMap((holder) => placesInOrder(holder.places).flatMap((place) => {
+      if (seen.has(place.id) || !holds(words, [place.name, place.part?.text, holder.name, names.get(holder.groupId)])) return [];
+      seen.add(place.id);
+      return [{ place, holder }];
+    }))
+    .sort((a, b) => called(a) - called(b));
 }
 
 // ---- What one workstream holds ----

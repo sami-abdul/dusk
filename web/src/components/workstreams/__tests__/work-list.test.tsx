@@ -10,7 +10,7 @@ const onOpenGroup = vi.fn();
 const sections = listWork(shownWork(answer([group('north', 'Northwind', { loose: { tasks: 2, pullRequests: 0 } })], [row('shop', 'north')])), { tab: 'all', query: '' });
 const list = (chosen: string | null, of = sections) => () => WorkList({
   sections: of, groupName: () => '', chosen: chosen === null ? null : { kind: 'group', id: chosen }, held: null, naming: null, open: null, phone: false,
-  unfolded: new Set(), moving: false, nowMs: 0, hoverRef: { current: null }, onOpen: nothing, onOpenGroup, onNear: nothing, onUnfold: nothing, onMenu: nothing, onNamed: nothing, children: null,
+  drags: true, unfolded: new Set(), moving: false, nowMs: 0, hoverRef: { current: null }, onOpen: nothing, onOpenGroup, onNear: nothing, onUnfold: nothing, onMenu: nothing, onNamed: nothing, children: null,
 });
 let view: Awaited<ReturnType<typeof mount<ReturnType<typeof WorkList>>>>;
 

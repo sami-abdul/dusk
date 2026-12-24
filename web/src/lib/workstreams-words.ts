@@ -84,6 +84,9 @@ export const reviewersIn = ({ label }: ReviewPill) =>
 export const pillWords = (pill: ReviewPill) =>
   pill.kind === 'blocked_on_reviewer' ? `Waits on ${namesInShort(reviewersIn(pill))}` : PILL_WORDS[pill.kind] ?? pill.label;
 
+/** What moving a place does to the others that hold it, said before the press. */
+export const SHARED_PLACE = 'Other workstreams use it too. Once you move it, it belongs to one alone.';
+
 /** Which part of a project belongs here, so that a workstream never claims all of it. */
 export function partWords({ part, shared, kind }: WorkPlace): string | null {
   if (part?.by === 'start') return `Tasks that start with “${part.text}:”`;
