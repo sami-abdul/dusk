@@ -399,7 +399,8 @@ async function runAutomationAction(task?: AutomationTaskConfig): Promise<void> {
       toast.info('Part of tidying was running already', { description: runResult.summary });
     } else {
       activeView?.setConfirmation(key, task ? 'Ran now' : 'Completed');
-      toast.success(task ? `${task.label}: done` : 'Tidying is done', { description: runResult.summary });
+      // The result says what came of it, which can be that tidying is off and nothing was done.
+      toast.success(task?.label ?? 'Tidying', { description: runResult.summary });
     }
     reconcileSupersededIfSettled();
     return;

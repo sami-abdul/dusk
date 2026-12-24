@@ -105,15 +105,22 @@ const OLD_NAMED: readonly (readonly [RegExp, string])[] = [
   [/^(Clear old asks|Clear answered conversations|Watch tools and sign-ins|Summarize who waits) is already running\.$/, '“$1” is running already.'],
   [/^(Clear old asks|Clear answered conversations|Watch tools and sign-ins|Summarize who waits) failed\.$/, '“$1” did not finish.'],
 ];
-function inTodaysWords(text: string): string {
+/**
+ * A run that `failed`, or that goes on to say why it stopped, looked through a part only. A count of zero is
+ * left out there, as a run leaves it out now: it does not mean that there was nothing to do.
+ */
+function inTodaysWords(text: string, failed = false): string {
   let said = text;
   for (const [was, now] of OLD_WORDS) said = said.replace(was, now);
-  for (const [was, now] of OLD_COUNTS) said = said.replace(was, (_all, first, second) => now(Number(first), Number(second)));
+  for (const [was, now] of OLD_COUNTS) {
+    const stopped = failed || said.replace(was, '').trim() !== '';
+    said = said.replace(was, (all, first, second) => (stopped && !/[1-9]/.test(all) ? '' : now(Number(first), Number(second))));
+  }
   for (const [was, now] of OLD_NAMED) said = said.replace(was, now);
   return said;
 }
 /** The same for a value that was read back and may be anything. */
-const storedWords = (value: unknown) => (typeof value === 'string' ? inTodaysWords(value) : null);
+const storedWords = (value: unknown, failed = false) => (typeof value === 'string' ? inTodaysWords(value, failed).trim() || null : null);
 const PAUSED = 'Tidying is paused. ';
 
 /** Whether a settings change sets the plan: its provider, model or effort, or clears it. */
@@ -209,7 +216,7 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     return {
       id, label, description, enabled: previous?.enabled ?? true,
       lastRunAt: previous?.lastRunAt ?? null, lastStatus: interrupted ? 'error' : previous?.lastStatus ?? 'idle',
-      lastSummary: storedWords(previous?.lastSummary),
+      lastSummary: storedWords(previous?.lastSummary, Boolean(previous?.lastError)),
       lastError: interrupted ? STOPPED_SHORT : storedWords(previous?.lastError),
       lastDurationMs: previous?.lastDurationMs ?? null,
     };
@@ -247,7 +254,10 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
   const state: AutomationSettingsState = {
     enabled: options.enabled ?? true, ...plan, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
     recentRuns: (Array.isArray(saved.recentRuns) ? saved.recentRuns : []).filter((run) => run && typeof run === 'object').slice(0, 20)
-      .map((run) => ({ ...run, taskLabel: storedWords(run.taskLabel) ?? run.taskId, summary: storedWords(run.summary), error: storedWords(run.error) })),
+      .map((run) => ({
+        ...run, taskLabel: storedWords(run.taskLabel) ?? run.taskId,
+        summary: storedWords(run.summary, Boolean(run.error)), error: storedWords(run.error),
+      })),
     updatedAt: saved.updatedAt ?? null,
     providerNote: autoPicked ? WAITING_NOTE : storedWords(saved.providerNote)?.slice(0, 400) ?? null,
     suggestedPlan: suggestedFrom(saved.suggestedPlan),
@@ -289,7 +299,7 @@ export class AutomationService {
   ) {
     ({ state: this.state, picks: this.picks } = initialSettings(store));
     // Reworded in place: a card the person closed stays closed when the next pass writes it again.
-    for (const id of [PICK_CARD_ID, PLAN_CARD_ID]) store.rewordCard(id, inTodaysWords);
+    for (const id of [PICK_CARD_ID, PLAN_CARD_ID]) store.rewordCard(id, (text) => inTodaysWords(text));
     this.save();
   }
 

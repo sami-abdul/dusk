@@ -195,6 +195,9 @@ describe('tidying plan at run time', () => {
         { taskId: 'summarize_comms', taskLabel: 'Summarize who waits', summary: 'Wrote 1 summary of who waits.' },
         { taskId: 'reconcile_cards', taskLabel: 'Reconcile open cards', summary: 'Reconcile open cards is already running.' },
         { taskId: 'summarize_comms', taskLabel: 'Summarize who waits', summary: 'Summarize who waits failed.' },
+        // Two that stopped early, so that nothing was found says nothing.
+        { taskId: 'reconcile_cards', taskLabel: 'Reconcile open cards', summary: 'Closed 0 superseded or resolved cards.', error: 'The automation provider failed or timed out.' },
+        { taskId: 'reconcile_comms', taskLabel: 'Reconcile comms waiting list', summary: 'Cleared 0 conversations from the reply queue. No plan is picked for this T3 profile, so only the fixed rules ran.' },
       ],
       providerNote: `No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`,
     }));
@@ -213,6 +216,8 @@ describe('tidying plan at run time', () => {
       ['Summarize who waits', 'Wrote 1 summary of who waits.'],
       ['Clear old asks', '“Clear old asks” is running already.'],
       ['Summarize who waits', '“Summarize who waits” did not finish.'],
+      ['Clear old asks', null],
+      ['Clear answered conversations', 'The plan was no longer picked, so nothing more was sent to a model.'],
     ]);
     expect(tasks[0].lastSummary).toBe(today);
     expect(store.getCardById(PICK_CARD_ID)).toMatchObject({ status: 'open', summary: WAITING_NOTE, body: `${WAITING_NOTE}\n\nOpen Settings.` });

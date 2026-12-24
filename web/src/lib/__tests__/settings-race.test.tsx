@@ -215,6 +215,15 @@ describe('settings request order', () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it.each(['all', 'single'])('names what ran and leaves the result to say what came of it (%s)', async (which) => {
+    await mount();
+    const nothing = { ...run, summary: 'Tidying is off, so no summary was written.' };
+    http.mockResolvedValueOnce(Response.json({ ...ran, runs: [nothing], run: nothing, summary: nothing.summary }));
+    if (which === 'all') await press('data-run-all-automation', true);
+    else await press('data-run-task', run.taskId);
+    expect(toast.success).toHaveBeenCalledWith(which === 'all' ? 'Tidying' : 'reconcile_cards', { description: nothing.summary });
+  });
+
   it('refreshes a task still marked running without interrupting a newer save', async () => {
     await mount();
     const finishRun = holdResponse();

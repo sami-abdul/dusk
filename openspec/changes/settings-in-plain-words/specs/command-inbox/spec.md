@@ -32,6 +32,10 @@ The app SHALL call an area of work a workspace wherever it names one, and SHALL 
 - **WHEN** a plan is picked, tidying is off, and the person presses "Run now" on the summaries
 - **THEN** the run says that tidying is off, and does not ask for a plan
 
+#### Scenario: A run that could do nothing
+- **WHEN** a run comes back that wrote or cleared nothing, because tidying is off
+- **THEN** the message is headed with the name of what ran, and says why nothing was done, and does not say "done"
+
 ### Requirement: Command-K Names Settings By What Is In It
 Command-K SHALL offer Settings by that name with what its first page holds, and SHALL find it by the words on that page, by the names of its other pages, and by the words an earlier version used. Reading every source again SHALL be called "Check everything now", both in Command-K and on the button in the side bar.
 
@@ -42,3 +46,16 @@ Command-K SHALL offer Settings by that name with what its first page holds, and 
 #### Scenario: An old habit
 - **WHEN** the person types "automation cleanup"
 - **THEN** Command-K still offers "Settings"
+
+## MODIFIED Requirements
+
+### Requirement: Unified Extensible Background Automation Service and Settings
+The app SHALL keep one set of choices for tidying (`GET/PATCH /api/automation/settings`, `POST /api/automation/run`): one plan with its model and effort, one schedule, and one switch for each thing that tidying does (`reconcile_cards`, `reconcile_comms`, `triage_degraded_health`, `summarize_comms`). Settings SHALL show them under "General", in the words of setup.
+
+#### Scenario: Duplicate heartbeat asks and merged PR asks reconcile automatically
+- **WHEN** `reconcile_cards` runs against a thread containing superseded duplicate heartbeat asks, refreshed identical sign-in links, or a review/merge ask for a PR whose snapshot state is `MERGED` or `CLOSED`
+- **THEN** duplicate and terminal-PR asks close cleanly with audit reasons while distinct open asks, distinct accounts, and `OPEN` PRs remain open
+
+#### Scenario: Degraded connector requiring re-authentication files a deduplicated Needs You card
+- **WHEN** `triage_degraded_health` inspects a degraded or broken connector or signed-out subscription whose diagnostics indicate an authentication failure rather than a transient HTTP 429 rate limit
+- **THEN** it files one deduplicated Urgent card under `Needs you` and auto-resolves that card once the connector or subscription recovers to `ok`
