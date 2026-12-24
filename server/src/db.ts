@@ -1613,10 +1613,10 @@ export class Store {
         : undefined;
       const restored = (before?.status === 'hidden' && before.note !== 'suppressed_by_rule') ||
         (before?.status === 'snoozed' && !(Date.parse(before.snoozedUntil ?? '') <= nowMs)) ? before : undefined;
-      // A later run that fails in the same words as an open card is news too, as it is over the link.
-      const { runId } = input.metadata;
-      const isFailedAnew = existing.status === 'open' && input.status === 'open' && input.kind === 'failed_run' &&
-        input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs && (!runId || runId !== existing.metadata.runId);
+      // A later run that fails in the same words as an open card is news too, as it is over the link. Only such a
+      // report names its run. An earlier version can have put it on the card with the time of the one before.
+      const isFailedAnew = existing.status === 'open' && input.status === 'open' && input.metadata.runId !== existing.metadata.runId &&
+        input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs;
       const isFreshT3AskEpisode = link ? link.askedAgain : isFailedAnew || (
         !input.metadata.t3RuntimeRequest &&
         input.status === 'open' &&

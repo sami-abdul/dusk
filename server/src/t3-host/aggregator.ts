@@ -250,10 +250,9 @@ const standing = (wrong: readonly Failure[]) => wrong.filter(({ stands }) => sta
  * that is the last thing that went wrong with the run itself. A step of it can go wrong too, such as a question
  * whose answer got lost, and the run goes on.
  */
-function noteWhy(state: Thread, { id, status, rootNodeId }: Run) {
+function noteWhy(state: Thread, { id, rootNodeId }: Run) {
   if (state.row.latestRunId !== id) return;
-  const own = state.wrong.findLast(({ runId, nodeId }) => runId === id && (!nodeId || nodeId === rootNodeId));
-  state.why = (status === 'failed' && own) || null;
+  state.why = state.wrong.findLast(({ runId, nodeId }) => runId === id && (!nodeId || nodeId === rootNodeId)) ?? null;
 }
 
 /**

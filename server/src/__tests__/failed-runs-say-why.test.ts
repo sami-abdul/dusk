@@ -335,6 +335,8 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
   afterEach(() => { Object.assign(READER_BOUNDS, usual); });
   const reports = (number: number, minute: number, runId = `run:build:${number}`): Said =>
     ({ ...said(`build-end-${number}`, 'assistant', FAILED('Free some space on the disk'), minute), runId });
+  /** Another agent has it go on, so nobody has dealt with what it said before. */
+  const goOn = (minute: number) => ({ ...said(`build-go-${minute}`, 'user', 'Try again.', minute), createdBy: 'agent' });
   /** This computer: what T3 says over the link, and what the history reader finds. */
   async function here(row: Listed, messages: Said[]) {
     const [t3, history, dbPath] = [await anotherMachine(), ownHistory(), database()];
@@ -378,8 +380,6 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
     const { id } = await cardOf(d);
     const now = async () => { await read(); const card = await cardOf(d); return [card.id, card.status, card.askMessageId, card.askCreatedAt, d.alerts.length]; };
     expect(await now()).toEqual([id, 'open', 'build-end-1', at(1), 1]);
-    // Another agent has it go on, so nobody has dealt with the first failure.
-    const goOn = (minute: number) => ({ ...said(`build-go-${minute}`, 'user', 'Try again.', minute), createdBy: 'agent' });
     const messages = [TASK, reports(1, 1), goOn(3), reports(2, 4)];
     history.hold(failed(DISK, { updatedAt: at(4) }), messages);
     expect(await now()).toEqual([id, 'open', 'build-end-2', at(4), 2]);
@@ -389,19 +389,66 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
     // T3 takes the thread back to its first failure.
     history.hold(failed(DISK, { updatedAt: at(5) }), [TASK, reports(1, 1)]);
     expect(await now()).toEqual([id, 'open', 'build-end-1', at(4), 2]);
-    // Another run fails, and its report names no run, as with an older T3.
-    messages.push(goOn(6), { ...reports(4, 7), runId: undefined });
+    messages.push(goOn(6), reports(4, 7));
     history.hold(failed(DISK, { updatedAt: at(7) }), messages);
     expect(await now()).toEqual([id, 'open', 'build-end-4', at(7), 3]);
-    await d.call('POST', `/cards/${id}/status`, { status: 'snoozed', snoozedUntil: new Date(Date.now() + 86_400_000).toISOString() });
+    // The person puts it off while Dusk reads of the next failure.
+    const file = d.store.upsertCard.bind(d.store);
+    vi.spyOn(d.store, 'upsertCard').mockImplementationOnce((card) => {
+      d.store.updateCardStatus(id, 'snoozed', { snoozedUntil: new Date(Date.now() + 86_400_000).toISOString() });
+      return file(card);
+    });
     messages.push(goOn(8), reports(5, 9));
     history.hold(failed(DISK, { updatedAt: at(9) }), messages);
-    expect(await now()).toEqual([id, 'snoozed', 'build-end-4', at(7), 3]);
+    expect(await now()).toEqual([id, 'snoozed', 'build-end-5', at(7), 3]);
     // Done was for all that had failed by then.
     await d.call('POST', `/cards/${id}/status`, { status: 'done' });
     messages.push(goOn(10), reports(6, 11));
     history.hold(failed(DISK, { updatedAt: at(11) }), messages);
-    expect(await now()).toEqual([id, 'done', 'build-end-4', at(7), 3]);
+    expect(await now()).toEqual([id, 'done', 'build-end-5', at(7), 3]);
+  });
+
+  it('has no alert after an update for a later failure that it tells of already', async () => {
+    const { history, d, read } = await here(failed(DISK), [TASK, reports(1, 1)]);
+    // The version before gave the later one the time of the first.
+    d.store.db.exec("UPDATE cards SET ask_message_id = 'build-end-2', metadata_json = json_remove(metadata_json, '$.runId')");
+    history.hold(failed(DISK, { updatedAt: at(4) }), [TASK, reports(1, 1), goOn(3), reports(2, 4)]);
+    await read();
+    expect(await cardOf(d)).toMatchObject({ status: 'open', askMessageId: 'build-end-2', askCreatedAt: at(1), metadata: { runId: 'run:build:2' } });
+    expect(d.alerts).toHaveLength(1);
+  });
+
+  it.each([
+    ['the link', false],
+    ['the history reader', true],
+  ])('stays as the person opened it against a rule, when %s finds that a later run failed in the same words', async (_who, hasReader) => {
+    const first = [failed(DISK), [TASK, reports(1, 1)]] as const;
+    const second = [failed(DISK, { latestRunId: 'run:build:2', latestRunStartedAt: at(3), latestRunCompletedAt: at(4), updatedAt: at(4), latestVisibleMessage: reports(2, 4) }), [TASK, reports(1, 1), goOn(3), reports(2, 4)]] as const;
+    const t3 = await anotherMachine();
+    t3.hold(first[0], [...first[1]]);
+    const { d, next } = hasReader
+      ? await here(first[0], [...first[1]]).then(({ d, history, read }) => ({ d, next: () => { history.hold(second[0], [...second[1]]); return read(); } }))
+      : { d: await dusk(t3), next: async () => { t3.hold(second[0], [...second[1]]); t3.drop(); } };
+    await opens(d, 'Free some space on the disk');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    const { id } = await cardOf(d);
+    await d.call('POST', '/rules', { ruleType: 'suppress', matchField: 'keyword', matchValue: 'space' });
+    expect((await cardOf(d)).status).toBe('hidden');
+    await d.call('POST', `/cards/${encodeURIComponent(id)}/status`, { status: 'open' });
+    await next();
+    await vi.waitFor(async () => expect((await cardOf(d)).askMessageId).toBe('build-end-2'), { timeout: 5000 });
+    expect(await cardOf(d)).toMatchObject({ id, status: 'open', askCreatedAt: at(1) });
+    expect(d.alerts).toHaveLength(1);
+  });
+
+  it('waits since its first time, with one alert, when it is a question that the agent asks again', async () => {
+    const asks = (number: number, minute: number): Said =>
+      ({ ...said(`build-ask-${number}`, 'assistant', NEEDS('Choose the header'), minute), runId: `run:build:${number}` });
+    const { history, d, read } = await here(listed('build', TITLE), [TASK, asks(1, 1)]);
+    history.hold(listed('build', TITLE, { updatedAt: at(3) }), [TASK, asks(1, 1), goOn(2), asks(2, 3)]);
+    await read();
+    expect(await cardOf(d)).toMatchObject({ status: 'open', askMessageId: 'build-ask-2', askCreatedAt: at(1) });
+    expect(d.alerts).toHaveLength(1);
   });
 
   it.each([

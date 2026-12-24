@@ -207,13 +207,14 @@ export class LinkedCards {
       if (left > 0) return left;
     }
     const words = this.words(ask, threadId, card);
+    const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
     // T3 waits once more on a question that was answered.
     let askedAgain = ask.kind === 'request' && card?.status === 'done' && wasAnswered(card);
     if (!card) {
       card = this.store.getCardByFingerprint(words.fingerprint);
       // The clocks of two machines are never compared: what counts is when this inbox first saw the ask.
       askedAgain = card?.status === 'done' && (closedByThread(card) !== null || !(time(ask.createdAt) <= time(card.resolvedAt)));
-      const anew = card?.status === 'open' && this.failedAnew(ask, card);
+      const anew = card?.status === 'open' && status === 'open' && this.failedAnew(ask, card);
       // Another run's failure is not tied to the reader's card: it is news once the link takes that card over.
       if (readers && card && !linkedSource(card) && !askedAgain) return this.done(ask, anew ? null : card.id);
       askedAgain ||= anew;
@@ -225,7 +226,6 @@ export class LinkedCards {
     else if (card && !askedAgain && (card.status === 'done' || card.status === 'hidden') && card.body === words.body &&
       linkedSource(card)?.textHash === linkedSource(words)?.textHash && linkedSource(card)?.askId === ask.askId) return this.done(ask, card.id);
 
-    const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
     const alerted = card && !askedAgain && this.store.hasPushBeenSent(pushKey(card));
     const filed = this.store.upsertCard({
       ...words, priority, score, status, appliedRuleIds, resolutionNote: status === 'hidden' ? 'suppressed_by_rule' : null,
