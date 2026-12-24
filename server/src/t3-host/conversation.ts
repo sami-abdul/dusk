@@ -117,7 +117,8 @@ export class Conversation {
   /** The newest messages, or the ones before a place. It is fewer than `limit` only at the beginning of the thread, or with `more`. */
   page(limit: number, before?: Place): Promise<ConversationPage> {
     return this.next(async (asked) => {
-      if (!before || this.cursor === undefined) await this.readNewest(asked);
+      // Further back only the parts tell more. T3 lists a long run in full each time, however little is asked for.
+      if (!before || !this.lines.length) await this.readNewest(asked);
       const there = () => {
         const [first] = this.lines;
         const known = [

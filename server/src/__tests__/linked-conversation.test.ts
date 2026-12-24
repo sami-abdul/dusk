@@ -320,6 +320,18 @@ describe('The conversation of a thread on another machine', () => {
     expect(performance.now() - from).toBeGreaterThanOrEqual(400);
   });
 
+  it('looks once for all pages of a long run that works', async () => {
+    const t3 = await anotherMachine();
+    const { messages, runs } = hold(t3, 'launch', 3, 19);
+    Object.assign(runs[2], { status: 'running', completedAt: null });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+
+    const { messages: shown } = await readBack(d, '@studio/launch');
+    expect(texts(shown)).toEqual(texts(messages));
+    expect(t3.state.talk).toEqual(['newest', 'bounded']);
+  });
+
   it('goes on when T3 did not give a part, or has forgotten the place it named', async () => {
     const t3 = await anotherMachine();
     const { messages, runs } = hold(t3, 'launch', 12);
@@ -405,8 +417,11 @@ describe('The conversation of a thread on another machine', () => {
     const d = await dusk(t3, undefined, { excludeThreadTitlePatterns: ['^Secret'] });
     await d.shows('Launch the site');
 
+    const { messages: [, last] } = await read(d, '@studio/launch');
     for (const name of ['@studio/errand', '@studio/private', '@studio/removed']) {
-      expect(await read(d, name)).toMatchObject({ status: 403, error: 'Thread unavailable.', messages: [] });
+      for (const before of [last, undefined]) {
+        expect(await read(d, name, before)).toMatchObject({ status: 403, error: 'Thread unavailable.', messages: [] });
+      }
       expect((await d.call('GET', `/threads/${encodeURIComponent(name)}/messages/u1`)).status).toBe(403);
     }
     expect(await read(d, '@elsewhere/launch')).toMatchObject({ status: 404, error: 'This machine is not connected.' });
