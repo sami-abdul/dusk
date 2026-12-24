@@ -10,6 +10,28 @@ type WorkstreamsListener = (event: WorkstreamsUpdatedEvent) => void;
 const timelineListeners = new Set<TimelineListener>();
 const snapshotListeners = new Set<SnapshotListener>();
 const workstreamsListeners = new Set<WorkstreamsListener>();
+const foundListeners = new Set<() => void>();
+
+/**
+ * Calls the listener when the list of found workstreams changed, or how far the finding is. It also calls
+ * each time the stream opens, since a change that came before that reached nobody.
+ */
+export function subscribeWorkstreamsFound(listener: () => void): () => void {
+  foundListeners.add(listener);
+  return () => {
+    foundListeners.delete(listener);
+  };
+}
+
+export function notifyWorkstreamsFound(): void {
+  for (const listener of foundListeners) {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
 
 export function subscribeWorkstreamsUpdated(listener: WorkstreamsListener): () => void {
   workstreamsListeners.add(listener);
@@ -235,6 +257,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       if (!active || es !== source) return;
       fillingSince = Date.now();
       armWatchdog();
+      notifyWorkstreamsFound();
     };
 
     source.addEventListener('heartbeat', () => {
@@ -279,6 +302,12 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       if (!active || es !== source) return;
       recordLiveActivity();
       opts.onWorkstreamsUpdatedData?.((ev as MessageEvent).data);
+    });
+
+    source.addEventListener('workstreams_found', () => {
+      if (!active || es !== source) return;
+      recordLiveActivity();
+      notifyWorkstreamsFound();
     });
 
     source.addEventListener('catalog', (ev) => {

@@ -91,6 +91,6 @@ describe('nothing from one T3 profile is used under another', () => {
       models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' } };
     const auto = new AutomationService(store, config(), () => ({}) as never, { candidates: async () => ({ candidates: [candidate], notes: [] }) } as never);
     await auto.choosePlan();
-    expect(store.getCardById(PICK_CARD_ID)?.metadata).toMatchObject({ checkId: 'pick-tidying-plan', settingsTarget: 'tidying-plan' });
+    expect(store.getCardById(PICK_CARD_ID)?.metadata).toMatchObject({ checkId: 'pick-tidying-plan', alert: { fix: { to: 'tidying-plan' } } });
   });
 });

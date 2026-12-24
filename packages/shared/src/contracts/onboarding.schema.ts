@@ -40,6 +40,7 @@ export const tidyingFaultSchema = z.object({
       note: z.string().nullable(),
       resetsAt: z.string().nullable().optional(),
       someLess: z.boolean().optional(),
+      oneModel: z.boolean().optional(),
     }),
   }).nullable(),
   covered: z.boolean(),
@@ -65,11 +66,6 @@ export const onboardingPreferencesRecordSchema = z.object({
     urgentFailures: z.boolean(),
     routineAgentTurnsMuted: z.boolean(),
   }),
-  workspaceOverrides: z.array(z.object({
-    clusterId: z.string(),
-    label: z.string().optional(),
-    mergeInto: z.string().optional(),
-  })),
 }) satisfies z.ZodType<OnboardingPreferences>;
 
 export const onboardingStateSchema = z.object({

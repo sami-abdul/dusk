@@ -6,6 +6,7 @@ import {
   composerChoices,
   countChannels,
   countTabs,
+  findAgain,
   firstShown,
   itemsToArchive,
   listPeople,
@@ -265,6 +266,14 @@ describe('the conversations of a person', () => {
   });
 });
 
+it('knows someone again by their ID, before a conversation that is with somebody else by now', () => {
+  const mail = chat({ id: 'mail', contact: 'Dana Reyes', channel: 'Outlook', lines: [[DAY, 'them', 'Hello']] });
+  const talk = chat({ id: 'talk', contact: 'Dana Reyes', lines: [[HOUR, 'them', 'Does Thursday work?']] });
+  const before = only(directoryOf([mail, talk]).people);
+  const { everyone } = directoryOf([mail, { ...talk, contact: 'Front desk' }]);
+  expect([everyone.map(({ name }) => name), findAgain(everyone, before)?.name]).toEqual([['Front desk', 'Dana Reyes'], 'Dana Reyes']);
+});
+
 describe('a draft that closed while the operator was in the middle of it', () => {
   const asked = chat({ id: 'asked', contact: 'Dana Reyes', lines: [[HOUR, 'them', 'Does Thursday work?']] });
   const answered = chat({ id: 'asked', contact: 'Dana Reyes', lines: [[HOUR, 'them', 'Does Thursday work?'], [30, 'me', 'It does.']] });
@@ -307,6 +316,18 @@ describe('a draft that closed while the operator was in the middle of it', () =>
     // One that was sent took nobody's place, and neither did one of another context or for somebody else
     for (const stranger of [{ ...next, state: 'approved' as const }, { ...next, workspace: 'northwind' }, { ...next, contact: 'Tom' }]) {
       expect(drafts(stranger).map(([id]) => id).sort()).toEqual(['person_mine', 'person_next']);
+    }
+  });
+
+  it('never leaves two people with one ID', () => {
+    // The chat it stood in turned out to belong to somebody else, who keeps the ID that this made
+    const before = only(directoryOf([asked, copied]).people);
+    const now = directoryOf([{ ...asked, contact: 'Front desk' }, newer]);
+    const directory = withHeldDrafts(now, [{ item: copied, person: before, unheard: false }], 'all');
+    for (const list of [directory.people, directory.everyone]) {
+      expect(list.map(({ name, id, conversations }) => [name, id, conversations.map(({ itemId }) => itemId)]).sort()).toEqual([
+        ['Dana Reyes', 'person_newer', ['newer', 'copied']], ['Front desk', before.id, ['asked']],
+      ]);
     }
   });
 

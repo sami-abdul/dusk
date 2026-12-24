@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Browser check for setup step 4: Enter agrees to the picked plan only while the sentence on what
+// Browser check for the tidying step of setup: Enter agrees to the picked plan only while the sentence on what
 // tidying sends and the button that names the plan are fully on screen, and have been for a moment.
 // Otherwise the first Enter brings them into view and focuses the button, and the next one agrees.
 // With nothing picked, Enter does nothing. Runs on a throwaway synthetic app with two fake plans and
@@ -7,6 +7,9 @@
 // Usage: node scripts/check-plan-enter.mjs (after pnpm build).
 import assert from 'node:assert/strict';
 import { bootSyntheticApp, connectPlans, openBrowser, sleep } from './lib/synthetic-app.mjs';
+
+/** The tidying step's place in setup. */
+const TIDYING = 3;
 
 const WIDE = { name: '1280x860', width: 1280, height: 860, scale: 1 };
 const SHORT = { name: '700x320', width: 700, height: 320, scale: 1 };
@@ -124,7 +127,7 @@ async function open(n, vp, selector) {
   await cdp.waitFor(`Boolean(document.querySelector('${selector}'))`, `${selector} on screen`, 20000);
 }
 
-/** Setup on step 4 with a plan picked and seen, scrolled to the top with nothing focused. */
+/** Setup on the tidying step with a plan picked and seen, scrolled to the top with nothing focused. */
 async function arrive(n, vp, label, wait = 700) {
   await open(n, vp, '[data-onb-tidying]');
   await cdp.waitFor(`document.querySelectorAll('[data-plan]').length === ${n}`, `${label}: ${n} plans listed`, 20000);
@@ -149,15 +152,15 @@ try {
       await sleep(700);
       let after = await state();
       if (shown) {
-        assert.equal(after.step, 5, `${label}: Enter agrees when the sentence and the button are already on screen`);
+        assert.equal(after.step, TIDYING + 1, `${label}: Enter agrees when the sentence and the button are already on screen`);
         checks += 1;
       } else {
-        assert.equal(after.step, 4, `${label}: Enter does not agree while they are off screen`);
+        assert.equal(after.step, TIDYING, `${label}: Enter does not agree while they are off screen`);
         assert.ok(after.sentence && after.button, `${label}: Enter brings the sentence and the button fully on screen`);
         assert.ok(after.focused, `${label}: Enter puts focus on the button`);
         await pressEnter();
         await sleep(700);
-        assert.equal((await state()).step, 5, `${label}: the next Enter agrees`);
+        assert.equal((await state()).step, TIDYING + 1, `${label}: the next Enter agrees`);
         checks += 4;
         revealed.push(label);
       }
@@ -167,7 +170,7 @@ try {
       await holdEnter();
       await sleep(300);
       after = await state();
-      assert.equal(after.step, shown ? 5 : 4, `${label}: holding Enter moves ${shown ? 'one step' : 'nowhere, it only reveals'}`);
+      assert.equal(after.step, shown ? TIDYING + 1 : TIDYING, `${label}: holding Enter moves ${shown ? 'one step' : 'nowhere, it only reveals'}`);
       checks += 1;
 
       // Two presses 55 ms apart: with the foot off screen, the second falls inside the wait after the reveal.
@@ -176,31 +179,31 @@ try {
       await sleep(300);
       after = await state();
       if (shown) {
-        assert.equal(after.step, 6, `${label}: two quick presses with the plan already seen move exactly two steps`);
+        assert.equal(after.step, TIDYING + 2, `${label}: two quick presses with the plan already seen move exactly two steps`);
       } else {
-        assert.equal(after.step, 4, `${label}: a second press 55 ms after the reveal does not agree`);
+        assert.equal(after.step, TIDYING, `${label}: a second press 55 ms after the reveal does not agree`);
       }
       checks += 1;
       console.log(`ok  ${label}: ${shown ? 'on screen' : 'off screen'}; single, held and double presses behave`);
     }
   }
 
-  // Leaving the import screen in a hurry never answers for the plan: a held key, two quick presses and
-  // a double-click on Import all stop on step 4 with nothing picked.
+  // Leaving the screen before it in a hurry never answers for the plan: a held key, two quick presses and
+  // a double-click on its button all stop on the tidying step with nothing picked.
   for (const [name, act] of [
-    ['Enter held on the import screen', holdEnter],
-    ['two quick presses on the import screen', doublePress],
-    ['a double-click on Import', () => mouse('[data-onb-continue]', 2)],
+    ['Enter held on the connect screen', holdEnter],
+    ['two quick presses on the connect screen', doublePress],
+    ['a double-click on its button', () => mouse('[data-onb-continue]', 2)],
   ]) {
-    await open(2, WIDE, '[data-onb-import]');
-    await cdp.waitFor(`Boolean(document.querySelector('[data-onb-cluster]'))`, 'the scan arrived', 20000);
-    await sleep(700);
+    await open(2, WIDE, '[data-onb-map]');
+    // The plans are read on this screen already, so they are listed as soon as the tidying step opens.
+    await sleep(2000);
     await act();
     await sleep(900);
-    assert.equal((await state()).step, 4, `${name} stops on the tidying step`);
+    assert.equal((await state()).step, TIDYING, `${name} stops on the tidying step`);
     await pressEnter();
     await sleep(700);
-    assert.equal((await state()).step, 4, `${name}: Enter with nothing picked stays`);
+    assert.equal((await state()).step, TIDYING, `${name}: Enter with nothing picked stays`);
     checks += 2;
     console.log(`ok  ${name}`);
   }
@@ -218,11 +221,11 @@ try {
       return true;
     })()`);
     await sleep(300);
-    assert.equal((await state()).step, 4, `${label} does not agree`);
+    assert.equal((await state()).step, TIDYING, `${label} does not agree`);
     await sleep(1000);
     await pressEnter();
     await sleep(700);
-    assert.equal((await state()).step, 5, `${label}: a normal press a second later agrees`);
+    assert.equal((await state()).step, TIDYING + 1, `${label}: a normal press a second later agrees`);
     checks += 2;
     console.log(`ok  ${label}`);
   }
@@ -237,7 +240,7 @@ try {
     await sleep(1000);
     await pressEnter();
     await sleep(700);
-    assert.equal((await state()).step, 5, `${label} agrees to it`);
+    assert.equal((await state()).step, TIDYING + 1, `${label} agrees to it`);
     checks += 2;
     console.log(`ok  ${label}`);
   }
