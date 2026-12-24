@@ -28,7 +28,7 @@ Priority reads from a four-bar signal meter together with colour, never from col
 | Low | 1 | `#8A91A3` | `#7B8190` |
 | Done, healthy | none | `#2E8540` | `#6DCB84` |
 
-- An urgent row also carries a faint tint wash (`--u-urgent-wash`). One with a deadline stands under "Due" and has an `Urgent` badge as well. Under "Urgent" the heading says it.
+- An urgent row also carries a faint tint wash (`--u-urgent-wash`) and an `Urgent` badge.
 - Each level has a fill (`--u-*`), a text colour that passes on its own soft fill (`--u-*-ink`), a soft fill (`--u-*-soft`) and an edge (`--u-*-edge`).
 - `web/src/lib/__tests__/contrast.test.ts` holds every text and pill pair to WCAG AA, 4.5:1, in both themes. Add the pair there when adding a colour.
 
@@ -50,6 +50,7 @@ Use an installed component before writing a control by hand.
 
 ## The card list
 
+- Open cards stand under day headings on the person's own clock (`packages/shared/src/when-needed.ts`): `Overdue`, `Today`, `Tomorrow`, each later day in the first two weeks (`Tue 29 Dec`), each month from the third week on (`January`), and `No date` last for offers and for reviews that no agent waits for. Today also holds what waits right now without a date. The Needs you counter counts Overdue and Today only. When nothing is left for today, one calm line above the first heading says when the next ask comes. An open question without a day counts as Today, also on a card whose other questions are for later. Midnight advances the list on its own (`useDayClock`). No row moves under a hand: the list keeps its order while a pointer, a finger or the keyboard is at work in it, and goes on once that left or did not move for two minutes (`useSteadyClock`).
 - Headings and rows are one list. Whatever leaves fades at once and gives up its place, and all that stood below moves up together. Another tab, group or filter shows its list without motion.
 - The plate alone marks the open row, and it glides from row to row. Every headline has the same weight, so opening a card never changes the height of its row.
 - The list keeps its place. When the open card leaves, the next one below opens. The list scrolls only when the open row is out of sight.
@@ -57,9 +58,11 @@ Use an installed component before writing a control by hand.
 
 ## Card canvas
 
-- A card is three stacked rows that never overlap: a 48px header with the action group, the conversation, and a docked decision list above the reply field.
+- A card is three stacked rows that never overlap: a 48px header with the action group, the conversation, and the questions docked above the reply field.
 - The ask is always open, at full column width, with a soft urgency border. A card opens scrolled to its ask, with the message before it in view.
-- The reply field is always on screen and never takes focus by itself.
+- The reply field never takes focus by itself, and is always on screen where an agent reads what is typed, or where one starts with it. A card without an agent has no questions, and a button to the place it came from. Somebody's message, an alert and a sign-in without an agent have no reply field.
+- What a card is called and what it offers comes from `cardFace` in `web/src/lib/card-kinds.ts`, never from a condition in one part of the page.
+- A glass button sends at one press, so it stands only where the person can see all that goes out: "Approve default" under the only open question, "Approve all defaults" over several. The row then says "On its way" until T3 has the answer, and a button whose message stopped says so. Every other choice waits for Send, and the words that go out stand beside it.
 - When the thread asks something newer while its older card is open, a strip under the header says what, and leads there. The words a person reads stay where they are on the screen.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
@@ -77,9 +80,9 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 
 - An open card lies over the whole app, bars included, and the list stays where it was under it. The layer is as tall as the visible part of the page (`useVisualViewport`), so a keyboard never covers the reply field, and the line above the field stays in view.
 - The head is one row: back, the title on up to two lines, Done in words, and More. More opens a sheet from below (`PhoneSheet`) with every other action.
-- The decisions, the bar of a draft and a tool suggestion stand in the conversation, after the question. The dock holds the reply field, and above it the row that sends once an answer is chosen.
-- While an answer is still needed below the visible part, a label names it, such as "4 decisions", and leads there.
-- Every target in the head, the sheets and the decisions is at least 44px high.
+- The questions, the bar of a draft and a tool suggestion stand in the conversation, after the question. The dock holds the reply field, and above it the row that sends once an answer is chosen.
+- While an answer is still needed below the visible part, a label names it, such as "4 questions", and leads there.
+- Every target in the head, the sheets and the questions is at least 44px high.
 
 ## When Dusk does not answer
 

@@ -14,9 +14,9 @@ export const isMessageCard = ({ kind, metadata }: Card): boolean => kind === 'li
 /** Whether words are the answer of a card. A sign-in and a draft for somebody else have a confirmation of their own. */
 export const isAnsweredInWords = ({ kind }: Pick<Card, 'kind'>): boolean => kind !== 'auth_grant' && kind !== 'outbound_draft';
 
-/** Whether an agent takes words for this card, although no thread waits for them. One that proposes an answer is answered itself. */
-export const takesRequest = (card: Card & Pick<InboxCard, 'source' | 'threadId' | 'items'>): boolean =>
-  !card.threadId && !isHostAlert(card) && !isMessageCard(card) && isAnsweredInWords(card) && !card.items.some(({ hasDefault }) => hasDefault);
+/** Whether words on this card start an agent, because no thread waits for them. */
+export const takesRequest = (card: Card & Pick<InboxCard, 'source' | 'threadId'>): boolean =>
+  !card.threadId && !isHostAlert(card) && !isMessageCard(card) && isAnsweredInWords(card);
 
 /** What an agent gets with the person's words begins like this, below a line. */
 const WITH_WORDS = 'The words above the line ';

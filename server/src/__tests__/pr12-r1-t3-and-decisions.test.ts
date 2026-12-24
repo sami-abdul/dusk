@@ -214,7 +214,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
       expect(approveRes).toMatchObject({
         ok: false,
         status: 400,
-        error: expect.stringMatching(/explicit answer.*override.*defer/i),
+        error: expect.stringMatching(/needs an answer in words/),
       });
 
       const overrideRes = validateAndComposeDecisions(
@@ -317,7 +317,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
         ]),
       });
 
-      // Bare Approve on item 2 must return 400 with Override/Defer guidance
+      // Bare Approve on item 2 must return 400 and name the two ways on
       const bad = await app.inject({
         method: 'POST',
         url: `/api/cards/${card.id}/decide`,
@@ -330,9 +330,9 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
         },
       });
       expect(bad.statusCode).toBe(400);
-      expect(bad.json().error).toMatch(/Item 2.*explicit answer.*Override.*Defer/i);
+      expect(bad.json().error).toBe('Question 2 needs an answer in words. Write one, or say Not now to leave it open.');
 
-      // Approve item 1 + Defer item 2 -> 200, kept open
+      // Approve item 1 + Not now on item 2 -> 200, kept open
       const partial = await app.inject({
         method: 'POST',
         url: `/api/cards/${card.id}/decide`,
@@ -347,7 +347,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
       expect(partial.statusCode).toBe(200);
       expect(partial.json().allResolved).toBe(false);
 
-      // Override item 2 -> 200, resolved
+      // An answer to item 2 -> 200, resolved
       const finalRes = await app.inject({
         method: 'POST',
         url: `/api/cards/${card.id}/decide`,
@@ -666,7 +666,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
           await h.syncEngine.syncNow(false);
         }
         const copperCard = h.store.listCards('open').find((c) => c.askMessageId === 'dko__Copper');
-        const keepOpenText = '[Re: May I deploy Copper?]\n\nDefer for now. Do not act on this yet.';
+        const keepOpenText = '[Re: May I deploy Copper?]\n\nNot now. Do not act on this yet.';
         h.store.recordDispatchedReply(
           'done-after-keep-open',
           copperCard?.id ?? 'card-dko-copper',

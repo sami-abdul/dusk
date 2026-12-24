@@ -28,7 +28,7 @@ const linkTo = ({ cardId, title }: Outgoing) => ({ cardId, cardTitle: title });
 function leftOn(card: InboxCard | undefined): string | undefined {
   if (card?.status !== 'open') return undefined;
   const left = getRemainingDecisionItems(askedOn(card)).length;
-  if (left > 0) return `${left} ${left === 1 ? 'item is' : 'items are'} still open on this card.`;
+  if (left > 0) return `${left} ${left === 1 ? 'question is' : 'questions are'} still open on this card.`;
   // With an agent on it, a card stays until its tasks are done, and shows how that one stands.
   return card.request ? undefined : 'This card stays open.';
 }

@@ -317,11 +317,16 @@ describe('The card of an agent', () => {
       threadFilter={null} onClearThreadFilter={none} cards={[card]} sections={null} activeCardId={null} nowMs={Date.parse(at(30))} workspaceLabelFor={null} selectMode={false} selectedIds={new Set()}
       selectedCount={0} batchBusy={false} onToggleSelectMode={none} onToggleSelected={none} onSelectAll={none} onBatch={none} onOpenCard={none} /></FluidProvider>);
     for (const [card, says] of [[cardAtWork(), 'An agent works on it'], [cardAtWork({ state: 'asks', ask: ownAsk() }), 'The agent asks you'],
-      [cardAtWork({ state: 'answered' }), 'The agent answered'], [cardAtWork({ state: 'failed' }), 'The agent stopped with an error'], [cardAtWork({ state: 'away' }), 'Laptop is away']] as const) {
+      [cardAtWork({ state: 'answered' }), 'The agent answered'], [cardAtWork({ state: 'failed' }), 'The agent stopped with an error']] as const) {
       expect(words(list(card))).toContain(says);
       expect(words(markup(card))).toContain(`${says} · `);
     }
     expect(list(dueCard())).not.toContain('data-queue-agent');
+    // Nobody knows how it stands while its machine is away. The card and the list say that as they do of any machine.
+    const away = cardAtWork({ state: 'away' }, { environmentId: 'laptop', environmentName: 'Laptop', stale: true } as object);
+    expect(list(away)).not.toContain('data-queue-agent');
+    expect(words(list(away))).toContain('Laptop is out of reach');
+    expect(words(markup(away))).toContain('Laptop cannot be reached right now.');
     // A closed card is dealt with, whatever became of its agent.
     expect(list(cardAtWork({ state: 'failed' }, { status: 'done' }))).not.toContain('data-queue-agent');
   });
@@ -340,7 +345,7 @@ describe('A card with somebody\'s message', () => {
     const page = await open(messageCard(), { onOpenComms });
     const html = page.markup();
     expect(html).not.toMatch(/<textarea|data-prompt-composer|data-agent-start/);
-    expect(words(html)).toContain('Your answer goes to Dana Reyes in Slack. Answer in Comms');
+    expect(words(html)).toContain('Your answer goes to Dana Reyes in Slack. Reply in Comms');
     const bar = byType(page.view(), AnswerInComms) as unknown as ComponentProps<typeof AnswerInComms>;
     await call((byAttr(AnswerInComms(bar), 'onClick') as { onClick: () => void }).onClick);
     expect(onOpenComms).toHaveBeenCalledWith('slack:1');

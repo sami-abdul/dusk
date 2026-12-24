@@ -257,7 +257,7 @@ describe('a message from the Inbox', () => {
       await pass();
     }
     expect(page.toast.success.mock.calls.map(([, more]) => more?.description)).toEqual([
-      'This card stays open.', '1 item is still open on this card.', '2 items are still open on this card.',
+      'This card stays open.', '1 question is still open on this card.', '2 questions are still open on this card.',
     ]);
   });
 

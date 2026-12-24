@@ -50,6 +50,7 @@ import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useChosenInSight } from '@/hooks/useChosenInSight';
+import { useDayClock } from '@/hooks/useDayClock';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
@@ -897,11 +898,7 @@ export function App() {
   }, [snapshot]);
   const groupRow = useChosenInSight(groupTabs.find(({ value }) => value === workspaceFilter)?.value, groupTabs);
 
-  const [clockMs, setClockMs] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setClockMs(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const clockMs = useDayClock();
 
   const railBadges = useMemo(
     () => computeRailBadges(snapshot, workspaceFilter, clockMs),
@@ -1525,7 +1522,6 @@ export function App() {
                   <ShortcutsModal
                     open={shortcutsOpen}
                     card={view === 'inbox' ? snapshot.cards.find(({ id }) => id === selectedCardId) : null}
-                    trackers={snapshot.trackers}
                     onClose={() => setShortcutsOpen(false)}
                   />
                 </Suspense>

@@ -30,14 +30,15 @@ export function linkedCard(cards: readonly InboxCard[], id: string): InboxCard |
   });
 }
 
-const STATES: Record<Exclude<CardRequestState, 'away'>, { words: string; tone: Tone }> = {
+const STATES: Record<CardRequestState, { words: string; tone: Tone } | null> = {
   starting: { words: 'An agent starts', tone: 'neutral' },
   working: { words: 'An agent works on it', tone: 'neutral' },
   asks: { words: 'The agent asks you', tone: 'high' },
   answered: { words: 'The agent answered', tone: 'brand' },
   failed: { words: 'The agent stopped with an error', tone: 'urgent' },
+  // Nobody knows. The card and its row say of every machine that it is out of reach.
+  away: null,
 };
 
-/** How the agent of a card stands. */
-export const agentState = ({ state, machine }: CardRequest): { words: string; tone: Tone } =>
-  state === 'away' ? { words: `${machine} is away`, tone: 'neutral' } : STATES[state];
+/** How the agent of a card stands, as far as that is known. */
+export const agentState = ({ state }: CardRequest) => STATES[state];

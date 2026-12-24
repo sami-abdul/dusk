@@ -40,17 +40,24 @@ const snapshot = (patch: Partial<DashboardSnapshot> = {}): DashboardSnapshot => 
 });
 
 describe('queue order', () => {
-  it('puts the nearest deadline first, then urgent asks, then the oldest', () => {
+  it('groups open cards by day: overdue first, then today (dated then urgent and oldest), then future days and No date', () => {
     const cards = [
+      card({ id: 'no-date', kind: 'pr_review', askCreatedAt: at(-10) }),
       card({ id: 'new', askCreatedAt: at(-1) }),
       card({ id: 'old', askCreatedAt: at(-9) }),
       card({ id: 'urgent', priority: 'urgent' }),
-      card({ id: 'due-later', items: [item({ deadlineAt: at(20) })] }),
+      card({ id: 'due-tomorrow', items: [item({ deadlineAt: at(20) })] }),
+      card({ id: 'due-today', items: [item({ deadlineAt: at(3) })] }),
       card({ id: 'overdue', items: [item({ deadlineAt: at(-2) })] }),
     ];
-    const sorted = sortOpenCards(cards, NOW);
-    expect(sorted.map((c) => c.id)).toEqual(['overdue', 'due-later', 'urgent', 'old', 'new']);
-    expect(groupOpenCards(sorted, NOW).map((s) => [s.id, s.cards.length])).toEqual([['due', 2], ['urgent', 1], ['waiting', 2]]);
+    const sorted = sortOpenCards(cards, NOW, 'UTC');
+    expect(sorted.map((c) => c.id)).toEqual(['overdue', 'due-today', 'urgent', 'old', 'new', 'due-tomorrow', 'no-date']);
+    expect(groupOpenCards(sorted, NOW, 'UTC').map((s) => [s.id, s.label, s.cards.length])).toEqual([
+      ['overdue', 'Overdue', 1],
+      ['today', 'Today', 4],
+      ['tomorrow', 'Tomorrow', 1],
+      ['no_date', 'No date', 1],
+    ]);
   });
 
   it('does not change the list it is given', () => {
@@ -86,6 +93,15 @@ describe('queue order', () => {
     expect(level('connect-machine', { priority: 'low', dueAt: at(1) })).toBe('high');
   });
 
+  it('ranks the card of a tool as what its agent asks, when that is more pressing', () => {
+    const withAsk = (id: string, ask?: Partial<InboxCard>) =>
+      card({ id, kind: 'tracker_triage', items: [], dueAt: at(9), request: { words: 'Close them', state: 'asks', ask: ask && card(ask) } as InboxCard['request'] });
+    const [quiet, low, failed, urgent] = [withAsk('quiet'), withAsk('low', { priority: 'low' }), withAsk('failed', { kind: 'failed_run', items: [] }), withAsk('urgent', { priority: 'urgent', dueAt: at(9) })];
+    expect([quiet, low, failed, urgent].map((one) => getUrgencyLevel(one, NOW, 'UTC'))).toEqual(['normal', 'normal', 'high', 'urgent']);
+    expect(sortOpenCards([low, urgent], NOW, 'UTC').map(({ id }) => id)).toEqual(['urgent', 'low']);
+    expect([quiet, urgent].map((one) => computeRailBadges(snapshot({ cards: [one] }), 'all', NOW, 'UTC').inbox.tone)).toEqual(['amber', 'crimson']);
+  });
+
   it('counts answers again once the ask itself changes', () => {
     const reasked = card({
       askMessageId: 'ask-2', metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 0: {} } } },
@@ -106,19 +122,21 @@ describe('navigation badges', () => {
     expect(Object.values(badges).map((b) => b.count)).toEqual([0, 0, 0, 0]);
   });
 
-  it('counts open cards in the chosen workspace and colours them by urgency', () => {
+  it('counts only Overdue and Today open cards in the chosen workspace and colours them by urgency', () => {
     const data = snapshot({
       cards: [
         card({ id: '1', workspace: 'a', priority: 'urgent' }),
         card({ id: '2', workspace: 'b', items: [item({ deadlineAt: at(5) })] }),
         card({ id: '3', workspace: 'b', status: 'done' }),
+        card({ id: '4', workspace: 'b', items: [item({ deadlineAt: at(48) })] }),
+        card({ id: '5', workspace: 'a', kind: 'pr_review' }),
       ],
       workstreams: [stream({ workspace: 'a', status: 'failed' }), stream({ workspace: 'b', status: 'running' })],
     });
-    expect(computeRailBadges(data, 'all', NOW).inbox).toEqual({ count: 2, tone: 'crimson' });
-    expect(computeRailBadges(data, 'b', NOW).inbox).toEqual({ count: 1, tone: 'amber' });
-    expect(computeRailBadges(data, 'a', NOW).workstreams).toEqual({ count: 1, tone: 'crimson' });
-    expect(computeRailBadges(data, 'b', NOW).workstreams.count).toBe(0);
+    expect(computeRailBadges(data, 'all', NOW, 'UTC').inbox).toEqual({ count: 2, tone: 'crimson' });
+    expect(computeRailBadges(data, 'b', NOW, 'UTC').inbox).toEqual({ count: 1, tone: 'amber' });
+    expect(computeRailBadges(data, 'a', NOW, 'UTC').workstreams).toEqual({ count: 1, tone: 'crimson' });
+    expect(computeRailBadges(data, 'b', NOW, 'UTC').workstreams.count).toBe(0);
   });
 
   it('counts people who wait, not their conversations, and only in the chosen workspace', () => {

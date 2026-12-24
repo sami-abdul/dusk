@@ -37,7 +37,7 @@ export function newCardWords(cards: InboxCard[], groupOf: ReturnType<typeof grou
   const source = cardSource(card);
   const title = cardToastRef(card).cardTitle ?? source;
   // Where the thread names the card, its headline is only a state, such as "Run failed".
-  const from = [card.request ? agentState(card.request).words : title === source ? cardHeadline(card) : source, groupOf(card)];
+  const from = [(card.request && agentState(card.request)?.words) ?? (title === source ? cardHeadline(card) : source), groupOf(card)];
   return { title, from: from.filter((words) => words && words !== title).join(' · ') };
 }
 

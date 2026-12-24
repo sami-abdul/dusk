@@ -1,5 +1,6 @@
 import { isHostAlert } from '@dusk/shared/alerts';
 import { isAnsweredInWords, takesRequest } from '@dusk/shared/card-requests';
+import { priorityOf } from '@dusk/shared/sorting';
 import { isHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
 import type { StartedThread } from '../t3-host/aggregator.js';
@@ -222,7 +223,7 @@ export class CardRequests {
     const open = cards.filter(({ status }) => status === 'open');
     return {
       ...state, cards,
-      counts: { ...state.counts, needsYou: open.length, urgent: open.filter(({ priority }) => priority === 'urgent').length, buried: open.filter(({ buriedTurns }) => buriedTurns > 0).length },
+      counts: { ...state.counts, needsYou: open.length, urgent: open.filter((card) => priorityOf(card) === 'urgent').length, buried: open.filter(({ buriedTurns }) => buriedTurns > 0).length },
       contextVisibility: state.contextVisibility && {
         ...state.contextVisibility,
         contexts: state.contextVisibility.contexts.map((context) => ({
