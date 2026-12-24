@@ -20,6 +20,8 @@ Tables, code, pictures and small web pages that an agent sends look as they shou
 
 Dusk closes a card by itself once it no longer needs you, such as a question that a newer one in the same thread replaces, or a review whose pull request is merged. The clear cases close as soon as Dusk sees them. Tidying looks for the rest, with the plan you picked. It runs as often as you choose in **Settings**, and at once when you press **Tidy now** at the bottom of the sidebar, or the broom at the top of the page on a phone. Dusk then says how many cards it closed, and **Undo** brings them back.
 
+You can put a card off until a time you pick, and it comes back by itself then. Tasks that are due stay away until then too, also when that is days ahead.
+
 You can hide a card. The notice that follows offers to hide every later card of its thread too, or of its sender when it has no thread. A new priority for a card holds for later ones by itself. **Settings** lists these rules in plain words, and there you can switch one off, delete it or add one.
 
 ## Comms
