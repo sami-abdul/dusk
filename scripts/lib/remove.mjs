@@ -4,14 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { changedInArchive, copyFiles, followedFiles, isCheckout, MADE, onlyHere, PARTS, removeAllEmpty, removeEmpty, removeFiles } from './code.mjs';
 import { holdsInbox, isCopy, keepCopy, sizeOf, stamp } from './copies.mjs';
-import { megabytes, rightsProblem, roomProblem } from './make.mjs';
-import { packagesLeft } from './packages.mjs';
+import { megabytes, PNPM, rightsProblem, roomProblem, storesOutside } from './make.mjs';
 import { again, APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { howItRuns, keepRunning, LOG, logOf, MAC, otherCopy, quit, refuseServiceByHand, servicesOf } from './running.mjs';
 import { SETTINGS, settingsFolders } from './settings.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, inWords, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
-import { alone, currentVersion, folderOf, places } from './versions.mjs';
+import { alone, currentVersion, folderOf, places, readJson } from './versions.mjs';
 
 const HOME = os.homedir();
 /** What the server keeps in `data`. */
@@ -82,6 +81,28 @@ function theirsIn(root) {
 
 // ---- The command ----
 
+/** The size of folders, to go after their names, or nothing when some of it cannot be read. */
+function sizeInWords(...folders) {
+  try {
+    return `, ${megabytes(folders.reduce((sum, folder) => sum + sizeOf(folder), 0))}`;
+  } catch {
+    return '';
+  }
+}
+
+/** The packages of a copy that has them outside its folder, and the pnpm that npm fetched for it there. */
+function packagesLeft(p) {
+  const stores = storesOutside(p);
+  if (!stores.length) return [];
+  const programs = path.join(HOME, '.npm', '_npx');
+  const isOurs = (folder) => String(readJson(path.join(folder, 'package.json'))?._npx?.packages) === PNPM;
+  const fetched = namesIn(programs).map((name) => path.join(programs, name)).filter(isOurs);
+  const folders = [...stores, ...fetched];
+  // Nobody had to fetch a pnpm for a person who has one. Then most of the packages can be theirs, and counting them takes long.
+  const size = fetched.length ? sizeInWords(...folders) : '';
+  return [`The packages it fetched stay in ${inWords(folders.map(typed))}${size}.`, `${APP} cannot tell whether other projects here use them too.`];
+}
+
 /** What dictation fetched. Other programs may use it too. */
 function voiceFolders(p) {
   const models = path.join(HOME, '.cache/huggingface/hub');
@@ -89,7 +110,7 @@ function voiceFolders(p) {
   return [
     ...(fs.existsSync(path.join(p.root, 'voice', '.venv')) && fs.existsSync(packages) ? [`  The packages that uv keeps for every project: ${packages}`] : []),
     ...namesIn(models).filter((name) => /faster-whisper/.test(name)).map((name) => path.join(models, name))
-      .map((folder) => `  The speech model of dictation, ${megabytes(sizeOf(folder))}: ${folder}`),
+      .map((folder) => `  The speech model of dictation${sizeInWords(folder)}: ${folder}`),
   ];
 }
 
@@ -101,7 +122,8 @@ async function remove(p, given) {
   const runner = await howItRuns(p);
   // Going back to an older version was cut off, and its inbox waits under this name.
   if (!fs.existsSync(p.data) && fs.existsSync(`${p.data}.restoring`)) fs.renameSync(`${p.data}.restoring`, p.data);
-  const [code, packages] = await step('Looking at what is here', async () => [await codeOf(p), await packagesLeft(p)]);
+  // pnpm's notes on where the packages are go with the versions, so this is asked before it deletes anything.
+  const [code, packages] = await step('Looking at what is here', async () => [await codeOf(p), packagesLeft(p)]);
   const shared = otherCopy(p.root);
   const settings = shared ? [] : settingsFiles();
   const logs = [...new Set([...services.map(logOf), ...(shared ? [] : [LOG])])].filter((file) => file && fs.existsSync(file));

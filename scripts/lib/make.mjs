@@ -24,16 +24,32 @@ function buildEnv(...folders) {
   return env;
 }
 
-/** The pnpm to build with. A missing or old one is no reason to stop: npm, which comes with Node.js, fetches one for this build. */
-export async function findPnpm() {
+/** The pnpm to build with. A missing or old one is no reason to stop: npm, which comes with Node.js, fetches one for these builds. */
+async function findPnpm(p) {
   const pnpm = find('pnpm', FOLDERS);
   // Asked outside the project, where pnpm would fetch the version a project names.
   const version = pnpm && await run(pnpm, ['--version'], { cwd: os.tmpdir(), env: buildEnv() }).catch(() => '');
   if (parseInt(version, 10) >= MIN_PNPM) return [pnpm];
   const npm = find('npm', [path.dirname(process.execPath)]);
-  if (npm) return [npm, 'exec', '--yes', `--package=${PNPM}`, '--', 'pnpm'];
+  if (npm) return [npm, 'exec', '--yes', `--cache=${path.join(p.packages, 'npm')}`, `--package=${PNPM}`, '--', 'pnpm'];
   throw new Stop(`${APP} is built with pnpm ${MIN_PNPM} or newer, and there is none on this computer. ` +
     `Install it as https://pnpm.io/installation says, then run this again:${again()}`);
+}
+
+/**
+ * The folders outside this one in which pnpm keeps packages of this copy. A version from before `packages` was
+ * there has one, and so has a build by hand. pnpm notes it in what it installs.
+ */
+export function storesOutside(p) {
+  const noted = [p.root, ...fs.readdirSync(p.versions).map((name) => path.join(p.versions, name))].map((folder) => {
+    try {
+      return /"?storeDir"?: *"?([^"\n]+)/.exec(fs.readFileSync(path.join(folder, 'node_modules', '.modules.yaml'), 'utf8'))?.[1];
+    } catch {
+      return null;
+    }
+  });
+  // After a move the versions still name the one in the old folder, where another copy can be by now.
+  return [...new Set(noted)].filter((store) => store && !store.includes('/.versions/') && fs.existsSync(store));
 }
 
 export const megabytes = (bytes) => `${Math.ceil(bytes / 1e6)} MB`;
@@ -77,12 +93,14 @@ export async function makeVersion(p, { name, put }) {
   removeFolder(folder);
   fs.mkdirSync(folder, { recursive: true });
   try {
-    const [pnpm, ...before] = await findPnpm();
+    const [pnpm, ...before] = await findPnpm(p);
     // The build calls pnpm by its name too, and this shell may not know the folder it is in.
     const env = buildEnv(path.dirname(pnpm));
     await put(folder);
     linkShared(folder);
-    await step('Fetching its packages', () => run(pnpm, [...before, 'install', '--frozen-lockfile'], { cwd: folder, env }));
+    // Packages that are outside already stay in use there. A second folder would leave them behind, and nobody would know of them.
+    const store = storesOutside(p).length ? [] : ['--store-dir', path.join(p.packages, 'pnpm')];
+    await step('Fetching its packages', () => run(pnpm, [...before, 'install', '--frozen-lockfile', ...store], { cwd: folder, env }));
     await step('Building it', () => run(pnpm, [...before, 'build'], { cwd: folder, env }));
     if (!buildOf(folder)) throw new Error('The build ended without a result.');
   } catch (err) {

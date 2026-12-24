@@ -4,7 +4,7 @@
 
 ## What the install command does
 
-`sh ~/dusk/scripts/install.sh` fetches the packages, builds Dusk in a folder of its own under `.versions`, starts it, and has it started again whenever you log in. It builds with your pnpm when that is version 10 or newer, and otherwise fetches one for the build.
+`sh ~/dusk/scripts/install.sh` fetches the packages, builds Dusk in a folder of its own under `.versions`, starts it, and has it started again whenever you log in. It builds with your pnpm when that is version 10 or newer, and otherwise fetches one for the build. All it fetches stays in `.versions`, so an update needs less and a removal takes it along.
 
 | Option | What it does |
 |---|---|
@@ -77,4 +77,4 @@ After that you can delete `~/dusk-new`. Your inbox stays in `~/dusk/data`.
 
 ## More about removing
 
-`sh ~/dusk/scripts/remove.sh` deletes the login service, the code, your inbox and your settings, after it copied what is yours to one folder in your home folder. Files in Dusk's folder that did not come with it stay. So does a git checkout with work in it that is nowhere else. At the end it names what only you can take away, such as the access you gave Dusk in T3 Code. It also says how big the packages are that it fetched outside its folder, and whether another project of yours uses them. When none does, it gives you the command that deletes them.
+`sh ~/dusk/scripts/remove.sh` deletes the login service, the code, your inbox and your settings, after it copied what is yours to one folder in your home folder. Files in Dusk's folder that did not come with it stay. So does a git checkout with work in it that is nowhere else. At the end it names what only you can take away, such as the access you gave Dusk in T3 Code.

@@ -1,20 +1,22 @@
 ## ADDED Requirements
 
-### Requirement: The Removal Says What Becomes Of The Packages
-The removal SHALL end with what it left of the packages that were fetched to build Dusk: the store of pnpm, and npm's copy of pnpm when the build used that. When Dusk knows that nothing else on the computer uses them, it SHALL give their size and one command that deletes them, and that command SHALL touch nothing else. When another project uses them, it SHALL name one that does and SHALL NOT give such a command. When it cannot know, it SHALL say that. To a person who has a pnpm that Dusk builds with, it SHALL give the command of pnpm that deletes only what no project uses.
+### Requirement: What A Build Fetches Goes With Dusk
+What Dusk fetches for its builds SHALL lie in its own folder: the packages, and a pnpm when this computer has none that is new enough. It SHALL stay there when an old version is deleted, so the next update fetches only what changed. A removal SHALL take all of it along, and the install SHALL NOT say that something of it stays outside.
 
-#### Scenario: Nothing else uses them
-- **WHEN** a person without pnpm removes Dusk, and pnpm was only ever used to build it
-- **THEN** the last lines give the size of the packages and one command, and after that command no folder of pnpm or npm that Dusk caused is left
+A copy whose packages lie outside already, because an earlier version or a build by hand put them there, SHALL go on with that folder. Its removal SHALL leave it, name it, and say that it cannot tell whether other projects use it. When npm fetched a pnpm for that copy, the removal SHALL name that too and give the size of both together. A person with a pnpm of their own gets no size, because most of the folder can be theirs. A folder that cannot be read SHALL NOT end a removal.
 
-#### Scenario: npm was used for other things
-- **WHEN** the same person used npm for something else too
-- **THEN** the command names only the part of npm's folder with that pnpm
+#### Scenario: A computer without pnpm
+- **WHEN** a person without pnpm installs Dusk, updates it and removes it
+- **THEN** their home folder holds nothing of pnpm or npm that was not there before, and the removal names no packages
 
-#### Scenario: Another project uses them
-- **WHEN** pnpm noted another project in its store, and that project is still there
-- **THEN** the removal names that project, and gives no command that deletes the store
+#### Scenario: An update
+- **WHEN** an update or an install deletes the versions that are no longer needed
+- **THEN** the packages that were fetched stay for the next build
 
-#### Scenario: Dusk cannot know
-- **WHEN** the person has a pnpm of their own, or the store does not say who used it
-- **THEN** the removal says that it cannot tell whether other projects use the packages
+#### Scenario: A copy from before
+- **WHEN** a version in the folder of Dusk was installed from a folder of pnpm outside it
+- **THEN** the next build uses that folder too, and the removal names it and says that Dusk cannot tell whether other projects use it
+
+#### Scenario: A copy that moved
+- **WHEN** Dusk was moved, and the versions in it still name the packages in its old folder
+- **THEN** the next build keeps its packages in the new folder

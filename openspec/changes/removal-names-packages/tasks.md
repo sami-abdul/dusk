@@ -1,14 +1,17 @@
-## 1. What is left, and who uses it
+## 1. In Dusk's own folder
 
-- [x] 1.1 The stores that pnpm used for this copy, and the other projects that pnpm noted in them
-- [x] 1.2 npm's folder when the pnpm for the build is all it ever fetched, and otherwise only the part with that pnpm
+- [ ] 1.1 The packages of a build, and the pnpm that npm fetches for it, in `.versions/packages`, which stays when old versions are deleted
+- [ ] 1.2 A copy with packages outside goes on there
+- [ ] 1.3 The install says what it really puts outside its folder
 
-## 2. Words
+## 2. Packages outside
 
-- [x] 2.1 The size and one command when nothing else uses them, the name of a project that does, or that Dusk cannot tell
-- [x] 2.2 The size of the speech model, and `docs/running.md`
+- [ ] 2.1 The removal names them with their size, and says that it cannot tell who else uses them
+- [ ] 2.2 A folder that cannot be read does not end a removal, also not for the speech model
+- [ ] 2.3 `docs/running.md`
 
 ## 3. Proof
 
-- [x] 3.1 Tests for each of the three answers, and that the command leaves nothing behind
-- [x] 3.2 A real removal on a clean computer without pnpm, and the home folder after the command it gives
+- [ ] 3.1 Tests: nothing is left after a removal, an update keeps the packages, a copy from before goes on outside and says so
+- [ ] 3.2 The check of the real commands lets nothing of pnpm or npm pass in the home folder
+- [ ] 3.3 An install, an update and a removal on a clean computer without pnpm, and the home folder after it
