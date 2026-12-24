@@ -1528,7 +1528,8 @@ export class Store {
       const requestDiffers = closedRequest && (
         previousRequest.type !== nextRequest.type || previousRequest.requestId !== nextRequest.requestId ||
         previousRequest.questionsHash !== nextRequest.questionsHash ||
-        existing.summary !== input.summary || existing.body !== input.body ||
+        // The line for a list is cut from the words of a question, which are compared whole below.
+        (nextRequest.type !== 'user_input_request' && existing.summary !== input.summary) || existing.body !== input.body ||
         existing.items.length !== input.items.length ||
         input.items.some((item, index) => item.ask !== existing.items[index].ask) ||
         computeQuestionsHash(normalizeRuntimeQuestions(previousRequest.questions)) !==

@@ -2,7 +2,7 @@ import { answersFor, answersMark, type T3Drafts, type ToldAnswer } from '@dusk/s
 import type { QuestionNow, T3HostAdapter } from './adapter.js';
 import { NOT_PENDING, REWORDED } from './asks.js';
 import { whyClosed } from './linked-cards.js';
-import { asksTheSame, choicesFor, howItEnded, told, type KeptQuestion } from './questions.js';
+import { asksTheSame, choicesFor, choseTheSame, howItEnded, told, type KeptQuestion } from './questions.js';
 import type { TriedAnswers } from './tried-answers.js';
 import { HostError, UnknownOutcome, type StreamEvent } from './types.js';
 
@@ -47,9 +47,12 @@ export async function answerQuestion(way: QuestionWay, chosen: T3Drafts): Promis
   const over = (now: QuestionNow | null): ToldAnswer[] => {
     if (now?.answers && earlier && answersMark(now.answers) === earlier.answers) {
       const asked = now.item?.questions;
-      if (asked && asksTheSame(question, asked, byReader)) return told(asked, now.answers, question.questions);
-      // The reader hides more than can be told apart in other words than those of its card.
-      return byReader ? [] : told(question.questions, now.answers);
+      const words = asked && asksTheSame(question, asked, byReader) ? asked : null;
+      // Another page may have sent that one, and the person chose something else here. Then theirs did not go out.
+      if (choseTheSame(question, earlier, chosen, words ?? undefined)) {
+        // The reader hides more than can be told apart in other words than those of its card.
+        return words ? told(words, now.answers, question.questions) : byReader ? [] : told(question.questions, now.answers);
+      }
     }
     // It is news for the card too, which the person looks at next.
     if (now) news({ type: 'runtime-request.updated', threadId, request: now });

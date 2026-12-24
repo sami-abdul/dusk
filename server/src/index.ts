@@ -4,7 +4,7 @@ import { ANOTHER_ON_ITS_WAY, NO_WORD } from './t3-host/answer-question.js';
 import { REWORDED } from './t3-host/asks.js';
 import { whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
-import { asksTheSame, choicesFor, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
+import { asksTheSame, choicesFor, choseTheSame, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
 import { replyIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, textHash, UnknownOutcome } from './t3-host/types.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
@@ -4413,7 +4413,9 @@ export async function createApp(opts?: {
       const now = await lookupT3RuntimeRequest(config, threadId, requestId);
       if (!now.terminal) return null;
       const note = howItEnded(now, earlier, question.questions);
-      return now.answers && note === 'answered_in_dusk' ? { told: told(question.questions, now.answers) }
+      // Another page may have sent the answer that T3 has, and the person chose something else here.
+      return now.answers && note === 'answered_in_dusk' && earlier && choseTheSame(question, earlier, chosen)
+        ? { told: told(question.questions, now.answers) }
         : { status: 409, payload: { error: whyClosed(note, 'This device'), dispatchFailedBeforeDelivery: true } };
     };
     const before = earlier && await over();
@@ -4494,14 +4496,17 @@ export async function createApp(opts?: {
       const { environmentId, threadId } = source ?? { environmentId: config.t3EnvironmentId, threadId: card.threadId };
       store.answers.settle(card.threadId, requestId);
       const fresh = store.getCardById(id);
-      if (fresh) {
+      // The agent can change its words right before T3 takes the answer. The card has the new ones by now, and closes by
+      // what T3 says of them.
+      const isSame = !fresh || questionOf(fresh)?.mark === question.mark;
+      if (fresh && isSame) {
         store.transaction(() => {
           store.updateCardMetadata(id, { ...fresh.metadata, t3Question: { ...question, told } });
           store.updateCardStatus(id, 'done', { resolutionNote: told.flatMap(({ answer }) => answer).join(', ').slice(0, 140) || 'answered_in_dusk' });
           store.reconcileWorkstreamsFromOpenCards();
         });
       }
-      environments.answered({ environmentId, threadId, askId: requestId });
+      if (isSame) environments.answered({ environmentId, threadId, askId: requestId });
       store.recordAudit({ action: 't3_question_answered', targetType: 'card', targetId: id,
         summary: `Answered a question of ${card.threadTitle ?? card.threadId}`, detail: null });
       sync.emitTimelineUpdated({ threadIds: [card.threadId], dbChanged: true, updatedAt: new Date().toISOString() });

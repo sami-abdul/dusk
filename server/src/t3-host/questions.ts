@@ -91,6 +91,22 @@ export function choicesFor(shown: readonly T3Question[], now: readonly T3Questio
 }
 
 /**
+ * Whether a person chose now what set out from here before. Another page may have sent something else. `now`: the words
+ * that T3 has, where they are known. The card can hide tokens in its own.
+ */
+export function choseTheSame({ mark, questions }: CardQuestion, earlier: Pick<TriedAnswer, 'mark' | 'drafts' | 'answers'>, chosen: T3Drafts,
+  now: readonly T3Question[] = questions): boolean {
+  const answers = answersFor(now, choicesFor(questions, now, chosen));
+  if (answers && answersMark(answers) === earlier.answers) return true;
+  // Two choices can look alike on the card, so the places count and not the words.
+  const places = (drafts: T3Drafts) => JSON.stringify(questions.map(({ id }) => {
+    const draft = Object.hasOwn(drafts, id) ? drafts[id] : null;
+    return [[...draft?.picks ?? []].sort((a, b) => a - b), draft?.own?.trim() || null];
+  }));
+  return earlier.drafts !== null && earlier.mark === mark && places(earlier.drafts) === places(chosen);
+}
+
+/**
  * What still stands for a hidden token in a person's own words, or null. The agent would get that in place of the token.
  * It happens where an answer starts with one and the person changed something next to it.
  */

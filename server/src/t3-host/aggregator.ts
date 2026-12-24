@@ -34,6 +34,8 @@ type Thread = {
   requestsKnown: boolean;
   /** Requests T3 reported as no longer pending. */
   finished: Set<string>;
+  /** Requests that were over and that T3 waits on once more, until their asks are open again. */
+  again: Set<string>;
   /** What T3 said of how requests ended, until their asks have it. */
   ends: Map<string, RuntimeRequest>;
   /** The words of its questions, by the ID of the request. Null for words that a card cannot show. */
@@ -222,7 +224,8 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
-    ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(), queue: existing?.queue ?? new Set<string>(), evidence,
+    again: existing?.again ?? new Set(), ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(),
+    queue: existing?.queue ?? new Set<string>(), evidence,
     runStarts: existing?.runStarts ?? new Map(), runStates: existing?.runStates ?? new Map(), said,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
@@ -241,6 +244,7 @@ function close(state: Thread, request: RuntimeRequest) {
   state.requests.delete(request.id);
   state.questions.delete(request.id);
   state.finished.add(request.id);
+  state.again.delete(request.id);
   state.ends.set(request.id, request);
 }
 
@@ -310,8 +314,12 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     return { ids: [event.threadId], fresh: !late && messages.length > 0, window: finishedInTurn(messages.map(markOf)) };
   } else if (event.type === 'runtime-request.updated') {
     said.requests = event.sequence ?? said.requests;
-    if (event.request.status === 'pending') state.requests.set(event.request.id, event.request);
-    else close(state, event.request);
+    if (event.request.status === 'pending') {
+      // What a thread itself sends comes in T3's order. An approval that was given waits again under its ID when the
+      // agent needs a yes to its next step.
+      if (state.finished.delete(event.request.id)) state.again.add(event.request.id);
+      state.requests.set(event.request.id, event.request);
+    } else close(state, event.request);
   } else if (event.type === 'question.updated') {
     hear(state, event.item);
   } else if (event.type === 'message.updated') {
@@ -765,8 +773,10 @@ export class EnvironmentAggregator {
         // agent's own report on a failed run that is still the thread's latest word. A run's
         // placeholder, once its report replaced it, never opens again. An ask a person answered opens
         // again only when all the answer was is a message of the ask's own moment that reached this
-        // inbox after the ask, and the read lists that very message before it.
-        const reopen = fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !isPlaceholder(ask)));
+        // inbox after the ask, and the read lists that very message before it. A question or an approval
+        // opens again however it ended, once T3 says that it waits for an answer to it anew.
+        const reopen = ask.kind === 'request' ? state.again.delete(ask.askId)
+          : fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !isPlaceholder(ask)));
         this.asks.record(ask, reopen, first(ask.askId));
       }
       const current = new Set(live.map((ask) => ask.id));

@@ -185,7 +185,9 @@ export class LinkedCards {
     const machine = this.machine(ask.environmentId);
     // An ask of a machine that is not in Connections waits until the machine is back.
     if (!machine) return 0;
-    const wait = ask.content.question === null && !ask.cardId ? time(ask.createdAt) + WORDS_WAIT_MS - Date.now() : 0;
+    // One that T3 asks anew has a card that is done, and its words come right after too.
+    const since = !ask.cardId ? ask.createdAt : this.store.getCardById(ask.cardId)?.status === 'done' ? ask.updatedAt : null;
+    const wait = ask.content.question === null && since ? time(since) + WORDS_WAIT_MS - Date.now() : 0;
     if (wait > 0) return wait;
     const threadId = this.threadOf(ask);
     let card = ask.cardId ? this.store.getCardById(ask.cardId) : null;
@@ -206,7 +208,8 @@ export class LinkedCards {
       if (left > 0) return left;
     }
     const words = this.words(ask, threadId, card);
-    let askedAgain = false;
+    // T3 waits once more on a question that was answered.
+    let askedAgain = ask.kind === 'request' && card?.status === 'done' && Boolean(questionOf(card)?.told?.length);
     if (!card) {
       card = this.store.getCardByFingerprint(words.fingerprint);
       // The clocks of two machines are never compared: what counts is when this inbox first saw the ask.

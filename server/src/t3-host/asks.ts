@@ -182,9 +182,11 @@ export function anchorOf(ask: Pick<StoredAsk, 'askId'> & { closure?: Closure | n
  * Whether a full read from T3 that shows a closed ask still open may open it again. A closure that
  * is not a person's answer may be undone. A person's answer may not, unless all there is
  * of it is a message of the ask's own moment that the read lists before the ask: that message
- * answered something earlier, and reached this inbox after the ask did.
+ * answered something earlier, and reached this inbox after the ask did. A question or an approval of T3's
+ * own is looked at here only when T3 asks it anew, and then no earlier answer counts.
  */
 function reopenable(ask: StoredAsk, listedFirst: ReadonlySet<string>): boolean {
+  if (ask.kind === 'request') return true;
   const { closure } = ask;
   if (closure?.answered) return Boolean(closure.tie && closure.by && listedFirst.has(closure.by));
   return REOPENABLE.has(ask.resolutionNote ?? '');

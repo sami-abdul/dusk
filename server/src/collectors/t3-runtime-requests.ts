@@ -450,6 +450,12 @@ const TERMINAL_RUNTIME_STATES = new Set([
   'completed', 'cancelled', 'canceled', 'interrupted', 'approved', 'denied', 'rejected', 'dismissed', 'expired', 'failed',
 ]);
 
+/** T3's name of the request on a card, also when the card cannot show its words. An answer to earlier words is kept by it. */
+function requestIdOf(card: InboxCard): string | undefined {
+  const { requestId } = record(card.metadata.t3RuntimeRequest);
+  return typeof requestId === 'string' ? requestId : questionOf(card)?.requestId;
+}
+
 /** Request rows a by-ID read did not find, keyed by card and row, with how many reads in a row missed them. */
 const missingRequestReads = new Map<string, number>();
 
@@ -470,7 +476,7 @@ export async function resolveFinishedRuntimeRequests(
   const pending = new Map<string, InboxCard>();
   const unresolved: InboxCard['status'][] = ['open', 'snoozed', 'hidden'];
   const typed = new Set(store.answers.typed().map(({ threadId, requestId }) => `${threadId}\0${requestId}`));
-  const answered = typed.size ? store.listCards('done').filter((card) => typed.has(`${card.threadId}\0${questionOf(card)?.requestId}`)) : [];
+  const answered = typed.size ? store.listCards('done').filter((card) => typed.has(`${card.threadId}\0${requestIdOf(card)}`)) : [];
   for (const card of [...answered, ...unresolved.flatMap((status) => store.listCards(status))]) {
     const id = record(card.metadata.t3RuntimeRequest).turnItemId;
     if (card.threadId && validItemId(id) && !activeIds.has(id)) pending.set(id, card);
@@ -518,7 +524,7 @@ export async function resolveFinishedRuntimeRequests(
         else if (TERMINAL_RUNTIME_STATES.has(row.status)) status = row.status;
         else continue;
       }
-      const asked = questionOf(card)?.requestId;
+      const asked = requestIdOf(card);
       const tried = asked === undefined ? null : store.answers.get(card.threadId!, asked);
       if (asked !== undefined) store.answers.settle(card.threadId!, asked);
       const fresh = store.getCardById(card.id);
