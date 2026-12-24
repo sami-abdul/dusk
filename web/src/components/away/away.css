@@ -16,6 +16,12 @@
   line-height: 18px;
 }
 
+/* Nothing is wrong here: the page only fits another version. */
+.away-strip[data-away-strip='another version'] {
+  background: color-mix(in oklab, var(--brand) 9%, var(--surface));
+  border-bottom-color: var(--hairline-strong);
+}
+
 .away-strip strong {
   font-weight: 620;
 }
