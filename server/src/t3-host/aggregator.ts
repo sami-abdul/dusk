@@ -1880,6 +1880,17 @@ export class EnvironmentAggregator {
     return this.hosts.get(environmentId)?.adapter.work.threadNow(thread) ?? null;
   }
 
+  /** When something happened last in each of these threads and whether its agent works now, by the name that a card has for it. */
+  activityOf(names: Iterable<string>): Map<string, { at: string; isRunning: boolean }> {
+    const found = new Map<string, { at: string; isRunning: boolean }>();
+    for (const name of names) {
+      const [, environmentId = this.config.t3EnvironmentId, threadId = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
+      const thread = this.hosts.get(environmentId)?.threads.get(threadId);
+      if (thread) found.set(name, { at: thread.row.updatedAt, isRunning: statusOf(thread, false) === 'running' });
+    }
+    return found;
+  }
+
   /** The asks that the Inbox shows now, the most urgent first, each with the machine and the thread it came from. */
   openAsks(): { environmentId: string; threadId: string; card: InboxCard }[] {
     const localId = this.config.t3EnvironmentId;

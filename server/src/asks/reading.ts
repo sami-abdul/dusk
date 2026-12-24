@@ -21,12 +21,15 @@ import { citedParts, hidesSomething, isMasked, isWhole, loose, plainWords, short
 /** Words of the thread, with the message they stand in. */
 export interface Quoted { messageId: string; quote: string }
 
+/** Later words that settle an ask, whose they are, and when they were written. */
+export interface SettlingWords extends Quoted { by: 'agent' | 'person'; at: string | null }
+
 /** An ask of the rules that waits no more. */
 export interface GoneAsk {
   /** Its place among those that the rules found. */
   rule: number;
-  /** The later words that settled it. Null when it never was an ask. */
-  settledBy: Quoted | null;
+  /** Null when it never was an ask. */
+  settledBy: SettlingWords | null;
 }
 
 /** Work that the agent has finished and that the person may look at or try. `what` and `look` are the plan's words. */
@@ -41,6 +44,8 @@ export interface FinishedPiece {
 
 export interface ReadAsk extends Pick<AskReading, 'title' | 'needsYou'> {
   items: NeedsOperatorItem[];
+  /** For each ask of the rules the places of its items in `items`: several for one that asks for two things, none for one that is gone. */
+  ofRules: number[][];
   gone: GoneAsk[];
   finished: FinishedPiece | null;
   /** The next time that the agent needs the person for something that waits for nothing now. An item has its own `needed`. */
@@ -115,10 +120,12 @@ class Reader {
       if (isElsewhere) Object.assign(item, { needed: null, deadlinePkt: null, deadlineAt: null });
     }
     this.keepOfRules(pointed.map((one) => ({ one, item: made.get(one)! })), holders);
+    const kept = new Map(left.map((rule) => [rule, this.byRules(rule, several)]));
     const read = [
       ...pointed.map((one) => ({ item: made.get(one)!, at: this.order(one.place) })),
-      ...left.map((rule) => ({ item: this.byRules(rule, several), at: this.order({ message: this.asked, start: this.asked.sent.find(rule.ask)[0]?.start ?? Infinity }) })),
+      ...left.map((rule) => ({ item: kept.get(rule)!, at: this.order({ message: this.asked, start: this.asked.sent.find(rule.ask)[0]?.start ?? Infinity }) })),
     ].sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1]).map(({ item }) => item);
+    const ofRules = this.rules.map((rule, index) => [...holders[index].map((one) => made.get(one)!), ...(kept.has(rule) ? [kept.get(rule)!] : [])].map((item) => read.indexOf(item)));
     const numbers = read.map(({ reading }) => reading!.number);
     for (const { reading } of read) {
       if (reading!.number !== null && numbers.filter((one) => one === reading!.number).length > 1) reading!.sharesNumber = true;
@@ -131,7 +138,7 @@ class Reader {
     return {
       title: this.said(title, MOST.title) || short(read[0]?.ask ?? plainWords(this.asked.text), MOST.title),
       needsYou: read.some(({ reading }) => reading!.kind !== 'offer'),
-      items: read, gone, finished: this.finished(finished[0]), next: this.next(next[0], read),
+      items: read, ofRules, gone, finished: this.finished(finished[0]), next: this.next(next[0], read),
     };
   }
 
@@ -436,13 +443,13 @@ class Reader {
 }
 
 /** The words on this line, when the person said them after the message at `place`, or the agent where its word is enough. */
-export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'sentences' | 'messages'>, line: number, place: number, isForPerson = false): Quoted | null {
+export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'sentences' | 'messages'>, line: number, place: number, isForPerson = false): SettlingWords | null {
   const { message, span } = sentences[line - 1] ?? {};
   if (!message || !span || messages.indexOf(message) <= place || !(message.by === 'person' || (message.by === 'agent' && !isForPerson))) return null;
   const { reported, doubtful } = theirParts(message.text);
   if ([...citedParts(message.text), ...reported, ...doubtful].some((part) => touches(part, span))) return null;
   const quote = short(plainWords(message.text.slice(span.start, span.end)), MOST.quote);
-  return quote ? { messageId: message.id, quote } : null;
+  return quote ? { messageId: message.id, quote, by: message.by, at: message.at } : null;
 }
 
 const answer = (label: string, says: string, effect: AnswerEffect, more: Pick<OfferedAnswer, 'sent'> = {}): OfferedAnswer =>

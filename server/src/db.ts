@@ -80,8 +80,8 @@ function asksIn(itemsJson: string | null): string[] {
   }
 }
 
-/** A card that opens, or that something else closes, is no longer closed by the person's words. */
-const NOT_BY_WORDS = "metadata_json = json_remove(metadata_json, '$.closedByWords')";
+/** A card that opens, or that something else closes, is no longer closed by the person's words, or by what a plan read. */
+const NOT_BY_WORDS = "metadata_json = json_remove(metadata_json, '$.closedByWords', '$.closedByReading')";
 
 /** The answers a card has, and beside them those its reader brings for items that nobody has touched on it. */
 function withOthers(kept: ReturnType<typeof extractDecisionProgress>, input: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>) {
@@ -1680,6 +1680,12 @@ export class Store {
     this.updateCardColumns(id, { ...next, updated_at: nextCardVersion(card.updatedAt) });
   }
 
+  /** The items of a card as its reader filed them, without the days that a plan or the person gave them. */
+  filedItems(id: string): InboxCard['items'] {
+    const row = this.db.prepare('SELECT * FROM cards WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? this.rowToCard({ ...row, metadata_json: '{}' }).items : [];
+  }
+
   updateCardMetadata(id: string, metadata: Record<string, unknown>): InboxCard | null {
     const row = this.db.prepare('SELECT * FROM cards WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     if (!row) return null;
@@ -1965,6 +1971,8 @@ export class Store {
           ? { answeredDecisions: withOthers(preserved, input) }
           : {}),
         ...(keepStatus && existing.metadata.closedByWords ? { closedByWords: existing.metadata.closedByWords } : {}),
+        ...(keepStatus && existing.metadata.closedByReading ? { closedByReading: existing.metadata.closedByReading } : {}),
+        ...(sameAskMessage && existing.metadata.askRead ? { askRead: existing.metadata.askRead } : {}),
         ...(changedItemIndices ? { changedItemIndices } : {}),
       };
       if (finalStatus === 'done') {
@@ -3600,6 +3608,13 @@ export class Store {
       );
       for (const row of rows) insert.run(...row, stood(String(row[0]), String(row[1])));
     });
+  }
+
+  /** When something happened last in each of these threads of this computer, and whether its agent works, by the last read. */
+  threadActivity(threadIds: ReadonlySet<string>): Map<string, { at: string; isRunning: boolean }> {
+    const rows = this.db.prepare('SELECT thread_id, last_activity_at, has_active_run FROM workstreams WHERE thread_id IN (SELECT value FROM json_each(?))')
+      .all(JSON.stringify([...threadIds])) as { thread_id: string; last_activity_at: string; has_active_run: number }[];
+    return new Map(rows.map((row) => [row.thread_id, { at: row.last_activity_at, isRunning: Boolean(row.has_active_run) }]));
   }
 
   listWorkstreams(): Workstream[] {

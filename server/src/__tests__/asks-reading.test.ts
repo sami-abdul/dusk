@@ -5,6 +5,7 @@ import { askQuestion, type AskQuestion, type PlanAnswer, type ThreadMessage } fr
 import { readAnswer, type ReadAsk } from '../asks/reading.js';
 import { SentText } from '../asks/words.js';
 import { setPersonTimeZone } from '../person-time.js';
+import { answerTo, conversation, item, when, type At, type Said } from './fixtures/asks.js';
 
 /**
  * What code makes of an answer of the picked plan. The answers here are written by hand, some of them as a plan that was
@@ -13,45 +14,23 @@ import { setPersonTimeZone } from '../person-time.js';
 
 beforeEach(() => setPersonTimeZone('Asia/Karachi'));
 
-type Said = string | [by: ThreadMessage['by'], text: string];
-/** A conversation, one message each ten minutes from 19:00 on the person's clock. */
-const conversation = (...said: Said[]): ThreadMessage[] => said.map((one, index) => {
-  const [by, text] = typeof one === 'string' ? ['agent', one] as const : one;
-  return { id: `message-${index}`, by, text, at: new Date(Date.UTC(2026, 11, 24, 14, index * 10)).toISOString() };
-});
 const rule = (ask: string, more: Partial<NeedsOperatorItem> = {}): NeedsOperatorItem =>
   ({ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, ...more });
 
 type Item = PlanAnswer['items'][number];
 type Guess = PlanAnswer['guesses'][number];
-/** The number of the sentence that holds these words, or the numbers from there to the sentence with the others. */
-type At = (words: string, last?: string) => number[];
 interface Asked { rules?: NeedsOperatorItem[]; card?: number }
 
-const item = (lines: number[], more: Partial<Item> = {}): Item => ({
-  kind: 'ask', ask: 'Shall it go on?', about: '', lines, part: '', guesses: [], answers: [], words: false, default: [], brings: [], needed: [], urgency: 'normal', ...more,
-});
 const words = (...says: string[]): Item['answers'] => says.map((one) => ({ says: one, effect: 'here' }));
 const YES_NO: Item['answers'] = [{ says: 'yes', effect: 'here' }, { says: 'no', effect: 'none' }];
 const brings = (lines: number[], more: Partial<Item['brings'][number]> = {}): Item['brings'] => [{ what: 'message', lines, link: 0, to: 'Nora', via: '', ...more }];
-const when = ([line, ...more]: number[], day: string, time = '', is: 'by' | 'from' = 'by'): Item['needed'] => [{ is, day, line, time, more }];
 
 /** The message with the ask is the last one of the agent, else the one at `card`. */
 const askAbout = (thread: ThreadMessage[], { rules = [], card }: Asked = {}): AskQuestion =>
   askQuestion(thread, thread[card ?? thread.findLastIndex(({ by }) => by === 'agent')].id, rules, Date.parse('2026-12-24T16:00:00Z'))!;
 function answered(thread: ThreadMessage[], says: (at: At) => Partial<PlanAnswer> | Item[], more: Asked = {}) {
   const question = askAbout(thread, more);
-  const placeOf = (start: string, from = 0) => {
-    const place = question.sentences.findIndex(({ message, span }, index) => index >= from && message.text.slice(span.start, span.end).includes(start));
-    if (place < 0) throw new Error(`no sentence with ${start}`);
-    return place;
-  };
-  const at: At = (start, last = start) => {
-    const from = placeOf(start);
-    return Array.from({ length: placeOf(last, from) - from + 1 }, (_, index) => from + index + 1);
-  };
-  const said = says(at);
-  return readAnswer({ guesses: [], items: [], finished: [], next: [], title: 'A matter', ...(Array.isArray(said) ? { items: said } : said) }, question, more.rules);
+  return readAnswer(answerTo(question, says), question, more.rules);
 }
 function read(...given: Parameters<typeof answered>): ReadAsk {
   const reading = answered(...given);
