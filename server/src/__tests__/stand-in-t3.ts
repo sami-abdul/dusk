@@ -8,7 +8,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import * as address from '../t3-host/address.js';
 import type { ShellThread } from '../t3-host/types.js';
 import {
-  COMMAND, FOLDER, LAUNCH, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow,
+  CLIENTS, COMMAND, ENTRY, FOLDER, LAUNCH, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow,
   settingsItem, threadItem, threadRead, type AgentStep,
 } from './t3-contract.js';
 
@@ -37,10 +37,10 @@ export const catalog = { instanceId: 'provider', driver: 'test', enabled: true, 
 
 type Fields = Record<string, any>;
 /**
- * A thread as this T3 holds it: what a test said of its row, what was said and done in it, how many tools the agent
- * used after a message and before the next, and which message it listed ahead of which.
+ * A thread as this T3 holds it: what a test said of its row, what was said, done and asked in it, the words of what was
+ * asked, how many tools the agent used after a message and before the next, and which message it listed ahead of which.
  */
-interface Held { told: Fields; messages: Fields[]; runs: Fields[]; requests: Fields[]; tools: Map<string, number>;
+interface Held { told: Fields; messages: Fields[]; runs: Fields[]; requests: Fields[]; forms: Fields[]; tools: Map<string, number>;
   place: 'list' | 'archived' | 'deleted'; ahead: Set<string> }
 
 const project = { id: 'project-1', title: 'website', workspaceRoot: '/work/website', createdAt: date, updatedAt: date };
@@ -76,6 +76,8 @@ function shortened(rows: Fields[], { omitIdleSubagents, omitOlderSettled }: Fiel
   const parents = new Set(shown.filter(isSubagent).map(({ lineage }) => lineage.parentThreadId));
   return rows.filter((row) => shown.includes(row) || parents.has(row.id));
 }
+/** The command that answers what an agent asks. */
+const RESPOND = 'runtime-request.respond';
 /** What only the list says of a thread. */
 const LIST_ONLY = ['status', 'latestRunId', 'latestRunStartedAt', 'latestRunCompletedAt', 'activeRunId', 'pendingRuntimeRequest',
   'latestVisibleMessage', 'latestUserMessageAt', 'latestUserAuthoredMessageAt', 'itemCount'];
@@ -100,7 +102,7 @@ const written = (threadId: string, message: Fields, runs: Fields[]): Fields => (
 const ran = (threadId: string, run: Fields): Fields => ({
   threadId, userMessageId: 'asked', requestedAt: run.startedAt ?? date, startedAt: null, completedAt: null, ...run,
 });
-const requested = (request: Fields): Fields => ({ status: 'pending', resolvedAt: null, ...request });
+const requested = (request: Fields): Fields => ({ status: 'pending', resolvedAt: null, responseCapability: { type: 'live', providerSessionId: 'session-1' }, ...request });
 /** Everything T3 says when it is asked about one thread, all of it empty until something is there. */
 const NOTHING = Object.fromEntries(['runs', 'messages', 'runtimeRequests', 'attempts', 'nodes', 'subagents', 'providerSessions',
   'providerThreads', 'providerTurns', 'plans', 'turnItems', 'checkpointScopes', 'checkpoints', 'contextHandoffs', 'contextTransfers',
@@ -160,20 +162,22 @@ const AHEAD = 8;
 /** How many of the things in a thread are in its newest part, and in each part before it, where T3 gives a thread part by part. */
 const NEWEST = 500, BEFORE = 1000;
 
-export interface Session { token: string; scopes: string[]; expiresAt: number; sessionId: string }
+/** What T3 lists a session by: a name, and below it what the client says it runs on. */
+interface Client { label?: string; os?: string; deviceType: string }
+export interface Session { token: string; scopes: string[]; expiresAt: number; sessionId: string; client: Client }
 /** T3's sessions last 30 days. */
 const A_MONTH = 30 * 24 * 3600;
 export const session = (scopes = ['orchestration:read', 'orchestration:operate'], seconds = A_MONTH): Session => {
   const sessionId = randomUUID(), expiresAt = Date.now() + seconds * 1000;
   const claims = { v: 1, kind: 'session', sid: sessionId, sub: 'one-time-token', scopes, method: 'bearer-access-token', iat: Date.now(), exp: expiresAt };
-  return { token: Buffer.from(JSON.stringify(claims)).toString('base64url') + '.' + randomUUID(), scopes, expiresAt, sessionId };
+  return { token: Buffer.from(JSON.stringify(claims)).toString('base64url') + '.' + randomUUID(), scopes, expiresAt, sessionId, client: { deviceType: 'desktop' } };
 };
 
 /** What a pairing code made in T3 allows. */
 export const T3_SCOPES = ['orchestration:read', 'orchestration:operate', 'terminal:operate', 'relay:read', 'access:read', 'access:write', 'relay:write'];
 
 /** What a stand-in asks of the one it links to. */
-interface Peer { id: string; state: { label: string }; up(): boolean; makeCode(scopes?: string[]): string }
+interface Peer { id: string; state: { label: string }; up(): boolean; makeCode(scopes?: string[], label?: string): string }
 
 /** A machine a T3 links to, as `peerLinks.list` and `t3 environment list` report it. */
 export interface Link {
@@ -199,7 +203,7 @@ export type StandIn = Awaited<ReturnType<typeof standInT3>>;
 
 export async function standInT3(id: string, cleanup: (() => void | Promise<void>)[]) {
   /** Every code and session this T3 knows, and each secret it ever gave out. */
-  const codes = new Map<string, string[]>();
+  const codes = new Map<string, { scopes: string[]; label?: string }>();
   const sessions = [session()];
   const secrets: string[] = [sessions[0].token];
   const tickets = new Map<string, { asking: Session; until: number }>();
@@ -210,7 +214,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   /** T3's number of the last thing that happened. */
   let sequence = 1;
   const isNew = (threadId: string): Held =>
-    ({ told: { ...row, id: threadId }, messages: [], runs: [], requests: [], tools: new Map(), place: 'list', ahead: new Set() });
+    ({ told: { ...row, id: threadId }, messages: [], runs: [], requests: [], forms: [], tools: new Map(), place: 'list', ahead: new Set() });
   hold(row);
   const main = threads.get(row.id)!;
   let links: Link[] = [];
@@ -290,15 +294,17 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     /** Every HTTP path it was asked for, and every RPC request's tag, in order. */
     paths: [] as string[], calls: [] as string[] };
 
-  /** Permissions that a code or a session of the `t3` command carries, null when there is none or it ended. */
+  /** The permissions and the name that a code or a session of the `t3` command carries, null when there is none or it ended. */
   const fromCommand = (kind: 'code' | 'session', value: string | undefined) => {
     const number = /^(?:code|cli-token)-(\d+)$/.exec(value ?? '')?.[1];
     if (!data || !number) return null;
-    try { return readFileSync(path.join(data, kind + '-' + number), 'utf8').trim().split(' ').filter(Boolean); } catch { return null; }
+    const read = (what: string) => readFileSync(path.join(data!, what + '-' + number), 'utf8').trim();
+    try { return { scopes: read(kind).split(' ').filter(Boolean), label: read('label') || undefined }; } catch { return null; }
   };
-  const makeCode = (scopes = T3_SCOPES) => {
+  /** Makes a code, with the name that its client gets in the list. T3's own page makes one without, and `t3 pair` calls it that. */
+  const makeCode = (scopes = T3_SCOPES, label?: string) => {
     const code = 'code-' + randomUUID();
-    codes.set(code, scopes.filter((scope) => !state.codesAllow || state.codesAllow.includes(scope)));
+    codes.set(code, { scopes: scopes.filter((scope) => !state.codesAllow || state.codesAllow.includes(scope)), label });
     secrets.push(code);
     return code;
   };
@@ -313,8 +319,9 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   const sessionOf = (authorization: string | undefined): Session | undefined => {
     const token = authorization?.replace(/^Bearer /, '');
     const own = live().find((s) => s.token === token);
-    const scopes = own ? null : fromCommand('session', token);
-    return own ?? (token && scopes?.length ? { token, scopes, expiresAt: Date.now() + 60_000, sessionId: token.replace('token-', '') } : undefined);
+    const { scopes = [], label } = (own ? null : fromCommand('session', token)) ?? {};
+    return own ?? (token && scopes.length
+      ? { token, scopes, expiresAt: Date.now() + 60_000, sessionId: token.replace('token-', ''), client: { label, deviceType: 'bot' } } : undefined);
   };
   /** T3 closes the sockets of a session that is over, whoever ended it. */
   const hangUp = () => { for (const [client, { asking }] of lines) if (!sessionOf(asking.token)) client.close(1000); };
@@ -346,11 +353,14 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       state.codesTried.push(code);
       const allowed = allowedBy(code);
       if (!allowed) return refuse('invalid_credential');
-      const granted = requested.filter((scope) => allowed.includes(scope) && !state.withheld.includes(scope));
+      const granted = requested.filter((scope) => allowed.scopes.includes(scope) && !state.withheld.includes(scope));
       // T3 keeps a code that allows nothing of what was asked.
       if (!granted.length) return respond({ _tag: 'EnvironmentRequestInvalidError', code: 'invalid_request', reason: 'scope_not_granted' }, 400);
       spend(code);
       const given = session(granted, state.sessionSeconds);
+      // The name of the code wins over the client's own. What the client says it runs on stands below either.
+      given.client = { label: allowed.label ?? params.get('client_label') ?? undefined, os: params.get('client_os') ?? undefined,
+        deviceType: params.get('client_device_type') ?? 'unknown' };
       sessions.push(given);
       secrets.push(given.token);
       await state.tradeGate;
@@ -488,7 +498,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
    * What T3 says of one thread to somebody who asks once, or who begins to watch it. With `whole` it was not told that
    * fewer messages will do.
    */
-  function read(threadId: string, fields = ['messages', 'runs', 'runtimeRequests'], watched = false, whole = watched): Fields {
+  function read(threadId: string, fields = ['messages', 'runs', 'runtimeRequests', 'turnItems'], watched = false, whole = watched): Fields {
     const held = threads.get(threadId)!;
     const { requests, tools } = held;
     inOrder(held, held.messages);
@@ -498,7 +508,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const turns = turnsOf(held);
     const { messages, runs } = inSight(held.messages.map((one) => written(threadId, one, turns)), turns, tools, watched, whole);
     const all = { ...NOTHING, thread: { ...own, ...(held === main ? state.thread : {}) }, updatedAt: row.updatedAt,
-      ...asked('messages', messages), ...asked('runtimeRequests', requests.map(requested)),
+      ...asked('messages', messages), ...asked('runtimeRequests', requests.map(requested)), ...asked('turnItems', held.forms),
       ...asked('runs', runs.map((one) => ran(threadId, one))) };
     fits(threadRead, all, 'a thread');
     return all;
@@ -543,6 +553,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     if (type === 'message.updated') { putMessage(held, payload); said = written(threadId, known(held.messages)!, turnsOf(held)); }
     if (type.startsWith('run.')) { held.runs = put(held.runs, payload); said = ran(threadId, known(turnsOf(held))!); }
     if (type === 'runtime-request.updated') { held.requests = put(held.requests, payload); said = requested(known(held.requests)!); }
+    if (type === 'turn-item.updated') { held.forms = put(held.forms, { threadId, ...payload }); said = known(held.forms)!; }
     return { kind: 'event', sequence: ++sequence, event: { id: randomUUID(), threadId, type, occurredAt: date, payload: said } };
   }
   const CHECKS: Record<string, (value: Fields) => unknown> = { [SHELL]: listItem, [WATCH]: threadItem, [SETTINGS]: settingsItem };
@@ -563,8 +574,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
 
   /** What the agent will do in the next turn of a thread. Until a test writes that down, it goes on working. */
   const scripts = new Map<string, AgentStep[]>();
-  /** Takes a person's answer to the question that a thread waits on. */
-  const questions = new Map<string, (answer: string) => void>();
+  /** Lets an agent go on that asked something, by the ID of what it asked. */
+  const goesOn = new Map<string, () => void>();
   /** A second after the last thing that happened in a thread. */
   const next = (held: Held) => new Date(1000 + Math.max(...[rowOf(held), ...held.messages].map((one) => Date.parse(one.updatedAt)))).toISOString();
   /** T3 tells who watches a thread what happened there. */
@@ -621,15 +632,13 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         happened(held, 'message.updated', { id: messages.at(-1), role: 'assistant', text: step.say, streaming: true, createdAt: at, updatedAt: at });
         whole(before);
       } else {
-        const { question, then } = step.ask;
+        const { question, options, then } = step.ask;
         const request = { id: `question:${id}`, kind: 'user_input', createdAt: next(held) };
         happened(held, 'runtime-request.updated', { ...request, status: 'pending' });
+        happened(held, 'turn-item.updated', { id: `words:${id}`, type: 'user_input_request', runId: id, requestId: request.id, status: 'waiting',
+          questions: [{ id: 'answer', header: 'Question', question, options: options.map((label) => ({ label, description: label })) }] });
         inList(held, request.createdAt, { pendingRuntimeRequest: request });
-        const answer = await new Promise<string>((resolve) => { questions.set(held.told.id, resolve); });
-        const resolvedAt = next(held);
-        happened(held, 'message.updated', { id: `answer:${id}`, role: 'user', creationSource: 'server', runId: id, text: `${question}\n${answer}`, updatedAt: resolvedAt });
-        happened(held, 'runtime-request.updated', { ...request, status: 'resolved', resolvedAt });
-        inList(held, resolvedAt, { pendingRuntimeRequest: null });
+        await new Promise<void>((resolve) => { goesOn.set(request.id, resolve); });
         steps.unshift(...then);
       }
     }
@@ -642,6 +651,23 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     if (waiting) void work(held, waiting.id);
     happened(held, 'run.updated', { id });
     inList(held, next(held));
+  }
+
+  /**
+   * A person answers what an agent asks. T3 keeps that with the question, with its words, and as a message of the person.
+   */
+  function respond({ threadId, requestId, answers }: Fields) {
+    const held = threads.get(threadId)!;
+    const form = held.forms.find((one) => one.requestId === requestId);
+    const resolvedAt = next(held);
+    if (form) {
+      happened(held, 'message.updated', { id: `async-answer:${requestId}`, role: 'user', createdBy: 'user', creationSource: 'server', runId: form.runId,
+        text: form.questions.map(({ id, question }: Fields) => `${question}\n${answers[id]}`).join('\n\n'), updatedAt: resolvedAt });
+    }
+    happened(held, 'runtime-request.updated', { id: requestId, status: 'resolved', resolvedAt, answers });
+    if (form) happened(held, 'turn-item.updated', { id: form.id, status: 'completed', questionAnswer: { requestId, answers } });
+    inList(held, resolvedAt, { pendingRuntimeRequest: null });
+    goesOn.get(requestId)?.();
   }
 
   /** T3's answer to a request about its links, as the asking session may see them. */
@@ -662,24 +688,37 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       return unsupported('unreachable');
     }
     if (link.refuses) return unsupported(link.refuses);
-    const credential = link.peer.makeCode(asking.scopes.filter((scope) => T3_SCOPES.includes(scope)));
+    const credential = link.peer.makeCode(asking.scopes.filter((scope) => T3_SCOPES.includes(scope)),
+      `${asking.client.label?.slice(0, 80) ?? 'T3 Code client'} · via ${state.label}`);
     return success({ type: 'credential', environmentId, label, urls, credential, expiresAt: new Date(Date.now() + 180_000).toISOString() });
   }
 
   /** What each command was answered. T3 takes a command's ID once. */
   const taken = new Map<string, number>();
-  /** The answer to a command, which is always somebody's message here. */
+  /** The answer to a command, which is always somebody's message or answer to a question here. */
   function take(command: Fields): object {
     const refused = (message: string) => fail('OrchestrationV2DispatchCommandError', { message });
     const before = taken.get(command.commandId);
     if (before !== undefined) return success({ sequence: before });
-    if (command.text.length > 120_000) return refused('A message can have at most 120,000 characters.');
-    const { threadId } = command;
-    const place = threads.get(threadId)?.place;
-    if (!place) return refused(`No orchestration projection exists for thread ${threadId}.`);
-    if (place !== 'list') return refused(`Thread ${threadId} is ${place}.`);
+    const answers = command.type === RESPOND;
+    if (!answers && command.text.length > 120_000) return refused('A message can have at most 120,000 characters.');
+    const { threadId, requestId } = command;
+    const held = threads.get(threadId);
+    if (!held) return refused(`No orchestration projection exists for thread ${threadId}.`);
+    if (held.place !== 'list') return refused(`Thread ${threadId} is ${held.place}.`);
+    if (answers) {
+      const request = held.requests.find(({ id }) => id === requestId);
+      if (!request) return refused(`Runtime request ${requestId} was not found.`);
+      const { status, responseCapability } = requested(request);
+      if (status !== 'pending') return refused(`Runtime request ${requestId} is ${status}.`);
+      if (responseCapability.type === 'not_resumable') return refused(responseCapability.reason);
+      const form = held.forms.find((one) => one.requestId === requestId);
+      const other = form && Object.keys(command.answers).find((id) => !form.questions.some((one: Fields) => one.id === id));
+      if (other) return refused(`No question has the id "${other}". Key each answer by a question id.`);
+    }
     state.sent.push(command);
-    write(command);
+    if (answers) respond(command);
+    else write(command);
     taken.set(command.commandId, ++sequence);
     return success({ sequence });
   }
@@ -769,7 +808,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       const { tag, payload } = frame;
       state.calls.push(tag);
       if (!knows(tag)) return exit(die('Unknown request tag: ' + tag));
-      for (const field of { [THREAD]: ['threadId'], [WATCH]: ['threadId'], [COMMAND]: ['commandId', 'threadId', 'messageId', 'text'], [FOLDER]: ['cwd'],
+      for (const field of { [THREAD]: ['threadId'], [WATCH]: ['threadId'], [ENTRY]: ['threadId', 'itemId'], [FOLDER]: ['cwd'],
+        [COMMAND]: ['commandId', 'threadId', ...(payload.type === RESPOND ? ['requestId'] : ['messageId', 'text'])],
         [LAUNCH]: ['commandId', 'projectId', 'title', 'runtimeMode', 'interactionMode'], 'peerLinks.pairClient': ['environmentId'] }[tag as string] ?? []) {
         if (typeof payload[field] === 'string') continue;
         return exit(die(`${field in payload ? `Expected string, got ${payload[field]}` : 'Missing key'}\n  at ["${field}"]`));
@@ -817,6 +857,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       if (threadId && !['list', 'archived'].includes(threads.get(threadId)?.place ?? '')) {
         return exit(fail('OrchestrationV2GetThreadProjectionError', { threadId }));
       }
+      if (tag === ENTRY) return exit(success({ item: threads.get(threadId)!.forms.find(({ id }) => id === payload.itemId) ?? null }));
       if (tag === THREAD) {
         state.reads++;
         state.beforeRead?.();
@@ -826,6 +867,10 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       streams.set(frame.id, stream);
       const first = (value: Fields) => chunk(client, frame.id, stream, [value]);
       if (tag === SETTINGS) return first({ type: 'snapshot', config });
+      if (tag === CLIENTS) {
+        const clientSessions = live().map(({ sessionId, scopes, client }) => ({ sessionId, scopes, client }));
+        return first({ version: 1, revision: 1, type: 'snapshot', payload: { pairingLinks: [], clientSessions } });
+      }
       if (tag === WATCH) {
         return first({ kind: 'snapshot', snapshotSequence: sequence, projection: read(threadId, undefined, true), historyCursor: null,
           hasMoreHistory: false, latestLocalTurnOrdinal: null });
@@ -853,7 +898,10 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     /** Writes down what the agent will do in the next turn of a thread. After that the turn is over. */
     script(threadId: string, steps: AgentStep[]) { scripts.set(threadId, steps); },
     /** A person answers the question that a thread waits on, in T3 itself. */
-    answer(threadId: string, text: string) { questions.get(threadId)!(text); },
+    answer(threadId: string, text: string) {
+      const { id: requestId } = threads.get(threadId)!.requests.find(({ status }) => status === 'pending')!;
+      respond({ threadId, requestId, answers: { answer: text } });
+    },
     /** A person changes something in T3's settings. */
     set(change: Fields) {
       const told = complete(SETTINGS, { type: 'settingsUpdated', payload: { settings: change } });
@@ -892,9 +940,9 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       secrets.push(given.token);
       return given;
     },
-    /** Ends every session, as removing the clients in T3 does. */
-    endSessions() {
-      sessions.splice(0, sessions.length, session());
+    /** Ends every session, as removing the clients in T3 does, or the one a person revokes there. */
+    endSessions(one?: Pick<Session, 'token'>) {
+      sessions.splice(0, sessions.length, ...(one ? sessions.filter((s) => s.token !== one.token) : [session()]));
       hangUp();
     },
     /** Links to another stand-in at these addresses, with full access unless a test says otherwise. */
@@ -928,19 +976,19 @@ export function installCommand(host: StandIn, file: string, args: string) {
   host.useData(data);
   writeFileSync(file, `#!/bin/sh
 printf '%s\\n' "$@" >> '${args}'
-did="$1 $2 $3"; ended="$4"; scopes=; json=
+did="$1 $2 $3"; ended="$4"; scopes=; json=; label=
 while [ $# -gt 0 ]; do
-  if [ "$1" = --scope ]; then scopes="$scopes $2"; json="$json,\\"$2\\""; fi
+  case "$1" in --scope) scopes="$scopes $2"; json="$json,\\"$2\\"" ;; --label) label="$2" ;; esac
   shift
 done
 case "$did" in
   'auth pairing create')
-    printf '%s' "$scopes" > '${data}'/code-$$
-    printf '{"id":"link-%s","credential":"code-%s","label":"Dusk"}' $$ $$ ;;
+    printf '%s' "$label" > '${data}'/label-$$; printf '%s' "$scopes" > '${data}'/code-$$
+    printf '{"id":"link-%s","credential":"code-%s","label":"%s"}' $$ $$ "$label" ;;
   'auth session issue')
-    printf '%s' "$scopes" > '${data}'/session-$$
+    printf '%s' "$label" > '${data}'/label-$$; printf '%s' "$scopes" > '${data}'/session-$$
     printf '{"sessionId":"cli-%s","token":"cli-token-%s","method":"bearer-access-token","scopes":[%s],' $$ $$ "\${json#,}"
-    printf '"subject":"cli-issued-session","client":{"label":"Dusk","deviceType":"bot"},"expiresAt":"2099-01-01T00:00:00.000Z"}' ;;
+    printf '"subject":"cli-issued-session","client":{"label":"%s","deviceType":"bot"},"expiresAt":"2099-01-01T00:00:00.000Z"}' "$label" ;;
   'auth session revoke')
     case "$ended" in cli-*) : > '${data}'/session-"\${ended#cli-}" ;; *) : > '${data}'/ended-"$ended" ;; esac
     printf 'Revoked session %s.\n' "$ended" ;;

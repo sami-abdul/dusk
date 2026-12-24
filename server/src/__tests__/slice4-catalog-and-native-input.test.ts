@@ -21,7 +21,8 @@ import {
   type T3McpHttpResponse,
   type T3McpTransport,
 } from '../services/t3-mcp.js';
-import type { RuntimeConfig } from '../types.js';
+import { questionOf } from '../t3-host/questions.js';
+import type { InboxCard, RuntimeConfig } from '../types.js';
 
 vi.mock('../collectors/health.js', () => ({
   collectHealthAndUsage: async () => ({ health: [], subscriptions: [], alertCards: [], failedSourcePrefixes: [] }),
@@ -571,7 +572,7 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
     });
   });
 
-  describe('POST /api/threads/:threadId/requests/:requestId/respond', () => {
+  describe('An answer through T3\'s own tool', () => {
     const sampleQuestions = [
       {
         id: 'env_choice',
@@ -585,110 +586,19 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
       },
     ];
     const sampleHash = computeQuestionsHash(normalizeRuntimeQuestions(sampleQuestions));
+    const theCard = () => server!.store.listCards().find((card) => card.threadId === 'thread-native-1')!;
+    const actions = (toolCalls: { args: Record<string, unknown> }[]) => toolCalls.map(({ args }) => args.action);
+    /** Presses the button of the card's form, as the page does. */
+    function press(choice: 'Staging' | 'Production' = 'Staging', shown: InboxCard = theCard()) {
+      const { requestId, mark } = questionOf(shown)!;
+      const picks = [sampleQuestions[0].options.findIndex(({ label }) => label === choice)];
+      return server!.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(shown.id)}/answer`,
+        payload: { requestId, mark, answers: { env_choice: { picks, own: null } } } });
+    }
 
-    it('collects payload $.requestId and questionsHash, submits via t3_pending_request, and closes only when T3 marks it resolved', async () => {
-      const requestId = 'runtime-req:abc%3A123';
-      seedTurnItem('turn-item:ti-1', 'thread-native-1', 'user_input_request', 'pending', {
-        requestId,
-        questions: sampleQuestions,
-      });
-
-      const collected = await collectT3RuntimeRequests(config);
-      expect(collected.error).toBeNull();
-      expect(collected.cards).toHaveLength(1);
-      expect(collected.cards[0].metadata.t3RuntimeRequest).toMatchObject({
-        turnItemId: 'turn-item:ti-1',
-        requestId,
-        type: 'user_input_request',
-        questionsHash: sampleHash,
-      });
-
-      let stillPendingInT3 = true;
-      const mock = createMockMcpTransport({
-        onToolCall: (name, args) => {
-          expect(name).toBe('t3_pending_request');
-          if (args.action === 'read') {
-            return { ok: true, data: { requestId, type: 'user_input_request', questions: sampleQuestions } };
-          }
-          if (args.action === 'respond') {
-            return { ok: true, data: { ok: true } };
-          }
-          if (args.action === 'list') {
-            return { ok: true, data: { requestIds: stillPendingInT3 ? [requestId] : [] } };
-          }
-          return { ok: false, error: 'unexpected action' };
-        },
-      });
-
-      server = await createApp({
-        dbPath: ':memory:',
-        disableTimer: true,
-        configOverride: config,
-        uploadsDir: dir,
-        mcpTransport: mock.transport,
-      });
-      const initialSnap = await server.sync.syncNow(false);
-      const card = initialSnap.cards.find((c) => c.fingerprint === 't3-request:turn-item:ti-1')!;
-      expect(card.status).toBe('open');
-
-      const encodedReq = encodeURIComponent(requestId);
-      // 1. Submit while T3 still reports requestId pending -> card MUST stay open!
-      const firstResp = await server.app.inject({
-        method: 'POST',
-        url: `/api/threads/thread-native-1/requests/${encodedReq}/respond`,
-        payload: {
-          answers: { env_choice: 'Staging' },
-          expectedQuestionsHash: sampleHash,
-          clientRequestId: 'req-id-1',
-        },
-      });
-      expect(firstResp.statusCode).toBe(200);
-      expect(firstResp.json()).toMatchObject({ ok: true, resolved: false, stillPending: true });
-      expect(server.store.getCardById(card.id)?.status).toBe('open');
-      expect(mock.toolCalls.map((c) => c.args.action)).toEqual(['read', 'respond', 'list']);
-      expect(mock.toolCalls[1].args).toEqual({
-        action: 'respond',
-        threadId: 'thread-native-1',
-        requestId,
-        answers: { env_choice: 'Staging' },
-      });
-
-      // 2. Duplicate clientRequestId is rejected with 409 without dispatching again
-      const dupResp = await server.app.inject({
-        method: 'POST',
-        url: `/api/threads/thread-native-1/requests/${encodedReq}/respond`,
-        payload: {
-          answers: { env_choice: 'Staging' },
-          expectedQuestionsHash: sampleHash,
-          clientRequestId: 'req-id-1',
-        },
-      });
-      expect(dupResp.statusCode).toBe(409);
-      expect(mock.toolCalls).toHaveLength(3);
-
-      // 3. Once T3 marks it resolved (absent from list), card closes cleanly
-      stillPendingInT3 = false;
-      const secondResp = await server.app.inject({
-        method: 'POST',
-        url: `/api/threads/thread-native-1/requests/${encodedReq}/respond`,
-        payload: {
-          answers: { env_choice: 'Staging' },
-          expectedQuestionsHash: sampleHash,
-          clientRequestId: 'req-id-2',
-        },
-      });
-      expect(secondResp.statusCode).toBe(200);
-      expect(secondResp.json()).toMatchObject({ ok: true, resolved: true, stillPending: false });
-      expect(server.store.getCardById(card.id)).toMatchObject({
-        status: 'done',
-        resolutionNote: 't3_request_completed',
-      });
-    });
-
-    async function pendingFixture(onToolCall: Parameters<typeof createMockMcpTransport>[0]['onToolCall']) {
-      seedTurnItem('turn-test', 'thread-native-1', 'user_input_request', 'pending', {
-        requestId: 'request-test', questions: sampleQuestions,
-      });
+    /** A server whose T3 waits for an answer to the sample questions, and whose tool says what `onToolCall` gives. */
+    async function pendingFixture(onToolCall: Parameters<typeof createMockMcpTransport>[0]['onToolCall'], requestId = 'request-test') {
+      seedTurnItem('turn-test', 'thread-native-1', 'user_input_request', 'pending', { requestId, questions: sampleQuestions });
       const mock = createMockMcpTransport({ onToolCall });
       const start = () => createApp({
         dbPath: file('pending.sqlite'), disableTimer: true, configOverride: config, uploadsDir: dir, mcpTransport: mock.transport,
@@ -698,24 +608,47 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
         await server!.app.close();
         server = await start();
       };
-      const snapshot = await server.sync.syncNow(false);
-      const card = snapshot.cards.find((c) => c.fingerprint === 't3-request:turn-test')!;
-      const post = (clientRequestId?: string, expectedQuestionsHash = sampleHash) => server!.app.inject({
-        method: 'POST', url: '/api/threads/thread-native-1/requests/request-test/respond',
-        payload: { answers: { env_choice: 'Staging' }, expectedQuestionsHash, clientRequestId },
-      });
-      return { card, post, restart, store: server.store, toolCalls: mock.toolCalls };
+      await server.sync.syncNow(false);
+      return { restart, store: server.store, toolCalls: mock.toolCalls };
     }
+
+    it('collects payload $.requestId and questionsHash, submits via t3_pending_request, and closes only when T3 marks it resolved', async () => {
+      const requestId = 'runtime-req:abc%3A123';
+      let requestIds = [requestId];
+      const { toolCalls } = await pendingFixture((name, args) => {
+        expect(name).toBe('t3_pending_request');
+        if (args.action === 'read') return { ok: true, data: { requestId, type: 'user_input_request', questions: sampleQuestions } };
+        return { ok: true, data: args.action === 'respond' ? { ok: true } : { requestIds } };
+      }, requestId);
+      const collected = await collectT3RuntimeRequests(config);
+      expect(collected.error).toBeNull();
+      expect(collected.cards).toHaveLength(1);
+      expect(collected.cards[0].metadata.t3RuntimeRequest).toMatchObject({
+        turnItemId: 'turn-test', requestId, type: 'user_input_request', questionsHash: sampleHash,
+      });
+
+      // T3 took it and still lists the request, so the card stays open, with this answer alone.
+      expect((await press()).statusCode).toBe(200);
+      expect(theCard().status).toBe('open');
+      expect(actions(toolCalls)).toEqual(['read', 'respond', 'list']);
+      expect(toolCalls[1].args).toEqual({ action: 'respond', threadId: 'thread-native-1', requestId, answers: { env_choice: 'Staging' } });
+      expect((await press('Production')).statusCode).toBe(409);
+      expect(actions(toolCalls)).toEqual(['read', 'respond', 'list', 'read']);
+
+      requestIds = [];
+      expect((await press()).statusCode).toBe(200);
+      expect(theCard()).toMatchObject({ status: 'done', resolutionNote: 'Staging' });
+    });
 
     it('requires the exact requestId on read even with identical questions', async () => {
       const ids = [undefined, 'other'];
-      const { post, toolCalls, card, store } = await pendingFixture(() => ({
+      const { toolCalls } = await pendingFixture(() => ({
         ok: true, data: { request: { requestId: ids.shift(), questions: sampleQuestions } },
       }));
-      expect((await post()).statusCode).toBe(409);
-      expect((await post()).statusCode).toBe(409);
-      expect(toolCalls.map((c) => c.args.action)).toEqual(['read', 'read']);
-      expect(store.getCardById(card.id)?.status).toBe('open');
+      expect((await press()).statusCode).toBe(409);
+      expect((await press()).statusCode).toBe(409);
+      expect(actions(toolCalls)).toEqual(['read', 'read']);
+      expect(theCard().status).toBe('open');
     });
 
     it('checks every explicit read threadId before reserving an answer or closing the card', async () => {
@@ -726,140 +659,93 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
         { ...right, request: { payload: { data: wrong } } }, { ...wrong, request: right },
       ];
       let envelope: object = {};
-      const { post, toolCalls, card, store } = await pendingFixture((_, args) => ({
+      const { toolCalls } = await pendingFixture((_, args) => ({
         ok: true, data: args.action === 'read'
           ? { requestId: args.requestId, questions: sampleQuestions, ...envelope }
           : args.action === 'respond' ? { responded: true } : { requestIds: [] },
       }));
       for (envelope of conflicts) {
-        const response = await post('same-answer');
-        expect(response.statusCode).toBe(409);
-        expect(response.json()).toMatchObject({ staleQuestions: true, error: expect.stringMatching(/different thread/i) });
-        expect(store.getCardById(card.id)?.status).toBe('open');
+        expect((await press()).statusCode).toBe(409);
+        expect(theCard().status).toBe('open');
       }
-      expect(toolCalls.map((c) => c.args.action)).toEqual(conflicts.map(() => 'read'));
+      expect(actions(toolCalls)).toEqual(conflicts.map(() => 'read'));
       envelope = { ...right, request: right };
-      expect((await post('same-answer')).json()).toMatchObject({ resolved: true });
-      expect(toolCalls.slice(-3).map((c) => c.args.action)).toEqual(['read', 'respond', 'list']);
+      expect((await press()).statusCode).toBe(200);
+      expect(theCard().status).toBe('done');
+      expect(actions(toolCalls).slice(-3)).toEqual(['read', 'respond', 'list']);
     });
 
     it.each([{ ok: false }, { responded: false }, { isError: true }, { error: 'Request already closed' }, {}])(
       'rejects a negative or empty tool acknowledgement %j before listing or closing', async (response) => {
-        const { post, toolCalls, store, card } = await pendingFixture((_, args) => ({
+        const { toolCalls } = await pendingFixture((_, args) => ({
           ok: true, data: args.action === 'read' ? { requestId: args.requestId, questions: sampleQuestions } : response,
         }));
-        expect((await post('client')).statusCode).toBe(502);
-        expect(toolCalls.map((c) => c.args.action)).toEqual(['read', 'respond']);
-        expect(store.getCardById(card.id)?.status).toBe('open');
+        expect((await press()).statusCode).toBe(502);
+        expect(actions(toolCalls)).toEqual(['read', 'respond']);
+        expect(theCard().status).toBe('open');
       }
     );
 
     it('keeps a replacement question open when an older answer completes under the same ID', async () => {
       const next = [{ ...sampleQuestions[0], question: 'Choose a new target' }];
-      const nextHash = computeQuestionsHash(normalizeRuntimeQuestions(next));
       let replaced = false;
-      const { post, store, card } = await pendingFixture((_, args) => {
-        if (args.action === 'read') return {
-          ok: true, data: { requestId: args.requestId, questions: replaced ? next : sampleQuestions },
-        };
+      await pendingFixture((_, args) => {
+        if (args.action === 'read') return { ok: true, data: { requestId: args.requestId, questions: replaced ? next : sampleQuestions } };
         if (args.action === 'respond' && !replaced) {
           replaced = true;
-          store.updateCardMetadata(card.id, {
-            ...card.metadata,
-            t3RuntimeRequest: { ...card.metadata.t3RuntimeRequest as object, questions: next, questionsHash: nextHash },
-          });
+          seedTurnItem('turn-test', 'thread-native-1', 'user_input_request', 'pending', { requestId: 'request-test', questions: next });
         }
         return { ok: true, data: args.action === 'respond' ? { responded: true } : { requestIds: [] } };
       });
-      const first = await post('same-token');
-      expect(first.json()).toMatchObject({ resolved: false, stillPending: true });
-      expect(store.getCardById(card.id)?.status).toBe('open');
-      seedTurnItem('turn-test', 'thread-native-1', 'user_input_request', 'pending', {
-        requestId: 'request-test', questions: next,
-      });
-      expect((await post('same-token', nextHash)).json().resolved).toBe(true);
-      expect(store.getCardById(card.id)?.status).toBe('done');
+      expect((await press()).statusCode).toBe(200);
+      expect(theCard().status).toBe('open');
+      await server!.sync.syncNow(false);
+      expect(questionOf(theCard())).toMatchObject({ questions: [{ question: 'Choose a new target' }] });
+      expect((await press('Production')).statusCode).toBe(200);
+      expect(theCard()).toMatchObject({ status: 'done', resolutionNote: 'Production' });
     });
 
-    it.each(['503', 'timeout'])('does not replay an answer after a post-dispatch %s', async (failure) => {
-      const { post, restart, toolCalls, store, card } = await pendingFixture((_, args) => {
+    it.each(['503', 'timeout'])('sends no other answer after a post-dispatch %s, also after a restart', async (failure) => {
+      const { restart, toolCalls, store } = await pendingFixture((_, args) => {
         if (args.action === 'read') return { ok: true, data: { requestId: args.requestId, questions: sampleQuestions } };
         if (failure === 'timeout') throw new Error('Connection timed out');
         return { ok: false, error: 'Connection dropped', httpStatus: 503 };
       });
-      const first = await post('client');
+      const first = await press();
       expect(first.statusCode).toBe(503);
       expect(first.json().dispatchFailedBeforeDelivery).not.toBe(true);
-      expect((await post('client')).statusCode).toBe(409);
-      expect(store.getCardById(card.id)?.status).toBe('open');
+      expect((await press('Production')).statusCode).toBe(409);
+      expect(theCard().status).toBe('open');
       // Ordinary draft receipt churn must not evict an unanswered delivery check.
       const otherKeys = Array.from({ length: 4100 }, (_, i) => `other-draft-${i}`);
       expect(store.recordT3ConfirmReceipts(otherKeys, 'uncertain')).toBe(true);
       await restart();
-      for (const id of ['client', 'new-token', undefined]) expect((await post(id)).statusCode).toBe(409);
-      expect(toolCalls.map((c) => c.args.action)).toEqual(['read', 'respond']);
+      expect((await press('Production')).statusCode).toBe(409);
+      expect(actions(toolCalls)).toEqual(['read', 'respond', 'read', 'read']);
     });
 
     it('fails before dispatch if the answer reservation cannot be read or saved', async () => {
-      const { post, toolCalls, store } = await pendingFixture((_, args) => ({
+      const { toolCalls, store } = await pendingFixture((_, args) => ({
         ok: true, data: { requestId: args.requestId, questions: sampleQuestions },
       }));
       vi.spyOn(store, 'getT3ConfirmReceiptInfo').mockImplementationOnce(() => { throw new Error('Offline'); });
-      expect((await post()).statusCode).toBe(503);
+      expect((await press()).statusCode).toBe(503);
       vi.spyOn(store, 'recordT3ConfirmReceipts').mockReturnValueOnce(false);
-      expect((await post()).statusCode).toBe(503);
-      expect(toolCalls.map((c) => c.args.action)).toEqual(['read']);
+      expect((await press()).statusCode).toBe(503);
+      expect(actions(toolCalls)).toEqual(['read']);
     });
 
-    it('rejects stale expectedQuestionsHash with 409 Conflict and never submits answers to replaced questions', async () => {
-      const requestId = 'runtime-req-stale-1';
-      const replacedQuestions = [
-        {
-          id: 'env_choice',
-          header: 'Deploy target',
-          question: 'Confirm irreversible production wipe?',
-          multiSelect: false,
-          options: [{ label: 'Yes', description: 'Wipe database' }],
-        },
-      ];
-      seedTurnItem('turn-item-stale', 'thread-native-1', 'user_input_request', 'pending', {
-        requestId,
-        questions: sampleQuestions,
-      });
-
-      const mock = createMockMcpTransport({
-        onToolCall: (_name, args) => {
-          if (args.action === 'read') {
-            return { ok: true, data: { requestId, questions: replacedQuestions } };
-          }
-          return { ok: true, data: { ok: true } };
-        },
-      });
-
-      server = await createApp({
-        dbPath: ':memory:',
-        disableTimer: true,
-        configOverride: config,
-        uploadsDir: dir,
-        mcpTransport: mock.transport,
-      });
-      await server.sync.syncNow(false);
-
-      const res = await server.app.inject({
-        method: 'POST',
-        url: `/api/threads/thread-native-1/requests/${encodeURIComponent(requestId)}/respond`,
-        payload: {
-          answers: { env_choice: 'Staging' },
-          expectedQuestionsHash: sampleHash,
-        },
-      });
-      expect(res.statusCode).toBe(409);
-      expect(res.json()).toMatchObject({ staleQuestions: true });
+    it('never submits an answer to a question that T3 replaced and the history reader still shows', async () => {
+      const replaced = [{ ...sampleQuestions[0], question: 'Confirm irreversible production wipe?', options: [{ label: 'Yes', description: 'Wipe database' }] }];
+      const { toolCalls } = await pendingFixture((_, args) => ({
+        ok: true, data: args.action === 'read' ? { requestId: args.requestId, questions: replaced } : { ok: true },
+      }));
+      expect((await press()).json()).toMatchObject({ staleQuestions: true });
       // Must ONLY have called `read`, NEVER `respond`!
-      expect(mock.toolCalls.map((c) => c.args.action)).toEqual(['read']);
+      expect(actions(toolCalls)).toEqual(['read']);
     });
 
-    it('blocks approval_request and secret_request with Open in T3 guidance and never invokes t3_pending_request respond', async () => {
+    it('takes no answer to an approval_request or a secret_request, and never invokes t3_pending_request for one', async () => {
       seedTurnItem('ti-approval', 'thread-native-1', 'approval_request', 'waiting', {
         requestId: 'runtime-approval-1',
         prompt: 'Allow running database migration?',
@@ -869,88 +755,35 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
         label: 'Cloud SSO login',
         reason: 'Complete sign-in in T3',
       });
-
       const mock = createMockMcpTransport({
         onToolCall: () => ({ ok: false, error: 'MCP must not be called for approvals or secrets' }),
       });
-
       server = await createApp({
-        dbPath: ':memory:',
-        disableTimer: true,
-        configOverride: config,
-        uploadsDir: dir,
-        mcpTransport: mock.transport,
+        dbPath: ':memory:', disableTimer: true, configOverride: config, uploadsDir: dir, mcpTransport: mock.transport,
       });
       await server.sync.syncNow(false);
-
-      const approvalRes = await server.app.inject({
-        method: 'POST',
-        url: '/api/threads/thread-native-1/requests/runtime-approval-1/respond',
-        payload: {
-          answers: { approve: 'yes' },
-          expectedQuestionsHash: sampleHash,
-        },
-      });
-      expect(approvalRes.statusCode).toBe(400);
-      expect(approvalRes.json()).toMatchObject({
-        requiresT3Action: true,
-        requestType: 'approval_request',
-        threadLink: 't3-thread://v2/env-test/thread-native-1',
-      });
-
-      const secretRes = await server.app.inject({
-        method: 'POST',
-        url: '/api/threads/thread-native-1/requests/ti-secret/respond',
-        payload: {
-          answers: { token: 'synthetic-value' },
-          expectedQuestionsHash: sampleHash,
-        },
-      });
-      expect(secretRes.statusCode).toBe(400);
-      expect(secretRes.json()).toMatchObject({
-        requiresT3Action: true,
-        requestType: 'secret_request',
-        threadLink: 't3-thread://v2/env-test/thread-native-1',
-      });
-
+      const cards = server.store.listCards().filter(({ threadId }) => threadId === 'thread-native-1');
+      expect(cards).toHaveLength(2);
+      for (const card of cards) {
+        const response = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/answer`,
+          payload: { requestId: 'runtime-approval-1', mark: '0'.repeat(64), answers: { approve: { picks: [], own: 'yes' } } } });
+        expect(response.statusCode).toBe(404);
+      }
       expect(mock.toolCalls).toHaveLength(0);
     });
 
-    it('enforces checkThreadExclusionStatus: 403 for excluded threads and 503 during T3 history outages', async () => {
-      const mock = createMockMcpTransport({
-        onToolCall: () => ({ ok: false, error: 'MCP must not be called when policy blocks' }),
-      });
-      server = await createApp({
-        dbPath: ':memory:',
-        disableTimer: true,
-        configOverride: config,
-        uploadsDir: dir,
-        mcpTransport: mock.transport,
-      });
-
-      const excludedRes = await server.app.inject({
-        method: 'POST',
-        url: '/api/threads/thread-excluded-1/requests/req-1/respond',
-        payload: {
-          answers: { q1: 'A' },
-          expectedQuestionsHash: sampleHash,
-        },
-      });
-      expect(excludedRes.statusCode).toBe(403);
+    it('enforces checkThreadExclusionStatus: 403 once a thread is excluded and 503 during T3 history outages', async () => {
+      const { toolCalls } = await pendingFixture(() => ({ ok: false, error: 'MCP must not be called when policy blocks' }));
+      const shown = theCard();
+      seedThread('thread-native-1', 'Restricted Thread');
+      expect((await press('Staging', shown)).statusCode).toBe(403);
 
       // Simulate T3 history outage -> MUST return 503 (never 403 or blind submit)
       fs.writeFileSync(file('history-error'), '');
-      const outageRes = await server.app.inject({
-        method: 'POST',
-        url: '/api/threads/thread-native-1/requests/req-1/respond',
-        payload: {
-          answers: { q1: 'A' },
-          expectedQuestionsHash: sampleHash,
-        },
-      });
+      const outageRes = await press('Staging', shown);
       expect(outageRes.statusCode).toBe(503);
       expect(outageRes.json()).toMatchObject({ dispatchFailedBeforeDelivery: true });
-      expect(mock.toolCalls).toHaveLength(0);
+      expect(toolCalls).toHaveLength(0);
     });
   });
 });
