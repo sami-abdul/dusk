@@ -162,6 +162,22 @@ describe('what the person changes in a list that a plan sorted', () => {
     await stands(picture());
   });
 
+  it('takes along over that border what works for a loose thread that the plan had put into it', async () => {
+    const life = apart();
+    const { machines: [one] } = life;
+    // Several work in that repository, so the thread is in none of their workstreams.
+    const agent = (title: string, number: number) => thread('api', title, { by: 'agent', from: 'Studio:slow', pulls: [['abc-laboratories/abc-api', number, title]] });
+    found.stop();
+    await live({ ...life, machines: [{ ...one, threads: [...one.threads, thread('api', 'Why is it so slow?', { id: 'slow', made: 3 }), agent('Measure it', 81), agent('Cut the query', 82)] }] }, (all) => (
+      but(all, [{ name: 'Intake', group: all.group('ABC'), has: [all.row('Intake'), all.thread('Why is it so slow?')] }])));
+    const inIt = () => { const { counts, places } = row('Intake'); return { counts, places: places.map((place) => place.id).sort() }; };
+    const before = inIt();
+    expect(before.counts).toMatchObject({ pullRequests: 3 });
+    found.change(id('Intake'), { groupId: 'globex' });
+    expect([row('Intake').groupId, inIt()]).toEqual(['globex', before]);
+    await stands(picture());
+  });
+
   it.each(CHANGES)('leaves the list of the plan when it is taken back: %s', async (_what, change) => {
     const before = picture();
     found.undo(change().undo!);
@@ -205,19 +221,32 @@ describe('what the person changes in a list that a plan sorted', () => {
 });
 
 describe('what the plan says of one that the person changed', () => {
-  it('puts no other one into one that they moved, so each is where it was when they take that back', async () => {
-    const [before, taxes, home] = [picture(), id('Taxes 2026'), group('Personal')];
-    const join = () => ask((all) => but(all, [{ name: 'Money', group: all.group('Northwind'), has: all.rows('Taxes 2026', 'Billing') }]));
+  /** A plan that makes one of this and "Billing". */
+  const join = (name: string) => ask((all) => but(all, [{ name: 'Money', group: all.group('Northwind'), has: all.rows(name, 'Billing') }]));
+
+  it('makes one of it and another where they moved it, and the other one stays there when they take that back', async () => {
+    const { undo } = found.change(id('Taxes 2026'), { groupId: group('Northwind') });
+    await join('Taxes 2026');
+    const after = { ...SORTED, Personal: ['Lisbon trip'], Northwind: ['Bookings', 'Money', 'Office files'] };
+    expect(names()).toEqual(after);
+    found.undo(undo!);
+    expect(names()).toEqual(after);
+    found.change(id('Money'), { groupId: group('Northwind') });
+    await stands(picture());
+  });
+
+  it('makes nothing one with it where only their word has it in the group of another client', async () => {
+    const [before, shop, home] = [picture(), id('Online shop'), group('Retail')];
     for (const isLater of [false, true]) {
-      const { undo } = found.change(taxes, { groupId: group('Northwind') });
+      const { undo } = found.change(shop, { groupId: group('Northwind') });
       const now = picture();
-      await join();
+      await join('Online shop');
       expect(picture()).toEqual(now);
       if (isLater) {
         await restart();
-        await join();
+        await join('Online shop');
         expect(picture()).toEqual(now);
-        found.change(taxes, { groupId: home });
+        found.change(shop, { groupId: home });
       } else found.undo(undo!);
       expect(picture()).toEqual(before);
     }
@@ -259,7 +288,7 @@ describe('what the plan says of one that the person changed', () => {
   it('keeps its name for a repository that the person gives to that one alone', async () => {
     const { machines: [one], ...rest } = busy();
     found.stop();
-    await live({ ...rest, machines: [{ ...one, threads: [...one.threads, thread('px', 'Northwind: Reports', { made: 3 })] }] }, (all) => but(all, [{ name: 'Phone app', group: all.group('Northwind'), has: [all.row('Px mobile')] }]));
+    await live({ ...rest, machines: [{ ...one, threads: [...one.threads, thread('px', 'Northwind: Reports', { made: 3 })] }] }, (all) => but(all, [{ name: 'Phone app', group: all.group('Northwind'), has: [all.place('px-mobile')] }]));
     const holders = () => found.answer().workstreams.filter(({ places }) => places.some((place) => place.id === PHONE)).map(({ name }) => name).sort();
     expect(holders()).toEqual(['Phone app', 'Reports']);
     found.move(PHONE, { workstreamId: id('Phone app') });

@@ -93,12 +93,14 @@ function asFound({ sorted, from }: Pick<Answered, 'sorted' | 'from'>, before: So
     const theirs = its.filter((one) => was(one) || isAlone).flatMap(keysOf).filter((key) => !found.has(key));
     const left = without(row, new Set(theirs));
     if (!keysOf(left).length) return [];
-    // What they wrote about a group brings a row there too, and that is no change of the row.
-    const moved = its.find((one) => settled(one)?.group) ?? (bases.every(({ group }) => group !== row.group) ? its.find(({ group }) => group === row.group) : undefined);
+    // What they moved is where it was found, unless the plan made one of it and another there. What they wrote about a group
+    // brings a row there too, and that is no change of the row.
+    const [only] = its;
+    const isMoved = its.length === 1 && only.group === row.group;
     const named = its.find((one) => settled(one)?.name && nameKey(one.name) === nameKey(row.name));
     // They can have given it the name that it had, in another spelling, and then that is not among the others.
     const name = named && (was(named)?.name ?? row.others[0]);
-    const now = { ...row, ...left, group: (moved && was(moved)?.group) ?? row.group, ...(name ? { name, others: row.others.filter((one) => nameKey(one) !== nameKey(name)) } : {}) };
+    const now = { ...row, ...left, group: (isMoved && was(only)?.group) || row.group, ...(name ? { name, others: row.others.filter((one) => nameKey(one) !== nameKey(name)) } : {}) };
     for (const one of bases) if (!wentTo.has(one)) wentTo.set(one, now);
     for (const ref of now.threads) if (!found.has(ref)) put.add(ref);
     return [now];

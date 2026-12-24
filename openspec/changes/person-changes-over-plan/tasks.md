@@ -8,8 +8,9 @@
 
 - [x] 2.1 A row that has most of a workstream that the person changed is that one, also when more of it is another one's
 - [x] 2.2 Of two that the plan made of one, a change of the one leaves the other as it was
-- [x] 2.3 What the person put over the border of a group that is kept apart stays whole when a plan makes one row of it and another
-- [x] 2.4 A group that the person made is one group by its ID and by what a look finds under its name
+- [x] 2.3 What the person put over the border of a group that is kept apart stays whole, whatever a plan says
+- [x] 2.4 A plan makes one of a moved workstream and another only where that one can be without the person's word too
+- [x] 2.5 A group that the person made is one group by its ID and by what a look finds under its name
 
 ## 3. Checks
 

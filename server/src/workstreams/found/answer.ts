@@ -302,16 +302,29 @@ export class Answering {
     return namedInSettings(this.facts.workspaces, scope ? { scope, entity: { id: id.split(':').slice(2).join(':'), name } } : { repository: name }) !== undefined;
   }
 
-  private readTie(one: Asked, lost: ReadonlySet<string>): Tie | null {
+  /**
+   * Whether only the person's word can have a row where it is, since a title or a border keeps it in the group where it was
+   * found. A plan makes nothing one with that: without their word the two are of two clients.
+   */
+  private isBound(row: AskedRow): boolean {
+    const { settled, stream: { group, foundIn = [] } } = row;
+    return settled.group === true && foundIn.some((found) => {
+      const tie = this.readTie(row, new Set(), found);
+      return this.work.apart.has(group) || (tie !== null && tie.by !== 'owner' && tie.group !== group);
+    });
+  }
+
+  /** `found` is said of a group that something is in without the person's word. */
+  private readTie(one: Asked, lost: ReadonlySet<string>, found?: string): Tie | null {
     const { threads, places, apart } = this.work;
-    const group = groupOf(one);
+    const group = found ?? groupOf(one);
     const row = isRow(one) ? one : one.row;
     const own = (isRow(one) ? one.stream.threads : one.kind === 'thread' ? [one.ref] : []).flatMap((ref) => (lost.has(ref) ? [] : threads.get(ref) ?? [])).filter((thread) => thread.own);
     // A part of a project can be about something else than the project.
     const at = (isRow(one) ? one.stream.places.flatMap(({ id, part }) => (part || lost.has(id) ? [] : id)) : [one.kind === 'place' ? one.ref : own[0]?.place ?? '']).flatMap((id) => places.get(id) ?? []);
     const named = at.filter((place) => this.isNamedThere(place));
     if (!isRow(one) && one.kind === 'place' && named.length) return { group: named[0].setting!, by: 'firm' };
-    if (apart.has(group) || row?.settled.group || (isRow(one) && named.some(({ setting }) => setting === group))) return { group, by: 'firm' };
+    if (apart.has(group) || (found === undefined && row?.settled.group) || (isRow(one) && named.some(({ setting }) => setting === group))) return { group, by: 'firm' };
     const said = own.flatMap((thread) => [partsOf(thread.title).area, thread.group]).flatMap((text) => this.groupSaid(text));
     if (said.includes(group)) return { group, by: this.fixed.has(group) ? 'firm' : 'word' };
     const client = mostOf(said.filter((key) => !this.fixed.has(key)));
@@ -386,10 +399,9 @@ export class Answering {
 
   /** Decides the group of an entry and drops what cannot be in it. `isOne` is not said when it put two together that the person changed. */
   private settle({ group: named, rows, things }: Entry): (Pick<Target, 'group' | 'home'> & { members: Asked[]; isOne: boolean }) | null {
-    // Two rows that the person changed are two things to them. And no other one goes into one that they moved: it would have
-    // to leave its own group with that, once they take the move back.
+    // Two rows that the person changed are two things to them.
     const [first] = rows.filter(({ settled }) => isChanged(settled)).sort((a, b) => weigh(b) - weigh(a));
-    const its = rows.filter((row) => row === first || !(isChanged(row.settled) || first?.settled.group));
+    const its = rows.filter((row) => row === first || !(isChanged(row.settled) || (first && this.isBound(first))));
     const isOne = its.length === rows.length;
     const tiesOf = (some: readonly Asked[]) => some.flatMap((one) => { const tie = this.ties.get(one); return tie ? [{ ...tie, weight: weigh(one) }] : []; });
     const mostly = (some: readonly Asked[]) => heaviest(some.map((one) => [groupOf(one), weigh(one)]));
