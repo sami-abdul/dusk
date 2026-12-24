@@ -162,8 +162,13 @@ class Overlaying {
     }
     for (const one of holding) {
       for (const ref of one.given?.own?.threads ?? []) if (work.threads.has(ref) && !this.threads.has(ref)) this.threads.set(ref, one);
-      // The tasks that its threads name go where these go.
-      for (const place of one.given?.own?.places ?? []) if (place.part?.by !== 'chosen') claim(one, place, false);
+      for (const place of one.given?.own?.places ?? []) {
+        // What came to it by the person's word goes by that word again once it is back, and they can take it away.
+        if (place.given && !one.given!.dismissed) continue;
+        if (place.part?.by !== 'chosen') claim(one, place, false);
+        // The tasks that its threads name go where these go. Those that the person named for a duplicate go into the other one.
+        else if (place.given && this.endOf(one) !== one) for (const id of place.tasks ?? []) if (work.tasks.has(id) && !this.tasks.has(id)) this.tasks.set(id, { one, isGiven: true });
+      }
     }
   }
 
@@ -266,8 +271,17 @@ class Overlaying {
 
   /** What is still there of all that one had, and that nobody else has. */
   private leftOf(one: KeptWorkstream, taken: ReadonlySet<string>): Things {
+    const { work } = this;
     const { threads, places } = without(one, taken);
-    return { threads: threads.filter((ref) => this.work.threads.has(ref)), places: places.filter((place) => this.work.places.has(place.id) && (isTracker(place) || place.main)) };
+    /** Whether a thread left it with a repository that the person gave to another one. */
+    const wentAlong = (ref: string) => {
+      const claim = this.places.get(work.threads.get(ref)!.place ?? '');
+      return claim?.isAlone === true && this.endOf(claim.one) !== one && one.had?.threads.includes(ref) === false;
+    };
+    return {
+      threads: threads.filter((ref) => work.threads.has(ref) && !wentAlong(ref)),
+      places: places.filter((place) => work.places.has(place.id) && (isTracker(place) || place.main)),
+    };
   }
 
   /** Whether something in these is open. */

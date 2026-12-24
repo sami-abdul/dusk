@@ -12,6 +12,7 @@ import { brought, dismissed, restored, sayOf } from './changes.js';
 import { Filer, type Filing } from './filing.js';
 import { Finder, type Stand } from './finder.js';
 import { newId, type KeptWorkstream } from './kept.js';
+import { plainKey } from './names.js';
 import { People } from './people.js';
 import type { Sorter } from './planning.js';
 import { detailOf, looseOf, placeIdOf, showRows } from './shown.js';
@@ -68,17 +69,30 @@ function checkContext(stored: string | null, { context, contextWas }: Pick<WorkG
 }
 
 /** Two names that a person reads as one. */
-const isSame = (one: string, other: string) => one.trim().toLowerCase() === other.trim().toLowerCase();
+const isSame = (one: string, other: string) => plainKey(one) === plainKey(other);
 const nobody = new People([]);
 
-/** How all stood before the last change of the person's. */
-interface Undo {
-  token: string;
+/** What a press of the person's makes of what is kept. */
+interface Change {
+  kept?: readonly KeptWorkstream[];
+  /** The ID of the workstream that it made, or else of the group. */
+  made?: string;
+  madeGroup?: string;
+  /** They wrote what belongs where. */
+  wrote?: boolean;
+}
+
+/** The last change of the person's, with how all stood before it. */
+interface Last {
+  /** The call that made it, and what the person had said of all things after that. */
+  call: string;
+  said: string;
+  answer: Pick<WorkstreamsChanged, 'made' | 'undo'>;
   stand: Stand;
   groups: readonly StoredGroup[];
-  /** The groups that the change hid or showed, and whether each was hidden before. Settings can hide others since. */
+  /** The groups that it hid or showed, and whether each was hidden before. Settings can hide others since. */
   hidden: ReadonlyMap<string, boolean>;
-  /** The workstream that the change made. */
+  /** The workstream that it made. */
   made?: string;
 }
 
@@ -89,7 +103,7 @@ export class FoundWorkstreams {
   private readonly filer: Filer;
   /** The list as open windows last heard of it, to tell them only of a change. */
   private told = '';
-  private last: Undo | null = null;
+  private last: Last | null = null;
 
   constructor(private readonly deps: FoundDependencies) {
     this.saved = new FoundStore(deps.store);
@@ -145,48 +159,56 @@ export class FoundWorkstreams {
   }
 
   change(id: string, change: WorkstreamChange): WorkstreamsChanged {
-    const row = this.require(id);
-    checkContext(row.context, change);
-    const { name, pinned, context } = change;
-    const answer = this.apply(() => {
+    return this.apply(['change', id, change], () => {
+      const row = this.require(id);
+      checkContext(row.context, change);
+      const { kept } = this.finder.now;
+      const { name, pinned, context } = change;
       const { id: group, isNew } = this.groupOf(change) ?? {};
-      if (name || group) this.checkName(name ?? row.name, group ?? row.groupId, id);
+      // Without the name that the person gave, it goes by the one that was found.
+      const call = name === null ? kept.find((one) => one.id === id)!.name : name ?? row.name;
+      if (name || group) this.checkName(call, group ?? row.groupId, id);
       const more = { ...(name !== undefined ? { name } : {}), ...(group ? { group } : {}), ...(pinned !== undefined ? { pinned: pinned || null } : {}), ...(context !== undefined ? { context } : {}) };
-      return { kept: sayOf(this.finder.now.kept, id, more as Parameters<typeof sayOf>[2]), madeGroup: isNew ? group : undefined };
+      return { kept: sayOf(kept, id, more as Parameters<typeof sayOf>[2]), madeGroup: isNew ? group : undefined, wrote: context !== undefined && context !== row.context };
     });
-    if (context !== undefined && context !== row.context) this.finder.wrote();
-    return answer;
+  }
+
+  dismiss(id: string, dismissal: WorkstreamDismiss): WorkstreamsChanged {
+    return this.apply(['dismiss', id, dismissal], () => this.takeOut(id, dismissal));
+  }
+
+  merge(id: string, into: string): WorkstreamsChanged {
+    return this.apply(['merge', id, into], () => this.takeOut(this.require(id).id, { why: 'duplicate', of: into }));
   }
 
   /** One that another window took out a moment ago is gone, as the person wanted. */
-  dismiss(id: string, dismissal: WorkstreamDismiss): WorkstreamsChanged {
+  private takeOut(id: string, dismissal: WorkstreamDismiss): Change {
     const row = this.workstreams().find((one) => one.id === id);
-    if (!row) return this.answer();
+    if (!row) return {};
     const { why } = dismissal;
     const of = why === 'duplicate' ? this.target(dismissal.of, [row.groupId]).id : null;
     if (of === id) throw new RefusedError('A workstream cannot go into itself. Pick another one.', 400);
-    return this.apply(() => ({ kept: dismissed(this.finder.now.kept, this.finder.now.rows, id, { why, of, group: row.groupId }) }));
+    return { kept: dismissed(this.finder.now.kept, this.finder.now.rows, id, { why, of, group: row.groupId }) };
   }
 
   /** One that another window brought back a moment ago is in the list, as the person wanted. */
   restore(id: string): WorkstreamsChanged {
-    if (this.dismissed().some((one) => one.id === id)) return this.apply(() => ({ kept: restored(this.finder.now.kept, id) }));
-    this.require(id);
-    return this.answer();
-  }
-
-  merge(id: string, into: string): WorkstreamsChanged {
-    this.require(id);
-    return this.dismiss(id, { why: 'duplicate', of: into });
+    return this.apply(['restore', id], () => {
+      const { kept, rows } = this.finder.now;
+      const its = this.dismissed().find((one) => one.id === id);
+      if (its) return { kept: restored(kept, id, rows.some(({ one }) => one.namedBy === 'person' && one.group === its.groupId && isSame(one.name, its.name))) };
+      this.require(id);
+      return {};
+    });
   }
 
   move(placeId: string, to: WorkPlaceMove): WorkstreamsChanged {
-    const holders = this.finder.now.rows.flatMap(({ one }) => one.places.filter((share) => placeIdOf(share, one) === placeId).map((place) => ({ place, id: one.id, group: one.group })));
-    if (!holders.length) throw gonePlace();
-    // Several can share a repository. It leaves all of them.
-    const [{ place }, from] = [holders[0], holders.map(({ id }) => id)];
-    return this.apply(() => {
-      const { kept } = this.finder.now;
+    return this.apply(['move', placeId, to], () => {
+      const { kept, rows } = this.finder.now;
+      const holders = rows.flatMap(({ one }) => one.places.filter((share) => placeIdOf(share, one) === placeId).map((place) => ({ place, id: one.id, group: one.group })));
+      if (!holders.length) throw gonePlace();
+      // Several can share a repository. It leaves all of them.
+      const [{ place }, from] = [holders[0], holders.map(({ id }) => id)];
       if ('workstreamId' in to) return { kept: brought(kept, this.target(to.workstreamId, holders.map(({ group }) => group)).id, place, from) };
       const group = this.groupOf(to)!.id;
       this.checkName(to.newName, group);
@@ -200,7 +222,7 @@ export class FoundWorkstreams {
   /** Takes the last change back, whichever window made it. What a look learned since stays. */
   undo(token: string): WorkstreamsChanged {
     const { last } = this;
-    if (last?.token !== token) throw nothingToUndo();
+    if (last?.answer.undo !== token) throw nothingToUndo();
     const [hidden, known] = [this.saved.hiddenGroups(), new Set(last.stand.kept.map(({ id }) => id))];
     this.wholly(() => {
       this.saved.putBack(last.groups, last.hidden);
@@ -212,27 +234,30 @@ export class FoundWorkstreams {
   }
 
   makeGroup(name: string): WorkstreamsChanged {
-    if (this.groups().some((one) => isSame(one.name, name))) throw new RefusedError('There is a group with this name already.');
-    return this.apply(() => ({ madeGroup: this.newGroup(name) }));
+    return this.apply(['makeGroup', name], () => {
+      if (this.groups().some((one) => isSame(one.name, name))) throw new RefusedError('There is a group with this name already.');
+      return { madeGroup: this.newGroup(name) };
+    });
   }
 
   changeGroup(id: string, change: WorkGroupChange): WorkstreamsChanged {
-    const group = this.groups().find((one) => one.id === id);
-    if (!group) throw goneGroup();
-    checkContext(group.context, change);
-    const { name, hidden, context } = change;
-    const configured = new Set(this.configured().map((one) => one.id));
-    const isConfigured = configured.has(id);
-    // A group of the settings file takes in the found one that it gets the name of. No two others can have the same.
-    if (name !== undefined && this.groups().some((one) => one.id !== id && isSame(one.name, name) && (!isConfigured || configured.has(one.id)))) throw new RefusedError('Another group has this name.');
-    const answer = this.apply(() => {
-      if (name !== undefined) this.saved.nameGroup(id, name, isConfigured);
+    return this.apply(['changeGroup', id, change], () => {
+      const [groups, configured] = [this.groups(), this.configured()];
+      const group = groups.find((one) => one.id === id);
+      if (!group) throw goneGroup();
+      checkContext(group.context, change);
+      const { name, hidden, context } = change;
+      const isConfigured = configured.some((one) => one.id === id);
+      if (name !== undefined) {
+        if (groups.some((one) => one.id !== id && isSame(one.name, name))) throw new RefusedError('Another group has this name.');
+        // "Personal" of a fresh copy is not in the list as long as nothing is in it, and comes back by itself.
+        if (configured.some((one) => !groups.some((other) => other.id === one.id) && isSame(one.label, name))) throw new RefusedError('An empty group that is not in the list has this name. Pick another one.');
+        this.saved.nameGroup(id, name, isConfigured);
+      }
       if (context !== undefined) this.saved.describeGroup(id, context, isConfigured);
       if (hidden !== undefined) this.saved.hideGroup(id, hidden);
-      return {};
+      return { wrote: context !== undefined && context !== group.context };
     });
-    if (context !== undefined && context !== group.context) this.finder.wrote();
-    return answer;
   }
 
   /** Tells the open windows that something outside changed the list, such as a group hidden in Settings. */
@@ -256,20 +281,35 @@ export class FoundWorkstreams {
     this.finder.stop();
   }
 
-  /** Makes a change of the person's, and keeps how all stood before it until the next one. */
-  private apply(change: () => { kept?: readonly KeptWorkstream[]; made?: string; madeGroup?: string }): WorkstreamsChanged {
+  /** Makes a change of the person's, and keeps how all stood before it until the next one. A refused one makes nothing. */
+  private apply(press: readonly unknown[], change: () => Change): WorkstreamsChanged {
+    const [call, was] = [JSON.stringify(press), this.said()];
+    // The answer got lost on its way, so the page sent the same once more.
+    if (this.last?.call === call && this.last.said === was) return { ...this.answer(), ...this.last.answer };
     const before = { stand: this.finder.now, groups: this.saved.groups(), hidden: this.saved.hiddenGroups() };
-    const { made, madeGroup } = this.wholly(() => {
-      const { kept = before.stand.kept, ...made } = change();
+    const { made, madeGroup, wrote } = this.wholly(() => {
+      const { kept = before.stand.kept, ...more } = change();
       this.finder.change(kept);
-      return made;
+      return more;
     });
+    const said = this.said();
+    // One that changes nothing leaves it to the last one to be taken back.
+    if (said === was) return this.answer();
     const hidden = this.saved.hiddenGroups();
     const flipped = [...new Set([...before.hidden, ...hidden])].filter((one) => before.hidden.has(one) !== hidden.has(one));
-    this.last = { token: randomUUID(), ...before, hidden: new Map(flipped.map((one) => [one, before.hidden.has(one)])), made };
-    this.follow(before.hidden);
     const id = made ?? madeGroup;
-    return { ...this.changed(), ...(id ? { made: id } : {}), undo: this.last.token };
+    const answer = { ...(id ? { made: id } : {}), undo: randomUUID() };
+    this.last = { call, said, answer, ...before, hidden: new Map(flipped.map((one) => [one, before.hidden.has(one)])), made };
+    this.follow(before.hidden);
+    if (wrote) this.finder.wrote();
+    return { ...this.changed(), ...answer };
+  }
+
+  /** All that the person said, to tell whether a press changed anything of it. A look can put the rows in another order. */
+  private said(): string {
+    const kept = this.finder.now.kept.flatMap(({ id, given }) => (given ? [[id, given] as const] : [])).sort(([a], [b]) => a.localeCompare(b));
+    const groups = this.saved.groups().flatMap(({ id, givenName, context }) => (givenName ?? context) !== null ? [[id, givenName, context]] : []);
+    return JSON.stringify([kept, groups, [...this.saved.hiddenGroups()].sort()]);
   }
 
   /** Does all of a change or nothing of it. What could not be written down is not on the screen either. */

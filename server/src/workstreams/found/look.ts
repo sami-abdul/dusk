@@ -4,7 +4,7 @@ import { DAY, gathering, type Work, type WorkFacts } from './facts.js';
 import { Groups } from './groups.js';
 import { newId, type KeptWorkstream, type Things } from './kept.js';
 import { endsOf, type Laid, type Overlay } from './lay.js';
-import { inside, nameKey } from './names.js';
+import { inside, nameKey, plainKey } from './names.js';
 import { People } from './people.js';
 import { sorting, type Sorted } from './rules.js';
 import { placing, type Known } from './said.js';
@@ -131,10 +131,15 @@ export function listOf(sight: Sight, { kept, groups: stored, rows: were, away, a
   const { ids, overlay, things, groups, homes, heads } = placing(sight, { kept, groups: stored });
   const { listed, hidden } = overlay;
 
-  const callOf = (laid: Laid) => laid.one?.given?.name && `${groups.get(laid)} ${nameKey(laid.one.given.name)}`;
+  const callOf = (laid: Laid) => laid.one?.given?.name && `${groups.get(laid)} ${plainKey(laid.one.given.name)}`;
   const calls = new Set(listed.filter(({ one }) => one?.shown).map(callOf));
-  // The person can have called another one like it before one comes back.
-  const given = new Map(listed.map((laid) => [laid, givenOf(laid, overlay, !laid.one?.shown && calls.has(callOf(laid)))]));
+  // The person can have called another one like it before one comes back, and several can come back at once.
+  const given = new Map(listed.map((laid) => {
+    const [call, isBack] = [callOf(laid), !laid.one?.shown];
+    const isTaken = isBack && calls.has(call);
+    calls.add(call);
+    return [laid, givenOf(laid, overlay, isTaken)];
+  }));
 
   const nameOf = (key: string) => sorted.groups.find((group) => group.key === key)!.name;
   const naming = new Map(listed.map((laid): [Laid, Naming] => {

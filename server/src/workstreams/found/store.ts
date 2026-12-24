@@ -205,12 +205,14 @@ export class FoundStore {
   /** Puts back what the person had said of the groups, and forgets the ones that they made since. `hidden` has only the groups to hide or show again. */
   putBack(groups: readonly StoredGroup[], hidden: ReadonlyMap<string, boolean>): void {
     const before = new Map(groups.map((group) => [group.id, group]));
-    const say = this.store.db.prepare('UPDATE work_groups SET given_name = ?, context = ? WHERE id = ?');
+    const say = this.store.db.prepare('UPDATE work_groups SET given_name = ?, context = ?, found_key = ?, found_name = ? WHERE id = ?');
     const forget = this.store.db.prepare('DELETE FROM work_groups WHERE id = ?');
     this.store.transaction(() => {
-      for (const { id, key, configured } of this.groups()) {
+      for (const { id, key, foundName, configured } of this.groups()) {
         const was = before.get(id);
-        if (was || key !== null || configured) say.run(was?.givenName ?? null, was?.context ?? null, id);
+        // One of the settings file has a found one in it by its name, which goes back too. What a look learned of the others stays.
+        const found = configured ? was : { key, foundName };
+        if (was || key !== null || configured) say.run(was?.givenName ?? null, was?.context ?? null, found?.key ?? null, found?.foundName ?? null, id);
         else forget.run(id);
       }
       this.flags.write(hidden);
