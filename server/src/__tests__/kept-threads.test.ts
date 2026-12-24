@@ -120,7 +120,7 @@ describe('messages of threads T3 did not change', () => {
     const runs = vi.mocked(history.runReader).mock.calls;
     const before = runs.length;
     expect((await read(warm)).cards.some((card) => card.askMessageId === last)).toBe(false);
-    expect(runs.slice(before).filter(([, args]) => args.at(-1)!.includes('promotedToSteer'))).toHaveLength(2);
+    expect(runs.slice(before).filter(([, args]) => args.at(-1)!.includes("json_extract(payload_json, '$.messageId') IN ("))).toHaveLength(2);
   });
 
   it('are read again when a read failed, since nothing of that read is kept', async () => {
