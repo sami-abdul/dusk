@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { askPlan, busy, but, BY_RULES, dice, FILED, held, studio, workspace, type Ids } from '../../__tests__/made-up-plan.js';
-import { facts, machine, project, thread } from '../../__tests__/made-up-work.js';
+import { askPlan, busy, but, BY_RULES, dice, FILED, held, studio, type Ids } from '../../__tests__/made-up-plan.js';
+import { facts, machine, project, thread, workspace } from '../../__tests__/made-up-work.js';
 import { answerSchema } from './answer.js';
 import type { WorkFacts } from './facts.js';
 import type { LastList } from './last.js';

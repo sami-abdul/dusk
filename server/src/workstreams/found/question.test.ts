@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { dataOf, workspace } from '../../__tests__/made-up-plan.js';
-import { facts, machine, project, pull, reviews, row, thread } from '../../__tests__/made-up-work.js';
+import { dataOf } from '../../__tests__/made-up-plan.js';
+import { facts, machine, project, pull, reviews, row, thread, workspace } from '../../__tests__/made-up-work.js';
 import { MARKS_AS_NUMBERS } from '../../services/automation-llm.js';
 import { gather, type WorkFacts } from './facts.js';
 import { asking, QUESTION_CHARS, type Asked } from './question.js';

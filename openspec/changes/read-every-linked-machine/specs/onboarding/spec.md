@@ -17,7 +17,7 @@ The scan's answer SHALL list this device when its T3 was read and every machine 
 
 #### Scenario: Pairing no longer accepted
 - **WHEN** the person ended the pairing in that machine's T3
-- **THEN** it is listed as signed out, not as offline, and when it brought no threads the import step says that it needs connecting again
+- **THEN** it is listed as signed out, not as offline
 
 #### Scenario: State that changes during a scan
 - **WHEN** a machine goes offline while a scan runs and is back right after it
@@ -30,21 +30,3 @@ The scan's answer SHALL list this device when its T3 was read and every machine 
 #### Scenario: One of two routes no longer accepted
 - **WHEN** a machine refuses the pairing on one route while the server still tries another
 - **THEN** it is listed as still sending, and as signed out only once no other route is left to try
-
-### Requirement: The Import Step Follows a Machine That Is Still Sending
-While a machine is still sending its thread list, the open import step SHALL read again by itself and show that machine's threads once they arrive, also when the threads of other machines are already shown. After a minute the step SHALL stop reading, and SHALL keep showing what it has.
-
-#### Scenario: Second machine arrives later
-- **WHEN** the import step shows this device's threads while a second machine is still sending its list
-- **THEN** the second machine's threads appear without a press once its list is here
-
-### Requirement: The Import Step Takes in a Machine That Connects Meanwhile
-While the import step is open, a machine that becomes connected SHALL bring its threads without a press, whichever window it was connected from, and also when it only woke up.
-
-#### Scenario: Connected in another window
-- **WHEN** the import step is open and the person connects a machine in another window
-- **THEN** that machine's threads appear within some seconds, without a press
-
-#### Scenario: Machine wakes up
-- **WHEN** a machine was asleep as the import step opened and comes back online
-- **THEN** its threads appear without a press

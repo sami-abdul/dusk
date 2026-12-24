@@ -195,7 +195,7 @@ export function listOf(sight: Sight, { kept, groups: stored, rows: were, away, a
     people: new People(namesIn({ tasks: [...work.tasks.values()], pulls: [...work.pulls.values()] })),
     // What the person said something of is kept for good.
     kept: [...inList.values(), ...kept.filter(({ id, given, seenAt }) => !inList.has(id) && (given || into.has(id) || seenAt >= oldest)).map((one) => ({ ...one, shown: null }))],
-    groups: others.map(({ key, name }) => ({ id: ids.of.get(key)!, key, name })),
+    groups: ids.found,
     rest: facts.ownWorkspaces ? null : ids.of.get(new Groups(facts).rest(hasOthers)) ?? null,
   };
 }

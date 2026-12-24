@@ -312,7 +312,7 @@ export interface Plan {
  * Writes a summary for the people who wait and have none for their messages as they are now, the newest
  * first. Its result names nobody.
  */
-export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, mayRead, signal }: Plan): Promise<{ summary: string; error?: string }> {
+export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, mayRead, signal }: Plan): Promise<{ summary: string; did?: string; stopped?: string; error?: string }> {
   const { store, people, summaries, linkedWork, hiddenGroups } = comms;
   const start = Date.now();
   const itemOf = (itemId: string) => {
@@ -330,13 +330,17 @@ export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, m
   summaries.keepOnly([...waiting, ...whoWaits()].map(({ covered }) => covered.state));
   let calls = 0;
   let written = 0;
-  const report = () => (written === 0 ? 'No new summary.' : `Wrote ${written} ${written === 1 ? 'summary' : 'summaries'} of who waits.`);
+  const did = () => (written === 0 ? '' : `Wrote ${written} ${written === 1 ? 'summary' : 'summaries'} of who waits.`);
+  const report = () => did() || 'No new summary.';
   for (const { details: { person }, covered } of waiting) {
     if (!mayRead(person) || !summaries.isDue(covered, start)) continue;
     if (calls === CALLS_A_RUN || Date.now() - start > RUN_MS) break;
     const stop = permit();
-    if (stop) return { summary: `${report()} ${stop}` };
-    if (summaries.isDayFull(Date.now())) return { summary: `${report()} No more for now: ${CALLS_A_DAY} a day is the limit.` };
+    if (stop) return { summary: `${report()} ${stop}`, did: did(), stopped: stop };
+    if (summaries.isDayFull(Date.now())) {
+      const full = `No more for now: ${CALLS_A_DAY} a day is the limit.`;
+      return { summary: `${report()} ${full}`, did: did(), stopped: full };
+    }
     // Null once they wrote again, were answered, hidden or taken out.
     const asBefore = () => {
       const now = mayRead(person) ? look(person.id, hiddenGroups()) : null;
@@ -350,18 +354,18 @@ export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, m
       calls++;
       summaries.countCall(Date.now());
     }
-    if (signal.aborted) return { summary: report(), error: INTERRUPTED };
+    if (signal.aborted) return { summary: report(), did: did(), error: INTERRUPTED };
     // Nothing went out. Another plan may take them all, so the next run looks again.
     if (!result.ok && result.tooLong) continue;
     if (!result.ok && !result.unusable && !result.refused) {
       // Most likely it is the plan and not these messages. The next run tells: it starts with somebody else.
       if (result.sent) summaries.failed(covered, Date.now());
-      return { summary: report(), error: result.error };
+      return { summary: report(), did: did(), error: result.error };
     }
     // An answer about messages that are not the newest any more is of no use.
     if ((!result.ok && result.refused) || !asBefore()) continue;
     summaries.keep(covered, result.ok ? toSummary(result.data, name, Date.now()) : null);
     if (result.ok) written++;
   }
-  return { summary: report() };
+  return { summary: report(), did: did() };
 }
