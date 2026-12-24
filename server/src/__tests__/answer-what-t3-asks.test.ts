@@ -1,0 +1,370 @@
+import type { T3Drafts } from '@dusk/shared/t3-asks';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { T3McpClient } from '../services/t3-mcp.js';
+import { questionOf } from '../t3-host/questions.js';
+import type { InboxCard } from '../types.js';
+import {
+  anotherMachine, at, cleanUp, database, dusk, later, listed, ownHistory, said, type Machine, type Respond,
+} from './fixtures/linked-machine.js';
+
+afterEach(cleanUp);
+
+type Dusk = Awaited<ReturnType<typeof dusk>>;
+
+const COLOUR = { id: 'colour', header: 'Header', question: 'Which colour should the header have?', options: [
+  { label: 'Blue', description: 'As on the old page' }, { label: 'Green', description: 'As in the logo' }] };
+const PARTS = { id: 'parts', header: 'Pages', question: 'Which pages get it?', multiSelect: true, options: [
+  { label: 'Start', description: '' }, { label: 'Prices', description: '', value: 'pricing' }, { label: 'Team', description: '' }] };
+const WORDS = { id: 'words', header: '', question: 'What should the button say?', options: [] };
+const own = (text: string) => ({ picks: [], own: text });
+const picks = (...places: number[]) => ({ picks: places, own: null });
+
+/** A thread whose agent waits for an answer to these questions. */
+function asks(t3: Machine, questions: object[] = [COLOUR], request: object = {}) {
+  t3.asks(listed('header', 'Website header'), questions, request, [said('header-start', 'user', 'Please begin.', 0)]);
+}
+const card = async (d: Dusk) => (await d.board())['Website header'];
+/** Waits until the thread has a card with the words of its question. */
+const shown = (d: Dusk) => vi.waitFor(async () => {
+  const found = await card(d);
+  expect(questionOf(found)).toBeTruthy();
+  return found;
+}, { timeout: 5000 });
+/** Presses the button of the form, as the page does. */
+async function press(d: Dusk, on: InboxCard, answers: T3Drafts, change: object = {}) {
+  const { requestId, mark } = questionOf(on)!;
+  const { status, body } = await d.call('POST', `/cards/${encodeURIComponent(on.id)}/answer`, { requestId, mark, answers, ...change });
+  return { status, error: body.error as string | undefined, mayHaveArrived: body.mayHaveArrived as boolean | undefined };
+}
+/** Waits until the card is closed, and returns why, and what it says was answered. */
+const closed = (d: Dusk) => vi.waitFor(async () => {
+  const found = await card(d);
+  expect(found.status).toBe('done');
+  return { note: found.resolutionNote, told: questionOf(found)?.told };
+}, { timeout: 5000 });
+
+describe('A question that T3 waits on, over the link', () => {
+  it('shows in the agent\'s words with every choice, and its alert names it', async () => {
+    const t3 = await anotherMachine();
+    asks(t3, [COLOUR, PARTS]);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    expect(found).toMatchObject({ kind: 'decision', status: 'open', title: 'Website header: Which colour should the header have?',
+      summary: 'Which colour should the header have?' });
+    expect(questionOf(found)).toMatchObject({ requestId: 'request-header', questions: [
+      { id: 'colour', header: 'Header', question: COLOUR.question, options: [{ label: 'Blue', description: 'As on the old page' }, { label: 'Green' }] },
+      { id: 'parts', multiSelect: true, options: [{ label: 'Start' }, { label: 'Prices', value: 'pricing' }, { label: 'Team' }] },
+    ] });
+    // The words are in the text of the card too, where a search finds them.
+    expect(found.body).toContain('- Green: As in the logo');
+    await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
+    expect(JSON.stringify(found)).not.toMatch(/Input requested/);
+  });
+
+  it('sends all answers with one press, as T3\'s own page does, and says what was sent', async () => {
+    const t3 = await anotherMachine();
+    asks(t3, [COLOUR, PARTS, WORDS]);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    expect(await press(d, found, { colour: picks(1), parts: picks(0, 1), words: own('  Buy now ') })).toMatchObject({ status: 200 });
+    expect(t3.state.responds).toEqual([{ type: 'runtime-request.respond', commandId: expect.any(String), threadId: 'header', requestId: 'request-header',
+      answers: { colour: 'Green', parts: ['Start', 'pricing'], words: 'Buy now' } }]);
+    expect(await closed(d)).toEqual({ note: 'Green, Start, Prices, Buy now', told: [
+      { question: COLOUR.question, answer: ['Green'] }, { question: PARTS.question, answer: ['Start', 'Prices'] }, { question: WORDS.question, answer: ['Buy now'] }] });
+    // What T3 says of it afterwards changes nothing.
+    await later();
+    expect((await card(d)).resolutionNote).toBe('Green, Start, Prices, Buy now');
+    expect(await press(d, found, { colour: picks(0), parts: picks(0), words: own('Buy') })).toMatchObject({ status: 409, error: 'This was already answered.' });
+    expect(t3.state.responds).toHaveLength(1);
+  });
+
+  it('sends nothing while a question still needs an answer', async () => {
+    const t3 = await anotherMachine();
+    asks(t3, [COLOUR, WORDS]);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    for (const answers of [{ colour: picks(1) }, { colour: picks(7), words: own('Buy') }, { colour: picks(1), words: own('   ') }]) {
+      expect(await press(d, found, answers)).toMatchObject({ status: 400 });
+    }
+    expect(t3.state.responds).toEqual([]);
+    expect((await card(d)).status).toBe('open');
+  });
+
+  it('sends nothing when the agent asks something else by now, and shows that', async () => {
+    const t3 = await anotherMachine();
+    asks(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    // T3 asks again under the same ID, and its news of that is still on the way.
+    t3.rewords('header', [{ ...COLOUR, options: [COLOUR.options[1], COLOUR.options[0]] }]);
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409, error: 'The agent changed this question. Read it again, then answer.' });
+    expect(t3.state.responds).toEqual([]);
+    await vi.waitFor(async () => expect(questionOf(await card(d))!.questions[0].options.map(({ label }) => label)).toEqual(['Green', 'Blue']));
+    // A page that still shows the words from before sends nothing either.
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409 });
+    expect(await press(d, await card(d), { colour: picks(0) })).toMatchObject({ status: 200 });
+    expect(t3.state.responds.map(({ answers }) => answers)).toEqual([{ colour: 'Green' }]);
+  });
+
+  it('never sends an answer to another request than the one on the screen', async () => {
+    const t3 = await anotherMachine();
+    asks(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    expect(await press(d, found, { colour: picks(0) }, { requestId: 'request-other' })).toMatchObject({ status: 409 });
+    // The thread waits on another question by now, in the very same words.
+    t3.closes('header', 'request-header', { status: 'cancelled' });
+    asks(t3, [COLOUR], { id: 'request-next' });
+    t3.send(t3.updated(t3.rows.get('header')!));
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409 });
+    expect(t3.state.responds).toEqual([]);
+  });
+
+  it('sends nothing when it was answered in T3 first, and says what was answered', async () => {
+    const t3 = await anotherMachine();
+    asks(t3, [COLOUR, PARTS]);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    t3.closes('header', 'request-header', { status: 'resolved', answers: { colour: 'Blue', parts: { answers: ['Team'] } } });
+    expect(await press(d, found, { colour: picks(1), parts: picks(0) })).toMatchObject({ status: 409, error: 'This was already answered in T3.' });
+    expect(t3.state.responds).toEqual([]);
+    expect(await closed(d)).toEqual({ note: 'answered_in_t3', told: [{ question: COLOUR.question, answer: ['Blue'] }, { question: PARTS.question, answer: ['Team'] }] });
+  });
+
+  it.each([
+    ['cancelled', 't3_request_cancelled', 'The run was stopped, so the agent no longer waits for this.'],
+    ['expired', 't3_request_expired', 'The agent\'s session ended before it got an answer.'],
+  ] as const)('closes and says why when it was %s', async (status, note, words) => {
+    const t3 = await anotherMachine();
+    asks(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    t3.closes('header', 'request-header', { status });
+    expect(await closed(d)).toEqual({ note, told: [] });
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409, error: words });
+    expect(t3.state.responds).toEqual([]);
+  });
+
+  it('says how it ended when that happened while the machine was away', async () => {
+    const t3 = await anotherMachine();
+    asks(t3);
+    const d = await dusk(t3);
+    await shown(d);
+    t3.state.away = true;
+    t3.drop();
+    await later();
+    t3.closes('header', 'request-header', { status: 'resolved', answers: { colour: 'Green' } });
+    t3.state.away = false;
+    await d.environments.checkLocal();
+    expect(await vi.waitFor(async () => {
+      const end = await closed(d);
+      expect(end.note).toBe('answered_in_t3');
+      return end.told;
+    }, { timeout: 8000 })).toEqual([{ question: COLOUR.question, answer: ['Green'] }]);
+  }, 20_000);
+
+  it('shows the alert only with the words, and says that it cannot show others', async () => {
+    const t3 = await anotherMachine();
+    asks(t3, [{ ...COLOUR, options: [{ label: 'Blue', description: 7 }] }]);
+    const d = await dusk(t3);
+    const found = await vi.waitFor(async () => {
+      const one = await card(d);
+      expect(one?.status).toBe('open');
+      return one;
+    }, { timeout: 9000 });
+    expect(found).toMatchObject({ summary: 'The agent asks something in T3', metadata: { t3Question: undefined } });
+    expect((await d.call('POST', `/cards/${encodeURIComponent(found.id)}/answer`, { requestId: 'request-header', mark: '0'.repeat(64), answers: {} })).status).toBe(404);
+    expect((await d.answer('header', 'Blue'))[0]).toBe(409);
+    expect(t3.state.responds).toEqual([]);
+  }, 20_000);
+});
+
+describe('An answer to a question whose fate is not known', () => {
+  /** The connection breaks once T3 has the answer, or before. */
+  async function lost(t3: Machine, arrives: boolean) {
+    asks(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    if (arrives) t3.state.says = null;
+    else t3.state.loses = true;
+    const first = await press(d, found, { colour: picks(1) });
+    Object.assign(t3.state, { loses: false, says: Promise.resolve() });
+    return { d, found, first };
+  }
+
+  it('is said on every page, and only the same answer goes out again, which T3 takes once', async () => {
+    const t3 = await anotherMachine();
+    const { d, found, first } = await lost(t3, false);
+    expect(first).toMatchObject({ status: 503, mayHaveArrived: true });
+    expect(questionOf(await card(d))!.tried).toEqual({ colour: picks(1) });
+    await vi.waitFor(async () => expect((await d.feed()).environments[0].status).toBe('connected'), { timeout: 8000 });
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409,
+      error: 'Another answer to this may have arrived already. Only that one can be sent again.' });
+    expect(t3.state.responds).toEqual([]);
+    const ids = d.store.db.prepare('SELECT command_id AS id FROM t3_answers').all() as { id: string }[];
+    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 200 });
+    expect(t3.state.responds.map(({ commandId, answers }) => [commandId, answers])).toEqual([[ids[0].id, { colour: 'Green' }]]);
+    expect(await closed(d)).toMatchObject({ note: 'Green' });
+    expect(questionOf(await card(d))!.tried).toBeUndefined();
+  }, 20_000);
+
+  it('closes the card as answered from here when T3 has it after all', async () => {
+    const t3 = await anotherMachine();
+    const { d, first } = await lost(t3, true);
+    expect(first).toMatchObject({ status: 503, mayHaveArrived: true });
+    expect(t3.state.responds).toHaveLength(1);
+    expect(await vi.waitFor(() => closed(d), { timeout: 8000 })).toEqual({ note: 'answered_in_dusk', told: [{ question: COLOUR.question, answer: ['Green'] }] });
+  }, 20_000);
+
+  it('is not in doubt once T3 refuses it, so another answer can go out', async () => {
+    const t3 = await anotherMachine();
+    asks(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    t3.state.refuses = 'Provider session session-1 was not found.';
+    expect(await press(d, found, { colour: picks(1) })).toEqual({ status: 409, mayHaveArrived: undefined,
+      error: 'T3 on Studio did not take this answer. Open the thread in T3 and answer there.' });
+    expect(questionOf(await card(d))!.tried).toBeUndefined();
+    t3.state.refuses = null;
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 200 });
+    expect(new Set(t3.state.responds.map(({ commandId }: Respond) => commandId)).size).toBe(2);
+  });
+
+  it('is told from an answer that somebody gave in T3 meanwhile', async () => {
+    const t3 = await anotherMachine();
+    const { d, found } = await lost(t3, false);
+    await vi.waitFor(async () => expect((await d.feed()).environments[0].status).toBe('connected'), { timeout: 8000 });
+    t3.closes('header', 'request-header', { status: 'resolved', answers: { colour: 'Blue' } });
+    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 409, error: 'This was already answered in T3.' });
+    expect(await closed(d)).toEqual({ note: 'answered_in_t3', told: [{ question: COLOUR.question, answer: ['Blue'] }] });
+  }, 20_000);
+});
+
+describe('A question of a machine that takes no answer now', () => {
+  it('stays open while the machine is asleep, and nothing goes out by itself later', async () => {
+    const t3 = await anotherMachine();
+    asks(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    t3.state.away = true;
+    t3.drop();
+    await later();
+    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 503, mayHaveArrived: undefined, error: expect.stringContaining('Studio') });
+    expect(questionOf(await card(d))!.tried).toBeUndefined();
+    expect((await card(d)).status).toBe('open');
+    t3.state.away = false;
+    await vi.waitFor(async () => expect((await d.feed()).environments[0].status).toBe('connected'), { timeout: 8000 });
+    await later();
+    expect(t3.state.responds).toEqual([]);
+  }, 20_000);
+
+  it('says so when the pairing may only read', async () => {
+    const t3 = await anotherMachine();
+    t3.session.scopes = ['orchestration:read'];
+    asks(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 403 });
+    expect(t3.state.responds).toEqual([]);
+  });
+
+  it('takes none when T3 says that the agent\'s session ended', async () => {
+    const t3 = await anotherMachine();
+    asks(t3, [COLOUR], { responseCapability: { type: 'not_resumable', reason: 'Provider session ended.' } });
+    const d = await dusk(t3);
+    expect(await press(d, await shown(d), { colour: picks(1) })).toMatchObject({ status: 409, error: 'The agent\'s session has ended, so it takes no answer any more.' });
+    expect(t3.state.responds).toEqual([]);
+  });
+});
+
+describe('A question on this computer', () => {
+  const SECRET = 'sk-ant-api03-' + 'a1B2c3D4'.repeat(6);
+  /** T3 on this computer with its history reader. Its own tool answers what the reader shows. */
+  function here(history: ReturnType<typeof ownHistory>) {
+    const calls: Record<string, unknown>[] = [];
+    const tool = { answers: (_answers: Record<string, unknown>): object => ({ ok: true, data: { sequence: 3 } }) };
+    vi.spyOn(T3McpClient.prototype, 'callTool').mockImplementation(async (_name, args) => {
+      calls.push(args);
+      const { action, threadId, requestId, answers } = args as { action: string; threadId: string; requestId: string; answers: Record<string, unknown> };
+      if (action === 'list') return { ok: true, data: { threadId, requestIds: history.open(threadId) } } as never;
+      if (action === 'read') return { ok: true, data: { threadId, requestId, questions: history.questions(requestId) } } as never;
+      return tool.answers(answers) as never;
+    });
+    const responds = () => calls.filter(({ action }) => action === 'respond').map(({ answers }) => answers);
+    return { tool, responds };
+  }
+  async function asked(questions: object[] = [COLOUR]) {
+    const history = ownHistory();
+    history.hold(listed('header', 'Website header'), [said('header-start', 'user', 'Please begin.', 0)]);
+    history.asks('header', 'request-1', questions);
+    const t3 = here(history);
+    t3.tool.answers = (answers) => { history.answered('request-1', answers); return { ok: true, data: { sequence: 3 } }; };
+    const d = await dusk(null, database(), history.config);
+    await d.sync.syncNow();
+    return { history, d, t3, found: await shown(d) };
+  }
+
+  it('is answered through T3\'s own tool, with every answer as T3\'s page would send it', async () => {
+    const { d, t3, found } = await asked([COLOUR, PARTS, WORDS]);
+    expect(found).toMatchObject({ title: 'Website header: Which colour should the header have?', status: 'open' });
+    expect(await press(d, found, { colour: picks(1), parts: picks(0, 1), words: own('Buy now') })).toMatchObject({ status: 200 });
+    expect(t3.responds()).toEqual([{ colour: 'Green', parts: ['Start', 'pricing'], words: 'Buy now' }]);
+    const told = [{ question: COLOUR.question, answer: ['Green'] }, { question: PARTS.question, answer: ['Start', 'Prices'] }, { question: WORDS.question, answer: ['Buy now'] }];
+    expect(await closed(d)).toEqual({ note: 'Green, Start, Prices, Buy now', told });
+    await d.sync.syncNow();
+    expect(await closed(d)).toEqual({ note: 'Green, Start, Prices, Buy now', told });
+  });
+
+  it('closes with what was answered in T3, or with how it ended', async () => {
+    const { history, d, found } = await asked();
+    history.answered('request-1', { colour: 'Blue' });
+    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 409, error: 'This was already answered in T3.' });
+    await d.sync.syncNow();
+    expect(await closed(d)).toEqual({ note: 'answered_in_t3', told: [{ question: COLOUR.question, answer: ['Blue'] }] });
+  });
+
+  it('sends nothing when the agent asks something else by now', async () => {
+    const { history, d, t3, found } = await asked();
+    history.asks('header', 'request-1', [{ ...COLOUR, question: 'Which colour should the footer have?' }]);
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409, error: 'The agent changed this question. Read it again, then answer.' });
+    expect(t3.responds()).toEqual([]);
+  });
+
+  it('shows no token, and sends the agent its own words', async () => {
+    const { d, t3, found } = await asked([{ ...COLOUR, options: [{ label: `Use ${SECRET}`, description: '' }, { label: 'Use none', description: '' }] }]);
+    expect(JSON.stringify(found)).not.toContain(SECRET);
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 200 });
+    expect(t3.responds()).toEqual([{ colour: `Use ${SECRET}` }]);
+    expect(JSON.stringify([d.store.listCards(), d.store.db.prepare('SELECT * FROM t3_answers').all()])).not.toContain(SECRET);
+  });
+
+  it('offers only the same answer again when T3 did not say whether it took it', async () => {
+    const { d, t3, found } = await asked();
+    t3.tool.answers = () => ({ ok: false, unavailable: true, timedOut: true, error: 'T3 MCP connection failed' });
+    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 503, mayHaveArrived: true });
+    expect(questionOf(await card(d))!.tried).toEqual({ colour: picks(1) });
+    t3.tool.answers = () => ({ ok: true, data: { sequence: 3 } });
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409, error: expect.stringContaining('Only that one can be sent again.') });
+    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 200 });
+    expect(t3.responds()).toEqual([{ colour: 'Green' }, { colour: 'Green' }]);
+  });
+
+  it('goes over the link when this computer is connected with itself, whichever of the two filed the card', async () => {
+    const history = ownHistory('studio');
+    const row = listed('header', 'Website header');
+    history.hold(row, [said('header-start', 'user', 'Please begin.', 0)]);
+    history.asks('header', 'request-1', [COLOUR]);
+    const t3 = await anotherMachine('studio', 'Studio');
+    t3.asks(row, [COLOUR], { id: 'request-1', createdAt: at(1) }, [said('header-start', 'user', 'Please begin.', 0)]);
+    const tool = here(history);
+    const d = await dusk(t3, database(), history.config);
+    await d.sync.syncNow();
+    const found = await shown(d);
+    expect(found.threadId).toBe('header');
+    await vi.waitFor(async () => expect((await d.feed()).environments[0].status).toBe('connected'), { timeout: 8000 });
+    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 200 });
+    expect(t3.state.responds.map(({ threadId, requestId, answers }) => [threadId, requestId, answers])).toEqual([['header', 'request-1', { colour: 'Green' }]]);
+    expect(tool.responds()).toEqual([]);
+    expect(await closed(d)).toMatchObject({ note: 'Green' });
+  });
+});
