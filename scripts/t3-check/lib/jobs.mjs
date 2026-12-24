@@ -15,7 +15,7 @@ const SETUPS = {
 };
 export const setups = Object.keys(SETUPS);
 /** Each of these has a rig of its own, so the answer comes when the longest one is done. */
-const WORK = ['connect,open,contract,workstreams', 'restarts', 'stay', 'update'];
+const WORK = ['connect,open,contract,workstreams', 'drafts', 'restarts', 'stay', 'update'];
 
 export const JOBS = setups.flatMap((setup) => WORK.map((parts) => (
   { name: `${setup}, ${new Intl.ListFormat('en-GB').format(parts.split(','))}`, args: [parts, ...SETUPS[setup]].join(' ') })));

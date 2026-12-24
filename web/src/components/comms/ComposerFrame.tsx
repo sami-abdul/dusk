@@ -70,6 +70,9 @@ export function ComposerFrame({ chip, to, menu, children, hint, then, left, righ
   );
 }
 
+/** For a frame in which nothing can be written. */
+export const QUIET_FRAME = 'border-[var(--hairline)] bg-[var(--surface-subtle)] shadow-none';
+
 /** The slider fills its parent and has no width of its own. On a phone it is as wide as the composer. */
 export const SLIDER_BOX = 'w-[200px] max-w-full shrink-0 max-sm:w-full';
 
