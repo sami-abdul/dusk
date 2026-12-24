@@ -1,5 +1,5 @@
 import { aboutTask, pullBuild } from '@dusk/shared/types';
-import { resolveWhenPoint } from '@dusk/shared/when-needed';
+import { calendarDayOf, resolveWhenPoint } from '@dusk/shared/when-needed';
 import type { FoundWorkstream, TrackerPullRequest, WorkstreamNeed, WorkstreamStep, WorkstreamWait } from '../../types.js';
 import { YOUR_TURN } from '../github.js';
 import { DAY, isMe, type Pull, type Task, type WorkFacts } from './facts.js';
@@ -68,13 +68,25 @@ export function* namesIn({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>): Gene
 /** Whether something needs the person by today. */
 export const isForToday = (need: WorkstreamNeed | null, { now, zone }: Pick<Now, 'now' | 'zone'>): boolean => resolveWhenPoint(need, now, zone).countsToday;
 
+/** How many times to come a row or a group names behind its first. By the next look some of them can have passed. */
+const TIMES_AHEAD = 5;
+const momentOf = ({ now, day, at, is }: WorkstreamNeed) => [now, day, at, is].join();
+
 /**
- * What a row or a group says of these, which have in front what needs the person first: that one, and the first after it that
- * is not overdue. After one that waits now, that is the first with another time: by the clock of the page it can be the first.
+ * What a row or a group says of these, which have in front what needs the person first: that one, and the next few after it
+ * that are not overdue. Of what is for the same time the first is enough. A day that is over here can still be today where the
+ * page lives, so the last one counts too. An hour that has passed has passed everywhere.
  */
 export function nextOf(needs: readonly WorkstreamNeed[], { now, zone }: Pick<Now, 'now' | 'zone'>): Pick<FoundWorkstream, 'nextNeeded' | 'thenNeeded'> {
   const [nextNeeded = null, ...rest] = needs;
-  return { nextNeeded, thenNeeded: rest.find((need) => !(need.now && nextNeeded?.now) && resolveWhenPoint(need, now, zone).heading.standing !== 'overdue') ?? null };
+  const yesterday = calendarDayOf(now, zone).ordinal - 1;
+  const isOver = (need: WorkstreamNeed) => {
+    const { heading, item } = resolveWhenPoint(need, now, zone);
+    return heading.standing === 'overdue' && (need.at !== null || (item?.day.ordinal ?? 0) < yesterday);
+  };
+  const said = new Set(nextNeeded ? [momentOf(nextNeeded)] : []);
+  const thenNeeded = rest.filter((need) => !said.has(momentOf(need)) && !isOver(need) && said.add(momentOf(need)));
+  return { nextNeeded, thenNeeded: thenNeeded.slice(0, TIMES_AHEAD) };
 }
 
 /**

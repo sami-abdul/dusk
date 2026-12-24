@@ -24,7 +24,7 @@ export interface WorkGroup {
   /** When the person is needed next for what is in the group and in none of its workstreams, an ask of a thread too. */
   nextNeeded: WorkstreamNeed | null;
   /** As in `FoundWorkstream`. */
-  thenNeeded: WorkstreamNeed | null;
+  thenNeeded: WorkstreamNeed[];
 }
 
 /**
@@ -191,10 +191,11 @@ export interface FoundWorkstream {
   /** The first of all that needs the person there, whenever that is: overdue, then what waits now, then by its time. Null when nothing does. */
   nextNeeded: WorkstreamNeed | null;
   /**
-   * The first after that one that is not overdue, so that what is long overdue does not hide what is still ahead. After one
-   * that waits now it is the first with another time. Null when there is none.
+   * The next few after that one that are not overdue, one for each time, so that what is long overdue does not hide what is
+   * still ahead. An hour can pass before the next look, and a page can live by another clock. So it is the page that says
+   * which of them is next.
    */
-  thenNeeded: WorkstreamNeed | null;
+  thenNeeded: WorkstreamNeed[];
   /** Where it stands, in one line. What needs the person on a later day is in `nextNeeded` alone. Null when there is nothing to say. */
   status: string | null;
   /** Null when no task, pull request or ask names a next step. An ask or a review that holds nobody up today is none. */

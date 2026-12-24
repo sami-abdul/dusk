@@ -72,7 +72,7 @@ it('says beside the questions what the person is needed for next, unless one of 
   // One that was put off speaks for itself once it stands among them, and one that the page does not hold stays
   expect([beside('later', [cards[0], cards[2]]), beside('unknown'), needBeside(null, [], cards)]).toEqual([null, 'It', null]);
   // Both that a row names, each for itself
-  const both = needsBeside({ nextNeeded: need('It', { card: 'open' }), thenNeeded: need('The grant', { day: '2026-12-29' }) }, [cards[0]], cards);
+  const both = needsBeside({ nextNeeded: need('It', { card: 'open' }), thenNeeded: [need('The grant', { day: '2026-12-29' }), need('The bank', { day: '2026-12-30' })] }, [cards[0]], cards);
   expect(both.map(({ what }) => what)).toEqual(['The grant']);
   expect(ids(asksInOrder([cards[2], question('low', 'Four', { priority: 'low' }), cards[0]], NOW))).toEqual(['open', 'low', 'later']);
 });

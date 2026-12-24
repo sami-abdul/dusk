@@ -296,10 +296,11 @@ export function listWork({ groups, rows }: ShownWork, { tab, query, nowMs, insid
       }),
     ].sort((a, b) => a.at - b.at || compareNextWhen(a.when, b.when));
     const days = new Map<string, WorkSection & { day: WhenHeading }>();
-    for (const { hit, group, day } of lines) {
+    for (const { hit, group, day, when } of lines) {
       if (!days.has(day.id)) days.set(day.id, { ...none, id: day.id, name: day.label, kind: 'day', day, count: 0, rows: [], groups: [] });
       const its = days.get(day.id)!;
-      its.count += 1;
+      // One that the person dealt with keeps its place there, and counts no more
+      if ((hit?.row ?? group)?.nextNeeded && when.heading.id === day.id) its.count += 1;
       if (hit) its.rows.push(hit);
       else its.groups.push({ group, under: its.rows.length });
     }

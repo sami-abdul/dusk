@@ -187,7 +187,7 @@ export function WorkList({
             {kind !== 'group' || isNewGroup(id) ? (
               <div className="work-group" data-work-day={day?.standing}>
                 <h2 className="work-group-name">{name}</h2>
-                <span className="work-group-count">{count}</span>
+                {count > 0 && <span className="work-group-count">{count}</span>}
               </div>
             ) : (
               <GroupLine index={index++} register={hover.registerItem} id={id} name={name} count={count} chosen={is(chosen, 'group', id) && (pressed === 'name' || !loose)} held={is(held, 'group', id)} naming={is(naming, 'group', id)} onOpen={openGroup('name')} onMenu={onMenu} onNamed={onNamed} typedName={typedName} />

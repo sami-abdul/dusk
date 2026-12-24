@@ -7,7 +7,7 @@ import { startManagedSseStream, subscribeWorkstreamsFound, type EventSourceLike 
 import type { WorkstreamsAnswer } from '@/lib/types';
 
 const list: WorkstreamsAnswer = {
-  groups: [{ id: 'work', name: 'Work', hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, askCards: [], nextNeeded: null, thenNeeded: null }],
+  groups: [{ id: 'work', name: 'Work', hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, askCards: [], nextNeeded: null, thenNeeded: [] }],
   workstreams: [],
   dismissed: [],
   finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, unread: true, missing: [] },

@@ -49,9 +49,9 @@ export function needBeside(need: WorkstreamNeed | null, shown: readonly InboxCar
   return !card || card.status === 'snoozed' ? need : null;
 }
 
-/** The two things that a row or a group needs them for, as far as none of the questions `shown` says so. */
+/** What a row or a group needs them for first and next, as far as none of the questions `shown` says so. */
 export const needsBeside = ({ nextNeeded, thenNeeded }: Pick<WorkGroup, 'nextNeeded' | 'thenNeeded'>, shown: readonly InboxCard[], cards: readonly InboxCard[]): WorkstreamNeed[] =>
-  [nextNeeded, thenNeeded].flatMap((need) => needBeside(need, shown, cards) ?? []);
+  [nextNeeded, thenNeeded?.[0]].flatMap((need) => needBeside(need ?? null, shown, cards) ?? []);
 
 /** A question that the person had put off when they asked for it, and until when. */
 export interface PutOff {

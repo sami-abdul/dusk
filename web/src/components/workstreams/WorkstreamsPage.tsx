@@ -988,7 +988,7 @@ export function WorkstreamsPage({
     <WorkNotes answer={answer} failed={work.failed} listed={!nothing} onReadAgain={work.again} onSort={work.sort} onOpenPlan={onOpenPlan} onOpenConnectors={onOpenConnectors} />
   );
   /** It stays in sight while the list scrolls. A phone has no room for that. */
-  const nextLine = nothing ? null : nextLineOf({ ...shown, finding: answer.finding }, listMs);
+  const nextLine = nothing || shown.groups.length === 0 ? null : nextLineOf({ ...shown, finding: answer.finding }, listMs);
   const nextUp = nextLine && <NextUp line={nextLine} onOverdue={openOverdue} onNext={openNext} />;
   const unsorted = looking || nothing ? 0 : answer.unsorted;
   // Once nothing is listed the field of the search is gone, so what was typed in it holds nothing back

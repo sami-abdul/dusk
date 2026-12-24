@@ -154,8 +154,8 @@ it('needs the person for the two of them when the first of them does', () => {
   expect([both('2026-12-29', '2027-01-04'), both('2027-01-04', '2026-12-29'), both(null, '2026-12-29'), both('2026-12-29', null), both(null, null)])
     .toEqual(['For gone', 'For into', 'For into', 'For gone', null]);
   // What is ahead stays in sight behind what is long overdue
-  const [gone, into] = [on('gone', '2026-11-24'), { ...on('into', '2026-12-01'), thenNeeded: need('Then', { day: '2099-12-29' }) }];
-  expect(after(mergeWork(gone, into), answer([north], [gone, into])).workstreams[0]).toMatchObject({ nextNeeded: { what: 'For gone' }, thenNeeded: { what: 'Then' } });
+  const [gone, into] = [on('gone', '2026-11-24'), { ...on('into', '2026-12-01'), thenNeeded: [need('Then', { day: '2099-12-29' })] }];
+  expect(after(mergeWork(gone, into), answer([north], [gone, into])).workstreams[0]).toMatchObject({ nextNeeded: { what: 'For gone' }, thenNeeded: [{ what: 'For into' }, { what: 'Then' }] });
 });
 
 describe('what goes out, and what the page says', () => {

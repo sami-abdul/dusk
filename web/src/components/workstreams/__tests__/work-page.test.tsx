@@ -211,13 +211,15 @@ describe('what stands above and in place of the list', () => {
   it('says over the list how much is overdue and when the person is needed next, each with a press of its own', () => {
     const [late, grant] = [need('Pay the printer', { day: '2026-11-24' }), need('File the grant', { day: '2026-12-29' })];
     const over = (of: WorkstreamsAnswer) => { const html = page(of); return html.slice(html.indexOf('class="work-nextup"'), html.indexOf('role="tabpanel"')); };
-    const both = over(answer(groups, [{ ...shop, nextNeeded: late, thenNeeded: grant }]));
+    const both = over(answer(groups, [{ ...shop, nextNeeded: late, thenNeeded: [grant] }]));
     expect(text(both)).toContain('|1 overdue|Next:|Tue 29 Dec|,|Online shop|: File the grant|');
     expect(both.match(/<button/g)).toHaveLength(2);
     const [alone, none] = [{ ...shop, nextNeeded: late }, row('stores', 'north')].map((one) => over(answer(groups, [one])));
     expect(text(alone)).toContain('|1 overdue|Nothing else has a date.|');
     expect(text(none)).toContain('|Nothing needs you.|');
     expect([alone, none].map((html) => html.match(/<button/g)?.length ?? 0)).toEqual([1, 0]);
+    // With every group hidden a question of no group has no place here, so nothing is said of it
+    expect(page(answer(groups.map((one) => ({ ...one, hidden: true })), [row('stores', 'north')]))).not.toContain('work-nextup"');
   });
 
   it('says that it is still looking until the first look is through, and nothing of it beside a server of before', () => {
@@ -297,7 +299,7 @@ describe('the panel', () => {
     expect(listed.match(/data-work-asked/g)).toHaveLength(1);
     expect(panelOf({ row: task, detail: detailOf(task, { waits: [...waits] }) })).not.toContain('data-work-asked');
     // What is ahead stands there beside what is late, and can be what they came for
-    const both = { ...task, thenNeeded: { ...grant, about: 'task:nw-140' } };
+    const both = { ...task, thenNeeded: [{ ...grant, about: 'task:nw-140' }] };
     const ahead = panelOf({ row: both, detail: detailOf(both, { waits: [...waits] }), needed: 'task:nw-140' });
     expect(text(ahead)).toContain('|Needs you 3|');
     expect(ahead).toMatch(/data-work-asked=""[^>]*>(?:(?!data-work-wait).)*File the grant/);

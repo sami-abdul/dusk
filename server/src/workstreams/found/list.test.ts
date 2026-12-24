@@ -122,7 +122,7 @@ describe('the list', () => {
     const { groups } = await look(found);
     // The question of Billing is in its row.
     expect(groups.map(({ name, nextNeeded, askCards }) => [name, nextNeeded?.what ?? null, askCards])).toEqual([['Northwind', 'Which size?', ['card-1']], ['Contoso', null, []], ['Personal', null, []]]);
-    expect(workGroupDetailSchema.strict().parse(found.groupDetail(groups[0].id))).toMatchObject({ nextNeeded: { card: 'card-1', day: '2027-01-05' }, thenNeeded: null, tasks: expect.any(Array) });
+    expect(workGroupDetailSchema.strict().parse(found.groupDetail(groups[0].id))).toMatchObject({ nextNeeded: { card: 'card-1', day: '2027-01-05' }, thenNeeded: [], tasks: expect.any(Array) });
   });
 
   it('counts an ask that the list has in no group in the group of its card, and without one in the first that is shown', async () => {

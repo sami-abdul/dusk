@@ -126,13 +126,14 @@ describe('when the person is needed', () => {
       takeIn(order, sections);
       return byDay({ order }, of).filter((line) => !others.includes(line));
     };
-    const here = ['Today today 2 noon evening', 'Tue 29 Dec later 2 tuesday rests'];
-    expect([with1(on(29)), with1(on(30)), with1(null)]).toEqual([here, here, here]);
+    const here = (count: number) => ['Today today 2 noon evening', `Tue 29 Dec later ${count} tuesday rests`];
+    // The heading counts only what still belongs under it, as the line over the list and the tab do
+    expect([with1(on(29)), with1(on(30)), with1(null)]).toEqual([here(2), here(1), here(1)]);
     // Its agent asks something now, and once that is answered it is not Tuesday again under the hand of the person
-    const moved = ['Today today 3 noon evening tuesday', 'Tue 29 Dec later 1 rests'];
-    expect([with1(need('Pick a colour', { now: true })), with1(on(29)), with1(null)]).toEqual([moved, moved, moved]);
+    const moved = (count: number) => [`Today today ${count} noon evening tuesday`, 'Tue 29 Dec later 1 rests'];
+    expect([with1(need('Pick a colour', { now: true })), with1(on(29)), with1(null)]).toEqual([moved(3), moved(2), moved(2)]);
     // The line of a group goes too
-    expect(with1(null, on(20))).toEqual(['Overdue overdue 2 late +harbor', ...moved.slice(0, 1), 'Tomorrow later 1 friday', ...moved.slice(1)]);
+    expect(with1(null, on(20))).toEqual(['Overdue overdue 2 late +harbor', ...moved(2).slice(0, 1), 'Tomorrow later 1 friday', ...moved(2).slice(1)]);
   });
 
   it('keeps its places in a group whatever its rows need the person for', () => {
@@ -155,8 +156,9 @@ describe('when the person is needed', () => {
     const both = list({ tab: 'needs_you', order }, withNeeds(look, renew));
     takeIn(order, both);
     const lines = (...its: (WorkstreamNeed | null)[]) => byDay({ order }, withNeeds(...its)).filter((line) => line.includes('+'));
-    const places = ['Today today 3 noon evening +north', 'Tomorrow later 2 friday +harbor'];
-    expect([lines(look, renew), lines(null, null)]).toEqual([places, places]);
+    expect([lines(look, renew), lines(null, null)]).toEqual([
+      ['Today today 3 noon evening +north', 'Tomorrow later 2 friday +harbor'], ['Today today 2 noon evening +north', 'Tomorrow later 1 friday +harbor'],
+    ]);
     expect(byDay({}, withNeeds(null, null)).join()).not.toContain('+');
   });
 

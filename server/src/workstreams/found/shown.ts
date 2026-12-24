@@ -62,7 +62,7 @@ function unread(before: FoundWorkstream | null, { open, later }: Asked, now: Now
   if (!before) return { about: null, places: [], ...UNTOLD, ...asked, ...(open.length ? {} : { status: null }) };
   const { apart = before.standing === 'needs_you' ? 'moving' : before.standing } = before;
   // A task or a review of then is known again with the look. An ask of then can be answered by now.
-  const neededThen = [before.nextNeeded, before.thenNeeded].filter((need) => need && !need.card) as WorkstreamNeed[];
+  const neededThen = [before.nextNeeded, before.thenNeeded].flat().filter((need) => need && !need.card) as WorkstreamNeed[];
   const { nextNeeded, thenNeeded } = nextOf(inOrder([...needs, ...neededThen], (need) => need, now), now);
   const standing = isForToday(nextNeeded, now) ? 'needs_you' : apart;
   const { status, next } = isForToday(needs[0] ?? null, now) ? asked : { status: standing === before.standing ? before.status : null, next: before.next };

@@ -1,6 +1,6 @@
 import { plainWords } from '@dusk/shared/markdown';
 import {
-  calendarDayOf, compareNextWhen, compareWhenPoints, formatClock, formatWeekdayDay, resolveWhenPoint, whenWordsInSentence, type CardWhen,
+  calendarDayOf, compareNextWhen, formatClock, formatWeekdayDay, resolveWhenPoint, whenWordsInSentence, type CardWhen,
 } from '@dusk/shared/when-needed';
 import { BRAND } from '@dusk/shared';
 import type { FoundWorkstream, WorkGroup, WorkstreamNeed, WorkstreamsFinding } from './types';
@@ -12,10 +12,16 @@ import type { FoundWorkstream, WorkGroup, WorkstreamNeed, WorkstreamsFinding } f
 
 export const whenOf = (need: WorkstreamNeed | null, nowMs: number): CardWhen => resolveWhenPoint(need, nowMs);
 
-/** The two needs of a row or a group in the order of this clock. Near midnight a server that knows another zone can have them the other way round. */
+/**
+ * What a row or a group needs the person for, by this clock: the first, and after it what is not overdue. An hour can have
+ * passed since the server looked, and near midnight one that knows another zone has them in another order.
+ */
 export function needsInOrder<T extends Pick<WorkGroup, 'nextNeeded' | 'thenNeeded'>>(one: T, nowMs: number): T {
-  const { nextNeeded: first, thenNeeded: second } = one;
-  return first && second && compareWhenPoints(second, first, nowMs) < 0 ? { ...one, nextNeeded: second, thenNeeded: first } : one;
+  if (!one.nextNeeded || !one.thenNeeded.length) return one;
+  const told = [one.nextNeeded, ...one.thenNeeded];
+  const [first, ...rest] = told.map((need) => ({ need, when: whenOf(need, nowMs) })).sort((a, b) => compareNextWhen(a.when, b.when));
+  const [nextNeeded, ...thenNeeded] = [first, ...rest.filter(({ when }) => when.heading.standing !== 'overdue')].map(({ need }) => need);
+  return thenNeeded.length === one.thenNeeded.length && thenNeeded.every((need, at) => need === one.thenNeeded[at]) ? one : { ...one, nextNeeded, thenNeeded };
 }
 
 /** One that needs the person on a later day alone stands as its work does. "Needs you" is what waits now or today. */
@@ -98,7 +104,7 @@ export interface NextLine {
 export function nextLineOf({ groups, rows, finding }: { groups: readonly WorkGroup[]; rows: readonly FoundWorkstream[]; finding: Looked }, nowMs: number): NextLine | null {
   const all = [...rows.map((of) => ({ of, kind: 'work' as const })), ...groups.map((of) => ({ of, kind: 'group' as const }))];
   if (all.some(({ of: { nextNeeded } }) => nextNeeded === undefined)) return null;
-  const needs = all.flatMap(({ of, kind }) => [of.nextNeeded, of.thenNeeded].flatMap((need) => (need ? [{ of: { kind, id: of.id, name: of.name }, need, at: whenOf(need, nowMs) }] : [])));
+  const needs = all.flatMap(({ of, kind }) => [of.nextNeeded, ...of.thenNeeded].flatMap((need) => (need ? [{ of: { kind, id: of.id, name: of.name }, need, at: whenOf(need, nowMs) }] : [])));
   const overdue = all.filter(({ of }) => whenOf(of.nextNeeded, nowMs).heading.standing === 'overdue').length;
   const [first] = needs.filter(({ at: { heading } }) => heading.standing === 'today' || heading.standing === 'later').sort((a, b) => compareNextWhen(a.at, b.at));
   const next = first ? { of: first.of, need: first.need, when: whenInWords(first.need, nowMs), what: whatOf(first.need) } : null;
