@@ -726,7 +726,7 @@ export function CardDetail({
     const foot = loading ? topOf(loading) + (parseFloat(getComputedStyle(viewport).paddingBottom) || 0) : viewport.scrollHeight;
     const end = Math.max(0, foot - viewport.clientHeight);
     const asked = side ? whatIsAsked(row, answersRef.current, cardHeadline(cardRef.current)) : row;
-    const topLimit = Math.max(0, asked ? topOf(asked) - room : footIn(viewport, row) + padding - viewport.clientHeight, topOf(row) - room);
+    const topLimit = Math.max(0, asked ? topOf(asked) - (asked === row ? room : padding) : footIn(viewport, row) + padding - viewport.clientHeight, topOf(row) - room);
     const wanted = Math.min(end, topLimit);
     if (Math.abs(viewport.scrollTop - wanted) > 1) viewport.scrollTop = wanted;
   }, [side]);
