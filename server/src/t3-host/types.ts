@@ -274,6 +274,19 @@ export const projection = z.object({
   })).optional().catch(undefined),
 });
 export type Projection = z.infer<typeof projection>;
+/** The folder of a thread as it was after a run, with how many files the run changed there. Of a long list T3 sends only a part, and says how many there are. */
+const checkpoint = z.object({
+  runId: z.string().nullish(), status: z.string(), files: z.array(z.unknown()).default([]),
+  filesTotal: z.object({ count: z.number() }).optional().catch(undefined),
+}).transform(({ runId, status, files, filesTotal }) => ({ runId: runId ?? null, isRead: status === 'ready', files: filesTotal?.count ?? files.length }));
+/** A pull request that is linked with a thread. With `created` and `agent` for a source, the agent of the thread opened it or linked it. */
+const linkedPull = z.object({ url: z.string().transform(pageOf), source: z.string(), linkedAt: z.string() });
+/** How a thread came to its newest message, with what its runs changed. */
+export const ending = projection.pick({ messages: true, runs: true }).extend({
+  thread: z.object({ pullRequests: z.array(z.unknown()).transform((all) => all.flatMap((one) => linkedPull.safeParse(one).data ?? [])).catch([]) }),
+  checkpoints: z.array(checkpoint),
+});
+export type Ending = z.infer<typeof ending>;
 /**
  * One entry of a thread: something that was said, or a tool, a note or a checkpoint between that. A thread that was
  * forked begins with the entries of the thread before it, and in each the entries are numbered in order.

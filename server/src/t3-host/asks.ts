@@ -1023,6 +1023,12 @@ export function latestClosing(evidence: ThreadEvidence): MessageMark | null {
   return null;
 }
 
+/** What the agent wrote last, by when it began each message: T3 can touch an old one again. */
+export const lastSaid = (marks: readonly MessageMark[]): MessageMark | null => marks.filter((m) => m.agent && !m.streaming && m.length)
+  .reduce<MessageMark | null>((last, mark) => (last && time(last.writtenAt) > time(mark.writtenAt) ? last : mark), null);
+/** Whether a message ends with DONE and asks the person for nothing. */
+export const saysDone = ({ closing }: MessageMark): boolean => closing?.state === 'DONE' && !closing.items.length;
+
 /**
  * The people's messages that T3's order lists before an ask and that were written the same moment as
  * it. Each answered something earlier, never this ask, even when it reached this inbox after the ask.

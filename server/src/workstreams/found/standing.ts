@@ -137,7 +137,7 @@ function statusOf({ tasks, pullRequests }: FoundWorkstream['counts'], waits: rea
 }
 
 /** What a line of Markdown says: a link by its label, and none of the marks around the words. In code, as in `*.log`, nothing is a mark. */
-function wordsOf(line: string): string {
+export function wordsOf(line: string): string {
   const code: string[] = [];
   return line.replace(/`([^`]+)`/gu, (_all, its: string) => `\0${code.push(its) - 1}\0`)
     .replace(/\[([^[\]]+)\]\((?:[^)\s\]]|\](?!\())+\)/gu, '$1')
