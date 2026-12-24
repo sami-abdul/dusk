@@ -1,4 +1,6 @@
-import { clearScopedDraft, readScopedDraft, scopedDraftKey, sha256Hex, typedSlotOf, writeScopedDraft } from './draft-store';
+import {
+  clearScopedDraft, collectScopedDraftKeys, readScopedDraft, scopedDraftKey, sha256Hex, typedSlotOf, writeScopedDraft,
+} from './draft-store';
 import type { CommsItem } from './types';
 
 /**
@@ -10,8 +12,21 @@ type Draft = Pick<CommsItem, 'id' | 'workspace' | 'threadId' | 'contact' | 'chan
 
 const draftKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-draft', item.id);
 const noteKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-revision', item.id);
-export const replyKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-reply', item.id);
-const openedKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-reply-opened', item.id);
+
+// A message keeps its ID when its account goes to another workspace, so a reply to it is kept under the ID alone.
+export const replyKey = ({ id }: Pick<CommsItem, 'id'>) => scopedDraftKey('global', 'comms-reply', id);
+const openedKey = ({ id }: Pick<CommsItem, 'id'>) => scopedDraftKey('global', 'comms-reply-opened', id);
+
+// An earlier version kept it under the workspace too, and the message may be in another one by now. So
+// everything it left comes along once, when the page opens, and is never looked for there again.
+for (const key of collectScopedDraftKeys()) {
+  const [, kind, id] = /::(comms-reply(?:-opened)?)::(.+)$/s.exec(key) ?? [];
+  const to = kind && scopedDraftKey('global', kind, id);
+  if (!to || to === key) continue;
+  const left = readScopedDraft(key, '');
+  clearScopedDraft(key);
+  if (left) writeScopedDraft(to, left.value, '');
+}
 
 export const draftTextKey = draftKey;
 export const revisionNoteKey = noteKey;
@@ -65,6 +80,9 @@ export function rememberTyped(item: Draft, typed: { text?: string; note?: string
   writeSlot(item, text === null && note === null ? others : [{ itemId: item.id, text, note }, ...others]);
 }
 
+/** What was typed for this draft, or null when nothing was. */
+export const typedForDraft = (item: Draft): TypedForDraft | null => readSlot(item).find(({ itemId }) => itemId === item.id) ?? null;
+
 /**
  * The newest of what was typed for the drafts before this one, or null when nothing was. `waiting`
  * are the drafts that still wait to be checked: those were not replaced, and have their own text.
@@ -86,6 +104,12 @@ export function forgetTyped(item: Draft, waiting: ReadonlySet<string> = NONE): v
   writeSlot(item, slot.filter(stays));
   clearScopedDraft(draftKey(item));
   clearScopedDraft(noteKey(item));
+}
+
+/** Drops the changed text of a draft or the note about it, and nothing else that was typed. */
+export function forgetPart(item: Draft, part: 'text' | 'note'): void {
+  clearScopedDraft(part === 'text' ? draftKey(item) : noteKey(item));
+  rememberTyped(item, part === 'text' ? { text: item.fullText } : { note: '' });
 }
 
 /** The text in a draft's field: the operator's, or the agent's. */

@@ -1,12 +1,18 @@
+import type { CommsOpenPoint } from '@dusk/shared';
 import type { ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CommandPalette } from '@/components/CommandPalette';
 import { CommsView } from '@/components/CommsView';
+import { AboutPanel } from '@/components/comms/AboutPanel';
 import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
 import { computeRailBadges } from '@/lib/badges';
+import { connectorsApi } from '@/lib/connectors-api';
+import { FluidProvider } from '@/lib/fluid-provider';
 import type { CommsItem } from '@/lib/types';
-import { ago, chat, DAY, draft, draftCard, HOUR, NOW, snapshotOf } from '@/lib/__tests__/comms-builders';
-import { installBrowser } from './harness';
+import { whatsappApi } from '@/lib/whatsapp-api';
+import { ago, chat, DAY, directoryOf, draft, draftCard, HOUR, NOW, snapshotOf } from '@/lib/__tests__/comms-builders';
+import { installBrowser, mount, withData } from './harness';
 
 const dana = chat({ id: 'dana', contact: 'Dana Reyes', lines: [[30, 'them', 'Does Thursday work?']] });
 const danaMail = chat({ id: 'dana-mail', contact: 'Dana Reyes', channel: 'Outlook', lines: [[HOUR, 'them', 'The invoice is attached.']] });
@@ -14,7 +20,16 @@ const mira = chat({ id: 'mira', contact: 'Mira Holt', lines: [[2 * HOUR, 'me', '
 const tom = draft({ id: 'tom', contact: 'Tom Becker' });
 const eli = draft({ id: 'eli', contact: 'Eli Novak' });
 
-afterEach(() => void vi.unstubAllGlobals());
+/** A chat in a linked account that was closed: by an answer from here, or by Archive. */
+const closed = (id: string, contact: string, minutesAgo: number, answered: boolean) => chat({
+  id, contact, channel: 'Slack', conversationKey: `D-${contact}`, lines: [[HOUR, 'them', 'Does Thursday work?']], state: 'archived', updatedAt: ago(minutesAgo),
+  linkedReply: { connectorId: 'slack', generation: 1, recipient: contact, subject: 'x', ...(answered ? { answer: { text: 'Yes', at: ago(minutesAgo) } } : {}) },
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 function drawn(items: CommsItem[], { phone = false, more = {}, ...props }: Partial<ComponentProps<typeof CommsView>> & {
   phone?: boolean;
@@ -60,6 +75,12 @@ describe('the Comms screen', () => {
     expect(markup).toContain('data-comms-id="mira"');
   });
 
+  it('offers the next person once the open one was answered from here, also under All', () => {
+    const kim = chat({ id: 'kim', contact: 'Kim Lund', lines: [[3 * HOUR, 'them', 'Any news?']] });
+    const offered = (first: CommsItem) => drawn([first, kim], { initialTab: 'all' }).markup.match(/data-open-next[^>]*>[\s\S]*?(Next: \w+)/)?.[1];
+    expect([offered(closed('answered', 'Dana Reyes', 5, true)), offered(dana)]).toEqual(['Next: Kim', undefined]);
+  });
+
   it('says when the messages were last checked, also while the server is away', () => {
     expect(drawn([dana], { more: { syncedAt: ago(5) } }).markup).toMatch(/Last checked [^<]*5/);
     expect(drawn([dana], { offline: true, more: { syncedAt: ago(5) } }).markup).toMatch(/Last checked [^<]*5/);
@@ -85,6 +106,41 @@ describe('the Comms screen', () => {
   });
 });
 
+it('lists in the panel what a summary lists, so it agrees with its own status line', () => {
+  installBrowser();
+  const point = (text: string): CommsOpenPoint => ({ id: text, text, at: ago(HOUR), itemId: 'dana', messageId: 'dana-m1' });
+  const summary = { text: 'Dana wants a day.', waitingOnYou: [point('Say whether Thursday works')], waitingOnThem: [], madeAt: ago(5), madeBy: 'Claude', upToMessageId: 'dana-m1' };
+  const markup = renderToStaticMarkup(
+    <AboutPanel person={directoryOf([dana]).people[0]!} state="ready" nowMs={NOW} onRetry={() => {}} onOpen={() => {}} about={{
+      personId: 'dana', status: { line: 'One thing waits for you.', since: null, tone: 'attention' }, facts: [], draft: null, calls: { next: null, last: null }, work: [],
+      waitingOnYou: [point('Does Thursday work?'), point('See you there')], waitingOnThem: [point('Which hall?')], summary,
+    }} />
+  );
+  expect(markup.match(/data-about-point="you"/g)).toHaveLength(1);
+  expect(markup).toContain('Say whether Thursday works');
+  expect(markup).toContain('You wait for nothing from Dana.');
+});
+
+it('finds whoever was answered in the search over everything, and nobody who was put away', () => {
+  installBrowser();
+  // Archive names the last message of a chat, and an answer from before goes with it
+  const snapshot = snapshotOf([closed('answered', 'Dana Reyes', 40, true), closed('answered-before', 'Mira Holt', 40, true), closed('put-away', 'Mira Holt', 5, false)], { trackers: [], recentAudit: [] });
+  // Of a person with many conversations the snapshot names only the newest ones
+  const cut = {
+    ...snapshot,
+    people: snapshot.people!.map((person) => ({ ...person, conversations: person.conversations.filter(({ itemId }) => itemId !== 'answered-before') })),
+  };
+  const nothing = () => {};
+  for (const shown of [snapshot, cut]) {
+    const markup = renderToStaticMarkup(
+      <FluidProvider>
+        <CommandPalette open snapshot={shown} onClose={nothing} onNavigate={nothing} onSelectCard={nothing} onSelectComms={nothing} onSyncNow={nothing} />
+      </FluidProvider>
+    );
+    expect(['answered', 'answered-before', 'put-away'].filter((id) => markup.includes(`data-palette-result="${id}"`))).toEqual(['answered']);
+  }
+});
+
 describe('what an empty place says', () => {
   const nobody = (props: Partial<ComponentProps<typeof Nobody>>) => {
     installBrowser();
@@ -98,6 +154,26 @@ describe('what an empty place says', () => {
     expect(nobody({ counts: { waiting_on_you: 0, drafts: 2, all: 3 } })).toContain('Check 2 drafts');
     expect(nobody({})).not.toContain('data-show-drafts');
     expect(nobody({ workspaceLabel: 'Studio' })).toContain('Nobody waits on you in Studio');
+  });
+
+  it('calls an account connected when Settings does, and none that is not read', async () => {
+    installBrowser();
+    vi.spyOn(whatsappApi, 'status').mockRejectedValue(new Error('no Mac'));
+    const overview = vi.spyOn(connectorsApi, 'getOverview');
+    const says = async (account: { status: string; readable?: boolean; category?: string }) => {
+      const connector = { category: 'client_and_team_comms', readable: true, ...account };
+      overview.mockResolvedValue({ connectors: [connector] } as unknown as Awaited<ReturnType<typeof connectorsApi.getOverview>>);
+      const view = await mount(() => Nobody({
+        tab: 'waiting_on_you', counts: { waiting_on_you: 0, drafts: 0, all: 0 }, anyone: false, workspaceLabel: null, inNeedsYou: 0,
+        syncing: false, onTab: () => {},
+      }));
+      return withData(view.now(), 'data-comms-empty')!['data-comms-empty'];
+    };
+    expect([await says({ status: 'connected' }), await says({ status: 'error' })]).toEqual(['connected', 'connected']);
+    expect([await says({ status: 'disconnected' }), await says({ status: 'expired' })]).toEqual(['no-account', 'no-account']);
+    // Gmail from an older version, and a tool that brings no messages
+    expect(await says({ status: 'connected', readable: false })).toBe('no-account');
+    expect(await says({ status: 'connected', category: 'code_and_trackers' })).toBe('no-account');
   });
 
   it('says where the drafts are when they are cards', () => {

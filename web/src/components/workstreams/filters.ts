@@ -1,5 +1,5 @@
 import type { ContextVisibilityEntry } from '@/lib/types';
-import type { ReviewPill, Tracker, TrackerPullRequest, TrackerWorkstream } from '@/lib/workstreams-api';
+import type { ReviewPill, TrackerPullRequest, TrackerSnapshot, TrackerWorkstream, WorkstreamSource } from '@/lib/workstreams-api';
 
 export type Focus = 'active' | 'mine' | 'blocked' | 'all';
 export interface WorkstreamFilters {
@@ -8,7 +8,7 @@ export interface WorkstreamFilters {
   /** Every configured context, hidden ones too. */
   contexts?: readonly ContextVisibilityEntry[];
   query: string;
-  tracker: Tracker | 'all';
+  tracker: WorkstreamSource | 'all';
   focus: Focus;
 }
 
@@ -35,11 +35,12 @@ export function filterWorkstreams(rows: TrackerWorkstream[], filters: Workstream
   }
   return rows.flatMap(row => {
     if (!inScope(row, filters)) return [];
-    if (tracker !== 'all' && row.tracker !== tracker) return [];
+    // GitHub's pull requests also stand under the issues of the other tools.
+    if (tracker !== 'all' && tracker !== 'github' && row.tracker !== tracker) return [];
     const whole = !q || matches(row.title, row.parent, row.workspaceLabel, row.contextLabel);
     const unmatchedPrs = row.unmatchedPrs.filter(p => inFocus(p) && (whole || matchesPr(p)));
     const issues = row.issues.filter(i => {
-      if ((focus === 'mine' || focus === 'blocked') && !i.pullRequests.some(inFocus)) return false;
+      if ((focus === 'mine' || focus === 'blocked' || tracker === 'github') && !i.pullRequests.some(inFocus)) return false;
       // Keep an outstanding review visible even when its issue was closed early.
       if (focus === 'active' && ['completed', 'cancelled'].includes(i.stateGroup) && !i.pullRequests.length) return false;
       return whole || matches(i.issueKey, i.title, i.assigneeName, i.stateName, ...i.labels) || i.pullRequests.some(matchesPr);
@@ -50,7 +51,7 @@ export function filterWorkstreams(rows: TrackerWorkstream[], filters: Workstream
 
 const order: ReviewPill['kind'][] = [
   'review_by_you', 'blocked_on_reviewer', 'review_required', 'changes_requested',
-  'checks_failing', 'ready_to_merge', 'approved', 'draft', 'open',
+  'checks_failing', 'conflicts', 'ready_to_merge', 'approved', 'draft', 'open',
 ];
 
 export function summarize(row: TrackerWorkstream) {
@@ -79,8 +80,19 @@ export function summarize(row: TrackerWorkstream) {
   };
 }
 
-export function toggleStream(ids: ReadonlySet<string>, id: string) {
-  const next = new Set(ids);
-  if (!next.delete(id)) next.add(id);
-  return next;
+/**
+ * The tab without what these accounts brought. With GitHub every pull request goes, also one that the
+ * settings files name: which is which is not known here, and the next read brings those back.
+ */
+export function withoutSources(snapshot: TrackerSnapshot, gone: readonly WorkstreamSource[]): TrackerSnapshot {
+  const stays = (source: WorkstreamSource) => !gone.includes(source);
+  const kept = (prs: TrackerPullRequest[]) => stays('github') ? prs : [];
+  return {
+    ...snapshot,
+    configured: snapshot.configured.filter(stays),
+    unavailable: snapshot.unavailable.filter(stays),
+    workstreams: snapshot.workstreams.filter(row => stays(row.tracker)).map(row => ({
+      ...row, unmatchedPrs: kept(row.unmatchedPrs), issues: row.issues.map(issue => ({ ...issue, pullRequests: kept(issue.pullRequests) })),
+    })),
+  };
 }

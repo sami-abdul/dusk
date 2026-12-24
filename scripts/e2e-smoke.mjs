@@ -768,6 +768,14 @@ async function main() {
       await cdp.click(`${ask} [data-image-card] button`, 'image card');
       await cdp.waitFor(`Boolean(document.querySelector('[data-lightbox]'))`, 'image viewer open');
       check((await js(`document.querySelector('[data-lightbox]').getAttribute('aria-label')`)).includes('weekly-signups.png'), 'the viewer names the image');
+      // The app shell does not own this dialog, so its shortcuts leave the keyboard to it.
+      check(await focusOn('[data-lightbox-zoom]'), 'a button inside the viewer takes focus');
+      await cdp.press('k', { meta: true });
+      await cdp.press('?');
+      await sleep(200);
+      check(!(await js(`Boolean(document.querySelector('[aria-label="Command palette"]'))`)), 'Cmd+K does not open the palette over the viewer');
+      check(!(await js(`Boolean(document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]'))`)), '? does not open the guide over the viewer');
+      check(await js(`document.querySelector('[data-lightbox]').contains(document.activeElement)`), 'focus stays inside the viewer');
       await closeWindow();
       await until(`!document.querySelector('[data-lightbox]')`, 'Escape closes the viewer');
 
@@ -825,27 +833,6 @@ async function main() {
       }
       await closeWindow();
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
-
-      // A modal the app shell does not own, such as a Connectors dialog, keeps the keyboard.
-      const REMOTE_MCP = '[data-add-remote-mcp-modal]';
-      await goTo('settings');
-      await cdp.pointerClick('[data-settings-tab="connectors"]', 'Connectors tab');
-      await cdp.waitFor(`Boolean(document.querySelector('[data-open-add-remote-mcp]'))`, 'Connectors section');
-      // The panel above the button grows once it knows its state, and moves the button from under the pointer.
-      await cdp.waitFor(`document.querySelector('[data-whatsapp-panel]').dataset.state !== 'loading'`, 'WhatsApp panel');
-      await cdp.pointerClick('[data-open-add-remote-mcp]', 'Add Remote MCP');
-      await cdp.waitFor(`Boolean(document.querySelector(${q(REMOTE_MCP)}))`, 'remote MCP dialog open');
-      await cdp.waitFor(`document.querySelector(${q(REMOTE_MCP)}).contains(document.activeElement)`, 'focus moves into the dialog');
-      check(await focusOn('[aria-label="Close Add Remote MCP dialog"]'), 'a button inside the dialog takes focus');
-      await cdp.press('k', { meta: true });
-      await cdp.press('?');
-      await sleep(200);
-      check(!(await js(`Boolean(document.querySelector('[aria-label="Command palette"]'))`)), 'Cmd+K does not open the palette over the dialog');
-      check(!(await js(`Boolean(document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]'))`)), '? does not open the guide over the dialog');
-      check(await js(`document.querySelector(${q(REMOTE_MCP)}).contains(document.activeElement)`), 'focus stays inside the dialog');
-      await cdp.press('Escape');
-      await cdp.waitFor(`!document.querySelector(${q(REMOTE_MCP)})`, 'Escape closes the dialog');
-      await goTo('inbox');
     });
 
     // ── 11. Workstreams and Health ──
@@ -882,10 +869,10 @@ async function main() {
       await waitText('PAY-43');
       check(!(await bodyHas('PAY-42')), 'blocked on review isolates other reviewers');
       await choose('Focus', 'active');
-      await choose('Tracker', 'plane');
+      await choose('Tool', 'plane');
       await waitText('Accessibility');
       check(!(await bodyHas('Payments')), 'tracker filter hides Linear');
-      await choose('Tracker', 'all');
+      await choose('Tool', 'all');
       check(await focusOn('[aria-label="Search workstreams"]'), 'search input takes focus');
       await cdp.type('PAY-44');
       await until(`document.querySelector('[aria-label="Search workstreams"]').value === 'PAY-44'`, 'search field updated');

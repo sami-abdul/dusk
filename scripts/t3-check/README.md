@@ -12,7 +12,8 @@ pnpm check:t3 --with my-branch      # with the check as it is on that branch
 
 You need the [GitHub CLI](https://cli.github.com), signed in as someone who may write to the repository,
 and your commit pushed. The command waits and prints one line for each point, with the answer for both
-setups:
+setups. While another check runs it waits for that one first, so that the tests of pull requests keep
+machines too. When GitHub takes no more calls from your login for now, it says until when and goes on then.
 
 | Setup | Next to Dusk | On the linked machine | History reader |
 |---|---|---|---|
@@ -31,9 +32,10 @@ watches for ten minutes instead of four.
 | `restarts` | Dusk and both T3 servers restart alone and in all six orders. The linked machine goes away and comes back with an ask that was made meanwhile. Every ask alerts once. |
 | `stay` | Dusk is looked at twice a second. Answers are typed on its page and have to arrive once, in the right thread. Runs fail, cards are snoozed, projects are added, and nothing else may change. |
 | `update` | An older Dusk that alerted for its asks is updated to the commit. Threads and cards stay, a card that was done or snoozed stays away, and nothing alerts again. |
+| `contract` | Both T3 servers are asked for all that Dusk relies on in T3's own interface: who may do what, what is refused and in which words, and what comes in which order. The list is `server/src/__tests__/t3-contract.ts` of the commit. |
 
 Each part is one file in `parts/`: a list of points, each with a title, what to do and what must be
-true. A point that fails stops no other. `lib/scene.mjs` knows what Dusk has to show of every thread, and
+true. A point that fails stops no other. `lib/jobs.mjs` says which parts share a rig. `lib/scene.mjs` knows what Dusk has to show of every thread, and
 `lib/watch.mjs` notes each moment in which something was gone. The points are reported as in
 `scripts/mac-check`, the same check on a real Mac.
 

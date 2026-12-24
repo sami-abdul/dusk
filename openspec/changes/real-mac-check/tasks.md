@@ -14,6 +14,7 @@
 - [x] 2.5 Connected tools: `gh`, `linear` and the agents' tool files
 - [x] 2.6 Update and remove while launchd runs Dusk
 - [x] 2.7 The Mac's own tools and paths in every script and every program the server starts
+- [x] 2.8 Workstreams for someone who connects only GitHub
 
 ## 3. Again with one command
 

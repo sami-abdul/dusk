@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runGhApi } from '../adapters/gh-api.js';
-import { linkedItemCard, type GhApi } from '../linked-accounts/index.js';
+import { ConnectorHealthMonitor, ConnectorStore, EncryptedTokenStore } from '../connectors/index.js';
+import { linkedHealthCheck, linkedItemCard, signInAlertCard, type GhApi } from '../linked-accounts/index.js';
 import { personToday } from '../person-time.js';
 import { accountsBench, type AccountsBench } from './fakes/bench.js';
 import { make, SERVICE_IDS } from './fakes/services.js';
@@ -117,7 +118,9 @@ describe('each connected account is read on its own', () => {
     let mostOpen = 0;
     let calls = 0;
     const finish: (() => void)[] = [];
-    const ghApi: GhApi = async () => {
+    const ghApi: GhApi = async (path) => {
+      // What Workstreams asks is another read.
+      if (path === 'graphql') return null;
       calls++;
       mostOpen = Math.max(mostOpen, ++open);
       await new Promise<void>((resolve) => finish.push(resolve));
@@ -180,25 +183,32 @@ describe('each connected account is read on its own', () => {
     expect(bench.openCards()).toEqual([]);
   });
 
-  it('asks for a new sign-in to Gmail, which no reader reads yet, and stops asking once it is disconnected', async () => {
+  it('asks for no new sign-in to Gmail, which Dusk does not read, and takes back what an older version asked', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     bench = await accountsBench({ connectors: {
       env: { DUSK_OAUTH_GMAIL_CLIENT_ID: 'made-up' },
       oauthTransport: { postForm: async () => ({ status: 200, body: JSON.stringify({ access_token: 'key-gmail', expires_in: 3600 }) }) },
     } });
     await bench.signIn('gmail');
-    await bench.tick();
-    expect(bench.openCards()).toEqual([]);
     vi.setSystemTime(Date.now() + 3601_000);
+    // What an older version left when the sign-in ran out.
+    const at = new Date().toISOString();
+    new ConnectorHealthMonitor({
+      connectorStore: new ConnectorStore(bench.store.db), tokenStore: new EncryptedTokenStore({ vaultDir: path.join(bench.root, 'connectors') }),
+    }).fileRecoveryAlert('gmail', 'token_expired');
+    bench.store.putHealthChecks(['linked:gmail'], [linkedHealthCheck('gmail', 'broken', 'Gmail session expired.', at)]);
+    bench.store.upsertCard({ ...signInAlertCard('gmail', 'Gmail session expired.', 'work', at), id: 'auto-health:linked:gmail' });
+    expect(bench.openCards()).toEqual(['Sign in to Gmail']);
     await bench.tick();
-    expect(await bench.until(() => bench.openCards().length > 0)).toBe(true);
-    expect([bench.openCards(), bench.health('linked:gmail')?.state]).toEqual([['Sign in to Gmail account'], 'broken']);
-    await bench.disconnect('gmail');
     expect(await bench.until(() => bench.openCards().length === 0)).toBe(true);
     expect(bench.health('linked:gmail')).toBeUndefined();
+    const overview = (await bench.app.inject({ method: 'GET', url: '/api/connectors' })).json();
+    expect(overview.healthAlerts).toEqual([]);
+    expect(overview.connectors.find((c: { id: string }) => c.id === 'gmail')).toMatchObject({ status: 'expired', readable: false });
   });
 
-  it('renews a Gmail sign-in that ran out instead of asking for a new one', async () => {
+  // With the last renewal at hand, removing the account also ends the sign-in at Google.
+  it('goes on renewing a Gmail sign-in that an older version stored', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const asked: string[] = [];
     bench = await accountsBench({ connectors: {
@@ -487,7 +497,50 @@ describe('what else a round of reads keeps right', () => {
   });
 });
 
+describe('Workstreams with only GitHub connected', () => {
+  const board = async () => (await bench.app.inject({ url: '/api/workstreams/tracker' })).json();
+
+  it('lists what waits on the person while the account is connected', async () => {
+    bench = await accountsBench();
+    expect(await board()).toMatchObject({ configured: [], workstreams: [] });
+    bench.services.fill();
+    await bench.connect('github');
+    expect(await board()).toMatchObject({
+      configured: ['github'], unavailable: [],
+      workstreams: [{ title: 'northwind/shop', tracker: 'github', workspaceId: 'work', unmatchedPrs: [{ number: 1 }] }],
+    });
+    const { requests } = bench.services.services.github;
+    expect(requests.find(({ url }) => url.pathname === '/graphql')?.headers.get('Authorization')).toBe('Bearer key-github');
+    const { github } = bench.sync.linkedAccounts!.trackerAccess();
+    await bench.disconnect('github');
+    expect(await board()).toMatchObject({ configured: [], workstreams: [] });
+    // Also a read that began before the Disconnect asks no more.
+    const asked = requests.length;
+    await expect(github!.ask('query { viewer { login } }')).rejects.toThrow('GitHub was disconnected');
+    expect(requests).toHaveLength(asked);
+    expect(bench.services.strangers).toEqual([]);
+  });
+
+  it('asks through the GitHub CLI when the account is that program’s', async () => {
+    const ghApi = vi.fn<GhApi>(async () => ({ status: 200, body: { items: [], data: { asked: { nodes: [] }, own: { nodes: [] } } } }));
+    bench = await accountsBench({ linkedAccounts: { ghApi } });
+    await bench.app.inject({ method: 'POST', url: '/api/connectors/github/connect', payload: { method: 'gh_cli' } });
+    expect(await board()).toMatchObject({ configured: ['github'], unavailable: [], workstreams: [] });
+    expect(ghApi).toHaveBeenCalledWith('graphql', undefined, expect.stringContaining('review-requested:@me'));
+    expect(bench.services.services.github.requests).toEqual([]);
+  });
+});
+
 describe('a read through the GitHub CLI', () => {
+  it('sends a query as one argument, and reads the answer that comes with an error', async () => {
+    const dir = fs.mkdtempSync(path.join(process.env.HOME!, 'fake-gh-'));
+    // GitHub sends what the account may see together with an error for the rest, and `gh` then ends with 1.
+    fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${dir}/arguments'\nprintf 'HTTP/2.0 200 OK\\r\\n\\r\\n{"data":{"seen":1},"errors":[{}]}'\nexit 1\n`, { mode: 0o755 });
+    vi.stubEnv('PATH', `${dir}:${process.env.PATH}`);
+    expect(await runGhApi('graphql', undefined, 'query { a\n  "b c" }')).toEqual({ status: 200, body: { data: { seen: 1 }, errors: [{}] } });
+    expect(fs.readFileSync(path.join(dir, 'arguments'), 'utf8')).toBe('api\n--include\ngraphql\n-f\nquery=query { a\n  "b c" }\n');
+  });
+
   it('ends the program when the read is given up, and answers only once it has ended', async () => {
     const dir = fs.mkdtempSync(path.join(process.env.HOME!, 'fake-gh-'));
     // A program that does not stop when asked nicely.

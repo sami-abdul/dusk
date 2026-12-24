@@ -661,6 +661,7 @@ export const api = {
       clientRequestId?: string;
       confirmNotDelivered?: boolean;
       sendAnyway?: string;
+      arrivedReply?: { text: string; at: string };
     }
   ) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/comms/${id}/confirm`, {
@@ -678,6 +679,7 @@ export const api = {
         ...(opts?.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
         ...(opts?.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
         ...(opts?.sendAnyway ? { sendAnyway: opts.sendAnyway } : {}),
+        ...(opts?.arrivedReply ? { arrivedReply: opts.arrivedReply } : {}),
       }),
     }).then(assertMutationResult),
 

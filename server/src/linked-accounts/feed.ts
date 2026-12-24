@@ -8,6 +8,7 @@ import {
   linkedItemFingerprint,
   linkedItemCard,
   linkedItemWorkspace,
+  messageWorkspace,
   signInAlertCard,
   type NewCard,
 } from './cards.js';
@@ -215,10 +216,7 @@ export async function collectLinkedAccounts(
     const items = id === 'slack' ? res.items : res.items.slice(0, MAX_ITEMS_PER_ACCOUNT);
     let count = 0;
     for (const item of items) {
-      // Only the account route may place mail in an isolated workspace. Ignore sender-controlled text.
-      const workspace = item.comms
-        ? (route.mode === 'selected' ? route.workspaceIds[0] : undefined) ?? alertWorkspace
-        : linkedItemWorkspace(config, route, item);
+      const workspace = item.comms ? messageWorkspace(config, route) : linkedItemWorkspace(config, route, item);
       const card = linkedItemCard(item, workspace, nowIso);
       if (item.comms) {
         const team = config.workspaces.find(ws => ws.id === workspace)?.teamMemberNames;
