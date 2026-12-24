@@ -7,7 +7,7 @@ import { awayWords, OPENING, START_WITH, type Away } from '../src/lib/away-words
  * Fills the files a browser loads before React with the product's name, colours and logo, so that a
  * rename needs no edit outside `packages/shared/src/brand.ts`.
  *
- * - `index.html`: `%BRAND_NAME%` becomes the name, escaped for HTML.
+ * - `index.html`: `%BRAND_NAME%` becomes the name, escaped for HTML, and `%LOGO%` the mark.
  * - `shell/sw.js`: `__BRAND_NAME__` becomes the name as a quoted JavaScript string, and
  *   `__AWAY_PAGE__` the page from `shell/away.html`, with the words the open page has for the same.
  * - `/manifest.json` and `/icon.svg` are written from the brand module.
@@ -39,7 +39,22 @@ function escapeHtml(text: string): string {
 }
 
 export function fillHtml(source: string): string {
-  return source.replace(/%BRAND_([A-Z_]+)%/g, (_match, key: string) => escapeHtml(valueOf(key)));
+  return source
+    .replace(/%BRAND_([A-Z_]+)%/g, (_match, key: string) => escapeHtml(valueOf(key)))
+    .replace('%LOGO%', () => renderLogoSvg().trim());
+}
+
+/**
+ * Puts the stylesheet of the app behind everything else in the body. A browser draws what stands above
+ * it without waiting for it, so a slow network shows the mark first. The program still waits for it.
+ */
+export function stylesheetLast(html: string): string {
+  const links: string[] = [];
+  const rest = html.replace(/\s*<link rel="stylesheet"[^>]*>/g, (link) => {
+    links.push(link.trim());
+    return '';
+  });
+  return rest.replace('</body>', () => `${links.map((link) => `  ${link}\n  `).join('')}</body>`);
 }
 
 export function fillScript(source: string): string {
@@ -56,7 +71,6 @@ export function awayPage(): string {
     here: words(null), named: words('{name}'), nameless: words(''), opening: OPENING, startWith: START_WITH,
   });
   return fillHtml(inShell('away.html'))
-    .replace('%LOGO%', () => renderLogoSvg().trim())
     // A name with `</script>` in it must not end the script.
     .replace('__WORDS__', () => all.replaceAll('<', '\\u003c'));
 }
@@ -73,8 +87,8 @@ export function shellFiles(): Record<string, { type: string; body: string }> {
   };
 }
 
-export function brandShell(): Plugin {
-  return {
+export function brandShell(): Plugin[] {
+  return [{
     name: 'brand-shell',
     transformIndexHtml: { order: 'pre', handler: fillHtml },
     configureServer(server) {
@@ -91,5 +105,8 @@ export function brandShell(): Plugin {
         this.emitFile({ type: 'asset', fileName, source: body });
       }
     },
-  };
+  }, {
+    name: 'stylesheet-last',
+    transformIndexHtml: { order: 'post', handler: stylesheetLast },
+  }];
 }

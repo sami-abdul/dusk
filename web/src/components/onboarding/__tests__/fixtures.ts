@@ -7,6 +7,11 @@ import {
   type ScanPreviewResult,
 } from '../onboarding-types';
 
+/** What the server says of alerts, with this many browsers that get them. */
+export const pushStatus = (subscriptionCount = 0) => ({
+  enabled: true, subscriptionCount, vapidPublicKey: 'BPk-7_x9', quietHoursPkt: { start: 0, end: 0 },
+});
+
 const low = { value: 'low', label: 'Low' };
 const medium = { value: 'medium', label: 'Medium' };
 const high = { value: 'high', label: 'High' };

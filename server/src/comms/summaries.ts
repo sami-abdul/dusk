@@ -345,10 +345,14 @@ export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, m
     const details = asBefore();
     if (!details) continue;
     const { prompt: question, schema, validator, toSummary } = questionAbout(covered, people.teamOf(person.workspace), openWith(details, comms));
-    calls++;
     const result = await ask(question, schema, validator, () => permit() ?? (asBefore() ? null : 'These messages changed.'));
-    if (result.ok || result.sent) summaries.countCall(Date.now());
+    if (result.ok || result.sent) {
+      calls++;
+      summaries.countCall(Date.now());
+    }
     if (signal.aborted) return { summary: report(), error: INTERRUPTED };
+    // Nothing went out. Another plan may take them all, so the next run looks again.
+    if (!result.ok && result.tooLong) continue;
     if (!result.ok && !result.unusable && !result.refused) {
       // Most likely it is the plan and not these messages. The next run tells: it starts with somebody else.
       if (result.sent) summaries.failed(covered, Date.now());

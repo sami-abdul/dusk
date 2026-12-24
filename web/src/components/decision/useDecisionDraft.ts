@@ -1,6 +1,6 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { askTextHash } from '@dusk/shared';
-import { getNativeUserInputQuestionsHash, readCardDraft, writeCardDraft } from '@/lib/draft-store';
+import { getNativeUserInputQuestionsHash, readCardDraft, subscribeDictatedDrafts, writeCardDraft } from '@/lib/draft-store';
 import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import type { InboxCard } from '@/lib/types';
 import {
@@ -32,7 +32,7 @@ import {
  * The words that an answer to a paired machine's card is for, as a hash. Null for every other card, and for a
  * closed one, whose text arrives cut short.
  */
-const questionOf = (card: InboxCard | null): string | null =>
+export const questionOf = (card: InboxCard | null): string | null =>
   card?.status === 'open' && card.metadata?.environment ? askTextHash(card) : null;
 
 function readStored(card: InboxCard, question: string | null): DecisionDraft {
@@ -98,6 +98,15 @@ export function useDecisionDraft(card: InboxCard | null) {
   const currentQuestionsHash = useMemo(() => getNativeUserInputQuestionsHash(card), [card]);
   const currentQuestionsHashRef = useRef<string | null>(currentQuestionsHash);
   currentQuestionsHashRef.current = currentQuestionsHash;
+  const shown = useRef(card);
+  shown.current = card;
+  // Words spoken at an earlier look at this card can arrive now. The next letter would write over them.
+  useEffect(() => {
+    if (!cardId) return;
+    return subscribeDictatedDrafts((id) => {
+      if (id === cardId && shown.current) setDraft(readStored(shown.current, questionRef.current));
+    });
+  }, [cardId]);
   const nativeQuestionStale = Boolean(
     currentQuestionsHash &&
       draft.note.trim().length > 0 &&
