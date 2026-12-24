@@ -111,6 +111,8 @@ export const fetchLinkedHttp: LinkedHttp = async (req) => {
   try {
     body = await res.json();
   } catch {
+    if (limit.aborted) throw limit.reason;
+    if (req.signal?.aborted) throw req.signal.reason;
     body = null;
   }
   const total = res.headers.get('x-total');
