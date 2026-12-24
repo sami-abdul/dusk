@@ -109,5 +109,5 @@ export function closedMeanwhile(held: CommsItem, others: CommsItem[], {
   state = 'archived' as CommsItem['state'], unheard = false, workspace = 'all',
 } = {}): PeopleDirectory {
   const person = directoryOf([...others, held]).people.find(({ conversations }) => conversations.some(({ itemId }) => itemId === held.id))!;
-  return withHeldDrafts(directoryOf([...others, { ...held, state }], [], workspace), [{ item: held, person, unheard }], workspace);
+  return withHeldDrafts(directoryOf([...others, { ...held, state }], [], workspace), [{ item: held, person, unheard }]);
 }

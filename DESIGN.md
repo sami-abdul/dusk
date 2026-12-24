@@ -6,7 +6,7 @@
 - **Soft Light (`:root`, the default):** warm paper canvas `#F7F5F0`, fog rail `#F6F5F2`, surfaces `#FEFEFE` / `#FFFFFF` / `#F4F4F7`, selection `#EAEEF7`, hairlines `rgba(17,25,48,0.075)` and `rgba(17,25,48,0.13)`, ink `#12182A` / `#4A5266` / `#767E94`, slate-indigo brand `#3F5F9A`.
 - **Soft Velvet Charcoal (`.dark`, by toggle):** canvas `#1A1C1F`, rail `#202226`, surfaces `#24262A` / `#2C2F34` / `#1F2125`, selection `#30333A`, hairlines `rgba(255,255,255,0.09)` and `rgba(255,255,255,0.16)`, ink `#EDEEF0` / `#B4B8C0` / `#848993`, brand `#8FB2EA`.
 - The choice is stored under `command-inbox-theme-v2`. A script in `web/index.html` applies it and sets `theme-color` (`#F7F5F0` light, `#1A1C1F` dark) before the first paint. There is no ambient aura and no third theme.
-- **Shell:** a fog sidebar holds Search (`⌘K`) at the top, 30px navigation rows with rolling counters at the right edge, the workspace filter and a utility footer. The work area is one inset rounded card (`rounded-2xl`, 1px hairline, `--surface`). Phones get a top bar and a bottom tab bar.
+- **Shell:** a fog sidebar holds Search (`⌘K`) at the top, 30px navigation rows with rolling counters at the right edge, the filter by group and a utility footer. The work area is one inset rounded card (`rounded-2xl`, 1px hairline, `--surface`). Phones get a top bar and a bottom tab bar.
 
 ## Brand
 
@@ -44,13 +44,13 @@ Priority reads from a four-bar signal meter together with colour, never from col
 Use an installed component before writing a control by hand.
 
 - **Fluid Functionalism (`web/src/components/ui/`, installed from the `@fluid` registry with the shadcn CLI and kept stock):** `button`, `badge`, `tabs`, `tooltip`, `dropdown`, `table`, `code-block`, `banner`, `confirmation`, `scroll-area`, `message-scroller`, `chat-message`, `input-message` and `file-thumbnail`, with `FluidProvider` at the root. Project behaviour goes in wrappers such as `ToneBadge`, `JumpToLatest` and `PromptComposer`, never in these files, so an update is a rerun of the CLI.
-- **Liquid Glass (`web/src/components/liquid-glass/`, verbatim, never hand-edited):** `GlassCounter` on navigation badges, `GlassTabs` for the workspace filter on phones, `GlassButtonGroup` for a card's `Done`, `Snooze`, `Priority` and `Hide`, `GlassActionButton` for a send that waits on a promise, `GlassSlideToConfirm` for confirming a draft was sent by hand, and `GlassToaster` for confirmations with Undo. Change them through props, `className` and `--glass-tint` only.
+- **Liquid Glass (`web/src/components/liquid-glass/`, verbatim, never hand-edited):** `GlassCounter` on navigation badges, `GlassTabs` for the filter by group on phones, `GlassButtonGroup` for a card's `Done`, `Snooze`, `Priority` and `Hide`, `GlassActionButton` for a send that waits on a promise, `GlassSlideToConfirm` for confirming a draft was sent by hand, and `GlassToaster` for confirmations with Undo. Change them through props, `className` and `--glass-tint` only.
 - `pdfjs-dist` is aliased to `web/src/lib/pdfjs-stub.ts`. The file thumbnail imports it, the app never renders a PDF, and the stub keeps the library out of the bundle.
 - No chunk may pass 500 kB. `web/vite.config.ts` splits the vendors, and the image viewer, CSV table and HTML preview load on demand.
 
 ## The card list
 
-- Headings and rows are one list. Whatever leaves fades at once and gives up its place, and all that stood below moves up together. Another tab, workspace or filter shows its list without motion.
+- Headings and rows are one list. Whatever leaves fades at once and gives up its place, and all that stood below moves up together. Another tab, group or filter shows its list without motion.
 - The plate alone marks the open row, and it glides from row to row. Every headline has the same weight, so opening a card never changes the height of its row.
 - The list keeps its place. When the open card leaves, the next one below opens. The list scrolls only when the open row is out of sight.
 - A row says what sets its card apart, and nothing that would stand on every row: another machine than the computer the app runs on, a deadline when there is one, in Later when the card is back, in Closed how it was closed when that was not a plain Done. The time at the right is how long ago the question was asked, and in Closed how long ago the card was closed.

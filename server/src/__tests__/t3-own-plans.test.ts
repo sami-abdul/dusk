@@ -248,7 +248,7 @@ describe('a plan in T3 that tidying cannot use', () => {
   };
 
   it.each<[string, { driver: string } & Record<string, unknown>, RegExp, RegExp]>([
-    ['another agent', { driver: 'cursor' }, /^Tidying runs on Claude and Codex plans only\.$/, /^$/],
+    ['another agent', { driver: 'cursor' }, /^Tidying runs on Claude, Codex and Antigravity plans only\.$/, /^$/],
     ['a ChatGPT account that only T3 is signed in to', { driver: 'codex', config: { setupMode: 'managed' } },
       /^T3 keeps this sign-in to itself\.$/, /sign in to Codex itself\. In T3 that is under Settings, Providers, Codex\.$/],
     ['a key that T3 keeps secret', { driver: 'claudeAgent', environment: [secret('GITHUB_TOKEN'), secret('ANTHROPIC_API_KEY')] },
@@ -358,8 +358,8 @@ describe('where a run on such a plan starts', () => {
   });
 
   it('is nowhere for an agent whose tools nothing here can take away, though its program is known', () => {
-    settings({ providerInstances: { studio: { driver: 'antigravity', config: { binaryPath: file('bin', 'claude') } } } });
-    expect(problem('studio')).toEqual({ reason: 'Tidying runs on Claude and Codex plans only.', advice: null });
+    settings({ providerInstances: { studio: { driver: 'cursor', config: { binaryPath: file('bin', 'claude') } } } });
+    expect(problem('studio')).toEqual({ reason: 'Tidying runs on Claude, Codex and Antigravity plans only.', advice: null });
   });
 
   it('is nowhere when the settings may say something else, so no other account is used', () => {
@@ -499,6 +499,25 @@ describe('a first setup with a T3 that nobody changed', () => {
           reason: 'T3 cannot find its program on this computer.', advice: 'Install it in T3, under Settings, Providers.' },
       ]);
       expect((await app.inject({ method: 'GET', url: '/api/automation/plans' })).json().plans).toEqual(listed);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('asks the program of an Antigravity plan for its version before it lists the plan', async () => {
+    const folder = file('t3', 'providers', 'antigravity', crypto.createHash('sha256').update('google').digest('hex'), 'antigravity-acp');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'antigravity-oauth-token'), 'a made-up sign-in');
+    settings({ providerInstances: { google: { driver: 'antigravity', displayName: 'Google' } } });
+    const { app, plansOnScreen } = await setup(t3Says({ ...claude, instanceId: 'google', driver: 'antigravity', displayName: 'Google' }), true);
+    const says = (version: string) => fs.writeFileSync(file('bin', 'agy'), `#!/bin/sh\necho ${version}\n`, { mode: 0o700 });
+    try {
+      says('1.5.27');
+      expect(await plansOnScreen()).toMatchObject({ candidates: [], leftOut: [{ displayName: 'Google', reason: expect.stringContaining('too old') }] });
+      // It was updated, and the person presses "Check again".
+      says('1.5.28');
+      const { plans } = (await app.inject({ method: 'GET', url: '/api/automation/plans?fresh=1' })).json();
+      expect(plans).toMatchObject({ candidates: [{ displayName: 'Google' }], leftOut: [] });
     } finally {
       await app.close();
     }
@@ -716,8 +735,9 @@ describe('a run while T3 is not there to name its plans', () => {
     expect(automation.settings.providerNote).toMatch(/^Codex is signed out in T3, so tidying used Studio Max this time\./);
   });
 
-  it('moves on from a plan the person had named there and took out, which the files do show', async () => {
-    const { automation } = tidying({ ...codexPick, provider: 'northwind' });
+  // T3 knows Antigravity by itself too, but leaves it off until the person turns it on, which its files then say.
+  it.each(['northwind', 'antigravity'])('moves on from a plan the person had named there and took out, which the files do show: %s', async (provider) => {
+    const { automation } = tidying({ ...codexPick, provider });
     expect(await automation.choosePlan()).toMatchObject({ provider: 'studio' });
     expect(automation.settings.providerNote).toMatch(/is no longer in T3/);
   });

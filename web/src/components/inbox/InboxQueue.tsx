@@ -77,7 +77,7 @@ function QueueRow({
   selected: boolean;
   selectMode: boolean;
   checked: boolean;
-  /** Shown when the queue mixes workspaces. */
+  /** The group it stands in, shown when the queue mixes groups. */
   workspaceLabel: string | null;
   outboxBadge: CardOutboxBadge | null;
   registerItem: RegisterItem;
@@ -286,7 +286,7 @@ function QueueRow({
 const SECTION_TONE: Record<string, SectionTone> = { urgent: 'urgent', due: 'high', waiting: 'muted' };
 
 /**
- * The cards of one tab in one workspace, narrowed down by a filter. Another list is another
+ * The cards of one tab in one group, narrowed down by a filter. Another list is another
  * `QueueList`, so it is there at once instead of moving its rows out of the last one.
  */
 function QueueList({
