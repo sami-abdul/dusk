@@ -769,6 +769,18 @@ export async function createApp(opts?: {
     }
   }
 
+  /**
+   * Notes that a person answers T3's own question in this thread. From then on the thread is theirs. Call it before
+   * the answer leaves, because T3 may have it without saying so.
+   */
+  function noteAnswered(threadId: string, answeredAt: string): void {
+    try {
+      store.noteAnsweredThread(threadId, answeredAt);
+    } catch (err) {
+      console.warn('[t3] could not note an answered thread:', err);
+    }
+  }
+
   type ThreadDraft = {
     /** Null for a card of an older version, which does not name its draft. */
     id: string | null; threadId: string; sourceMessageId: string | null; contact: string; channel: string; fullText: string;
@@ -2812,6 +2824,7 @@ export async function createApp(opts?: {
             detail: err instanceof Error ? err.message : String(err),
           });
         }
+        if (isNativeRuntimeReq) noteAnswered(card.threadId, sentAt);
         const res = aboutSent
           ? await postNote(card.threadId, finalMessage, dispatchId, openTry(prior))
           : outcomeOf(await environments.localReply(card.threadId, finalMessage, named ? { ids } : {}));
@@ -4473,6 +4486,7 @@ export async function createApp(opts?: {
         releaseClaim();
         return held;
       }
+      noteAnswered(threadId, new Date().toISOString());
       const respondRes = await mcpClient.callTool<Record<string, unknown>>(
         't3_pending_request',
         { action: 'respond', threadId, requestId, answers },

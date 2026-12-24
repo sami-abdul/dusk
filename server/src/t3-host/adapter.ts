@@ -9,7 +9,7 @@ import { t3BaseDir } from '../adapters/t3-cli.js';
 import { T3_COMMAND_MISSING, configuredCommandMissing, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { localHistoryReadable } from '../adapters/t3-history.js';
 import { checkThreadExclusionStatus, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
-import { isExcludedThreadTitle, isOperatorRootThread, t3ProfileProblem, t3ProfileState, type ThreadOrigin } from '../config.js';
+import { isExcludedThreadTitle, t3ProfileProblem, t3ProfileState, threadOwner, type ThreadOrigin } from '../config.js';
 import { clientName } from '../this-computer.js';
 import type { RuntimeConfig } from '../types.js';
 import { routeKindOf, usableTargets } from './address.js';
@@ -130,11 +130,11 @@ export function readLinked(link: PeerLink, allowInsecureLan = false): Linked | n
 }
 
 /**
- * Whether a thread T3 described just now may take a reply: a person started it at the top level.
- * A field the read leaves out is unknown, not a refusal; the stream already let the thread in.
+ * Whether a thread T3 described just now may take a reply. Whose it is does not matter: it had a card, and the reply is
+ * the person's own. A field the read leaves out is unknown, not a refusal; the stream already let the thread in.
  */
 export function replyEligible(config: RuntimeConfig, thread: ThreadOrigin): boolean {
-  return isOperatorRootThread(config, { ...thread, createdBy: thread.createdBy === undefined ? 'user' : thread.createdBy });
+  return threadOwner(config, thread) !== null;
 }
 
 /** T3 itself asks for a choice or an approval, which only its own app can give. */
@@ -190,6 +190,8 @@ export class T3HostAdapter {
   private lastSyncedAt: string | null = null;
   /** What the machine's session may do on each route, as T3 last said. */
   private scopes = new Map<RouteKind, readonly string[]>();
+  /** Of threads that only T3 itself can tell: whether its own command opened them. That never changes. */
+  private readonly openers = new Map<string, boolean>();
   /** The addresses T3 gave for this machine, by who gave them. */
   private given = new Map<AddressSource, readonly Target[]>();
   private triedAt = new Map<string, number>();
@@ -749,7 +751,8 @@ export class T3HostAdapter {
     this.scopes.set(route.kind, scopes);
     const client: RpcClient = new RpcClient({
       environmentId: this.host.id, target: this.address(route), session: { ...session, scopes: [...scopes] },
-      accepts: (thread) => isOperatorRootThread(this.config, thread),
+      owner: (thread) => threadOwner(this.config, thread),
+      openers: this.openers,
       held: this.held,
       onList: (raw, first) => { if (client === this.client) this.work.take(raw, first); },
       onChange: (connected, unauthorized) => {
@@ -846,7 +849,8 @@ export class T3HostAdapter {
       newest: async () => {
         const live = await client().newest(id);
         const { thread } = live;
-        if (thread?.id !== id || thread.deletedAt || !replyEligible(this.config, thread)) {
+        // The old copy of a thread that moved to another machine takes no reply, but can still be read.
+        if (thread?.id !== id || thread.deletedAt || !replyEligible(this.config, { ...thread, handoff: null })) {
           throw new HostError('Thread unavailable.', 403);
         }
         return live;
@@ -868,7 +872,7 @@ export class T3HostAdapter {
   /**
    * Sends a confirmed reply, and says what it is called in T3. The thread is read from T3 first, and `look`
    * says what that read holds for the reply: what keeps it back, such as an ask that was answered since, or the
-   * message there that is this very one. A thread the read shows an agent started, forked or delegated never
+   * message there that is this very one. A thread the read shows to be a fork, or at work for another one, never
    * takes a reply.
    *
    * A reply that T3 already has under `messageId`, from an earlier try, is done, and nothing else
