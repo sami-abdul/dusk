@@ -18,8 +18,9 @@ import { useAnswersOnTheirWay, useOutbox } from '@/components/composer/useOutbox
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
 import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
+import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
-import { fieldIn, fieldKeeper, placeKeeper } from '@/components/inbox/place-keeper';
+import { fieldIn, fieldKeeper, footIn, placeKeeper } from '@/components/inbox/place-keeper';
 import {
   hasMultipleDecisionAsksInPlay,
   reconcileDecisionDraftAfterConflict,
@@ -212,6 +213,8 @@ export interface CardDetailProps {
   connectorNudges?: ConnectorNudges | null;
   onOpenComms?: (id: string) => void;
   onOpenConnectors?: (toolId: string) => void;
+  /** Opens another card, in its tab. */
+  onOpenCard?: (id: string) => void;
 }
 
 /**
@@ -238,8 +241,10 @@ export function CardDetail({
   connectorNudges = null,
   onOpenComms,
   onOpenConnectors,
+  onOpenCard,
 }: CardDetailProps) {
   const open = card.status === 'open';
+  const newer = useMemo(() => newerInThread(snapshot.cards, card), [snapshot.cards, card]);
   /** The paired machine that brings the card. Null for a card that this computer reads by itself. */
   const source = (card.metadata.environment as Source | undefined) ?? null;
   const { environmentName, stale = false } = card as Partial<Source>;
@@ -679,7 +684,8 @@ export function CardDetail({
 
   // ── Bring the ask on screen when the card opens and when its history arrives ──
   const askRef = useRef<HTMLDivElement | null>(null);
-  const prepend = useRef<{ height: number; top: number } | null>(null);
+  /** The first message while earlier ones are on their way, and where it ends in the conversation. */
+  const prepend = useRef<{ first: Element; foot: number } | null>(null);
   // While the thread is still settling (history, images and tables arrive after the first
   // paint), the view is put back on the ask. The reader's first touch ends that.
   const settleUntil = useRef(0);
@@ -719,9 +725,9 @@ export function CardDetail({
       return;
     }
     if (reader) {
-      // Older messages were added above: stay on the message the reader was on.
+      // Earlier messages joined above: stay on the message the reader is on, also when they have read on since.
       settleUntil.current = 0;
-      viewport.scrollTop = reader.top + (viewport.scrollHeight - reader.height);
+      if (reader.first.isConnected) viewport.scrollTop += footIn(viewport, reader.first) - reader.foot;
       return;
     }
     alignAsk();
@@ -741,6 +747,7 @@ export function CardDetail({
         noSize.current = false;
         settleUntil.current = performance.now() + 1500;
       }
+      if (prepend.current) prepend.current.foot = footIn(viewport, prepend.current.first);
       const settling = performance.now() < settleUntil.current && !fieldIn(viewport);
       if (settling) alignAsk();
       else field.resized();
@@ -758,8 +765,6 @@ export function CardDetail({
     const onScroll = () => {
       place?.note();
       field.note();
-      // Who reads on while earlier messages are on their way stays there once they have come.
-      if (prepend.current) prepend.current = { height: viewport.scrollHeight, top: viewport.scrollTop };
     };
     const options = { passive: true } as const;
     viewport.addEventListener('scroll', onScroll, options);
@@ -784,9 +789,14 @@ export function CardDetail({
 
   const loadEarlier = () => {
     const viewport = askRef.current?.closest<HTMLElement>('[role="region"]');
-    if (viewport) prepend.current = { height: viewport.scrollHeight, top: viewport.scrollTop };
+    const first = viewport?.querySelector('[data-chat-row]');
+    if (viewport && first) prepend.current = { first, foot: footIn(viewport, first) };
     void timeline.loadEarlier();
   };
+  // When none came, the next question may come into sight by itself again.
+  useEffect(() => {
+    if (timeline.earlier !== 'loading') prepend.current = null;
+  }, [timeline.earlier]);
 
   // ── Card actions ──
   const [priorityOpen, setPriorityOpen] = useState(false);
@@ -1205,6 +1215,7 @@ export function CardDetail({
 
       </div>
 
+      {newer && onOpenCard && <NewerInThread card={newer} onOpen={() => onOpenCard(newer.id)} />}
       {timeline.error && (
         <div
           role="alert"

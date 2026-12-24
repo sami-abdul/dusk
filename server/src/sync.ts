@@ -2381,13 +2381,12 @@ export class SyncEngine {
         rules
       );
       const keepManual = Boolean(card.manualPriorityOverride) && evaluated.appliedRuleIds.length === 0;
-      this.store.updateCardPriorityAndScore(
-        card.id,
-        keepManual ? card.priority : evaluated.priority,
-        keepManual ? card.score : evaluated.score,
-        evaluated.appliedRuleIds,
-        keepManual
-      );
+      const { priority, score } = keepManual ? card : evaluated;
+      // A write makes a card newer than the one a page shows, so one that the rules leave as it is gets none.
+      if (priority !== card.priority || score !== card.score || keepManual !== Boolean(card.manualPriorityOverride) ||
+        evaluated.appliedRuleIds.join() !== card.appliedRuleIds.join()) {
+        this.store.updateCardPriorityAndScore(card.id, priority, score, evaluated.appliedRuleIds, keepManual);
+      }
       if (!isCapped && evaluated.status !== card.status) {
         this.store.updateCardStatus(card.id, evaluated.status, {
           resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : null,

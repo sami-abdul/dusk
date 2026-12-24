@@ -158,6 +158,8 @@ const groupOf = (row: Record<string, unknown>) => (row.group_id ? String(row.gro
 /** SQL for the rows that stand in none of these groups. What stands in no group at all is never hidden. */
 const outsideOf = (groups: readonly string[]) => `(group_id IS NULL OR group_id NOT IN (${groups.map(() => '?').join(',')}))`;
 
+/** When a card was closed, by the time that the page shows for it: `closedAt` in the web app. */
+const CLOSED_AT = `COALESCE(resolved_at, CASE status WHEN 'hidden' THEN ask_created_at ELSE updated_at END)`;
 /** Which of the cards that were closed in the same moment comes first. */
 const CLOSED_TOGETHER = 'status, score DESC, ask_created_at DESC, rowid';
 
@@ -667,8 +669,9 @@ export class Store {
     }
     // What each snapshot reads of every row. The group stands behind the long texts of a row, and reading past those takes long.
     this.db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_cards_listed
-        ON cards(status, updated_at, group_id, source_ref, resolution_note, priority, score, due_at, ask_created_at, thread_id, id);
+      DROP INDEX IF EXISTS idx_cards_listed;
+      CREATE INDEX IF NOT EXISTS idx_cards_in_lists
+        ON cards(status, updated_at, resolved_at, group_id, source_ref, resolution_note, priority, score, due_at, ask_created_at, thread_id, id);
       CREATE INDEX IF NOT EXISTS idx_workstreams_thread ON workstreams(thread_id);
       CREATE INDEX IF NOT EXISTS idx_comms_listed ON comms_items(direction, state, updated_at, group_id, workspace, id);
     `);
@@ -859,6 +862,7 @@ export class Store {
   }
 
   /**
+   * Every card that waits, and those that were closed last.
    * Hidden groups are left out in SQL, ahead of the cap, so they never use up visible rows.
    * Host alerts are kept whatever group they are filed under. Which group a card is in never
    * decides its place, so the order says what comes first of the same moment.
@@ -882,7 +886,7 @@ export class Store {
         `SELECT id FROM cards
          WHERE status IN ('done', 'hidden')
            AND COALESCE(resolution_note, '') != 'capped_by_per_thread_limit' AND ${shown}
-         ORDER BY updated_at DESC, ${CLOSED_TOGETHER} LIMIT ?`
+         ORDER BY ${CLOSED_AT} DESC, ${CLOSED_TOGETHER} LIMIT ?`
       )
       .all(...hiddenGroups, resolvedLimit);
     return [
@@ -1708,7 +1712,8 @@ export class Store {
         nextStatus === 'done' || nextStatus === 'hidden'
           ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : restored ? restored.note ?? null : input.resolutionNote
           : null;
-      const nextResolvedAt = keepStatus ? existing.resolvedAt : nextStatus === 'done' ? now : null;
+      const nextResolvedAt = keepStatus ? existing.resolvedAt
+        : nextStatus === 'done' || (nextStatus === 'hidden' && !restored) ? now : null;
       const nextSnoozedUntil =
         nextStatus === 'snoozed' ? (restored ?? existing).snoozedUntil ?? null : null;
 

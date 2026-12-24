@@ -182,11 +182,31 @@ Search SHALL find open cards, snoozed cards and the closed cards that the Closed
 - **THEN** Dusk opens the thread in T3 and says so, or says that the thread has no link
 
 ### Requirement: A row says what sets its card apart
-A row SHALL show the thread and the machine as two things, a deadline only when the card has one, for a snoozed card when it returns, and for a closed card when and how it was closed. The open card SHALL say the same in full, and SHALL say when its thread has a newer question with a way to go to it.
+A row SHALL name the thread and, apart from it, the machine when that is another one than the computer Dusk runs on. It SHALL show a deadline only when the card has one, and "Urgent" only where the heading above does not say it. In Later a row SHALL say when the card returns, and its deadline only when that passes before the return. In Closed a row SHALL show how long ago the card was closed instead of how long ago it was asked, and how it was closed unless the person simply marked it done. Later SHALL have the card that returns first at its top, and Closed the one closed last. The open card SHALL say the same in full, and SHALL say when its thread has a newer question with a way to go to it.
+
+#### Scenario: Another machine
+- **WHEN** a person has linked a laptop to the computer Dusk runs on, and a thread on each of them waits
+- **THEN** the row of the one says the name of its thread and "Laptop" as two things, and the row of the other says only the name of its thread
+
+#### Scenario: Later
+- **WHEN** a person snoozes a card until tomorrow at 09:00 that was due yesterday
+- **THEN** its row in Later says that it is back tomorrow at 09:00, and no longer that it is overdue
+
+#### Scenario: Deadline before the return
+- **WHEN** a person snoozes a card until tomorrow that is due today at 17:00
+- **THEN** its row in Later says both
 
 #### Scenario: Closed
 - **WHEN** a person opens a card in Closed that they marked done at 14:30
 - **THEN** its row shows the time since 14:30 and no deadline, and the card says that they marked it done and when
+
+#### Scenario: Closed by an answer in T3
+- **WHEN** a card closes because its question was answered in T3
+- **THEN** its row in Closed says "Answered in T3"
+
+#### Scenario: Many hidden cards
+- **WHEN** a person marks a card done and then makes a rule, while more cards are hidden than Closed lists
+- **THEN** the card they marked done stands at the top of Closed
 
 #### Scenario: Newer question
 - **WHEN** the thread of the open card gets a newer question

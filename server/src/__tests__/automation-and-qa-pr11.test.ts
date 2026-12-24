@@ -579,6 +579,17 @@ describe('Guarding writes from stale tabs', () => {
     expect(server.store.listCards('open').map((card) => card.id).sort()).toEqual(['alert', 'auth', 'outside']);
   });
 
+  it('keeps when a card was hidden, by itself or with others, until it is opened again', async () => {
+    const ids = ['alone', 'left', 'right'];
+    for (const id of ids) seed(id, `Pick a colour for ${id}`);
+    const before = new Date().toISOString();
+    expect((await post('/api/cards/alone/status', { status: 'hidden' })).statusCode).toBe(200);
+    expect((await post('/api/cards/batch-status', { ids: ['left', 'right'], status: 'hidden' })).statusCode).toBe(200);
+    for (const id of ids) expect(server.store.getCardById(id)?.resolvedAt ?? 'nothing kept').toSatisfy((at: string) => at >= before && at < '3');
+    await post('/api/cards/alone/status', { status: 'open' });
+    expect(server.store.getCardById('alone')).toMatchObject({ status: 'open', resolvedAt: null });
+  });
+
   it('checks the full draft hash and closes only the matching contact in this thread', async () => {
     stubEmptyHistory();
     const send = mockSend();
