@@ -5,36 +5,14 @@ import type { WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { CommandToRun } from '@/components/restart/StartByHand';
 import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
-import type { WhatsAppApi } from '@/lib/whatsapp-api';
 import { ChatPicker } from './ChatPicker';
 import { QuestionDrawing } from './mac-drawings';
 import { LOOKING_MS, PermissionSteps } from './PermissionSteps';
 import { useMoment } from './useMoment';
-import { useWhatsApp, type WhatsAppControl, type WhatsAppView } from './useWhatsApp';
+import type { WhatsAppControl } from './useWhatsApp';
 import { DISCONNECT_WORDS, hasPicks, onDuskMac, stateWords } from './whatsapp-words';
 import { Words } from './Words';
 import './whatsapp.css';
-
-/** WhatsApp on the Mac, as Settings shows it: a card of its own that follows WhatsApp while it is on the page. */
-export function WhatsAppConnectPanel({
-  api, here, initial = null, className,
-}: {
-  /** Replaced in tests. */
-  api?: WhatsAppApi;
-  /** Whether this page is open on the Mac Dusk runs on. Replaced in tests. */
-  here?: boolean;
-  /** A state already known, such as in a render test. The panel then does not ask the server first. */
-  initial?: WhatsAppView | null;
-  className?: string;
-}) {
-  const wa = useWhatsApp({ api, initial });
-  return (
-    <section className={cn('rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4', className)}>
-      <WhatsAppPanel wa={wa} here={here} />
-    </section>
-  );
-}
 
 /** Saves the picked chats and says what Dusk reads now. Null when they were not saved: the panel says why. */
 export async function savePicks(wa: WhatsAppControl): Promise<WhatsAppStatusResponse | null> {

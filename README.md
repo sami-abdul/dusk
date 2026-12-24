@@ -300,7 +300,7 @@ A workstream belongs to its workspace's context until you pick another one from 
 
 ### Workstreams
 
-The Workstreams tab reads Plane and Linear with the keys in the settings files, or else with the accounts you connected in Settings, Connectors. The pull requests of the repositories in `workspaces.json` come through the `gh` command's own sign-in.
+The Workstreams tab reads Plane and Linear with the account you connect in Settings, Connectors. Until you connect one there, it uses the key in the settings file. The pull requests of the repositories in `workspaces.json` come through the `gh` command's own sign-in.
 
 A GitHub account connected in Connectors adds the open pull requests that wait on you. Those are the reviews asked of you or your team, and your own once they have changes requested, failing checks or a merge conflict, or are approved or ready to merge. Of each kind it looks at the 50 that changed last. One that names a listed issue goes under that issue. The others go to the project their repository belongs to, or else get a row for the repository.
 
