@@ -107,7 +107,7 @@ describe('the room left in each plan', () => {
     expect([row('claude_work', html).text, row('codex', html).text]).toEqual(['Studio Claude', 'Codex Out of room']);
   });
 
-  it('is read each time the list opens, and old numbers go when a read fails', async () => {
+  it('is read each time the list opens, and an old number is never shown', async () => {
     let open!: (yes: boolean) => void;
     const { view } = await mount(() => {
       const [isOpen, setOpen] = useState(false);
@@ -119,8 +119,14 @@ describe('the room left in each plan', () => {
     await call(open, true);
     expect(view()).toBe('40% left');
     await call(open, false);
-    say(room('codex', { headroomPct: 31 }));
+    // T3 answers late this time.
+    let answer!: () => void;
+    asked.mockReturnValueOnce(new Promise((resolve) => {
+      answer = () => resolve({ candidates: [room('codex', { headroomPct: 31 })], inUse: null, profile: 'local', notes: [] });
+    }));
     await call(open, true);
+    expect(view()).toBeNull();
+    await call(answer);
     expect(view()).toBe('31% left');
     await call(open, false);
     asked.mockRejectedValueOnce(new Error('away'));

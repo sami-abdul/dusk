@@ -43,7 +43,8 @@ export function planRooms({ candidates }: Pick<TidyingPlans, 'candidates'>): Pla
 
 /**
  * The room left in the plans of this computer. It is read each time the list opens, because agents use
- * it up as they work. A read that fails leaves the plans without these words, not with old ones.
+ * it up as they work. Until the answer is here, and when it cannot be read, the plans stand without
+ * these words, not with old ones.
  */
 export function usePlanRooms(open: boolean): PlanRooms {
   const [rooms, setRooms] = useState(NOTHING_KNOWN);
@@ -55,6 +56,7 @@ export function usePlanRooms(open: boolean): PlanRooms {
     });
     return () => {
       here = false;
+      setRooms(NOTHING_KNOWN);
     };
   }, [open]);
   return rooms;
