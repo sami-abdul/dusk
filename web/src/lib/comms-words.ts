@@ -1,6 +1,6 @@
 import { BRAND, isSlackChannel, type CommsAbout, type CommsFact, type CommsPerson } from '@dusk/shared';
 import { localClock, localDayKey } from '@/components/chat/grouping';
-import { isComment, timeOf as momentOf, waitingSinceOf, type CommsThread } from './comms-people';
+import { hasClosedDraft, isComment, timeOf as momentOf, waitingSinceOf, type CommsThread } from './comms-people';
 import { NoAnswerError } from './reach';
 import type { CommsItem } from './types';
 
@@ -110,6 +110,13 @@ export function plainLine(text: string): string {
   return !media ? text : `${sender}${media.label}${media.caption && `: ${media.caption}`}`;
 }
 
+/** The first words of a text, for a sentence that has to say which one it means. */
+export function excerptOf(text: string, max = 90): string {
+  const line = text.trim().replace(/\s+/g, ' ');
+  const chars = Array.from(line);
+  return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : line;
+}
+
 /** The facts that say who someone is. The others, such as your own address, mean nothing without their label. */
 const WHO = new Set(['Email', 'Phone', 'Who writes here']);
 
@@ -214,6 +221,10 @@ export interface StandingContext {
 /** How much older a wait has to be than the last message before a sentence names both. */
 const WAIT_APART_MS = HOUR;
 
+/** For a draft that closed while the operator was in the middle of it. Beside others its first words say which one. */
+const sayBelow = ({ drafts }: CommsThread) =>
+  `Say below whether you sent ${drafts.length > 1 ? `“${excerptOf(drafts[0].item?.fullText ?? '', 40)}”` : 'it'}.`;
+
 /** Since when they wait in this conversation. The list says the same when they wait nowhere else. */
 function waitStart(person: CommsPerson, thread: CommsThread): string | null {
   const here = thread.entries.filter(({ conversation }) => conversation.next === 'you');
@@ -229,9 +240,11 @@ export function standingOf(
 ): Standing {
   const name = shortName(person);
   const newest = [...thread.entries].reverse();
+  const closed = hasClosedDraft(thread);
   if (answeredAt) {
     const answered = `You answered ${whenWords(answeredAt, nowMs)}.`;
     if (status === 'archived') return { turn: 'none', lead: 'Archived', detail: answered };
+    if (status === 'open' && closed) return { turn: 'draft', lead: 'Draft closed', detail: `${answered} ${sayBelow(thread)}` };
     if (status === 'open' && thread.drafts.length > 0) return { turn: 'draft', lead: 'Draft to check', detail: `${answered} The draft below was not sent.` };
     // Whether somebody answers in a channel is known only when they mention the operator
     const inChannel = newest.some(({ item }) => item && isSlackChannel(item));
@@ -253,11 +266,13 @@ export function standingOf(
     // A draft that was older than their message went out after it, or an answer left something open
     const yours = waiting?.item?.messages?.filter((message) => message.isOperator && !isComment(waiting.item!, message)).at(-1);
     const wroteSince = Math.max(momentOf(yours?.sentAt), momentOf(thread.sent?.conversation.lastActivityAt)) > momentOf(wroteAt);
-    const answer = wroteSince ? `You wrote since, ${drafted ? 'and an answer is drafted below' : 'but this is still open'}.`
+    const answer = closed ? `A draft closed. ${sayBelow(thread)}`
+      : wroteSince ? `You wrote since, ${drafted ? 'and an answer is drafted below' : 'but this is still open'}.`
       : long ? `No answer${long}${drafted ? ', one is drafted below' : ''}.`
       : drafted ? 'An answer is drafted below.' : 'No answer yet.';
     return { turn: 'you', lead: 'Your turn', detail: `${who} wrote ${whenWords(wroteAt, nowMs)}. ${answer}` };
   }
+  if (thread.next === 'draft' && closed) return { turn: 'draft', lead: 'Draft closed', detail: sayBelow(thread) };
   if (thread.next === 'draft') {
     const at = whenWords(thread.drafts[0]?.conversation.lastActivityAt, nowMs);
     return { turn: 'draft', lead: 'Draft to check', detail: `An agent wrote it ${at}. Nothing was sent.` };
