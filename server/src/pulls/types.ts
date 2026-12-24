@@ -45,7 +45,7 @@ export interface PullStanding {
   /** `none`: it is known to have no tests. */
   checks: 'passing' | 'failing' | 'running' | 'none' | null;
   conflict: boolean | null;
-  /** `none`: nobody gave an opinion, and the repository wants none. As long as only T3 spoke, it says no more than the latter. */
+  /** `none`: nobody gave an opinion, and the repository wants none. T3 also says so once whoever gave one commented after it. */
   decision: 'approved' | 'changes' | 'required' | 'none' | null;
   /** When anything last happened on it. The end of a test and a new conflict do not count. */
   movedAt: string | null;

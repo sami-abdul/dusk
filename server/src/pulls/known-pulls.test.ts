@@ -100,6 +100,17 @@ describe('what is known of a pull request', () => {
     expect(of(7)).toMatchObject({ checks: 'failing', conflict: true });
   });
 
+  it('goes by when the board asked GitHub, and not by when it had read everything', () => {
+    const { pulls, of } = bench(new StandInGitHub());
+    const running = { statusCheckRollup: [{ state: 'PENDING' }] };
+    pulls.hear('studio', sights(sight(7, { seenAt: at('09:29') })));
+    of(7);
+    pulls.takeBoard([board({ ...running, readAt: at('09:28') })]);
+    expect(of(7)?.checks).toBe('passing');
+    pulls.takeBoard([board({ ...running, readAt: at('09:30') })]);
+    expect(of(7)?.checks).toBe('running');
+  });
+
   it('knows that it landed as soon as anybody says so, and for good', async () => {
     const { pulls, news, of, settle } = bench(new StandInGitHub(pullAtGitHub(7)));
     pulls.hear('studio', sights(sight(7, { conflict: true })));
@@ -186,6 +197,15 @@ describe('what is known of a pull request', () => {
     expect(github.questions.length).toBeLessThanOrEqual(6);
   });
 
+  it('lets go of the tests and the conflict before as soon as T3 sees a move and does not know them', async () => {
+    const { pulls, of, settle } = bench(new StandInGitHub(pullAtGitHub(7, { mergeable: 'CONFLICTING', tests: 'FAILURE' })));
+    of(7);
+    await settle();
+    expect(of(7)).toMatchObject({ checks: 'failing', conflict: true });
+    pulls.hear('studio', sights(sight(7, { checks: null, conflict: null, movedAt: at('09:31'), seenAt: at('09:31') })));
+    expect(of(7)).toMatchObject({ checks: null, conflict: null });
+  });
+
   it('keeps what somebody said where the repository wants no review', async () => {
     const github = new StandInGitHub(pullAtGitHub(7, { opinions: [review('CHANGES_REQUESTED', person('lee-park'), '08:40')] }), pullAtGitHub(8, { opinions: [review('APPROVED', person('lee-park'), '08:40')] }), pullAtGitHub(9));
     const { pulls, settle } = bench(github);
@@ -193,7 +213,7 @@ describe('what is known of a pull request', () => {
     pulls.hear('studio', sights(...[7, 8, 9].map((number) => sight(number))));
     pulls.known(ids);
     await settle();
-    // T3 looks again, and only knows that none is wanted.
+    // T3 looks again, and their comments hide their opinions from it.
     pulls.hear('studio', sights(...[7, 8, 9].map((number) => sight(number, { checks: 'failing', seenAt: at('09:32') }))));
     expect([...pulls.known(ids).values()].map(({ checks, decision }) => [checks, decision])).toEqual([['failing', 'changes'], ['failing', 'approved'], ['failing', 'none']]);
   });
@@ -214,6 +234,9 @@ describe('what is known of a pull request', () => {
     // A comment changes nothing of that, though T3 sees it before GitHub is asked again.
     pulls.hear('studio', sights(sight(7, { decision: 'changes', movedAt: at('09:33'), seenAt: at('09:33') })));
     expect(of(7)).toMatchObject({ decision: 'required', movedAt: at('09:33') });
+    // It can be another review of theirs too, and that counts when GitHub does not say what it was.
+    await settle(5 * MINUTE_MS);
+    expect(of(7)?.decision).toBe('changes');
   });
 
   it('goes by the address that it was asked for when the repository has another name now', async () => {
@@ -241,6 +264,34 @@ describe('what is known of a pull request', () => {
     pulls.known(ids);
     await settle();
     expect([...pulls.known(ids).values()].map(({ asked }) => asked?.map(({ login, since }) => [login, since?.slice(11, 16)]))).toEqual([[['sam', '08:00']], [['lee-park', undefined]], [], [], []]);
+  });
+});
+
+describe('the reviewer of the settings file', () => {
+  const askedOf = (pulls: KnownPulls) => [...pulls.known([7, 8].map((number) => idOf(number))).values()].map(({ asked }) => asked?.map(({ login, name }) => [login, name]));
+  const rule = (label: string) => ({ workspaces: [], operatorNames: ['Sam Ortiz'], prReviewerRules: [{ repoPattern: 'northwind/', label }] });
+  const pullsOfSam = () => new StandInGitHub(pullAtGitHub(7, { author: person('sam-o', 'Sam Ortiz') }), pullAtGitHub(8));
+
+  it.each(['me', 'Sam Ortiz reviewer'])('never reviews their own, also as long as nobody knows their login: %s', async (label) => {
+    const github = pullsOfSam();
+    const { pulls, settle } = bench(github, { config: rule(label), logins: () => [], ghApi: (_path, _signal, query) => github.ask(query!) });
+    askedOf(pulls);
+    await settle();
+    expect(askedOf(pulls)).toEqual([[], [[null, label.replace(' reviewer', '')]]]);
+  });
+
+  it('has the login that GitHub gives for whoever asks, also after a restart', async () => {
+    const github = pullsOfSam();
+    github.viewer = 'sam-o';
+    // Somebody else has the name of the person.
+    github.put(pullAtGitHub(8, { author: person('sam-ortiz-2', 'Sam Ortiz') }));
+    const more = { config: rule('me'), logins: () => [], ghApi: (_path: string, _signal?: AbortSignal, query?: string) => github.ask(query!) };
+    const { pulls, db, settle } = bench(github, more);
+    askedOf(pulls);
+    await settle();
+    expect(askedOf(pulls)).toEqual([[], [['sam-o', 'me']]]);
+    pulls.close();
+    expect(askedOf(bench(new StandInGitHub(), { ...more, db }).pulls)).toEqual([[], [['sam-o', 'me']]]);
   });
 });
 
@@ -425,6 +476,17 @@ describe('whom GitHub answers', () => {
     pulls.known([idOf(7)]);
     await settle(30_000);
     expect([ghApi.mock.calls.length, github.questions, of(7)?.state]).toEqual([1, [[7]], 'open']);
+  });
+
+  it('asks without the names of teams when the login of the GitHub CLI may not read them', async () => {
+    const cli = new StandInGitHub(pullAtGitHub(7, { asked: [{ __typename: 'Team' }] }));
+    cli.instead = () => ({ status: 200, body: { errors: [{ type: 'INSUFFICIENT_SCOPES', message: 'Your token has not been granted the required scopes to execute this query.' }] } });
+    const { of, warn, settle } = bench(new StandInGitHub(), { config: named, ghApi: (_path, _signal, query) => cli.ask(query!) });
+    of(7);
+    await settle();
+    expect(cli.queries.map((query) => query.includes('on Team'))).toEqual([true, false]);
+    expect(of(7)?.asked).toEqual([{ login: null, name: null, kind: 'team', since: null }]);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('asks the account about one that the login of the GitHub CLI may not see', async () => {

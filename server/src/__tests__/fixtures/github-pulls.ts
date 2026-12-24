@@ -9,7 +9,7 @@ const day = (time: string) => `2026-12-24T${time}:00Z`;
 export const person = (login: string, name: string | null = null) => ({ __typename: 'User', login, name });
 export const bot = (login: string) => ({ __typename: 'Bot', login });
 export const review = (state: string, author: object, time: string) => ({ state, submittedAt: day(time), url: `https://github.com/northwind/shop/pull/7#pullrequestreview-${time.replace(':', '')}`, author });
-export const askedAt = (requestedReviewer: object, time: string) => ({ __typename: 'ReviewRequestedEvent', createdAt: day(time), requestedReviewer });
+export const askedAt = (requestedReviewer: object | null, time: string) => ({ __typename: 'ReviewRequestedEvent', createdAt: day(time), requestedReviewer });
 export const readyAt = (time: string) => ({ __typename: 'ReadyForReviewEvent', createdAt: day(time) });
 const nodes = (all: unknown[]) => ({ nodes: all });
 
@@ -40,6 +40,8 @@ export class StandInGitHub {
   questions: number[][] = [];
   queries: string[] = [];
   remaining = 4_000;
+  /** Whose login it is that asks. */
+  viewer: string | null = null;
   /** Answers in place of the next question. */
   instead: (() => LinkedHttpResponse | null | Promise<LinkedHttpResponse | null>) | null = null;
   private readonly pulls = new Map<string, ReturnType<typeof pullAtGitHub>>();
@@ -72,6 +74,6 @@ export class StandInGitHub {
       if (!pullRequest) errors.push({ type: 'NOT_FOUND', path: [alias, 'pullRequest'], message: `Could not resolve to a PullRequest with the number of ${number}.` });
       return [alias, { pullRequest }];
     }));
-    return { status: 200, body: { data: { rateLimit: { remaining: this.remaining, resetAt: day('10:00') }, ...data }, ...(errors.length ? { errors } : {}) } };
+    return { status: 200, body: { data: { viewer: this.viewer && { login: this.viewer }, rateLimit: { remaining: this.remaining, resetAt: day('10:00') }, ...data }, ...(errors.length ? { errors } : {}) } };
   };
 }

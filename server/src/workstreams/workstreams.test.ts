@@ -533,6 +533,35 @@ describe('a connected GitHub account', () => {
     expect([has('Dana-Reyes'), has('lee-park'), has(null)]).toEqual([true, false, false]);
   });
 
+  it('says of each when GitHub was asked about it, and not when all was read', async () => {
+    vi.useFakeTimers({ now: Date.parse(timestamp), toFake: ['Date'] });
+    try {
+      const slow = <T>(answer: () => Promise<T>) => async () => {
+        vi.setSystemTime(Date.now() + 5_000);
+        return answer();
+      };
+      const onPulls = vi.fn<(open: OpenPulls[]) => void>();
+      await connected(slow(answers([found(1)])), { onPulls }).get();
+      expect(onPulls.mock.calls[0][0][0].prs[0].readAt).toBe(timestamp);
+      vi.setSystemTime(Date.parse(timestamp));
+      expect((await readGitHub(config, slow(async () => githubPages()))).open.prs[0].readAt).toBe(timestamp);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not take tests that the account may not see for none', async () => {
+    const onPulls = vi.fn<(open: OpenPulls[]) => void>();
+    const none = { commits: { nodes: [{ commit: { statusCheckRollup: null } }] } };
+    const answer = answers([found(1, none), found(2)]);
+    const forbidden = async () => {
+      const { status, body } = await answer();
+      return { status, body: { ...body, errors: [{ type: 'FORBIDDEN', path: ['asked', 'nodes', 0, 'commits', 'nodes', 0, 'commit', 'statusCheckRollup'] }] } };
+    };
+    for (const ask of [answer, forbidden]) await connected(ask, { onPulls }).get();
+    expect(onPulls.mock.calls.map(([[account]]) => account.prs.map(({ statusCheckRollup }) => statusCheckRollup))).toEqual([[[], [{ state: 'SUCCESS' }]], [undefined, [{ state: 'SUCCESS' }]]]);
+  });
+
   it('does not know what comes after a list that is full', async () => {
     const onPulls = vi.fn<(open: OpenPulls[]) => void>();
     const fifty = Array.from({ length: 50 }, (_, i) => found(i + 1, { updatedAt: new Date(Date.parse(timestamp) - i * 60_000).toISOString() }));

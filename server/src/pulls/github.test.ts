@@ -1,7 +1,7 @@
 import { pullBuild } from '@dusk/shared/types';
 import { describe, expect, it } from 'vitest';
 import { askedAt, bot, person, pullAtGitHub, readyAt, review, StandInGitHub } from '../__tests__/fixtures/github-pulls.js';
-import { addressOf, questionAbout, readAnswers, type PullAnswer } from './github.js';
+import { addressOf, NoTeamNames, questionAbout, readAnswers, type PullAnswer } from './github.js';
 
 const idOf = (number: number, repository = 'northwind/shop') => pullBuild(`https://github.com/${repository}/pull/${number}`);
 const SEEN = '2026-12-24T09:30:00.000Z';
@@ -23,8 +23,9 @@ describe('what GitHub says of pull requests', () => {
 
   it('asks for the name of a team only when it may', () => {
     const pulls = [addressOf(idOf(7))!];
-    expect(questionAbout(pulls)).not.toContain('on Team');
-    expect(questionAbout(pulls, true)).toContain('... on Team { teamName: name }');
+    expect(questionAbout(pulls)).not.toMatch(/on \w*Team/);
+    expect(questionAbout(pulls, true)).toContain('... on Team { teamName: name } ... on EnterpriseTeam { teamName: name }');
+    expect(() => readAnswers({ errors: [{ type: 'INSUFFICIENT_SCOPES', message: 'Your token has not been granted the required scopes to execute this query.' }] }, pulls, SEEN)).toThrow(NoTeamNames);
   });
 
   it('reads one in full', async () => {
@@ -59,6 +60,8 @@ describe('what GitHub says of pull requests', () => {
     [{ tests: null }, { checks: 'none' }], [{ tests: 'ERROR' }, { checks: 'failing' }], [{ tests: 'EXPECTED' }, { checks: 'running' }], [{ tests: 'ODD' }, { checks: null }], [{ commits: null }, { checks: null }],
     [{ mergeable: 'UNKNOWN' }, { conflict: null }], [{ reviewDecision: 'APPROVED' }, { decision: 'approved' }], [{}, { decision: 'none', conflict: false }],
     [{ opinions: [review('CHANGES_REQUESTED', person('lee-park'), '08:20')] }, { decision: 'changes' }],
+    // Somebody was asked whom this account may not see.
+    [{ reviewRequests: { nodes: [{ requestedReviewer: null }] }, events: [askedAt(null, '08:10')] }, { asked: [{ login: null, name: null, kind: 'team', since: '2026-12-24T08:10:00.000Z' }] }],
     [{ isDraft: true }, { draft: true, readyAt: null }], [{ author: null }, { author: null }], [{ asked: [person('lee-park')] }, { asked: [{ login: 'lee-park', since: null }] }],
     [{ state: 'MERGED', mergedAt: '2026-12-24T09:00:00Z', closedAt: '2026-12-24T09:00:00Z' }, { state: 'merged', mergedAt: '2026-12-24T09:00:00.000Z' }],
   ])('reads %j as %j', async (said, expected) => {
@@ -72,6 +75,17 @@ describe('what GitHub says of pull requests', () => {
     const pulls = [seven, nine].map((id) => addressOf(id)!);
     const body = { data: { p0: { pullRequest: pullAtGitHub(7) }, p1: null }, errors: [{ message: 'Something went wrong while executing your query.', path: ['p1'] }] };
     expect(readAnswers(body, pulls, SEEN)).toMatchObject({ missing: [], left: null });
+  });
+
+  it('does not take tests that the account may not see for none', () => {
+    const pulls = [idOf(7), idOf(8)].map((id) => addressOf(id)!);
+    const body = {
+      data: { viewer: { login: 'dana-reyes' }, p0: { pullRequest: pullAtGitHub(7, { tests: null }) }, p1: { pullRequest: pullAtGitHub(8, { tests: null }) } },
+      errors: [{ type: 'FORBIDDEN', path: ['p1', 'pullRequest', 'commits', 'nodes', 0, 'commit', 'statusCheckRollup'], message: 'Resource not accessible by personal access token' }],
+    };
+    const { found, missing, viewer } = readAnswers(body, pulls, SEEN);
+    expect([...found.values()].map(({ number, checks }) => [number, checks])).toEqual([[7, 'none'], [8, null]]);
+    expect([missing, viewer]).toEqual([[], 'dana-reyes']);
   });
 
   it.each([[null], ['<html>'], [{ errors: [{ message: 'Bad credentials' }] }], [{ data: null, errors: [{ type: 'RATE_LIMITED' }] }]])('takes %j for no answer', (body) => {

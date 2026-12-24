@@ -35,12 +35,21 @@ export function addressOf(id: string): PullAddress | null {
 }
 
 /** The name of a team takes the right to read organizations. GitHub answers nothing at all to an account without it. */
-const TEAM = '... on Team { teamName: name }';
+const TEAM = '... on Team { teamName: name } ... on EnterpriseTeam { teamName: name }';
+/** Somebody was asked whom this account may not see. That is most likely a team. */
+const UNSEEN: PullPerson = { login: null, name: null, kind: 'team' };
+/** A question for the names of teams from a login that may not read them. */
+export class NoTeamNames extends ReadStopped {
+  constructor() {
+    super(UNREADABLE);
+  }
+}
 
 /** The question about these. `withTeams` also asks what a team is called. */
 export function questionAbout(pulls: readonly PullAddress[], withTeams = false): string {
   return `
   query {
+    viewer { login }
     rateLimit { remaining resetAt }
     ${pulls.map(({ owner, name, number }, i) => `p${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequest(number: ${number}) { ...pull } }`).join('\n    ')}
   }
@@ -97,14 +106,15 @@ function reviewsOf(pull: Record<string, unknown>, author: PullPerson | null): Pu
   return [...byWhom.values()].sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
 }
 
-function read(raw: unknown, seenAt: string): PullAnswer | null {
+function read(raw: unknown, seenAt: string, hasTests: boolean): PullAnswer | null {
   const pull = rec(raw);
   const [url, number, state] = [webUrl(pull.url), pull.number, STATES[str(pull.state) ?? '']];
   const repository = str(rec(pull.repository).nameWithOwner);
   if (!url || typeof number !== 'number' || !state || !repository) return null;
   const author = pull.author ? personOf(pull.author) : null;
   const events = nodes(pull.timelineItems);
-  const asked = events.filter(({ requestedReviewer }) => requestedReviewer).map((one) => ({ who: personOf(one.requestedReviewer), at: momentOf(one.createdAt) }));
+  const reviewerOf = ({ requestedReviewer }: Record<string, unknown>) => (requestedReviewer ? personOf(requestedReviewer) : UNSEEN);
+  const asked = events.filter(({ __typename }) => __typename === 'ReviewRequestedEvent').map((one) => ({ who: reviewerOf(one), at: momentOf(one.createdAt) }));
   const reviews = reviewsOf(pull, author);
   const openedAt = momentOf(pull.createdAt);
   const ready = events.filter(({ __typename }) => __typename === 'ReadyForReviewEvent').at(-1);
@@ -112,12 +122,12 @@ function read(raw: unknown, seenAt: string): PullAnswer | null {
   return {
     url, number, repository, state, draft, author, reviews, openedAt, seenAt,
     title: lineOf(str(pull.title)), branch: str(pull.headRefName), commit: str(pull.headRefOid),
-    checks: checksOf(nodes(pull.commits).map(({ commit }) => rec(commit).statusCheckRollup)[0]),
+    checks: hasTests ? checksOf(nodes(pull.commits).map(({ commit }) => rec(commit).statusCheckRollup)[0]) : null,
     conflict: pull.mergeable === 'CONFLICTING' ? true : pull.mergeable === 'MERGEABLE' ? false : null,
     decision: decisionOf(pull.reviewDecision, reviews.map(({ said }) => said)),
     movedAt: momentOf(pull.updatedAt), mergedAt: momentOf(pull.mergedAt), closedAt: momentOf(pull.closedAt),
-    asked: nodes(pull.reviewRequests).filter(({ requestedReviewer }) => requestedReviewer).map(({ requestedReviewer }) => {
-      const who = personOf(requestedReviewer);
+    asked: nodes(pull.reviewRequests).map((one) => {
+      const who = reviewerOf(one);
       return { ...who, since: asked.filter((one) => isSame(who, one.who)).at(-1)?.at ?? null };
     }),
     readyAt: draft ? null : momentOf(ready?.createdAt) ?? openedAt,
@@ -130,6 +140,8 @@ export interface ReadAnswers {
   found: Map<string, PullAnswer>;
   /** Those that this account cannot see, or that are not there. */
   missing: string[];
+  /** The login that asked. */
+  viewer: string | null;
   /** How many questions this account has left for now, and when it has all of them again. */
   left: { remaining: number; resetAt: string } | null;
 }
@@ -138,13 +150,18 @@ export interface ReadAnswers {
 export function readAnswers(body: unknown, pulls: readonly PullAddress[], seenAt: string): ReadAnswers {
   const errors = list(rec(body).errors).map(rec);
   const data = rec(rec(body).data);
-  if (!Object.keys(data).length) throw errors.some(({ type }) => type === 'RATE_LIMITED') ? new ReadStopped(LESS_OFTEN, null, USUAL_WAIT_MS) : new ReadStopped(UNREADABLE);
-  const unseen = new Set(errors.filter(({ type }) => type === 'NOT_FOUND' || type === 'FORBIDDEN').map(({ path }) => list(path)[0]));
-  const answers = pulls.map(({ id }, i) => ({ id, answer: read(rec(data[`p${i}`]).pullRequest, seenAt), isUnseen: unseen.has(`p${i}`) }));
+  const has = (which: string) => errors.some(({ type }) => type === which);
+  if (!Object.keys(data).length) throw has('RATE_LIMITED') ? new ReadStopped(LESS_OFTEN, null, USUAL_WAIT_MS) : has('INSUFFICIENT_SCOPES') ? new NoTeamNames() : new ReadStopped(UNREADABLE);
+  const inTrouble = (some: typeof errors) => new Set(some.map(({ path }) => list(path)[0]));
+  const unseen = inTrouble(errors.filter(({ type }) => type === 'NOT_FOUND' || type === 'FORBIDDEN'));
+  // Tests that this account may not see are null as well, as if there were none.
+  const untold = inTrouble(errors.filter(({ path }) => list(path).includes('statusCheckRollup')));
+  const answers = pulls.map(({ id }, i) => ({ id, answer: read(rec(data[`p${i}`]).pullRequest, seenAt, !untold.has(`p${i}`)), isUnseen: unseen.has(`p${i}`) }));
   const { remaining, resetAt } = rec(data.rateLimit);
   return {
     found: new Map(answers.flatMap(({ id, answer }) => (answer ? [[id, answer]] : []))),
     missing: answers.flatMap(({ id, answer, isUnseen }) => (!answer && isUnseen ? [id] : [])),
+    viewer: str(rec(data.viewer).login),
     left: typeof remaining === 'number' && str(resetAt) ? { remaining, resetAt: str(resetAt)! } : null,
   };
 }

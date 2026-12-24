@@ -5,9 +5,9 @@ import type { GhApi, LinkedGitHub, LinkedHttpResponse } from '../linked-accounts
 import { isNamedRepository, reviewerByRule, type OpenPulls } from '../workstreams/github.js';
 import type { TrackerConfig } from '../workstreams/sources.js';
 import { boardSight } from './board.js';
-import { addressOf, MOST_AT_ONCE, questionAbout, readAnswers, type PullAddress } from './github.js';
+import { addressOf, MOST_AT_ONCE, NoTeamNames, questionAbout, readAnswers, type PullAddress } from './github.js';
 import { isOver, putTogether, type Told } from './known-pull.js';
-import type { PullStore } from './store.js';
+import type { KeptPull, PullStore } from './store.js';
 import type { KnownPull, PullSight, PullSource } from './types.js';
 
 export interface KnownPullsDependencies {
@@ -35,7 +35,7 @@ interface Entry {
   /** What the T3 of each machine saw, by the ID of the machine. */
   t3: Map<string, PullSight>;
   board: { by: string; sight: PullSight } | null;
-  told: (Told & { by: string }) | null;
+  told: KeptPull['told'];
   /** The answer that is given out, and its text to compare the next one with. */
   known: KnownPull | null;
   text: string;
@@ -116,8 +116,12 @@ export class KnownPulls implements PullSource {
   private isClosed = false;
   /** The GitHub CLI is not on this computer, or it has no login. It is tried again after this. */
   private noCliUntil = 0;
+  /** That login may not say what a team is called. */
+  private noTeamsUntil = 0;
   /** The account that is connected. Undefined as long as nobody could tell. */
   private accountName: string | null | undefined;
+  /** The login of each way to GitHub, and all that the person has there. */
+  private readonly viewers = new Map<string, string>();
   private logins: readonly string[] = [];
   /** What of the settings file counts here, as it was at the last look. */
   private rules = '';
@@ -125,7 +129,11 @@ export class KnownPulls implements PullSource {
 
   constructor(private readonly deps: KnownPullsDependencies) {
     this.now = deps.now ?? Date.now;
-    for (const { id, t3, told } of deps.store.all()) Object.assign(this.entry(id), { t3: new Map(Object.entries(t3)), told, hasRow: true });
+    for (const { id, t3, told } of deps.store.all()) {
+      Object.assign(this.entry(id), { t3: new Map(Object.entries(t3)), told, hasRow: true });
+      if (told?.viewer) this.viewers.set(told.by, told.viewer);
+    }
+    this.logins = [...new Set(this.viewers.values())];
   }
 
   known(ids: Iterable<string>, { inFull = false } = {}): ReadonlyMap<string, KnownPull> {
@@ -170,17 +178,8 @@ export class KnownPulls implements PullSource {
     this.accountChanged();
     const now = this.now();
     const seenAt = new Date(now).toISOString();
-    const { workspaces, prReviewerRules, operatorNames } = this.deps.config;
-    this.logins = [...new Set([...reads.flatMap(({ viewer }) => viewer ?? []), ...this.deps.logins()])];
-    const rules = JSON.stringify([workspaces.map(({ githubRepos, githubOrgs }) => [githubRepos, githubOrgs]), prReviewerRules, operatorNames, this.logins]);
-    const changed = new Set<Entry>();
-    if (rules !== this.rules) {
-      this.rules = rules;
-      for (const one of this.entries.values()) {
-        one.isNamed = null;
-        changed.add(one);
-      }
-    }
+    for (const { by, viewer } of reads) if (viewer) this.viewers.set(by === 'cli' ? CLI : this.accountName ?? '', viewer);
+    const changed = new Set(this.newRules());
     const listed = new Set<Entry>();
     for (const { by, prs } of reads) {
       for (const pr of prs) {
@@ -211,6 +210,7 @@ export class KnownPulls implements PullSource {
     if (name === undefined || name === this.accountName) return;
     this.accountName = name;
     const isGone = (by?: string) => by !== undefined && by !== CLI && by !== name;
+    for (const by of this.viewers.keys()) if (isGone(by)) this.viewers.delete(by);
     const changed = [...this.entries.values()].filter((one) => {
       one.notBefore = 0;
       if (!isGone(one.told?.by) && !isGone(one.board?.by)) return false;
@@ -226,6 +226,17 @@ export class KnownPulls implements PullSource {
     clearTimeout(this.telling);
     clearTimeout(this.asking);
     this.save();
+  }
+
+  /** Takes the settings file and the logins as they are now. Gives back all when something of it is new. */
+  private newRules(): Iterable<Entry> {
+    const { workspaces, prReviewerRules, operatorNames } = this.deps.config;
+    this.logins = [...new Set([this.viewers.get(this.accountName ?? ''), this.viewers.get(CLI), ...this.deps.logins()].filter((login) => login !== undefined))];
+    const rules = JSON.stringify([workspaces.map(({ githubRepos, githubOrgs }) => [githubRepos, githubOrgs]), prReviewerRules, operatorNames, this.logins]);
+    if (rules === this.rules) return [];
+    this.rules = rules;
+    for (const one of this.entries.values()) one.isNamed = null;
+    return this.entries.values();
   }
 
   private entry(id: string): Entry {
@@ -307,7 +318,7 @@ export class KnownPulls implements PullSource {
   /** The GitHub CLI for what the settings file names, as the board does it, and the connected account for everything else. */
   private wayOf(one: Entry, account: Way | null): Way | null {
     one.isNamed ??= isNamedRepository(`${one.address!.owner}/${one.address!.name}`, this.deps.config);
-    return one.isNamed && this.noCliUntil <= this.now() && !(one.isHiddenFromCli && account) ? { by: CLI, ask: (query) => (this.deps.ghApi ?? runGhApi)('graphql', undefined, query), withTeams: true } : account;
+    return one.isNamed && this.noCliUntil <= this.now() && !(one.isHiddenFromCli && account) ? { by: CLI, ask: (query) => (this.deps.ghApi ?? runGhApi)('graphql', undefined, query), withTeams: this.noTeamsUntil <= this.now() } : account;
   }
 
   private paceOf(by: string): Pace {
@@ -383,12 +394,13 @@ export class KnownPulls implements PullSource {
       // What the account said goes with the account, also when that went meanwhile.
       this.accountChanged();
       if (this.isClosed || (way.by !== CLI && way.by !== this.accountName)) return;
-      const { found, missing, left } = readAnswers(body, addresses, new Date(now).toISOString());
+      const { found, missing, viewer, left } = readAnswers(body, addresses, new Date(now).toISOString());
+      if (viewer) this.viewers.set(way.by, viewer);
       for (const { one, move } of some) {
         const told = found.get(one.id);
         if (told) {
           const isSame = told.commit !== null && told.commit === one.told?.commit;
-          one.told = { ...told, by: way.by, commitBy: isSame ? one.told!.commitBy : told.movedAt };
+          one.told = { ...told, by: way.by, viewer, commitBy: isSame ? one.told!.commitBy : told.movedAt };
           one.unsure = told.conflict === null ? (isSame ? one.unsure : 0) + 1 : 0;
           Object.assign(one, { askedFor: move, failed: 0, isKept: false });
         } else if (missing.includes(one.id)) {
@@ -401,8 +413,13 @@ export class KnownPulls implements PullSource {
       pace.until = now + Math.max(retryAfterMs, isShort ? Math.min(Date.parse(left.resetAt) - now || 0, 60 * MINUTE_MS) : 0);
       pace.wait = FIRST_WAIT_MS;
       pace.size = Math.min(pace.size * 2, MOST_AT_ONCE);
-      this.changed(some.map(({ one }) => one).filter(({ id }) => found.has(id)));
+      this.changed(new Set([...this.newRules(), ...some.map(({ one }) => one).filter(({ id }) => found.has(id))]));
     } catch (err) {
+      if (err instanceof NoTeamNames && way.withTeams) {
+        this.noTeamsUntil = now + UNSEEN_MS;
+        for (const { one } of some) one.askedAt = 0;
+        return;
+      }
       const { message, kind = null, waitMs = 0 } = err as ReadStopped;
       // Without that program, or without its login, the connected account answers for its repositories too.
       if (kind && way.by === CLI) this.noCliUntil = now + UNSEEN_MS;

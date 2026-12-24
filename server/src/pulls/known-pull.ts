@@ -17,6 +17,8 @@ export interface Sights {
 
 /** GitHub starts the tests of a new commit a moment after it, and until then there are none. */
 export const TESTS_START_MS = 5 * 60_000;
+/** GitHub is asked about each move within seconds. When it has not answered after this, the move counts as others saw it. */
+const ANSWER_MS = 2 * 60_000;
 
 /** Whether nothing more is to come. */
 export const isOver = ({ state }: Pick<PullSight, 'state'>) => state === 'merged' || state === 'closed';
@@ -52,8 +54,10 @@ export function putTogether(
   const over = isOver({ state });
 
   // Tests and conflicts belong to a commit. Only GitHub can tell one from a comment, once it was asked about the last move.
+  // Until then those count that saw that move.
   const isAsked = told !== null && order(told.movedAt, movedAt) >= 0;
-  const ofCommit = isAsked ? sights.filter((one) => order(one.movedAt, told.commitBy) >= 0) : sights;
+  const ofMove = sights.filter((one) => one.movedAt === movedAt);
+  const ofCommit = isAsked ? sights.filter((one) => order(one.movedAt, told.commitBy) >= 0) : ofMove;
   let checks = last('checks', ofCommit);
   const startedBy = Date.parse((isAsked ? told.commitBy : movedAt) ?? '') + TESTS_START_MS;
   const isTooSoon = checks === 'none' && !over && (isAsked
@@ -62,14 +66,17 @@ export function putTogether(
   if (isTooSoon) checks = null;
 
   let decision = last('decision');
-  // T3 says whether the repository wants a review, and nothing of those that somebody gave without being asked.
+  // T3 goes by the last thing that each reviewer said, so a comment hides an opinion from it.
   if (decision === 'none') {
     const opinion = last('decision', sights.filter((one) => one === told || one === board));
     if (opinion === 'approved' || opinion === 'changes') decision = opinion;
   }
-  // GitHub goes on to say "changes requested" after all who wanted them were asked again. Then it waits for these.
+  // GitHub goes on to say "changes requested" after all who wanted them were asked again. Then it waits for these. A later
+  // move is a comment most of the time, and can be another such review: that is known once GitHub was asked about it.
   const critics = told?.reviews.filter(({ said }) => said === 'changes') ?? [];
-  if (decision === 'changes' && critics.length && critics.every(({ login }) => told!.asked.some((one) => one.login === login))) decision = 'required';
+  const answerBy = isAsked ? Infinity : Date.parse(ofMove.at(-1)!.seenAt) + ANSWER_MS;
+  const isAskedAgain = decision === 'changes' && critics.length > 0 && now < answerBy && critics.every(({ login }) => told!.asked.some((one) => one.login === login));
+  if (isAskedAgain) decision = 'required';
 
   let asked = told && (over ? [] : told.asked);
   if (told && !asked?.length && !over && !draft && decision !== 'approved' && decision !== 'changes') {
@@ -83,7 +90,7 @@ export function putTogether(
       mergedAt: state === 'merged' ? last('mergedAt') : null, closedAt: over ? last('closedAt') : null,
       asked, reviews: told && told.reviews, rounds: told && told.rounds, openedAt: told && told.openedAt, readyAt: told && told.readyAt,
     },
-    until: isTooSoon && !isAsked ? startedBy : Infinity,
+    until: Math.min(isTooSoon && !isAsked ? startedBy : Infinity, isAskedAgain ? answerBy : Infinity),
     lookAt: isTooSoon ? startedBy : Infinity,
   };
 }

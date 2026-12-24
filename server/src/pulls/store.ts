@@ -7,8 +7,8 @@ export interface KeptPull {
   id: string;
   /** What the T3 of each machine saw, by the ID of the machine. */
   t3: Record<string, PullSight>;
-  /** What GitHub said, and to whom. */
-  told: (Told & { by: string }) | null;
+  /** What GitHub said, to whom, and the login of that one. */
+  told: (Told & { by: string; viewer: string | null }) | null;
 }
 
 /** So many are kept, those that said something new last. */

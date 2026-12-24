@@ -19,7 +19,7 @@ The threads of a build SHALL be those that work on it, its own first: the one th
 - **THEN** the thread stands on the upper one and not on the lower one
 
 ### Requirement: Where A Build Stands
-A build SHALL have one stage, the first of these that fits. `landed`: it is merged. `held`: its agent waits for an answer, its tests fail, it has a conflict or changes are asked for, and no thread of its own runs. `running`: a thread of its own runs. `review`: somebody is asked for a review, or the repository wants one. `ready`: it is approved or needs no review, its tests pass or it is known to have none, and it is no draft. `idle`: everything else. Whatever its stage, a build SHALL name all that holds it back, each with whom it waits on, since when, and where that opens. The one to deal with first SHALL stand first. That a pull request has no tests SHALL be known only from a look at least five minutes after its last commit, because GitHub starts them a moment after it. A conflict of an earlier commit SHALL NOT count for a later one. Changes SHALL count as asked for until everybody who wanted them was asked to look again.
+A build SHALL have one stage, the first of these that fits. `landed`: it is merged. `held`: its agent waits for an answer, its tests fail, it has a conflict or changes are asked for, and no thread of its own runs. `running`: a thread of its own runs. `review`: somebody is asked for a review, or the repository wants one. `ready`: it is approved or needs no review, its tests pass or it is known to have none, and it is no draft. `idle`: everything else. Whatever its stage, a build SHALL name all that holds it back, each with whom it waits on, since when, and where that opens. The one to deal with first SHALL stand first. That a pull request has no tests SHALL be known only from a look at least five minutes after its last commit, because GitHub starts them a moment after it, and only from an account that may see them. A conflict of an earlier commit SHALL NOT count for a later one. Changes SHALL count as asked for until everybody who wanted them was asked to look again.
 
 #### Scenario: An agent repairs the tests
 - **WHEN** the tests of a pull request fail and its own thread runs
@@ -34,7 +34,7 @@ A build SHALL have one stage, the first of these that fits. `landed`: it is merg
 - **THEN** the build is not ready, until its tests pass or a look five minutes after the commit finds none
 
 ### Requirement: Who Reviewed It
-A build SHALL name who is asked for a review and since when, and who said what about it and when, an agent apart from a person. Where an agent wrote its rounds of review into the text of the pull request, the build SHALL say how many there were, and how much of what they found was repaired. Where nothing of that kind stands, it SHALL say nothing of rounds.
+A build SHALL name who is asked for a review and since when, and who said what about it and when, an agent apart from a person. Somebody whom the account may not see SHALL count as a team without a name. Where an agent wrote its rounds of review into the text of the pull request, the build SHALL say how many there were, and how much of what they found was repaired. Where nothing of that kind stands, it SHALL say nothing of rounds.
 
 #### Scenario: An agent that reviews in rounds
 - **WHEN** the text of a pull request says "Round 1: 8 found, 7 fixed" and "Round 2: clean"

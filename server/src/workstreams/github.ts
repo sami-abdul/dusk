@@ -26,6 +26,8 @@ export interface GitHubPr {
   reviewRequests?: Reviewer[];
   reviews?: Review[];
   statusCheckRollup?: Check[];
+  /** When GitHub was asked. Its answer can be a little newer, and never older. */
+  readAt?: string;
 }
 
 /** The open pull requests that one read of the board brought. */
@@ -61,7 +63,9 @@ export function reviewerByRule(repo: string, author: { login: string | null; nam
   if (!name) return null;
   const isMe = GENERIC_OPERATOR.test(name) || [...config.operatorNames, ...logins].some((one) => normalize(one) === normalize(name));
   const isAuthor = (one: string) => [author?.login, author?.name].some((known) => known && normalize(known) === normalize(one));
-  if (isMe ? logins.some(isAuthor) : isAuthor(name)) return null;
+  // Somebody else can have the name of the person, so the other names count only as long as nobody knows a login.
+  const handles = [...logins, ...config.operatorNames.filter((one) => one.trim().startsWith('@'))];
+  if (isAuthor(name) || (isMe && (handles.length ? handles : config.operatorNames).some(isAuthor))) return null;
   return { login: (isMe && logins[0]) || null, name };
 }
 
@@ -206,8 +210,8 @@ interface PrNode extends Omit<GitHubPr, 'repository' | 'reviewRequests' | 'revie
   commits: { nodes: ({ commit: { statusCheckRollup?: Check | null } } | null)[] } | null;
 }
 
-const fromNode = ({ reviewRequests, reviews, commits, ...pr }: PrNode, repository: string, viewerLogin?: string): GitHubPr => ({
-  ...pr, repository, viewerLogin,
+const fromNode = ({ reviewRequests, reviews, commits, ...pr }: PrNode, repository: string, readAt: string, viewerLogin?: string): GitHubPr => ({
+  ...pr, repository, readAt, viewerLogin,
   reviewRequests: reviewRequests?.nodes.flatMap(n => n?.requestedReviewer?.__typename?.endsWith('Team') ? { teamName: SOME_TEAM } : n?.requestedReviewer ?? []),
   reviews: reviews?.nodes.flatMap(n => n ?? []),
   statusCheckRollup: commits?.nodes.flatMap(n => n?.commit.statusCheckRollup ?? []),
@@ -228,6 +232,7 @@ interface PrPage {
  */
 async function fetchRepo(repository: string, run: Gh) {
   const [owner, repo] = repository.split('/');
+  const readAt = new Date().toISOString();
   const output = await run(['api', 'graphql', '--paginate', '--slurp',
     '-f', 'query=' + pullRequestsQuery, '-f', 'owner=' + owner, '-f', 'repo=' + repo]);
   const pages = JSON.parse(output) as PrPage[];
@@ -242,13 +247,14 @@ async function fetchRepo(repository: string, run: Gh) {
     if (info.hasNextPage && (index === pages.length - 1 || typeof info.endCursor !== 'string' || !info.endCursor)) {
       throw new Error('GitHub pagination stopped early');
     }
-    return connection.nodes.map(node => fromNode(node, repository, page.data?.viewer?.login));
+    return connection.nodes.map(node => fromNode(node, repository, readAt, page.data?.viewer?.login));
   });
 }
 
 type FoundNode = PrNode & { repository: { nameWithOwner: string } };
 interface WaitingAnswer {
   data?: { viewer?: { login: string }; asked?: { nodes?: (FoundNode | null)[] }; own?: { nodes?: (FoundNode | null)[] } } | null;
+  errors?: { path?: unknown[] }[];
 }
 /** What makes a pull request of the person's own their turn. One that only waits for someone else has none of these. */
 const YOUR_TURN: ReviewPill['kind'][] = ['changes_requested', 'checks_failing', 'conflicts', 'approved', 'ready_to_merge'];
@@ -262,15 +268,22 @@ const undecided = (pr: GitHubPr) => pr.waitsFor === 'step' && !pr.isDraft && pr.
  */
 export async function readWaiting(ask: NonNullable<LinkedGitHub['ask']>, config: ReviewConfig, previous: GitHubPr[] = []): Promise<{ prs: GitHubPr[]; open: OpenPulls }> {
   async function read(): Promise<OpenPulls> {
+    const readAt = new Date().toISOString();
     const answer = await ask(waitingQuery);
     // The account is the GitHub CLI's, and this computer has none any more.
     if (!answer) return { by: 'account', prs: [], wouldHave: () => false };
-    const { viewer, asked, own } = (answer.body as WaitingAnswer | null)?.data ?? {};
+    const { data, errors } = (answer.body as WaitingAnswer | null) ?? {};
+    const { viewer, asked, own } = data ?? {};
     if (!asked?.nodes || !own?.nodes) {
       throw new TrackerReadError('GitHub could not be read', 'github_unread', answer.status, answer.retryAfterMs);
     }
-    const pulls = (nodes: (FoundNode | null)[], waitsFor: GitHubPr['waitsFor']): GitHubPr[] =>
-      nodes.flatMap(node => node?.repository ? { ...fromNode(node, node.repository.nameWithOwner, viewer?.login), waitsFor } : []);
+    // GitHub leaves out tests that the account may not see, as if there were none.
+    const isBlind = errors?.some(({ path }) => path?.includes('statusCheckRollup'));
+    const pulls = (nodes: (FoundNode | null)[], waitsFor: GitHubPr['waitsFor']): GitHubPr[] => nodes.flatMap(node => {
+      if (!node?.repository) return [];
+      const pr = fromNode(node, node.repository.nameWithOwner, readAt, viewer?.login);
+      return { ...pr, waitsFor, ...(isBlind && !pr.statusCheckRollup?.length ? { statusCheckRollup: undefined } : {}) };
+    });
     const theirs = pulls(own.nodes, 'step');
     // A list that is full ends at the one that changed longest ago, and nobody knows what comes after it.
     const since = own.nodes.length < MOST_FOUND ? '' : theirs.at(-1)?.updatedAt ?? '~';
