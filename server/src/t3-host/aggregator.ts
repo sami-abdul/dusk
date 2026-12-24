@@ -111,7 +111,7 @@ export type LiveThread = Pick<Workstream, 'threadId' | 'title' | 'workspace' | '
   /** This device's own T3, whose threads the store also lists when something reads its history. */
   isThisDevice: boolean;
 };
-/** One machine's threads, as setup's import preview reads them. */
+/** One machine's threads, as setup's read of the plans and the search for workstreams take them. */
 export interface MachineThreadList {
   environmentId: string;
   label: string;

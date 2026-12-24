@@ -552,7 +552,8 @@ if (args[0] === 'thread' && args[1] === 'send') {
   });
 } else {
   log('calls.jsonl', { args });
-  process.stdout.write('{}');
+  // T3 answers with a list when it is asked for the machines that it links to.
+  process.stdout.write(args[0] === 'environment' ? '[]' : '{}');
 }
 `;
 

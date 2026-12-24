@@ -31,7 +31,7 @@ A setup in progress SHALL open on the screen it was left on, also when a build w
 - **THEN** setup opens on the plan, not past it
 
 ### Requirement: Setup Shows What The Person Works On
-The step after the tools SHALL show the workstreams that Dusk found, each under its group, with how many threads, pull requests and tasks it has. A number that is zero and a group with nothing in it SHALL be left out. As long as a number of threads shows, one sentence SHALL say which threads count and which stay out. No row SHALL stand for a machine or a single thread. Hidden groups and hidden workstreams SHALL stand folded at the end, and the person SHALL be able to show each again there.
+The step after the tools SHALL show the workstreams that Dusk found, each under its group, with how many threads, pull requests and tasks it has. A number that is zero and a group with nothing in it SHALL be left out. As long as a number of threads shows, one sentence SHALL say which threads count, which stay out, and why. No row SHALL stand for a machine or a single thread. What the person took out of the list SHALL stand folded at the end: dismissed workstreams, each with its reason, and hidden groups. They SHALL be able to bring each back there.
 
 When the step opens and Dusk has not looked for workstreams yet, or new threads or projects wait for a look, Dusk SHALL look. The step SHALL say how far it is: that Dusk is reading, or that the plan is sorting, by the plan's name. While the plan sorts, the list that Dusk sorted without it SHALL be on screen, with the note that names can still change. The step SHALL follow the list by itself. A machine whose threads have not arrived and a tool that could not be read SHALL be named, since their work is missing from the list. The main button SHALL lead on at any time.
 
@@ -41,7 +41,7 @@ When the step opens and Dusk has not looked for workstreams yet, or new threads 
 
 #### Scenario: Fewer threads than T3 has
 - **WHEN** the two T3 of the person hold 313 and 312 threads, and the row of "Online shop" says "12 threads"
-- **THEN** the step says that only the person's own open threads count, not settled ones or those that agents started
+- **THEN** the step says that only the person's own open threads count, since they say what the person works on, and not settled ones or those that agents started
 
 #### Scenario: The plan is still sorting
 - **WHEN** the step opens while "Studio Max" sorts the work
@@ -68,7 +68,9 @@ When the step opens and Dusk has not looked for workstreams yet, or new threads 
 - **THEN** the step says that the list could not be read, offers to try again, tries again by itself once Dusk answers, and Continue leads on
 
 ### Requirement: The Person Puts The List Right In Setup
-On the step itself the person SHALL be able to rename a workstream or a group, move a workstream to another group or to a new one, merge it into another one, and hide a workstream or a group. Each change SHALL be saved at once and count on every screen. After a move, a merge or a hide the step SHALL say what happened and offer to undo it, until the next change. A change that is refused SHALL say why, and the list SHALL then show what is saved. A newer list SHALL NOT replace a name while it is typed, nor the list under an open menu: it shows once that is done. Every change SHALL work by keyboard alone and by touch, and the keyboard SHALL stay with the workstream that was changed, or with the next one when it left the list. A replay of setup SHALL show the list and SHALL NOT change it.
+On the step itself the person SHALL be able to rename a workstream or a group, move a workstream to another group or to a new one, merge it into another one, and write a context for a workstream or a group. They SHALL be able to dismiss a workstream as out of date, as a duplicate of another one, or as wrong, and to hide a group. Each change SHALL be saved at once and count on every screen. After a move, a merge, a dismissal or hiding a group the step SHALL say what happened and offer to undo it, until the next change. A change that is refused SHALL say why, and the list SHALL then show what is saved. A newer list SHALL NOT replace a name or a context while it is typed, nor the list under an open menu: it shows once that is done. What is typed SHALL be saved before setup goes to another step, and when that does not work, setup SHALL stay and say why.
+
+Every change SHALL work by keyboard alone and by touch. The keyboard SHALL stay with the workstream that was changed. When that one left the list it SHALL stand on the next one, so that a person can go through a long list without looking for their place. A replay of setup SHALL show the list and SHALL NOT change it.
 
 #### Scenario: A better name
 - **WHEN** the person presses the name "Online shop", types "Web store" and presses Enter
@@ -77,6 +79,22 @@ On the step itself the person SHALL be able to rename a workstream or a group, m
 #### Scenario: Two that are one
 - **WHEN** the person merges "Billing" into "Mobile app"
 - **THEN** "Billing" is gone, "Mobile app" has the numbers of both, the step says that Billing is part of Mobile app now, and Undo brings it back
+
+#### Scenario: Several that are over
+- **WHEN** the person dismisses "Old website" as out of date with the keyboard
+- **THEN** the row is gone, the step says so with Undo, and the keyboard stands on the next workstream, where the same keys dismiss that one
+
+#### Scenario: One that is there twice
+- **WHEN** the person dismisses "Shop" as a duplicate and picks "Online shop"
+- **THEN** everything of "Shop" is in "Online shop", and "Shop" stands at the end of the list with that reason
+
+#### Scenario: One comes back
+- **WHEN** the person unfolds what they took out of the list and brings "Old website" back
+- **THEN** it stands in its group again
+
+#### Scenario: What it is about
+- **WHEN** the person picks "Add context" in the menu of "Online shop", writes two lines and goes on to the next step
+- **THEN** both lines are saved with "Online shop", and Dusk reads them when it sorts
 
 #### Scenario: Another window merged it away
 - **WHEN** the person renames a workstream that another window merged into another one
