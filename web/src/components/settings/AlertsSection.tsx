@@ -7,7 +7,7 @@ import { ToneBadge } from '@/components/ToneBadge';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button, type ButtonProps } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { refusalText, useBrowserAlerts, type BrowserAlertState } from '@/hooks/useBrowserAlerts';
+import { useBrowserAlerts } from '@/hooks/useBrowserAlerts';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { alertsApi, holdsAlertPatch } from '@/lib/alerts-api';
 import { api, ApiError, failureText } from '@/lib/api';
@@ -17,17 +17,6 @@ import { cn } from '@/lib/utils';
 const CLOCK_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 /** How long after the last key press a typed time is saved, when the field keeps the focus. */
 const TYPED_TIME_MS = 1200;
-
-const STATE_TEXT: Record<BrowserAlertState, string> = {
-  checking: 'Checking this browser…',
-  on: 'On. An alert appears when a card needs you, also when this page is closed.',
-  off: 'Off. Nothing appears in this browser.',
-  blocked: `Your browser blocks notifications from ${BRAND.name}. Allow them in the browser's settings for this page, then come back here.`,
-  insecure: `Browsers allow alerts on a secure address only. Open ${BRAND.name} on the computer it runs on, or at an address that starts with https.`,
-  'home-screen': `On an iPhone or iPad, add ${BRAND.name} to the Home Screen first and open it from there. Then turn alerts on here.`,
-  unsupported: 'This browser cannot show alerts. Chrome, Edge, Firefox and Safari can.',
-  unknown: 'Could not check whether alerts are on in this browser.',
-};
 
 /** What a clock in this zone shows now and in each quarter of the year ahead, because summer time moves some clocks. */
 function zoneClocks(zone: string, now: number): string | null {
@@ -214,12 +203,7 @@ export function AlertsSection({
   // In these states the server may still count this browser, so nobody can say how many others there are.
   const uncounted = browser.stopped || ['checking', 'unknown', 'blocked'].includes(browser.state);
   const others = uncounted ? 0 : Math.max(0, pushStatus.subscriptionCount - (on ? 1 : 0));
-  const refused = browser.refusal && {
-    tone: 'high' as const,
-    text: `The last alert did not get through. ${refusalText(browser.refusal)}`,
-  };
-  // Nothing about the last alert while a change or a test is on its way, and no old good news after a refusal.
-  const message = browser.busy ? null : browser.message?.tone === 'high' ? browser.message : refused ?? browser.message;
+  const { message } = browser;
 
   return (
     <section
@@ -250,7 +234,7 @@ export function AlertsSection({
           title="In this browser"
           text={
             <span data-alert-state={browser.state}>
-              {browser.stopped ? 'Alerts stopped coming to this browser. Turn them on again.' : STATE_TEXT[browser.state]}
+              {browser.text}
               {others > 0 && ` ${others === 1 ? 'One other browser gets' : `${others} other browsers get`} alerts${on ? ' too' : ''}.`}
             </span>
           }

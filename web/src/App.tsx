@@ -1406,6 +1406,8 @@ export function App() {
                   <OnboardingFlow
                     mode={onboarding.mode}
                     state={onboarding.state}
+                    pushStatus={snapshot.pushStatus}
+                    alerts={alerts}
                     dark={dark}
                     onToggleTheme={toggleTheme}
                     onDone={onboarding.finish}

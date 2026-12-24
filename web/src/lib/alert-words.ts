@@ -1,0 +1,121 @@
+import { BRAND, isPhone, type AlertRefusal, type DeviceKind } from '@dusk/shared';
+import { ApiError, failureText } from './api';
+import { deviceWord, thisDevice } from './this-device';
+
+/** What a person reads about alerts in this browser. Setup, Settings and a phone all have it from here. */
+
+/** Whether this browser gets alerts, or why it cannot. */
+export type BrowserAlertState =
+  | 'checking'
+  | 'on'
+  | 'off'
+  /** The browser refuses notifications from this address, by the person's choice or its own. */
+  | 'blocked'
+  /** Browsers allow alerts on an https address and on the computer itself, nowhere else. */
+  | 'insecure'
+  /** Safari on an iPhone or iPad allows them only for an app opened from the Home Screen. */
+  | 'home-screen'
+  | 'unsupported'
+  /** The server did not say. */
+  | 'unknown';
+
+export type AlertMessage = { tone: 'ok' | 'high'; text: string };
+const ok = (text: string): AlertMessage => ({ tone: 'ok', text });
+const high = (text: string): AlertMessage => ({ tone: 'high', text });
+
+/** What gets alerts on each device. Edge does not on Android: it has no service that brings them. */
+const ABLE: Partial<Record<DeviceKind, string>> = {
+  mac: 'Safari, Chrome, Edge or Firefox',
+  windows: 'Chrome, Edge or Firefox',
+  linux: 'Chrome, Chromium, Edge or Firefox',
+  android: 'Chrome, Firefox or Samsung Internet',
+};
+const useAnother = () => `Use ${ABLE[thisDevice().device] ?? 'Chrome, Edge, Firefox or Safari'} for them.`;
+
+/** Where the person takes a "no" back that they, or the browser, once gave. */
+function blockedText(): string {
+  const { device, browser } = thisDevice();
+  if (browser === 'home') {
+    return `This ${deviceWord(device)} blocks notifications from ${BRAND.name}. Allow them in its settings, under Notifications, then come back here.`;
+  }
+  const allow = browser === 'safari'
+    ? "Allow them in Safari's settings, under Websites, then come back here."
+    : 'Press the icon left of the address, allow them there and come back here.';
+  return `Your browser blocks notifications from ${BRAND.name}. ${allow} A private window may never allow them, so use a normal one.`;
+}
+
+export function alertStateText(state: BrowserAlertState): string {
+  const { device, browser } = thisDevice();
+  switch (state) {
+    case 'checking':
+      return 'Checking this browser…';
+    case 'on':
+      return 'On. An alert appears when a card needs you, also when this page is closed.';
+    case 'off':
+      return 'Off. Nothing appears in this browser.';
+    case 'blocked':
+      return blockedText();
+    case 'insecure':
+      return `Browsers allow alerts on a secure address only. Open ${BRAND.name} on the computer it runs on, or at an address that starts with https.`;
+    case 'home-screen':
+      return `On an ${deviceWord(device)}, add ${BRAND.name} to the Home Screen first and open it from there. Then turn on alerts there, in Settings.`;
+    case 'unsupported':
+      return browser === 'home' && isPhone(device) && device !== 'android'
+        ? `This ${deviceWord(device)} is too old to show alerts. It needs version 16.4 or newer of its system.`
+        : `This browser cannot show alerts. ${useAnother()}`;
+    case 'unknown':
+      return 'Could not check whether alerts are on in this browser.';
+  }
+}
+
+/** Alerts are off although this browser had them. */
+export const ALERTS_STOPPED = 'Alerts stopped coming to this browser. Turn them on again.';
+
+export const ASKS = ok('Your browser asks you now. Choose Allow. If you see no question, look for a bell beside the address.');
+export const NO_ANSWER = high('Your browser asked for permission and got no answer. Turn alerts on again and choose Allow.');
+export const SIGNS_UP = ok('Your browser signs up for alerts. The first time can take half a minute.');
+
+/** A refusal in words, such as "Apple did not take it: 403 BadJwtToken." */
+function refusalText({ service, answer }: AlertRefusal): string {
+  return answer === null
+    ? `The computer ${BRAND.name} runs on could not reach ${service}, which delivers alerts to this browser. Check its internet connection.`
+    : `${service}, which delivers alerts to this browser, did not take it: ${answer}.`;
+}
+
+export const lastRefused = (refusal: AlertRefusal): AlertMessage => high(`The last alert did not get through. ${refusalText(refusal)}`);
+
+/** Why alerts are still off. A browser's own words for it, such as "Registration failed - push service error", help nobody. */
+export function notTurnedOn(err: unknown): AlertMessage {
+  const why = () => {
+    // The server takes every sign-up but one whose push service is not on its list.
+    if (err instanceof ApiError && err.status === 400) return `${err.message} ${useAnother()}`;
+    if (!(err instanceof DOMException)) return failureText(err);
+    if ('brave' in navigator) {
+      return 'Brave comes with its service for alerts switched off. Open brave://settings/privacy, switch on “Use Google services for push messaging”, start Brave again and turn on alerts.';
+    }
+    if (/not available/.test(err.message)) return `This browser has no service that brings alerts. ${useAnother()}`;
+    return 'Your browser could not reach the service that brings its alerts. Check your internet connection, or a firewall that keeps it away, and try again.';
+  };
+  return high(`Could not turn alerts on. ${why()}`);
+}
+
+export const notTurnedOff = (err: unknown): AlertMessage => high(`Could not turn alerts off. ${failureText(err)}`);
+export const noTest = (err: unknown): AlertMessage => high(`Could not send a test. ${failureText(err)}`);
+
+export const TEST_SENT = ok('A test alert is on its way. The first one can take ten seconds.');
+
+export function testRefused(refusal: AlertRefusal | null): AlertMessage {
+  return high(refusal ? `The test did not get through. ${refusalText(refusal)}` : 'The test did not reach this browser. Turn alerts on again.');
+}
+
+/** The browser showed the test. Whether the person saw it is up to the device, which tells the browser nothing. */
+export function testCame(): AlertMessage {
+  const { device, browser } = thisDevice();
+  const from = browser === 'home' ? BRAND.name : 'this browser';
+  const quiet = ['mac', 'iphone', 'ipad'].includes(device) ? 'A Focus' : '“Do not disturb”';
+  return ok(`The test alert reached this browser. If you did not see it, allow notifications from ${from} in the settings of this ${deviceWord(device)}. ${quiet} hides them too.`);
+}
+
+export function testLate(): AlertMessage {
+  return high(`No sign of the test alert yet. If you saw none, check the internet connection of this ${deviceWord(thisDevice().device)} and send another test.`);
+}

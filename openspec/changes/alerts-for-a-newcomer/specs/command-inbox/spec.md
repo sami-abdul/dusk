@@ -1,0 +1,75 @@
+## ADDED Requirements
+
+### Requirement: One Press Turns Alerts On
+In setup, in Settings and on a phone, one press SHALL lead to the browser's own question, sign the browser up and send one test alert to it. The page SHALL say what it waits for: the question, the sign-up or the test. It SHALL say when the test alert reached the browser and what to do when the person did not see it, and SHALL say so when it did not come. All of them SHALL take these words and this behaviour from one place.
+
+#### Scenario: First time
+- **WHEN** a person turns alerts on and chooses Allow
+- **THEN** alerts are on in this browser, and a test alert comes with no further press
+- **AND** the page says that it reached this browser, and where to allow notifications for a person who did not see it
+
+#### Scenario: The first sign-up takes long
+- **WHEN** the browser takes half a minute to sign up with its push service, as a new one can
+- **THEN** the page says that the browser signs up and that the first time takes long
+
+#### Scenario: No answer to the question
+- **WHEN** the person closes the browser's question without an answer
+- **THEN** alerts stay off, and the page says to turn them on again and choose Allow
+
+#### Scenario: The test does not come
+- **WHEN** the push service took the test and the browser does not show it within 20 seconds
+- **THEN** the page says that there is no sign of it yet and what to check, and offers another test
+
+#### Scenario: The same alert again
+- **WHEN** an alert comes while an earlier one with the same tag still stands, such as a second test
+- **THEN** it rings and shows again
+
+### Requirement: A New Sign-Up Is Not Taken For A Gone One
+A push service may not know a browser for some seconds after it signed up. When it says in the first half minute that a browser is gone, the server SHALL keep the browser. A test SHALL be sent again until the push service takes it or that time is over. After that time a browser that is gone SHALL be forgotten.
+
+#### Scenario: Google does not know the browser yet
+- **WHEN** Google answers the first two tries with 410 and takes the third one two seconds after the sign-up
+- **THEN** the test alert arrives, and the browser goes on getting alerts
+
+#### Scenario: A card in these seconds
+- **WHEN** a card needs the person while their only browser is not known yet
+- **THEN** the browser stays signed up, and a later pass alerts it for that card
+
+#### Scenario: Really gone
+- **WHEN** the push service still says after half a minute that the browser is gone
+- **THEN** the server forgets it, and the page says that the test did not reach this browser
+
+### Requirement: Alerts Work In Every Usual Browser
+Alerts SHALL work in Chrome, Edge, Firefox and Chromium, also as the Linux systems ship it and as a beta, in Brave once its push service is on, and in Safari on a Mac and on an iPhone's Home Screen. The server SHALL send alerts to the push services on its own list and to no other address, so that nobody can make it send to an address inside the person's network. The list SHALL hold only names that the browsers' own sources or documents give, and `jmt17.google.com` SHALL count only as that whole name.
+
+#### Scenario: Chromium of a Linux system
+- **WHEN** a person turns alerts on in Debian's Chromium, whose push service is at `jmt17.google.com`
+- **THEN** the server takes the sign-up, and alerts arrive
+
+#### Scenario: An address that is not on the list
+- **WHEN** a sign-up names `https://192.168.1.10/`, `https://router.local/`, `https://evil.jmt17.google.com/` or `https://www.google.com/`
+- **THEN** the server refuses it and sends nothing there
+
+### Requirement: A Browser That Cannot Get Alerts Says What To Do
+Where alerts cannot work, the page SHALL say why in plain words and what to do, for the device it is open on, and SHALL name browsers that can when another one is the only way. A sign-up that failed SHALL leave nothing behind in the browser, and the page SHALL say that alerts stopped only where they had been on.
+
+#### Scenario: A service nobody knows
+- **WHEN** the server refuses a browser because its push service is not on the list
+- **THEN** the page says that alerts are off, that this browser cannot get any, and which browsers on this device can
+- **AND** it does not say that alerts stopped, also on the next visit
+
+#### Scenario: Brave as it comes
+- **WHEN** Brave refuses to sign up because its push service is off
+- **THEN** the page names the setting to switch on and says to start Brave again
+
+#### Scenario: Blocked
+- **WHEN** the browser blocks notifications, by the person's choice or because the window is private
+- **THEN** the page says where this browser allows them, and that a private window may never allow them
+
+#### Scenario: Plain http, or an iPhone's Safari
+- **WHEN** the page is open over plain http away from Dusk's own computer, or in Safari on an iPhone
+- **THEN** the page says to use an https address, or to put Dusk on the Home Screen first and turn alerts on there
+
+#### Scenario: Dusk stops in between
+- **WHEN** the browser signed up and Dusk gives no answer
+- **THEN** the page says that alerts could not be turned on and why, alerts are off, and the next press works

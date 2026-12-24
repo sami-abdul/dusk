@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { BRAND } from '@dusk/shared/brand';
 import { defaultOnboardingPreferences, type AlertSettings } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import webpush from 'web-push';
@@ -18,6 +19,8 @@ type Server = Awaited<ReturnType<typeof createApp>>;
 
 const LAPTOP = 'https://fcm.googleapis.com/fcm/send/laptop';
 const PHONE = 'https://web.push.apple.com/phone';
+/** What Debian's Chromium names, with a made-up end. */
+const CHROMIUM = 'https://jmt17.google.com/fcm/send/chromium';
 /** What Apple answers when it does not like who signed the alert. */
 const APPLE_SAYS_NO = Object.assign(new Error('Received unexpected response code'), {
   statusCode: 403, body: '{"reason":"BadJwtToken"}',
@@ -68,6 +71,8 @@ const send = (method: 'GET' | 'POST' | 'PATCH', url: string, payload?: unknown) 
 const pushStatus = async () => (await send('GET', '/api/snapshot')).json().pushStatus;
 const signUp = (endpoint: string) => send('POST', '/api/push/subscribe', { endpoint, keys: { p256dh: 'key', auth: 'auth' } });
 const took = { statusCode: 201, body: '', headers: {} };
+/** A push service that does not know the browser, or not any more. */
+const GONE = Object.assign(new Error('gone'), { statusCode: 410, body: 'push subscription has unsubscribed or expired.' });
 /** A card in the inbox of the running copy, asked for now unless it says when. */
 const add = (id: string, kind: CardKind, askCreatedAt = new Date().toISOString()) => server!.store.upsertCard({
   ...card({ id, kind, fingerprint: id, threadId: null, askMessageId: null, askCreatedAt }),
@@ -421,10 +426,67 @@ describe('alerts of one browser', () => {
 
   it('forgets a browser whose sign-up is gone', async () => {
     await start();
+    vi.setSystemTime(Date.now() - 40_000);
     await signUp(LAPTOP);
-    vi.spyOn(webpush, 'sendNotification').mockRejectedValue(Object.assign(new Error('gone'), { statusCode: 410, body: 'expired' }));
+    vi.useRealTimers();
+    const sent = vi.spyOn(webpush, 'sendNotification').mockRejectedValue(GONE);
     expect((await send('POST', '/api/push/test', { endpoint: LAPTOP })).json()).toEqual({ sent: 0, failed: 1, refusal: null });
+    expect(sent).toHaveBeenCalledTimes(1);
     expect(await pushStatus()).toMatchObject({ subscriptionCount: 0, refusal: null });
+  });
+
+  describe('that signed up moments ago', () => {
+    let store: Store;
+    let push: PushService;
+    beforeEach(() => {
+      vi.useFakeTimers();
+      store = new Store(':memory:');
+      push = new PushService(store, { quietHours: NEVER_QUIET, t3EnvironmentId: 'here' } as RuntimeConfig, null, ANYBODY);
+      signUpIn(store, LAPTOP);
+    });
+    afterEach(() => store.close());
+
+    it('gets its test as soon as the push service knows it', async () => {
+      // As Google answered a new Chrome: twice "unsubscribed or expired", and two seconds later it took the test.
+      const sent = vi.spyOn(webpush, 'sendNotification').mockRejectedValueOnce(GONE).mockRejectedValueOnce(GONE).mockResolvedValue(took);
+      const test = push.sendTest(LAPTOP);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await test).toEqual({ sent: 1, failed: 0, refusal: null });
+      expect(sent).toHaveBeenCalledTimes(3);
+      expect(push.browserStatus(LAPTOP)).toEqual({ known: true, refusal: null });
+    });
+
+    it('is forgotten when the push service still says after half a minute that it is gone', async () => {
+      const sent = vi.spyOn(webpush, 'sendNotification').mockRejectedValue(GONE);
+      const test = push.sendTest(LAPTOP);
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(push.browserStatus(LAPTOP).known).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await test).toEqual({ sent: 0, failed: 1, refusal: null });
+      expect(push.browserStatus(LAPTOP).known).toBe(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sent).toHaveBeenCalledTimes(31);
+    });
+
+    it('stays when a card comes too early for it, and the card alerts it with a later sync', async () => {
+      const sent = vi.spyOn(webpush, 'sendNotification').mockRejectedValueOnce(GONE).mockResolvedValue(took);
+      const ask = card({ askCreatedAt: new Date().toISOString() });
+      expect(await push.notifyForCard(ask)).toBe(false);
+      expect([push.browserStatus(LAPTOP).known, push.wouldNotify(ask)]).toEqual([true, true]);
+      expect(await push.notifyForCard(ask)).toBe(true);
+      expect(sent).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('takes Chromium, and says in plain words that it does not know another service', async () => {
+    await start();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    expect((await signUp(CHROMIUM)).statusCode).toBe(200);
+    const refused = await signUp('https://push.example.org/secret-of-this-browser');
+    expect([refused.statusCode, refused.json()]).toEqual([400, { error: `${BRAND.name} does not know the service that brings alerts to this browser.` }]);
+    // The name helps whoever looks into it. The rest of the address is enough to alert that browser.
+    expect(warned.mock.calls.flat().join()).toMatch(/push\.example\.org(?!.*secret)/);
+    expect((await pushStatus()).subscriptionCount).toBe(1);
   });
 
   it('keeps a refused alert for a later try, and opens the card at the address of the browser', async () => {

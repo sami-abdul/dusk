@@ -1,4 +1,6 @@
+import { TEST_ALERT_TAG } from '@dusk/shared';
 import { alertsApi } from './alerts-api';
+import { ApiError } from './api';
 
 /** What this browser's push service signed up. The address in it is where its alerts go. */
 
@@ -47,9 +49,60 @@ export async function signUp(): Promise<PushSubscription | null> {
   return (await registration?.pushManager?.getSubscription()) ?? null;
 }
 
-/** Tells the server where this browser's alerts go. */
-export function giveSignUp(sub: PushSubscription, signal?: AbortSignal) {
+const drop = (sub: PushSubscription) => sub.unsubscribe().catch(() => false);
+
+/** Tells the server where this browser's alerts go. One that it never sends to is of no use, so it goes. */
+export async function giveSignUp(sub: PushSubscription, signal?: AbortSignal): Promise<void> {
   const { endpoint, keys } = sub.toJSON();
   if (!endpoint || !keys?.p256dh || !keys?.auth) throw new Error('The browser gave an incomplete sign-up.');
-  return alertsApi.subscribe({ endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } }, signal);
+  try {
+    await alertsApi.subscribe({ endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } }, signal);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 400) await drop(sub);
+    throw err;
+  }
+}
+
+/** Signs this browser up and tells the server. When that does not work, the browser keeps nothing of it. */
+export async function signUpAnew(publicKey: string): Promise<PushSubscription> {
+  const registration = await navigator.serviceWorker.register('/sw.js');
+  await navigator.serviceWorker.ready;
+  // A sign-up that is still here gets no alerts, so a new one takes its place, also on the server.
+  const earlier = await registration.pushManager.getSubscription();
+  if (earlier) {
+    await alertsApi.unsubscribe(earlier.endpoint).catch(() => null);
+    await drop(earlier);
+  }
+  const sub = await registration.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: keyBytes(publicKey),
+  });
+  rememberTurnedOff(false);
+  try {
+    await giveSignUp(sub);
+  } catch (err) {
+    // The answer can get lost after the server heard it, so ask before saying that it did not work.
+    if (!(await alertsApi.status(sub.endpoint).catch(() => null))?.known) {
+      await drop(sub);
+      throw err;
+    }
+  }
+  return sub;
+}
+
+/** Hears whether the browser shows a test alert: see web/shell/sw.js. `giveUp` ends the wait. */
+export function awaitTestAlert(): { shown: Promise<boolean>; giveUp: () => void } {
+  const worker = navigator.serviceWorker;
+  let end!: (shown: boolean) => void;
+  const hear = ({ data }: MessageEvent<{ type?: string; tag?: string } | null>) => {
+    if (data?.type === 'ALERT_SHOWN' && data.tag === TEST_ALERT_TAG) end(true);
+  };
+  const shown = new Promise<boolean>((resolve) => {
+    end = (came) => {
+      worker.removeEventListener('message', hear);
+      resolve(came);
+    };
+  });
+  worker.addEventListener('message', hear);
+  return { shown, giveUp: () => end(false) };
 }

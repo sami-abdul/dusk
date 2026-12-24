@@ -842,6 +842,9 @@
 .onb-foot-note { font-size: 11px; color: var(--ink-tertiary); }
 
 /* Alerts and the phone */
+.onb-alerts { width: 100%; }
+/* Nothing said yet: no gap for it either. It stays in the page, so a screen reader hears the first word. */
+.onb-alerts > .onb-status:empty { margin-top: -8px; }
 .onb-quiet {
   display: flex;
   flex-wrap: wrap;

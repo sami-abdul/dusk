@@ -10,6 +10,7 @@ import { ToolScan } from '../../connectors/ToolScan';
 import type { Tools, ToolsApi } from '../../connectors/useTools';
 import { whatsappPlace } from '../../connectors/whatsapp-slot';
 import { WhatsAppSetupRow } from '../../whatsapp/WhatsAppSetupRow';
+import { BrowserAlertsRow } from '../BrowserAlertsRow';
 import { ConnectorsStep, PREVIEW_TEXT } from '../ConnectorsStep';
 import { flowReducer, initialFlowState, type FlowState } from '../flow-state';
 import { ImportPreviewStep } from '../ImportPreviewStep';
@@ -25,7 +26,7 @@ import { PhoneDialog, PhoneReminder } from '../PhoneReminder';
 import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
 import { TidyingStep } from '../TidyingStep';
 import { PlanCards } from '../../tidying/PlanCards';
-import { claudePick, codexPick, scanResult } from './fixtures';
+import { claudePick, codexPick, pushStatus, scanResult } from './fixtures';
 import {
   byAttr,
   byType,
@@ -509,6 +510,8 @@ describe('the last screen: alerts, quiet hours and mobile', () => {
     return mount(() => {
       const { prefs, onPrefsChange } = usePrefs();
       return QuietHoursMobileStep({
+        live: true,
+        pushStatus: pushStatus(),
         prefs,
         timeZone: 'Asia/Karachi',
         onPrefsChange,
@@ -541,6 +544,15 @@ describe('the last screen: alerts, quiet hours and mobile', () => {
     expect(box.prefs.quietHours.enabled).toBe(false);
     expect(byAttr(screen.view(), 'data-onb-quiet-start', true).disabled).toBe(true);
     expect(screen.markup()).toContain('Alerts can arrive at any hour.');
+  });
+
+  it('does not read as if alerts were on until a browser gets them', async () => {
+    const waits = 'These choices count once alerts are on.';
+    const none = await mountAlerts();
+    expect(none.screen.markup()).toContain(waits);
+    expect(byType(none.screen.view(), BrowserAlertsRow)).toMatchObject({ live: true, pushStatus: pushStatus() });
+    const some = await mountAlerts({ pushStatus: pushStatus(1) });
+    expect(some.screen.markup()).not.toContain(waits);
   });
 
   it('opens the app, and shows saving and errors', async () => {

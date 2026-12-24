@@ -91,6 +91,9 @@ export interface AlertRefusal {
   at: string;
 }
 
+/** The tag of a test alert, by which the page that sent it knows it again. */
+export const TEST_ALERT_TAG = 'command-inbox-test';
+
 /** `POST /api/push/test`. */
 export interface TestAlertResult {
   sent: number;

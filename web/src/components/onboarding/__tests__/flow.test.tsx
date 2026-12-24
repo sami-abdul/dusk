@@ -24,7 +24,7 @@ import { SampleInboxStep } from '../SampleInboxStep';
 import { TidyingStep } from '../TidyingStep';
 import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
 import { useOnboardingController, type OnboardingController } from '../useOnboardingController';
-import { claudePick, codexPick, scanResult, setupMap, stateDto } from './fixtures';
+import { claudePick, codexPick, pushStatus, scanResult, setupMap, stateDto } from './fixtures';
 import { byAttr, byType, call, click, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted } from './harness';
 
 const http = vi.fn<typeof fetch>();
@@ -92,12 +92,12 @@ describe('the setup flow', () => {
   });
 
   const mountFlow = (mode: OnboardingMode, state: OnboardingStateDto | null = stateDto()) =>
-    mount(() => OnboardingFlow({ mode, state, dark: false, onToggleTheme, onDone: (r) => done.push(r) }));
+    mount(() => OnboardingFlow({ mode, state, pushStatus: pushStatus(), dark: false, onToggleTheme, onDone: (r) => done.push(r) }));
 
   const step = (flow: Mounted) => byAttr(flow.view(), 'data-onb-step')['data-onb-step'];
 
   const mountRun = (state: OnboardingStateDto = stateDto()) => mount(() => OnboardingFlow({
-    mode: 'first-run', state, dark: false, onToggleTheme, onDone: (r) => done.push(r),
+    mode: 'first-run', state, pushStatus: pushStatus(), dark: false, onToggleTheme, onDone: (r) => done.push(r),
   }));
   const tidying = (flow: Mounted) => byType(flow.view(), TidyingStep);
   /** From the first screen to the one that asks for a plan. */
