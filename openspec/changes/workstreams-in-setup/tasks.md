@@ -4,14 +4,14 @@
 - [x] 1.2 Server: take, keep and answer the new number, and count a five-screen setup as before. Test: a setup left on each screen of the old order, and a finish
 - [x] 1.3 Web: the flow goes by the order, saves the screen's own number, and reads the threads again while the plan or the work is open
 - [x] 1.4 The README, the scripts that walk through setup and the requirements that name the old order
-- [ ] 1.5 Browser: every way through the six screens at 1440x900, 1100x760 and 390x844, light and dark, with the keyboard alone, and a setup half done in the old order
+- [x] 1.5 Browser: every way through the six screens at 1440x900, 1100x760 and 390x844, light and dark, with the keyboard alone, and a setup half done in the old order
 
 ## 2. An agreement that covers sorting
 
-- [ ] 2.1 The sentence beside the button says what sorting sends, in setup, in Settings, on the Needs You card and in the README
-- [ ] 2.2 The agreement keeps that this was said, in setup and in Settings, and one function on the server says which plan may sort. Test: agreed in setup, before an update, in an old window, turned off, skipped, another T3 profile
-- [ ] 2.3 Settings lets the plan in use sort too, with one press
-- [ ] 2.4 The work is sorted from the moment such an agreement is saved
+- [x] 2.1 The sentence beside the button says what sorting sends, in setup, in Settings, on the Needs You card and in the README
+- [x] 2.2 The agreement keeps that this was said, in setup and in Settings, and one function on the server says which plan may sort. Test: agreed in setup, before an update, in an old window, turned off, skipped, another T3 profile
+- [x] 2.3 Settings lets the plan in use sort too, with one press
+- [x] 2.4 The work is sorted from the moment such an agreement is saved
 
 ## 3. The Workstreams step
 
