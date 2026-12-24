@@ -1243,6 +1243,14 @@ describe('Plane rate limits', () => {
     expect(seen.some(path => path.includes('/projects/q/'))).toBe(false);
     expect(seen.some(path => path.includes('/projects/r/'))).toBe(true);
   });
+
+  it('keeps that pause also between two reads in the same line', async () => {
+    const sleep = vi.fn(async () => undefined);
+    const { request, seen } = limitedProjects();
+    const line = { last: null };
+    await Promise.all([1, 2].map(() => readPlane(config, readKey(), request, { sleep, paceMs: PLANE_PACE_MS, line })));
+    expect(sleep.mock.calls).toEqual(Array.from({ length: seen.length - 1 }, () => [PLANE_PACE_MS]));
+  });
 });
 
 describe('Workstreams after a failed read', () => {

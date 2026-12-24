@@ -70,6 +70,11 @@ export const AGAIN_MS = 6 * 3_600_000;
 const PROJECT_REST_MS = 10 * 60_000;
 export const TRACKER_REST_MS = 60_000;
 const MOST_TRACKER_REST_MS = 3_600_000;
+/**
+ * A project is read whole again so long after a task came that is new there and does not say its module, as in Plane's
+ * list of changes. Many a task is put in a module only some minutes after it was made.
+ */
+export const MODULE_MS = 10 * 60_000;
 /** So many projects in a row that do not come say something of the tracker, so the others wait a little. */
 const MOST_REFUSED = 3;
 /** A project that nobody asked about for this long is not read again. */
@@ -86,6 +91,8 @@ class Account {
   private readonly readAt = new Map<string, number>();
   /** Those of them that something is wrong with by now. They stand until they are read again. */
   private readonly stale = new Set<string>();
+  /** Those with a task whose module nobody knows, and when they are read again for that. */
+  private readonly unsorted = new Map<string, number>();
   /** By how much the tracker's own count of a section differs from what came of it. */
   private readonly offsets = new Map<string, number>();
   private readonly failed = new Map<string, { times: number; until: number }>();
@@ -100,8 +107,11 @@ class Account {
   private counts: Changes['counts'];
   /** The newest change that is in here. */
   private newest: string | null = null;
+  /** The newest change when a task last came that does not say where it is. It comes again each time until something else changes. */
+  private placelessAt: string | null | undefined;
   private isRunning = false;
-  private isOver = false;
+  /** Nothing is asked for it any more. */
+  isOver = false;
   private failures = 0;
   private restsUntil = 0;
   private hasNews = false;
@@ -149,7 +159,8 @@ class Account {
       let refused = 0;
       while (!this.isOver && refused < MOST_REFUSED && deps.isWatched()) {
         const wanted = this.wanted();
-        const next = wanted.find((section) => !this.readAt.has(section)) ?? wanted.find((section) => this.stale.has(section));
+        const next = wanted.find((section) => !this.readAt.has(section))
+          ?? wanted.find((section) => this.stale.has(section) || (this.unsorted.get(section) ?? Infinity) <= deps.now());
         // One old section in each run, so that they do not all come at once.
         const old: string | undefined = next || isOldDone ? undefined : wanted.sort((a, b) => this.readAt.get(a)! - this.readAt.get(b)!).find((section) => deps.now() - this.readAt.get(section)! >= AGAIN_MS);
         isOldDone ||= old !== undefined;
@@ -198,7 +209,11 @@ class Account {
       else this.drop(one.task.id);
     }
     for (const id of gone) this.drop(id);
-    for (const section of odd) for (const one of section === null ? this.readAt.keys() : [section]) this.stale.add(one);
+    for (const section of odd) if (section !== null) this.stale.add(section);
+    if (odd.includes(null)) {
+      if (this.placelessAt !== changes.newest) for (const section of this.readAt.keys()) this.stale.add(section);
+      this.placelessAt = changes.newest;
+    }
     for (const one of open ? this.tasks.values() : []) {
       const { id } = one.task;
       if (!isOpen(one.task.stateGroup) || came.has(id) || open!.has(id) || this.doubted.has(id)) continue;
@@ -215,7 +230,8 @@ class Account {
         else if (this.offsets.get(section) !== offset) this.stale.add(section);
       }
     }
-    this.newest = changes.newest ?? this.newest;
+    // Where there is no task yet, every one that comes is new.
+    this.newest = changes.newest ?? this.newest ?? new Date(0).toISOString();
   }
 
   private offsetOf(section: string): number | undefined {
@@ -239,6 +255,7 @@ class Account {
     }
     if (this.isOver) return true;
     this.stale.delete(section);
+    this.unsorted.delete(section);
     this.offsets.delete(section);
     const came = new Set(all?.map(({ task }) => task.id));
     for (const one of [...this.tasks.values()]) if (one.section === section && !came.has(one.task.id)) this.drop(one.task.id);
@@ -264,8 +281,12 @@ class Account {
   private put(one: PlacedTask): void {
     const { id } = one.task;
     const before = this.tasks.get(id);
-    // Plane's list of changes does not say the module.
-    const { milestone = before?.task.milestone ?? null } = one.task;
+    // Plane's list of changes does not say the module. One that went to another project has left the module it was in.
+    const known = before?.section === one.section ? before.task.milestone : undefined;
+    const { milestone = known ?? null } = one.task;
+    if (one.task.milestone === undefined && known === undefined && !this.unsorted.has(one.section)) {
+      this.unsorted.set(one.section, this.deps.now() + MODULE_MS);
+    }
     const now = { ...one, task: { ...one.task, milestone } };
     if (isDeepStrictEqual(before, now)) return;
     this.tasks.set(id, now);
@@ -319,7 +340,8 @@ export function createWholeTasks(deps: WholeTasksDeps): WholeTasks {
     follow(tracker, name, reader) {
       if (isStopped) return;
       let account = accounts.get(tracker);
-      if (account?.name !== name) {
+      // The same account can be connected again after a reader found it gone.
+      if (!account || account.name !== name || account.isOver) {
         forget(tracker);
         account = new Account(tracker, name, reader, deps);
         accounts.set(tracker, account);

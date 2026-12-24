@@ -7,7 +7,7 @@ import type { Tracker, TrackerSnapshot, WorkstreamSource } from '../types.js';
 import { attachReviews, readGitHub, readWaiting, repoKey, type Gh, type GitHubPr } from './github.js';
 import {
   linearAsk, readLinear, readPlane, readSignedIn, TrackerReadError,
-  type PlaneReadOptions, type SourceIssue, type SourceWorkstream, type TrackerConfig, type TrackerRead,
+  type PlaneLine, type PlaneReadOptions, type SourceIssue, type SourceWorkstream, type TrackerConfig, type TrackerRead,
 } from './sources.js';
 import { linearTasks, planeTasks, signedInTasks } from './task-readers.js';
 import { createWholeTasks, type TaskReader } from './whole.js';
@@ -140,6 +140,8 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   let route: LinkedGitHub['route'] | undefined;
   /** What all of them brought, put together. Gone as soon as one of them has news. */
   let snapshot: SourceSnapshot | undefined;
+  /** The board and the whole projects ask Plane in one line. Another account gets its own, and waits for nothing of the one before. */
+  let planeLine: PlaneLine & { account?: string } = { last: null };
   const wholeTasks = createWholeTasks({
     now, isWatched: deps.isWatched ?? (() => true), changed: () => deps.onRead?.(), restFor: retryAfterOf,
     failed: (tracker, err) => warn('The tasks of whole projects could not be read', { tracker, reason: reasonOf(err) }),
@@ -203,10 +205,12 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       const planeWorkspaceSlug = access?.workspace || config.planeWorkspaceSlug;
       if (!key || !planeBaseUrl || !planeWorkspaceSlug) continue;
       const where = [planeBaseUrl, planeWorkspaceSlug];
+      const name = fileKey ? 'file:' + hash([key, ...where]) : linkedId(generation, key) + ':' + hash(where);
       found.set(tracker, {
-        account: fileKey ? 'file:' + hash([key, ...where]) : linkedId(generation, key) + ':' + hash(where),
+        account: name,
         read: async () => {
-          const { projects, ...rest } = await readPlane({ ...config, planeBaseUrl, planeWorkspaceSlug }, key, pinned(), deps.plane);
+          if (planeLine.account !== name) planeLine = { account: name, last: null };
+          const { projects, ...rest } = await readPlane({ ...config, planeBaseUrl, planeWorkspaceSlug }, key, pinned(), { ...deps.plane, line: planeLine });
           return { ...rest, tasks: planeTasks(projects) };
         },
       });

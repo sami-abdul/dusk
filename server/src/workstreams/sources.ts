@@ -7,6 +7,7 @@ import {
 } from '../collectors/tracker-ownership.js';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from '../collectors/plane-pages.js';
 import { ServiceError, type NamedPart, type SignedInIssue } from '../connectors/sign-in/index.js';
+import { askedWaitMs } from '../connectors/sign-in/http.js';
 import { cleanId, cleanMoment, cleanText } from '../connectors/sign-in/text.js';
 import { list as listOf, rec } from '../linked-accounts/ask.js';
 import type {
@@ -243,7 +244,8 @@ export function linearAsk(key: string, request: typeof fetch) {
         method: 'POST', headers: { Authorization: key, 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: text, variables }), redirect: 'error', signal: AbortSignal.timeout(15_000),
       });
-      if (!response.ok) throw new TrackerReadError('Linear unavailable', 'linear_unavailable', response.status, retryAfterMs(response.headers.get('retry-after')));
+      // Linear can turn down one request too many with a 400, and only its limits say so then.
+      if (!response.ok) throw new TrackerReadError('Linear unavailable', 'linear_unavailable', response.status, askedWaitMs(response.headers, Date.now()));
       json = await response.json() as typeof json;
     } catch (err) {
       if (isUnanswered(err)) unanswered++;
@@ -477,6 +479,9 @@ class PlaneNotFound extends TrackerReadError {
   }
 }
 
+/** The last request in a line, whichever read it is of. The next one leaves after it. */
+export interface PlaneLine { last: Promise<unknown> | null }
+
 /** How Plane reads are paced and retried. Tests pass a `sleep` that returns at once. */
 export interface PlaneReadOptions {
   sleep?: (ms: number) => Promise<void>;
@@ -484,6 +489,8 @@ export interface PlaneReadOptions {
   now?: () => number;
   /** The pause between two Plane requests, so one read never uses up the key's rate limit. */
   paceMs?: number;
+  /** Shared by the reads that go on beside each other with one key, so that they keep to its limit together. */
+  line?: PlaneLine;
   /** Where a rate limit or a failed read is reported. Nothing secret is passed to it. */
   warn?: (message: string, details: Record<string, unknown>) => void;
   /** Stops the read: once it fires, no wait goes on and no request leaves. */
@@ -540,7 +547,7 @@ export async function readPlane(
   config: TrackerConfig, key: string | Record<string, string>, request: typeof fetch, options: PlaneReadOptions = {},
 ): Promise<PlaneRead> {
   const auth: Record<string, string> = typeof key === 'string' ? { 'X-API-Key': key } : key;
-  const { signal, sleep = (ms: number) => wait(ms, signal), paceMs = PLANE_PACE_MS, now = Date.now } = options;
+  const { signal, sleep = (ms: number) => wait(ms, signal), paceMs = PLANE_PACE_MS, now = Date.now, line = { last: null } } = options;
   const stopped = () => { if (signal?.aborted) throw new TrackerReadError('Plane read stopped', 'plane_aborted'); };
   const warn = options.warn ?? ((message, details) => console.warn('[workstreams] ' + message, details));
   const groups = new Groups('plane', config.workspaces);
@@ -558,14 +565,15 @@ export async function readPlane(
   let sent = 0;
   let waited = 0;
   let unanswered = 0;
-  let queue: Promise<unknown> = Promise.resolve();
   /** Set when the account changed under the read, or Plane stopped answering: every request still to come stops at once. */
   let halted: unknown = null;
   function paced(url: string, route: string): Promise<{ res: Response; body: unknown }> {
-    const run = queue.then(async () => {
+    const before = line.last;
+    const run = Promise.resolve(before).then(async () => {
       for (let attempt = 0; ; attempt++) {
         if (halted) throw halted;
-        if (sent++ > 0 && paceMs > 0) await sleep(paceMs);
+        if ((before || attempt) && paceMs > 0) await sleep(paceMs);
+        sent++;
         stopped();
         const timeout = AbortSignal.timeout(15_000);
         let res: Response;
@@ -596,7 +604,7 @@ export async function readPlane(
         stopped();
       }
     });
-    queue = run.catch(() => undefined);
+    line.last = run.catch(() => undefined);
     return run;
   }
   async function list<T>(route: string, options: PlaneListOptions<T> = {}): Promise<Map<string, T>> {

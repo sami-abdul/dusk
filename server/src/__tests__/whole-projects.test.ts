@@ -38,12 +38,14 @@ let news: number;
 let warnings: object[];
 /** Every request, as text, the refused ones too. */
 let asked: string[];
+/** The most requests with a key that were on their way at the same time. */
+let atOnce: number;
 let service: ReturnType<typeof createTrackerWorkstreamsService>;
 /** Which requests are turned down, by their text, and how. */
 let refused: { isIt: (request: string) => boolean; status: number; headers?: Record<string, string> } | null;
 
 beforeEach(() => {
-  [isWatched, news, warnings, asked, refused] = [true, 0, [], [], null];
+  [isWatched, news, warnings, asked, atOnce, refused] = [true, 0, [], [], 0, null];
   clock = Date.parse('2026-12-24T12:00:00Z');
 });
 afterEach(async () => {
@@ -60,7 +62,7 @@ const wholeReads = () => requests().filter(isWhole);
 async function connect(tracker: Tracker, way: Way, issues = tasks()) {
   dusk = await startSignInApp();
   company = dusk.companies[tracker];
-  company.issues = issues;
+  company.issues = [...issues];
   const turnedDown = (request: string) => {
     asked.push(request);
     return refused?.isIt(request) ? { status: refused.status, headers: refused.headers } : undefined;
@@ -73,8 +75,14 @@ async function connect(tracker: Tracker, way: Way, issues = tasks()) {
   const browser = new Browser(dusk);
   if (way === 'a key') await browser.useKey(tracker);
   else await browser.signIn(tracker);
+  let going = 0;
+  const request: typeof fetch = async (input, init) => {
+    atOnce = Math.max(atOnce, ++going);
+    await new Promise(setImmediate);
+    return fetch(input, init).finally(() => { going--; });
+  };
   service = createTrackerWorkstreamsService({
-    config: dusk.config, linkedAccess: () => dusk.sync.linkedAccounts!.trackerAccess(), request: (input, init) => fetch(input, init),
+    config: dusk.config, linkedAccess: () => dusk.sync.linkedAccounts!.trackerAccess(), request,
     runGh: async () => '[]', now: () => clock, plane: { paceMs: 0, sleep: async () => undefined }, isWatched: () => isWatched,
     onRead: () => { news++; }, warn: (_message, details) => { warnings.push(details); },
   });
@@ -284,15 +292,46 @@ describe('the tasks of a project', () => {
     expect(Object.values(all!).map(({ issueKey, stateGroup }) => [issueKey, stateGroup])).toEqual([['WEB-1', 'started'], ['WEB-2', 'completed'], ['WEB-5', 'cancelled'], ['WEB-6', 'cancelled']]);
   });
 
-  it('come page by page, and are read once more when the list moves meanwhile', async () => {
+  it.each(['a key', 'a browser sign-in'] as const)('in Plane are not those that were archived and have no state any more, with %s', async (way) => {
+    await connect('plane', way, [...tasks(), fakeIssue(7, { project: 'Checkout', state: '', archived: true })]);
+    expect(Object.keys((await whole(placeOf('plane', 'Checkout')))[0]!)).toEqual(['WEB-1', 'WEB-2', 'WEB-3', 'WEB-4']);
+  });
+
+  it('wait too when only the limits of Linear say that it was asked too often', async () => {
+    const both = [placeOf('linear', 'Checkout'), placeOf('linear', 'Handbook')];
+    await connect('linear', 'a key');
+    refused = { isIt: isWhole, status: 400, headers: { 'x-ratelimit-requests-remaining': '0', 'x-ratelimit-requests-reset': String(Date.now() + 10 * MINUTE) } };
+    await whole(...both);
+    // If it were the fault of the one project, the other one would be asked for.
+    expect(wholeReads()).toHaveLength(1);
+    refused = null;
+    await readAgain();
+    expect(wholeReads()).toEqual([]);
+    await readAgain(8);
+    expect(service.whole(both).size).toBe(2);
+  });
+
+  it('go in one line with the board where Plane is read with a key, so that both together keep to its limit', async () => {
+    await connect('plane', 'a key');
+    await readAgain();
+    requests();
+    service.whole([placeOf('plane', 'Checkout'), placeOf('plane', 'Handbook')]);
+    await service.get(true);
+    await idle();
+    const order = requests().map(isWhole);
+    expect(order.indexOf(false)).toBeLessThan(order.lastIndexOf(true));
+    expect(atOnce).toBe(1);
+  });
+
+  it.each([[1, ['WEB-2', 'WEB-3', 'WEB-4', 'WEB-5', 'WEB-6', 'WEB-7']], [5, ['WEB-6', 'WEB-7']]])('come page by page, and are read once more when %i of them go meanwhile', async (count, left) => {
     await connect('linear', 'a browser sign-in', Array.from({ length: 7 }, (_, n) => fakeIssue(n + 1, { created: `2026-12-0${n + 1}T08:00:00.000Z` })));
     company.odd.pageOf = 3;
     let pages = 0;
     company.odd.wait = async (part, tool) => {
-      // The first one goes while the second page is on its way, so all the others move up by one.
-      if (part === 'tools' && tool === 'ListIssues' && isWhole(`${tool} ${JSON.stringify(company.calls.at(-1)?.args)}`) && ++pages === 1) company.issues = company.issues.slice(1);
+      // The first ones go while the second page is on its way, so all the others move up. It can be empty then.
+      if (part === 'tools' && tool === 'ListIssues' && isWhole(`${tool} ${JSON.stringify(company.calls.at(-1)?.args)}`) && ++pages === 1) company.issues = company.issues.slice(count);
     };
-    expect(Object.keys((await whole(placeOf('linear', 'Website')))[0]!)).toEqual(['WEB-2', 'WEB-3', 'WEB-4', 'WEB-5', 'WEB-6', 'WEB-7']);
+    expect(Object.keys((await whole(placeOf('linear', 'Website')))[0]!)).toEqual(left);
   });
 
   it('are not known with the older tools of Linear, nor with those that do not say what a task is a step of', async () => {
@@ -318,6 +357,7 @@ describe('the modules of Plane', () => {
   ];
   const [checkout, beta, print] = [placeOf('plane', 'Checkout'), `plane:planeModules:${fakeId('Beta')}`, `plane:planeModules:${fakeId('Print')}`];
   const keysOf = (known: (Record<string, SourceIssue> | undefined)[]) => known.map((one) => one && Object.keys(one));
+  const modulesOf = () => Object.fromEntries(Object.entries(byKey(service.whole([checkout]).get(checkout))!).map(([key, { milestone }]) => [key, milestone?.name ?? null]));
 
   it.each([['says', false], ['does not say', true]])('are places of their own with a key, when Plane %s them with an item', async (_, hidesModules) => {
     await connect('plane', 'a key', modules);
@@ -330,14 +370,33 @@ describe('the modules of Plane', () => {
 
   it('are on each task with a browser sign-in, the archived ones too', async () => {
     await connect('plane', 'a browser sign-in', modules);
-    const [all] = await whole(checkout);
-    expect(Object.values(all!).map(({ milestone }) => milestone?.name)).toEqual(['Beta', 'Beta', 'Beta', undefined, undefined]);
-    expect(await whole(beta)).toEqual([undefined]);
-    // A module that Plane does not give costs the count nothing.
-    company.issues = company.issues.map((one) => (one.key === 'WEB-5' ? { ...one, trashed: true } : one));
+    expect(await whole(checkout, beta)).toEqual([expect.anything(), undefined]);
+    expect(modulesOf()).toEqual({ 'WEB-1': 'Beta', 'WEB-2': 'Beta', 'WEB-3': 'Beta', 'WEB-4': null, 'WEB-5': null });
+    /** A deleted task is missed in Plane's count, so its project is read whole again. */
+    const readWholeWithout = async (key: string) => {
+      company.issues = company.issues.map((one) => (one.key === key ? { ...one, trashed: true } : one));
+      await readAgain();
+    };
+    // When Plane fails to give the modules, they stay as they were.
+    company.odd.toolAnswer = (tool) => (tool === 'module' ? { result: { isError: true, content: [{ type: 'text', text: 'Try again later' }] } } : undefined);
+    await readWholeWithout('WEB-5');
+    expect(modulesOf()).toEqual({ 'WEB-1': 'Beta', 'WEB-2': 'Beta', 'WEB-3': 'Beta', 'WEB-4': null });
+    // When it does not let the person see them, that costs the count nothing.
     refused = { isIt: (request) => request.startsWith('module '), status: 403 };
+    await readWholeWithout('WEB-2');
+    expect(modulesOf()).toEqual({ 'WEB-1': null, 'WEB-3': null, 'WEB-4': null });
+  });
+
+  it('are known for a new task some minutes after it came, with a browser sign-in', async () => {
+    await connect('plane', 'a browser sign-in', modules);
+    await whole(checkout);
+    company.issues.push(fakeIssue(6, { project: 'Checkout', modules: ['Print'], updated: new Date(clock).toISOString() }));
+    requests();
     await readAgain();
-    expect(Object.values(byKey(service.whole([checkout]).get(checkout))!).map(({ milestone }) => milestone)).toEqual([null, null, null, null]);
+    await readAgain();
+    expect([wholeReads(), modulesOf()['WEB-6']]).toEqual([[], null]);
+    await readAgain(8);
+    expect(modulesOf()['WEB-6']).toBe('Print');
   });
 
   it('make a project unknown when Plane cannot tell which of them an archived task is in', async () => {

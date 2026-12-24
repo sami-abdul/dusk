@@ -209,8 +209,12 @@ export function planeTasks(ask: AskTool, facts: Record<string, string>): TaskLis
       }
       if (tasks.length > MOST_TASKS) return null;
       // They only sort what is counted, so a project that does not give them is counted all the same.
-      const modules = await unlessRefused(modulesOf(place.project, tasks.some(({ archived }) => archived)));
-      return tasks.map((one) => ({ ...one, milestone: modules?.get(one.id) ?? null }));
+      const modules = await unlessRefused(modulesOf(place.project, tasks.some(({ archived }) => archived)).catch((error: unknown) => {
+        if (error instanceof ServiceError && error.problem === 'forbidden') return new Map<string, NamedPart>();
+        throw error;
+      }));
+      // When they only did not come this time, the module is left out, and what was known of it stays.
+      return tasks.map((one) => ({ ...one, milestone: modules ? modules.get(one.id) ?? null : undefined }));
     },
     async moved(since) {
       const newestFirst = { action: 'list', order_by: '-updated_at', ...listed };

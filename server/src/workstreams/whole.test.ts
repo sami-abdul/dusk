@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SourceIssue } from './sources.js';
-import { AccountGoneError, AGAIN_MS, createWholeTasks, SectionRefusedError, TRACKER_REST_MS, type Changes, type PlacedTask, type TaskReader } from './whole.js';
+import { AccountGoneError, AGAIN_MS, createWholeTasks, MODULE_MS, SectionRefusedError, TRACKER_REST_MS, type Changes, type PlacedTask, type TaskReader } from './whole.js';
 
 /** What is kept of whole projects, with a stand-in for the tracker. `__tests__/whole-projects.test.ts` has the real ones. */
 
@@ -15,7 +15,7 @@ function setUp() {
     tasks: [task('A1', 'a'), task('A2', 'a', 'started'), task('B1', 'b')],
     /** What the next list of changes says beside the newest change. */
     changes: {} as Partial<Changes> | null,
-    newest: '2026-12-24T11:00:00.000Z',
+    newest: '2026-12-24T11:00:00.000Z' as string | null,
     asked: [] as string[],
     /** What happens to a request before it is answered. */
     before: async (_request: string): Promise<void> => undefined,
@@ -103,9 +103,26 @@ describe('the tasks of whole projects', () => {
     tracker.changes = { odd: [null] };
     await round();
     expect(read()).toBe('ab');
+    // One that does not say where it is comes again each time, and says no more than before until something else changes.
+    await round();
+    expect(read()).toBe('');
+    tracker.newest = '2026-12-24T12:15:00.000Z';
+    await round();
+    expect(read()).toBe('ab');
     tracker.changes = null;
     await round();
-    expect(asked()).toEqual(['since 2026-12-24T10:57:00.000Z', 'since null', 'all a', 'all b']);
+    expect(asked()).toEqual(['since 2026-12-24T12:12:00.000Z', 'since null', 'all a', 'all b']);
+  });
+
+  it('of an account that has none yet are not read whole at each read of the board', async () => {
+    const { tracker, asked, ids, round, wish } = setUp();
+    [tracker.tasks, tracker.newest] = [[], null];
+    await round();
+    await wish('a');
+    expect(asked()).toEqual(['since null', 'all a']);
+    tracker.changes = { tasks: [task('A1', 'a')] };
+    await round();
+    expect([asked(), ids('a')]).toEqual([['since 1969-12-31T23:57:00.000Z'], ['A1']]);
   });
 
   it('are looked at once when an open one is not on the board any more', async () => {
@@ -215,7 +232,10 @@ describe('the tasks of whole projects', () => {
     await round(60 * MINUTE, 'another');
     expect([asked().length, tracker.failures]).toEqual([1, []]);
 
+    // The one that was gone can be there again under the same name.
     tracker.before = async () => undefined;
+    await wish('b');
+    expect(ids('b')).toEqual(['B1']);
     await round(MINUTE, 'a third one');
     await wish('a');
     expect(ids('a')).toEqual(['A1', 'A2']);
@@ -238,17 +258,35 @@ describe('the tasks of whole projects', () => {
     expect(tracker.news).toBe(3);
   });
 
-  it('keep the module of a task when a list of changes does not say it', async () => {
-    const { store, tracker, round, wish } = setUp();
-    const milestone = { id: 'm1', name: 'Beta' };
-    tracker.tasks = [task('A1', 'a')];
-    (tracker.tasks[0].task as { milestone: object }).milestone = milestone;
+  it('keep the module of a task when a list of changes does not say it, and learn that of a new one some minutes later', async () => {
+    const { store, tracker, read, round, wish } = setUp();
+    const inModule = (one: PlacedTask, name?: string): PlacedTask => ({ ...one, task: { ...one.task, milestone: name ? { id: name, name } : undefined } });
+    const known = (project: string) => store.whole([place(project)]).get(place(project))?.map(({ id, stateGroup, milestone }) => [id, stateGroup, milestone?.name ?? null]);
+    tracker.tasks = [inModule(task('A1', 'a'), 'Beta')];
     await round();
-    await wish('a');
-    const moved = task('A1', 'a', 'started');
-    delete (moved.task as Partial<SourceIssue>).milestone;
-    tracker.changes = { tasks: [moved], gone: ['Z9'] };
+    await wish('ab');
+    expect(read()).toBe('ab');
+    tracker.changes = { tasks: [inModule(task('A1', 'a', 'started'))], gone: ['Z9'] };
     await round();
-    expect(store.whole([place('a')]).get(place('a'))).toEqual([expect.objectContaining({ id: 'A1', stateGroup: 'started', milestone })]);
+    expect(known('a')).toEqual([['A1', 'started', 'Beta']]);
+    await round(MODULE_MS);
+    expect(read()).toBe('');
+
+    // In another project it is a new one, and not in the module that it was in before.
+    tracker.tasks = [inModule(task('A1', 'b', 'started'), 'Print')];
+    tracker.changes = { tasks: [inModule(task('A1', 'b', 'started'))] };
+    await round();
+    expect([known('a'), known('b')]).toEqual([[], [['A1', 'started', null]]]);
+    await round(MODULE_MS - 1);
+    expect(read()).toBe('');
+    await round(1);
+    expect([read(), known('b')]).toEqual(['b', [['A1', 'started', 'Print']]]);
+    // Modules that do not come are asked for once more, and not again and again.
+    tracker.tasks = [inModule(task('A1', 'b', 'started')), inModule(task('C1', 'c'))];
+    await wish('c');
+    expect([read(), known('c')]).toEqual(['c', [['C1', 'completed', null]]]);
+    await round(MODULE_MS);
+    await round(MODULE_MS);
+    expect([read(), known('b')]).toEqual(['c', [['A1', 'started', 'Print']]]);
   });
 });
