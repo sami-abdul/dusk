@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import { T3_ASKS } from './t3-host/adapter.js';
+import { ANOTHER_ON_ITS_WAY } from './t3-host/answer-question.js';
 import { REWORDED } from './t3-host/asks.js';
 import { whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
+import { asksTheSame, choicesFor, howItEnded, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
 import { replyIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, UnknownOutcome } from './t3-host/types.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
@@ -14,10 +16,12 @@ import { canCheckAgain, isHostAlert, onlyClosesByItself } from '@dusk/shared/ale
 import { BRAND } from '@dusk/shared/brand';
 import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash, sha256Hex } from '@dusk/shared/decisions';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
+import { answersFor, answersMark, readQuestions, type T3Answers, type T3Drafts, type ToldAnswer } from '@dusk/shared/t3-asks';
 import { consentFor, KEEP_NOTHING_HEADER, type ReplyFailure } from '@dusk/shared/types';
 import {
   batchCardRestoreRequestSchema,
   batchCardStatusRequestSchema,
+  cardAnswerRequestSchema,
   cardDecideRequestSchema,
   cardPriorityRequestSchema,
   cardReplyRequestSchema,
@@ -4522,20 +4526,24 @@ export async function createApp(opts?: {
             threadLink,
           });
         }
+        const dispatchFailedBeforeDelivery = respondRes.rejected === true;
         if (/\b(?:approval|permission|secret)\b/i.test(respondRes.error)) {
           return result(400, {
             error: 'Permission approvals and secret requests require direct action in T3.',
             requiresT3Action: true,
             threadLink,
+            dispatchFailedBeforeDelivery,
           });
         }
         if (/\b(?:not found|no pending|already|resolved|closed|expired|conflict)\b/i.test(respondRes.error)) {
           return result(409, {
             error: respondRes.error || 'Pending question was already resolved or superseded in T3.',
+            dispatchFailedBeforeDelivery,
           });
         }
         return result(502, {
           error: respondRes.error || 'Failed to submit answer to T3 pending request',
+          dispatchFailedBeforeDelivery,
         });
       }
 
@@ -4618,11 +4626,17 @@ export async function createApp(opts?: {
     const threadId = card.threadId!;
     const { requestId } = question;
     const earlier = store.answers.get(threadId, requestId);
-    if (earlier) {
+    /** What a person gets instead when T3 says that the question is over. */
+    const over = async (): Promise<{ told: ToldAnswer[] } | HereResult | null> => {
       const now = await lookupT3RuntimeRequest(config, threadId, requestId);
-      if (now.terminal && now.answers && answersMark(now.answers) === earlier.answers) return { told: told(question.questions, now.answers) };
-    }
-    let sent: Pick<TriedAnswer, 'commandId'> & { isNew: boolean } | null = null;
+      if (!now.terminal) return null;
+      if (now.answers && earlier && answersMark(now.answers) === earlier.answers) return { told: told(question.questions, now.answers) };
+      const note = howItEnded({ status: now.status ?? null, answers: now.answers ?? null }, earlier);
+      return { status: 409, payload: { error: whyClosed(note, 'This device'), dispatchFailedBeforeDelivery: true } };
+    };
+    const before = earlier && await over();
+    if (before) return before;
+    let sent = null as { isNew: boolean } | null;
     let got: ToldAnswer[] = [];
     const { status, payload } = await respondHere({
       threadId, requestId, expectedHash: String((card.metadata.t3RuntimeRequest as { questionsHash?: unknown } | undefined)?.questionsHash), again: earlier !== null,
@@ -4638,10 +4652,10 @@ export async function createApp(opts?: {
       },
     });
     if (status === 200) return { told: got };
-    const isOut = sent as { isNew: boolean } | null;
-    const cameToNothing = payload.dispatchFailedBeforeDelivery === true;
-    if (isOut?.isNew && cameToNothing) store.answers.forget(threadId, requestId);
-    return { status, payload: isOut && !cameToNothing ? { ...payload, dispatchFailedBeforeDelivery: false } : payload };
+    if (sent && payload.dispatchFailedBeforeDelivery !== true) return { status, payload: { ...payload, dispatchFailedBeforeDelivery: false } };
+    if (sent?.isNew) store.answers.forget(threadId, requestId);
+    if (payload.staleQuestions) return { status: 409, payload: { ...payload, error: whyClosed(REWORDED, 'This device') } };
+    return await over() ?? { status, payload };
   }
 
   /** An older page of this app answers a question of this computer here, with a text for each. */
