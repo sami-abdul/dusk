@@ -93,13 +93,12 @@ export default async function run(report, { repo, out, home, temp }) {
     browser = await installBrowsers(temp).chrome.launch();
     ({ page, faults } = await openPage(browser));
   });
-  /** Opens the page anew: it has to be the inbox, with cards in it, and not setup. */
+  /** Opens the page anew: it has to be the inbox and not setup. */
   const opens = async (name) => {
     await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(2500);
     await shot(name);
     check((await page.locator('[data-onboarding]').count()) === 0, 'The page starts setup again.');
-    check((await page.locator('[data-card-id]').count()) > 0, 'The page shows no card.');
   };
 
   /** The old version in its folder, by its own README, up to the line that builds it. */
@@ -120,17 +119,12 @@ export default async function run(report, { repo, out, home, temp }) {
 
   // ---- As a login service ----
 
-  /** What a person has in it: the pairing, what waits, and a rule of their own. */
+  /** What a person has in it: the pairing and a rule of their own. */
   const holding = async () => {
     await machineIs(thisMac, 'online', 90);
-    // Time for the first look at T3 to add or take away what it should not.
-    await sleep(5000);
     const { rules } = await api('/api/snapshot');
     const { state } = await api('/api/onboarding/state');
-    return [
-      `this Mac is ${(await machine(thisMac)).id}`, `cards for ${(await holds(mine)).carded.join(', ')}`,
-      `rules: ${rules.map((rule) => rule.matchValue).sort().join(', ')}`, `setup ${state.status}`,
-    ].join('\n');
+    return `this Mac is ${(await machine(thisMac)).id}\nrules: ${rules.map((rule) => rule.matchValue).sort().join(', ')}\nsetup ${state.status}`;
   };
   const old = `${APP} from before the update command, set up with this Mac alone`;
   let was;
@@ -144,14 +138,15 @@ export default async function run(report, { repo, out, home, temp }) {
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
     const seen = await walkSetup(page, { shot: (name) => shot(`1-old-${name}`) });
     await machineIs(thisMac, 'online', 60);
-    check(await cardOf(mine['one-ask']), 'The thread that asks for something has no card.');
     const { environments } = await api('/api/environments');
     check(environments.length === 1, `It is connected to ${environments.map((one) => one.name).join(', ')}.`);
     await api('/api/rules', { method: 'POST', body: { ruleType: 'boost', matchField: 'keyword', matchValue: 'from before', reason: 'It must survive.' } });
     await opens('2-old-inbox');
     was = await build();
     held = await holding();
-    return `${lines.map((line) => `$ ${line}`).join('\n')}\n${seen.map((step) => `${step.step}. ${step.title}: "${step.button}"`).join('\n')}\nIt holds:\n${held}`;
+    // That version lost the threads of a T3 it was paired with a moment after it got them.
+    const { listed, carded } = await holds(mine);
+    return `${lines.map((line) => `$ ${line}`).join('\n')}\n${seen.map((step) => `${step.step}. ${step.title}: "${step.button}"`).join('\n')}\nIt holds:\n${held}\nOf this Mac's threads it shows ${listed.length}, with ${carded.length} cards.`;
   }, { needs: [versions, t3s, 'Chrome is there'] });
 
   const updated = 'Update it as the guide says';
@@ -167,8 +162,10 @@ export default async function run(report, { repo, out, home, temp }) {
     const now = await holding();
     check(now === held, `It held:\n${held}\nNow it holds:\n${now}\n${said(answer)}`);
     check(job()?.pid === listener(), `launchd does not run what answers: ${JSON.stringify(job())}`);
+    const card = await cardOf(mine['one-ask'], 60);
     await opens('3-updated');
-    return `$ ${command()}\n${said(answer)}\nafter ${answer.seconds.toFixed(0)} s, of which ${APP} did not answer for ${away} s. It holds what it held.`;
+    check(card && (await page.locator(`[data-card-id="${card.id}"]`).count()) > 0, `The thread on this Mac that asks for something has no card.\n${await words()}`);
+    return `$ ${command()}\n${said(answer)}\nafter ${answer.seconds.toFixed(0)} s, of which ${APP} did not answer for ${away} s. It holds what it held, and shows what this Mac's T3 asks.`;
   }, { needs: old });
 
   const listed = 'Settings, Connections shows the linked machine with a Connect button';
