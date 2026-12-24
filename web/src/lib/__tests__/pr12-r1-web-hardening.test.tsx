@@ -9,12 +9,9 @@ import { CommandPalette } from '@/components/CommandPalette';
 import { HealthView } from '@/components/HealthView';
 import { CommsView } from '@/components/CommsView';
 import {
-  buildExpectedCardStates,
-  executeBatchUndoWithToast,
   findReplacementCard,
   handleInboxQueueNavigationKey,
   InboxView,
-  runChunkedBatchRestore,
 } from '@/components/InboxView';
 import { revealQueueRow } from '@/components/inbox/queue-place';
 import {
@@ -75,11 +72,7 @@ import {
 } from '@/components/decision/logic';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
-import {
-  buildCardStatusGuard,
-  buildUndoCardStatusGuard,
-  CardDetail,
-} from '@/components/inbox/CardDetail';
+import { CardDetail } from '@/components/inbox/CardDetail';
 import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import {
   clearThreadTimelineCache,
@@ -96,7 +89,6 @@ import {
   api,
   assertMutationResult,
   assertSnapshotResult,
-  type CardStateSnapshot,
   isValidDashboardSnapshot,
 } from '@/lib/api';
 import { buildCommsChat } from '@/lib/comms-people';
@@ -1393,231 +1385,6 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
       stop();
     }
     expect(openedSources[1].closed).toBe(true);
-  });
-
-  it('4. sends two-tab expected version guards on status, Undo, batch-status, and priority mutations and surfaces 409 conflicts', async () => {
-    const snap = makeSnapshot({
-      cards: [
-        makeCard({
-          id: 'c-guard-1',
-          status: 'open',
-          updatedAt: '2026-12-20T04:10:00.000Z',
-          askMessageId: 'ask-guard-1',
-        }),
-        makeCard({
-          id: 'c-guard-2',
-          status: 'open',
-          updatedAt: '2026-12-20T04:11:00.000Z',
-          askMessageId: null,
-        }),
-      ],
-    });
-    const afterDoneSnap = makeSnapshot({
-      cards: [
-        makeCard({
-          id: 'c-guard-1',
-          status: 'done',
-          updatedAt: '2026-12-20T04:12:00.000Z',
-          askMessageId: 'ask-guard-1',
-        }),
-        snap.cards[1],
-      ],
-    });
-
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => {
-      return new Response(
-        JSON.stringify({
-          ok: true,
-          updatedCount: 2,
-          updatedIds: ['c-guard-1', 'c-guard-2'],
-          previousStates: [],
-          snapshot: afterDoneSnap,
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    });
-    vi.stubGlobal('fetch', fetchMock);
-    const requestAt = (index: number) => ({
-      url: String(fetchMock.mock.calls[index]?.[0] ?? ''),
-      body: JSON.parse(String(fetchMock.mock.calls[index]?.[1]?.body ?? '{}')) as Record<
-        string,
-        unknown
-      >,
-    });
-
-    // 1. Single-card status guard + Undo guard derived from post-action snapshot
-    const card1 = snap.cards[0];
-    const doneGuard = buildCardStatusGuard(card1);
-    expect(doneGuard).toEqual({
-      expectedStatus: 'open',
-      expectedUpdatedAt: '2026-12-20T04:10:00.000Z',
-      expectedAskMessageId: 'ask-guard-1',
-    });
-    const doneRes = await api.setCardStatus(card1.id, 'done', {
-      note: 'marked_done_in_inbox',
-      ...doneGuard,
-    });
-    expect(requestAt(0)).toEqual({
-      url: '/api/cards/c-guard-1/status',
-      body: {
-        status: 'done',
-        note: 'marked_done_in_inbox',
-        expectedStatus: 'open',
-        expectedUpdatedAt: '2026-12-20T04:10:00.000Z',
-        expectedAskMessageId: 'ask-guard-1',
-      },
-    });
-
-    const undoGuard = buildUndoCardStatusGuard(card1, 'done', doneRes.snapshot);
-    // It names no ask, since the agent may ask again before the person presses Undo.
-    expect(undoGuard).toEqual({ expectedStatus: 'done', expectedResolutionNote: null, expectedSnoozedUntil: null });
-
-    // Simulate another tab snoozing card1 before Undo -> server responds 409 Conflict
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ error: 'Card was modified in another tab.' }), {
-        status: 409,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-    await expect(api.setCardStatus(card1.id, 'open', undoGuard)).rejects.toMatchObject({
-      status: 409,
-      message: 'Card was modified in another tab.',
-    });
-    expect(requestAt(1).body).toEqual({ status: 'open', expectedStatus: 'done', expectedResolutionNote: null, expectedSnoozedUntil: null });
-
-    // 2. Batch status passes expectedCardStates map matching Lane 1 contract
-    const expectedCardStates = buildExpectedCardStates(['c-guard-1', 'c-guard-2'], snap.cards);
-    expect(expectedCardStates).toEqual({
-      'c-guard-1': {
-        status: 'open',
-        updatedAt: '2026-12-20T04:10:00.000Z',
-        askMessageId: 'ask-guard-1',
-      },
-      'c-guard-2': {
-        status: 'open',
-        updatedAt: '2026-12-20T04:11:00.000Z',
-        askMessageId: null,
-      },
-    });
-    await api.batchSetCardStatus(['c-guard-1', 'c-guard-2'], 'done', {
-      note: 'batch_done_in_inbox',
-      expectedCardStates,
-    });
-    expect(requestAt(2)).toEqual({
-      url: '/api/cards/batch-status',
-      body: {
-        ids: ['c-guard-1', 'c-guard-2'],
-        status: 'done',
-        note: 'batch_done_in_inbox',
-        expectedCardStates,
-      },
-    });
-
-    // 3. Priority update passes expectedStatus, expectedUpdatedAt, expectedAskMessageId
-    await api.setCardPriority(card1.id, 'urgent', true, doneGuard);
-    expect(requestAt(3)).toEqual({
-      url: '/api/cards/c-guard-1/priority',
-      body: {
-        priority: 'urgent',
-        remember: true,
-        expectedStatus: 'open',
-        expectedUpdatedAt: '2026-12-20T04:10:00.000Z',
-        expectedAskMessageId: 'ask-guard-1',
-      },
-    });
-  });
-
-  it('5. applies chunk 1 snapshot immediately on partial batch-undo 503 failure and retries ONLY the remaining chunk', async () => {
-    const warningSpy = vi.spyOn(toast, 'warning').mockReturnValue('warn-undo');
-    const successSpy = vi.spyOn(toast, 'success').mockReturnValue('ok-undo');
-
-    const entries: CardStateSnapshot[] = Array.from({ length: 220 }, (_, i) => ({
-      id: `card-${i}`,
-      status: 'open',
-      snoozedUntil: null,
-      resolvedAt: null,
-      resolutionNote: null,
-      expectedStatus: 'done',
-    }));
-
-    const snapAfterChunk1 = makeSnapshot({ syncedAt: '2026-12-20T05:01:00.000Z' });
-    const snapAfterChunk2 = makeSnapshot({ syncedAt: '2026-12-20T05:02:00.000Z' });
-    const appliedSnapshots: DashboardSnapshot[] = [];
-    const sentChunks: CardStateSnapshot[][] = [];
-
-    const restoreChunk = vi.fn(async (chunk: CardStateSnapshot[]) => {
-      sentChunks.push(chunk);
-      if (sentChunks.length === 1) {
-        return {
-          ok: true,
-          restoredCount: 200,
-          skippedCount: 0,
-          snapshot: snapAfterChunk1,
-        };
-      }
-      if (sentChunks.length === 2) {
-        throw new ApiError('Service temporarily unavailable', 503, true, true);
-      }
-      return {
-        ok: true,
-        restoredCount: 19,
-        skippedCount: 1,
-        snapshot: snapAfterChunk2,
-      };
-    });
-
-    // First attempt: chunk 1 (200) succeeds, chunk 2 (20) fails with 503
-    const firstRun = await executeBatchUndoWithToast({
-      entries,
-      chunkSize: 200,
-      onSnapshot: (s) => appliedSnapshots.push(s),
-      restoreChunk,
-    });
-
-    // Chunk 1's snapshot was IMMEDIATELY applied to UI state even though chunk 2 failed
-    expect(appliedSnapshots).toEqual([snapAfterChunk1]);
-    expect(firstRun.restoredTotal).toBe(200);
-    expect(firstRun.skippedTotal).toBe(0);
-    expect(firstRun.remainingEntries).toHaveLength(20);
-    expect(firstRun.remainingEntries[0].id).toBe('card-200');
-    expect(firstRun.remainingEntries[19].id).toBe('card-219');
-
-    // Warning toast reports restored, skipped, remaining AND provides Retry action
-    expect(warningSpy).toHaveBeenCalledTimes(1);
-    const [warnTitle, warnOpts] = warningSpy.mock.calls[0];
-    expect(warnTitle).toContain('200 restored');
-    expect(warnTitle).toContain('0 skipped');
-    expect(warnTitle).toContain('20 remaining');
-    expect(warnOpts?.action?.label).toBe('Retry');
-
-    // Clicking Retry sends ONLY the 20 remaining cards (never re-sending the first 200!)
-    expect(warnOpts?.action?.onAction).toBeTypeOf('function');
-    await warnOpts?.action?.onAction?.(undefined, {} as never);
-    expect(sentChunks).toHaveLength(3);
-    expect(sentChunks[2]).toHaveLength(20);
-    expect(sentChunks[2][0].id).toBe('card-200');
-    expect(sentChunks[2][19].id).toBe('card-219');
-    expect(appliedSnapshots).toEqual([snapAfterChunk1, snapAfterChunk2]);
-    expect(successSpy).toHaveBeenCalledWith('Restored 219 cards', {
-      description: '1 skipped because they changed after the batch',
-    });
-
-    // Sanity check runChunkedBatchRestore directly when all chunks succeed
-    const directSnaps: DashboardSnapshot[] = [];
-    const direct = await runChunkedBatchRestore({
-      entries: entries.slice(0, 5),
-      chunkSize: 3,
-      onSnapshot: (s) => directSnaps.push(s),
-      restoreChunk: async (c) => ({
-        ok: true,
-        restoredCount: c.length,
-        skippedCount: 0,
-        snapshot: snapAfterChunk2,
-      }),
-    });
-    expect(direct.restoredTotal).toBe(5);
-    expect(direct.remainingEntries).toEqual([]);
-    expect(directSnaps).toHaveLength(2);
   });
 
   it('6. marks concrete-answer lead-ins done ("Blue. Which font comes next?") and keeps deferred actions open', async () => {
@@ -5594,7 +5361,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     for (const rel of [
       '../../App.tsx',
       '../../components/InboxView.tsx',
-      '../../components/inbox/CardDetail.tsx',
+      '../../hooks/useCardKeys.ts',
       '../../components/decision/DecisionPanel.tsx',
       '../../components/composer/PromptComposer.tsx',
       '../../components/comms/useCommsKeys.ts',

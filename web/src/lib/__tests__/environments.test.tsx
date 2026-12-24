@@ -12,7 +12,7 @@ import { CardDetail } from '@/components/inbox/CardDetail';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
 import { linkedMachine, machine, setupMap } from '@/components/onboarding/__tests__/fixtures';
 import {
-  byAttr, byType, call, click, findAll, json, mount, reply, settle, stubWindow, type, unmountAll, type Mounted, type Props,
+  byAttr, byType, call, click, findAll, json, mount, press, reply, settle, stubWindow, target, type, unmountAll, type Mounted,
 } from '@/components/onboarding/__tests__/harness';
 import { Tabs } from '@/components/ui/tabs';
 import { MACHINES_MOVING_MS } from '@/hooks/use-machines';
@@ -382,8 +382,8 @@ describe('a card from another machine', () => {
     };
 
     /** The box under the conversation of a card. */
-    const openBox = (card: InboxCard) =>
-      mount(() => LinkedReply({ card, decision: useDecisionDraft(card), onSnapshot: () => {} }));
+    const openBox = (card: InboxCard, keysEnabled = true) =>
+      mount(() => LinkedReply({ card, keysEnabled, decision: useDecisionDraft(card), onSnapshot: () => {} }));
 
     /** A card on the page. The server gives the answers in turn, and `sent` holds what the page asked of it. */
     const opened = async (answers: (Response | Error)[], first = askCard()) => {
@@ -402,7 +402,7 @@ describe('a card from another machine', () => {
       const open = () => mount(() => {
         const [, count] = useState(0);
         now.redraw = () => count((n) => n + 1);
-        return LinkedReply({ card: now.card, decision: useDecisionDraft(now.card), onSnapshot: shown });
+        return LinkedReply({ card: now.card, keysEnabled: true, decision: useDecisionDraft(now.card), onSnapshot: shown });
       });
       return { sent, told, shown, now, open, page: await open() };
     };
@@ -412,6 +412,27 @@ describe('a card from another machine', () => {
       await click(button(page, 'Review reply'));
       await click(button(page, last));
     };
+
+    it('gets the caret with R or /, unless something else has the keyboard, and gives the keys back with Esc', async () => {
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      const win = stubWindow();
+      const field = { focus: vi.fn(), setSelectionRange: vi.fn(), blur: vi.fn() };
+      const typed = async (keysEnabled: boolean, at: 'none' | 'input') => {
+        const page = await openBox(askCard(), keysEnabled);
+        (box(page).ref as { current: unknown }).current = field;
+        const acted: boolean[] = [];
+        for (const key of ['r', '/']) acted.push((await press(win, 'keydown', { key, target: target(at) })).prevented);
+        await call(box(page).onKeyDown, { key: 'Escape', currentTarget: field });
+        await unmountAll();
+        return acted;
+      };
+      expect(await typed(false, 'none')).toEqual([false, false]);
+      expect(await typed(true, 'input')).toEqual([false, false]);
+      expect(field.focus).not.toHaveBeenCalled();
+      expect(await typed(true, 'none')).toEqual([true, true]);
+      expect(field.focus).toHaveBeenCalledTimes(2);
+      expect(field.blur).toHaveBeenCalledTimes(3);
+    });
 
     it('sends a reply as every other card does, for the ask the card shows, which may be newer than the card', async () => {
       const answered = taken({ ...askCard(), status: 'done' });
