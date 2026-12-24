@@ -16,6 +16,12 @@
     --lh-micro-compact: 14px;
   }
 
+  /* A pull at the top of a list would load the page again, and an iPhone would drag the whole of it along. */
+  html,
+  body {
+    overscroll-behavior-y: none;
+  }
+
   /* Letters that are part of a small drawing. */
   :is(.onb-avatar, .wa-mac-icon) {
     --least-text: 0px;

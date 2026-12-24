@@ -12,7 +12,9 @@ import type {
 } from '@/lib/pr11-types';
 import { safeArea } from '@/lib/safe-area';
 import { spring } from '@/lib/springs';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useFinger } from '@/hooks/useMediaQuery';
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   inferProviderFamily,
@@ -620,6 +622,7 @@ export function ModelEffortPicker({
     };
   }, [mode, open, updatePopoverPosition]);
 
+  useBackLayer(BACK.menu, useFinger() && mode === 'popover' && open, () => setOpen(false));
   // Outside click and Escape dismiss in popover mode (checking both trigger wrapper and portal).
   useEffect(() => {
     if (mode !== 'popover' || !open) return;
