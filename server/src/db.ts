@@ -1002,22 +1002,6 @@ export class Store {
   }
 
   /**
-   * The reply on this card that went out at `sentAt` answered the draft the card showed then. That is kept
-   * with the reply, because the card can show another draft by now, or later.
-   */
-  answerDraft(draftId: string, cardId: string, sentAt: string): void {
-    this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = ? WHERE card_id = ? AND created_at = ?')
-      .run(draftId, cardId, sentAt);
-    this.releaseDraft(draftId);
-  }
-
-  /** Whether this draft was confirmed or archived in Comms. One that has no row there still waits. */
-  isDraftClosed(draftId: unknown): boolean {
-    return typeof draftId === 'string' &&
-      this.db.prepare("SELECT 1 FROM comms_items WHERE id = ? AND state != 'pending_review'").get(draftId) !== undefined;
-  }
-
-  /**
    * Notes, before a reply goes out, the ask that still waits after it, or none. To T3 every reply is a
    * person's message, so a paired link would otherwise take a question back for the answer.
    */
@@ -1050,6 +1034,22 @@ export class Store {
       'SELECT COUNT(*) AS n FROM dispatched_replies WHERE card_id = ? AND ask_message_id IS ? AND client_request_id IS NOT reply_id'
     ).get(cardId, askMessageId) as { n: number };
     return row.n;
+  }
+
+  /**
+   * The reply on this card that went out at `sentAt` answered the draft the card showed then. That is kept
+   * with the reply, because the card can show another draft by now, or later.
+   */
+  answerDraft(draftId: string, cardId: string, sentAt: string): void {
+    this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = ? WHERE card_id = ? AND created_at = ?')
+      .run(draftId, cardId, sentAt);
+    this.releaseDraft(draftId);
+  }
+
+  /** Whether this draft was confirmed or archived in Comms. One that has no row there still waits. */
+  isDraftClosed(draftId: unknown): boolean {
+    return typeof draftId === 'string' &&
+      this.db.prepare("SELECT 1 FROM comms_items WHERE id = ? AND state != 'pending_review'").get(draftId) !== undefined;
   }
 
   /** Records a message this server wrote into a T3 thread outside a card reply. */

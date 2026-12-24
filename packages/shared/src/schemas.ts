@@ -230,6 +230,7 @@ export const commsItemSchema = z.object({
   state: z.enum(['needs_reply', 'pending_review', 'approved', 'waiting', 'archived']),
   conversationKey: nullableText.optional(),
   sourceMessageId: nullableText.optional(),
+  askKey: z.string().optional(),
   lastInboundAt: nullableText.optional(),
   lastActivityAt: nullableText.optional(),
   keyAt: z.string().optional(),

@@ -20,7 +20,7 @@ Dusk SHALL file every draft that an agent addressed to a person in a finished me
 - **THEN** nothing is filed until the message is finished
 
 ### Requirement: A draft waits as long as its thread does
-Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew, also when that message has no words, such as a picture alone. A draft SHALL leave the list once the agent says DONE after it, and once a newer one for the same person and channel takes its place: one that asks for the same, one that the agent says to use instead, the first one after the person's own message, or the answer to a change the person asked for. Its card SHALL close with it when the newer one asks nothing, unless the card asks for something else as well. Other drafts for the same person SHALL stay side by side. All of this SHALL hold also for a draft from before the part of the thread that was read. A message of a run that was rolled back SHALL NOT count.
+Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew, also when that message has no words, such as a picture alone. A draft SHALL leave the list once the agent says DONE after it, and once a newer one for the same person and channel takes its place: one that asks for the same, one that the agent says to use instead, the first one after the person's own message, or the answer to a change the person asked for. Its card SHALL close with it when the newer one asks nothing, unless the card asks for something else, alone or as well. Other drafts for the same person SHALL stay side by side. All of this SHALL hold also for a draft from before the part of the thread that was read. A message of a run that was rolled back SHALL NOT count.
 
 #### Scenario: The agent finishes
 - **WHEN** the agent writes DONE after the draft
@@ -29,6 +29,10 @@ Both ways of reading SHALL decide alike which drafts still wait. A draft that th
 #### Scenario: The answer to a requested change
 - **WHEN** a person asks for a change of a draft and the agent writes a newer one for the same person and channel
 - **THEN** Comms shows the newer one alone, and the question about the older one is gone from the Inbox
+
+#### Scenario: A question about something else
+- **WHEN** the message with the older draft asks which photo to use, and the newer draft comes without a question
+- **THEN** Comms shows the newer one alone, and the question about the photo stays in the Inbox
 
 #### Scenario: Two drafts for one person
 - **WHEN** the agent writes a draft about a photo and another about a price for the same person, and nobody asked for a change

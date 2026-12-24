@@ -12,7 +12,7 @@ import { normalizeCommsChannel } from '../db.js';
 import { closingCard, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import {
-  draftFacts, draftNames, holdsDraft, judgeDraft, notedBefore, takesBack, waitingDrafts, LATER_CANDIDATES,
+  asksAbout, draftFacts, draftNames, holdsDraft, judgeDraft, notedBefore, takesBack, waitingDrafts, LATER_CANDIDATES,
   type CheckedDraft, type DraftCheck, type LaterMessage, type NameDraft,
 } from './thread-drafts.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
@@ -5128,7 +5128,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const endsWithDraft = (ask: EvaluatedThreadAsk, i: number, newer: readonly DraftBlock[]): boolean => {
     const about = extractDraftBlocks(ask.bodyText);
     const asks = ask.block?.items.length ?? ask.askText.split('\n').length;
-    return about.length === 1 && asks < 2 && timelineAskByIdx.get(i)?.dedupKey !== ask.dedupKey &&
+    return about.length === 1 && asks < 2 && !ask.isAuthAsk && asksAbout(ask.askText, about[0]) &&
+      timelineAskByIdx.get(i)?.dedupKey !== ask.dedupKey &&
       takesBack(messages[i].text!, newer, { ...about[0], id: nameDraft(ask.messageId, about[0]).id }, notedDraftIds);
   };
   let latestResolvedProgressHumanIdx = -1;

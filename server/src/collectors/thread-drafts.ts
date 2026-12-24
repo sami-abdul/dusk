@@ -75,6 +75,17 @@ const INSTEAD =
 export const takesBack = (text: string, drafts: readonly DraftBlock[], older: { id: string; contact: string; channel: string },
   noted: ReadonlySet<string>) => drafts.some((d) => forSame(d, older)) && (noted.has(older.id) || INSTEAD.test(text));
 
+/**
+ * Whether a question is about a draft: it speaks of a draft or of sending, or it names the person or the
+ * channel. An agent can ask for something else in the same message, and a newer draft is no answer to that.
+ */
+export function asksAbout(ask: string, { contact, channel }: { contact: string; channel: string }): boolean {
+  const words = (text: string) => text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const asked = new Set(words(ask));
+  return /\b(?:drafts?|version|wording)\b|\bsend(?:ing)?\b(?!\s+(?:me|us)\b)/i.test(ask) ||
+    words(`${contact} ${channel}`).some((word) => word.length > 3 && asked.has(word));
+}
+
 /** The drafts with a note that lies before the messages which were read. `matchDispatchedReplies` says where a note is. */
 export const notedBefore = (notes: ReadonlyMap<number, Pick<DispatchedReplyRecord, 'draftId'>>) =>
   new Set([...notes].flatMap(([place, { draftId }]) => (place < 0 && draftId ? [draftId] : [])));

@@ -1065,6 +1065,7 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
   it.each([
     ['takes its card along', DANA, []],
     ['leaves its card open for what else that asks', DANA.replace('Send the WhatsApp draft to Dana Reyes', '1. Send the draft 2. Pick the menu'), ['open']],
+    ['leaves its card open when that asks for something else', DANA.replace('Send the WhatsApp draft to Dana Reyes', 'Pick the menu'), ['open']],
   ])('%s when the new version of a draft that was sent back comes without a question', async (_what, first, left) => {
     say('m-1', 'assistant', first);
     const [draft] = await start();

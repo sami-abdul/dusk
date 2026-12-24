@@ -2,6 +2,7 @@ import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
+import { asksAbout } from '../collectors/thread-drafts.js';
 import { Store } from '../db.js';
 import { EnvironmentStore } from '../t3-host/store.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
@@ -282,6 +283,13 @@ describe('One draft', () => {
     await check(d);
     await shows(d, 'Dana Reyes: Hi Dana, the new header is live.');
   });
+});
+
+it.each([
+  [true, 'Send it'], [true, 'Approve the new version'], [true, 'Is the text to Dana all right?'], [true, 'OK for WhatsApp?'],
+  [false, 'Send me the logo'], [false, 'Pick the menu for the evening'], [false, 'Which photo should the header have?'],
+])('says %s when asked whether a question is about a draft for Dana Reyes on WhatsApp: %s', (about, question) => {
+  expect(asksAbout(question, { contact: 'Dana Reyes', channel: 'WhatsApp' })).toBe(about);
 });
 
 describe('A draft that waits far back in its thread', () => {

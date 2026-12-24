@@ -130,12 +130,15 @@ for (const [where, options, threadId] of [
     });
 
     it('leaves its card open for what else that asks, when the new one comes without a question', async () => {
-      const { t3, inbox, change, shows } = await written(options, asks(HELLO, '1. Send the draft 2. Pick a photo'));
-      expect(await change()).toMatchObject({ status: 200 });
-      t3.agent(draft(TUESDAY));
-      await shows(TUESDAY);
-      await later();
-      expect(await inbox.linked()).toHaveLength(1);
+      for (const question of ['1. Send the draft 2. Pick a photo', 'Pick a photo']) {
+        const { t3, inbox, change, shows } = await written(options, asks(HELLO, question));
+        expect(await change()).toMatchObject({ status: 200 });
+        t3.agent(draft(TUESDAY));
+        await shows(TUESDAY);
+        await later();
+        expect([question, (await inbox.linked()).length]).toEqual([question, 1]);
+        await cleanUp();
+      }
     });
 
     it('gives way to the changed one also when the thread went on far past it, or past the request too', async () => {
