@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  contentsOf, countWork, firstToShow, groupsNamed, listWork, otherPlaces, otherWork, partWith, pillsInOrder, placesInOrder, rowsInOrder, shownWork,
+  contentsOf, countWork, firstToShow, groupsNamed, listWork, otherPlaces, otherWork, partWith, pillsInOrder, placesInOrder, pullTurn, rowsInOrder, shownWork,
   type ListedWork, type WorkSection,
 } from '@/lib/workstreams-list';
 import { group, pill, place, pull, row, task, waitsOn } from './work-builders';
@@ -187,11 +187,23 @@ describe('what a workstream holds', () => {
         task('A-5', 'Done', { stateGroup: 'completed' }),
         task('A-6', 'Done, and its pull request is open', { stateGroup: 'completed', pullRequests: [pull(8, 'Last change')] }),
       ],
-      pullRequests: [pull(7, 'Review me', [pill('review_by_you')]), pull(8, 'Last change'), pull(9, 'On its own'), pull(10, 'Mine', [pill('review_by_you')])],
+      pullRequests: [],
     }, today);
-    expect(tasks.map(({ issueKey }) => issueKey)).toEqual(['A-3', 'A-4', 'A-2', 'A-6', 'A-1']);
-    expect(done.map(({ issueKey }) => issueKey)).toEqual(['A-5']);
-    expect(pullRequests.map(({ number }) => number)).toEqual([10, 9]);
+    expect(tasks.map(({ issueKey }) => issueKey)).toEqual(['A-3', 'A-4', 'A-2', 'A-1']);
+    expect(done.map(({ issueKey }) => issueKey)).toEqual(['A-5', 'A-6']);
+  });
+
+  it('puts the pull requests that need something first, also those of a task', () => {
+    const [mine, sketch] = [pull(7, 'Review me', [waitsOn('Theo'), pill('review_by_you')]), pull(8, 'A first sketch', [pill('draft')])];
+    const { pullRequests } = contentsOf({
+      tasks: [task('A-4', 'Under review', { pullRequests: [mine] })],
+      pullRequests: [
+        sketch, pull(9, 'Nothing said'), pull(10, 'Good to go', [pill('ready_to_merge')]), pull(11, 'With somebody', [waitsOn('Theo')]),
+        pull(12, 'Broken', [waitsOn('Theo'), pill('checks_failing')]), mine,
+      ],
+    }, today);
+    expect(pullRequests.map(({ number }) => number)).toEqual([7, 12, 11, 10, 9, 8]);
+    expect([pullTurn(mine), pullTurn(sketch), pullTurn({ pills: [] })]).toEqual(['you', 'idle', 'open']);
   });
 
   it('keeps the order of the server for a list that is by time', () => {

@@ -1,9 +1,10 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { AlarmClock, ArrowRight, CalendarClock, ChevronDown, ChevronRight, Ellipsis, GitPullRequest, Inbox, MessageSquare, Plus, RefreshCw, type LucideIcon } from 'lucide-react';
-import { Button } from '@/components/comms/controls';
+import { Button, TabsItem, useTabSize } from '@/components/comms/controls';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
-import { SideLine, SideSection } from '@/components/side-panel';
+import { SideLine, SideSection, type RegisterLine } from '@/components/side-panel';
+import { Tabs } from '@/components/ui/tabs';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
 import { safeHttpUrl } from '@/lib/api';
 import { fullMoment } from '@/lib/comms-words';
@@ -11,8 +12,10 @@ import type { FoundWorkstream, FoundWorkstreamDetail, WorkstreamWait } from '@/l
 import { cn } from '@/lib/utils';
 import { placeName } from '@/lib/workstreams-changes';
 import { placesInOrder } from '@/lib/workstreams-list';
-import { PLACE_TOOLS, counted, movedWords, partWords, statusLine, waitWords } from '@/lib/workstreams-words';
+import { PLACE_TOOLS, briefWaitWords, counted, movedWords, partWords, statusLine, waitLineWords } from '@/lib/workstreams-words';
 import { NameField, type NameFieldProps } from './NameField';
+import { WorkLine } from './WorkLine';
+import { WorkPulls } from './WorkPulls';
 import { FirstFew, WorkItems } from './WorkItems';
 import type { MenuPage } from './WorkMenu';
 import { PlaceMark, WorkFace } from './WorkMarks';
@@ -82,68 +85,92 @@ export function PanelFailed({ children, onRetry }: { children: string; onRetry: 
   );
 }
 
-export interface WorkPanelProps {
-  row: FoundWorkstream;
-  /** Its name and its group, where the page has no title of its own for them. */
-  title?: ReactNode;
-  /** What the person says it is about. */
-  context?: ReactNode;
-  /** Null until it is read. What the list knows shows at once. */
-  detail: FoundWorkstreamDetail | undefined;
-  failed: boolean;
-  onRetry: () => void;
-  nowMs: number;
-  /** Opens a question of its threads in Needs you. */
-  onOpenCard?: (cardId: string) => void;
-  /** Opens the menu of one repository or project, or without one the list of those to add. Left out where nothing can be changed. */
-  onPlaceMenu?: (button: HTMLElement, placeId?: string) => void;
-  /** The repository or project whose menu is open. */
-  heldPlace?: string | null;
-  /** Whether the mouse can take a repository or project to another workstream. */
-  drags?: boolean;
-  /** A page of its own on a phone: it has its own title, and the tasks stand in it, because no row unfolds there. */
-  page?: boolean;
+/** What the panel shows, in the order of its switch. */
+export const PANEL_PARTS = ['needs', 'pulls', 'about'] as const;
+export type PanelPart = (typeof PANEL_PARTS)[number];
+const PART_WORDS: Record<PanelPart, string> = { needs: 'Needs you', pulls: 'Pull requests', about: 'About' };
+const PART_PREFIX = 'work-part';
+
+/** Everybody else that something waits on there. Two of them with the same first letters get faces that differ. */
+const othersIn = (detail: FoundWorkstreamDetail | undefined) => [...new Set((detail?.waits ?? []).filter(({ on }) => on !== 'you').map(({ on }) => on))];
+
+/** One thing that waits in a workstream and is no question, such as a review or a late task. What waits on the person stands in one line each. */
+function WaitLine({ wait, beside, index, register, nowMs }: { wait: WorkstreamWait; beside?: readonly string[]; index: number; register: RegisterLine; nowMs: number }) {
+  const Icon = WAIT_ICON[wait.kind];
+  const mine = wait.on === 'you';
+  return (
+    <WorkLine
+      data-work-wait={mine ? 'you' : 'them'}
+      data-brief={mine ? '' : undefined}
+      mark={mine ? <Icon className="size-3.5 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-hidden /> : <WorkFace name={wait.on} beside={beside} small />}
+      title={wait.text}
+      says={mine ? briefWaitWords(wait, nowMs) : waitLineWords(wait, nowMs)}
+      saysTitle={fullMoment(wait.since)}
+      bad={wait.kind === 'late'}
+      out={{ label: wait.ref ?? '', href: safeHttpUrl(wait.url) ?? null }}
+      index={index}
+      register={register}
+    />
+  );
 }
 
-/** Everything about one workstream: where it stands, what waits on whom, what comes next and where it lives. */
-export function WorkPanel({
-  row, title, context, detail, failed, onRetry, nowMs, onOpenCard, onPlaceMenu, heldPlace = null, drags = false, page = false,
-}: WorkPanelProps) {
+type NeedsProps = Pick<WorkPanelProps, 'row' | 'detail' | 'failed' | 'onRetry' | 'nowMs' | 'onOpenCard'>;
+
+/** What needs the person there: the questions of its threads, then the reviews and the late and due tasks. */
+function NeedsPart({ row, detail, failed, onRetry, nowMs, onOpenCard }: NeedsProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const hover = useFluidHover(ref, { axis: 'y' });
+  const { asks, askCards } = row;
+  const mine = (detail?.waits ?? []).filter(({ on }) => on === 'you');
+  return (
+    <>
+      <div ref={ref} {...hover.handlers} className="relative pt-2">
+        <FluidHoverHighlight hover={hover} className="rounded-lg" />
+        {asks > 0 && (
+          <SideLine
+            index={0}
+            register={hover.registerItem}
+            icon={Inbox}
+            data-work-asks={String(asks)}
+            text={`${counted(asks, 'question')} in Needs you`}
+            meta={asks === 1 ? 'Answer it there' : 'Answer them there'}
+            end={onOpenCard && askCards[0] ? ChevronRight : undefined}
+            onPress={onOpenCard && askCards[0] ? () => onOpenCard(askCards[0]) : undefined}
+          />
+        )}
+        <FirstFew of={mine} few={FEW_WAITS} className={MORE_IN_PANEL}>
+          {(shown) => shown.map((wait, at) => <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} index={at + 1} register={hover.registerItem} nowMs={nowMs} />)}
+        </FirstFew>
+        {!detail && !failed && (
+          <div role="status" aria-label="Reading what waits" className="space-y-2 px-2 py-1.5">
+            <SkeletonBone className="h-3 w-4/5" />
+            <SkeletonBone className="h-3 w-1/2" />
+          </div>
+        )}
+      </div>
+      {failed && <PanelFailed onRetry={onRetry}>{detail ? 'This is from before. It could not be read again.' : 'What waits in it could not be read.'}</PanelFailed>}
+    </>
+  );
+}
+
+type AboutProps = Pick<WorkPanelProps, 'row' | 'context' | 'detail' | 'failed' | 'onRetry' | 'nowMs' | 'onPlaceMenu' | 'heldPlace' | 'drags' | 'page'>;
+
+/** What it is about, where it stands, who it waits on, what comes next and where it lives. */
+function AboutPart({ row, context, detail, failed, onRetry, nowMs, onPlaceMenu, heldPlace = null, drags = false, page = false }: AboutProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
   const [everyPlace, setEveryPlace] = useState(false);
-  const { asks, askCards, next, places, standing, waitsOn } = row;
-  const waits = detail?.waits ?? [];
-  const mine = waits.filter(({ on }) => on === 'you');
-  const theirs = waits.filter(({ on }) => on !== 'you');
-  const own = mine.length + asks;
+  const { next, places, standing } = row;
+  const theirs = (detail?.waits ?? []).filter(({ on }) => on !== 'you');
+  const people = othersIn(detail);
+  /** Its row has no arrow, because no task is open, and the finished ones still have to be found. */
+  const onlyDone = row.counts.tasks === 0 && (detail?.tasks.length ?? 0) > 0;
   const status = statusLine(row, nowMs);
   const moved = movedWords(row.movedAt, nowMs);
   const few = placesInOrder(places, PLACES_EACH);
-  const reading = !detail && !failed;
   let index = 0;
-  const wait = (one: WorkstreamWait, at: number) => {
-    const { title, meta, late } = waitWords(one, nowMs);
-    return (
-      <SideLine
-        key={`${one.kind}:${one.ref}:${at}`}
-        index={index++}
-        register={hover.registerItem}
-        icon={WAIT_ICON[one.kind]}
-        lead={one.on === 'you' ? undefined : <WorkFace name={one.on} beside={waitsOn} small />}
-        data-work-wait={one.on === 'you' ? 'you' : 'them'}
-        text={title}
-        meta={meta}
-        metaTitle={fullMoment(one.since)}
-        late={late}
-        href={safeHttpUrl(one.url)}
-      />
-    );
-  };
-
   return (
-    <div data-work-panel={row.id}>
-      {title}
+    <>
       {context}
       <div
         data-work-stands={standing}
@@ -160,40 +187,19 @@ export function WorkPanel({
 
       <div ref={listRef} {...hover.handlers} className="relative">
         <FluidHoverHighlight hover={hover} className="rounded-lg" />
-        {(own > 0 || reading || standing !== 'needs_you') && (
-          <SideSection title="Waits on you" count={own} empty={own === 0 && detail ? 'Nothing waits on you.' : null}>
-            {asks > 0 && (
-              <SideLine
-                index={index++}
-                register={hover.registerItem}
-                icon={Inbox}
-                data-work-asks={String(asks)}
-                text={`${counted(asks, 'question')} in Needs you`}
-                meta={asks === 1 ? 'Answer it there' : 'Answer them there'}
-                end={onOpenCard && askCards[0] ? ChevronRight : undefined}
-                onPress={onOpenCard && askCards[0] ? () => onOpenCard(askCards[0]) : undefined}
-              />
-            )}
-            <FirstFew of={mine} few={FEW_WAITS} className={MORE_IN_PANEL}>{(shown) => shown.map(wait)}</FirstFew>
-            {reading && (
-              <div role="status" aria-label="Reading what waits" className="space-y-2 px-2 py-1.5">
-                <SkeletonBone className="h-3 w-4/5" />
-                <SkeletonBone className="h-3 w-1/2" />
-              </div>
-            )}
-          </SideSection>
-        )}
         {theirs.length > 0 && (
           <SideSection title="You wait for" count={theirs.length}>
-            <FirstFew of={theirs} few={FEW_WAITS} className={MORE_IN_PANEL}>{(shown) => shown.map(wait)}</FirstFew>
+            <FirstFew of={theirs} few={FEW_WAITS} className={MORE_IN_PANEL}>
+              {(shown) => shown.map((wait, at) => <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} beside={people} index={index++} register={hover.registerItem} nowMs={nowMs} />)}
+            </FirstFew>
           </SideSection>
         )}
         <SideSection title="Next step" empty={next ? null : 'No next step is written down.'}>
           {next && <SideLine index={index++} register={hover.registerItem} icon={ArrowRight} data-work-next="" text={next.text} href={safeHttpUrl(next.url)} />}
         </SideSection>
-        {page && (
+        {(page || onlyDone) && (
           <div className="px-2 pt-2.5 [container-type:inline-size]">
-            <WorkItems inside={detail} counts={row.counts} failed={failed} onRetry={onRetry} nowMs={nowMs} />
+            <WorkItems titled inside={detail} counts={row.counts} failed={failed} onRetry={onRetry} nowMs={nowMs} />
           </div>
         )}
         {places.length > 0 && (
@@ -225,6 +231,68 @@ export function WorkPanel({
         )}
       </div>
       {failed && (detail || !page) && <PanelFailed onRetry={onRetry}>{detail ? 'This is from before. It could not be read again.' : 'What waits in it could not be read.'}</PanelFailed>}
+    </>
+  );
+}
+
+export interface WorkPanelProps {
+  row: FoundWorkstream;
+  /** Its name and its group, where the page has no title of its own for them. */
+  title?: ReactNode;
+  /** What the person says it is about. */
+  context?: ReactNode;
+  /** Null until it is read. What the list knows shows at once. */
+  detail: FoundWorkstreamDetail | undefined;
+  failed: boolean;
+  onRetry: () => void;
+  nowMs: number;
+  /** The part that was asked for. Without one it begins with what needs the person, or else with what it is about. */
+  part: PanelPart | null;
+  onPart: (part: PanelPart) => void;
+  /** Opens a question of its threads in Needs you. */
+  onOpenCard?: (cardId: string) => void;
+  /** Opens the menu of one repository or project, or without one the list of those to add. Left out where nothing can be changed. */
+  onPlaceMenu?: (button: HTMLElement, placeId?: string) => void;
+  /** The repository or project whose menu is open. */
+  heldPlace?: string | null;
+  /** Whether the mouse can take a repository or project to another workstream. */
+  drags?: boolean;
+  /** A page of its own on a phone: it has its own title, and the tasks stand in it, because no row unfolds there. */
+  page?: boolean;
+}
+
+/** Everything about one workstream: what needs the person, its pull requests, and what it is about. */
+export function WorkPanel({ title, part, onPart, onOpenCard, ...about }: WorkPanelProps) {
+  const { row, detail, failed, onRetry, nowMs, page = false } = about;
+  const tabSize = useTabSize();
+  const needs = row.asks + (detail?.waits ?? []).filter(({ on }) => on === 'you').length;
+  const counts: Record<PanelPart, number> = { needs, pulls: row.counts.pullRequests, about: 0 };
+  // Until it is read, the row knows whether something needs the person
+  const there: Record<PanelPart, boolean> = { needs: needs > 0 || (!detail && row.standing === 'needs_you'), pulls: counts.pulls > 0, about: true };
+  const parts = PANEL_PARTS.filter((one) => there[one]);
+  const shown = part && there[part] ? part : there.needs ? 'needs' : 'about';
+  const at = parts.indexOf(shown);
+  return (
+    <div data-work-panel={row.id} data-work-part={shown} className="flex min-h-0 flex-1 flex-col">
+      {title && <div className="shrink-0 px-3 pt-3">{title}</div>}
+      {parts.length > 1 && (
+        <div className="shrink-0 overflow-x-auto border-b border-[var(--hairline)] px-3 pt-2 pb-2 [scrollbar-width:none] max-md:px-2.5 max-md:pt-1 max-md:pb-1">
+          <Tabs size={tabSize} aria-label={`What to see of ${row.name}`} idPrefix={PART_PREFIX} selectedIndex={at} onSelect={(index) => onPart(parts[index] ?? 'about')}>
+            {parts.map((one, index) => <TabsItem key={one} index={index} label={counts[one] > 0 ? `${PART_WORDS[one]} ${counts[one]}` : PART_WORDS[one]} data-work-part-tab={one} />)}
+          </Tabs>
+        </div>
+      )}
+      <div
+        key={shown}
+        role={parts.length > 1 ? 'tabpanel' : undefined}
+        id={`${PART_PREFIX}-panel-${at}`}
+        aria-labelledby={parts.length > 1 ? `${PART_PREFIX}-tab-${at}` : undefined}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5"
+      >
+        {shown === 'needs' && <NeedsPart row={row} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} onOpenCard={onOpenCard} />}
+        {shown === 'pulls' && <WorkPulls detail={detail} count={counts.pulls} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}
+        {shown === 'about' && <AboutPart {...about} page={page} />}
+      </div>
     </div>
   );
 }

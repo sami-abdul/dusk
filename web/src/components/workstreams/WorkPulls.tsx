@@ -1,0 +1,67 @@
+import { ArrowUpRight } from 'lucide-react';
+import { SkeletonBone } from '@/components/LoadingSkeleton';
+import { safeHttpUrl } from '@/lib/api';
+import type { FoundWorkstreamDetail } from '@/lib/types';
+import { contentsOf, pullTurn } from '@/lib/workstreams-list';
+import { pullWords, reviewersOf, todayKey } from '@/lib/workstreams-words';
+import { PullMark } from './WorkMarks';
+import { PanelFailed } from './WorkPanel';
+
+const tab = { target: '_blank', rel: 'noopener noreferrer' } as const;
+/** While the list is read, no more bones than show at once. */
+const MOST_BONES = 8;
+
+export interface WorkPullsProps {
+  detail: FoundWorkstreamDetail | undefined;
+  /** How many there will be. */
+  count: number;
+  failed: boolean;
+  onRetry: () => void;
+  nowMs: number;
+  beside?: readonly string[];
+}
+
+/** Every open pull request of a workstream, what needs something first. The whole of a line leads to its page. */
+export function WorkPulls({ detail, count, failed, onRetry, nowMs, beside }: WorkPullsProps) {
+  if (!detail) {
+    return failed ? <PanelFailed onRetry={onRetry}>The pull requests could not be read.</PanelFailed> : (
+      <div role="status" aria-label="Reading the pull requests" className="space-y-5 px-2 pt-4">
+        {Array.from({ length: Math.min(MOST_BONES, count) }, (_, at) => (
+          <div key={at} className="space-y-2">
+            <SkeletonBone className="h-3" style={{ width: `${82 - (at % 3) * 11}%` }} />
+            <SkeletonBone className="h-2.5 w-1/2" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+  const taskOf = (url: string) => detail.tasks.find(({ pullRequests }) => pullRequests.some((pull) => pull.url === url));
+  return (
+    <>
+      <ul className="pt-1.5">
+        {contentsOf(detail, todayKey(nowMs)).pullRequests.map((pull) => {
+          const href = safeHttpUrl(pull.url);
+          const turn = pullTurn(pull);
+          const people = reviewersOf(pull, detail.waits);
+          const task = taskOf(pull.url);
+          return (
+            <li key={pull.url} className="work-pull" data-work-pull={pull.number} data-turn={turn}>
+              <span className="work-line-mark"><PullMark turn={turn} name={people[0]} beside={beside} /></span>
+              <div>
+                <div className="work-pull-top">
+                  {href ? <a className="work-line-name" href={href} {...tab} title={`${pull.repository} #${pull.number}`}>{pull.title}</a> : <span className="work-line-name">{pull.title}</span>}
+                  <span className="work-line-out">#{pull.number}{href && <ArrowUpRight strokeWidth={1.8} aria-hidden />}</span>
+                </div>
+                <p className="work-line-says">
+                  <b data-bad={turn === 'stuck' ? '' : undefined}>{`${pullWords(pull, detail.waits, nowMs)}${task ? '.' : ''}`}</b>
+                  {task && <span title={task.title}>{` For ${task.issueKey}`}</span>}
+                </p>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {failed && <PanelFailed onRetry={onRetry}>This is from before. It could not be read again.</PanelFailed>}
+    </>
+  );
+}

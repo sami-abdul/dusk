@@ -258,6 +258,16 @@ const PILL_ORDER: readonly ReviewPill['kind'][] = [
 export const pillsInOrder = (pills: readonly ReviewPill[]): ReviewPill[] =>
   [...pills].sort((a, b) => PILL_ORDER.indexOf(a.kind) - PILL_ORDER.indexOf(b.kind));
 
+/** Whose turn it is on a pull request, or what stops it. */
+export type PullTurn = 'you' | 'stuck' | 'others' | 'ready' | 'open' | 'idle';
+/** What needs something stands before what goes on by itself. */
+const TURN_ORDER: readonly PullTurn[] = ['you', 'stuck', 'others', 'ready', 'open', 'idle'];
+const TURN_OF: Record<ReviewPill['kind'], PullTurn> = {
+  review_by_you: 'you', changes_requested: 'stuck', checks_failing: 'stuck', conflicts: 'stuck', blocked_on_reviewer: 'others', review_required: 'others',
+  ready_to_merge: 'ready', approved: 'ready', draft: 'idle', open: 'open',
+};
+export const pullTurn = ({ pills }: Pick<TrackerPullRequest, 'pills'>): PullTurn => TURN_ORDER.find((turn) => pills.some(({ kind }) => TURN_OF[kind] === turn)) ?? 'open';
+
 const hasPill = (pulls: readonly TrackerPullRequest[], ...kinds: ReviewPill['kind'][]) =>
   pulls.some(({ pills }) => pills.some(({ kind }) => kinds.includes(kind)));
 
@@ -273,23 +283,20 @@ function pressing(task: FoundTask, today: string): number {
 }
 
 export interface WorkContents {
-  /** Open ones, and those whose pull request is still open. */
   tasks: FoundTask[];
   done: FoundTask[];
-  /** Pull requests that belong to none of these tasks. By time all of them, since that list names none beside its task. */
   pullRequests: TrackerPullRequest[];
 }
 
 /** What a workstream or a group holds, sorted for reading. `newest` keeps the order of the server, which is by time. */
 export function contentsOf({ tasks, pullRequests }: WorkInside, today: string, order: 'pressing' | 'newest' = 'pressing'): WorkContents {
-  const shown = tasks.filter((task) => isOpenTask(task) || task.pullRequests.length > 0);
-  const under = new Set(tasks.flatMap((task) => task.pullRequests.map(({ url }) => url)));
-  const alone = pullRequests.filter(({ url }) => !under.has(url));
-  const first = ({ pills }: TrackerPullRequest) => Math.min(PILL_ORDER.length, ...pills.map(({ kind }) => PILL_ORDER.indexOf(kind)));
+  const [open, done] = [tasks.filter(isOpenTask), tasks.filter((task) => !isOpenTask(task))];
+  if (order === 'newest') return { tasks: open, done, pullRequests: [...pullRequests] };
+  const rank = (pull: TrackerPullRequest) => TURN_ORDER.indexOf(pullTurn(pull));
   return {
-    tasks: order === 'newest' ? shown : [...shown].sort((a, b) => pressing(a, today) - pressing(b, today)),
-    done: tasks.filter((task) => !shown.includes(task)),
-    pullRequests: order === 'newest' ? [...pullRequests] : [...alone].sort((a, b) => first(a) - first(b)),
+    tasks: open.sort((a, b) => pressing(a, today) - pressing(b, today)),
+    done,
+    pullRequests: [...pullRequests].sort((a, b) => rank(a) - rank(b)),
   };
 }
 
