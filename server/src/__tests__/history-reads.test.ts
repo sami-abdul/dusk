@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { collectHealthAndUsage } from '../collectors/health.js';
 import { T3_CHANGE_MARK_TAG } from '../collectors/t3.js';
-import { loadConfig } from '../config.js';
+import { loadConfig, NON_ROOT_THREAD_PREFIXES } from '../config.js';
 import { createApp } from '../index.js';
 import { msSinceLastRead, readsInFlight } from './fixtures/in-process-reader.js';
 import { shaped } from './t3-id-shapes.js';
@@ -381,6 +381,31 @@ describe('reads of T3 history while threads run', () => {
     }
   });
 
+  // Agents hand work on to threads of T3's own, hundreds in a day, and those show nothing in the inbox.
+  it.each(NON_ROOT_THREAD_PREFIXES)('reads only the fingerprint while a helper works in %s', async (prefix) => {
+    seedOpenAsks();
+    await startServer();
+    const helper = `${prefix}th-run:1`;
+    const now = new Date().toISOString();
+    const works: (() => void)[] = [
+      () => seedThread(helper, 'Alpha Helper', now),
+      () => seedRun('run-helper', helper, 'running', now, null),
+      () => seedMessage('m-helper', helper, 'user', 'Read the pages', now, 'run-helper'),
+      () => seedTurnItem('req-helper', helper, 'approval_request', 'waiting', now, { requestId: 'req-helper', title: 'Read them' }),
+      () => seedMessage('m-helper-asks', helper, 'assistant', ASK, now, 'run-helper'),
+      () => seedTurnItem('ti-helper', helper, 'assistant_message', 'running', now, { messageId: 'm-helper-asks', runId: 'run-helper' }),
+      () => setStatus('runs', 'run-helper', 'completed'),
+      () => seedMessage('m-helper-last', helper, 'assistant', 'I read them.', now),
+      () => seedThread(helper, 'Alpha Helper, done', now, { settledAt: now }),
+    ];
+    for (const [at, work] of works.entries()) {
+      work();
+      bumpDbMtime();
+      const reads = await readsDuring(() => server!.sync.syncT3Fast());
+      expect([at, reads.map(isMark)]).toEqual([at, [true]]);
+    }
+  });
+
   it('still tells an open thread view that T3 changed, so its timeline refreshes', async () => {
     seedOpenAsks();
     await startServer();
@@ -616,6 +641,11 @@ describe('asks closed in T3 close here on the next watch tick', () => {
       () => setStatus('turn_items', 'req-question', 'cancelled'),
       (open) => expect(open.has('th-question')).toBe(false),
     ],
+    [
+      'a thread moved to another machine',
+      () => seedThread('th-ask', 'Alpha Decision', t0, { handoff: { state: 'departed', label: 'Studio' } }),
+      (open) => expect(open.has('th-ask')).toBe(false),
+    ],
   ];
 
   it.each(cases)('%s', async (_name, change, check) => {
@@ -665,6 +695,23 @@ describe('asks closed in T3 close here on the next watch tick', () => {
     bumpDbMtime(12000);
     expect((await server!.sync.syncT3Fast()).ran).toBe(true);
     expect(openCardThreads().has('th-run')).toBe(true);
+  });
+
+  it("a question of T3's in the thread of a scheduled task, from when it is asked until it is answered", async () => {
+    seedOpenAsks();
+    const nightly = 'thread:project:nightly:1';
+    seedThread(nightly, 'Alpha Nightly');
+    await startServer();
+    seedTurnItem('req-nightly', nightly, 'user_input_request', 'waiting', new Date().toISOString(), {
+      requestId: 'req-nightly', questions: [{ id: 'q1', header: 'Day', question: 'Which day?', options: [{ label: 'Monday' }] }],
+    });
+    bumpDbMtime(9000);
+    expect((await server!.sync.syncT3Fast()).ran).toBe(true);
+    expect(openCardThreads().has(nightly)).toBe(true);
+    setStatus('turn_items', 'req-nightly', 'completed');
+    bumpDbMtime(12000);
+    expect((await server!.sync.syncT3Fast()).ran).toBe(true);
+    expect(openCardThreads().has(nightly)).toBe(false);
   });
 });
 

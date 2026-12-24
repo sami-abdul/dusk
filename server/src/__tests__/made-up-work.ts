@@ -1,0 +1,190 @@
+import { isOperatorRootThread, STARTING_WORKSPACES } from '../config.js';
+import { readWorkProject, readWorkThread, type WorkProject, type WorkThread } from '../t3-host/work-list.js';
+import type { RuntimeConfig, StateGroup, TrackerPullRequest } from '../types.js';
+import type { BoardRow, WorkFacts } from '../workstreams/found/facts.js';
+import type { Away, WorkSource } from '../workstreams/found/source.js';
+
+/** Made-up lists for the tests, in the shapes that T3 and the trackers send. */
+
+export const NOW = Date.parse('2026-12-24T09:00:00.000Z');
+const ago = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
+
+type PullLine = [repository: string, number: number, title: string, branch?: string];
+interface ThreadLine {
+  id?: string;
+  /** `agent` or `system` for one that the person did not start. */
+  by?: string;
+  source?: string;
+  /** Days since it was made, since the person last wrote in it, and since it last moved. */
+  made?: number;
+  said?: number;
+  moved?: number;
+  pinned?: boolean;
+  settled?: boolean;
+  group?: string;
+  branch?: string;
+  issues?: string[];
+  pulls?: PullLine[];
+  /** Pull requests that were merged when the thread last moved. */
+  merged?: PullLine[];
+  /** The thread that it is a subagent of, and the one at the top of them all. */
+  under?: string;
+  root?: string;
+  /** The thread on any machine that handed it its task, as `Studio:t1`. */
+  from?: string;
+  /** A schedule wrote in it, and not the person. */
+  byClock?: boolean;
+}
+
+let count = 0;
+/** A thread as T3 sends it. */
+export function thread(project: string, title: string, line: ThreadLine = {}): WorkThread {
+  const id = line.id ?? `t${++count}`;
+  const { by = 'user', source = by === 'user' ? 'web' : 'mcp', made = 10, moved = 0, said = moved, under, root = under ?? id, from } = line;
+  return readWorkThread({
+    id, title, projectId: project, createdBy: by, creationSource: source, branch: line.branch ?? null,
+    lineage: { parentThreadId: under ?? null, relationshipToParent: under ? 'subagent' : null, rootThreadId: root },
+    delegatedFrom: from ? { environmentId: from.split(':')[0], threadId: from.split(':')[1], title: '' } : undefined,
+    pullRequests: [...line.pulls ?? [], ...line.merged ?? []].map(([repository, number, name, branch], i) => ({
+      host: 'github.com', repository, number, url: `https://github.com/${repository}/pull/${number}`,
+      snapshot: { title: name, headBranch: branch ?? null, ...(i < (line.pulls?.length ?? 0) ? { state: 'open' } : { state: 'merged', mergedAt: ago(moved) }) },
+    })),
+    issues: line.issues?.map((key) => ({ key, displayKey: key, title: key })),
+    group: line.group ? { id: line.group, name: line.group } : null, pinnedAt: line.pinned ? ago(made) : null, status: 'idle', activeRunId: null,
+    settledAt: line.settled ? ago(moved) : null, archivedAt: null, deletedAt: null,
+    createdAt: ago(made), latestRunCompletedAt: ago(moved), latestUserMessageAt: ago(said),
+    latestUserAuthoredMessageAt: !line.byClock && (by === 'user' || line.said !== undefined) ? ago(said) : null,
+  })!;
+}
+
+/** A T3 project. `repository` is `owner/name`, and `named` says that the person gave it its title. */
+export const project = (id: string, title: string, repository?: string, named = false): WorkProject => readWorkProject({
+  id, title, hasCustomTitle: named, workspaceRoot: '/', repositoryIdentity: repository ? { canonicalKey: `github.com/${repository}` } : null,
+})!;
+
+export const machine = (label: string, projects: WorkProject[], threads: WorkThread[]) => ({ environmentId: label, label, projects, threads });
+
+type IssueLine = [key: string, title: string, more?: { state?: StateGroup; by?: string | null; moved?: number; due?: string; pulls?: TrackerPullRequest[] }];
+
+export const pull = (repository: string, number: number, title: string, forMe = false): TrackerPullRequest => ({
+  repository, number, title, url: `https://github.com/${repository}/pull/${number}`, reviewers: [],
+  pills: [forMe ? { kind: 'review_by_you', label: 'PR open · Review by you' } : { kind: 'open', label: 'PR open' }],
+});
+
+/** A project of a tracker with its tasks. `over` is the team, initiative or project it stands under. */
+export const row = (at: `${'linear' | 'plane'}:${string}`, title: string, over: string | null, issues: IssueLine[], workspace = 'work'): BoardRow => ({
+  id: `${workspace}:${at}:${title.toLowerCase().replace(/\W+/g, '-')}`, workspaceId: workspace, workspaceLabel: workspace, contextId: workspace,
+  tracker: at.split(':')[0] as 'linear' | 'plane', title, parent: over, unmatchedPrs: [],
+  issues: issues.map(([issueKey, name, more]) => ({
+    id: issueKey, issueKey, title: name, url: `https://example.com/${issueKey}`, stateName: more?.state ?? 'started', stateGroup: more?.state ?? 'started', stateColor: null,
+    priority: 'normal', assigneeName: more?.by ?? null, labels: [], updatedAt: ago(more?.moved ?? 2), dueDate: more?.due ?? null, pullRequests: more?.pulls ?? [],
+  })),
+});
+
+/** Pull requests that no task names. */
+export const reviews = (pulls: TrackerPullRequest[], workspace = 'work'): BoardRow => ({
+  id: `${workspace}:github:repositories`, workspaceId: workspace, workspaceLabel: workspace, contextId: workspace,
+  tracker: 'github', title: 'Repository reviews', parent: null, issues: [], unmatchedPrs: pulls,
+});
+
+const config = { excludeThreadTitlePatterns: ['^private'], metaThreadTitlePatterns: ['^Morning brief$'] } as unknown as RuntimeConfig;
+export const facts = (given: Partial<WorkFacts>): WorkFacts => ({
+  workspaces: STARTING_WORKSPACES, ownWorkspaces: false, me: { names: ['Dana Reyes'], logins: ['danareyes'] }, machines: [], board: [], mine: new Set(),
+  started: (one) => isOperatorRootThread(config, one), leftOut: (title) => /^private|^Morning brief$/i.test(title), hidden: new Set(), now: NOW, ...given,
+});
+
+export const many = <T>(count: number, make: (letter: string, i: number) => T) => Array.from({ length: count }, (_, i) => make(String.fromCharCode(97 + i), i));
+
+/** Works for two clients on two machines, with Linear, Plane and GitHub, and keeps private things in one folder. */
+export const busy = () => facts({
+  machines: [
+    machine('Studio', [
+      project('pa', 'patient-app', 'northwind/patient-app'), project('pf', 'platform', 'northwind/platform'), project('web', 'www', 'contoso/www'),
+      project('sw', 'shop-web', 'contoso/shop-web'), project('sa', 'shop-api', 'contoso/shop-api'), project('home', 'Personal'),
+    ], [
+      thread('pa', 'HQ: Northwind Patient app', { id: 'patient', pinned: true, made: 40 }),
+      ...many(12, (letter, i) => thread('pa', `Fix booking test ${letter}`, { by: 'agent', under: 'patient', moved: i })),
+      thread('pf', 'Northwind: Billing', { id: 'billing', made: 20, issues: ['NW-31'], pulls: [['northwind/platform', 88, 'NW-31 Retry failed invoices', 'feat/nw-31-retry']] }),
+      thread('pf', 'Northwind: Staff portal', { made: 15 }),
+      thread('pf', 'Northwind: Reports & Exports', { made: 9 }),
+      ...many(8, (letter, i) => thread('pf', `Invoice table, part ${letter}`, { by: 'agent', from: 'Studio:billing', moved: i })),
+      thread('web', 'Contoso / Website relaunch', { made: 30, moved: 1 }),
+      thread('sw', 'Contoso / Shop', { id: 'shop', made: 25, moved: 2 }),
+      ...many(6, (letter, i) => thread('sa', `Checkout step ${letter}`, { by: 'agent', from: 'Studio:shop', moved: i })),
+      ...many(14, (letter, i) => thread('sa', `Look at log line ${letter}`, { by: 'agent', moved: i })),
+      thread('home', '🧾 Taxes 2026', { made: 12 }), thread('home', 'Lisbon trip', { made: 6 }), thread('home', 'Wohnungssuche', { made: 50 }),
+      thread('home', 'Compare health insurance offers', { made: 8 }), thread('home', 'Marathon training', { made: 90 }), thread('home', 'Birthday party', { made: 3 }),
+      thread('home', 'test', { made: 1 }), thread('home', 'Why is my printer offline?', { made: 9 }),
+      ...many(5, (_, i) => thread('home', `Look at the plants 0${i + 4}:00`, { made: i, byClock: true })), ...many(4, () => thread('home', 'Standup', { made: 1, byClock: true })),
+    ]),
+    machine('Laptop', [project('ios', 'patient-app-ios', 'northwind/patient-app-ios'), project('none', 'No project')], [
+      thread('ios', 'Patient app / iOS', { made: 14 }), thread('none', 'Hello', { made: 3 }),
+    ]),
+  ],
+  board: [
+    row('linear:linearProjects', 'Platform', 'Northwind', [
+      ['NW-31', 'Billing: retry failed invoices', { by: 'Dana Reyes', pulls: [pull('northwind/platform', 88, 'NW-31 Retry failed invoices')] }], ['NW-32', 'Billing: send reminders'],
+      ['NW-33', 'Staff portal: single sign-on'], ['NW-34', 'Let the staff portal show shifts'], ['NW-35', 'Reports: weekly PDF'], ['NW-36', 'Exports: file for the accountant'],
+      ['NW-37', 'Move the servers'],
+    ]),
+    row('linear:linearProjects', 'Data cleanup', 'Northwind', [['NW-5', 'Remove doubled patients', { by: 'Dana Reyes', moved: 21 }]]),
+    row('linear:linearProjects', 'Old CRM import', 'Northwind', [['NW-2', 'Import the contacts', { state: 'completed', by: 'Dana Reyes', moved: 40 }]]),
+    row('plane:planeProjects', 'Shop', null, [['SHOP-1', 'Product photos', { by: 'Dana Reyes' }]]),
+    row('plane:planeProjects', 'Shop – Checkout', null, [['CHK-1', 'Apple Pay']]),
+    row('plane:planeProjects', 'Shop – Returns', null, [['RET-1', 'Labels by mail']]),
+    row('plane:planeModules', 'Website relaunch', 'Website relaunch', [['WEB-1', 'New start page']]),
+    row('plane:planeProjects', 'Website relaunch', null, [['WEB-2', 'Move the blog']]),
+    reviews([pull('northwind/platform', 90, 'Bump the build tools'), pull('contoso/www', 7, 'Correct the footer', true)]),
+  ],
+});
+
+/** Two clients whose work is spread over two machines and three tools, so that none of these alone tells what is what. */
+export const scattered = () => facts({
+  machines: [
+    machine('Studio', [
+      project('site', 'site', 'contoso/site'), project('desk', 'desk', 'northwind/desk'), project('ops', 'ops', 'northwind/ops'), project('misc', 'misc'),
+      project('dots', 'dotfiles', 'danareyes/dotfiles'), project('recipes', 'recipes', 'danareyes/recipes'),
+    ], [
+      thread('dots', 'Sort the aliases', { made: 7 }), thread('recipes', 'Scale by guests', { made: 11 }),
+      thread('site', 'Contoso: Shop', { id: 'shop', made: 30, issues: ['CT-1'] }), thread('site', 'Contoso: Newsletter', { made: 12, branch: 'news/header' }),
+      thread('desk', 'Northwind: Rota', { made: 20 }), thread('desk', 'Northwind: Stock', { made: 9 }),
+      // Only agents work here.
+      thread('ops', 'Rotate the logs', { by: 'agent', moved: 1, pulls: [['northwind/ops', 12, 'Rotate the logs']] }), thread('ops', 'Look at the disk', { by: 'agent', moved: 2 }),
+      thread('misc', 'Lisbon trip', { made: 4 }),
+    ]),
+    machine('Laptop', [project('site', 'site', 'contoso/site'), project('desk', 'desk', 'northwind/desk'), project('ops', 'ops', 'northwind/ops'), project('blog', 'blog', 'contoso/blog')], [
+      thread('site', 'Contoso: Blog', { made: 25, branch: 'blog/tags' }), thread('site', 'Fix the cart', { id: 'cart', made: 1, issues: ['CT-2'] }),
+      thread('desk', 'Northwind: Menu', { made: 6 }), thread('blog', 'Contoso: Podcast', { made: 40, moved: 9 }),
+      ...many(4, (letter, i) => thread('site', `Cart step ${letter}`, { by: 'agent', from: 'Studio:shop', moved: i })),
+    ]),
+  ],
+  board: [
+    row('linear:linearProjects', 'Shop', 'Contoso', [
+      ['CT-1', 'Shop: Gift cards', { by: 'Dana Reyes', due: '2026-12-20', pulls: [pull('contoso/site', 5, 'CT-1 Gift cards')] }], ['CT-2', 'Shop: Empty the cart', { pulls: [pull('contoso/site', 6, 'CT-2 Cart', true)] }],
+    ]),
+    row('linear:linearProjects', 'Data cleanup', 'Northwind', [['NW-5', 'Remove doubled guests', { by: 'Dana Reyes', moved: 21 }]]),
+    row('plane:planeProjects', 'Rota', null, [['ROT-1', 'Swap two shifts', { by: 'Omar Haddad', due: '2026-12-22' }], ['ROT-2', 'Print it']]),
+    row('plane:planeProjects', 'Kitchen', null, [['KIT-1', 'Order the new oven', { by: 'Dana Reyes', state: 'completed', moved: 3 }], ['KIT-2', 'Clean the vents']]),
+    reviews([
+      { ...pull('northwind/ops', 12, 'Rotate the logs'), reviewers: ['danareyes'], pills: [{ kind: 'blocked_on_reviewer', label: 'PR open · Code review blocked on danareyes' }] },
+      pull('contoso/site', 9, 'Bump the build tools'), pull('contoso/blog', 3, 'Correct the feed', true),
+    ]),
+  ],
+});
+
+/** Nothing is away but this. */
+export const away = (these: Partial<Away> = {}): Away => ({ machines: new Set(), tools: new Set(), accounts: new Map(), isNameless: false, ...these });
+
+/** What the server knows, made up. `now` takes what is new, and `more` says the rest of a source otherwise. */
+export function source(given: Partial<WorkFacts> = {}, more: Partial<WorkSource> = {}) {
+  let known = given;
+  let revision = 0;
+  return {
+    facts: () => facts(known), stamp: () => `${revision}`, away: () => away(), isRead: () => true, isThere: () => true,
+    asks: () => [], placeOf: () => null, ...more,
+    now(news: Partial<WorkFacts>) {
+      known = { ...known, ...news };
+      revision++;
+    },
+  } satisfies WorkSource & { now: (news: Partial<WorkFacts>) => void };
+}

@@ -326,7 +326,7 @@ async function run(dir, line, cleanups, stopped) {
 }
 
 /** Where a person answers a card, and one that came over the link to a machine, whose answer goes out after a second look. */
-const REPLY_BOX = '[data-composer-input] textarea, article label > textarea';
+const REPLY_BOX = '[data-composer-input] textarea, [data-linked-reply] textarea';
 
 /**
  * Counts what a person feels: the time from each press until the frame that answers it, including

@@ -9,29 +9,33 @@ import { t3BaseDir } from '../adapters/t3-cli.js';
 import { T3_COMMAND_MISSING, configuredCommandMissing, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { localHistoryReadable } from '../adapters/t3-history.js';
 import { checkThreadExclusionStatus, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
-import { isExcludedThreadTitle, isOperatorRootThread, t3ProfileProblem, t3ProfileState, type ThreadOrigin } from '../config.js';
+import { isExcludedThreadTitle, t3ProfileProblem, t3ProfileState, threadOwner, type ThreadOrigin } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
-import { usableTargets } from './address.js';
+import { routeKindOf, usableTargets } from './address.js';
 import { inOrder } from './asks.js';
+import { Conversation } from './conversation.js';
 import { RouteManager } from './route-manager.js';
 import type { T3ProviderLimits } from './provider-limits.js';
 import { RpcClient, offline, type PeerLink } from './rpc-client.js';
 import type { EnvironmentStore } from './store.js';
 import { authorization, checkedJson, describe, target, verifySession, type Target } from './transport.js';
+import { WorkList } from './work-list.js';
 import { BRAND } from '@dusk/shared/brand';
-import type { EnvironmentView, LinkedEnvironmentStatus } from '@dusk/shared/types';
+import type { EnvironmentView, LinkedEnvironmentStatus, RouteHint } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
 import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredential, routeOrder,
   type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Projection, type Route,
   type RouteKind, type ShellThread, type StreamEvent } from './types.js';
 
-/** How long a reply waits for a connection that went away before it may go another way. */
+/** How long a reply waits for a connection that went away before it may go another way, and how long the machine keeps its page. */
 const RECONNECT_MS = 60_000;
 /**
  * So long without a refusal, and T3's earlier ones count no more. The computer slept, or the machine was away or turned off,
  * and Dusk may be about to renew the pairing of this device by itself.
  */
 const PAUSE_MS = 3 * 60_000;
+/** How many conversations of a machine are kept, the ones opened last. */
+const KEPT_CONVERSATIONS = 8;
 
 export async function discoverLocal(config: RuntimeConfig, signal: AbortSignal) {
   const directory = config.t3DataDir;
@@ -122,11 +126,11 @@ export function readLinked(link: PeerLink, allowInsecureLan = false): Linked | n
 }
 
 /**
- * Whether a thread T3 described just now may take a reply: a person started it at the top level.
- * A field the read leaves out is unknown, not a refusal; the stream already let the thread in.
+ * Whether a thread T3 described just now may take a reply. Whose it is does not matter: it had a card, and the reply is
+ * the person's own. A field the read leaves out is unknown, not a refusal; the stream already let the thread in.
  */
 export function replyEligible(config: RuntimeConfig, thread: ThreadOrigin): boolean {
-  return isOperatorRootThread(config, { ...thread, createdBy: thread.createdBy === undefined ? 'user' : thread.createdBy });
+  return threadOwner(config, thread) !== null;
 }
 
 /** T3 itself asks for a choice or an approval, which only its own app can give. */
@@ -156,10 +160,16 @@ const LOST_MS = 10_000;
 
 export class T3HostAdapter {
   readonly manager: RouteManager;
+  /** The projects and threads of this machine, an agent's too. They stay while it is away. */
+  readonly work = new WorkList();
   /** Since when T3 has refused the pairing without a pause, as far as this run of the server saw, and when it last did. */
   private refusing: { since: number; last: number } | null = null;
   private client?: RpcClient;
   private selected?: Route;
+  /** The route of the connection that is there, or that was there last. */
+  private lastUsed?: Route;
+  /** Where the machine's T3 says it answers on its networks, https first, also where this app never connects to. */
+  private ownPages: readonly RouteHint[] = [];
   private stopped = false;
   private connected = false;
   /** When the connection was last there. A machine this inbox just took up counts from now. */
@@ -172,6 +182,8 @@ export class T3HostAdapter {
   private lastSyncedAt: string | null = null;
   /** What the machine's session may do on each route, as T3 last said. */
   private scopes = new Map<RouteKind, readonly string[]>();
+  /** Of threads that only T3 itself can tell: whether its own command opened them. That never changes. */
+  private readonly openers = new Map<string, boolean>();
   /** The addresses T3 gave for this machine, by who gave them. */
   private given = new Map<AddressSource, readonly Target[]>();
   private triedAt = new Map<string, number>();
@@ -190,7 +202,9 @@ export class T3HostAdapter {
   private linksAt = 0;
   /** Counts changes to what the server advertises, so an answer to an older question is dropped. */
   private linksGeneration = 0;
-  private linksLoading?: { generation: number; done: Promise<void> };
+  /** The question that is out, and the one that follows it. */
+  private linksLoading?: { generation: number; done: Promise<void>; next?: Promise<void> };
+  private readonly conversations = new Map<string, Conversation>();
 
   constructor(readonly host: Environment, private readonly config: RuntimeConfig,
     private readonly store: EnvironmentStore, private readonly event: (event?: StreamEvent) => void,
@@ -235,13 +249,18 @@ export class T3HostAdapter {
 
   /**
    * Reads the environments this machine links to in T3, at most once in `everyMs` unless forced. A
-   * failure keeps the last list and never touches the connection.
+   * failure keeps the last list and never touches the connection. Forced while a question is out, it
+   * asks once more after that one, whose answer may be from before what just changed.
    */
   refreshLinks(force = false, everyMs = 60_000): Promise<void> {
     const client = this.client;
     if (!this.peerLinks || !client?.ready || !this.connected) return Promise.resolve();
     const generation = this.linksGeneration;
-    if (this.linksLoading?.generation === generation) return this.linksLoading.done;
+    const out = this.linksLoading;
+    if (out?.generation === generation) {
+      if (force) out.next ??= out.done.then(() => this.refreshLinks(true));
+      return out.next ?? out.done;
+    }
     if (!force && Date.now() - this.linksAt < everyMs) return Promise.resolve();
     const askedAt = this.linksAt = Date.now();
     const outdated = () => client !== this.client || this.stopped || generation !== this.linksGeneration || !this.peerLinks;
@@ -495,6 +514,11 @@ export class T3HostAdapter {
     return this.client?.follows(threadId) ?? false;
   }
 
+  /** Whether T3 is still asked for messages of threads that no agent works in any more. */
+  get catchingUp(): boolean {
+    return this.client?.catchingUp ?? false;
+  }
+
   /** Whether this machine has a connection that is there, or that comes back without the person. */
   get paired() {
     return this.host.enabled && this.host.routes.some((r) => r.mode === 'rpc' && r.health !== 'unauthorized');
@@ -508,6 +532,24 @@ export class T3HostAdapter {
   /** How long this machine has had no connection. A machine this inbox just took up counts from then. */
   get downMs() {
     return this.connected ? 0 : Date.now() - this.lastConnectedAt;
+  }
+
+  /**
+   * The addresses at which a browser finds this machine's T3, the one in use first. It signs in there itself and gets
+   * nothing from this app, so plain http on a local network is one too, and so is one where T3 refuses this app. T3
+   * Connect's are for T3's own programs. One that stopped answering stays for a minute, because a T3 that starts again
+   * is back sooner.
+   */
+  get pages(): RouteHint[] {
+    const { lastUsed } = this;
+    const lately = this.downMs < RECONNECT_MS;
+    const answering = this.host.routes.filter(({ health }) => health === 'healthy' || health === 'unauthorized');
+    const reached = [...(lastUsed && (lately || answering.includes(lastUsed)) ? [lastUsed] : []), ...answering]
+      .flatMap(({ kind, origin }) => (origin && kind !== 't3_connect' ? [{ kind, origin }] : []));
+    if (!reached.length && !lately) return [];
+    // Where the T3 on this computer says it is, it is. This app has not tried what another machine says of itself.
+    const all = this.host.id === this.config.t3EnvironmentId ? [...reached, ...this.ownPages] : reached;
+    return all.filter((page, i) => all.findIndex(({ origin }) => origin === page.origin) === i);
   }
 
   /** The machines this one links to in T3, whether T3 said where they are, and when it was asked for that answer. */
@@ -612,12 +654,16 @@ export class T3HostAdapter {
     this.scopes.set(route.kind, scopes);
     const client: RpcClient = new RpcClient({
       environmentId: this.host.id, target: this.address(route), session: { ...session, scopes: [...scopes] },
-      accepts: (thread) => isOperatorRootThread(this.config, thread),
+      owner: (thread) => threadOwner(this.config, thread),
+      openers: this.openers,
       held: this.held,
+      onList: (raw, first) => { if (client === this.client) this.work.take(raw, first); },
       onChange: (connected, unauthorized) => {
         if (client !== this.client || this.stopped) return;
-        if (connected) this.tookNone = false;
-        else if (!this.connected && route.health === 'healthy') this.tookNone = true;
+        if (connected) {
+          this.tookNone = false;
+          this.lastUsed = route;
+        } else if (!this.connected && route.health === 'healthy') this.tookNone = true;
         this.setConnected(connected);
         this.lost = !connected;
         this.lostAt = connected ? null : Date.now();
@@ -638,8 +684,14 @@ export class T3HostAdapter {
         this.event(update);
       },
       onDiscovery: (hints) => {
+        if (client !== this.client) return;
+        const addresses = hints.map((hint) => hint.httpBaseUrl);
+        this.ownPages = addresses.flatMap((address) => {
+          const kind = routeKindOf(address);
+          return kind === 'lan' || kind === 'tailscale' ? [{ kind, origin: new URL(address).origin }] : [];
+        }).sort((a, b) => Number(b.origin.startsWith('https:')) - Number(a.origin.startsWith('https:'))).slice(0, 8);
         // The machine's own T3 says where it is. Each address must still answer as this machine before use.
-        if (client === this.client) this.offer('machine', usableTargets(hints.map((hint) => hint.httpBaseUrl), this.config.allowInsecureLan));
+        this.offer('machine', usableTargets(addresses, this.config.allowInsecureLan));
       },
     });
     this.client = client;
@@ -687,6 +739,33 @@ export class T3HostAdapter {
     return [...inOrder(await this.client.timeline(id))];
   }
 
+  /**
+   * The conversation of a thread a person started on this machine, also one that has left the list. The last
+   * few are kept, so that reading further back goes on from where it was.
+   */
+  conversation(id: string): Conversation {
+    const client = () => {
+      if (!this.client?.ready || !this.connected) throw offline();
+      return this.client;
+    };
+    const kept = this.conversations.get(id) ?? new Conversation({
+      newest: async () => {
+        const live = await client().newest(id);
+        const { thread } = live;
+        // The old copy of a thread that moved to another machine takes no reply, but can still be read.
+        if (thread?.id !== id || thread.deletedAt || !replyEligible(this.config, { ...thread, handoff: null })) {
+          throw new HostError('Thread unavailable.', 403);
+        }
+        return live;
+      },
+      part: async (cursor, ms) => client().part(id, cursor, ms),
+    });
+    this.conversations.delete(id);
+    this.conversations.set(id, kept);
+    if (this.conversations.size > KEPT_CONVERSATIONS) this.conversations.delete(this.conversations.keys().next().value!);
+    return kept;
+  }
+
   /** Whether T3 has a message that this app gave an ID. Throws when the thread cannot be read now. */
   async holds(id: string, messageId: string): Promise<boolean> {
     if (!this.client?.ready || !this.connected) throw offline();
@@ -696,7 +775,7 @@ export class T3HostAdapter {
   /**
    * Sends a confirmed reply, and says what it is called in T3. The thread is read from T3 first, and `look`
    * says what that read holds for the reply: what keeps it back, such as an ask that was answered since, or the
-   * message there that is this very one. A thread the read shows an agent started, forked or delegated never
+   * message there that is this very one. A thread the read shows to be a fork, or at work for another one, never
    * takes a reply.
    *
    * A reply that T3 already has under `messageId`, from an earlier try, is done, and nothing else

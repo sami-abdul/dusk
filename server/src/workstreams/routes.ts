@@ -4,6 +4,7 @@ import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import type { ContextService } from '../contexts/service.js';
 import type { TrackerSnapshot, WorkstreamContext, WorkstreamSource, WorkstreamsUpdatedEvent } from '../types.js';
 import { createTrackerWorkstreamsService, type SourceSnapshot, type TrackerDependencies } from './service.js';
+import { withoutProjects } from './sources.js';
 
 type Dependencies = TrackerDependencies & {
   contexts: Pick<ContextService, 'assignWorkstream' | 'placeWorkstreams'>;
@@ -50,7 +51,7 @@ export function registerTrackerWorkstreamsRoutes(
   async function respond(reply: FastifyReply, pending: Promise<SourceSnapshot>): Promise<TrackerSnapshot> {
     reply.header('Cache-Control', 'private, no-store');
     const snapshot = await pending;
-    return { ...snapshot, workstreams: contexts.placeWorkstreams(snapshot.workstreams) };
+    return { ...snapshot, workstreams: contexts.placeWorkstreams(withoutProjects(snapshot.workstreams)) };
   }
   /** Reads the trackers now and tells open windows, as after a Disconnect of `disconnected`. */
   const refreshNow = async (disconnected?: WorkstreamSource): Promise<void> => {
@@ -111,5 +112,5 @@ export function registerTrackerWorkstreamsRoutes(
       clearTimeout(retry);
     });
   }
-  return { refreshNow, held: tracker.held, read: () => read() };
+  return { refreshNow, held: tracker.held, asked: tracker.asked, logins: tracker.logins, read: () => read() };
 }

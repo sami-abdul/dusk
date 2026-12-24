@@ -40,3 +40,19 @@
 - [x] 6.1 T3 opened only after step 2 did: setup waits until T3 has named its links, whatever its command said before
 - [x] 6.2 The line under the title of step 2 says again what it said before this change
 - [x] 6.3 The look for more machines is offered only where Tailscale is on, in words that need no knowledge of Tailscale
+
+## 7. How a machine is reached, said on the screen
+
+- [x] 7.1 Each row says before the press over which routes it goes, and what T3 Connect does afterwards
+- [x] 7.2 With Tailscale off or missing here, the row says only that, and the words change as soon as it is on
+- [x] 7.3 A connected machine names the route in use, those in reserve and the better one it switches to, in setup and in Connections
+- [x] 7.4 The same on two linked T3 servers: Tailscale off before the press, on, connected, cut, and T3 Connect takes over on the screen
+
+## 8. What the first stranger met
+
+- [x] 8.1 The row of a machine that does not answer names a closed T3 there, beside sleep and no network
+- [x] 8.2 A link or an address that works only on its own machine is named as that before it is tried, with what connects the machine
+- [x] 8.3 A machine that setup went on without, or that was linked later, gets one quiet card with the press that connects it, and none after a no
+- [x] 8.4 This computer goes by the name its person gave it on every screen
+- [x] 8.5 A step opens at its top on a phone
+- [x] 8.6 The card and the refused link on two linked T3 servers

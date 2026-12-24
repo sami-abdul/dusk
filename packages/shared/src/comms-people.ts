@@ -58,8 +58,10 @@ export interface CommsRow {
 }
 
 const PERSON_ID_PREFIX = 'person_';
-const EMAIL_RE = /[^\s<>"'(),:;]+@[^\s<>"'(),:;]+\.[^\s<>"'(),:;]{2,}/;
+const ADDRESS_BREAK_RE = /[\s<>"'(),:;]+/;
 const LAST_LINE_CHARS = 160;
+/** What is longer is cut before it is read as a name. */
+const NAME_CHARS = 300;
 
 // Addresses that carry many people's names, such as a tracker's notifications.
 const RELAY_ADDRESS_RE =
@@ -87,7 +89,7 @@ const NOT_A_NAME = words('client clients customer customers contact team group e
 // "Dr. Khan" has one name.
 const TITLES = words('dr doctor doktor prof professor mr mrs ms miss mx sir madam herr frau hr fr sr sra srta senor senora ' +
   'monsieur madame mme mlle signor signora ing dipl');
-// "Abdul Rahman", "van Dyke" and "the designer" have one name too. "an" and "my" are names, unless written small.
+// "Abdel Karim", "van Dyke" and "the designer" have one name too. "an" and "my" are names, unless written small.
 const NO_NAME_OF_ITS_OWN = words('the our your their der die das den dem el la los las le les il lo het ' +
   'van von de di da do dos du del della al abd abdul abdel abu umm bin ibn bint عبد أبو ابو أم ام بن بنت');
 const ARTICLE_RE = /^(?:an|my)\s/;
@@ -104,15 +106,22 @@ export function clipLine(text: string, max: number): string {
 /** A draft without the marks of the code block an agent put it in. */
 export const withoutCodeMarks = (draft: string): string => draft.replace(/^[ \t]*(?:```|~~~).*$/gm, '');
 
+function looksLikeAddress(word: string): boolean {
+  const at = word.indexOf('@', 1);
+  return at > 0 && /.\..{2}/.test(word.slice(at + 1));
+}
+
+/** The first address in a text. One with two @ is nobody's: "dana@northwind.example@mail.example" may not be Dana's. */
 export function emailAddressIn(text: string): string | null {
-  return EMAIL_RE.exec(text)?.[0].toLowerCase().replace(/\.+$/, '') ?? null;
+  const word = text.split(ADDRESS_BREAK_RE).find(looksLikeAddress);
+  return word && word.split('@').length === 2 ? word.toLowerCase().replace(/(?<!\.)\.+$/, '') : null;
 }
 
 /** The address in a name, or null when it holds none or several people's. */
 function onlyAddressIn(text: string): string | null {
   const address = emailAddressIn(text);
-  const rest = address && emailAddressIn(text.toLowerCase().split(address).join(' '));
-  return rest ? null : address;
+  const rest = address ? text.toLowerCase().split(address).join(' ') : '';
+  return rest.split(ADDRESS_BREAK_RE).some(looksLikeAddress) ? null : address;
 }
 
 /** The digits of a name that is nothing but a phone number. */
@@ -123,7 +132,8 @@ function phoneNumberIn(name: string): string | null {
 }
 
 /** `Dana Reyes <dana@northwind.example>` without the address, and without the labels Dusk adds. */
-export function commsDisplayName(contact: string): string {
+export function commsDisplayName(from: string): string {
+  const contact = from.length > NAME_CHARS ? clipLine(from, NAME_CHARS) : from;
   const name = flat(contact.replace(/<[^<>]*>/g, ' ').replace(/\s+\((?:Missive|group)\)$/i, '').replace(/["*`]/g, ''));
   return name || emailAddressIn(contact) || flat(contact);
 }
@@ -153,8 +163,8 @@ const ownName = (name: string) =>
 
 /** The name in one spelling, or null when it is not one person's full name: two words or more. */
 export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
-  // WhatsApp's mark for a name people gave themselves. Anyone can call themselves Dana Reyes.
-  if (name.trimStart().startsWith('~')) return null;
+  // The mark is WhatsApp's for a name people gave themselves. Anyone can call themselves Dana Reyes.
+  if (name.length > NAME_CHARS || name.trimStart().startsWith('~') || name.endsWith('…')) return null;
   const own = ownName(name);
   const turned = channelGroup === 'Email' || channelGroup === 'Missive' ? LAST_FIRST_RE.exec(own) : null;
   const plain = turned ? `${turned[2]} ${turned[1]}` : own;
@@ -174,7 +184,7 @@ const TITLE_PARTS_RE = /[,;:/|\\()[\]{}<>=@&+!?•·→–—]|\s-+\s/u;
  */
 export function spelledForNames(title: string): string {
   // "Dana Reyes's offer", "Dana Reyes' offer" and "'Dana Reyes' offer".
-  const parts = fold(title).split(TITLE_PARTS_RE).map((part) => wordsIn(part).map((word) => word.replace(/^'+|'+s?$/g, '')).join(' '));
+  const parts = fold(title).split(TITLE_PARTS_RE).map((part) => wordsIn(part).map((word) => word.replace(/^'+|(?<!')'+s?$/g, '')).join(' '));
   return ` ${parts.filter(Boolean).join(' / ')} `;
 }
 
@@ -320,7 +330,7 @@ export function readCommsRow(
   const account = item.linkedReply?.from ?? /^email:([^:]+@[^:]+)/.exec(item.conversationKey ?? '')?.[1] ?? null;
   const name = group?.startsWith('Slack:') ? flat(item.subject) || commsDisplayName(item.contact) : commsDisplayName(item.contact);
   const directChat = !group && !isDraft && channelGroup === 'Slack' && item.conversationKey ? item.conversationKey : null;
-  const subject = flat(item.subject.replace(/\s+·\s+\d{4}-\d{2}-\d{2}$/, '').replace(/\s+\(group\)$/, ''));
+  const subject = flat(item.subject).replace(/ · \d{4}-\d{2}-\d{2}$/, '').replace(/ \(group\)$/, '');
   // A mail whose sender could not be read is filed under the title of its log, which names nobody.
   const isMail = item.conversationKey?.startsWith('email:');
   const sender = isMail ? mailSender(item.conversationKey!) : null;

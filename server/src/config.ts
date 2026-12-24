@@ -506,8 +506,8 @@ export function isMetaThreadTitle(config: RuntimeConfig, title: string): boolean
   return false;
 }
 
-/** Thread ID prefixes T3 gives to threads that an agent or a project made, not a person. */
-export const NON_ROOT_THREAD_PREFIXES = ['thread:project:', 'thread:delegated-task:', 'thread:subagent:'] as const;
+/** Prefixes of the IDs T3 gives to threads in which an agent works for another thread. */
+export const NON_ROOT_THREAD_PREFIXES = ['thread:delegated-task:', 'thread:subagent:'] as const;
 
 /** The origin fields of a T3 thread, as the local projection and a paired machine's stream both carry them. */
 export interface ThreadOrigin {
@@ -517,19 +517,37 @@ export interface ThreadOrigin {
   parentThreadId?: string | null;
   lineage?: { parentThreadId?: string | null; relationshipToParent?: string | null } | null;
   delegatedFrom?: unknown;
+  /** `departed` once the thread goes on on another machine. Then this is its old copy. */
+  handoff?: { state?: string | null } | null;
+  /** When the person last wrote in it. T3 counts nothing here that an agent, a script or a clock sent. */
+  latestUserAuthoredMessageAt?: string | null;
+  /** No thread sent its first message, so somebody opened it with T3's own command, `t3 thread start`. */
+  byCommand?: boolean;
 }
 
 /**
- * A thread a person started at the top level. Only these raise decision cards: a fork, a subagent,
- * a delegated task or a project thread is an agent's work. The local reader and every paired machine
- * apply this one rule, so the same thread cannot raise a card on one path and not on the other.
+ * Whose a thread is, or null for one that never shows: a fork, one in which an agent works for another thread, the old
+ * copy of one that moved to another machine, or one with an excluded title.
+ *
+ * It is the person's when they opened it, in T3 or with its command, and once they wrote in it themselves. Then all it
+ * asks from there on is for them. Any other is an agent's, and speaks to the thread that opened it, so its reports are
+ * for nobody here. But where T3 itself waits for an answer or an approval, it waits for a person, whosever the thread is.
+ *
+ * The local reader and every paired machine apply this one rule, so the same thread cannot raise a card on one path and
+ * not on the other. `TOP_THREAD_SQL` and `OWN_THREAD_SQL` put it in the reader's words.
  */
-export function isOperatorRootThread(config: RuntimeConfig, thread: ThreadOrigin): boolean {
-  if (thread.createdBy !== 'user') return false;
-  if (thread.parentThreadId || thread.lineage?.parentThreadId) return false;
+export function threadOwner(config: RuntimeConfig, thread: ThreadOrigin): 'person' | 'agent' | null {
+  if (thread.parentThreadId || thread.lineage?.parentThreadId) return null;
   const relation = thread.lineage?.relationshipToParent;
-  if (relation === 'subagent' || relation === 'fork') return false;
-  if (thread.delegatedFrom !== undefined && thread.delegatedFrom !== null) return false;
-  if (NON_ROOT_THREAD_PREFIXES.some((prefix) => thread.id.startsWith(prefix))) return false;
-  return !isExcludedThreadTitle(config, thread.title) && !isMetaThreadTitle(config, thread.title);
+  if (relation === 'subagent' || relation === 'fork') return null;
+  if (thread.delegatedFrom !== undefined && thread.delegatedFrom !== null) return null;
+  if (thread.handoff?.state === 'departed') return null;
+  if (NON_ROOT_THREAD_PREFIXES.some((prefix) => thread.id.startsWith(prefix))) return null;
+  if (isExcludedThreadTitle(config, thread.title) || isMetaThreadTitle(config, thread.title)) return null;
+  // A person's scheduled task opens a thread in their name each time. Nobody was there.
+  const opened = thread.createdBy === 'user' && !thread.id.startsWith('thread:project:');
+  return opened || thread.byCommand || thread.latestUserAuthoredMessageAt ? 'person' : 'agent';
 }
+
+/** A thread that is the person's. Only these raise cards for what an agent writes. */
+export const isOperatorRootThread = (config: RuntimeConfig, thread: ThreadOrigin) => threadOwner(config, thread) === 'person';

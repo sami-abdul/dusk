@@ -106,6 +106,11 @@ export interface TestAlertResult {
 export interface MaintenanceConsent {
   plan: MaintenanceModelConfig;
   profile: string;
+  /**
+   * The sentence also said what sorting the work sends. Absent from an agreement that an earlier build
+   * asked for, so nothing goes out for sorting on that one.
+   */
+  sorting?: true;
 }
 
 export interface OnboardingPreferences {
@@ -223,10 +228,24 @@ export interface TidyingFault {
   covered: boolean;
 }
 
-/** The plans tidying can run on, as setup and Settings list them. */
+/** Why tidying cannot use a plan that T3 has, and what to do about it, or null where nothing helps. */
+export interface PlanProblem {
+  reason: string;
+  advice: string | null;
+}
+
+/** A plan that T3 has and tidying cannot use. */
+export type LeftOutPlan = Omit<T3Plan, 'quota'> & PlanProblem;
+
+/** The plans of the T3 on this computer for tidying, as setup and Settings list them. */
 export interface TidyingPlans {
   /** Best first: the order tidying tries them in. */
   candidates: MaintenanceModelCandidate[];
+  /**
+   * The plans that are on in T3 and tidying cannot use, in T3's order. Without a candidate, the Claude and
+   * Codex plans that are off there or were never set up follow. Absent from an older server.
+   */
+  leftOut?: LeftOutPlan[];
   /** The plan the person picked before, which tidying runs on now. Null while none is picked. */
   inUse: MaintenanceModelConfig | null;
   /** The T3 profile these plans were read under, or `local` when T3's folder names none. */
@@ -327,14 +346,16 @@ export const T3_SETUP_GUIDANCE: Readonly<Record<Exclude<T3InstallState, 'ready'>
 export const SETTINGS_AUTOMATION_TAB = 'General';
 
 /** What tidying does and what to pick, in the same words in setup and in Settings. */
-export const TIDYING_ASK = `${BRAND.name} clears asks that no longer need you. Pick the plan that runs this.`;
+export const TIDYING_ASK = `${BRAND.name} sorts your work and clears asks that no longer need you. Pick the plan that runs this.`;
 
 /**
  * All that tidying sends, in the same words wherever a plan is picked or offered. A task that sends
- * anything else needs new words here first.
+ * anything else needs new words here first, and a mark in the agreement, as `sorting` is one.
  */
 export const TIDYING_DISCLOSURE =
-  "Tidying sends open asks, failed checks and conversations that wait for you, each message with its sender, channel, subject and day, to the plan you pick, and to another of your plans when that one can't run.";
+  'The plan you pick gets open asks, failed checks and conversations that wait for you, each message with its sender, channel, subject and day. ' +
+  "When it can't run, another of your plans gets them. " +
+  'To sort your work, the plan you pick also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, how much is open in each, and any context you add.';
 
 /** A fresh copy of the defaults: quiet 22:00 to 08:00, Tier-1 alerts on, routine turns muted. */
 export function defaultOnboardingPreferences(): OnboardingPreferences {

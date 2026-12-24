@@ -9,8 +9,9 @@ export { directTarget, safeLookup, target, type Target } from './address.js';
 
 export async function requestJson(
   to: Target, path: string, signal: AbortSignal,
-  options: { method?: string; headers?: Record<string, string>; body?: URLSearchParams | object } = {},
+  options: { method?: string; headers?: Record<string, string>; body?: URLSearchParams | object; maxBytes?: number } = {},
 ) {
+  const { maxBytes = 512 * 1024 } = options;
   const url = new URL(path, to.origin);
   if (url.origin !== to.origin) throw new HostError('Check the T3 address.');
   const form = options.body instanceof URLSearchParams;
@@ -33,7 +34,7 @@ export async function requestJson(
       res.on('error', reject);
       res.on('data', (chunk: Buffer) => {
         bytes += chunk.length;
-        if (bytes > 512 * 1024) res.destroy(new Error('Response too large'));
+        if (bytes > maxBytes) res.destroy(new Error('Response too large'));
         else chunks.push(chunk);
       });
       res.on('end', () => {
@@ -67,7 +68,7 @@ export async function describe(to: Target, signal: AbortSignal, expected?: strin
 }
 
 /** T3 gives one answer to a code that is wrong, spent or too old. */
-const CODE_REFUSED = 'That pairing code is wrong, already used or too old. Make a new one in T3, then try again.';
+export const CODE_REFUSED = 'That pairing code is wrong, already used or too old. Make a new one in T3, then try again.';
 
 /** Trades a pairing code for a session. T3 grants what was asked for, as far as the code allows. */
 export async function exchange(to: Target, code: string, signal: AbortSignal, requested: readonly string[] = BASE_SCOPES) {

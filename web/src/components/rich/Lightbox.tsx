@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
 import { ChevronLeft, ChevronRight, ExternalLink, ImageOff, Maximize, Minus, Plus, RotateCw, X } from 'lucide-react';
@@ -7,18 +7,12 @@ import { Button } from '@/components/ui/button';
 import { useAgainWhenBack } from '@/lib/away';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
+import { follow, grip, swiped, type Point, type View } from './fingers';
 
 export interface LightboxImage {
   src: string;
   name: string;
   alt: string;
-}
-
-interface View {
-  /** Zoom relative to the fitted size: 1 shows the whole image. */
-  scale: number;
-  x: number;
-  y: number;
 }
 
 const FIT: View = { scale: 1, x: 0, y: 0 };
@@ -29,7 +23,8 @@ const FOCUSABLE = 'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1
 /**
  * A full-screen image viewer. Fits the image on open, zooms and pans with springs, and steps
  * through the other images of the same message. Keys: left and right move between images,
- * 0 fits, 1 shows actual size, plus and minus zoom, Esc closes.
+ * 0 fits, 1 shows actual size, plus and minus zoom, Esc closes. Two fingers zoom. One moves a zoomed
+ * image, and on a fitted one a swipe goes to the next image, or closes when it goes down.
  */
 export default function Lightbox({
   images,
@@ -58,6 +53,8 @@ export default function Lightbox({
   const drag = useRef<{ id: number; startX: number; startY: number; x: number; y: number; moved: boolean } | null>(
     null
   );
+  /** The fingers on the stage by pointer, how they and the image stood when the last one came or went, and how it stands now. */
+  const touch = useRef({ fingers: new Map<number, Point>(), from: { x: 0, y: 0, apart: 1 }, before: FIT, now: FIT, moved: false, two: false });
 
   // How much of its natural size the image shows at when fitted. Never above 1: a small image
   // is not blown up to fill the screen.
@@ -105,6 +102,55 @@ export default function Lightbox({
     },
     [many, onIndexChange, safeIndex, images.length]
   );
+
+  const finger = (e: PointerEvent<HTMLElement>): Point => {
+    const box = e.currentTarget.getBoundingClientRect();
+    return { x: e.clientX - box.left - box.width / 2, y: e.clientY - box.top - box.height / 2 };
+  };
+  /** A finger came or went. The others go on from where the image stands now. */
+  const regrip = () => {
+    const t = touch.current;
+    if (t.fingers.size) t.from = grip(t.fingers.values());
+    t.before = t.now;
+  };
+  const touchDown = (e: PointerEvent<HTMLElement>) => {
+    const t = touch.current;
+    // Also where there is no picture to move yet: the tap that follows is not the end of the last swipe.
+    if (t.fingers.size === 0) t.moved = false;
+    if (e.pointerType !== 'touch' || !natural || t.fingers.size === 2 || (e.target as Element).closest('button')) return;
+    drag.current = null;
+    if (t.fingers.size === 0) Object.assign(t, { now: view, two: false });
+    t.fingers.set(e.pointerId, finger(e));
+    if (t.fingers.size === 2) t.moved = t.two = true;
+    regrip();
+  };
+  const touchMove = (e: PointerEvent<HTMLElement>) => {
+    const t = touch.current;
+    if (!t.fingers.has(e.pointerId)) return;
+    t.fingers.set(e.pointerId, finger(e));
+    const to = grip(t.fingers.values());
+    if (!t.moved && Math.hypot(to.x - t.from.x, to.y - t.from.y) < 8) return;
+    t.moved = true;
+    const next = follow(t.before, t.from, to, maxScale);
+    // A fitted image follows one finger sideways or down, and springs back when that was too short.
+    const sideways = Math.abs(next.x) > Math.abs(next.y);
+    if (next.scale > 1 || t.two) t.now = clamp(next);
+    else t.now = { scale: 1, x: sideways ? next.x : 0, y: sideways ? 0 : Math.max(0, next.y) };
+    setDragging(true);
+    setView(t.now);
+  };
+  const touchUp = (e: PointerEvent<HTMLElement>) => {
+    const t = touch.current;
+    if (!t.fingers.delete(e.pointerId)) return;
+    regrip();
+    if (t.fingers.size) return;
+    setDragging(false);
+    if (!t.moved || t.now.scale > 1) return;
+    setView(FIT);
+    const asked = t.two || e.type !== 'pointerup' ? null : swiped(t.now);
+    if (asked === 'close') onClose();
+    else if (asked) step(asked === 'next' ? 1 : -1);
+  };
 
   const retry = () => {
     setFailed(false);
@@ -218,7 +264,7 @@ export default function Lightbox({
       aria-label={`Image viewer: ${image.name}`}
       data-lightbox
       // Always dark, in both themes: an image reads best on a dark surround.
-      className="dark fixed inset-0 z-[75] flex flex-col bg-[rgb(13_14_16/0.94)] text-[var(--ink)] backdrop-blur-sm"
+      className="dark fixed inset-0 z-[75] flex flex-col bg-[rgb(13_14_16/0.94)] pt-[var(--edge-top,env(safe-area-inset-top))] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] text-[var(--ink)] backdrop-blur-sm"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0, transition: spring.moderate.exit }}
@@ -312,8 +358,12 @@ export default function Lightbox({
         )}
         onClick={(e) => {
           // A click on the surround closes; a click that ended a drag does not.
-          if (e.target === e.currentTarget) onClose();
+          if (e.target === e.currentTarget && !touch.current.moved) onClose();
         }}
+        onPointerDown={touchDown}
+        onPointerMove={touchMove}
+        onPointerUp={touchUp}
+        onPointerCancel={touchUp}
         onWheel={(e) => zoomBy(Math.exp(-e.deltaY * 0.0016))}
       >
         {!natural && !failed && (
@@ -361,12 +411,12 @@ export default function Lightbox({
               // One click zooms to actual size, the next goes back to the fitted view. A click that
               // ended a drag is the end of a pan, not a zoom.
               e.stopPropagation();
-              if (drag.current?.moved) return;
+              if (drag.current?.moved || touch.current.moved) return;
               if (zoomed) setView(FIT);
               else zoomTo(actualScale > 1.001 ? actualScale : 2);
             }}
             onPointerDown={(e) => {
-              if (e.button !== 0) return;
+              if (e.button !== 0 || e.pointerType === 'touch') return;
               drag.current = { id: e.pointerId, startX: e.clientX, startY: e.clientY, x: view.x, y: view.y, moved: false };
               if (!zoomed) return;
               e.currentTarget.setPointerCapture(e.pointerId);
@@ -430,7 +480,7 @@ export default function Lightbox({
           {natural ? `${natural.w} × ${natural.h}` : ''}
           {many ? ` · ${safeIndex + 1} of ${images.length}` : ''}
         </span>
-        <span className="hidden sm:inline">
+        <span className="hidden sm:inline pointer-coarse:hidden">
           {many ? '← → move · ' : ''}0 fit · 1 actual size · Esc close
         </span>
       </div>

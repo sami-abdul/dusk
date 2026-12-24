@@ -1,23 +1,20 @@
 import { useRef, useState } from 'react';
-import { ArrowLeft, CheckCheck, Clock, ExternalLink, EyeOff, RotateCcw, Send, SlidersHorizontal } from 'lucide-react';
-import { REPLY_MAX_CHARS } from '@dusk/shared';
+import { ExternalLink, Send } from 'lucide-react';
+import { askTextHash, REPLY_MAX_CHARS } from '@dusk/shared';
 import { AskChangedLine } from '@/components/composer/AskChangedLine';
 import { buildExpectedReplyItems } from '@/components/composer/useCardReply';
 import { typedText, withTypedText } from '@/components/decision/logic';
-import { keptText, useDecisionDraft } from '@/components/decision/useDecisionDraft';
-import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
-import { buildCardStatusGuard, buildUndoCardStatusGuard } from '@/components/inbox/CardDetail';
+import { keptText, type useDecisionDraft } from '@/components/decision/useDecisionDraft';
+import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { Banner, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
-import { MenuItem } from '@/components/ui/menu-item';
-import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { api, ApiError, formatLocalTime, replyFailure } from '@/lib/api';
+import { useCardKeys } from '@/hooks/useCardKeys';
+import { api, ApiError, replyFailure } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { closedReason } from '@/lib/closed-reason';
-import { readCardDraft, sha256Hex, writeCardDraft } from '@/lib/draft-store';
-import { askKey, openThread, type Source } from '@/lib/environments-api';
-import type { DashboardSnapshot, InboxCard, Priority, ReplyFailure } from '@/lib/types';
+import { readCardDraft, writeCardDraft } from '@/lib/draft-store';
+import { askKey, type Source } from '@/lib/environments-api';
+import { threadWords, useOpenInT3 } from '@/lib/open-in-t3';
+import type { DashboardSnapshot, InboxCard, ReplyFailure } from '@/lib/types';
 
 // crypto.randomUUID is unavailable on an HTTP LAN origin.
 function newRequestId() {
@@ -70,86 +67,25 @@ export function MachineBadge({ item }: { item: object }) {
   </span> : null;
 }
 
-/** Done, Snooze, Priority and Hide, and Reopen for a card a person took off the list, as every other card has them. */
-function LinkedCardActions({ card, onSnapshot }: { card: InboxCard; onSnapshot(snapshot: DashboardSnapshot): void }) {
-  const actions = useActionFeedback();
-  const link = cardToastRef(card);
-  const busy = actions.isBusy('card');
-  const failed = (title: string) => (error: unknown) => {
-    const changed = error instanceof ApiError && error.status === 409;
-    cardToast.error(changed ? 'This card just changed' : title,
-      { ...link, description: changed ? 'You now see it as it is. Try again.' : (error as Error).message });
-    if (changed) void api.getSnapshot().then(onSnapshot, () => undefined);
-  };
-  const move = (status: 'done' | 'hidden' | 'snoozed' | 'open', title: string, opts: { note?: string; snoozedUntil?: string } = {}) =>
-    actions.runAction('card', status, async () => {
-      const { snapshot } = await api.setCardStatus(card.id, status, { ...opts, ...buildCardStatusGuard(card) });
-      const undo = buildUndoCardStatusGuard(card, status, snapshot);
-      onSnapshot(snapshot);
-      cardToast(title, {
-        ...link,
-        description: opts.snoozedUntil ? 'Returns ' + formatLocalTime(opts.snoozedUntil) : card.summary.slice(0, 80),
-        ...(status === 'open' ? {} : { action: { label: 'Undo', onAction: () =>
-          api.setCardStatus(card.id, 'open', undo).then((back) => onSnapshot(back.snapshot), failed('Could not undo')) } }),
-      });
-    }, { onError: failed('That did not work') });
-  const rank = (priority: Priority) => actions.runAction('card', 'priority', async () => {
-    onSnapshot((await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card))).snapshot);
-    cardToast.success('Priority set to ' + PRIORITY_LABELS[priority].toLowerCase(), { ...link, description: 'Remembered for this thread.' });
-  }, { onError: failed('The priority was not changed') });
-
-  if (card.status !== 'open') {
-    const reason = closedReason(card.resolutionNote);
-    // The agent no longer waits for this one, so an opened card would close again at once.
-    const over = card.status === 'done' && (card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote;
-    return <div data-reopen-bar className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-surface px-3 py-2 text-ink-secondary">
-      <span>
-        {{ snoozed: 'Snoozed', done: 'Done', hidden: 'Hidden' }[card.status]}
-        {card.snoozedUntil ? ' until ' + formatLocalTime(card.snoozedUntil) : ''}
-        {reason && ' · ' + reason}
-      </span>
-      {!over && <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCcw} loading={busy}
-        onClick={() => void move('open', 'Card reopened')}>Reopen</Button>}
-    </div>;
-  }
-  return <div data-card-actions className="flex flex-wrap items-center gap-1.5">
-    <Button type="button" size="compact" variant="secondary" data-action="done" leadingIcon={CheckCheck} disabled={busy}
-      onClick={() => void move('done', 'Marked done', { note: 'marked_done_in_inbox' })}>Done</Button>
-    <DropdownMenu size="compact">
-      <DropdownTrigger render={<Button type="button" size="compact" variant="tertiary" data-action="snooze" leadingIcon={Clock} disabled={busy}>Snooze</Button>} />
-      <DropdownContent align="start">
-        <DropdownLabel>Snooze until</DropdownLabel>
-        {SNOOZE_CHOICES.map(({ label, until }, index) => <MenuItem key={label} index={index} label={label}
-          onSelect={() => void move('snoozed', 'Card snoozed', { snoozedUntil: until() })} />)}
-      </DropdownContent>
-    </DropdownMenu>
-    <DropdownMenu size="compact">
-      <DropdownTrigger render={<Button type="button" size="compact" variant="tertiary" data-action="priority" leadingIcon={SlidersHorizontal} disabled={busy}>Priority</Button>} />
-      <DropdownContent align="start" checkedIndex={PRIORITIES.indexOf(card.priority)}>
-        <DropdownLabel>Priority, remembered for this thread</DropdownLabel>
-        {PRIORITIES.map((priority, index) => <MenuItem key={priority} index={index} label={PRIORITY_LABELS[priority]}
-          checked={card.priority === priority} onSelect={() => void rank(priority)} />)}
-      </DropdownContent>
-    </DropdownMenu>
-    <Button type="button" size="compact" variant="tertiary" data-action="hide" leadingIcon={EyeOff} disabled={busy}
-      onClick={() => void move('hidden', 'Card hidden', { note: 'hidden_by_operator' })}>Hide</Button>
-  </div>;
-}
-
-export function EnvironmentCard({ card, onBack, onSnapshot }: {
-  card: InboxCard; onBack(): void; onSnapshot(snapshot: DashboardSnapshot): void;
+/** The reply box under the conversation of a paired machine's thread. */
+export function LinkedReply({ card, keysEnabled, decision, onSnapshot }: {
+  card: InboxCard;
+  /** False while another surface owns the keyboard (batch select, the palette). */
+  keysEnabled: boolean;
+  decision: Pick<ReturnType<typeof useDecisionDraft>, 'draft' | 'replaceDraft' | 'clear'>;
+  onSnapshot(snapshot: DashboardSnapshot): void;
 }) {
   const source = card.metadata.environment as Source;
-  // What was typed is kept for Undo and a later look, in the place where the full card keeps it: this
-  // computer's own card is shown there while its history can be read, and here while it cannot.
-  const { draft, replaceDraft, clear } = useDecisionDraft(card);
+  // What was typed is kept for Undo and a later look, in the place where the box of every other card keeps it:
+  // this computer's own card has that box while its history can be read, and this one while it cannot.
+  const { draft, replaceDraft, clear } = decision;
   const text = typedText(draft, card.items);
   const answer = text.trim();
   const over = answer.length - REPLY_MAX_CHARS;
   // Another ask can take over this card, and the agent can change the words of the one it shows. What was reviewed
   // or sent was for what stood here before, so both name it.
   const ask = askKey(source);
-  const read = JSON.stringify([ask, card.body]);
+  const read = JSON.stringify([ask, source.textHash ?? card.body]);
   const [reviewed, setReviewed] = useState<string | null>(null);
   const [reply, setReply] = useState<{ read: string; state: 'sending' | 'sent' | 'stays open' } | null>(null);
   // Its text is in the box, so it stands until that is edited or sent again, or another ask comes.
@@ -162,10 +98,18 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
   const state = reply?.read === read ? reply.state : 'editing';
   // The buttons below the text come and go, so with each change the focus stays with the text and Tab leads on.
   const box = useRef<HTMLTextAreaElement>(null);
+  const thread = useOpenInT3()(card.threadLink);
   const review = (of: string | null) => {
     setReviewed(of);
     box.current?.focus({ preventScroll: true });
   };
+  const write = () => {
+    box.current?.focus();
+    box.current?.setSelectionRange(text.length, text.length);
+  };
+  // R and / belong to the box, so they do nothing where there is none.
+  const shown = !source.request && !(source.readOnly && !text) && state !== 'sent';
+  useCardKeys(keysEnabled && shown, { r: write, '/': write });
   const send = async () => {
     if (!reviewing || state === 'sending') return;
     setReply({ read, state: 'sending' });
@@ -173,7 +117,7 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
     const request = requestFor(card, answer);
     try {
       const { keptOpen, snapshot } = await api.replyCard(card.id, answer, {
-        expectedAskMessageId: card.askMessageId ?? null, expectedTextHash: sha256Hex(card.body), expectedItems: buildExpectedReplyItems(card),
+        expectedAskMessageId: card.askMessageId ?? null, expectedTextHash: askTextHash(card), expectedItems: buildExpectedReplyItems(card),
         clientRequestId: request.id, markDone: card.kind !== 'outbound_draft',
       });
       noteTried(card, null);
@@ -182,7 +126,7 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
       setReviewed(null);
       setReply({ read, state: keptOpen ? 'stays open' : 'sent' });
       // The answered card closes and the next one opens, so the page says it where it stays.
-      cardToast.success('Reply sent to ' + source.environmentName, { ...cardToastRef(card), description: card.summary.slice(0, 80) });
+      cardToast.success('Reply sent to ' + source.environmentName, cardToastRef(card));
       onSnapshot(snapshot);
     } catch (e) {
       setReply(null);
@@ -196,48 +140,45 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
       if (at && at.ownerDocument.activeElement === at.ownerDocument.body) at.focus({ preventScroll: true });
     }
   };
-  return <article className="flex flex-1 flex-col gap-5 overflow-y-auto p-6 text-sm text-ink">
-    <header className="flex flex-wrap items-center gap-3">
-      <button className="-my-3 -ml-3 grid size-11 shrink-0 place-items-center lg:hidden" aria-label="Back to inbox" onClick={onBack}><ArrowLeft size={18} /></button>
-      <MachineBadge item={source} />
-      {card.threadLink && <a className="ml-auto inline-flex items-center gap-1 text-brand-ink"
-        href={openThread(card.threadLink, source)}>Open in T3 <ExternalLink size={14} /></a>}
-    </header>
-    {!source.signIn && <LinkedCardActions card={card} onSnapshot={onSnapshot} />}
-    <h2 className="text-xl font-semibold">{card.threadTitle ?? card.title}</h2>
-    {Boolean(card.metadata.runFailed) && <p data-run-failed className="text-[var(--u-urgent-ink)]">The run failed after this message.</p>}
-    {source.signIn ? <a className="text-brand-ink" href="?view=settings&tab=connections">Manage connections</a>
-      : <div className="max-w-prose whitespace-pre-wrap break-words leading-relaxed">{card.body}</div>}
-    {!source.signIn && !source.request && card.status === 'open' && <>
-      {source.readOnly && !text ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
-          <a className="text-brand-ink" href="?view=settings&tab=connections">Allow replies in Connections</a></p>
-        : state === 'sent' ? <p role="status">Reply sent to {source.environmentName}.</p>
-        : <div className="mt-auto space-y-3">
-          {state === 'stays open' && <p role="status">Sent to {source.environmentName}. This card stays open.</p>}
-          {askChanged && <AskChangedLine mark={mayHaveArrived ? 'reply' : askChanged} />}
-          {failure && <NotSent failure={failure} />}
-          <label className="block font-medium">Reply to {source.environmentName}
-            <textarea ref={box} className="mt-2 block w-full rounded-xl border border-hairline-strong bg-surface p-3 font-normal"
-              rows={5} value={text} readOnly={reviewing} aria-invalid={over > 0}
-              onChange={(e) => {
-                replaceDraft(withTypedText(draft, e.target.value));
-                setReviewed(null);
-                setReply(null);
-                setFailed(null);
-              }} />
-          </label>
-          {over > 0 && <p role="alert" className="text-xs text-[var(--u-urgent-ink)]">
-            {over.toLocaleString()} {over === 1 ? 'character' : 'characters'} too long. Shorten it before you send it.
-          </p>}
-          <div className="flex justify-end gap-2">
-            {reviewing ? <>
-              <Button type="button" variant="tertiary" disabled={state === 'sending'} onClick={() => review(null)}>Edit</Button>
-              <Button type="button" leadingIcon={Send} loading={state === 'sending'} onClick={send}>
-                {failure ? 'Send again' : 'Confirm and send'}
-              </Button>
-            </> : <Button type="button" disabled={!answer || over > 0} onClick={() => review(read)}>Review reply</Button>}
-          </div>
-        </div>}
-    </>}
-  </article>;
+  return <div data-linked-reply className="shrink-0 text-sm text-ink">
+    {source.request ? <div className="flex flex-wrap items-center justify-between gap-2">
+      <p>Answer this one in {thread.place ?? 'T3'}.</p>
+      {thread.link && <Button asChild variant="secondary" trailingIcon={ExternalLink}>
+        <a {...thread.link}>{threadWords(thread.inBrowser)}</a>
+      </Button>}
+      <InTheBrowser link={thread.inBrowser} />
+    </div>
+      : source.readOnly && !text ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
+        <a className="text-brand-ink" href="?view=settings&tab=connections">Allow replies in Connections</a></p>
+      : state === 'sent' ? <p role="status">Reply sent to {source.environmentName}.</p>
+      : <div className="space-y-2">
+        {state === 'stays open' && <p role="status">Sent to {source.environmentName}. This card stays open.</p>}
+        {askChanged && <AskChangedLine mark={mayHaveArrived ? 'reply' : askChanged} />}
+        {failure && <NotSent failure={failure} />}
+        <label className="block font-medium">Reply to {source.environmentName}
+          <textarea ref={box} className="mt-1.5 block w-full rounded-xl border border-hairline-strong bg-surface p-3 font-normal pointer-coarse:text-[16px]"
+            rows={3} value={text} readOnly={reviewing} aria-invalid={over > 0}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') e.currentTarget.blur();
+            }}
+            onChange={(e) => {
+              replaceDraft(withTypedText(draft, e.target.value));
+              setReviewed(null);
+              setReply(null);
+              setFailed(null);
+            }} />
+        </label>
+        {over > 0 && <p role="alert" className="text-xs text-[var(--u-urgent-ink)]">
+          {over.toLocaleString()} {over === 1 ? 'character' : 'characters'} too long. Shorten it before you send it.
+        </p>}
+        <div className="flex justify-end gap-2">
+          {reviewing ? <>
+            <Button type="button" variant="tertiary" disabled={state === 'sending'} onClick={() => review(null)}>Edit</Button>
+            <Button type="button" leadingIcon={Send} loading={state === 'sending'} onClick={send}>
+              {failure ? 'Send again' : 'Confirm and send'}
+            </Button>
+          </> : <Button type="button" disabled={!answer || over > 0} onClick={() => review(read)}>Review reply</Button>}
+        </div>
+      </div>}
+  </div>;
 }

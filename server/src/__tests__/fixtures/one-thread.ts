@@ -11,15 +11,19 @@ import { createApp } from '../../index.js';
 import { EnvironmentStore } from '../../t3-host/store.js';
 import type { Environment } from '../../t3-host/types.js';
 import type { InboxCard } from '../../types.js';
-import { asSent, everything, fail, onlyWhatT3Sends, rowOf, success, turnsOf, written } from '../stand-in-t3.js';
-import { COMMAND, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH } from '../t3-contract.js';
+import { INTERRUPTED, asSent, fail, onlyWhatT3Sends, refusal, rowOf, speakingOf, stepOf, success, threadAsSent, told } from '../stand-in-t3.js';
+import { REFRESH, SETTINGS, SHELL, STEP, THREAD, UNDONE, WATCH } from '../t3-contract.js';
 
 const cleanup: (() => void | Promise<void>)[] = [];
 /** Closes what a test opened, the last first. Each test file calls it after every test. */
 export async function cleanUp() {
   vi.restoreAllMocks();
-  for (const f of cleanup.splice(0).reverse()) await f();
-  onlyWhatT3Sends();
+  try {
+    for (const f of cleanup.splice(0).reverse()) await f();
+  } finally {
+    // Also after something that does not close, or the next test would fail for this one.
+    onlyWhatT3Sends();
+  }
 }
 
 export const start = Date.parse('2026-12-01T09:00:00.000Z');
@@ -28,6 +32,11 @@ export const NEEDS = (ask: string) => `Ready for you.\n\nNEEDS YOU\nNeeds operat
 
 type Said = { id: string; role: 'user' | 'assistant'; text: string; createdBy: string; createdAt: string; updatedAt: string; streaming: boolean; runId: string };
 type Command = { type: string; commandId: string; messageId: string; threadId: string; text: string };
+type Request = { id: string; kind: string; createdAt: string; status?: string; resolvedAt?: string };
+/** Who has a stream open, and what they were told of each thing in the thread last, by its ID. */
+type Follower = { socket: WebSocket; requestId: string; told: Map<string, string> };
+/** How T3 names the messages of its scheduler. */
+const SCHEDULED = 'scheduled-task-message:';
 
 /**
  * One thread of a T3, as far as a reply goes. It does what T3 0.1.17 and 0.1.18 were seen to do: a
@@ -67,19 +76,23 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     /** The agent is in the middle of a run, whatever it writes. What it is sent waits until that is over. */
     busy: false,
     title: 'Header colour', updatedAt: at(0),
+    /** A person put the thread into T3's archive, which takes it off the list. */
+    archivedAt: null as string | null,
     /** What the session may do, as the code it was paired with allows. */
     scopes: ['orchestration:read', 'orchestration:operate'],
     /** The question or approval that T3 waits on. */
-    pending: null as { id: string; kind: string; createdAt: string } | null,
+    pending: null as Request | null,
     /** The row of the list has a shape that this Dusk does not know. */
     unreadable: false,
   };
-  const say = (role: Said['role'], text: string, { id: messageId = randomUUID() as string, by = role === 'user' ? 'user' : 'agent' } = {}) => {
+  const say = (role: Said['role'], text: string, { id: messageId = randomUUID() as string, by = role === 'user' ? 'user' : 'agent', to = '' } = {}) => {
     const now = at(++minute);
     sequence++;
     if (role === 'user') runs.push({ id: 'run-' + minute, status: state.busy ? 'queued' : 'running', startedAt: state.busy ? null : now, completedAt: null, userMessageId: messageId });
-    const run = role === 'user' ? runs.at(-1)! : runs.findLast((one) => one.startedAt)!;
-    messages.push({ id: messageId, role, text, createdBy: by, createdAt: now, updatedAt: now, streaming: false, runId: run.id });
+    const run = role === 'user' ? runs.at(-1)! : runs.find((one) => one.userMessageId === to) ?? runs.findLast((one) => one.startedAt)!;
+    // T3 lists what was said turn by turn.
+    const behind = messages.findLastIndex(({ runId }) => runId === run.id) + 1 || messages.length;
+    messages.splice(behind, 0, { id: messageId, role, text, createdBy: by, createdAt: now, updatedAt: now, streaming: false, runId: run.id });
     // What the agent writes can be the last of its run, which then ended with it.
     if (!state.busy && (role === 'assistant' || !state.works)) {
       for (const one of runs) if (one === run || (role === 'assistant' && !one.completedAt)) Object.assign(one, { status: 'completed', completedAt: now });
@@ -92,21 +105,25 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   /** The runs as T3 has them now. The last one that began goes on while the agent is busy, or T3 waits for a person. */
   const present = () => {
     const last = runs.findLast((run) => run.startedAt);
-    const status = state.pending ? 'waiting' : state.busy ? 'running' : null;
-    return runs.map((run) => (status && run === last ? { ...run, status, completedAt: null } : run));
+    return runs.map((run) => (run === last && (state.busy || state.pending) ? { ...run, status: 'running', completedAt: null } : run));
+  };
+  const asked = new Map<string, Request>();
+  /** Every question and approval that T3 waited on so far. One that a test takes away was answered. */
+  const requests = () => {
+    if (state.pending) asked.set(state.pending.id, state.pending);
+    for (const one of asked.values()) if (one !== state.pending && !one.resolvedAt) asked.set(one.id, { ...one, status: 'resolved', resolvedAt: at(minute) });
+    return [...asked.values()];
   };
   const row = () => {
-    const all = present();
     const wrote = (by: (m: Said) => boolean) => messages.findLast(by)?.createdAt ?? null;
-    return rowOf({ runs: all, told: { id: 'thread-1', title: state.title, providerInstanceId: 'claudeAgent', modelSelection: { model: 'model-1' },
-      status: state.unreadable ? { of: 'a newer T3' } : all.at(-1)!.status, latestRunId: all.at(-1)!.id,
-      activeRunId: all.find((run) => run.startedAt && !run.completedAt)?.id ?? null, pendingRuntimeRequest: state.pending,
-      latestUserMessageAt: wrote((m) => m.role === 'user'), latestUserAuthoredMessageAt: wrote((m) => m.createdBy === 'user'),
-      itemCount: messages.length, createdAt: at(0), updatedAt: state.updatedAt } });
+    return rowOf({ runs, told: { ...speakingOf({ id: 'thread-1', title: state.title, providerInstanceId: 'claudeAgent', modelSelection: { model: 'model-1' } }, present()),
+      ...(state.unreadable && { status: { of: 'a newer T3' } }), pendingRuntimeRequest: state.pending,
+      latestUserMessageAt: wrote((m) => m.role === 'user'), latestUserAuthoredMessageAt: wrote((m) => m.createdBy === 'user' && !m.id.startsWith(SCHEDULED)),
+      itemCount: messages.length, createdAt: at(0), updatedAt: state.updatedAt, archivedAt: state.archivedAt } });
   };
-  /** Everything T3 says of the thread to somebody who asks about it, or who begins to watch it. */
-  const projection = (watched = false) => everything(row(), { messages: state.hidesNewest ? messages.slice(0, -1) : messages, runs: present(), tools,
-    requests: state.pending ? [state.pending] : [] }, watched);
+  const ahead = new Set<string>();
+  /** Everything that is in the thread, as far as a read or its stream tells of it. */
+  const done = () => ({ messages: state.hidesNewest ? messages.slice(0, -1) : messages, runs: present(), requests: requests(), tools, ahead });
   const environment = { environmentId: id, label: id, platform: { os: 'linux', arch: 'x64', machine: 'desktop' }, serverVersion: '0.1.17',
     orchestrationProtocolVersion: 2, capabilities: { peerLinks: true, linkClientPairing: true } };
 
@@ -124,44 +141,64 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     respond({}, 404);
   });
   const sockets = new WebSocketServer({ server, path: '/ws' });
-  /** Who has the list open, and who follows the thread and was told of what happened there up to then. */
-  let list: { socket: WebSocket; requestId: string } | undefined;
-  let follower: { socket: WebSocket; requestId: string; until: string } | undefined;
-  const chunk = (to: { socket: WebSocket; requestId: string }, tag: string, value: object) => to.socket.send(JSON.stringify({ _tag: 'Chunk',
-    requestId: to.requestId, values: [state.unreadable ? value : asSent(tag, value)] }));
+  let list: Omit<Follower, 'told'> | undefined;
+  let follower: Follower | undefined;
+  const chunk = (to: Omit<Follower, 'told'>, tag: string, value: object) => to.socket.send(JSON.stringify({ _tag: 'Chunk',
+    requestId: to.requestId, values: [state.unreadable ? value : asSent(tag, value, row())] }));
+  /** What happened in the thread since the one who follows it was told last, with the name T3 has for each. */
+  const news = (known: Follower['told']) => {
+    const { messages: said, runs: all, requests: waited } = done();
+    const things: [string, { id: string }[]][] = [['run.created', all.filter((run) => !known.has(run.id))], ['message.updated', said],
+      ['run.updated', all.filter((run) => known.has(run.id))], ['runtime-request.updated', waited]];
+    return things.flatMap(([type, some]) => some.map((one) => ({ type, one, now: JSON.stringify(one) }))).filter(({ one, now }) => {
+      const isNew = known.get(one.id) !== now;
+      known.set(one.id, now);
+      return isNew;
+    });
+  };
   const update = () => {
     sequence++;
     if (state.silent) return;
-    if (list) chunk(list, SHELL, { kind: 'thread.updated', sequence, location: 'active', thread: row() });
-    if (!follower) return;
-    for (const message of messages.filter((one) => one.updatedAt > follower!.until)) {
-      chunk(follower, WATCH, { kind: 'event', sequence, event: { id: randomUUID(), threadId: 'thread-1', type: 'message.updated', occurredAt: at(minute),
-        payload: written('thread-1', message, turnsOf({ messages, runs: present() })) } });
+    if (list) {
+      chunk(list, SHELL, { sequence, location: 'active',
+        ...(state.archivedAt ? { kind: 'thread.removed', threadId: 'thread-1' } : { kind: 'thread.updated', thread: row() }) });
     }
-    follower.until = state.updatedAt;
+    if (!follower) return;
+    for (const { type, one } of news(follower.told)) {
+      chunk(follower, WATCH, { kind: 'event', sequence, event: { id: randomUUID(), threadId: 'thread-1', type, occurredAt: at(minute), payload: told(row(), done(), type, one) } });
+    }
   };
   sockets.on('connection', (socket) => {
     socket.on('message', (data) => {
-      const { _tag, tag, payload, id: requestId } = JSON.parse(data.toString());
+      const { _tag, tag, payload, id: requestId, requestId: ended } = JSON.parse(data.toString());
+      const exit = (value: object, of = requestId) => socket.send(JSON.stringify({ _tag: 'Exit', requestId: of, exit: value }));
       if (_tag === 'Ping') return void socket.send(JSON.stringify({ _tag: 'Pong' }));
+      if (_tag === 'Interrupt') {
+        if (list?.socket === socket && list.requestId === ended) list = undefined;
+        else if (follower?.socket === socket && follower.requestId === ended) follower = undefined;
+        return exit(INTERRUPTED, ended);
+      }
       if (_tag !== 'Request') return;
-      const exit = (value: object) => socket.send(JSON.stringify({ _tag: 'Exit', requestId, exit: value }));
-      const requiredScope = SCOPE_FOR[tag];
-      if (!state.scopes.includes(requiredScope)) return exit(fail('EnvironmentAuthorizationError', { requiredScope }));
+      const refused = refusal(tag, state.scopes);
+      if (refused) return exit(refused);
       const config = { environment, providers: [], directEndpoints: [] };
       if (tag === SETTINGS) return chunk({ socket, requestId }, tag, { type: 'snapshot', config });
       if (tag === 'server.getConfig') return exit(success(config));
+      if (tag === REFRESH) return exit(success({ providers: config.providers }));
       if (tag.startsWith('peerLinks.')) return exit(success({ links: [] }));
       if (tag === SHELL) {
         list = { socket, requestId };
-        return chunk(list, tag, { kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: sequence, threads: [row()], archivedThreads: [],
+        return chunk(list, tag, { kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: sequence, threads: state.archivedAt ? [] : [row()], archivedThreads: [],
           projects: [{ id: 'project-1', title: 'website', workspaceRoot: '/work/website', createdAt: at(0), updatedAt: at(0) }] } });
       }
-      if (tag !== COMMAND) {
-        if (state.gone) return exit(fail('OrchestrationV2GetThreadProjectionError', { threadId: payload.threadId }));
-        if (tag === THREAD) return exit(success(asSent(tag, projection())));
-        follower = { socket, requestId, until: state.updatedAt };
-        return chunk(follower, tag, { kind: 'snapshot', snapshotSequence: sequence, projection: projection(true), historyCursor: null, hasMoreHistory: false,
+      const read = (asks: { watched?: boolean; whole?: boolean }) => threadAsSent(row(), done(), asks);
+      if (tag === STEP) return exit(success(asSent(tag, stepOf('thread-1', payload.itemId, done()))));
+      if ((tag === THREAD || tag === WATCH) && state.gone) return exit(fail('OrchestrationV2GetThreadProjectionError', { threadId: payload.threadId }));
+      if (tag === THREAD) return exit(success(read({ whole: payload.acceptPrunedOffWindowMessages !== true })));
+      if (tag === WATCH) {
+        follower = { socket, requestId, told: new Map() };
+        news(follower.told);
+        return chunk(follower, tag, { kind: 'snapshot', snapshotSequence: sequence, projection: read({ watched: true }), historyCursor: null, hasMoreHistory: false,
           latestLocalTurnOrdinal: null });
       }
       const what = state.next;
@@ -195,10 +232,14 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   return {
     id, askId, state, stop, start: () => listen(port), finish: () => finish(), origin: 'http://127.0.0.1:' + port,
     session: { token, scopes: state.scopes, expiresAt: Date.now() + 3_600_000 },
-    /** The agent writes, and the thread list says that the thread changed. */
-    agent(text: string) { const messageId = say('assistant', text); update(); return messageId; },
+    /** The agent writes, and the thread list says that the thread changed. `to`: the message whose run it does so in. */
+    agent(text: string, to?: string) { const messageId = say('assistant', text, { to }); update(); return messageId; },
     /** The agent of another thread writes to this one, as `t3 thread send` does. */
     otherAgent(text: string) { const messageId = say('user', text, { by: 'agent' }); update(); return messageId; },
+    /** T3's scheduler sends the prompt of a schedule that a person made. Its list does not count that as their message. */
+    scheduled(text: string) { const messageId = say('user', text, { id: SCHEDULED + randomUUID() }); update(); return messageId; },
+    /** The run that the thread is on, or was on last, ends with an error and without a word. */
+    fails() { const completedAt = state.updatedAt = at(++minute); Object.assign(runs.at(-1)!, { status: 'failed', completedAt }); update(); },
     /** The agent goes on for longer than a read goes back, and only then the list says that the thread changed. */
     goesOn(steps = 80) { for (let i = 1; i <= steps; i++) say('assistant', `Still at it, step ${i}.`); update(); },
     /** The agent uses tools for longer than a read goes back, without a word. */
@@ -217,8 +258,6 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
       for (const run of runs.filter(({ status }) => status !== UNDONE).slice(-count)) Object.assign(run, { status: UNDONE, completedAt });
       update();
     },
-    /** A person puts the thread into T3's archive, which takes it off the list. */
-    archives() { chunk(list!, SHELL, { kind: 'thread.removed', sequence: ++sequence, location: 'active', threadId: 'thread-1' }); },
     /** T3 sends its list row for the thread again. */
     update,
     /** What the thread was sent, after the message that started it. */
@@ -246,12 +285,12 @@ export function command(script: string) {
   return { cli, sent: () => (existsSync(log) ? readFileSync(log, 'utf8').trimEnd().split('\n') : []) };
 }
 
-/** Pairs with a T3, or pairs again. `history`: it is this device's own. `scopes`: what the code allows. */
-export function pair(t3: FakeT3, dbPath: string, { history = false, scopes = t3.session.scopes } = {}) {
+/** Pairs with a T3, or pairs again. `history`: it is this device's own. `scopes`: what the code allows. `addedAt`: when that was. */
+export function pair(t3: FakeT3, dbPath: string, { history = false, scopes = t3.session.scopes, addedAt = at(0) } = {}) {
   const seed = new Store(dbPath);
   const machine: Environment = {
     id: t3.id, name: t3.id[0].toUpperCase() + t3.id.slice(1), kind: 'desktop', preferredRoute: null, activeRoute: null, enabled: true,
-    localFallback: history, linkOut: 'app', addedAt: at(0), t3Version: null, switchedAt: 0,
+    localFallback: history, linkOut: 'app', addedAt, t3Version: null, switchedAt: 0,
     routes: [{ kind: 'local', origin: t3.origin, latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
   };
   new EnvironmentStore(seed.db, dbPath).pair(machine, 'local', { ...t3.session, scopes });
@@ -287,7 +326,7 @@ esac
     writeFileSync(path.join(data, 'environment-id'), t3.id);
     writeFileSync(path.join(data, 'statev2.sqlite'), '');
   }
-  const { app, store } = await createApp({ dbPath, disableTimer: true, configOverride: {
+  const { app, store, environments } = await createApp({ dbPath, disableTimer: true, configOverride: {
     t3EnvironmentId: own ? t3.id : 'this-device', t3DataDir: own ? data : path.join(none, 'userdata'), t3CliBin: cli,
     t3HistoryBin: reads ? reader : 'missing-reader', apiToken: null,
     vaultDir: none, wattsonDir: kit, linearEnvFile: none, planeEnvFile: none, excludeThreadTitlePatterns: [],
@@ -312,7 +351,7 @@ esac
   /** Turns the machine off or on in Connections. */
   const turn = (enabled: boolean) => app.inject({ method: 'PATCH', url: `/api/environments/${t3.id}`, payload: { enabled } });
   if (!asleep) await online();
-  return { app, store, post, online, status, linked, shows, turn, close, dbPath };
+  return { app, store, environments, post, online, status, linked, shows, turn, close, dbPath };
 }
 export type Inbox = Awaited<ReturnType<typeof startInbox>>;
 

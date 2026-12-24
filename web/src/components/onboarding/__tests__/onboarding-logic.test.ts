@@ -207,7 +207,7 @@ describe('flow state', () => {
 
 /** Choices that agree to a plan, as pressing the tidying step's button records them. */
 const agreeing = (plan: MaintenanceModelConfig, profile = 'env-A'): OnboardingPreferences =>
-  ({ ...defaultOnboardingPreferences(), maintenanceModel: plan, maintenanceConsent: { plan, profile } });
+  ({ ...defaultOnboardingPreferences(), maintenanceModel: plan, maintenanceConsent: { plan, profile, sorting: true } });
 const ready = (patch: Parameters<typeof scanResult>[0] = {}): ScanState => ({ status: 'ready', result: scanResult(patch), error: null });
 const noPlans = (notes: string[] = []) => ready({ maintenance: { candidates: [], inUse: null, profile: 'env-A', notes } });
 const failed: ScanState = { status: 'error', result: null, error: 'down' };
@@ -223,9 +223,9 @@ describe('the tidying step', () => {
     // A new read hides the old list, so nobody picks from a list about to change.
     expect(tidyingOffer({ status: 'loading', result: scanResult(), error: null })).toEqual({ kind: 'reading' });
     expect(tidyingOffer(ready())).toEqual({ kind: 'plans', plans: scanResult().maintenance });
-    expect(tidyingOffer(noPlans())).toEqual({ kind: 'none' });
-    expect(tidyingOffer(noPlans(['T3 did not send its list of plans.']))).toEqual({ kind: 'unread', why: 'T3 did not send its list of plans.' });
-    expect(tidyingOffer(failed)).toEqual({ kind: 'unread', why: null });
+    expect(tidyingOffer(noPlans())).toEqual({ kind: 'none', leftOut: [] });
+    expect(tidyingOffer(noPlans(['T3 did not send its list of plans.']))).toEqual({ kind: 'unread', why: 'T3 did not send its list of plans.', leftOut: [] });
+    expect(tidyingOffer(failed)).toEqual({ kind: 'unread', why: null, leftOut: [] });
     // Setup gave up waiting for a machine's threads. The plans it read stand.
     expect(tidyingOffer({ status: 'error', result: scanResult(), error: 'late' })).toMatchObject({ kind: 'plans', plans: { notes: [] } });
   });
@@ -237,7 +237,7 @@ describe('the tidying step', () => {
     // One reason to doubt the list is enough.
     expect(tidyingOffer(after(ready({ maintenance: { ...maintenance, notes: ['T3 did not answer, so this list may be out of date.'] } }))))
       .toMatchObject({ plans: { notes: [LIST_NOT_READ_AGAIN] } });
-    expect(tidyingOffer(after(noPlans()))).toEqual({ kind: 'unread', why: null });
+    expect(tidyingOffer(after(noPlans()))).toEqual({ kind: 'unread', why: null, leftOut: [] });
     // The card picked before is agreed to as before, and a plan the older list lacks stays agreed to.
     const prefs = defaultOnboardingPreferences();
     expect(tidyingAnswer({ scan: after(ready()), pick: codexPick, prefs })).toMatchObject({ kind: 'agree', consent: { plan: codexPick } });
@@ -251,7 +251,8 @@ describe('the tidying step', () => {
     expect(tidyingAnswer({ scan: ready(), pick: { ...codexPick, model: 'retired-model' }, prefs })).toBeNull();
     expect(tidyingAnswer({ scan: idleScan, pick: codexPick, prefs })).toBeNull();
     expect(tidyingAnswer({ scan: ready(), pick: codexPick, prefs })).toEqual({
-      kind: 'agree', key: JSON.stringify({ plan: codexPick, profile: 'env-A' }), plan: candidates[0], consent: { plan: codexPick, profile: 'env-A' },
+      kind: 'agree', key: JSON.stringify({ plan: codexPick, profile: 'env-A', sorting: true }), plan: candidates[0],
+      consent: { plan: codexPick, profile: 'env-A', sorting: true },
     });
   });
 
@@ -306,6 +307,9 @@ describe('the tidying step', () => {
     // Another card picked since, or the plan listed under another T3 profile now.
     expect(canOpen(at({ ...agreed, pick: claudePick }), TOOLS_STEP)).toBe(false);
     expect(canOpen(at({ ...agreed, prefs: agreeing(codexPick, 'env-B') }), TOOLS_STEP)).toBe(false);
+    // Agreed to in an earlier build, whose sentence did not say what sorting the work sends.
+    const before = { ...agreeing(codexPick), maintenanceConsent: { plan: codexPick, profile: 'env-A' } };
+    expect(canOpen(at({ ...agreed, prefs: before }), TOOLS_STEP)).toBe(false);
     // Another window's plan stands until this window's button is pressed.
     expect(canOpen(at({ ...agreed, elsewhere: { plan: 'codex-main' } }), TOOLS_STEP)).toBe(false);
     // From before the step too, while the list is read again.

@@ -26,6 +26,7 @@ async function underTest(): Promise<T3UnderTest> {
     script: async (threadId, steps) => t3.script(threadId, steps),
     answer: async (threadId, text) => t3.answer(threadId, text),
     goBack: async (threadId, turns) => t3.goBack(threadId, turns),
+    opens: async (by) => t3.open('Count the chairs', [{ say: 'Twelve.' }], by === 'agent' ? row.id : undefined),
     readRepositories: async () => { t3.readRepositories(); },
     oldWork: async () => {
       const settledAt = (minute: number) => new Date(Date.parse(date) + minute * 60_000).toISOString();
@@ -75,13 +76,14 @@ describe('The stand-in answers as T3 does', () => {
 });
 
 /**
- * Each of these threads was built on a T3 0.1.17 and on a 0.1.18, and read there in both ways. The shared checks only ask
- * for what this app needs of such a read, because a T3 that sent more would break nothing.
+ * Each of these threads was built on a T3 0.1.17 and on a 0.1.18, and read there for less and by watching it. Reads for the
+ * whole were made on a 0.1.18, and 0.1.17 picks the messages for those by the same rule. The shared checks only ask for what
+ * this app needs of such a read, because a T3 that sent more would break nothing.
  */
 describe('The stand-in leaves out of a long thread what T3 was seen to leave out', () => {
   interface Turn { by?: 'user' | 'agent'; says: string[]; tools?: number; status?: string }
-  /** What T3 sends, each message with the number of its turn, to somebody who asks once or who begins to watch. */
-  const sends = (turns: Turn[], watched: boolean) => {
+  /** What T3 sends, each message with the number of its turn, to somebody who asks once, for less or for the whole, or who begins to watch. */
+  const sends = (turns: Turn[], asks: { watched?: boolean; whole?: boolean }) => {
     const tools = new Map<string, number>();
     let minute = 0;
     const messages = turns.flatMap(({ by = 'user', says, tools: used = 0 }, turn) => ['begins', ...says].map((text, i) => {
@@ -91,27 +93,28 @@ describe('The stand-in leaves out of a long thread what T3 was seen to leave out
       return message;
     }));
     const runs = turns.map(({ status = 'completed' }, turn) => ({ id: `run-${turn + 1}`, status, userMessageId: `${turn + 1}:begins` }));
-    return inSight(messages, runs, tools, watched).messages.map(({ id }) => id).join(' ');
+    return inSight(messages, runs, tools, asks).messages.map(({ id }) => id).join(' ');
   };
   const long = { says: ['asks', 'adds'], tools: 80 };
   const longer = { says: ['asks', 'adds'], tools: 520 };
   const fourteen = (by: 'user' | 'agent'): Turn[] => Array.from({ length: 14 }, (_, turn) => ({ by: turn ? by : 'user', says: ['steps', 'ends'] }));
-  const whole = (from: number) => Array.from({ length: 15 - from }, (_, i) => ['begins', 'steps', 'ends'].map((text) => `${from + i}:${text}`).join(' ')).join(' ');
+  const from = (first: number) => Array.from({ length: 15 - first }, (_, i) => ['begins', 'steps', 'ends'].map((text) => `${first + i}:${text}`).join(' ')).join(' ');
 
-  it.each<[string, Turn[], { once: string; watched: string }]>([
+  it.each<[string, Turn[], { once: string; whole: string; watched: string }]>([
     ['80 tools after the last word, while the turn runs', [{ ...long, status: 'running' }],
-      { once: '1:begins 1:adds', watched: '1:begins 1:asks 1:adds' }],
+      { once: '1:begins 1:adds', whole: '1:begins 1:asks 1:adds', watched: '1:begins 1:asks 1:adds' }],
     ['a message that waits for the end of that', [{ ...long, status: 'running' }, { says: [], status: 'queued' }],
-      { once: '1:begins 1:adds 2:begins', watched: '1:begins 1:asks 1:adds 2:begins' }],
+      { once: '1:begins 1:adds 2:begins', whole: '1:begins 1:asks 1:adds 2:begins', watched: '1:begins 1:asks 1:adds 2:begins' }],
     ['the turn of that message is over too', [long, { says: ['answers'] }],
-      { once: '2:begins 2:answers 1:begins 1:adds', watched: '1:begins 1:asks 1:adds 2:begins 2:answers' }],
-    ['520 tools, while the turn runs', [{ ...longer, status: 'running' }], { once: '1:begins 1:adds', watched: '1:begins 1:asks 1:adds' }],
-    ['520 tools, once it is over', [longer], { once: '1:begins 1:adds', watched: '' }],
-    ['fourteen short turns, all but the first started by another agent', fourteen('agent'), { once: whole(1), watched: whole(1) }],
+      { once: '2:begins 2:answers 1:begins 1:adds', whole: '2:begins 2:answers', watched: '1:begins 1:asks 1:adds 2:begins 2:answers' }],
+    ['520 tools, while the turn runs', [{ ...longer, status: 'running' }],
+      { once: '1:begins 1:adds', whole: '1:begins 1:asks 1:adds', watched: '1:begins 1:asks 1:adds' }],
+    ['520 tools, once it is over', [longer], { once: '1:begins 1:adds', whole: '', watched: '' }],
+    ['fourteen short turns, all but the first started by another agent', fourteen('agent'), { once: from(1), whole: from(1), watched: from(1) }],
     ['fourteen short turns that a person started', fourteen('user'),
-      { once: `${[1, 2, 3, 4].map((turn) => `${turn}:begins ${turn}:ends`).join(' ')} ${whole(5)}`, watched: whole(5) }],
-  ])('%s', (_what, turns, { once, watched }) => {
-    expect([sends(turns, false), sends(turns, true)]).toEqual([once, watched]);
+      { once: `${[1, 2, 3, 4].map((turn) => `${turn}:begins ${turn}:ends`).join(' ')} ${from(5)}`, whole: from(5), watched: from(5) }],
+  ])('%s', (_what, turns, { once, whole, watched }) => {
+    expect([sends(turns, {}), sends(turns, { whole: true }), sends(turns, { watched: true })]).toEqual([once, whole, watched]);
   });
 });
 

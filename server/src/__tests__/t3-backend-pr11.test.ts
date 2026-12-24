@@ -231,17 +231,23 @@ describe('provider catalog', () => {
       relative: { driver: 'codex', config: { homePath: 'profiles/relative' } },
       symlink: { driver: 'codex', config: { homePath: file('escape/new') } },
       unsafe: { driver: 'codex', config: { homePath: file('a'), binaryPath: '~/../cli' } },
-      missing: { driver: 'codex' },
+      unnamed: { driver: 'codex' },
     } });
     const home = (id: string) => resolveProviderHomePath(config, id);
     expect(home('slot-a')).toEqual({ driver: 'claudeAgent', homePath: path.join(os.homedir(), 'profile-a'),
-      namedHome: path.join(os.homedir(), 'profile-a'), binaryPath: path.join(os.homedir(), 'bin/cli') });
-    expect(home('slot-b')).toEqual({ driver: 'codex', homePath: file('account'), namedHome: file('account'), binaryPath: 'codex' });
-    expect(home('slot-c')?.homePath).toMatch(/\/providers\/antigravity\/[0-9a-f]{64}$/);
-    expect(home('codex')).toMatchObject({ homePath: path.join(os.homedir(), '.codex'), namedHome: null });
-    for (const id of ['none', '../bad', 'disabled', 'traversal', 'absolute', 'relative', 'symlink', 'unsafe', 'missing']) {
-      expect(home(id)).toBeNull();
-    }
+      namedHome: path.join(os.homedir(), 'profile-a'), binaryPath: path.join(os.homedir(), 'bin/cli'), variables: {} });
+    expect(home('slot-b')).toEqual({ driver: 'codex', homePath: file('account'), namedHome: file('account'), binaryPath: 'codex', variables: {} });
+    expect(home('slot-c')).toMatchObject({ homePath: expect.stringMatching(/\/providers\/antigravity\/[0-9a-f]{64}$/) });
+    // One that names no folder has the usual one, whatever its ID.
+    for (const id of ['codex', 'unnamed']) expect(home(id)).toMatchObject({ homePath: path.join(os.homedir(), '.codex'), namedHome: null });
+    const reasons = Object.fromEntries(['none', '../bad', 'disabled', 'traversal', 'absolute', 'relative', 'symlink', 'unsafe'].map((id) => [id, home(id)]));
+    const unclear = { reason: "T3's settings do not say how it starts.", advice: expect.any(String) };
+    const outside = { reason: 'Its folder has to be inside your home folder.', advice: expect.any(String) };
+    expect(reasons).toEqual({
+      none: unclear, '../bad': unclear, disabled: { reason: 'It is turned off in T3.', advice: 'Turn it on there.' },
+      traversal: outside, absolute: outside, relative: outside, symlink: outside,
+      unsafe: { reason: 'Its Binary path in T3 is no full path.', advice: expect.any(String) },
+    });
   });
 });
 
@@ -347,7 +353,8 @@ describe('live thread state', () => {
     expect(collected.cards).toEqual([]);
     const runtime = await collectT3RuntimeRequests(config);
     expect(runtime.error).toBeNull();
-    expect(runtime.activeRuntimeRequestIds).toEqual(new Set(['request-reopened', 'request-equal']));
+    // In an agent's own thread T3 waits for a person too.
+    expect(runtime.activeRuntimeRequestIds).toEqual(new Set(['request-reopened', 'request-equal', 'request-auto']));
   });
 
   it('closes cached asks and snoozed requests on settlement, then honors reopening', async () => {
@@ -560,18 +567,17 @@ describe('POST /api/threads/:threadId/settle', () => {
 });
 
 describe('runtime requests', () => {
-  it('collects only active operator roots, applies both title policies and maps all three payloads', async () => {
+  it('collects only from active threads at the top, applies both title policies and maps all three payloads', async () => {
     thread('child', { parentThreadId: threadId });
     thread('fork', { lineage: { parentThreadId: threadId } });
-    thread('worker', { createdBy: 'agent' });
     thread('reserved', {}, 'Private');
     thread('regex', {}, 'Skip 42');
     thread('meta', {}, 'Meta');
-    for (const id of ['archived', 'deleted', 'thread:project:a', 'thread:subagent:a', 'thread:delegated-task:a']) thread(id);
+    for (const id of ['archived', 'deleted', 'thread:subagent:a', 'thread:delegated-task:a']) thread(id);
     projection.exec(`UPDATE orchestration_v2_projection_threads SET archived_at = 'earlier' WHERE thread_id = 'archived';
       UPDATE orchestration_v2_projection_threads SET deleted_at = 'earlier' WHERE thread_id = 'deleted';`);
-    for (const id of ['child', 'fork', 'worker', 'reserved', 'regex', 'meta', 'archived', 'deleted', 'missing',
-      'thread:project:a', 'thread:subagent:a', 'thread:delegated-task:a']) {
+    for (const id of ['child', 'fork', 'reserved', 'regex', 'meta', 'archived', 'deleted', 'missing',
+      'thread:subagent:a', 'thread:delegated-task:a']) {
       request('reject-' + id, 'secret_request', 'waiting', { url: masked }, id);
     }
     request('previous', 'secret_request', 'completed', {});
@@ -762,8 +768,8 @@ describe('public link recovery', () => {
     expect(await unmaskThreadLinksViaCli(config, '--help', masked)).toBe(masked);
     expect(await unmaskThreadLinksViaCli(config, threadId, '[masked:high-entropy]')).toBe('[masked:high-entropy]');
     expect(calls()).toHaveLength(0);
-    for (const overrides of [{ threadId: 'different' }, { archived: true }, { createdBy: 'agent' },
-      { parentThreadId: 'parent' }, { title: 'Private' }, { title: 'Meta' }]) {
+    for (const overrides of [{ threadId: 'different' }, { archived: true }, { parentThreadId: 'parent' },
+      { title: 'Private' }, { title: 'Meta' }]) {
       show(publicUrl, overrides);
       expect(await unmaskThreadLinksViaCli(config, threadId, masked)).toBe(masked);
     }

@@ -9,6 +9,7 @@ import { listPlaces } from '@/components/inbox/queue-place';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
+import { api } from '@/lib/api';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
 
 // As in contexts.test.tsx: the suite runs under Node, so React owns state and effects on a root
@@ -34,6 +35,7 @@ const snapshotOf = (list: InboxCard[]) => ({
 const PAIR = { metadata: { environment: { signIn: true } } } as Partial<InboxCard>;
 const ALERT = { source: 'health', kind: 'auth_grant', metadata: { checkId: 'sub-auth:Gemini' } } as Partial<InboxCard>;
 const PICK = { source: 'health', kind: 'connector_alert', metadata: { checkId: 'pick-tidying-plan' } } as Partial<InboxCard>;
+const OFFER = { source: 'health', kind: 'connector_alert', metadata: { checkId: 'connect-machine' } } as Partial<InboxCard>;
 
 let root: Root | undefined;
 let view: ReactNode;
@@ -287,6 +289,32 @@ describe('a card that comes back to Open', () => {
   });
 });
 
+describe('ticked cards', () => {
+  it('stay ticked when somebody goes back before they are saved, so that a failed save can be tried again', async () => {
+    const entries: unknown[] = [null];
+    let heard: (event: object) => void = () => undefined;
+    Object.assign(window, {
+      history: { get state() { return entries.at(-1); }, pushState: (state: unknown) => void entries.push(state), go: () => undefined },
+      addEventListener: (name: string, listener: typeof heard) => { if (name === 'popstate') heard = listener; },
+    });
+    const back = () => act(async () => { entries.pop(); heard({}); });
+    let refuse: (error: Error) => void = () => undefined;
+    const save = vi.spyOn(api, 'batchSetCardStatus').mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
+    const failed = vi.spyOn(toast, 'error').mockReturnValue('failed');
+    await mount(cards(['a'], ['b']));
+    await act(async () => queue().onToggleSelectMode());
+    for (const id of ['a', 'b']) await act(async () => queue().onToggleSelected(id));
+    await act(async () => queue().onBatch('done'));
+    await back();
+    await act(async () => refuse(new Error('Nobody answered')));
+    expect([queue().selectMode, queue().selectedCount]).toEqual([true, 2]);
+    await back();
+    expect([queue().selectMode, queue().selectedCount]).toEqual([false, 0]);
+    save.mockRestore();
+    failed.mockRestore();
+  });
+});
+
 describe('an alert that closes by itself', () => {
   const list = cards(['a'], ['alert', { ...ALERT, title: 'Sign in to Gemini again' }], ['pair', { ...PAIR, title: 'Connect Studio again' }], ['b']);
   const gone = (id: string) => list.map((card) => (card.id === id ? { ...card, status: 'done' as const, resolutionNote: 'recovered_automatically' } : card));
@@ -304,8 +332,23 @@ describe('an alert that closes by itself', () => {
     // The card of a machine is not kept once the machine is connected again.
     await receive(gone('alert').filter((card) => card.id !== 'pair'));
     expect(closed()).toEqual([
-      ['Card closed, its cause is gone', 'Sign in to Gemini again'],
-      ['Card closed, its cause is gone', 'Connect Studio again'],
+      ['Card closed, its cause is gone', '“Sign in to Gemini again”'],
+      ['Card closed, its cause is gone', '“Connect Studio again”'],
+    ]);
+  });
+
+  it('says of a machine that it is connected, and what comes now', async () => {
+    const machines = cards(['studio', { ...OFFER, sender: 'Studio' }], ['attic', { ...OFFER, title: 'Attic can be connected' }]);
+    const now = (notes: Record<string, string>) => machines.map((card) =>
+      (notes[card.id] ? { ...card, status: 'done' as const, resolutionNote: notes[card.id] } : card));
+    await mount(machines);
+    await press('studio');
+    await receive(now({ studio: 'machine_connected' }));
+    expect(openAlert()).toBe('attic');
+    await receive(now({ studio: 'machine_connected', attic: 'no_longer_linked' }));
+    expect(closed()).toEqual([
+      ['Studio is connected', 'Its threads come into this inbox now.'],
+      ['Card closed, its cause is gone', '“Attic can be connected”'],
     ]);
   });
 

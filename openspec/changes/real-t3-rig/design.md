@@ -57,7 +57,7 @@ Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where 
 - Later messages of the kind `snapshot` bring `resolvedRepositoryIdentityRoots` and **no threads**. T3 sends one to everybody when any client opens the list more than a minute after it last read the repositories. A client that takes them for the whole list loses every thread.
 - Dusk asks with `omitIdleSubagents` and `omitOlderSettled`. T3 then leaves out subagents that do nothing and settled threads beyond the 25 newest. Such a thread comes as `thread.updated` once something happens in it. A subagent that goes on while the client does not know the thread it came from brings the whole list again. T3 0.1.0 and 0.1.2 leave out nothing.
 - Archiving and deleting both arrive as `thread.removed`.
-- A row's `status` is the one of its latest turn, or `idle` when there was none. `latestRunId` names that turn, and `latestRunStartedAt` is empty only when it never started. While a message waits behind a turn that runs, the row says `queued`, and only `activeRunId` names the one that runs.
+- A row's `status` is the one of its latest turn, or `idle` when there was none. `latestRunId` names that turn, and `latestRunStartedAt` is empty only when it never started. While a message waits behind a turn that runs, the row says `queued`, and only `activeRunId` names the one that runs. When that turn fails, T3 holds what waits until a person sends the next message. Until then the held turns stay `queued` with `queueHeld: true`, and the row says `failed` and names the turn that failed.
 - `latestVisibleMessage` is always `null`. A thread's own messages come from reading the thread.
 - `pendingRuntimeRequest` holds one request at most.
 
@@ -70,11 +70,30 @@ Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where 
 - An agent's message is done when the agent goes on, with another one or with a tool, or when the turn ends, and its `updatedAt` is that moment. When a person writes into the running turn, the message above theirs is done a moment after theirs was written.
 - `subscribeThread` sends a `snapshot` with `projection`, then one `event` for each step.
 - Neither of the two holds all of a long thread, and neither says that something is missing. What Dusk no longer sees in a read can still be there, and an ask that waits is only over when something says so.
-  - `getThreadProjection` with `acceptPrunedOffWindowMessages`, as Dusk asks, looks at the 75 newest items, and at fewer when those are more than about a megabyte together. A message is one, and so is each use of a tool and the end of a turn. It goes back no further than the tenth newest turn that a person started. From before that it adds what each turn that it looked at began with, the last thing the agent finished saying in it, what it says just now, and the newest message that anybody sent the agent. So after a question, one more word and 80 tools in one turn, a read has what the turn began with and that word, also while the turn runs.
+  - `getThreadProjection` with `acceptPrunedOffWindowMessages`, as Dusk asks, looks at the 75 newest items, and at fewer when those are more than about a megabyte together. A message is one, and so is each use of a tool and the end of a turn. It goes back no further than the tenth newest turn that a person started. From before that it adds what each turn that it looked at began with, the last thing the agent finished saying in it, what it says just now, and the newest message that anybody sent the agent. So after a question, one more word and 80 tools in one turn, a read has what the turn began with and that word, also while the turn runs. It has the last thing said in the newest turn that ended, too, when T3 saved the files of the folder after that turn. So an ask at the end of a turn stays in a read during one long turn after it, and can be missing during a second one.
   - The first value of `subscribeThread` with `acceptBoundedSnapshot` looks at up to 500 items in the same way, or at 75 when none of the 500 is a message of a person that started a turn. It has every message of a turn that runs, and of other turns only those among the items: none at all once a turn with 520 tools is over.
   - What comes from before the items stands behind the rest, by when it was written. `runs` has the turns it looked at, those that run, the newest one and the one with the last plan, so a gap in it proves nothing.
 - T3 deletes no message. When a person goes back in a thread, each turn after that point becomes `rolled_back`, with that moment as its end, and the list says so of the newest one. Until another turn begins, a read has the newest such turn, with what it began with and its last word, and nothing of the others. The last turn that stands is there too. So what the agent wrote between the ends of those two is undone, whichever turn it was in.
 - The steps of a turn: `run.created` with starting, the person's `message.updated`, `run.updated` with running, the agent's `message.updated` while it writes and when it is done, `run.updated` with completed. `checkpoint.captured` and one more `run.updated` with completed follow up to a second later, also when the next turn has begun by then.
+
+### Who opened a thread
+
+A row of the list says `createdBy: 'user'` and `creationSource: 'web'` of a thread that a person opened in T3, and `agent` and `mcp` of every other one below. What tells these apart is the first message, whose ID is the ID of the thread. `orchestration.getTurnItem` with `turn-item:message:<that ID>` brings it alone, in a few milliseconds and however long the thread is.
+
+| Opened by | ID of the thread | First message |
+|---|---|---|
+| T3's command, `t3 thread start`, whoever types it | `mcp:<uuid>` | names nobody |
+| `t3_thread_launch` of an agent | `mcp:<uuid>`, or `mcp:launch:<hash>` with a request ID | `senderThreadId` |
+| `create_threads` of an agent | `thread:mcp:<uuid>:<uuid>:<number>` | another ID, `senderThreadId` |
+| an agent of a linked machine | `mcp:<uuid>` or `mcp:launch:<hash>` | `linkedSender`, and a delegated task has `delegatedFrom` in its row |
+| a scheduled task | `thread:project:<uuid>:<uuid>` | another ID, `scheduledTaskId`. A person's own task opens it as `user` |
+| `delegate_task` | `thread:delegated-task:<...>` | has a parent of the kind `subagent` |
+| a fork | `mcp:<uuid>:fork` | has a parent of the kind `fork` |
+
+- `latestUserAuthoredMessageAt` in a row is the newest message that a person wrote themselves, in T3 or in Dusk. It counts neither the prompt of a scheduled task nor T3's own command. An answer to a question of T3 counts, and allowing a command does not.
+- T3 notes such an answer as a person's when it came from its page or over a connection. One that its command or its tool `t3_pending_request` brought is an agent's to it, and Dusk answers the T3 of its own computer that way. So Dusk itself notes in which of those threads a person answered from it, and since when.
+- A message has no item before its turn begins, so while a turn is `queued` or `preparing` the answer is `null`, as for a thread that is not there.
+- A thread that a person moved to another machine stays in the list of the first one, with `handoff.state: 'departed'`. The new one is `thread:import:<hash>`, opened by `agent`, with the person's old messages.
 
 ### Commands
 

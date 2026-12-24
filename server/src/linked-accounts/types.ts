@@ -16,6 +16,7 @@ export interface LinkedCredential {
   token: string | null;
   /** Non-secret settings stored beside a pasted key, such as a Jira site or a GitLab address. */
   settings: Record<string, string>;
+  /** Tells this account from others of the same service, by its ID or name there. Null when the service gave neither. */
   account: string | null;
   /**
    * The connector's generation when the credential was listed. Each connect and disconnect starts a
@@ -43,6 +44,8 @@ export interface LinkedHttpRequest {
 
 export interface LinkedHttpResponse {
   retryAfterMs?: number;
+  /** How long the whole list is, when the service says so beside one page of it. */
+  total?: number;
   status: number;
   body: unknown;
 }
@@ -76,7 +79,8 @@ export interface LinkedItem {
   externalId: string;
   /**
    * The id an earlier version gave this item, before it named the site. A card under that id whose
-   * link is this item's link becomes this item's card, so a card the user closed stays closed.
+   * link is this item's link becomes this item's card, so a card the user closed stays closed. An
+   * item without a link has to have the card's title, and the card no link either.
    */
   legacyExternalId?: string;
   /** Other ids earlier versions gave this item, tried after `legacyExternalId`, in order. */
@@ -103,20 +107,40 @@ export interface LinkedSites {
   more?: boolean;
 }
 
+/** Where earlier versions kept the card of an item that has another id by now. They did not cut the card's `title`. */
+export interface OldLinkedCard {
+  fingerprints: string[];
+  url: string | null;
+  title: string;
+}
+
+/** Whose items a whole read listed: the sites it read, and the mark of the account. */
+export interface LinkedReadFrom {
+  scope?: string | LinkedSites;
+  account: string;
+}
+
 export interface LinkedReadResult {
   /** Acknowledge reader progress only after sync stores the rows and cards. */
   afterStored?: () => void;
   /** A partial read can only resolve these conversation keys or individual Comms IDs. */
   scanned?: string[];
   items: LinkedItem[];
+  /** External IDs of items that came without what a card needs. They are still open, so their cards stay. */
+  keepIds?: string[];
   /** Set when the service refused the credential, so the user must sign in again. */
   authFailed?: boolean;
   /** Any other failure, in words. Items from a failed read are left as they were. */
   error?: string | null;
   /** The same failure as the tool's own row says it: what happened, and what to do. */
   why?: string;
-  /** Set when the service had more than one page held, so an item missing here may still be open. */
+  /** Set when the list may lack items, as when a later page did not come, so one missing here may still be open. */
   truncated?: boolean;
+  /**
+   * The same for what no later read can settle: the list is longer than what is read, or an item in it
+   * does not say which one it is. The cards of missing items then stay for a while, not for good.
+   */
+  unsure?: boolean;
   /**
    * The start every item id from this read shares, such as a Jira site, when the service has more
    * than one. A full read then says nothing about cards from another site, so one the user closed
@@ -125,7 +149,7 @@ export interface LinkedReadResult {
   scope?: string | LinkedSites;
   /** Said beside the count of items, such as a site that could not be read. */
   note?: string;
-  /** Items came that could not be read, so Health does not call this read a good one. */
+  /** Something could not be read, so Health does not call this read a good one. */
   partial?: boolean;
   /** Set when the tool it needs is not on this host, such as the GitHub CLI. Nothing is shown or closed. */
   unavailable?: boolean;

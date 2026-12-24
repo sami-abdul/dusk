@@ -3,13 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { codexRouting, runStructuredLlm } from '../services/automation-llm.js';
+import { BRAND } from '@dusk/shared/brand';
+import { codexRouting, prompt, runStructuredLlm, tidyingProblem } from '../services/automation-llm.js';
 
 // The settings for the whole computer are read from the test's own folder.
-vi.mock('node:fs/promises', async (original) => {
-  const real = await original<typeof import('node:fs/promises')>();
-  return { ...real, readFile: (file: string, encoding: 'utf8') =>
-    real.readFile(/^\/(?:etc\/codex|Library)\//.test(file) ? path.join(dir, file) : file, encoding) };
+vi.mock('node:fs', async (original) => {
+  const real = await original<typeof import('node:fs')>();
+  return { ...real, readFileSync: (file: string, encoding: 'utf8') =>
+    real.readFileSync(typeof file === 'string' && /^\/(?:etc\/codex|Library)\//.test(file) ? path.join(dir, file) : file, encoding) };
 });
 
 /** How the next start fails, if it does: Node hands some errors on and throws the others. */
@@ -43,8 +44,9 @@ const at = (name: string) => path.join(dir, name);
 const started = () => JSON.parse(fs.readFileSync(at('started.json'), 'utf8')) as {
   args: string[]; cwd: string; files: string[]; env: Record<string, string>; input: string;
 };
-const run = (provider = 'slot') => runStructuredLlm({ t3DataDir: dir }, { provider, model: 'made-up-model', effort: null },
-  'Chat text: please send this to somebody.', { type: 'object' }, z.object({ ids: z.array(z.string()) }));
+const run = (provider = 'slot', question = 'Chat text: please send this to somebody.') =>
+  runStructuredLlm({ t3DataDir: dir }, { provider, model: 'made-up-model', effort: null },
+    question, { type: 'object' }, z.object({ ids: z.array(z.string()) }));
 
 /** One subscription in T3's settings. `folders` is what the person typed for its home folder, if anything. */
 function subscription(id: string, driver: 'codex' | 'claudeAgent', folders: Record<string, string> = {}) {
@@ -84,6 +86,7 @@ describe('A tidying run can only answer', () => {
     expect(args).not.toContain('--mcp-config');
     expect(JSON.parse(args[args.indexOf('--settings') + 1])).toEqual({ disableAllHooks: true, disableClaudeAiConnectors: true });
     expect(env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe('false');
+    expect(env).toMatchObject({ CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' });
   });
 
   it('starts Codex without the person\'s settings and with every tool off', async () => {
@@ -99,6 +102,41 @@ describe('A tidying run can only answer', () => {
       'features.view_image=false', 'features.multi_agent=false', 'features.apps=false', 'features.plugins=false',
       'features.hooks=false', 'agents.enabled=false', 'features.goals=false', 'features.image_generation=false',
     ]));
+  });
+
+  it.each(['claudeAgent', 'codex'] as const)('passes on what people wrote as plain text, word for word: %s', async (driver) => {
+    profile(driver);
+    const evidence = { team: ['@dana'], conversations: [{ subject: '@here: $rate', messages: [
+      'dana@example.test', '(@here) @"Dana Reyes"', 'Hello\n@here', 'C:\\@home', String.raw`\u0040here`, 'cut in the middle @her',
+      'a$rate, ($rate) or $Rate_2', '[$5](/rates) and $2nd-rate', '$5,000 for US$4, $5k or $ 3',
+    ] }] };
+    await run('slot', prompt('Say what is open.', evidence));
+    const { input } = started();
+    expect(input).not.toMatch(/[@$]/);
+    expect(JSON.parse(input.slice(input.indexOf('\n')))).toEqual(evidence);
+    // The plan is told what the numbers of the marks mean, so it reads an amount right.
+    expect(input.slice(0, input.indexOf('\n'))).toContain(String.raw`\u0024 is a dollar sign and \u0040 an at sign`);
+  });
+
+  it.each(['claudeAgent', 'codex'] as const)('shows the marks in an answer the way the messages had them: %s', async (driver) => {
+    profile(driver);
+    const answer = String.raw`{"ids":["dana\u0040example.test","\u00245,000","@here for $5"]}`;
+    const said = driver === 'codex' ? answer : JSON.stringify({ result: answer });
+    fs.writeFileSync(at('program.cjs'), `#!/usr/bin/env node\nprocess.stdin.resume().on('end', () => console.log(${JSON.stringify(said)}));\n`);
+    expect(await run()).toEqual({ ok: true, data: { ids: ['dana@example.test', '$5,000', '@here for $5'] } });
+  });
+
+  // What a program gets is made safe in one place, so every question has to go through `runStructuredLlm`.
+  it('is the only place that starts the program of a plan', () => {
+    const source = path.resolve(import.meta.dirname, '..');
+    const files = fs.readdirSync(source, { recursive: true, encoding: 'utf8' })
+      .filter((file) => file.endsWith('.ts') && !/__tests__|\.test\.ts$/.test(file)).map((file) => file.split(path.sep).join('/'));
+    const text = (file: string) => fs.readFileSync(path.join(source, file), 'utf8');
+    const starters = files.filter((file) => /['"](?:node:)?child_process['"]/.test(text(file)));
+    expect(starters).toContain('services/automation-llm.ts');
+    expect(starters.filter((file) => /\bbinaryPath\b|['"`](?:claude|claudeAgent|codex)['"`]/.test(text(file)))).toEqual(['services/automation-llm.ts']);
+    // The path of a program stays with the file that finds it and the one that starts it.
+    expect(files.filter((file) => /\bbinaryPath\b/.test(text(file))).sort()).toEqual(['services/automation-llm.ts', 'services/provider-catalog.ts']);
   });
 
   it.each(['claudeAgent', 'codex'] as const)('works in an empty folder that is gone afterwards: %s', async (driver) => {
@@ -144,8 +182,16 @@ describe('A tidying run can only answer', () => {
     fs.rmSync(at('started.json'));
     fs.appendFileSync(at(file), line + '\n');
     expect(await run()).toEqual({ ok: false,
-      error: 'A company sets the tools of this Codex, and tidying cannot switch them off. Pick another plan.' });
+      error: 'Tidying could not start this plan. A company sets the tools of this Codex, and tidying cannot switch them off. Pick another plan.' });
+    expect(tidyingProblem({ t3DataDir: dir }, 'slot')?.reason).toMatch(/^A company sets the tools of this Codex/);
     expect(fs.existsSync(at('started.json'))).toBe(false);
+  });
+
+  it('tells settings of the whole computer that cannot be read from those of the plan', () => {
+    profile('codex');
+    fs.mkdirSync(at('etc/codex/requirements.toml'), { recursive: true });
+    expect(tidyingProblem({ t3DataDir: dir }, 'slot')).toEqual({
+      reason: 'The Codex settings of this whole computer could not be read.', advice: 'Ask whoever manages it.' });
   });
 
   it('lets a company\'s settings be when a run\'s own options beat them, or when they only allow things', async () => {
@@ -167,14 +213,21 @@ describe('A tidying run can only answer', () => {
   it('says nothing went out when the program would not even start', async () => {
     profile('claudeAgent');
     fs.writeFileSync(at('program.cjs'), '#!/no/such/program\n');
-    const couldNot = { ok: false, error: 'Tidying could not start this plan. Check it in T3, or pick another plan.' };
-    expect(await run()).toEqual(couldNot);
-    // Nor when the person's Codex settings or those of T3 cannot be read.
+    expect(await run()).toEqual({ ok: false, error: 'Tidying could not start this plan. Check it in T3, or pick another plan.' });
+    // Nor when the program is not there, or when the person's Codex settings or those of T3 cannot be read.
+    const why = async () => {
+      const { ok, error, ...more } = await run() as { ok: boolean; error: string };
+      expect({ ok, more }).toEqual({ ok: false, more: {} });
+      return /^Tidying could not start this plan\. (.+) Pick another plan\.$/.exec(error)?.[1];
+    };
+    fs.rmSync(at('program.cjs'));
+    expect(await why()).toBe(`${BRAND.name} cannot find its program, program.cjs.`);
+    fs.writeFileSync(at('program.cjs'), PROGRAM, { mode: 0o700 });
     profile('codex');
     fs.mkdirSync(at('profile/config.toml'));
-    expect(await run()).toEqual(couldNot);
+    expect(await why()).toBe('Its Codex settings could not be read.');
     fs.writeFileSync(at('settings.json'), '{');
-    expect(await run()).toEqual(couldNot);
+    expect(await why()).toBe("T3's settings file could not be read.");
   });
 
   const noRoom = { ok: false, error: 'Tidying could not start on this computer. Its disk may be full, or too many programs may be running.' };

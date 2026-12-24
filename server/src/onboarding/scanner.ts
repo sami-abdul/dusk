@@ -1,13 +1,13 @@
-import os from 'node:os';
 import type { ScanMachine } from '@dusk/shared/types';
-import { checkLocalHistory, runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t3.js';
+import { checkLocalHistory, OPENED_IN_T3_SQL, OWN_THREAD_SQL, runT3Sql, SETTLED_THREAD_SQL, TOP_THREAD_SQL } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isMetaThreadTitle, t3ProfileOnDisk } from '../config.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
-import { resolveProviderHomePath } from '../services/provider-catalog.js';
+import { tidyingProblem } from '../services/automation-llm.js';
 import { listTidyingPlans, MaintenancePlanner } from '../services/maintenance-plans.js';
 import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
+import { computerName } from '../this-computer.js';
 import type { MaintenanceModelConfig, ScanPreviewRequest, ScanPreviewResult, TidyingPlans } from './types.js';
 
 type SqlRunner = <T>(query: string, maxRows?: number) => Promise<{ rows: T[]; error: string | null }>;
@@ -102,7 +102,6 @@ export interface OnboardingScannerDeps {
    * thread list counts. Resolves early once none is connecting.
    */
   machinesSettled?: () => Promise<void>;
-  canRunMaintenance?: (providerInstanceId: string, driver: string) => boolean;
   /** This device's T3 providers with their health and quota, read over its paired session. */
   t3Limits?: () => Promise<readonly T3ProviderLimits[] | null>;
   /** The planner the automation service uses. Built from the fields above when not given. */
@@ -134,9 +133,7 @@ export class OnboardingScanner {
         getCatalog: async () => ({ providers: await deps.getCatalog(), live: true }),
         t3Limits: deps.t3Limits,
         listSubscriptions: () => deps.store.listSubscriptions(),
-        canRun:
-          deps.canRunMaintenance ??
-          ((id: string) => Boolean(resolveProviderHomePath(deps.config, id)?.binaryPath)),
+        problem: (id) => tidyingProblem(deps.config, id),
       });
     const sql: SqlRunner = deps.runSql ?? ((query, maxRows) => runT3Sql(deps.config, query, maxRows));
     this.runSql = async <T>(query: string, maxRows?: number) => {
@@ -200,16 +197,11 @@ export class OnboardingScanner {
   private async scanThreads(): Promise<ThreadScan> {
     // A reader that fails its check may still answer, with no rows or wrong ones: it is not read.
     if (!(await this.readerReads())) return this.withoutReader();
-    const buckets = await this.runSql<BucketRow>(
+    const sort = (own: string) => this.runSql<BucketRow>(
       `SELECT bucket, COUNT(*) AS n FROM (
         SELECT CASE
           WHEN t.archived_at IS NOT NULL THEN 'archived'
-          WHEN t.thread_id LIKE 'thread:subagent:%'
-            OR t.thread_id LIKE 'thread:delegated-task:%'
-            OR t.thread_id LIKE 'thread:project:%'
-            OR json_extract(t.payload_json, '$.parentThreadId') IS NOT NULL
-            OR json_extract(t.payload_json, '$.lineage.parentThreadId') IS NOT NULL
-            OR COALESCE(json_extract(t.payload_json, '$.createdBy'), '') != 'user' THEN 'agent'
+          WHEN NOT ${own} THEN 'agent'
           WHEN ${SETTLED_THREAD_SQL} THEN 'settled'
           ELSE 'active'
         END AS bucket
@@ -218,45 +210,36 @@ export class OnboardingScanner {
       ) GROUP BY bucket`,
       10
     );
+    let buckets = await sort(OWN_THREAD_SQL);
+    // Messages that cannot be read say neither what waits nor where else the person wrote. The threads they opened still count.
+    const opened = `(${TOP_THREAD_SQL} AND ${OPENED_IN_T3_SQL})`;
+    let estimated = !buckets.error;
+    if (!estimated) buckets = await sort(opened);
     if (buckets.error) return this.withoutReader();
 
     const count = (bucket: string) => Number(buckets.rows.find((r) => r.bucket === bucket)?.n ?? 0);
     const since = new Date(this.now().getTime() - BURIED_WINDOW_DAYS * 86_400_000).toISOString();
     const eligible = `t.deleted_at IS NULL
         AND t.archived_at IS NULL
-        AND json_extract(t.payload_json, '$.createdBy') = 'user'
-        AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
-        AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
-        AND t.thread_id NOT LIKE 'thread:project:%'
-        AND t.thread_id NOT LIKE 'thread:delegated-task:%'
-        AND t.thread_id NOT LIKE 'thread:subagent:%'
         AND NOT ${SETTLED_THREAD_SQL}`;
     const lastMessage = (role: string, extra = '') =>
       `(SELECT MAX(m.created_at) FROM orchestration_v2_projection_messages m
           WHERE m.thread_id = t.thread_id AND m.role = '${role}' AND m.created_at >= '${since}'${extra})`;
-    let rows = await this.runSql<ThreadRow>(
-      `SELECT t.thread_id, t.title,
-        ${lastMessage('assistant', " AND (m.payload_json LIKE '%NEEDS YOU%' OR m.payload_json LIKE '%FAILED%')")} AS last_ask_at,
-        ${lastMessage('assistant')} AS last_assistant_at,
-        ${lastMessage('user')} AS last_user_at
+    const list = (own: string, times = '') => this.runSql<ThreadRow>(
+      `SELECT t.thread_id, t.title${times}
       FROM orchestration_v2_projection_threads t
-      WHERE ${eligible}
+      WHERE ${eligible} AND ${own}
       ORDER BY t.updated_at DESC
       LIMIT ${MAX_ROWS}`,
       MAX_ROWS
     );
-    let estimated = true;
-    if (rows.error) {
-      // Older T3 builds lack a column the estimate reads. Count the threads without it.
+    let rows = !estimated ? null : await list(OWN_THREAD_SQL, `,
+        ${lastMessage('assistant', " AND (m.payload_json LIKE '%NEEDS YOU%' OR m.payload_json LIKE '%FAILED%')")} AS last_ask_at,
+        ${lastMessage('assistant')} AS last_assistant_at,
+        ${lastMessage('user')} AS last_user_at`);
+    if (!rows || rows.error) {
       estimated = false;
-      rows = await this.runSql<ThreadRow>(
-        `SELECT t.thread_id, t.title
-        FROM orchestration_v2_projection_threads t
-        WHERE ${eligible}
-        ORDER BY t.updated_at DESC
-        LIMIT ${MAX_ROWS}`,
-        MAX_ROWS
-      );
+      rows = await list(opened);
       if (rows.error) return this.withoutReader();
     }
 
@@ -286,7 +269,7 @@ export class OnboardingScanner {
     const others = this.machinesIn(paired.filter((m) => !m.thisDevice));
     const machines: ScanMachine[] = [
       {
-        id: device?.environmentId ?? this.deps.config.t3EnvironmentId, name: device?.label.trim() || os.hostname() || 'This device',
+        id: device?.environmentId ?? this.deps.config.t3EnvironmentId, name: device?.label.trim() || computerName() || 'This device',
         thisDevice: true, threads: Math.max(kept.length, active - skipped), state: 'read',
       },
       ...others.machines,
@@ -319,7 +302,7 @@ export class OnboardingScanner {
 
   /**
    * The paired machines' live thread lists, when T3's database cannot be read here. They hold only
-   * threads a person started that are not archived or settled, so those counts stay at zero, and asks
+   * the person's threads that are not archived or settled, so those counts stay at zero, and asks
    * are not counted. Once any machine is paired the sample never shows. With no list yet and a machine
    * that is connecting or offline, however long it takes, its threads are on the way: the scan says so
    * and is read again. A list that arrived is the live result, and `machines` says which are still to

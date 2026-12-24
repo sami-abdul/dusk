@@ -4,7 +4,7 @@ import { REWORDED } from './t3-host/asks.js';
 import { whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
 import { replyIds, type ReplyIds } from './t3-host/reply-ids.js';
-import { HostError, UnknownOutcome } from './t3-host/types.js';
+import { HostError, textHash, UnknownOutcome } from './t3-host/types.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canCheckAgain, isHostAlert, onlyClosesByItself } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
-import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash, sha256Hex } from '@dusk/shared/decisions';
+import { askTextHash, matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from '@dusk/shared/decisions';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
 import { consentFor, KEEP_NOTHING_HEADER, type ReplyFailure } from '@dusk/shared/types';
 import {
@@ -51,7 +51,7 @@ import { createWhatsAppMacAdapter, type WhatsAppMacOptions } from './adapters/wh
 import { CLOSE_LIMIT_MS, createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
-import { stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
+import { localHistoryState, stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
 import { t3InstallState, t3StartLine } from './adapters/t3-install.js';
 import {
   DISPATCH_MATCH_MS,
@@ -93,9 +93,12 @@ import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, 
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { registerFoundWorkstreamsRoutes } from './workstreams/found/routes.js';
 import { FoundWorkstreams } from './workstreams/found/service.js';
+import { workSource } from './workstreams/found/source.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
+import { readableText } from './long-texts.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
+import { tidyingProblem } from './services/automation-llm.js';
 import { listTidyingPlans, MaintenancePlanner } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
@@ -125,7 +128,6 @@ import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './s
 import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
 import {
   ProviderCatalogService,
-  resolveProviderHomePath,
   t3SettingsUnread,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
@@ -139,6 +141,7 @@ import {
   registerOnboardingRoutes,
 } from './onboarding/index.js';
 import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTransport } from './services/t3-mcp.js';
+import { sortOnceAgreed } from './services/sorting-plan.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import { LivePages } from './live-pages.js';
 import {
@@ -508,6 +511,8 @@ function cardDraft({ metadata }: InboxCard) {
 }
 
 const isClosed = (status: InboxCard['status']) => status === 'done' || status === 'hidden';
+/** The tab that lists a card, as the page names it. */
+const CARD_TAB: Record<InboxCard['status'], string> = { open: 'Open', snoozed: 'Later', done: 'Closed', hidden: 'Closed' };
 
 function draftContactKey(contact: string | null) {
   return contact?.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ') ?? null;
@@ -688,6 +693,8 @@ export async function createApp(opts?: {
     const state = onboarding.read();
     return state.installKind === 'existing' || state.status === 'completed';
   };
+  /** Whether nobody goes through a first setup any more, which can be left with Skip too. */
+  const setupOver = () => t3Consented() || onboarding.read().status === 'skipped';
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
   const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs, t3Consented);
 
@@ -761,6 +768,18 @@ export async function createApp(opts?: {
       store.recordOwnT3Message(threadId, extractDispatchedMessageId(stdout));
     } catch (err) {
       console.warn('[t3] could not note an own message:', err);
+    }
+  }
+
+  /**
+   * Notes that a person answers T3's own question in this thread. From then on the thread is theirs. Call it before
+   * the answer leaves, because T3 may have it without saying so.
+   */
+  function noteAnswered(threadId: string, answeredAt: string): void {
+    try {
+      store.noteAnsweredThread(threadId, answeredAt);
+    } catch (err) {
+      console.warn('[t3] could not note an answered thread:', err);
     }
   }
 
@@ -1103,7 +1122,10 @@ export async function createApp(opts?: {
     historySeen ||= hasHistorySource();
     if (!historySeen) return false;
     const storedDispatches = store.getRecentDispatchedReplies(14).get(card.threadId);
-    const live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches);
+    const live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches, {
+      doneRuleFrom: store.doneRuleFrom(),
+      cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
+    });
     if (live.status === 'unavailable') {
       reply.code(503).send({
         error:
@@ -1420,6 +1442,7 @@ export async function createApp(opts?: {
     if (err instanceof VoiceBusyError) {
       return reply.code(429).send({ error: err.message });
     }
+    if (err instanceof HostError) return reply.code(err.status).send({ error: err.message });
     const status = (err as { statusCode?: number }).statusCode;
     if (status && status >= 400 && status < 500) {
       return reply.code(status).send({ error: (err as Error).message });
@@ -1445,7 +1468,7 @@ export async function createApp(opts?: {
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
-    autoRegister: t3Consented,
+    autoRegister: t3Consented, setupOver,
   });
   // Each list names the T3 profile it was read under, so a page knows when its plans are out of date.
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
@@ -1456,6 +1479,7 @@ export async function createApp(opts?: {
   const fastWatchMs = Math.max(50, Math.floor(opts?.fastWatchIntervalMs ?? FAST_T3_WATCH_INTERVAL_MS));
   const updateFastWatchLoop = () => {
     if (!fastWatchEnabled) return;
+    sync.lookEveryMs = pages.size > 0 ? fastWatchMs : null;
     if (pages.size > 0) {
       if (!fastWatchInterval) {
         fastWatchInterval = setInterval(() => {
@@ -1659,6 +1683,12 @@ export async function createApp(opts?: {
       (fresh.askMessageId ?? null) === ask && cardItemsMatch(fresh, items));
   }
 
+  /** The agent knows about the draft of this card now, also when a sync closed the card meanwhile or gave it another draft. */
+  const draftAnswered = (card: InboxCard, sentAt: string | undefined) => {
+    const { id } = cardDraft(card);
+    if (card.kind === 'outbound_draft' && id && sentAt) store.answerDraft(id, card.id, sentAt);
+  };
+
   /** Why the card of a paired link takes no answer from here, whatever its machine is doing, or null. */
   function refuseLinked(card: InboxCard, source: LinkedSource, { attachments, expectedTextHash }: {
     attachments?: readonly unknown[]; expectedTextHash?: string;
@@ -1667,7 +1697,7 @@ export async function createApp(opts?: {
     if (closedByThread(card)) return refused(whyClosed(card.resolutionNote, source.environmentName));
     if (source.request) return refused(T3_ASKS, { requiresT3Action: true, threadLink: card.threadLink });
     // The agent can change its question in place, and a page may not have heard of it.
-    if (expectedTextHash !== undefined && sha256Hex(card.body) !== expectedTextHash) return refused(whyClosed(REWORDED, source.environmentName));
+    if (expectedTextHash !== undefined && askTextHash(card) !== expectedTextHash) return refused(whyClosed(REWORDED, source.environmentName));
     if (attachments?.length && source.environmentId !== config.t3EnvironmentId) {
       return refused(`Files stay on this computer. Send your answer to ${source.environmentName} without them.`);
     }
@@ -1976,16 +2006,17 @@ export async function createApp(opts?: {
     if (filteredExpected.length === 0) return false;
     try {
       const TIMELINE_LIMIT = 20;
-      const timeline = await getThreadTimelineMessages(config, threadId, TIMELINE_LIMIT);
+      const timeline = (await getThreadTimelineMessages(config, threadId, TIMELINE_LIMIT))
+        ?.map((m) => ({ ...m, text: readableText(m.text) }));
       if (!timeline || timeline.length === 0) return false;
       const expectedNorms = new Set(
-        filteredExpected.map((m) => m.trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
+        filteredExpected.map((m) => readableText(m).trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
       );
       const isDraftLikeAssistant = (text: string): boolean => {
         if (extractDraftBlocks(text).length > 0) return true;
         const parsed = parseClosingBlock(text);
         if (parsed && parsed.state === 'NEEDS YOU') {
-          return /\b(?:draft|outbound|copy\s+and\s+send|ready\s+to\s+send|confirm\s+send(?:ing)?|send\s+(?:this|the|a|an)?\s*(?:message|email|whatsapp|reply|note|draft)|(?:email|whatsapp|message)\s+to\s+[a-z])\b/i.test(
+          return /\b(?:draft|outbound|copy\s+and\s+send|ready\s+to\s+send|confirm\s+send(?:ing)?|send\s+(?:(?:this|the|a|an)\s*)?(?:message|email|whatsapp|reply|note|draft)|(?:email|whatsapp|message)\s+to\s+[a-z])\b/i.test(
             text
           );
         }
@@ -2018,7 +2049,7 @@ export async function createApp(opts?: {
         remaining += text.slice(lastIdx);
         const plain = remaining.replace(/[*_>#`]/g, '');
         for (const pm of plain.matchAll(
-          /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+([^,\n:]{2,60}?)(?=\s*\((?:via\s+)?(?:email|whatsapp|slack|missive|sms|linkedin|teams|message|chat)\)|[,\n:]|$)/gi
+          /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+(?=\S)([^,\n:]{2,60}?)(?=\s*\((?:via\s+)?(?:email|whatsapp|slack|missive|sms|linkedin|teams|message|chat)\)|[,\n:]|$)/gi
         )) {
           const c = pm[1].trim().toLowerCase();
           if (c) contacts.push(c);
@@ -2237,8 +2268,11 @@ export async function createApp(opts?: {
     store, config,
     machines: () => environments.threadLists(),
     tools: trackerWorkstreams,
+    source: workSource({ config, store, contexts, tools: trackerWorkstreams, machines: environments }),
+    settled: (ms) => environments.settled(ms),
     announce: (event) => pages.send('workstreams_found', event),
     visibilityChanged: () => sync.emitSnapshot(),
+    warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
   sync.subscribe(() => foundWorkstreams.noticed());
@@ -2275,11 +2309,12 @@ export async function createApp(opts?: {
     t3Connected: () => environments.localConnected(),
     settingsUnread: () => t3SettingsUnread(config),
     listSubscriptions: () => store.listSubscriptions(),
-    canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
+    problem: (id) => tidyingProblem(config, id),
     profileProblem: () => t3ProfileProblem(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
+  const sortIfAgreed = sortOnceAgreed({ config, onboarding, automation }, () => foundWorkstreams.find());
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
@@ -2330,14 +2365,20 @@ export async function createApp(opts?: {
 
   app.patch('/api/automation/settings', async (req, reply) => {
     // Any change to the plan names the T3 profile the page listed it under, and is saved only while
-    // that is still the profile on disk.
-    const { profile, ...patch } = automationSettingsPatch.extend({ profile: z.string().min(1).max(200).optional() }).parse(req.body);
+    // that is still the profile on disk. `sorting` says that the page named what sorting the work sends.
+    const { profile, sorting, ...patch } = automationSettingsPatch
+      .extend({ profile: z.string().min(1).max(200).optional(), sorting: z.literal(true).optional() }).parse(req.body);
     if (touchesPlan(patch) && !profile) {
       return reply.code(400).send({ ok: false, error: 'Reload Settings and pick the plan again: this request did not say which T3 profile its plans came from.' });
     }
     try {
-      const settings = automation.update(patch, { profile });
+      const settings = automation.update(patch, { profile, sorting });
+      if (touchesPlan(patch)) {
+        const plan = automation.planInUse();
+        onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }) });
+      }
       configureAutomationTimer();
+      sortIfAgreed();
       sync.announce();
       return { ok: true, settings };
     } catch (error) {
@@ -2386,7 +2427,7 @@ export async function createApp(opts?: {
       const maintenance = consent && consent.profile === t3ProfileOnDisk(config) ? maintenanceToAutomationPatch(consent.plan) : null;
       if (maintenance) {
         // Recorded under the profile just checked, not one read from disk a moment later.
-        automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile });
+        automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting });
         configureAutomationTimer();
       } else if (!automation.settings.provider) {
         // No pick: ask in Needs You once this device's first pairing try is over, so the card can
@@ -2396,6 +2437,7 @@ export async function createApp(opts?: {
       }
       sync.announce();
     },
+    onSaved: sortIfAgreed,
   });
 
   // Manual sync trigger
@@ -2873,6 +2915,7 @@ export async function createApp(opts?: {
             detail: err instanceof Error ? err.message : String(err),
           });
         }
+        if (isNativeRuntimeReq) noteAnswered(card.threadId, sentAt);
         const res = aboutSent
           ? await postNote(card.threadId, finalMessage, dispatchId, openTry(prior))
           : outcomeOf(await environments.localReply(card.threadId, finalMessage, named ? { ids } : {}));
@@ -2967,10 +3010,8 @@ export async function createApp(opts?: {
                 resolutionNote: card.kind === 'auth_grant' ? 'operator_confirmed' : unquotedMessage.slice(0, 140),
                 resolvedAt: sentAt,
               });
-            } else if (draft?.id && sentAt) {
-              // The agent knows about the draft now, also when a sync closed the card in the meantime or
-              // gave it another draft.
-              store.answerDraft(draft.id, card.id, sentAt);
+            } else {
+              draftAnswered(card, sentAt);
             }
             // Only approve the exact matching draft when explicitly confirmed via slide-to-confirm
             if (body.confirmSent && card.kind === 'outbound_draft' && card.threadId) {
@@ -3238,6 +3279,8 @@ export async function createApp(opts?: {
           resolvedNow = true;
         }
         store.reconcileWorkstreamsFromOpenCards();
+      } else if (composed.allResolved) {
+        draftAnswered(card, sentAt);
       }
       if (source && composed.allResolved) environments.answered(source);
 
@@ -3600,7 +3643,10 @@ export async function createApp(opts?: {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
       resolutionNote,
     });
-    if (isClosed(card.status) !== isClosed(body.status)) store.moveDraftsWithCards([card.id]);
+    if (isClosed(card.status) !== isClosed(body.status)) {
+      store.movedByHand([card.id]);
+      environments.cardsMoved();
+    }
     store.reconcileWorkstreamsFromOpenCards();
 
     if (createdRuleId) {
@@ -3677,12 +3723,13 @@ export async function createApp(opts?: {
         snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
         resolutionNote: body.note ?? `batch_${body.status}_in_inbox`,
       });
-      store.moveDraftsWithCards(updated.previousStates.filter((p) => isClosed(p.status) !== isClosed(body.status)).map((p) => p.id));
+      store.movedByHand(updated.previousStates.filter((p) => isClosed(p.status) !== isClosed(body.status)).map((p) => p.id));
       return updated;
     });
     if (!res) {
       return reply.code(409).send({ error: 'One or more cards changed. Refresh before updating the batch.' });
     }
+    environments.cardsMoved();
 
     if (res.updatedIds.length === 0) {
       return reply.code(404).send({ error: 'No matching cards found' });
@@ -3723,11 +3770,13 @@ export async function createApp(opts?: {
         expectedStatus: e.expectedStatus,
         expectedSnoozedUntil: e.expectedSnoozedUntil,
         expectedResolutionNote: e.expectedResolutionNote,
+        expectedAskMessageId: e.expectedAskMessageId,
       }))
     );
     // Undoing a snooze neither closes nor opens a card, so its draft stays as it is.
     const closedNow = closedCards();
-    store.moveDraftsWithCards(body.entries.map((e) => e.id).filter((id) => closedBefore.has(id) !== closedNow.has(id)));
+    store.movedByHand(body.entries.map((e) => e.id).filter((id) => closedBefore.has(id) !== closedNow.has(id)));
+    environments.cardsMoved();
 
     if (restoredCount === 0 && skippedCount === 0) {
       return reply.code(404).send({ error: 'No matching cards found to restore' });
@@ -3738,8 +3787,10 @@ export async function createApp(opts?: {
         action: 'batch_card_undo',
         targetType: 'card',
         targetId: body.entries[0].id,
-        summary: `Restored ${restoredCount} card${restoredCount === 1 ? '' : 's'} from batch action`,
-        detail: skippedCount > 0 ? `${skippedCount} skipped because card changed since batch` : null,
+        summary: body.entries.length === 1
+          ? `Put "${store.getCardById(body.entries[0].id)?.title.slice(0, 60)}" back in ${CARD_TAB[body.entries[0].status]}`
+          : `Put ${restoredCount} card${restoredCount === 1 ? ' back where it was' : 's back where they were'}`,
+        detail: skippedCount > 0 ? `${skippedCount} had changed since and stayed as ${skippedCount === 1 ? 'it was' : 'they were'}` : null,
       });
     }
 
@@ -3967,11 +4018,32 @@ export async function createApp(opts?: {
     return { ok: true, threadId: res.threadId, threadLink, snapshot };
   });
 
+  type HistoryRefusal = 'excluded' | 'unavailable' | 'failed';
+  /** Both reads in one start of the history reader. Nothing of the thread leaves before the policy is known. */
+  const ifAllowed = async <T>(threadId: string, read: () => Promise<T | null>): Promise<T | HistoryRefusal> => {
+    const [policy, answer] = await Promise.all([checkThreadExclusionStatus(config, threadId), read()]);
+    return policy !== 'allowed' ? policy : answer === null ? 'failed' : answer;
+  };
+  /**
+   * What T3's history on this computer has of a thread. Null when the paired link has to say it: for every other
+   * machine's thread, and for this one's while nothing here reads T3's history. A read is often the first to find that
+   * the reader stopped. The link has the same conversation, and its own check.
+   */
+  const fromHistory = async <T>(threadId: string, read: () => Promise<T | HistoryRefusal>): Promise<T | null> => {
+    if (threadId.startsWith('@') || (localHistoryState(config) === 'unreadable' && environments.localConnected())) return null;
+    if (!isValidThreadId(threadId)) throw new HostError('Invalid thread identifier', 400);
+    const answer = await read();
+    if (answer === 'excluded') throw new HostError('Thread is excluded by policy', 403);
+    if (answer !== 'unavailable' && answer !== 'failed') return answer;
+    if (environments.localConnected()) return null;
+    throw answer === 'failed'
+      // The CLI does not redact credentials. Never use its full text as a timeline fallback.
+      ? new HostError('Failed to load thread messages', 502)
+      : new HostError('Could not verify thread policy right now because T3 history is unavailable. Retry shortly.', 503);
+  };
+
   app.get('/api/threads/:threadId/messages', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
-    if (!isValidThreadId(threadId)) {
-      return reply.code(400).send({ error: 'Invalid thread identifier' });
-    }
     const query = req.query as { limit?: string; before?: string; beforeId?: string } | undefined;
     const rawLimit = Number(query?.limit ?? 20);
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(40, Math.floor(rawLimit))) : 20;
@@ -3981,61 +4053,41 @@ export async function createApp(opts?: {
     // including fractional seconds that Date.toISOString() would discard.
     const beforeIso = !Number.isFinite(beforeMs) ? undefined
       : beforeId === undefined ? new Date(beforeMs).toISOString() : query?.before;
-    const badCursor = beforeId !== undefined &&
-      (!beforeIso || typeof beforeId !== 'string' || !isMessageId(beforeId));
-    const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
+    if (beforeId !== undefined && (!beforeIso || typeof beforeId !== 'string' || !isMessageId(beforeId))) {
+      return reply.code(400).send({ error: 'Invalid thread history cursor' });
+    }
+    // Answers to a thread of this computer are kept under its own ID, whichever way the page names it.
+    const own = '@' + config.t3EnvironmentId + '/';
+    const stored = threadId.startsWith(own) ? threadId.slice(own.length) : threadId;
+    const receipts = store.getRecentDispatchedReplies(null, stored).get(stored) ?? [];
     const which = JSON.stringify([limit, beforeIso, beforeId, receipts]);
-    const conversation = await sync.conversations.get(threadId, which, async (missing) => {
-      // Both reads in one start of the history reader. Nothing of the messages leaves before the policy is known.
-      const [exclusion, timeline] = await Promise.all([
-        checkThreadExclusionStatus(config, threadId),
-        badCursor ? null : getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId),
-      ]);
-      if (exclusion !== 'allowed') return exclusion;
-      if (!timeline) return 'failed';
+    const conversation = await fromHistory(threadId, () => sync.conversations.get(threadId, which, async (missing) => {
+      const timeline = await ifAllowed(threadId, () => getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId));
+      if (typeof timeline === 'string') return timeline;
       const { activeRun, partial, messages } = timeline;
       if (partial) missing();
       const attributed = await attributeTimelinePage(config, threadId, messages, limit, receipts, missing);
       return { messages: await restoreTimelineLinks(config, threadId, attributed, missing), activeRun };
-    });
-    if (conversation === 'unavailable') {
-      return reply.code(503).send({
-        error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
-      });
-    }
-    if (conversation === 'excluded') {
-      return reply.code(403).send({ error: 'Thread is excluded by policy' });
-    }
-    if (badCursor) return reply.code(400).send({ error: 'Invalid thread history cursor' });
-    if (conversation === 'failed') {
-      // The CLI does not redact credentials. Never use its full text as a timeline fallback.
-      return reply.code(502).send({ error: 'Failed to load thread messages' });
-    }
+    }));
     reply.header('Cache-Control', 'private, no-store');
-    return { ok: true, threadId, ...conversation };
+    if (conversation) return { ok: true, threadId, ...conversation };
+    const { messages, ...page } = await environments.conversation(threadId)
+      .page(limit, beforeIso ? { createdAt: beforeIso, id: beforeId ?? '' } : undefined);
+    return { ok: true, threadId, messages: markOperatorMessages(messages, receipts.filter((r) => r.messageId)), ...page };
   });
 
   app.get('/api/threads/:threadId/messages/:messageId', async (req, reply) => {
     const { threadId, messageId } = req.params as { threadId: string; messageId: string };
-    if (!isValidThreadId(threadId) || !isMessageId(messageId)) {
-      return reply.code(400).send({ error: 'Invalid thread or message identifier' });
-    }
-    const singleExclusion = await checkThreadExclusionStatus(config, threadId);
-    if (singleExclusion === 'unavailable') {
-      return reply.code(503).send({
-        error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
-      });
-    }
-    if (singleExclusion === 'excluded') {
-      return reply.code(403).send({ error: 'Thread is excluded by policy' });
-    }
-    const msg = await getThreadSingleMessage(config, threadId, messageId);
-    if (!msg) {
+    if (!isMessageId(messageId)) return reply.code(400).send({ error: 'Invalid message identifier' });
+    const read = await fromHistory(threadId, () => ifAllowed(threadId, () => getThreadSingleMessage(config, threadId, messageId)));
+    const message = read === null
+      ? await environments.conversation(threadId).message(messageId)
+      : read && (await restoreTimelineLinks(config, threadId, [read]))[0];
+    if (!message) {
       return reply.code(404).send({ error: 'Message not found' });
     }
     reply.header('Cache-Control', 'private, no-store');
-    const [message] = await restoreTimelineLinks(config, threadId, [msg]);
-    return { ok: true, threadId, message };
+    return { ok: true, threadId, message: { textHash: textHash(message.text), ...message } };
   });
 
   app.post('/api/threads/:threadId/settle', async (req, reply) => {
@@ -4470,6 +4522,7 @@ export async function createApp(opts?: {
           console.warn('[requests/respond] Kept the broader answer reservation');
         }
       };
+      noteAnswered(threadId, new Date().toISOString());
       const respondRes = await mcpClient.callTool<Record<string, unknown>>(
         't3_pending_request',
         { action: 'respond', threadId, requestId, answers: normalizedAnswers },
@@ -5451,6 +5504,7 @@ export async function createApp(opts?: {
     pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
     lastUploadPruneMs = Date.now();
     sync.syncInBackground('at start');
+    foundWorkstreams.start();
     syncInterval = setInterval(() => {
       if (Date.now() - lastUploadPruneMs >= 3600_000) {
         pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);

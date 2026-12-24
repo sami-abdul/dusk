@@ -1,11 +1,14 @@
-import { act, useState } from 'react';
-import { alertWords, BRAND, PICK_PLAN, type HealthCheck } from '@dusk/shared';
+import { act, useState, type ComponentProps } from 'react';
+import { alertWords, BRAND, PICK_PLAN, type HealthCheck, type MachineConnection } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AlertCard, type AlertCardProps } from '@/components/inbox/AlertCard';
+import { ConnectMachine } from '@/components/inbox/ConnectMachine';
 import * as toasts from '@/components/liquid-glass/glass-toast';
+import { linkedMachine, setupMap } from '@/components/onboarding/__tests__/fixtures';
 import {
-  byAttr, click, findAll, hasAttr, json, mount, press, settle, stubWindow, target, unmountAll, type Mounted, type Props,
+  byAttr, call, click, findAll, hasAttr, json, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted, type Props,
 } from '@/components/onboarding/__tests__/harness';
+import { MACHINES_MOVING_MS, MACHINES_RECHECK_MS } from '@/hooks/use-machines';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
@@ -39,6 +42,13 @@ const pairAgain = () => ({
   metadata: { environment: { environmentId: 'studio', environmentName: 'Studio', signIn: true }, alert: { fix: { text: 'Connect it again', to: 'connections' }, since: null } },
 }) as unknown as InboxCard;
 
+/** The card of a machine that T3 links to and that was left out, as the server files it. */
+const canConnect = (extra: Partial<InboxCard> = {}) => ({
+  ...linear(), id: 'auto-health:connect-machine:env-studio', title: 'Studio can be connected', sender: 'Studio', priority: 'low', basePriority: 'low',
+  summary: 'Your T3 links to it.', body: 'Your T3 links to it.\n\nIf you do not want it here, press Done.',
+  metadata: { checkId: 'connect-machine', alert: { fix: { text: 'Connect', to: 'connect', machine: 'env-studio' }, since: null } }, ...extra,
+}) as unknown as InboxCard;
+
 const snapshotOf = (...cards: InboxCard[]) => ({
   ...Object.fromEntries(['workspaces', 'workstreams', 'projects', 'comms', 'health', 'subscriptions', 'trackers', 'rules', 'recentAudit'].map((list) => [list, []])),
   counts: {}, pushStatus: {}, voiceStatus: {}, syncedAt: '2026-12-16T12:00:05.000Z', cards,
@@ -70,6 +80,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await unmountAll();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -167,7 +178,7 @@ describe('the card that asks for a plan for tidying', () => {
   });
 
   it('is done with the key E, which does nothing on an alert that closes by itself', async () => {
-    vi.spyOn(toasts, 'toast').mockReturnValue('toast');
+    const notice = vi.spyOn(toasts, 'toast').mockReturnValue('toast');
     const onSnapshot = vi.fn();
     const after = snapshotOf(pickPlan({ status: 'done', resolutionNote: 'marked_done_in_inbox' }));
     answers = [json({ ok: true, snapshot: after })];
@@ -177,12 +188,108 @@ describe('the card that asks for a plan for tidying', () => {
     expect(sent).toEqual([{ url: '/api/cards/auto-health:pick-tidying-plan/status', body: {
       status: 'done', note: 'marked_done_in_inbox', expectedStatus: 'open', expectedUpdatedAt: WEDNESDAY, expectedAskMessageId: null } }]);
     expect(onSnapshot).toHaveBeenCalledWith(after);
+    expect(notice).toHaveBeenCalledExactlyOnceWith('Marked done', expect.objectContaining({
+      data: { cardId: 'auto-health:pick-tidying-plan', cardTitle: 'Pick a plan for tidying' },
+      action: expect.objectContaining({ label: 'Undo' }),
+    }));
 
     await unmountAll();
     await show(plan());
     await press(win, 'keydown', { key: 'e', target: target('none') });
     await settle();
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe('the card of a machine that can be connected', () => {
+  const studio = (connection: Partial<MachineConnection> = {}) => reply(setupMap([linkedMachine('Studio', connection)]));
+  /** The part of the card that connects the machine, by itself, so that its button can be pressed. */
+  async function connecting() {
+    const card = await show(canConnect());
+    const part = await mount(() => ConnectMachine(fixOf(card) as unknown as ComponentProps<typeof ConnectMachine>));
+    await settle();
+    return part;
+  }
+  const button = (part: Mounted) => byAttr(part.view(), 'data-alert-fix');
+  const said = (part: Mounted) => /data-connect-result[^>]*>([^<]*)</.exec(part.markup())?.[1];
+
+  it('offers it quietly, with the press that connects it, and may be done with or put off', async () => {
+    for (const onPhone of [false, true]) {
+      phone = onPhone;
+      const html = (await show(canConnect())).markup();
+      expect(words(html)).toMatch(/^Studio\n/);
+      expect(html).toMatch(/<button[^>]*data-alert-fix[^>]*>(?:<[^>]+>)*Connect</);
+      expect(html).toContain('If you do not want it here, press Done.');
+      expect(actionsOn(html)).toEqual(onPhone ? ['done'] : ['done', 'snooze']);
+      expect(html).not.toContain('data-check-again');
+      expect(html).not.toContain('closes by itself');
+    }
+  });
+
+  it('connects it where it stands, and says how that goes', async () => {
+    vi.useFakeTimers();
+    answers = [studio(), studio({ state: 'connecting', fix: null }), studio({ state: 'connected', route: 'tailscale', fix: null })];
+    const part = await connecting();
+    expect([button(part).children, said(part)]).toEqual(['Connect', '']);
+    await click(button(part));
+    expect(button(part)).toMatchObject({ children: 'Connecting…', loading: true });
+    await settle();
+    expect(sent).toEqual([{ url: '/api/environments/setup-map', body: {} },
+      { url: '/api/environments/connect', body: { environmentIds: ['env-studio'] } }]);
+    await call(() => vi.advanceTimersByTimeAsync(MACHINES_MOVING_MS));
+    await settle();
+    expect(said(part)).toBe('Connected.');
+    expect(hasAttr(part.view(), 'data-alert-fix')).toBe(false);
+  });
+
+  it('shows a press at once, also before the server has said how the machine stands', async () => {
+    answers = [new Promise(() => undefined), new Promise(() => undefined)];
+    const part = await connecting();
+    await click(button(part));
+    expect(button(part)).toMatchObject({ children: 'Connecting…', loading: true });
+    expect(sent.at(-1)).toEqual({ url: '/api/environments/connect', body: { environmentIds: ['env-studio'] } });
+  });
+
+  it('says what keeps it away, as long as that is so, with the one button that helps, and what the server said to a press', async () => {
+    vi.useFakeTimers();
+    const away = { state: 'asleep', reason: 'Asleep, offline, or T3 is closed there.' } as const;
+    answers = [studio(away), studio(), studio(away)];
+    const asleep = await connecting();
+    expect([button(asleep).children, said(asleep)]).toEqual(['Try again', away.reason]);
+    for (const now of [['Connect', ''], ['Try again', away.reason]]) {
+      await call(() => vi.advanceTimersByTimeAsync(MACHINES_RECHECK_MS));
+      await settle();
+      expect([button(asleep).children, said(asleep)]).toEqual(now);
+    }
+    await unmountAll();
+
+    // What the server said to a press holds until T3 has listed the machine.
+    const unlisted = 'T3 has not listed its machines yet.';
+    answers = [reply(setupMap([])), reply({ error: unlisted }, 404), reply(setupMap([])), studio()];
+    const early = await connecting();
+    await click(button(early));
+    await settle();
+    for (const now of [unlisted, unlisted, '']) {
+      expect(said(early)).toBe(now);
+      await call(() => vi.advanceTimersByTimeAsync(MACHINES_RECHECK_MS));
+      await settle();
+    }
+
+    answers = [studio({ state: 'refused', fix: 'link', reason: 'Only a link connects it.' })];
+    const html = (await connecting()).markup();
+    expect(html).toMatch(/<a[^>]*href="\?view=settings&amp;tab=connections"[^>]*>(?:<[^>]+>)*Pair with a link/);
+    expect(html).toContain('Only a link connects it.');
+  });
+
+  it('says why it closed, and has nothing left to press', async () => {
+    for (const [resolutionNote, why] of [['machine_connected', 'it is connected now'], ['no_longer_linked', 'T3 no longer links to it'],
+      ['machine_removed', 'its machine was taken out of Connections']]) {
+      const html = (await show(canConnect({ status: 'done', resolutionNote }))).markup();
+      expect(html).toContain(`>Done · ${why}</span>`);
+      expect(html).not.toMatch(/data-action|data-alert-fix|Reopen/);
+    }
+    // One the person was done with can come back.
+    expect((await show(canConnect({ status: 'done', resolutionNote: 'marked_done_in_inbox' }))).markup()).toContain('Reopen');
   });
 });
 

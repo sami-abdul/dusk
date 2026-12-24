@@ -551,22 +551,24 @@ describe('A failed run on another machine', () => {
   }, 20_000);
 
   /**
-   * The other machine with a thread that its list calls running, while the thread's own stream opens with these
-   * runs, the oldest first. Another agent had each of them started, so no person has said anything since.
+   * The other machine with a thread that its list, from a moment before, calls running, while the thread's own stream
+   * opens with these runs, the oldest first. Another agent had each of them started, so no person has said anything since.
    */
-  async function opensWith(...runs: { id: string; status: string; startedAt: string | null }[]) {
+  async function opensWith(...runs: { id: string; status: string; startedAt: string | null; completedAt?: string; queueHeld?: true }[]) {
     const t3 = await anotherMachine();
     const running = listed('import', 'Nightly import', { status: 'running', activeRunId: 'run:import:1', latestRunCompletedAt: null });
     t3.hold(running, runs.map((run, i) => ({ ...said(`sent-${i}`, 'user', 'Run it', i), createdBy: 'agent', runId: run.id })));
+    t3.state.firstMessage = t3.list();
     t3.state.runs.set('import', runs);
     t3.state.sequence = 14;
     return { t3, inbox: await dusk(t3), running };
   }
 
   it('keeps its card when the message that opens the thread\'s stream already says that it failed', async () => {
-    // What waits for its turn, or never had one, is no newer run.
-    const { t3, inbox, running } = await opensWith({ id: 'run:import:1', status: 'failed', startedAt: at(0) },
-      { id: 'run:import:2', status: 'cancelled', startedAt: null }, { id: 'run:import:3', status: 'queued', startedAt: null });
+    // What waits for its turn, or never had one, is no newer run. T3 holds back what waits behind a failed one.
+    const { t3, inbox, running } = await opensWith({ id: 'run:import:1', status: 'failed', startedAt: at(0), completedAt: at(3) },
+      { id: 'run:import:2', status: 'cancelled', startedAt: null, completedAt: at(2) },
+      { id: 'run:import:3', status: 'queued', startedAt: null, queueHeld: true });
     const card = { 'import/failed:run:import:1': 'Run failed' };
     await vi.waitFor(async () => expect(await words(inbox)).toEqual(card), { timeout: 5000 });
     t3.send(t3.updated({ ...running, title: 'Nightly import, row 12' }, 12));
@@ -580,7 +582,8 @@ describe('A failed run on another machine', () => {
 
   it.each([['is running', 'running'], ['has ended', 'completed']])(
     'has no card when the message that opens the thread\'s stream says that a newer run %s, until T3\'s list says otherwise', async (_which, status) => {
-      const { t3, inbox, running } = await opensWith({ id: 'run:import:1', status: 'failed', startedAt: at(0) }, { id: 'run:import:2', status, startedAt: at(2) });
+      const { t3, inbox, running } = await opensWith({ id: 'run:import:1', status: 'failed', startedAt: at(0), completedAt: at(1) },
+        { id: 'run:import:2', status, startedAt: at(2), ...(status === 'completed' && { completedAt: at(3) }) });
       await vi.waitFor(async () => expect((await inbox.feed()).threads.map((t) => t.status)).toEqual([status]), { timeout: 5000 });
       await later();
       expect([await words(inbox), inbox.alerts]).toEqual([{}, []]);
@@ -819,7 +822,7 @@ describe('The first list of a machine', () => {
     const lists: string[][] = [];
     const reads: string[] = [];
     const client = new RpcClient({
-      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, owner: () => 'person',
       onEvent: (event) => {
         if (event.type === 'snapshot') lists.push(event.threads.map((t) => t.id).sort());
         if (event.type === 'projection') reads.push(event.threadId);
@@ -1074,6 +1077,7 @@ describe('A machine whose T3 is newer', () => {
     ['list its addresses in a new shape', { directEndpoints: { relay } }],
     ['list its providers in a new shape', { providers: { claudeAgent: {} } }],
     ['name the machine in a new shape', { environment: 'studio' }],
+    ['do not name the machine', { environment: undefined }],
   ])('keeps its connection, threads and cards when its settings %s', async (_what, settings) => {
     const t3 = await anotherMachine();
     t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
@@ -1087,7 +1091,7 @@ describe('A machine whose T3 is newer', () => {
     t3.send(t3.updated({ ...t3.rows.get('colour')!, title: 'Header colour, lighter', updatedAt: at(5) }));
     await inbox.shows('Header colour, lighter');
     expect([await inbox.cards(), t3.state.sockets]).toEqual([['colour'], 1]);
-    // The stand-in answers the check without naming itself.
+    // The check asks for the same settings.
     expect(await inbox.call('POST', '/environments/studio/test-dispatch')).toMatchObject({ status: 200, body: { canDispatch: true } });
   }, 20_000);
 
@@ -1138,7 +1142,7 @@ describe('Reads of idle threads', () => {
     };
     const events: StreamEvent[] = [];
     const client = new RpcClient({
-      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, owner: () => 'person',
       onEvent: (event) => events.push(event), onChange: () => {}, readAgainMs: [200, 200],
     });
     cleanup.push(() => client.stop());
@@ -1154,7 +1158,7 @@ describe('Reads of idle threads', () => {
     t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
     t3.state.failReads = Infinity;
     const client = new RpcClient({
-      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, owner: () => 'person',
       onEvent: () => {}, onChange: () => {}, readAgainMs: [20, 40],
     });
     cleanup.push(() => client.stop());
@@ -1171,7 +1175,7 @@ describe('Reads of idle threads', () => {
     const t3 = await anotherMachine();
     t3.hold(listed('colour', 'Header colour'), [said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
     const client = new RpcClient({
-      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, accepts: () => true,
+      environmentId: t3.id, target: { origin: t3.origin, kind: 'local' }, session: t3.session, owner: () => 'person',
       onEvent: (event) => { if (event.type === 'projection') throw new Error('database or disk is full'); },
       onChange: () => {}, readAgainMs: [20, 40],
     });

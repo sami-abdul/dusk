@@ -5,6 +5,7 @@ import { alertCard } from '../services/alert-cards.js';
 import type { RuntimeConfig } from '../types.js';
 import {
   connectorName,
+  linkedAccountMark,
   linkedHealthCheck,
   linkedItemFingerprint,
   linkedItemCard,
@@ -19,7 +20,8 @@ import type {
   LinkedCredentialSource,
   LinkedHttp,
   LinkedReader,
-  LinkedSites,
+  LinkedReadFrom,
+  OldLinkedCard,
 } from './types.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
 import { runGhApi } from '../adapters/gh-api.js';
@@ -43,8 +45,10 @@ export interface LinkedFeedResult {
   seenFingerprints: Set<string>;
   /** Connectors whose stale cards may close: read whole this pass, or no longer linked. */
   settledConnectorIds: Set<string>;
-  /** For a settled connector with sites, the start of the item ids of those that were read. */
-  settledScopes: Map<string, string | LinkedSites>;
+  /** Connectors whose stale cards may close once their lists have come like this for a while. */
+  unsureConnectorIds: Set<string>;
+  /** For a connector read whole this pass, the account and the sites. One no longer linked has none. */
+  readFrom: Map<string, LinkedReadFrom>;
   /** Connectors waiting for a new sign-in now. Any other sign-in card from this feed may close. */
   signInConnectorIds: Set<string>;
   /** The generation each connector read, or raised as waiting, was on when this pass took it. */
@@ -54,8 +58,8 @@ export interface LinkedFeedResult {
    * theirs is published this pass, and their cards, sign-in card included, stay as they were.
    */
   changedConnectorIds: Set<string>;
-  /** Fingerprints an earlier version gave items read this pass, by the fingerprint they have now. */
-  legacyFingerprints: Map<string, { fingerprint: string; fingerprints?: string[]; url: string }>;
+  /** Fingerprints earlier versions gave items read this pass, by the fingerprint they have now, and what tells the item's card. */
+  legacyFingerprints: Map<string, OldLinkedCard>;
   /** How the read of each account asked this pass ended. */
   outcomes: Map<string, ReadOutcome>;
 }
@@ -104,9 +108,12 @@ export const fetchLinkedHttp: LinkedHttp = async (req) => {
   } catch {
     body = null;
   }
-  const retry = res.headers.get('retry-after');
-  const retryAfterMs = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : undefined;
-  return { status: res.status, body, retryAfterMs };
+  const wholeNumber = (header: string) => {
+    const value = res.headers.get(header);
+    return value && /^\d+$/.test(value) ? Number(value) : undefined;
+  };
+  const retryAfter = wholeNumber('retry-after');
+  return { status: res.status, body, retryAfterMs: retryAfter && retryAfter * 1000, total: wholeNumber('x-total') };
 };
 
 /** One account's read, stopped when its time is up or the caller no longer wants it. */
@@ -123,9 +130,12 @@ function readAccount(
         signal.throwIfAborted();
         return result;
       },
-      ghApi(path) {
+      async ghApi(path) {
         signal.throwIfAborted();
-        return ctx.ghApi(path, signal);
+        const result = await ctx.ghApi(path, signal);
+        // Stopped in the middle, it answers all the same, as if GitHub had failed.
+        signal.throwIfAborted();
+        return result;
       },
     }),
     outer
@@ -163,13 +173,14 @@ export async function collectLinkedAccounts(
   const health: HealthCheck[] = [];
   const alertCards: NewCard[] = [];
   const settled = new Set<string>();
-  const settledScopes = new Map<string, string | LinkedSites>();
+  const unsure = new Set<string>();
+  const readFrom = new Map<string, LinkedReadFrom>();
   const scanned = new Map<string, string[]>();
   const seen = new Set<string>();
   const generations = new Map<string, number>();
   const changed = new Set<string>();
   const acknowledgements = new Map<string, () => void>();
-  const legacy = new Map<string, { fingerprint: string; fingerprints?: string[]; url: string }>();
+  const legacy = new Map<string, OldLinkedCard>();
   const outcomes = new Map<string, ReadOutcome>();
   const ctx = { http: deps.http ?? fetchLinkedHttp, ghApi: deps.ghApi ?? runGhApi };
 
@@ -226,12 +237,13 @@ export async function collectLinkedAccounts(
     }
     if (res.afterStored) acknowledgements.set(id, res.afterStored);
     const route = deps.route(id);
+    const account = linkedAccountMark(cred);
     // Slack already bounds channels and history. Cutting that page again can hide an ask.
     const items = id === 'slack' ? res.items : res.items.slice(0, MAX_ITEMS_PER_ACCOUNT);
     let count = 0;
     for (const item of items) {
       const workspace = item.comms ? messageWorkspace(config, route) : linkedItemWorkspace(config, route, item);
-      const card = linkedItemCard(item, workspace, nowIso);
+      const card = linkedItemCard(item, workspace, nowIso, account);
       if (item.comms) {
         const team = config.workspaces.find(ws => ws.id === workspace)?.teamMemberNames;
         const row = { ...item.comms, workspace };
@@ -252,24 +264,27 @@ export async function collectLinkedAccounts(
       if (item.comms) continue;
       const fingerprint = linkedItemFingerprint(item);
       seen.add(fingerprint);
-      if (item.url) {
-        const olds = [item.legacyExternalId, ...(item.legacyExternalIds ?? [])]
-          .filter((old): old is string => Boolean(old))
-          .map((old) => linkedItemFingerprint({ ...item, externalId: old }))
-          .filter((old) => old !== fingerprint);
-        if (olds.length) legacy.set(fingerprint, { fingerprint: olds[0], fingerprints: olds, url: item.url });
-      }
+      // Without a link nothing tells two sites apart whose addresses differ only in letter case, so
+      // only the id that named no site is tried.
+      const olds = [item.legacyExternalId, ...(item.url ? item.legacyExternalIds ?? [] : [])]
+        .filter((old): old is string => Boolean(old))
+        .map((old) => linkedItemFingerprint({ ...item, externalId: old }))
+        .filter((old) => old !== fingerprint);
+      if (olds.length) legacy.set(fingerprint, { fingerprints: olds, url: item.url, title: `${item.reason}: ${item.title}` });
     }
+    for (const externalId of res.keepIds ?? []) seen.add(linkedItemFingerprint({ connectorId: id, externalId }));
     count += res.items.filter((item) => !item.comms).length - items.filter((item) => !item.comms).length;
     if (res.scanned) scanned.set(id, res.scanned);
     else if (!res.truncated) {
-      settled.add(id);
-      if (res.scope) settledScopes.set(id, res.scope);
+      (res.unsure ? unsure : settled).add(id);
+      // Only a whole list says that the item of a card the person closed is gone.
+      if (!res.unsure) readFrom.set(id, { scope: res.scope, account });
     }
     const summary = count === 1 ? '1 item needs you.' : `${count} items need you.`;
     health.push({ ...linkedHealthCheck(
       id, res.partial ? 'degraded' : 'ok', res.note ? `${summary} ${res.note}` : summary, nowIso,
-      `${BRAND.name} tries again by itself. If this stays, connect ${connectorName(id)} with a key.`
+      // A sign-in is read another way than a key. An account that has its key needs no other.
+      `${BRAND.name} tries again by itself.${cred.via === 'sign_in' ? ` If this stays, connect ${connectorName(id)} with a key.` : ''}`
     ), lastSuccessAt: nowIso });
   }
 
@@ -287,7 +302,8 @@ export async function collectLinkedAccounts(
   }
 
   return {
-    cards, comms, scanned, health, alertCards, settledConnectorIds: settled, settledScopes, seenFingerprints: seen, signInConnectorIds: signIn,
+    cards, comms, scanned, health, alertCards, settledConnectorIds: settled, unsureConnectorIds: unsure, readFrom,
+    seenFingerprints: seen, signInConnectorIds: signIn,
     generations, changedConnectorIds: changed, legacyFingerprints: legacy, outcomes,
     afterStored() {
       for (const [id, acknowledge] of acknowledgements) if (!changed.has(id)) acknowledge();

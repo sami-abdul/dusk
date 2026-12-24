@@ -46,7 +46,7 @@ A row that leaves SHALL NOT keep its space while it fades, and headings SHALL mo
 - **THEN** the list of that workspace is there at once, with no gap where cards of the other one stood
 
 ### Requirement: A notice names the action, the card and the way back
-After Done, Snooze, Hide, Reopen or a batch of these, a notice SHALL say what happened and to which card or how many cards, and SHALL offer Undo. Undo SHALL put each card back exactly as it was, with its earlier tab, snooze time and closing note, and SHALL open the card. Undo SHALL stay possible with a key after the notice is gone. A card that changed in the meantime SHALL stay as it is, and the notice SHALL say so.
+After Done, Snooze, Hide, Reopen or a batch of these, a notice SHALL say what happened and to which card or how many cards, and SHALL offer Undo. A notice about a card SHALL name it in quotes, so its name does not read as the result: by its headline, or by its thread where the headline is a state such as "Run failed". Undo SHALL put each card back exactly as it was, with its earlier tab, snooze time and closing note. In the Inbox it SHALL open the card, unless the person is selecting cards or has a file waiting to be sent. Undo SHALL stay possible with a key after the notice is gone, one action after the other, the last one first. A card that changed in the meantime SHALL stay as it is, and the notice SHALL say so.
 
 #### Scenario: Undo after Snooze
 - **WHEN** a person snoozes a card and presses Undo in the notice
@@ -55,6 +55,14 @@ After Done, Snooze, Hide, Reopen or a batch of these, a notice SHALL say what ha
 #### Scenario: Undo of Done on a snoozed card
 - **WHEN** a person marks a card in Later done and presses Undo
 - **THEN** the card is back in Later with the same return time
+
+#### Scenario: Newer question after Reopen
+- **WHEN** a person reopens a card, its agent asks something new there, and the person presses Undo
+- **THEN** the card stays in Open with the new question, and the notice says that it has changed since
+
+#### Scenario: Answer to a failed run
+- **WHEN** a person answers a run that failed
+- **THEN** the notice says that the reply was sent and names the thread, and "Run failed" does not stand below it
 
 #### Scenario: Batch
 - **WHEN** a person marks two selected cards done
@@ -72,18 +80,42 @@ When Done, Snooze, Hide, Priority, Reopen or Undo fails, the notice SHALL say th
 
 #### Scenario: No connection
 - **WHEN** a person marks a card done while the browser is offline
-- **THEN** the notice says that the card is still open and that there is no connection, and offers Try again
+- **THEN** the notice says that the card was not marked done and that the device is offline, and offers Try again
+
+#### Scenario: Somebody was faster
+- **WHEN** a person marks a card done that was answered in T3 a moment before
+- **THEN** the notice says that the card has just changed, offers no Try again, and the page shows the card as it is now
 
 ### Requirement: Listed keys work everywhere in the Inbox
-Next and previous card, the tabs, the list filter, Done, Snooze, Priority, Hide, Open in T3, Undo and the list of keys SHALL each have a key, and each SHALL work in every tab where the action makes sense, in Select mode, with a filter on, and right after an answer. A key SHALL be held back only while a person types, or for a moment after a field they were typing in has gone.
+Next and previous card, the tabs, the list filter, Done, Snooze, Priority, Hide, Open in T3, Undo and the list of keys SHALL each have a key, and each SHALL work in every tab where the action makes sense, in Select mode, with a filter on, and right after an answer. A key SHALL be held back only while a person types, or for a moment after a field they were typing in has gone. A key that is held down SHALL act on one card only. An action right after a new priority SHALL wait until that has gone through. A card that comes over the connection to T3 SHALL have the same keys for its actions and its reply as any other card, and the list of keys SHALL leave out what does nothing on the open card.
 
 #### Scenario: After an answer from the keyboard
 - **WHEN** a person sends an answer with Enter and the card leaves
 - **THEN** J, K, E, the digits and ? work without a click or Esc
 
+#### Scenario: Card of a linked machine
+- **WHEN** a person presses P, X, E or R on a card that comes over the connection to T3
+- **THEN** the priorities open, the card is hidden, it is marked done, or the caret stands in its reply
+
+#### Scenario: List of keys on an alert
+- **WHEN** a person presses ? while an alert is open
+- **THEN** the list offers no priority, no Hide, no decisions and no reply
+
 #### Scenario: The field goes while the person types
 - **WHEN** a card leaves while a person is typing in its reply field
 - **THEN** the letters that follow do nothing, and keys work again after a short pause
+
+#### Scenario: A reply right after a menu
+- **WHEN** a person presses P, Esc and R and types at once
+- **THEN** the caret stays in the reply while the menu fades out, and all they type is in it
+
+#### Scenario: Done right after a new priority
+- **WHEN** a person chooses a priority and presses E before the server has answered
+- **THEN** the card has the new priority and is marked done
+
+#### Scenario: Held key
+- **WHEN** a person holds E down
+- **THEN** the open card is marked done, and the next one opens and stays
 
 #### Scenario: Select mode
 - **WHEN** a person presses J, Space and E in Select mode
@@ -96,16 +128,28 @@ A filter without a hit SHALL say so once, with the words that were typed, SHALL 
 - **WHEN** a person types a word that only a snoozed card contains
 - **THEN** the list says that no open card matches, and a button shows the one in Later
 
-### Requirement: Search finds every card
-Search SHALL find open, snoozed and closed cards, SHALL say where each one is, and SHALL open it in its tab. Pressing Enter on any result SHALL visibly do something.
+### Requirement: Search finds the cards of every tab
+Search SHALL find open cards, snoozed cards and the closed cards that the Closed tab lists, SHALL say where each one is, and SHALL open it in its tab. When it finds nothing it SHALL say that older closed cards are not searched. Pressing Enter on any result SHALL visibly do something.
 
 #### Scenario: Snoozed card
 - **WHEN** a person searches for a word in a snoozed card and presses Enter on it
 - **THEN** the Later tab shows with that card open
 
+#### Scenario: Many open cards match
+- **WHEN** a person types a word that thirty open cards and one closed card contain
+- **THEN** the closed card is in the list too
+
+#### Scenario: Thread with an answered card
+- **WHEN** a person presses Enter on a thread whose only card is closed
+- **THEN** the Closed tab shows with that card open
+
+#### Scenario: Thread of a machine that is away
+- **WHEN** a person searches for a thread whose machine cannot be reached
+- **THEN** its line says "Out of date" and not that its agent runs
+
 #### Scenario: Thread without a card
 - **WHEN** a person presses Enter on a thread that has no card
-- **THEN** Dusk opens the thread in T3, or shows it under Workstreams when it has no link
+- **THEN** Dusk opens the thread in T3 and says so, or says that the thread has no link
 
 ### Requirement: A row says what sets its card apart
 A row SHALL show the thread and the machine as two things, a deadline only when the card has one, for a snoozed card when it returns, and for a closed card when and how it was closed. The open card SHALL say the same in full, and SHALL say when its thread has a newer question with a way to go to it.

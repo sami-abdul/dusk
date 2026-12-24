@@ -26,3 +26,4 @@
 
 - [x] 4.1 Leave out the cards of a thread snoozed in T3, and of a T3 turned off in Connections, whichever reader filed them
 - [x] 4.2 Keep the card of an ask that T3 leaves out of a read, and close the card of one whose turn a person undid
+- [x] 4.3 Show what T3's own command opened, what a person took over by writing in it, and T3's own questions in every thread without a parent, and keep the other threads of agents out

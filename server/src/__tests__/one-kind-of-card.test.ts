@@ -657,7 +657,8 @@ describe('A report that says FAILED on a run that ended well', () => {
     const d = await dusk(t3);
     await have(d, TITLE);
     const { id } = (await d.board())[TITLE];
-    t3.hold({ ...row, ...latest(run(2, 'failed', 3)), latestRunStartedAt: null }, messages);
+    t3.state.runs.get('pages')!.push({ ...run(2, 'failed', 3), startedAt: null });
+    t3.hold({ ...row, updatedAt: at(4) }, messages);
     t3.drop();
     await vi.waitFor(() => expect(d.store.getCardById(id)).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' }), { timeout: 5000 });
     expect(d.store.listCards('open')).toMatchObject([{ kind: 'failed_run', askMessageId: null }]);
@@ -713,8 +714,10 @@ describe('A report that says FAILED on a run that ended well', () => {
     const t3 = await anotherMachine();
     const [row, [start, report]] = pages();
     const second = { ...report, runId: 'run:pages:2', createdAt: at(4), updatedAt: at(4) };
-    t3.state.runs.set('pages', [run(1, 'completed', 0), { ...run(2, 'running', 3), completedAt: at(3) }]);
-    t3.hold({ ...row, ...latest(run(1, 'completed', 0)) }, [start, second]);
+    t3.state.runs.set('pages', [run(1, 'completed', 0)]);
+    t3.hold(row, [start, second]);
+    t3.state.firstMessage = t3.list();
+    t3.state.runs.get('pages')!.push({ ...run(2, 'running', 3), completedAt: null });
     const d = await dusk(t3);
     await vi.waitFor(() => expect(t3.state.reads).toContain('pages'), { timeout: 5000 });
     await d.shows(TITLE);
@@ -724,6 +727,7 @@ describe('A report that says FAILED on a run that ended well', () => {
     t3.hold({ ...row, ...latest(run(2, 'failed', 3)) }, [start, second]);
     t3.send(t3.updated(t3.rows.get('pages')!));
     await have(d, TITLE);
+    t3.state.runs.get('pages')!.push(run(3, 'completed', 6));
     t3.hold({ ...row, ...latest(run(3, 'completed', 6)) }, [start, second]);
     t3.send(t3.updated(t3.rows.get('pages')!));
     await vi.waitFor(async () => expect((await d.board())[TITLE]).toMatchObject({ status: 'done', resolutionNote: 'run_recovered' }), { timeout: 5000 });
@@ -1099,7 +1103,7 @@ describe('This computer, while its history reader stops and comes back', () => {
     expect((await d.board()).Open).toMatchObject({ id: card.id, status: 'open' });
   });
 
-  it('closes another machine\'s card that was opened again although its ask is closed, also when the reader just read', async () => {
+  it('keeps another machine\'s card that was opened again although its ask is closed, also when the reader just read', async () => {
     const { t3, history } = await studio(waiting('own', 'Own'));
     const attic = await anotherMachine('attic', 'Attic');
     const ask = waiting('header', 'Website header');
@@ -1115,7 +1119,9 @@ describe('This computer, while its history reader stops and comes back', () => {
     await check(d);
     await press(d, (await d.board())['Website header'], 'open');
     await d.environments.checkLocal();
-    expect((await d.board())['Website header']).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
+    expect((await d.board())['Website header'].status).toBe('open');
+    expect(await d.answer('header', 'The plain one after all.')).toEqual([200, undefined]);
+    expect((await d.board())['Website header']).toMatchObject({ status: 'done', resolutionNote: 'The plain one after all.' });
   });
 
   it('keeps what the reader read of a question that T3 waits on', async () => {

@@ -43,18 +43,20 @@ import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
-import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
+import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
+import { cardOfThread } from '@/lib/card-search';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
-import { openThread } from '@/lib/environments-api';
 import {
   followDusk,
   notifyLiveSnapshot,
@@ -68,7 +70,7 @@ import {
   sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
-import { decisionDigitsClaimed } from '@/lib/key-scope';
+import { decisionDigitsClaimed, isOverlayTarget, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
   isShortcutSuppressedAfterInvoluntaryBlur,
@@ -82,6 +84,7 @@ import {
 import { HealthStrip } from '@/components/health/HealthStrip';
 import { allWorkspacesLabel, areAllContextsHidden } from '@/lib/contexts-api';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
+import { openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
@@ -89,6 +92,7 @@ import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
 import { THEME_KEY } from '@/lib/theme';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
+import { cn } from '@/lib/utils';
 
 // Secondary views and dialogs load after the Inbox, which keeps its own bundle light
 const WorkstreamsView = lazyPart(() =>
@@ -335,6 +339,7 @@ export function App() {
   const [sseDisconnected, setSseDisconnected] = useState(false);
   // On a phone an open card or conversation lies over the top bar and the tab bar
   const [barsCovered, setBarsCovered] = useState(false);
+  const [cardShown, setCardShown] = useState(false);
   // Whether Dusk answers at all. When it does again, everything is loaded anew.
   const away = useAway();
   useRememberDusk(snapshot?.hostName, snapshot?.serverBootId);
@@ -462,15 +467,22 @@ export function App() {
     });
   }, []);
 
-  // Clear any pending overlays and toasts whenever authentication lock activates.
-  useEffect(() => {
-    if (!authRequired) return;
+  const closeWindows = useCallback(() => {
     setPaletteOpen(false);
     setActivityOpen(false);
     setShortcutsOpen(false);
     setNewWorkstreamOpen(false);
+  }, []);
+  // The back gesture, and the browser's back button, close what is open, then go to the inbox, and leave only from there.
+  useBackLayer(BACK.window, paletteOpen || activityOpen || shortcutsOpen || newWorkstreamOpen, closeWindows);
+  useBackLayer(BACK.view, view !== 'inbox' && !authRequired, () => setView('inbox'));
+
+  // Clear any pending overlays and toasts whenever authentication lock activates.
+  useEffect(() => {
+    if (!authRequired) return;
+    closeWindows();
     toast.dismiss();
-  }, [authRequired]);
+  }, [authRequired, closeWindows]);
 
   // Fetch dynamic T3 provider + model + effort catalog and refresh on SSE updates, sync, or picker open.
   const catalogReqSeqRef = useRef(0);
@@ -683,7 +695,7 @@ export function App() {
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
   }, []);
 
-  // Global shortcuts: Cmd+K palette, ? shortcuts guide, and 1-5 view switching outside inputs
+  // Global shortcuts outside inputs: Cmd+K palette, ? shortcuts guide, Z undo, and 1-5 view switching
   useEffect(() => {
     ensureShortcutGuardInstalled();
     const onKey = (e: KeyboardEvent) => {
@@ -697,7 +709,9 @@ export function App() {
         setPaletteOpen((v) => !v);
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // Undo works with and without the modifier it has in other apps.
+      const undo = e.key.toLowerCase() === 'z' && !e.altKey && !e.shiftKey;
+      if (!undo && (e.metaKey || e.ctrlKey || e.altKey)) return;
       if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       const target = e.target as HTMLElement | null;
       const inEditable = Boolean(
@@ -713,8 +727,12 @@ export function App() {
         return;
       }
       if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || modalDialogOpen()) return;
+      if (isOverlayTarget(target) || target?.closest('[role="slider"]')) return;
+      if (undo) {
+        if (e.repeat || takeBackLast(view === 'inbox')) e.preventDefault();
+        return;
+      }
       if ((view === 'inbox' && inboxBusy) || (view === 'comms' && commsBusy)) return;
-      if (target?.closest('[role="dialog"], [role="slider"]')) return;
       // On a card with several open decisions the digits pick a decision, not a view.
       if (view === 'inbox' && decisionDigitsClaimed()) return;
       if (e.key === '1') {
@@ -779,13 +797,32 @@ export function App() {
     [snapshot, workspaceFilter]
   );
 
+  const openFromNotice = useCallback((cardId: string) => {
+    // A press in a notice leaves the focus where it was, for example in the reply of the card that goes
+    // now. The keys would then wait for the rest of a sentence that nobody is writing.
+    const field = document.activeElement;
+    if (isTypingTarget(field)) (field as HTMLElement).blur();
+    handleJumpToCard(cardId);
+  }, [handleJumpToCard]);
+
+  // Undo opens the card it brings back, but never at the cost of a selection, a file that waits to be
+  // sent or another screen. The notice names the card, and a press on the name opens it from anywhere.
+  useEffect(() => openCardsWith((cardId) => {
+    if (view === 'inbox' && !inboxBusy) openFromNotice(cardId);
+  }), [view, inboxBusy, openFromNotice]);
+
   const handleJumpToThread = useCallback(
     (ws: Workstream) => {
-      const card = snapshot?.cards.find(c => c.status === 'open' && c.threadId === ws.threadId);
+      const card = cardOfThread(snapshot?.cards ?? [], ws.threadId);
       if (card) return handleJumpToCard(card.id);
-      const url = safeT3Link(openThread(ws.threadLink, ws));
-      if (url) window.open(url, '_blank', 'noopener,noreferrer');
-      else toast.error('No link available for this thread');
+      const { link, place } = openThread(ws.threadLink, snapshot?.t3);
+      if (!link) {
+        const why = place ? `It is in ${place}.` : 'It has no link to T3, and none of the cards listed here is from it.';
+        return void toast.error('This thread cannot be opened from here', { description: why });
+      }
+      if (link.target) window.open(link.href, link.target, 'noopener,noreferrer');
+      else window.location.assign(link.href);
+      toast('Opening in T3', { description: `“${ws.title}”` });
     },
     [snapshot, handleJumpToCard]
   );
@@ -854,6 +891,9 @@ export function App() {
   // edges and gap with each notice.
   const windowHeight = useSyncExternalStore(onResize, () => window.innerHeight);
   const noticesThatFit = Math.floor((windowHeight - sidebarFootHeight - 54) / (noticeHeight + 34));
+  const noticesAtOnce = phone ? 3 : Math.min(3, Math.max(1, noticesThatFit));
+  useEffect(() => noticesWithRoom(noticesAtOnce), [noticesAtOnce]);
+  const touch = useFinger();
   const NAV_ITEMS: {
     id: ViewId;
     label: string;
@@ -861,7 +901,7 @@ export function App() {
     icon: typeof Inbox;
     badge?: keyof typeof railBadges;
   }[] = [
-    { id: 'inbox', label: 'Needs you', shortLabel: 'Inbox', icon: Inbox, badge: 'inbox' },
+    { id: 'inbox', label: 'Needs you', shortLabel: 'Needs you', icon: Inbox, badge: 'inbox' },
     { id: 'workstreams', label: 'Workstreams', shortLabel: 'Streams', icon: Activity },
     { id: 'comms', label: 'Comms', shortLabel: 'Comms', icon: MessageSquare, badge: 'comms' },
     { id: 'health', label: 'Health', shortLabel: 'Health', icon: Server, badge: 'health' },
@@ -885,15 +925,16 @@ export function App() {
         onClick={() => setView(item.id)}
       />
     ));
+  const reconnecting = sseDisconnected && !away && !authRequired;
   const brand = (
     <span className="flex min-w-0 items-center gap-2">
       <span className="flex size-6 shrink-0 items-center justify-center">
         <DuskLogo />
       </span>
-      <span className="truncate text-[14px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
+      <span className={cn('truncate text-[14px] leading-none text-[var(--ink)]', reconnecting && 'max-sm:hidden')} style={{ fontVariationSettings: '"wght" 620' }}>
         {BRAND.name}
       </span>
-      {sseDisconnected && !away && !authRequired && (
+      {reconnecting && (
         <span
           data-reconnecting
           className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--u-high-soft)] px-2 py-0.5 text-[10.5px] text-[var(--u-high-ink)]"
@@ -925,7 +966,7 @@ export function App() {
           {dark ? <Sun /> : <Moon />}
         </Button>
       </Tooltip>
-      {!authRequired && (
+      {!authRequired && !touch && (
         <Tooltip content="Keyboard shortcuts" shortcut="?">
           <Button type="button" size="icon-compact" variant="ghost" aria-label="Keyboard shortcuts" onClick={() => setShortcutsOpen(true)}>
             <Keyboard />
@@ -936,7 +977,7 @@ export function App() {
   );
 
   return (
-    <FluidProvider>
+    <T3State.Provider value={snapshot?.t3}><FluidProvider>
       <div data-shell className="ha-shell h-dvh flex-col overflow-hidden text-[var(--ink)] md:flex-row">
         {/* Notices leave the work in view. On a computer they stand in the sidebar, right above its
             foot and as wide as its rows. On a phone they stand over the title bar, or under the head
@@ -951,9 +992,10 @@ export function App() {
             // own rule for a popover would hold them at the top. The sidebar is as wide with a larger
             // font, so they are too.
             className={phone ? undefined : 'top-auto! start-[10px]! w-[216px]!'}
-            maxVisible={phone ? undefined : Math.min(3, Math.max(1, noticesThatFit))}
+            maxVisible={noticesAtOnce}
             frontRef={notice}
-            onJumpToCard={handleJumpToCard}
+            onJumpToCard={openFromNotice}
+            openCardId={view === 'inbox' && cardShown ? selectedCardId : null}
           />
         )}
 
@@ -961,11 +1003,11 @@ export function App() {
           ref={appLayoutRef}
           data-app-layout
           inert={anyOverlayOpen || undefined}
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex-row"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:flex-row"
         >
         {isDesktop ? (
           /* Fog sidebar: brand, search, the four destinations, the workspace, utilities */
-          <aside aria-label="Sidebar" data-sidebar inert={barsCovered || undefined} className="flex w-[236px] shrink-0 flex-col px-2.5 pt-3 pb-2.5">
+          <aside aria-label="Sidebar" data-sidebar inert={barsCovered || undefined} className="flex w-[236px] shrink-0 flex-col px-2.5 pt-[max(12px,var(--edge-top,env(safe-area-inset-top)))] pb-[max(10px,env(safe-area-inset-bottom))]">
             <div className="flex h-8 shrink-0 items-center px-1.5">{brand}</div>
 
             {!authRequired && (
@@ -978,7 +1020,7 @@ export function App() {
                 >
                   <Search className="size-3.5 shrink-0" aria-hidden />
                   <span className="flex-1 text-left">Search</span>
-                  <KeyCaps keys="⌘K" />
+                  {!touch && <KeyCaps keys="⌘K" />}
                 </button>
 
                 {/* With enough room only the workspaces scroll. In a low window all of these rows do, so a
@@ -1051,7 +1093,7 @@ export function App() {
             <div ref={sidebarFoot} className="mt-auto pt-3">
               {!authRequired && (
                 <div className="px-0.5 pb-2.5 empty:hidden">
-                  <PhoneReminder show={onboarding.showPill} onDismiss={onboarding.dismissPill} />
+                  <PhoneReminder show={onboarding.showPill && !phone} onDismiss={onboarding.dismissPill} />
                 </div>
               )}
               <div className="flex items-center justify-between gap-1 px-0.5">{utilities}</div>
@@ -1059,8 +1101,8 @@ export function App() {
           </aside>
         ) : (
           /* Phone: a slim top bar, the workspace switch under it, the tab bar at the foot */
-          <header data-topbar inert={barsCovered || undefined} className="shrink-0 px-2.5 pt-2 pb-1.5">
-            <div className="flex h-8 items-center justify-between gap-2 px-1">
+          <header data-topbar inert={barsCovered || undefined} className="shrink-0 px-2.5 pt-[max(8px,var(--edge-top,env(safe-area-inset-top)))] pb-1.5">
+            <div className="flex min-h-8 items-center justify-between gap-2 px-1">
               {brand}
               <span className="flex shrink-0 items-center gap-0.5">
                 {!authRequired && (
@@ -1075,7 +1117,7 @@ export function App() {
               <div className="scrollbar-hide -mx-2.5 mt-1.5 overflow-x-auto px-2.5">
                 <GlassTabs
                   aria-label="Workspace filter"
-                  size="sm"
+                  size={touch ? 'lg' : 'sm'}
                   value={workspaceFilter}
                   onValueChange={setWorkspaceFilter}
                   options={workspaceTabs}
@@ -1086,7 +1128,7 @@ export function App() {
         )}
 
         {/* The inset workspace: one rounded card the views live in */}
-        <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${isDesktop ? 'py-2 pr-2' : 'px-2'}`}>
+        <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${isDesktop ? 'pt-[max(8px,var(--edge-top,env(safe-area-inset-top)))] pr-2 pb-[max(8px,env(safe-area-inset-bottom))]' : cn('px-2', authRequired && 'pb-[env(safe-area-inset-bottom)]')}`}>
           <main className="ha-workspace" data-workspace-surface>
             <HealthStrip
               snapshot={snapshot}
@@ -1167,6 +1209,7 @@ export function App() {
                   onOpenComms={handleJumpToComms}
                   onOpenConnectors={openConnectors}
                   onCover={setBarsCovered}
+                  onCardShown={setCardShown}
                 />
               </ChunkErrorBoundary>
             ) : view === 'workstreams' ? (
@@ -1175,7 +1218,14 @@ export function App() {
                   <WorkstreamsView
                     workspaceFilter={workspaceFilter}
                     contexts={snapshot.contextVisibility?.contexts}
-                    onOpenConnectors={() => openConnectors(null)}
+                    nowMs={clockMs}
+                    offline={away !== null}
+                    onOpenCard={handleJumpToCard}
+                    onOpenConnectors={openConnectors}
+                    onOpenPlan={openTidyingPlan}
+                    onOpenSettings={() => openSettingsAt('general')}
+                    onWorkspaceFilter={setWorkspaceFilter}
+                    onCover={setBarsCovered}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1392,7 +1442,12 @@ export function App() {
                     ) : null
                   }
                 >
-                  <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+                  <ShortcutsModal
+                    open={shortcutsOpen}
+                    card={view === 'inbox' ? snapshot.cards.find(({ id }) => id === selectedCardId) : null}
+                    trackers={snapshot.trackers}
+                    onClose={() => setShortcutsOpen(false)}
+                  />
                 </Suspense>
               </ChunkErrorBoundary>
             )}
@@ -1405,6 +1460,7 @@ export function App() {
                 <Suspense fallback={<div className="onb onb-overlay" aria-hidden="true" />}>
                   <OnboardingFlow
                     mode={onboarding.mode}
+                    fromSettings={onboarding.fromSettings}
                     state={onboarding.state}
                     dark={dark}
                     onToggleTheme={toggleTheme}
@@ -1417,7 +1473,7 @@ export function App() {
         )}
       </div>
       <AwayStrip hasState={Boolean(snapshot) && !authRequired} />
-    </FluidProvider>
+    </FluidProvider></T3State.Provider>
   );
 }
 export default App;

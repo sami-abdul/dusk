@@ -1,4 +1,4 @@
-import { cameInPart, isLimit, wasNotRead } from '@dusk/shared/alerts';
+import { isLimit, wasNotRead } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { isTrackerAuthError } from '@dusk/shared/sorting';
 import type { HealthCheck } from '@dusk/shared/types';
@@ -11,6 +11,7 @@ import {
 } from '../collectors/trackers.js';
 import { classifyWorkspace } from '../config.js';
 import { CLOSED_WHY, SignInsClosedError } from '../connectors/closed.js';
+import { CUT_SHORT_WORDS } from '../connectors/sign-in/words.js';
 import type { Store } from '../db.js';
 import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
@@ -61,6 +62,8 @@ function tick(prior: Clock | undefined, account: string | null, nowMs: number): 
   return { since: goesOn ? prior.since : nowMs, lastSeen: nowMs, account };
 }
 const lasts = (clock: Clock, nowMs: number, ms = PERSISTENT_MS) => nowMs - clock.since >= ms;
+/** An account as a clock knows it. */
+const clockAccount = (generation: number | undefined) => (generation === undefined ? null : String(generation));
 
 /** What the person changed at one tracker item, as the tracker accepted it. */
 interface ItemChange {
@@ -376,10 +379,9 @@ export class AccountReads {
     }
     if (!current()) return;
     // A tracker that refused a linked account's key waits for a new sign-in, as the other linked
-    // accounts do, so the dead key is not sent again on every read. One project that refuses says
-    // nothing about the key.
+    // accounts do, so the dead key is not sent again on every read.
     let refused = false;
-    if (res.error && !cameInPart(res.error) && /\bHTTP 40[13]\b/.test(res.error) && linkedKey) {
+    if (res.error && /\bHTTP 40[13]\b/.test(res.error) && linkedKey) {
       try {
         refused = provider?.reportRefused(id, access?.generation) ?? false;
       } catch {
@@ -407,7 +409,8 @@ export class AccountReads {
     }
     const health = rows.find((row) => row.id === (isTracker(id) ? `connector:${id}` : linkedCheckId(id)));
     const res = found.tracker?.res;
-    const outcome: ReadOutcome = res ? { read: !res.error, words: res.error ? res.why : res.note } : found.linked?.outcomes.get(id) ?? { read: false };
+    const outcome: ReadOutcome = res ? { read: !res.error, words: res.error ? res.why : leftOut(res) }
+      : found.linked?.outcomes.get(id) ?? { read: false };
     if (outcome.read && found.generation !== undefined && found.tracker?.linkedKey !== false) {
       this.deps.provider()?.reportRead(id, found.generation);
     }
@@ -437,7 +440,7 @@ export class AccountReads {
           if (row.state === 'broken') alerts.push(alertCard(this.deps.config, row));
         }
         // It answered, if only in part, or it was disconnected and there is nothing left to repair.
-        if (!row || !tracker.res.error || cameInPart(tracker.res.error)) this.closeAlert(`auto-health:connector:${id}`);
+        if (!row || !tracker.res.error) this.closeAlert(`auto-health:connector:${id}`);
       }
     } else if (isTracker(id)) {
       this.trackerItemsAre(id, 'kept', getTodayPkt(), nowIso);
@@ -459,7 +462,7 @@ export class AccountReads {
     // Without its key or sign-in nothing is known about the account, so its row stays as it is.
     store.putHealthChecks([...(linked || failed ? [linkedCheckId(id)] : []), ...(tracker ? [`connector:${id}`] : [])], rows);
     this.fileCollectionRow(nowIso);
-    if (linked && !tracker) this.fileLinkedItems(id, linked);
+    if (linked && !tracker) this.fileLinkedItems(id, linked, clocks[id], generation, nowIso);
     this.fileAlerts(id, rows, alerts, linked ? waiting : null);
     if (Object.keys(clocks[id]).length === 0) delete clocks[id];
     const text = JSON.stringify(clocks);
@@ -492,17 +495,34 @@ export class AccountReads {
   }
 
   /** An account's cards and conversations, and the end of those its service no longer lists. */
-  private fileLinkedItems(id: string, linked: LinkedFeedResult): void {
+  private fileLinkedItems(
+    id: string, linked: LinkedFeedResult, clocks: Clocks[string], generation: number | undefined, nowIso: string
+  ): void {
     const { store } = this.deps;
     // What is stored may still be in a workspace the account went to before. It moves before what this
     // read brought is stored, so a message that was settled there is found and stays settled.
     this.reroute(id);
     // Cards an earlier version kept under ids without the site become these items' cards first.
     store.adoptLegacyLinkedCards(linked.legacyFingerprints);
+    const waiting = store.listWaitingLinkedComms(id);
+    const scanned = linked.scanned?.get(id);
+    // As with a tracker's rows, a list that nobody can settle holds the cards missing from it for a
+    // while, or the card of something that is done would stay for good.
+    let settled = linked.settledConnectorIds;
+    if (settled.has(id)) delete clocks.incomplete;
+    else if (linked.unsureConnectorIds.has(id)) {
+      const nowMs = Date.parse(nowIso);
+      clocks.incomplete = tick(clocks.incomplete, clockAccount(generation), nowMs);
+      if (lasts(clocks.incomplete, nowMs)) settled = new Set([id]);
+    }
+    // A list that comes in parts cannot say what waits beyond this one, and nothing of an earlier
+    // connection is asked for again. So what it did not reach is missing, as after a disconnect.
+    else if (scanned && waiting.some((item) => item.linkedReply?.generation !== generation)) settled = new Set([id]);
+    // Before the rows of its messages are settled, which closes a card as one that was answered.
+    store.resolveStaleLinkedItems(linked.seenFingerprints, settled, linked.readFrom);
     const comms = linked.comms ?? [];
     const listed = new Set(comms.map((item) => item.id));
-    const scanned = linked.scanned?.get(id);
-    for (const item of store.listWaitingLinkedComms(id)) {
+    for (const item of waiting) {
       if (listed.has(item.id)) continue;
       if (!linked.settledConnectorIds.has(id) && !scanned?.includes(item.conversationKey ?? '') && !scanned?.includes(item.id)) continue;
       const card = store.getCardByFingerprint(item.id);
@@ -515,7 +535,6 @@ export class AccountReads {
     // An archived message, or a reply sent during this read, stays closed on the next one.
     this.fileCards(linked.cards.filter((card) => typeof card.metadata.commsId !== 'string' ||
       store.getCommsById(card.metadata.commsId)?.state === 'needs_reply'));
-    store.resolveStaleLinkedItems(linked.seenFingerprints, linked.settledConnectorIds, linked.settledScopes);
   }
 
   /**
@@ -550,7 +569,9 @@ export class AccountReads {
         const nowMs = Date.parse(nowIso);
         clocks.incomplete = tick(clocks.incomplete, account, nowMs);
         if (!lasts(clocks.incomplete, nowMs)) {
-          for (const row of stored) if (row.account === account && !read.has(row.id)) keep.add(row.id);
+          for (const row of stored) {
+            if (row.account === account && !read.has(row.id) && !res.settled?.has(row.id)) keep.add(row.id);
+          }
         }
       }
       const storedIds = new Set(stored.map((row) => row.id));
@@ -589,17 +610,14 @@ export class AccountReads {
           lacks.unshift(kept > 0 ? `some it sent incomplete keep their last good rows until ${connectorName(source)} sends them whole`
             : 'some it sent incomplete were left out');
         }
-        return row('degraded', `${connectorName(source)} read partial: ${res.items.length} ${items} synced, and ${lacks.join(', and ')}`);
+        const why = res.unread ? ` (${res.unread})` : '';
+        return row('degraded', `${connectorName(source)} read partial: ${res.items.length} ${items} synced, and ${lacks.join(', and ')}${why}`);
       }
       return row('ok', `${res.items.length} ${items} synced`);
     }
     if (/not configured/i.test(res.error)) {
       this.doesNotFail(source, clocks, false);
       return null;
-    }
-    if (cameInPart(res.error)) {
-      this.doesNotFail(source, clocks, true);
-      return row('degraded', res.error);
     }
     const lasting = this.failsForLong(source, clocks, res.error, generation, nowIso);
     return row(isTrackerAuthError(res.error) || lasting ? 'broken' : 'degraded', res.error);
@@ -611,7 +629,7 @@ export class AccountReads {
     // When not one of several accounts gets an answer, this computer has no network, and no account is at fault.
     const offline = this.reached.size > 1 && ![...this.reached.values()].includes(true);
     const nowMs = Date.parse(nowIso);
-    const goOn = (prior: Clock | undefined) => tick(offline ? undefined : prior, generation === undefined ? null : String(generation), nowMs);
+    const goOn = (prior: Clock | undefined) => tick(offline ? undefined : prior, clockAccount(generation), nowMs);
     clocks.failing = goOn(clocks.failing);
     // The time a limit took says nothing about a fault that follows it.
     if (isLimit(error)) delete clocks.fault;
@@ -667,6 +685,10 @@ export class AccountReads {
   }
 }
 
+/** What a tracker's read had to leave out, for the tool's own row. */
+const leftOut = ({ note, cutShort }: TrackerReadResult): string | undefined =>
+  [note, cutShort && CUT_SHORT_WORDS].filter(Boolean).join(' ') || undefined;
+
 /** The same account, as if it had not answered: an answer the store refused says nothing. */
 function unstorable(id: string, found: Found): Found {
   const reason = 'sent something that could not be stored';
@@ -676,8 +698,8 @@ function unstorable(id: string, found: Found): Found {
     ...found,
     linked: found.linked && {
       ...found.linked,
-      cards: [], comms: [], scanned: undefined, alertCards: [], settledConnectorIds: new Set(), seenFingerprints: new Set(),
-      signInConnectorIds: new Set(), legacyFingerprints: new Map(), outcomes: new Map(), afterStored: undefined,
+      cards: [], comms: [], scanned: undefined, alertCards: [], settledConnectorIds: new Set(), unsureConnectorIds: new Set(),
+      seenFingerprints: new Set(), signInConnectorIds: new Set(), legacyFingerprints: new Map(), outcomes: new Map(), afterStored: undefined,
       health: [unreadHealthCheck(id, reason, new Date().toISOString())],
     },
   };

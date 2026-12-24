@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BRAND } from '../../../packages/shared/src/brand.ts';
 import { PUSH_HOST, openAlert, subscription } from './alerts.mjs';
+import { PIECES } from './fetch.mjs';
 import { T3Client } from './t3.mjs';
 
 const exec = promisify(execFile);
@@ -131,12 +132,21 @@ export function programs(setting = process.env.T3_RIG_PROGRAM) {
  */
 export const KEPT = path.join(STATE, 'programs');
 
-function keep({ version, file }) {
+export function keep({ version, file }) {
   const own = path.join(KEPT, version, 't3');
   fs.mkdirSync(path.dirname(own), { recursive: true });
   const [from, copy] = [fs.statSync(file), fs.statSync(own, { throwIfNoEntry: false })];
   // By time too: a program a person built again can have the size it had.
-  if (file !== own && !(copy?.size === from.size && copy.mtimeMs >= from.mtimeMs)) {
+  const anew = file !== own && !(copy?.size === from.size && copy.mtimeMs >= from.mtimeMs);
+  const [page, copied] = [file, own].map((one) => path.join(path.dirname(one), 'client'));
+  if (fs.existsSync(page) && (anew || !fs.existsSync(copied))) {
+    const half = `${copied}.${process.pid}`;
+    fs.cpSync(page, half, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
+    // Another rig may run on the page of before. Then it has that folder, which stays until no rig is on this version.
+    if (fs.existsSync(copied)) fs.renameSync(copied, `${copied}.before-${Date.now()}`);
+    fs.renameSync(half, copied);
+  }
+  if (anew) {
     const half = `${own}.${process.pid}`;
     fs.copyFileSync(file, half, fs.constants.COPYFILE_FICLONE);
     fs.renameSync(half, own);
@@ -145,12 +155,14 @@ function keep({ version, file }) {
   return { version, file: own };
 }
 
-/** Deletes the copies that no rig has and none was started with for a week. */
+/** Deletes the copies that no rig has and none was started with for a week, and at once the pages of an earlier build. */
 function forgetPrograms() {
   const used = new Set(Rig.names().flatMap((name) => Object.values(new Rig(name).info.t3 ?? {}).map((one) => one.version)));
   for (const { version } of programs(KEPT)) {
+    if (used.has(version)) continue;
     const dir = path.join(KEPT, version);
-    if (!used.has(version) && Date.now() - fs.statSync(dir).mtimeMs > 7 * 24 * 3_600_000) fs.rmSync(dir, { recursive: true, force: true });
+    const old = Date.now() - fs.statSync(dir).mtimeMs > 7 * 24 * 3_600_000 ? [''] : fs.readdirSync(dir).filter((name) => name.startsWith('client.before-'));
+    for (const name of old) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
   }
 }
 
@@ -386,7 +398,7 @@ export class Rig {
     const home = this.home(machine);
     const { version } = this.info.t3[machine];
     const versions = path.join(home, '.t3', 'runtime', 'versions', version);
-    for (const dir of [versions, path.join(home, '.t3', 'userdata'), path.join(home, '.local', 'bin'), path.join(home, 'dusk', 'data'), this.agentDir(machine)]) {
+    for (const dir of [path.join(versions, 'client'), path.join(home, '.t3', 'userdata'), path.join(home, '.local', 'bin'), path.join(home, 'dusk', 'data'), this.agentDir(machine)]) {
       fs.mkdirSync(dir, { recursive: true });
     }
     const link = path.join(versions, 'node_modules');
@@ -461,9 +473,11 @@ export class Rig {
     ]);
     // The alerts Dusk sends end on its own machine.
     if (machine === 'laptop') hosts.push(`${PUSH_HOST}:127.0.0.1`);
+    // T3's program, and the files of its own page where it looks for them. A program that came alone has no page.
+    const pieces = PIECES.map((piece) => path.join(path.dirname(t3[machine].file), piece)).filter((piece) => fs.existsSync(piece));
     const mounts = [
       `${this.home(machine)}:${HOME}`,
-      `${t3[machine].file}:${HOME}/.t3/runtime/versions/${t3[machine].version}/t3:ro`,
+      ...pieces.map((piece) => `${piece}:${HOME}/.t3/runtime/versions/${t3[machine].version}/${path.basename(piece)}:ro`),
       `${path.join(HERE, 'machine')}:/rig:ro`,
       `${path.join(this.dir, 'tls', machine)}:/rig-tls:ro`,
       `${this.agentDir(machine)}:/rig-agent`,
@@ -859,29 +873,40 @@ export class Rig {
   }
 
   /**
-   * Starts a thread with a first message and lets the agent play `steps`. A person's thread is made
-   * the way T3's own page makes one, and with `text: null` nobody has written in it yet. An agent's
-   * comes from T3's command, as T3 takes every thread made through its page's interface for a person's.
+   * Starts a thread with a first message and lets the agent play `steps`. `by` says who opens it. The
+   * `user` does it the way T3's own page does, and with `text: null` nobody has written in it yet. The
+   * `command` is T3's own, `t3 thread start`. An `agent` works in a thread of a person, which is made
+   * for this, and opens the new one with the tool that T3 gives to every agent.
    */
   async thread(machine, { title, project = 'Website', text = `${title}, please.`, steps, by = 'user', plan, approvals = false, wait = true }) {
+    if (!['user', 'command', 'agent'].includes(by)) throw new RigError('Say who opens the thread: user, command or agent.');
     // T3's command has no option for it, and T3 allows every command in the threads it starts.
-    if (approvals && by !== 'user') throw new RigError('A thread an agent started never asks for approval in T3. Leave out --by agent or --approve.');
+    if (approvals && by === 'command') throw new RigError("A thread that T3's command started never asks for approval in T3. Leave out --by command or --approve.");
     const client = await this.client(machine);
     const projectId = await this.project(machine, project);
     const [instanceId, model] = plan ? [await this.plan(machine, plan), 'gpt-5.6'] : ['agent', 'default'];
-    if (by !== 'user') {
-      if (steps) this.script(machine, null, steps, text);
-      const started = JSON.parse(await this.t3(machine, ['thread', 'start', projectId, text, '--title', title, '--provider', instanceId, '--model', model, '--json']));
-      if (wait) await this.settled(machine, started.threadId);
-      return started.threadId;
+    const modes = { modelSelection: { instanceId, model }, runtimeMode: approvals ? 'approval-required' : 'full-access' };
+    let threadId = randomUUID();
+    if (by === 'user') {
+      await client.command({
+        type: 'thread.create', threadId, projectId, title, createdBy: 'user', creationSource: 'web', ...modes,
+        interactionMode: 'default', branch: null, worktreePath: null,
+      });
+      if (text !== null) await this.message(machine, threadId, text, { steps, wait });
+      return threadId;
     }
-    const threadId = randomUUID();
-    await client.command({
-      type: 'thread.create', threadId, projectId, title, createdBy: 'user', creationSource: 'web',
-      modelSelection: { instanceId, model }, runtimeMode: approvals ? 'approval-required' : 'full-access',
-      interactionMode: 'default', branch: null, worktreePath: null,
-    });
-    if (text !== null) await this.message(machine, threadId, text, { steps, wait });
+    if (by === 'command') {
+      if (steps) this.script(machine, null, steps, text);
+      ({ threadId } = JSON.parse(await this.t3(machine, ['thread', 'start', projectId, text, '--title', title, '--provider', instanceId, '--model', model, '--json'])));
+    } else {
+      const before = new Set((await client.list()).threads.map((one) => one.id));
+      await this.thread(machine, { title: 'Give this to another agent', project, steps: [
+        { tool: 't3_thread_launch', input: { title, message: text, ...modes }, script: steps }, { say: 'Another agent works on it now.' },
+      ] });
+      threadId = (await client.list()).threads.find((one) => one.title === title && !before.has(one.id))?.id;
+      if (!threadId) throw new RigError(`The agent on ${label(machine)} could not open a thread with T3's tool.`);
+    }
+    if (wait) await this.settled(machine, threadId);
     return threadId;
   }
 
