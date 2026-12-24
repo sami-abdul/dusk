@@ -10,8 +10,8 @@ import type { RuntimeConfig } from '../types.js';
 import { t3Id } from './t3-id-shapes.js';
 
 /*
- * Before an answer goes out, Dusk looks for the question in T3's history. It reads the newest 120 messages
- * first, and goes back to a question that more of them followed.
+ * Before an answer goes out, Dusk looks for the question in T3's history. It reads the newest 120 messages. For a
+ * question that more of them followed it reads what lies further back, and then the newest ones once more.
  */
 
 const ASK = 'Two themes fit.\n\nNEEDS YOU\nNeeds operator: Which theme for Copper?\nDefault: Use blue.';
@@ -36,11 +36,14 @@ let config: RuntimeConfig;
 let second: number;
 
 const at = (seconds: number) => new Date(Date.UTC(2026, 11, 20, 0, 0, seconds)).toISOString();
-function say(name: string, role: 'user' | 'assistant', text: string, { runId = null as string | null } = {}) {
+function say(name: string, role: 'user' | 'assistant', text: string, { runId = null as string | null, createdBy = role === 'user' ? 'user' : 'agent' } = {}) {
   second += 1;
   t3.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)')
-    .run(id(name), 'thread-1', role, at(second), JSON.stringify({ text, createdBy: role === 'user' ? 'user' : 'agent', runId }));
+    .run(id(name), 'thread-1', role, at(second), JSON.stringify({ text, createdBy, runId }));
 }
+const DONE = 'All set.\n\nDONE\nNeeds operator: none\nDefault: none';
+const run = (name: string, status: string, payload = {}) =>
+  t3.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_runs VALUES (?, 'thread-1', ?, NULL, ?)`).run(id(name), status, JSON.stringify(payload));
 /** The agent goes on with what does not need the answer, woken each time by another one. */
 let page = 0;
 const goesOn = (messages: number) => {
@@ -91,9 +94,9 @@ describe('An answer to an older question', () => {
     }],
     ['the run of the answer was rolled back', 'open', () => {
       say('answer', 'user', ANSWER, { runId: id('run') });
-      t3.prepare(`INSERT INTO orchestration_v2_projection_runs VALUES (?, 'thread-1', 'rolled_back', NULL, '{}')`).run(id('run'));
+      run('run', 'rolled_back');
     }],
-    ['its agent is done', 'closed', () => say('done', 'assistant', 'All set.\n\nDONE\nNeeds operator: none\nDefault: none')],
+    ['its agent is done', 'closed', () => say('done', 'assistant', DONE)],
   ])('counts for the same as one to a new question when %s', async (_what, status, happens) => {
     say('ask', 'assistant', ASK);
     goesOn(FIRST / 2);
@@ -103,25 +106,71 @@ describe('An answer to an older question', () => {
     expect((await look()).status).toBe(status);
   });
 
-  it.each<[string, string, string, () => void]>([
-    ['a person answers in T3', 'unavailable', 'closed', () => say('answer', 'user', ANSWER)],
-    ['its agent is done', 'unavailable', 'closed', () => say('done', 'assistant', 'All set.\n\nDONE\nNeeds operator: none\nDefault: none')],
-    ['a person closes the thread', 'unavailable', 'closed', settles],
-    ['its agent goes on', 'open', 'open', () => goesOn(3)],
-  ])('is not sent on old knowledge when %s while Dusk looks', async (_what, now, next, happens) => {
-    say('ask', 'assistant', ASK);
-    goesOn(FIRST + 20);
+  /** This happens at the last moment before Dusk looks at the thread and its newest messages once more. */
+  function meanwhile(happens: () => void) {
     const reader = vi.mocked(history.runReader);
     const read = reader.getMockImplementation()!;
     let looks = 0;
+    reader.mockImplementation((...asked) => {
+      if (asked[1].at(-1)!.includes('FROM orchestration_v2_projection_threads') && (looks += 1) === 2) happens();
+      return read(...asked);
+    });
+  }
+  const rewrite = (name: string, text: string) =>
+    t3.prepare(`UPDATE orchestration_v2_projection_messages SET payload_json = json_set(payload_json, '$.text', ?) WHERE message_id = ?`).run(text, id(name));
+
+  it.each<[string, string, () => void]>([
+    ['a person answers in T3', 'closed', () => say('answer', 'user', ANSWER)],
+    ['its agent is done', 'closed', () => say('done', 'assistant', DONE)],
+    ['its agent ends the message that it was writing', 'closed', () => rewrite(`page-${page}`, DONE)],
+    ['its agent takes the question back', 'closed', () => say('back', 'assistant', 'The previous question is cancelled. Ignore my previous question.')],
+    ['a person goes back to before the question', 'closed', () => run('ask-run', 'rolled_back')],
+    ['a person closes the thread', 'closed', settles],
+    ['its agent goes on', 'open', () => goesOn(3)],
+    ['a helper reports to its agent', 'open', () => say('report', 'user', 'The pages are read.', { createdBy: 'agent' })],
+    ['more comes than Dusk reads at once', 'unavailable', () => goesOn(FIRST + 1)],
+  ])('is judged by the last word when %s while Dusk looks', async (_what, status, happens) => {
+    run('ask-run', 'completed');
+    say('ask', 'assistant', ASK, { runId: id('ask-run') });
+    goesOn(FIRST + 20);
+    meanwhile(happens);
+    expect((await look()).status).toBe(status);
+  });
+
+  it('goes out when the answer in T3 is taken back while Dusk looks', async () => {
+    say('ask', 'assistant', ASK);
+    say('answer', 'user', ANSWER);
+    run('run', 'completed', { userMessageId: id('answer') });
+    goesOn(FIRST + 20);
+    say('last', 'assistant', 'I use red now.', { runId: id('run') });
+    expect((await look()).status).toBe('closed');
+    meanwhile(() => run('run', 'rolled_back', { userMessageId: id('answer') }));
+    expect((await look()).status).toBe('open');
+  });
+
+  it('goes out when what a person wrote after it was about the question before it', async () => {
+    say('icon', 'assistant', 'NEEDS YOU\nNeeds operator: Which icon for the shop?\nDefault: Use the leaf.');
+    say('ask', 'assistant', ASK);
+    say('answer', 'user', 'Use the leaf icon for the shop.');
+    goesOn(FIRST / 2);
+    expect((await look()).status).toBe('open');
+    goesOn(FIRST);
+    expect((await look()).status).toBe('open');
+  });
+
+  it('goes out when the reader masks the IDs of what followed it', async () => {
+    const reader = vi.mocked(history.runReader);
+    const read = reader.getMockImplementation()!;
     reader.mockImplementation(async (...asked) => {
       const answer = await read(...asked);
-      // The newest messages are here, and older ones come next.
-      if (asked[1].at(-1)!.includes('ORDER BY m.created_at ASC') && (looks += 1) === 1) happens();
-      return answer;
+      return { ...answer, stdout: answer.stdout.replace(/"[^"]*page-[^"]*"(?=,"role")/g, '"[masked:high-entropy]"') };
     });
-    expect((await look()).status).toBe(now);
-    expect((await look()).status).toBe(next);
+    say('ask', 'assistant', ASK);
+    goesOn(FIRST + 20);
+    expect((await look()).status).toBe('open');
+    say('answer', 'user', ANSWER);
+    goesOn(FIRST + 20);
+    expect((await look()).status).toBe('closed');
   });
 
   it('still goes out when Dusk answered another question and its agent is done with that one', async () => {
@@ -131,12 +180,32 @@ describe('An answer to an older question', () => {
     });
     second = 200;
     say('ask', 'assistant', ASK);
-    t3.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)')
-      .run(id('icon'), 'thread-1', 'user', at(second += 1), JSON.stringify({ text: words, createdBy: 'agent' }));
-    say('done', 'assistant', 'The leaf is in.\n\nDONE\nNeeds operator: none\nDefault: none');
     goesOn(FIRST + 20);
-    expect((await look(id('ask'), [sent(200)])).status).toBe('open');
+    const answeredAt = second;
+    say('icon', 'user', words, { createdBy: 'agent' });
+    say('done', 'assistant', DONE);
+    // Both are among the newest messages, and then further back.
+    expect((await look(id('ask'), [sent(answeredAt)])).status).toBe('open');
+    goesOn(FIRST + 20);
+    expect((await look(id('ask'), [sent(answeredAt)])).status).toBe('open');
     // The same words went out earlier too, before the messages that Dusk looks at.
-    expect((await look(id('ask'), [sent(0), sent(200)])).status).toBe('open');
+    expect((await look(id('ask'), [sent(0), sent(answeredAt)])).status).toBe('open');
+  });
+
+  it('is held back, to be tried again, when any of the reads for it fails', async () => {
+    say('ask', 'assistant', ASK);
+    goesOn(FIRST);
+    const reader = vi.mocked(history.runReader);
+    const read = reader.getMockImplementation()!;
+    let [reads, fails] = [0, 0];
+    reader.mockImplementation(async (...asked) =>
+      ((reads += 1) === fails ? { code: 2, stdout: '', stderr: 'database is locked', failure: null } : read(...asked)));
+    expect((await look()).status).toBe('open');
+    const all = reads;
+    expect(all).toBeGreaterThan(6);
+    for (fails = 1; fails <= all; fails++) {
+      reads = 0;
+      expect((await look()).status, `read ${fails} of ${all}`).toBe('unavailable');
+    }
   });
 });

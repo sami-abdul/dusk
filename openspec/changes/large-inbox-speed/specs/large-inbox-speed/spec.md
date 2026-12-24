@@ -130,8 +130,12 @@ An answer to an open question SHALL go out also when its agent wrote up to 3,000
 - **THEN** the answer reaches the agent
 
 #### Scenario: Somebody else is faster
-- **WHEN** a person answers an older question in T3, or closes its thread there, while Dusk still looks for the question
+- **WHEN** a person answers an older question in T3 or closes its thread there, or the agent ends its work or takes the question back, while Dusk still looks for the question
 - **THEN** no answer goes out from Dusk, and the person is told that nothing was sent
+
+#### Scenario: The agent goes on meanwhile
+- **WHEN** the agent writes more, or one of its helpers reports, while Dusk still looks for an older question
+- **THEN** the answer goes out
 
 ### Requirement: Limits On What Is Kept
 Rows, logs, media and backups that Dusk writes SHALL have a limit by age or number and SHALL be cleaned without a person asking. Open cards, unsent drafts, settings and what tells Dusk's own messages apart SHALL NOT be cleaned.
