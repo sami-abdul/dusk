@@ -6,6 +6,7 @@ import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
 import { needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
 import { isMessageCard } from '@dusk/shared/card-requests';
+import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
@@ -25,8 +26,9 @@ import { hasMultipleDecisionAsksInPlay } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { AnswerInComms } from '@/components/inbox/AnswerInComms';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
-import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { ApprovalRequestBanner, parseT3Approval } from '@/components/inbox/ApprovalRequestBanner';
 import { AnswerInT3, asksInT3, questionOf, T3Question } from '@/components/inbox/T3Question';
+import { T3SignIn } from '@/components/inbox/T3SignIn';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
@@ -271,10 +273,8 @@ export function CardDetail({
   /** What T3 itself asks is no message of the agent. While it waits the agent does not work, and it takes no message. */
   const inT3 = asksInT3(asked);
   const waits = open && inT3;
-  const runtimeRequest = useMemo(
-    () => (asked.metadata.environment ? null : parseT3RuntimeRequest(asked.metadata)),
-    [asked.metadata]
-  );
+  const signIn = signInOf(asked);
+  const approval = useMemo(() => (asked.metadata.environment ? null : parseT3Approval(asked.metadata)), [asked.metadata]);
   const snapshotActiveRun = useMemo(() => {
     if (!card.threadId) return null;
     return (
@@ -1147,7 +1147,9 @@ export function CardDetail({
                   <DraftEditor value={draftText} original={originalDraft} onChange={setDraftText} label="Editable outbound draft" />
                 </div>
               ) : message.variant === 'ask' && question && (open || question.told?.length) ? (
-                <T3Question card={request?.ask ?? card} question={question} online={online} onSnapshot={onSnapshot} />
+                <T3Question card={asked} question={question} online={online} onSnapshot={onSnapshot} />
+              ) : message.variant === 'ask' && signIn && (open || signIn.words) ? (
+                <T3SignIn card={asked} signIn={signIn} online={online} />
               ) : undefined
             }
             renderFooter={(message) => {
@@ -1164,10 +1166,10 @@ export function CardDetail({
                   </p>
                 );
               }
-              if (isAsk && runtimeRequest) {
+              if (isAsk && approval) {
                 blocks.push(
                   <div key="runtime-req" className="mt-3">
-                    <SecretRequestBanner request={runtimeRequest} threadLink={card.threadLink} />
+                    <ApprovalRequestBanner request={approval} threadLink={card.threadLink} />
                   </div>
                 );
               }
@@ -1466,11 +1468,11 @@ export function CardDetail({
             </div>
           )}
           {phone ? !waits && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
-          {waits && !question && !runtimeRequest ? (
-            <AnswerInT3 why={source ? null : 'This question cannot be shown here.'} threadLink={card.threadLink} />
+          {waits && !question && !approval ? (
+            <AnswerInT3 why={source || signIn ? null : 'This question cannot be shown here.'} threadLink={card.threadLink} />
           ) : elsewhere ? open && !inT3 && <AnswerElsewhere source={elsewhere} />
           : isMessageCard(card) ? <AnswerInComms card={card} typed={reply.note} onForget={() => reply.setNote('')} onOpenComms={onOpenComms} />
-          : (!waits || runtimeRequest) && <div data-composer-dock className="shrink-0">
+          : (!waits || approval) && <div data-composer-dock className="shrink-0">
             <PromptComposer
               ref={composerRef}
               card={asked}

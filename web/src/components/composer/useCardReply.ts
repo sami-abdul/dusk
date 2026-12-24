@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
+import { askedWords, REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
 import {
   decisionContextCard,
   hasMultipleDecisionAsksInPlay,
@@ -288,7 +288,7 @@ export function useCardReply({
         selections.length > 0 ? decisionContextCard(card, decision.rows, selections) : card,
         previewReply(decision.rows, selections, { note: words, lane, attachments }),
         includeAskContext || (Boolean(card.threadId) && hasMultipleDecisionAsksInPlay(decision.rows, selections)),
-        [...siblingAskSummaries, ...(card.items ?? []).filter((_, index) => index !== first).map(({ ask }) => ask)]
+        [...siblingAskSummaries, ...(card.items ?? []).filter((_, index) => index !== first).map(askedWords)]
       );
     },
     [card, decision.rows, lane, includeAskContext, siblingAskSummaries]

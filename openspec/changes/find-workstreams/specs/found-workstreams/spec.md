@@ -150,14 +150,14 @@ Dusk SHALL keep the list, and SHALL show it right after a start, before any mach
 - **THEN** the workstream is called "Porto trip" and has the ID it had
 
 ### Requirement: How A Workstream Stands
-Each workstream SHALL say in one sentence how it stands, name one next step, and name by first name the people it waits on, from its tasks, its pull requests and the open asks of its threads, without a model. It SHALL need the person when an ask of its threads is open, a review waits for them, or a task of theirs is due or late. The next step SHALL be an ask first, then what waits for the person, then a pull request of theirs, then a task of theirs, one that they have begun before any other, and none of the backlog. It SHALL be in plain words, a link by its label, and SHALL be cut only after that. Two people with the same first name SHALL be named in full. The order within a group SHALL be the ones that need the person first, then the ones that moved last.
+Each workstream SHALL say in one sentence how it stands, name one next step, and while it is waiting name by first name the people who hold it up, from its tasks, its pull requests and the open asks of its threads, without a model. It SHALL need the person when an ask of its threads is open, a review waits for them, or a task of theirs is due or late, unless that task is in progress and waits for nothing but somebody else's review. The next step SHALL be an ask first, then what waits for the person, then a pull request of theirs, then a task of theirs, one that they have begun before any other, and none of the backlog. It SHALL be in plain words, a link by its label, and SHALL be cut only after that. Two people with the same first name SHALL be named in full. The order within a group SHALL be the ones that need the person first, then the ones that moved last.
 
 #### Scenario: Something waits for the person
 - **WHEN** one thread of a workstream asks a question and one of its pull requests waits for the person's review
 - **THEN** it says "One question and one review wait for you." and its next step is the question
 
 #### Scenario: It waits on others
-- **WHEN** a pull request waits for a review by the login `tlindqvist`, and a tracker names Theo Lindqvist
+- **WHEN** the only pull request waits for a review by the login `tlindqvist`, and a tracker names Theo Lindqvist
 - **THEN** the workstream waits on "Theo"
 
 ### Requirement: When Dusk Looks

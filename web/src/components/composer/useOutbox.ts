@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { askTextHash } from '@dusk/shared';
+import { askTextHash, offeredWords } from '@dusk/shared';
 import {
   parseStoredDraft,
   questionsOf,
@@ -124,8 +124,10 @@ export function withAnswersOnTheirWay(card: InboxCard, messages: readonly Outgoi
   const items: Record<number, StoredAnswer> = readAnswered(card);
   for (const { request } of going.filter((message) => message.ask === ask)) {
     if (request.to !== 'decide') continue;
-    for (const { index, choice, overrideText = '' } of request.options.decisions) {
-      items[index] = { choice, text: overrideText, answeredAt: '', onItsWay: true };
+    for (const one of request.options.decisions) {
+      const read = one.reading === card.askReading?.id ? card.items[one.index] : undefined;
+      const text = (read && offeredWords(read, one)) ?? one.overrideText ?? '';
+      items[one.index] = { choice: one.choice, text, answeredAt: '', onItsWay: true };
     }
   }
   const askMessageId = card.askMessageId ?? null;

@@ -231,7 +231,7 @@ function QueueRow({
                 Send failed
               </ToneBadge>
             )}
-              {agent && <ToneBadge tone={agent.tone} data-queue-agent={card.request!.state}>{agent.words}</ToneBadge>}
+            {agent && <ToneBadge tone={agent.tone} data-queue-agent={card.request!.state}>{agent.words}</ToneBadge>}
             {urgentPill && <ToneBadge tone="urgent">Urgent</ToneBadge>}
             {back && (
               <ToneBadge data-queue-back tone="neutral" numeric icon={<Clock className="size-2.5" strokeWidth={2} aria-hidden />}>

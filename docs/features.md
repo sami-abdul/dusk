@@ -10,6 +10,8 @@ Open a card and you see the whole question with the conversation it comes from. 
 
 Some agents ask with a form of T3. The card then has that form, with the agent's choices and what it says about each, and one press sends all answers. It closes once T3 is done with the question and says how that ended.
 
+An agent can also ask you to sign in somewhere, or for a key or a password. The card says what for and why, with a button that names the page it opens, the code for that page, and what T3 wants to have typed. You type it in T3. The alert on your phone names what it is for and never the link or the code, and Dusk stores neither.
+
 Every other card has a field for a reply. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
 
 Some cards come from a tool and not from an agent, such as tasks that are due or a review you were asked for. Type there what you want done, such as "close the first one and move the rest to Friday". Dusk then starts an agent with your words and with what the card shows. Above the field you see on which computer and in which project it starts, and below it with which plan and model, and you can change each of them. The plan is the one you picked for tidying, or T3's own where that one cannot start a thread. The agent may do what T3 lets every new thread there do, and no more. For Linear, Plane or GitHub it uses the tools it has in T3, and says so when it has none.
