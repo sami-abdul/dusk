@@ -2,7 +2,7 @@ import { BRAND } from '@dusk/shared/brand';
 import type { WorkstreamsFinding } from '../../types.js';
 import { foundKey } from './groups.js';
 import type { KeptWorkstream } from './kept.js';
-import { dismissedOf, listOf, looking, rowsOf, type FoundList, type Listed, type Sight } from './look.js';
+import { dismissedOf, listOf, looking, rowsOf, type Before, type FoundList, type Listed, type Sight } from './look.js';
 import { Memory } from './seen.js';
 import { looseOf } from './shown.js';
 import { inTurns } from './slices.js';
@@ -131,7 +131,7 @@ export class Finder {
   /** Takes what the person changed about their workstreams and groups: makes the list of the last look again with it, and writes it down. */
   change(kept: readonly KeptWorkstream[]): void {
     const { sight, list } = this.now;
-    if (sight) this.take(sight, listOf(sight, { kept, groups: this.deps.saved.groups(), rows: this.now.rows, away: list!.away, asked: false }), false);
+    if (sight) this.take(sight, this.listFor(sight, { kept, away: list!.away, asked: false }), false);
     else this.now = { ...this.now, kept, rows: rowsOf(kept), dismissed: dismissedOf(kept) };
     this.write(true);
   }
@@ -204,7 +204,7 @@ export class Finder {
   }
 
   private async look(): Promise<void> {
-    const { source, saved } = this.deps;
+    const { source } = this.deps;
     const asked = this.isAsked;
     this.isAsked = this.isBehind = false;
     const isFirst = this.finding.foundAt === null;
@@ -217,7 +217,7 @@ export class Finder {
       const away = source.away();
       const sight = await inTurns(looking(this.memory.complete({ ...source.facts(), hidden: this.hidden() }, away)));
       if (this.isStopped) return;
-      this.take(sight, listOf(sight, { kept: this.now.kept, groups: saved.groups(), rows: this.now.rows, away, asked: asked || isFirst }), asked);
+      this.take(sight, this.listFor(sight, { kept: this.now.kept, away, asked: asked || isFirst }), asked);
       if (!this.isAsked && !this.isBehind) {
         this.finding = { state: 'done', by: 'rules', plan: null, reason: null, note: null, foundAt: asked || isFirst ? new Date().toISOString() : this.finding.foundAt };
       }
@@ -231,6 +231,11 @@ export class Finder {
     this.lookedAt = Date.now();
     this.nextAt = this.lookedAt + Math.max(PAUSE_MS, PAUSE_TIMES * (performance.now() - began));
     this.deps.changed();
+  }
+
+  /** The list of a look, with all that the person said by now over it. */
+  private listFor(sight: Sight, more: Pick<Before, 'kept' | 'away' | 'asked'>): FoundList {
+    return listOf(sight, { ...more, groups: this.deps.saved.groups(), rows: this.now.rows });
   }
 
   /** Has the tools read again and waits for machines that are about to send, but not for ever. */

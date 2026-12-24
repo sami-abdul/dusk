@@ -459,6 +459,22 @@ describe('repositories', () => {
   });
 });
 
+describe('a thread that names nothing', () => {
+  const groupOf = (...more: ReturnType<typeof thread>[]) => sortByRules(facts({
+    machines: [machine('Studio', [project('a', 'ledger', 'contoso/ledger'), project('b', 'site', 'contoso/site'), project('c', 'shop', 'contoso/shop')], [
+      thread('a', 'Northwind: Billing'), thread('a', 'Northwind: Staff portal'), thread('a', 'Why is this slow?', { id: 'slow', made: 1 }), thread('b', 'Contoso: Website'), thread('c', 'Contoso: Shop'), ...more,
+    ])],
+  })).groups.find(({ threads }) => threads.includes('Studio:slow'))?.name;
+
+  it('is with the work of its repository, whoever owns that', () => {
+    expect(groupOf()).toBe('Northwind');
+  });
+
+  it('is with the owner when the work there is of several groups', () => {
+    expect(groupOf(thread('a', 'Contoso: Newsletter'))).toBe('Contoso');
+  });
+});
+
 describe('trackers', () => {
   it('are enough without a T3', () => {
     const given = facts({ board: [

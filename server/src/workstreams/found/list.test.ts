@@ -704,6 +704,29 @@ describe('when it looks', () => {
     expect(facts).toHaveBeenCalledTimes(2);
   });
 
+  it('looks again a while after the person wrote what belongs where, and once for several texts', async () => {
+    const from = source(busy());
+    const facts = vi.fn(from.facts);
+    const told: string[] = [];
+    const found = start({ ...from, facts }, { announce: ({ state }) => told.push(state) });
+    found.start();
+    await pass(1_100);
+    const write = (name: string, context: string) => found.change(called(found, name).id, { context });
+    write('Billing', 'Invoices.');
+    await pass(3_000);
+    write('Shop', 'All of the shop.');
+    await pass(4_500);
+    expect([facts.mock.calls.length, found.answer().finding.state]).toEqual([1, 'done']);
+    told.length = 0;
+    await pass(1_000);
+    expect([facts.mock.calls.length, told[0], told.at(-1), found.answer().finding.state]).toEqual([2, 'reading', 'done', 'done']);
+    // The same text once more says nothing new, and neither does a name.
+    write('Shop', 'All of the shop.');
+    found.change(called(found, 'Shop').id, { name: 'Web shop' });
+    await pass(10_000);
+    expect(facts).toHaveBeenCalledTimes(2);
+  });
+
   it('never looks by itself while there is no machine and no tool, and says what the first look does', async () => {
     let isThere = false;
     const told: string[] = [];

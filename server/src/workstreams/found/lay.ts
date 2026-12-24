@@ -90,11 +90,13 @@ class Overlaying {
   lay(): Overlay {
     const { work, given: { sorted: { workstreams: rows }, kept, groupOf } } = this;
     const wrong = kept.filter((one) => one.given?.dismissed?.why === 'wrong').map((one) => ({ one, ...this.madeOf(one) }));
-    const apart = rows.flatMap((row) => {
+    const apart: Overlay['apart'] = [];
+    const left = rows.flatMap((row) => {
       const again = wrong.find((one) => this.isAgain(row, one));
-      return again ? [{ row, of: again.one }] : [];
+      if (!again) return [row];
+      apart.push({ row, of: again.one });
+      return this.besides(row, again.things);
     });
-    const left = rows.filter((row) => !apart.some((one) => one.row === row));
     const matched = match(work, left, kept.filter((one) => !this.isWrong(this.endOf(one))), { groupOf, may: (row, one) => this.may(row, one) });
     // Where the look sees the person at work again, it is no longer out of date.
     for (const [row, one] of matched) for (const ref of row.threads) this.notice(this.endOf(one), work.threads.get(ref)!);
@@ -192,6 +194,15 @@ class Overlaying {
     const [isMost, isCalled] = [sumOf(signs, (key) => things.has(key)) * 2 >= sumOf(signs), names.has(nameKey(row.name))];
     const isNew = row.threads.some((ref) => !things.has(ref) && this.work.threads.get(ref)!.own && laterIn(this.work.threads.get(ref)!, until) > 0);
     return (isMost && (isCalled || same.length > 1 || things.size === 1)) || (isCalled && !isNew);
+  }
+
+  /** What else is in such a row, when it is of another one in the list that this look made one row with it. */
+  private besides(row: SortedWorkstream, gone: ReadonlySet<string>): SortedWorkstream[] {
+    const threads = row.threads.filter((ref) => !gone.has(ref));
+    const places = row.places.filter((place) => !gone.has(placeKey(place)) || !(isTracker(place) || place.main));
+    const had = new Set([...threads.filter((ref) => this.isOpenThread(ref)), ...places.filter((place) => isTracker(place) || place.main).map(placeKey)]);
+    const other = this.given.kept.find((one) => one.shown && !one.given?.dismissed && keysOf(one).some((key) => had.has(key)));
+    return other ? [{ ...row, name: other.name, others: [], threads, places }] : [];
   }
 
   /** Whether a row can be that one. No open thread of the person's leaves the list with a dismissed one that never had it. */

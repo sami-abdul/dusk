@@ -2,7 +2,7 @@ import { WORK_PLACE_KINDS, WORKSTREAM_STANDINGS } from '@dusk/shared/types';
 import type { FoundTask, FoundWorkstream, FoundWorkstreamDetail, WorkPlace } from '../../types.js';
 import { placeKey } from './kept.js';
 import type { FoundList, Listed, ListedWorkstream } from './look.js';
-import type { PlaceShare, Share } from './shares.js';
+import { picks, type PlaceShare, type Share } from './shares.js';
 import { standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
 
 /** What the page shows of the list: how each row stands now, where it lives and what is in it. */
@@ -20,8 +20,12 @@ function asksOf({ one, share }: Listed, asks: readonly OpenAsk[]): OpenAsk[] {
 /** The ID of a place on the page. Two workstreams can each have picked tasks of one project. */
 export const placeIdOf = (share: PlaceShare, { id }: Pick<ListedWorkstream, 'id'>) => (share.part?.by === 'chosen' ? `${placeKey(share)}:${id}` : placeKey(share));
 
+/** Whether these picked tasks are in a part of the project that stands there too. The person can name some of what is there anyway. */
+const isSaid = ({ id, part, tasks }: PlaceShare, { places }: ListedWorkstream, list: FoundList | null) => part?.by === 'chosen'
+  && (tasks ?? []).every((key) => { const task = list?.work.tasks.get(key); return task && places.some((other) => other.id === id && other.part?.by !== 'chosen' && picks(other, task)); });
+
 function placesOf({ one }: Listed, list: FoundList | null, rows: readonly Listed[]): WorkPlace[] {
-  return one.places.flatMap((share): WorkPlace[] => {
+  return one.places.filter((share) => !isSaid(share, one, list)).flatMap((share): WorkPlace[] => {
     const id = placeIdOf(share, one);
     const place = list?.work.places.get(share.id);
     const before = one.shown?.places.find((known) => known.id === id);

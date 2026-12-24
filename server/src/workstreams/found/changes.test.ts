@@ -2,10 +2,9 @@ import Fastify from 'fastify';
 import { workGroupDetailSchema, workstreamsAnswerSchema, workstreamsChangedSchema } from '@dusk/shared/schemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { away, busy, NOW, row, source, thread } from '../../__tests__/made-up-work.js';
-import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
 import type { WorkThread } from '../../t3-host/work-list.js';
-import type { WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFoundEvent } from '../../types.js';
+import type { WorkspaceDefinition, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFoundEvent } from '../../types.js';
 import type { WorkFacts } from './facts.js';
 import { registerFoundWorkstreamsRoutes } from './routes.js';
 import { FoundWorkstreams } from './service.js';
@@ -29,7 +28,7 @@ let told: WorkstreamsFoundEvent[];
 
 function start() {
   found = new FoundWorkstreams({
-    store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], tools: noTools, source: from, announce: (event) => told.push(event),
+    store, config: { workspaces: life.workspaces }, machines: () => [], tools: noTools, source: from, announce: (event) => told.push(event),
   });
   app = Fastify();
   registerFoundWorkstreamsRoutes(app, found);
@@ -245,6 +244,17 @@ describe('a pin', () => {
     const back = await send('POST', `/${id}/restore`);
     expect([first(back), called(back, 'Data cleanup')]).toEqual([first(now), expect.objectContaining({ id, pinned: false, backSince: null })]);
   });
+
+  it('keeps one in the list when its work is over', async () => {
+    const { id } = called(await list(), 'Lisbon trip');
+    await send('PATCH', `/${id}`, { pinned: true });
+    goOn('Lisbon trip', { settled: true });
+    expect(called(await look(), 'Lisbon trip')).toMatchObject({ id, pinned: true, counts: { threads: 0, tasks: 0, pullRequests: 0 } });
+    await restart();
+    expect(ids(await look())).toContain(id);
+    await send('PATCH', `/${id}`, { pinned: false });
+    expect(ids(await look())).not.toContain(id);
+  });
 });
 
 describe('a group', () => {
@@ -303,6 +313,18 @@ describe('a repository or project', () => {
       // The pull request that nobody had is in it now, and the others keep their tasks and their threads.
       expect([called(answer, 'Billing').counts, group(answer, 'Northwind').loose]).toEqual([{ threads: 1, tasks: 2, pullRequests: 2 }, { tasks: 1, pullRequests: 0 }]);
       expect(called(answer, 'Staff portal').counts).toEqual({ threads: 1, tasks: 2, pullRequests: 0 });
+    }
+  });
+
+  it('takes the threads along that name nothing, and leaves those that name the one it was in', async () => {
+    begin('Studio', thread('sw', 'Why is the cart empty?', { id: 'cart' }));
+    const now = await look();
+    const [shop, trip] = ['Shop', 'Lisbon trip'].map((name) => called(now, name).id);
+    expect(found.filing().groupOf('Studio', 'cart')).toMatchObject({ workstreamId: shop });
+    await send('PATCH', at('repository:github.com/contoso/shop-web'), { workstreamId: trip });
+    for (const answer of [await list(), await look()]) {
+      expect([called(answer, 'Shop').counts.threads, called(answer, 'Lisbon trip').counts.threads]).toEqual([1, 2]);
+      expect(['shop', 'cart'].map((id) => found.filing().groupOf('Studio', id)?.workstreamId)).toEqual([shop, trip]);
     }
   });
 
@@ -378,7 +400,7 @@ describe('one that is out of date', () => {
     goOn('Northwind: Billing', { title: 'Northwind: Invoices' });
     await stays(await look());
     await restart();
-    await stays(await look());
+    for (const answer of [await list(), await look()]) await stays(answer);
   });
 
   it('comes back as it was when the person writes in one of its threads, and says since when', async () => {
@@ -399,6 +421,24 @@ describe('one that is out of date', () => {
     // What the person wrote before is no reason to come back a second time.
     const { dismissed } = await send('POST', `/${id}/dismiss`, { why: 'out_of_date' });
     expect((await look()).dismissed).toEqual(dismissed);
+  });
+
+  it('comes back when the person writes in one of its threads on another machine', async () => {
+    const { id } = called(await list(), 'Patient app');
+    await send('POST', `/${id}/dismiss`, { why: 'out_of_date' });
+    await look();
+    goOn('Patient app / iOS', { saidAt: later(), wrote: true });
+    const back = await look();
+    expect([called(back, 'Patient app'), back.dismissed]).toEqual([expect.objectContaining({ id, backSince: expect.any(String) }), []]);
+  });
+
+  it('leaves a thread that it shared with the other one', async () => {
+    const now = await list();
+    const [exports, reports] = ['Exports', 'Reports'].map((name) => called(now, name));
+    await send('POST', `/${exports.id}/dismiss`, { why: 'out_of_date' });
+    const after = await look();
+    expect([called(after, 'Reports').counts, ids(after).includes(exports.id)]).toEqual([reports.counts, false]);
+    expect(found.filing().groupOf('Studio', threadOf('Northwind: Reports & Exports'))).toEqual({ groupId: reports.groupId, workstreamId: reports.id });
   });
 
   it('comes back for a new thread of the person where it lives, and not for one about something else', async () => {
@@ -515,6 +555,98 @@ describe('a context', () => {
     expect(called((await call('PATCH', `/${id}`, { context: text, contextWas: null })).body, 'Billing').context).toBe(text);
     expect(called(await send('PATCH', `/${id}`, { context: 'All about money.', contextWas: text }), 'Billing').context).toBe('All about money.');
     expect(called(await send('PATCH', `/${id}`, { context: '  ', contextWas: 'All about money.' }), 'Billing').context).toBeNull();
+  });
+});
+
+describe('a context that names something word for word', () => {
+  const describeOne = (now: WorkstreamsAnswer, name: string, context: string | null) => {
+    const { id, context: contextWas } = called(now, name);
+    return send('PATCH', `/${id}`, { context, contextWas });
+  };
+
+  it.each([
+    ['a repository', 'Data cleanup', 'Doubled patients.\nThe scripts are in northwind/platform.', { tasks: 1, pullRequests: 2 }, ['Billing', { tasks: 2, pullRequests: 0 }]],
+    ['a project', 'Website relaunch', 'The project "Shop - Returns" is part of it.', { tasks: 3, pullRequests: 1 }, ['Shop', { tasks: 2 }]],
+    ['a task', 'Staff portal', 'NW-32 and NW-37 are for this.', { tasks: 4 }, ['Billing', { tasks: 1 }]],
+  ] as const)('brings in %s, and gives it back with the words', async (_name, name, text, counts, [other, left]) => {
+    const before = await list();
+    const written = await describeOne(before, name, text);
+    for (const answer of [written, await look()]) {
+      expect(called(answer, name)).toMatchObject({ id: called(before, name).id, context: text, counts });
+      expect(called(answer, other).counts).toMatchObject(left);
+      // Threads that name their own work stay in it.
+      expect(answer.workstreams.map((one) => [one.name, one.counts.threads])).toEqual(expect.arrayContaining(before.workstreams.map((one) => [one.name, one.counts.threads])));
+    }
+    expect(known(await describeOne(await list(), name, null))).toEqual(known(before));
+    expect(known(await look())).toEqual(known(before));
+  });
+
+  it('changes nothing when another one names the same, or when it only says what does not belong there', async () => {
+    const before = await list();
+    await describeOne(before, 'Billing', 'All of northwind/platform.');
+    await describeOne(before, 'Staff portal', 'northwind/platform, and NW-33.');
+    await describeOne(before, 'Website relaunch', 'Not the project Shop - Returns.');
+    const after = await look();
+    expect(after.workstreams.map(({ name, places, counts }) => [name, places, counts])).toEqual(before.workstreams.map(({ name, places, counts }) => [name, places, counts]));
+  });
+
+  it('counts less than what the person moved by hand', async () => {
+    const now = await list();
+    await send('PATCH', at(RETURNS), { workstreamId: called(now, 'Website relaunch').id });
+    const written = await describeOne(now, 'Data cleanup', 'The project Shop - Returns.');
+    for (const answer of [written, await look()]) expect([called(answer, 'Website relaunch').counts.tasks, called(answer, 'Data cleanup').counts.tasks]).toEqual([3, 1]);
+  });
+
+  it('counts less than what the settings file names', async () => {
+    const agency = { id: 'agency', label: 'Agency', description: '', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [], isolated: false, githubRepos: ['contoso/shop-api'] } as WorkspaceDefinition;
+    await stop();
+    life = { ...life, workspaces: [...life.workspaces, agency], ownWorkspaces: true };
+    from.now(life);
+    start();
+    const now = await look();
+    const holders = (answer: WorkstreamsAnswer) => answer.workstreams.filter(({ places }) => places.some(({ id }) => id === 'repository:github.com/contoso/shop-api')).map(({ name }) => name);
+    const text = 'All of contoso/shop-api and contoso/shop-web.';
+    const written = await describeOne(now, 'Data cleanup', text);
+    for (const answer of [written, await look()]) {
+      expect(holders(answer)).toEqual(holders(now));
+      expect(placesOf(answer, 'Data cleanup')).toContain('repository:github.com/contoso/shop-web');
+    }
+  });
+
+  it('takes what it names into a group when it is that of a group', async () => {
+    const before = await list();
+    const { id } = group(before, 'Contoso');
+    const written = await send('PATCH', `/groups/${id}`, { context: 'Data cleanup is for them, and so is northwind/platform.', contextWas: null });
+    for (const answer of [written, await look()]) {
+      expect([called(answer, 'Data cleanup').groupId, called(answer, 'Billing').groupId]).toEqual([id, group(before, 'Northwind').id]);
+      // The pull request that no workstream has goes with its repository.
+      expect([group(answer, 'Contoso').loose, group(answer, 'Northwind').loose]).toEqual([{ tasks: 0, pullRequests: 1 }, { tasks: 1, pullRequests: 0 }]);
+    }
+    await send('PATCH', `/groups/${id}`, { context: '', contextWas: group(written, 'Contoso').context });
+    expect(known(await look())).toEqual(known(before));
+  });
+});
+
+describe('a change that cannot be written down', () => {
+  it('is not on the screen either, and no later write keeps it', async () => {
+    const before = await list();
+    const press: Press = ['PATCH', `/${called(before, 'Billing').id}`, { name: 'Money in', newGroup: 'Side projects' }];
+    const isFull = (yes: boolean) =>
+      store.db.exec(yes ? "CREATE TRIGGER no_room BEFORE UPDATE ON work_list BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END" : 'DROP TRIGGER no_room');
+    isFull(true);
+    expect((await call(...press)).status).toBe(500);
+    expect(shown(await list())).toEqual(shown(before));
+    isFull(false);
+    expect(shown(await look())).toEqual(shown(before));
+    await restart();
+    expect(shown(await look())).toEqual(shown(before));
+
+    const { undo, ...changed } = await send(...press);
+    isFull(true);
+    expect((await call('POST', '/undo', { undo })).status).toBe(500);
+    expect(shown(await list())).toEqual(shown(changed));
+    isFull(false);
+    expect(shown(await send('POST', '/undo', { undo }))).toEqual(shown(before));
   });
 });
 

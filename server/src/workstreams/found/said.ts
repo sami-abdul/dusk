@@ -7,7 +7,7 @@ import type { Sight } from './look.js';
 import { mentions, type Mentions } from './mentions.js';
 import { groupNamed } from './named.js';
 import { nameKey } from './names.js';
-import type { Settled } from './question.js';
+import { isChanged, type Settled } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
 import { newGroupId, type StoredGroup } from './store.js';
@@ -171,7 +171,7 @@ export interface Said {
   groupContext: (key: string) => string | null;
   /** The newest first. What is out of date is not in `sorted` any more, and what was wrong is loose there. */
   dismissed: readonly DismissedRow[];
-  /** Puts what is out of date back into a list that was made of `sorted`, for `listOf`, which leaves it out again. */
+  /** Makes of a list that came from `sorted` one for `listOf`: with what is out of date, which that leaves out again, and with the groups as they were found. */
   whole: (made: Sorted) => Sorted;
 }
 
@@ -209,7 +209,9 @@ export function asSaid(sight: Sight, known: Known): Said {
     sorted: { groups: [...used].map((key) => ({ ...byKey.get(key)!, threads: loose.get(key)?.map(([ref]) => ref) ?? [] })), workstreams: [...rows.keys()], homes: homesNow },
     settled(row) {
       const one = rows.get(row);
-      return one?.given && { name: one.given.name !== undefined || isBare(row), group: one.given.group !== undefined || isBare(row), parts: made.has(one) };
+      // One of these that nothing is in yet is only what the person said of it.
+      const all = one && { name: one.given?.name !== undefined || isBare(row), group: one.given?.group !== undefined || isBare(row), parts: made.has(one) };
+      return all && isChanged(all) ? all : undefined;
     },
     context: (row) => rows.get(row)?.given?.context ?? null,
     groupContext: (key) => known.groups.find(({ id }) => keyOf(id) === key)?.context ?? null,
@@ -219,11 +221,13 @@ export function asSaid(sight: Sight, known: Known): Said {
       const its = known.kept.filter((other) => endOf(other) === one).flatMap((other) => [other, ...(other.given?.own ? [other.given.own] : [])]);
       return [{ at: at!, name: one.given!.name ?? one.name, why, group: keyOf(group!), threads: [...new Set(its.flatMap(({ threads }) => threads))], places: joinPlaces(its.flatMap(({ places }) => places)) }];
     }).sort((a, b) => b.at.localeCompare(a.at)).map(({ at: _at, ...one }) => one),
-    whole(list) {
+    whole(made) {
       const out = hidden.map(rowOf);
-      const there = new Set(list.groups.map(({ key }) => key));
-      const missing = [...new Set(out.map(({ group }) => group))].filter((key) => !there.has(key));
-      return { ...list, workstreams: [...list.workstreams, ...out], groups: [...list.groups, ...missing.map((key) => ({ ...byKey.get(key)!, threads: [] }))] };
+      const there = new Set(made.groups.map(({ key }) => key));
+      const missing = [...new Set(out.map(({ group }) => group))].filter((key) => !there.has(key)).map((key) => ({ ...byKey.get(key)!, threads: [] }));
+      const found = new Map(sorted.groups.map(({ key, name }) => [key, name]));
+      const groups = [...made.groups, ...missing].map((group) => (group.name === byKey.get(group.key)?.name ? { ...group, name: found.get(group.key) ?? group.name } : group));
+      return { ...made, workstreams: [...made.workstreams, ...out], groups };
     },
   };
 }
