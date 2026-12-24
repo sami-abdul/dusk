@@ -2222,11 +2222,13 @@ export async function createApp(opts?: {
     refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
     ...opts?.trackerDeps,
   });
-  registerFoundWorkstreamsRoutes(app, new FoundWorkstreams({
+  const foundWorkstreams = new FoundWorkstreams({
     store, config,
     machines: () => environments.threadLists(),
     announce: (event) => pages.send('workstreams_found', event),
-  }));
+    visibilityChanged: () => sync.emitSnapshot(),
+  });
+  registerFoundWorkstreamsRoutes(app, foundWorkstreams);
 
   // Full live snapshot. `?includeHidden=1` returns the rows of hidden contexts too.
   app.get('/api/snapshot', async (req, reply) => {
@@ -2237,7 +2239,7 @@ export async function createApp(opts?: {
     return { ...sync.buildSnapshot({ includeHidden: true }), snapshotSeq: undefined };
   });
 
-  registerContextRoutes(app, { contexts, sync });
+  registerContextRoutes(app, { contexts, sync, changed: () => foundWorkstreams.announce() });
   registerWhatsAppRoutes(app, { whatsapp, sync });
   const comms = {
     store, people: sync.people, summaries: new CommsSummaries(store), linkedWork: new LinkedWork(store, environments.liveThreads), config,

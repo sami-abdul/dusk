@@ -14,7 +14,7 @@ const foundListeners = new Set<() => void>();
 
 /**
  * Calls the listener when the list of found workstreams changed, or how far the finding is. It also calls
- * when the stream is back after a break, since a change may have come in between.
+ * each time the stream opens, since a change that came before that reached nobody.
  */
 export function subscribeWorkstreamsFound(listener: () => void): () => void {
   foundListeners.add(listener);
@@ -160,8 +160,6 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     opts.createEventSource ?? ((targetUrl: string) => new EventSource(targetUrl));
 
   let active = true;
-  /** A stream was open before, so one that opens now is back after a break. */
-  let openedBefore = false;
   let startedAt = 0;
   /** The last sign of the state while it is on its way, with an answer or as the first event. */
   let fillingSince: number | null = null;
@@ -253,8 +251,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       if (!active || es !== source) return;
       fillingSince = Date.now();
       armWatchdog();
-      if (openedBefore) notifyWorkstreamsFound();
-      openedBefore = true;
+      notifyWorkstreamsFound();
     };
 
     source.addEventListener('heartbeat', () => {

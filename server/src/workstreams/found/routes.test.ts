@@ -9,8 +9,10 @@ import type { WorkstreamsFoundEvent } from '../../types.js';
 import { registerFoundWorkstreamsRoutes } from './routes.js';
 import { FoundWorkstreams } from './service.js';
 
-const machine = (label: string, state: MachineThreadList['state']): MachineThreadList =>
-  ({ environmentId: `env-${label.toLowerCase()}`, label, state, threads: [] });
+const machine = (label: string, state: MachineThreadList['state'], threads = 0): MachineThreadList => ({
+  environmentId: `env-${label.toLowerCase()}`, label, state,
+  threads: Array.from({ length: threads }, (_, n) => ({ id: `${label}-${n}`, title: `Thread ${n}` })),
+});
 
 describe('the calls for found workstreams', () => {
   let machines: MachineThreadList[];
@@ -34,7 +36,11 @@ describe('the calls for found workstreams', () => {
     app.inject({ method, url: `/api/workstreams${url}`, payload });
 
   it('says that nothing was looked for yet, with the groups there are and the machines that are missing', async () => {
-    machines = [machine('Studio', 'offline'), machine('Laptop', 'read'), machine('Attic', 'off'), machine('Desk', 'sending')];
+    machines = [
+      machine('Studio', 'offline'), machine('Laptop', 'read'), machine('Attic', 'off'), machine('Desk', 'sending'),
+      // Its threads arrived before it went away.
+      machine('Porch', 'offline', 3),
+    ];
     expect(await read()).toEqual({
       groups: [{ id: 'work', name: 'Work', hidden: false }, { id: 'personal', name: 'Personal', hidden: false }],
       workstreams: [],
@@ -57,6 +63,9 @@ describe('the calls for found workstreams', () => {
       { id: 'personal', name: 'Home', hidden: false },
       { id: added.made, name: 'Northwind', hidden: true },
     ]);
+    // The settings file no longer has one that the person renamed. It goes, and its name comes back with it.
+    const without = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES.slice(0, 1) }, machines: () => [] });
+    expect(without.answer().groups.map(({ name }) => name)).toEqual(['Work', 'Northwind']);
   });
 
   it.each([
@@ -87,11 +96,27 @@ describe('the found workstreams in the whole app', () => {
         return response.json().error as string;
       };
       expect(await refused('   ')).toContain('Type a name first.');
-      expect(await refused('North\u0007wind')).toContain('control characters');
+      expect(await refused('\u200B\u200D')).toContain('Type a name first.');
+      expect(await refused('North\u0007wind')).toContain('nobody can see');
+      expect(await refused('North\u202Ewind')).toContain('nobody can see');
       expect(await refused('x'.repeat(61))).toContain('60');
       expect(await refused(undefined)).toBeTruthy();
       expect((await app.inject('/api/workstreams')).json()).toMatchObject({ workstreams: [], finding: { state: 'never' } });
       expect((await app.inject('/api/workstreams/tracker')).json()).toMatchObject({ configured: [], workstreams: [] });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('hides the same group in Settings, and the other way round', async () => {
+    const { app } = await createApp({ dbPath: ':memory:', disableTimer: true, trackerDeps: { runGh: async () => '[]' } });
+    try {
+      const inSettings = async () => (await app.inject('/api/snapshot')).json().contextVisibility.hiddenContextIds;
+      const [first] = (await app.inject('/api/workstreams')).json().groups;
+      await app.inject({ method: 'PATCH', url: `/api/workstreams/groups/${first.id}`, payload: { hidden: true } });
+      expect(await inSettings()).toEqual([first.id]);
+      await app.inject({ method: 'PATCH', url: '/api/settings/contexts', payload: { contextId: first.id, hidden: false } });
+      expect((await app.inject('/api/workstreams')).json().groups[0]).toEqual(first);
     } finally {
       await app.close();
     }

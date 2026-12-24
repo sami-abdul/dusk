@@ -12,7 +12,7 @@
 - **THEN** the answer names "Studio" among the machines that are missing
 
 ### Requirement: Calls That Change The List
-The person SHALL be able to rename, pin, hide and move a workstream to another group, to merge one into another, to move a repository or tracker project to another workstream or to one of its own, and to add, rename and hide groups. Each call SHALL answer with the whole list as it is afterwards, and the live stream SHALL say that the list changed. A call for something that is no longer in the list SHALL answer with status 404 and say so. A name SHALL NOT be empty, longer than 60 characters, or hold control characters.
+The person SHALL be able to rename, pin, hide and move a workstream to another group, to merge one into another, to move a repository or tracker project to another workstream or to one of its own, and to add, rename and hide groups. Each call SHALL answer with the whole list as it is afterwards, and the live stream SHALL say that the list changed. A call for something that is no longer in the list SHALL answer with status 404 and say so. A name SHALL NOT be empty, longer than 60 characters, or hold characters that nobody can see. Hiding a group SHALL hide it in Settings and on every other screen too, and the other way round.
 
 #### Scenario: Another window merged it away
 - **WHEN** the person renames a workstream that another window merged into another one

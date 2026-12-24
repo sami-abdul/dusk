@@ -14,6 +14,8 @@ export interface FoundDependencies {
   machines: () => readonly MachineThreadList[];
   /** Tells every open window that the list changed. */
   announce?: (event: WorkstreamsFoundEvent) => void;
+  /** A group was hidden or shown, which changes what every other screen shows. */
+  visibilityChanged?: () => void;
 }
 
 /** Something the person asked about that another window, or a later look, took out of the list. */
@@ -73,10 +75,20 @@ export class FoundWorkstreams {
   changeGroup(id: string, { name, hidden }: WorkGroupChange): WorkstreamsChanged {
     if (!this.groups().some((group) => group.id === id)) throw goneGroup();
     this.deps.store.transaction(() => {
-      if (name !== undefined) this.saved.nameGroup(id, name);
+      if (name !== undefined) this.saved.nameGroup(id, name, this.configured().some((group) => group.id === id));
       if (hidden !== undefined) this.saved.hideGroup(id, hidden);
     });
+    if (hidden !== undefined) this.deps.visibilityChanged?.();
     return this.changed();
+  }
+
+  /** Tells the open windows that something outside changed the list, such as a group hidden in Settings. */
+  announce(): void {
+    this.deps.announce?.({ state: this.finding().state });
+  }
+
+  private configured() {
+    return listContexts(this.deps.config.workspaces);
   }
 
   /** The groups of the settings file first, in its order, then those that were found or made. */
@@ -84,11 +96,10 @@ export class FoundWorkstreams {
     const stored = this.saved.groups();
     const hidden = this.saved.hiddenGroups();
     const given = new Map(stored.map((group) => [group.id, group.givenName]));
-    const configured = listContexts(this.deps.config.workspaces).map(({ id, label }) => ({ id, name: given.get(id) ?? label }));
-    const known = new Set(configured.map(({ id }) => id));
-    const own = stored.flatMap(({ id, foundName, givenName }) => {
+    const configured = this.configured().map(({ id, label }) => ({ id, name: given.get(id) ?? label }));
+    const own = stored.flatMap(({ id, configured: named, foundName, givenName }) => {
       const name = givenName ?? foundName;
-      return known.has(id) || !name ? [] : [{ id, name }];
+      return named || !name ? [] : [{ id, name }];
     });
     return [...configured, ...own].map((group) => ({ ...group, hidden: hidden.has(group.id) }));
   }
@@ -98,7 +109,9 @@ export class FoundWorkstreams {
   }
 
   private finding(): WorkstreamsFinding {
-    const missing = this.deps.machines().filter(({ state }) => state !== 'read' && state !== 'off').map(({ label }) => label);
+    // One that went away after it sent its threads still has them in the list.
+    const missing = this.deps.machines()
+      .filter(({ state, threads }) => state !== 'read' && state !== 'off' && threads.length === 0).map(({ label }) => label);
     return { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, missing };
   }
 
@@ -109,8 +122,7 @@ export class FoundWorkstreams {
   }
 
   private changed(): WorkstreamsChanged {
-    const answer = this.answer();
-    this.deps.announce?.({ state: answer.finding.state });
-    return answer;
+    this.announce();
+    return this.answer();
   }
 }

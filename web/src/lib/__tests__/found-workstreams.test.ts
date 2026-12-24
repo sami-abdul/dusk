@@ -70,7 +70,7 @@ describe('news of the found list', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it('comes with each change, and when the stream is back after a break', async () => {
+  it('comes with each change, and each time the stream opens, since a change before that reached nobody', async () => {
     const sources: Source[] = [];
     const heard = vi.fn();
     const unsubscribe = subscribeWorkstreamsFound(heard);
@@ -80,18 +80,18 @@ describe('news of the found list', () => {
     });
     await vi.advanceTimersByTimeAsync(0);
     sources[0].onopen?.({} as Event);
-    expect(heard).not.toHaveBeenCalled();
-    sources[0].listeners.get('workstreams_found')?.({ data: '{"state":"done"}' } as MessageEvent);
     expect(heard).toHaveBeenCalledTimes(1);
+    sources[0].listeners.get('workstreams_found')?.({ data: '{"state":"done"}' } as MessageEvent);
+    expect(heard).toHaveBeenCalledTimes(2);
 
     sources[0].onerror?.({} as Event);
     await vi.advanceTimersByTimeAsync(3_000);
     sources[1].onopen?.({} as Event);
-    expect(heard).toHaveBeenCalledTimes(2);
+    expect(heard).toHaveBeenCalledTimes(3);
 
     unsubscribe();
     sources[1].listeners.get('workstreams_found')?.({ data: '{"state":"done"}' } as MessageEvent);
-    expect(heard).toHaveBeenCalledTimes(2);
+    expect(heard).toHaveBeenCalledTimes(3);
     stop();
   });
 });
