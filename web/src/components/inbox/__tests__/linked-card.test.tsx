@@ -5,7 +5,6 @@ import { ChatBubble, type ChatBubbleProps } from '@/components/chat/ChatBubble';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { OutgoingRows, type OutgoingRowsProps } from '@/components/chat/OutgoingRows';
 import { PromptComposer, type PromptComposerProps } from '@/components/composer/PromptComposer';
-import { clearAllCardOutboxes, createQueuedMessageItem, markQueueItemFailed, setCardOutboxItems } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { AlertCard } from '@/components/inbox/AlertCard';
@@ -31,13 +30,15 @@ const at = (minute: number) => `2026-12-01T09:${String(minute).padStart(2, '0')}
 /** A card of the machine "Studio" as the server sends it: its machine stands on the card and in its source. */
 function linkedCard(change: Partial<InboxCard> = {}, source: Partial<Source> = {}, metadata: object = {}): InboxCard {
   const machine = { environmentId: 'studio', environmentName: 'Studio', environmentKind: 'desktop', activeRoute: 'lan', stale: false, linkOut: 'web', ...source };
+  // That T3 itself waits for the answer stands in the source alone.
+  const { request: _, ...onCard } = machine as Partial<Source>;
   return {
     id: 'card-1', fingerprint: 'fp-1', kind: 'decision', workspace: 'work', priority: 'high', basePriority: 'high', score: 50, status: 'open',
     title: 'Which blue do you want?', summary: 'Which blue do you want?', body: ASK, dueAt: null, askMessageId: 'message-ask',
     items: [{ ask: 'Which blue do you want?', defaultAction: 'the light one', hasDefault: true, reversible: true, deadlinePkt: null }],
     threadId: '@studio/colours', threadTitle: 'Colours of the shop', threadLink: 't3-thread://v2/studio/colours', sender: 'Colours of the shop',
     channel: 'T3 Thread', buriedTurns: 0, askCreatedAt: at(10), updatedAt: at(10), snoozedUntil: null, resolvedAt: null, resolutionNote: null,
-    appliedRuleIds: [], ...machine, ...change, metadata: { environment: { threadId: 'colours', askId: 'message-ask', ...machine }, ...metadata },
+    appliedRuleIds: [], ...onCard, ...change, metadata: { environment: { threadId: 'colours', askId: 'message-ask', ...machine }, ...metadata },
   } as unknown as InboxCard;
 }
 
@@ -69,7 +70,6 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await unmountAll();
-  clearAllCardOutboxes();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -345,20 +345,6 @@ describe('the card of a paired machine', () => {
     await page.show(linkedCard());
     expect(words(page.markup())).toContain('This conversation is too long to show from its beginning.');
     expect(page.markup()).toContain('Shade 16.');
-  });
-
-  it('sends a reply again that failed before the link brought the card, and leaves its words out of the box', async () => {
-    const reply = createQueuedMessageItem('card-1', {
-      text: 'The dark one.', outgoingText: 'The dark one.', expectedAskMessageId: 'message-ask' } as Parameters<typeof createQueuedMessageItem>[1]);
-    setCardOutboxItems('card-1', () => markQueueItemFailed([reply], reply.id, { message: 'T3 did not answer.', status: 503, timedOut: false }));
-    const buttons = async (card: InboxCard) => {
-      const html = (await open(card)).markup();
-      expect(words(html)).toContain('The dark one.');
-      return [...html.matchAll(/data-(retry|edit)-message/g)].map((match) => match[1]);
-    };
-    // The box of a linked card sends by itself. With the words in both, they could arrive twice.
-    expect(await buttons(linkedCard())).toEqual(['retry']);
-    expect(await buttons({ ...linkedCard(), metadata: {} })).toEqual(['retry', 'edit']);
   });
 
   it('says where replies are allowed when its machine can only be read', () => {

@@ -1,8 +1,6 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { BRAND } from '@dusk/shared/brand';
-import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
 import {
   ComposerEdgeBanners,
   resolveActiveSubBannerState,
@@ -17,24 +15,9 @@ import {
 } from '@/components/composer/ModelEffortPicker';
 import { planLogo } from '@/components/logos/marks';
 import {
-  createQueuedMessageItem,
-  formatQueueErrorMessage,
-  hasAgentWorkEnded,
-  hasNewerAssistantReply,
-  markQueueItemFailed,
-  markQueueItemSending,
-  markQueueItemSent,
-  nextDispatchableItem,
-  reconcileOptimisticWithTimeline,
-  removeRemovableQueueItem,
-  resetFailedItemForRetry,
-  type QueueDispatchPayload,
-} from '@/components/composer/useMessageQueue';
-import {
   parseT3RuntimeRequest,
   SecretRequestBanner,
 } from '@/components/inbox/SecretRequestBanner';
-import { ApiError } from '@/lib/api';
 import {
   computeRailBadges,
   computeViewBadges,
@@ -48,13 +31,11 @@ import {
 import { FluidProvider } from '@/lib/fluid-provider';
 import { normalizeAutomationSettings } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry, ProviderCatalogModel } from '@/lib/pr11-types';
-import { NoAnswerError } from '@/lib/reach';
 import type {
   DashboardSnapshot,
   HealthCheck,
   InboxCard,
   SubscriptionStatus,
-  ThreadMessageItem,
 } from '@/lib/types';
 
 function makeSub(overrides: Partial<SubscriptionStatus> = {}): SubscriptionStatus {
@@ -278,190 +259,7 @@ describe('ModelEffortPicker option mapping and catalog helpers', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 2. useMessageQueue optimistic / FIFO / retry / error / polling state machine
-// ---------------------------------------------------------------------------
-
-describe('useMessageQueue FIFO queue, error handling, retry, and reconciliation', () => {
-  const makePayload = (text: string, markDone = false): QueueDispatchPayload => ({
-    kind: 'reply',
-    text,
-    outgoingText: text,
-    expectedAskMessageId: 'ask-1',
-    markDone,
-    lane: null,
-    attachments: [],
-  });
-
-  it('ends the working timer when the last observed queued turn disappears without a run', () => {
-    expect(hasAgentWorkEnded(null, false, false, false)).toBe(false);
-    expect(hasAgentWorkEnded(null, true, false, true)).toBe(false);
-    expect(hasAgentWorkEnded(null, false, false, true)).toBe(true);
-    const run = { runId: 'run', status: 'running' as const, startedAt: '2026-12-19T12:00:00Z' };
-    expect(hasAgentWorkEnded(run, false, true, true)).toBe(false);
-    expect(hasAgentWorkEnded(null, true, true, true)).toBe(false);
-    expect(hasAgentWorkEnded(null, false, true, false)).toBe(true);
-  });
-
-  it('dispatches queued messages strictly FIFO, blocks behind in-flight/failed items, and resumes after retry or cancel', () => {
-    const item1 = createQueuedMessageItem(
-      'card-1',
-      makePayload('First follow-up'),
-      '2026-12-19T12:00:00.000Z',
-      'opt-1'
-    );
-    const item2 = createQueuedMessageItem(
-      'card-1',
-      makePayload('Second follow-up'),
-      '2026-12-19T12:00:01.000Z',
-      'opt-2'
-    );
-
-    let queue = [item1, item2];
-    // FIFO head is opt-1
-    expect(nextDispatchableItem(queue)?.id).toBe('opt-1');
-
-    // While opt-1 is sending, opt-2 stays queued and is NOT dispatched early
-    queue = markQueueItemSending(queue, 'opt-1');
-    expect(queue.map((i) => [i.id, i.delivery])).toEqual([
-      ['opt-1', 'sending'],
-      ['opt-2', 'queued'],
-    ]);
-    expect(nextDispatchableItem(queue)).toBeNull();
-
-    // If opt-1 fails (e.g. 502), opt-2 waits so FIFO order is preserved
-    const err = formatQueueErrorMessage(new ApiError('Bad Gateway', 502), true);
-    queue = markQueueItemFailed(queue, 'opt-1', err);
-    expect(queue[0].delivery).toBe('failed');
-    expect(queue[0].errorStatus).toBe(502);
-    expect(queue[0].errorMessage).toContain('502');
-    expect(nextDispatchableItem(queue)).toBeNull();
-
-    // Retrying opt-1 returns it to queued head so it dispatches before opt-2
-    queue = resetFailedItemForRetry(queue, 'opt-1');
-    expect(nextDispatchableItem(queue)?.id).toBe('opt-1');
-
-    // Once opt-1 transitions to sent, opt-2 becomes dispatchable FIFO
-    queue = markQueueItemSending(queue, 'opt-1');
-    queue = markQueueItemSent(queue, 'opt-1', Date.parse('2026-12-19T12:00:02.000Z'));
-    expect(nextDispatchableItem(queue)?.id).toBe('opt-2');
-
-    // Cancelling opt-2 while still queued removes it cleanly
-    queue = removeRemovableQueueItem(queue, 'opt-2');
-    expect(queue.map((i) => i.id)).toEqual(['opt-1']);
-  });
-
-  it('reconciles sent optimistic bubbles against live thread messages and detects fresh assistant replies', () => {
-    const sentAt = Date.parse('2026-12-19T12:05:00.000Z');
-    const sentItem = markQueueItemSent(
-      [
-        createQueuedMessageItem(
-          'card-1',
-          makePayload('Please regenerate the sign-in link'),
-          '2026-12-19T12:04:58.000Z',
-          'opt-a'
-        ),
-      ],
-      'opt-a',
-      sentAt
-    );
-
-    const beforeEcho: ThreadMessageItem[] = [
-      {
-        id: 'm-ask',
-        role: 'assistant',
-        createdBy: 'agent',
-        createdAt: '2026-12-19T12:00:00.000Z',
-        text: 'Old sign-in link expired.',
-      },
-    ];
-    expect(reconcileOptimisticWithTimeline(sentItem, beforeEcho)).toHaveLength(1);
-
-    const afterEcho: ThreadMessageItem[] = [
-      ...beforeEcho,
-      {
-        id: 'm-user-1',
-        role: 'user',
-        createdBy: 'user',
-        createdAt: '2026-12-19T12:05:01.000Z',
-        text: 'Please regenerate the sign-in link',
-      },
-    ];
-    // Real T3 user message arrived -> optimistic bubble clears cleanly
-    expect(reconcileOptimisticWithTimeline(sentItem, afterEcho)).toHaveLength(0);
-
-    // Agent polling stops once a newer assistant message arrives
-    const baseline = new Set(['m-ask']);
-    expect(hasNewerAssistantReply(afterEcho, sentAt, baseline)).toBe(false);
-
-    const withFreshReply: ThreadMessageItem[] = [
-      ...afterEcho,
-      {
-        id: 'm-agent-new',
-        role: 'assistant',
-        createdBy: 'agent',
-        createdAt: '2026-12-19T12:05:08.000Z',
-        text: 'Here is a fresh sign-in link.',
-      },
-    ];
-    expect(hasNewerAssistantReply(withFreshReply, sentAt, baseline)).toBe(true);
-  });
-
-  it('formats offline, 504 timeout, 409 conflict, and network errors accurately', () => {
-    expect(formatQueueErrorMessage(new Error('offline'), false)).toMatchObject({
-      status: 0,
-      timedOut: false,
-      message: `Not sent. ${BRAND.name} does not answer.`,
-    });
-    expect(formatQueueErrorMessage(new ApiError('Gateway Timeout', 504), true)).toMatchObject({
-      status: 504,
-      timedOut: true,
-    });
-    expect(formatQueueErrorMessage(new ApiError('Ask changed', 409), true)).toMatchObject({
-      status: 409,
-      message: 'Ask changed',
-    });
-    expect(formatQueueErrorMessage(new NoAnswerError(new TypeError('Failed to fetch')), true)).toMatchObject({
-      status: 0,
-      timedOut: true,
-    });
-  });
-
-  it('renders failed retry/edit controls, queued cancel chip, and Agent is working bubble', () => {
-    const failedItem = markQueueItemFailed(
-      [createQueuedMessageItem('c1', makePayload('Retry me'), '2026-12-19T12:00:00.000Z', 'opt-fail')],
-      'opt-fail',
-      { message: 'Gateway error (502): upstream down', status: 502, timedOut: false }
-    )[0];
-    const queuedItem = createQueuedMessageItem(
-      'c1',
-      makePayload('Waiting in line'),
-      '2026-12-19T12:00:05.000Z',
-      'opt-q'
-    );
-
-    const html = renderToStaticMarkup(
-      createElement(
-        FluidProvider,
-        null,
-        createElement(OptimisticChatRows, {
-          items: [failedItem, queuedItem],
-          agentWorking: true,
-          onRetry: () => undefined,
-          onEdit: () => undefined,
-          onCancelQueued: () => undefined,
-        })
-      )
-    );
-    expect(html).toContain('Gateway error (502): upstream down');
-    expect(html).toContain('data-retry-message="opt-fail"');
-    expect(html).toContain('data-edit-message="opt-fail"');
-    expect(html).toContain('data-cancel-queued="opt-q"');
-    expect(html).toContain('Agent is working...');
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 3. Health left-rail badge parity (broken + signed_out + degraded + unknown)
+// 2. Health left-rail badge parity (broken + signed_out + degraded + unknown)
 // ---------------------------------------------------------------------------
 
 describe('Health left-rail badge parity with Health view banner', () => {
@@ -541,7 +339,7 @@ describe('Health left-rail badge parity with Health view banner', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 4. Clickable card link metadata on notification toasts (cardToast)
+// 3. Clickable card link metadata on notification toasts (cardToast)
 // ---------------------------------------------------------------------------
 
 describe('cardToast jump metadata builder and extractor', () => {
@@ -587,7 +385,7 @@ describe('cardToast jump metadata builder and extractor', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 5. ComposerEdgeBanners, SecretRequestBanner & AutomationSettings helpers
+// 4. ComposerEdgeBanners, SecretRequestBanner & AutomationSettings helpers
 // ---------------------------------------------------------------------------
 
 describe('Edge banners, T3 runtime request banner, and Automation settings normalizer', () => {

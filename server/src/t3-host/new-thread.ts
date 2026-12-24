@@ -53,6 +53,9 @@ const runs = (plan: T3ProviderLimits | undefined): plan is T3ProviderLimits => p
 
 const isFull = (plan: T3ProviderLimits, now: number) => planWindows(plan, now).windows.some((w) => w.usedPercent >= 100);
 
+/** Whether a thread started on a plan now would get to work, as far as T3 said. */
+export const canStart = (plan: T3ProviderLimits | null | undefined, now: number): plan is T3ProviderLimits => Boolean(plan && runs(plan) && !isFull(plan, now));
+
 export function setupOf(settings: NewThreadSettings, providers: readonly T3ProviderLimits[], threads: Iterable<ShellThread>): MachineSetup {
   const plans = new Map(providers.map((plan) => [plan.instanceId, plan]));
   let last: ShellThread | null = null;

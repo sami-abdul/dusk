@@ -3,7 +3,7 @@ import { NoAnswerError, reach } from './reach';
 import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, ReplyFailure, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
-import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PreferenceRule, Priority, ThreadMessageItem } from './types';
+import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PlanChoice, PreferenceRule, Priority, ThreadMessageItem } from './types';
 
 /** What a 401 means for the page. */
 export interface Refusal {
@@ -374,6 +374,13 @@ export interface ReplyAttachment {
   path: string;
 }
 
+/** Where words on a card that no thread waits behind start an agent. Without a plan T3 picks one. */
+export interface AgentStart {
+  environmentId: string;
+  projectId: string;
+  plan?: PlanChoice;
+}
+
 export interface ExpectedReplyItem {
   ask: string;
   context?: string | null;
@@ -458,7 +465,6 @@ export const api = {
       expectedAskMessageId: string | null;
       /** The hash of the text a linked machine's card showed. */
       expectedTextHash?: string;
-      expectedQuestionsHash?: string | null;
       expectedItems?: ExpectedReplyItem[];
       expectedDraftId?: string | null;
       expectedDraftContact?: string | null;
@@ -471,6 +477,10 @@ export const api = {
       sendAnyway?: string;
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
+      /** On a card that no thread waits behind: where the words start an agent. */
+      start?: AgentStart;
+      /** The tasks that such a card showed, by ID. */
+      tasks?: string[];
       clientRequestId?: string;
       signal?: AbortSignal;
     }
@@ -487,7 +497,6 @@ export const api = {
         lane: opts.lane ?? null,
         expectedAskMessageId: opts.expectedAskMessageId,
         expectedTextHash: opts.expectedTextHash,
-        ...(opts.expectedQuestionsHash ? { expectedQuestionsHash: opts.expectedQuestionsHash } : {}),
         ...(opts.expectedItems && opts.expectedItems.length > 0
           ? { expectedItems: opts.expectedItems }
           : {}),
@@ -503,6 +512,8 @@ export const api = {
           : {}),
         ...(opts.expectedBodyHash ? { expectedBodyHash: opts.expectedBodyHash } : {}),
         attachments: opts.attachments ?? [],
+        ...(opts.start ? { start: opts.start } : {}),
+        ...(opts.tasks ? { tasks: opts.tasks } : {}),
         ...(opts.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
       }),
     }).then(assertMutationResult),

@@ -12,6 +12,12 @@ Some agents ask with a form of T3. The card then has that form, with the agent's
 
 Every other card has a field for a reply. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
 
+Some cards come from a tool and not from an agent, such as tasks that are due or a review you were asked for. Type there what you want done, such as "close the first one and move the rest to Friday". Dusk then starts an agent with your words and with what the card shows. Above the field you see on which computer and in which project it starts, and below it with which plan and model, and you can change each of them. The plan is the one you picked for tidying, or T3's own where that one cannot start a thread. The agent may do what T3 lets every new thread there do, and no more. For Linear, Plane or GitHub it uses the tools it has in T3, and says so when it has none.
+
+From then on the card belongs to that agent. It shows what the agent does and asks, and what you write there goes to it. When the agent stops, Dusk reads the tasks again. Those that are done leave the card, and an empty card closes by itself.
+
+A card with somebody's message has no field. Your answer goes to that person, so the card leads to Comms.
+
 A reply to another computer waits in your browser while that computer is asleep or switched off. Once it is back, the reply goes out by itself. It does not when the question changed or was answered in the meantime. Dusk then says so and keeps your words.
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.

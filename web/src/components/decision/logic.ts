@@ -83,8 +83,6 @@ export interface DecisionDraft {
   reopened: number[];
   /** The composer's text: a free reply, or a note that rides along with the answers. */
   note: string;
-  /** Native T3 `user_input_request` `questionsHash` observed when `note` was drafted. */
-  baseQuestionsHash?: string | null;
   /**
    * The hash of the words that this answers. Only on a card of a paired machine, where the words can
    * change while the ask keeps its ID. Other words then count as a newer ask.
@@ -109,12 +107,9 @@ export type AskChangedMark = (typeof MARKS)[number];
 export function withNote(
   current: DecisionDraft,
   note: string,
-  baseQuestionsHash: string | null | undefined,
   askChanged?: AskChangedMark
 ): DecisionDraft {
   const next: DecisionDraft = { ...current, note };
-  if (baseQuestionsHash !== undefined) next.baseQuestionsHash = baseQuestionsHash;
-  else delete next.baseQuestionsHash;
   if (askChanged && note.trim() !== '') next.askChanged = askChanged;
   else delete next.askChanged;
   return next;
@@ -587,9 +582,6 @@ interface ConflictedDraft {
   currentDraft: DecisionDraft;
   previousDraft?: DecisionDraft | null;
   submittedDecisions?: DecisionSelection[];
-  submittedNote?: string;
-  /** The ask that the refused message answers. */
-  submittedAskId?: string | null;
   /** The items it answers, for their numbers. */
   submittedItems?: readonly Pick<NeedsOperatorItem, 'itemNumber'>[];
   refreshedCard: Pick<InboxCard, 'status' | 'askMessageId' | 'items' | 'metadata'>;
@@ -605,10 +597,9 @@ interface ConflictedDraft {
  *   the ask changed, the card closed, or another window answered that item.
  */
 export function reconcileDecisionDraftAfterConflict(args: ConflictedDraft): DecisionDraft {
-  const { currentDraft, previousDraft, submittedDecisions = [], submittedNote, submittedItems, refreshedCard } = args;
+  const { currentDraft, previousDraft, submittedDecisions = [], submittedItems, refreshedCard } = args;
   const askMessageId = refreshedCard.askMessageId ?? null;
-  const { submittedAskId = previousDraft ? previousDraft.askMessageId : askMessageId } = args;
-  const sameAsk = (submittedAskId ?? null) === askMessageId;
+  const sameAsk = !previousDraft || (previousDraft.askMessageId ?? null) === askMessageId;
   const rows = rowsThatStillFit({ ...args, submittedDecisions: sameAsk ? submittedDecisions : [] });
   const placeless = (typed: DecisionDraft['rows']) =>
     Object.fromEntries(Object.entries(typed).filter(([index, { text }]) => rows[index]?.text.trim() !== text.trim()));
@@ -617,7 +608,7 @@ export function reconcileDecisionDraftAfterConflict(args: ConflictedDraft): Deci
   const itemsThen = submittedItems ?? refreshedCard.items;
   const since = typedText({ ...currentDraft, rows: placeless(currentDraft.rows) },
     (currentDraft.askMessageId ?? null) === askMessageId ? refreshedCard.items : itemsThen);
-  const back = typedPieces({ rows: placeless({ ...previousDraft?.rows, ...refused }), note: submittedNote || previousDraft?.note || '' }, itemsThen)
+  const back = typedPieces({ rows: placeless({ ...previousDraft?.rows, ...refused }), note: previousDraft?.note ?? '' }, itemsThen)
     .filter((piece) => !`\n${since}\n`.includes(`\n${piece.trim()}\n`));
   const note = [back.join('\n'), since].filter(Boolean).join('\n\n');
 
@@ -626,7 +617,7 @@ export function reconcileDecisionDraftAfterConflict(args: ConflictedDraft): Deci
     return (expectedAsk ?? ask).trim() !== ask.trim() || (expectedContext ?? context ?? '').trim() !== (context ?? '').trim();
   });
   // Never keep externally answered/updated items reopened after a conflict refresh.
-  return { ...withNote(emptyDraft(askMessageId), note, undefined, currentDraft.askChanged ?? (askChanged && back.length > 0 ? 'text' : undefined)), rows };
+  return { ...withNote(emptyDraft(askMessageId), note, currentDraft.askChanged ?? (askChanged && back.length > 0 ? 'text' : undefined)), rows };
 }
 
 /** The staged answers that still fit the card: the same ask, an item nobody answered since, its question unchanged. */
@@ -952,18 +943,11 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
     const reopened = Array.isArray(parsed.reopened)
       ? parsed.reopened.filter((n): n is number => Number.isInteger(n) && n >= 0)
       : [];
-    const baseQuestionsHash =
-      typeof parsed.baseQuestionsHash === 'string' && parsed.baseQuestionsHash.trim()
-        ? parsed.baseQuestionsHash.trim()
-        : parsed.baseQuestionsHash === null
-          ? null
-          : undefined;
     return {
       askMessageId,
       rows,
       reopened,
       note,
-      ...(baseQuestionsHash !== undefined ? { baseQuestionsHash } : {}),
       ...(answers ? { question: answers } : {}),
       // A choice alone can have reached the agent too.
       ...(mark && (note.trim() || mark === 'again') ? { askChanged: mark } : {}),

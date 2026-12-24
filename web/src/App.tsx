@@ -58,6 +58,7 @@ import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
 import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
+import { linkedCard } from '@/lib/card-request';
 import { cardOfThread } from '@/lib/card-search';
 import { followGroups, forgetEndedAnswers, preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
@@ -814,7 +815,7 @@ export function App() {
   const handleJumpToCard = useCallback(
     (cardId: string) => {
       if (snapshot) {
-        const card = snapshot.cards.find((c) => c.id === cardId);
+        const card = linkedCard(snapshot.cards, cardId);
         if (card && !inGroup(card, workspaceFilter)) setWorkspaceFilter('all');
       }
       setView('inbox');

@@ -136,6 +136,8 @@ const T3_JOIN_MS = 250;
 export class SyncEngine {
   /** Adds paired machines' threads to a snapshot. It leaves out the same groups the snapshot did. */
   environmentFeed?: (base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>) => DashboardSnapshot;
+  /** Joins each card that no thread waits behind with the agent that works on it. */
+  withRequests?: (state: DashboardSnapshot) => DashboardSnapshot;
   /**
    * Whether a card is on the list now and alerts by itself. One of a paired machine that is turned off does not,
    * nor one that `notifyTogether` is about to tell of.
@@ -2516,6 +2518,7 @@ export class SyncEngine {
       voiceStatus: this.adapters.voice.getStatus(),
       ...(this.adapters.lanes.isAvailable() ? { lanes: true } : {}),
     };
-    return this.environmentFeed?.(snapshot, hidden) ?? snapshot;
+    const state = this.environmentFeed?.(snapshot, hidden) ?? snapshot;
+    return this.withRequests?.(state) ?? state;
   }
 }

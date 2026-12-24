@@ -124,6 +124,44 @@ export interface InboxCard {
   updatedAt: string;
   /** When the person opened this card again by hand. Only what came later closes it. */
   reopenedAt?: string;
+  /** What the person asked for here, on a card that had no thread. Its thread is the card's from then on. */
+  request?: CardRequest;
+  /** Where words on this card start an agent. Null while no machine starts threads. Left out where no agent takes them. */
+  start?: RequestPlace | null;
+}
+
+/**
+ * How the agent stands that a card went to. `starting`: T3 has not said yet that it made the thread. `asks`: it waits for
+ * the person. `answered`: it stopped and may have more to say in the conversation. `away`: its machine is not there.
+ */
+export type CardRequestState = 'starting' | 'working' | 'asks' | 'answered' | 'failed' | 'away';
+
+export interface CardRequest {
+  /** The person's own words. The agent got the card along with them. */
+  words: string;
+  askedAt: string;
+  /** What the browser called the press that sent them. */
+  press: string;
+  /** What T3 calls the message with these words. */
+  messageId: string;
+  machine: string;
+  project: string;
+  state: CardRequestState;
+  /** What the thread asks now. It has no place of its own in the list while this card is open. */
+  ask?: InboxCard;
+}
+
+/** A machine whose T3 starts the thread, and the project there, or null when the person has to pick one. */
+export interface RequestPlace {
+  environmentId: string;
+  projectId: string | null;
+}
+
+/** A plan of T3's with a model and its choices, such as the effort. */
+export interface PlanChoice {
+  provider: string;
+  model: string;
+  options?: Record<string, string>;
 }
 
 export interface OpenPullRequest {
@@ -530,6 +568,11 @@ export interface DashboardSnapshot {
   tidyingFault?: TidyingFault;
   /** Set while tidying runs, whoever started it: this window, another one or the clock. */
   tidying?: true;
+  /**
+   * The plan picked for tidying, by the machines where a thread can start with it now. The agent that a card goes to
+   * starts with it. Elsewhere T3 picks, as for any new thread. Left out while no card takes words for an agent.
+   */
+  cardPlans?: Record<string, PlanChoice>;
   subscriptions: SubscriptionStatus[];
   trackers: TrackerItem[];
   rules: PreferenceRule[];
