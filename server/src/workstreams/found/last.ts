@@ -4,7 +4,7 @@ import { likeness } from './groups.js';
 import { keysOf, placeKey } from './kept.js';
 import { thingsOf } from './lay.js';
 import { keyWords, nameKey, partsOf } from './names.js';
-import { isOpen, numbering, owning, type Asked, type AskedRow, type Numbered, type Settled } from './question.js';
+import { isChanged, isOpen, numbering, owning, type Asked, type AskedRow, type Numbered, type Settled } from './question.js';
 import type { PlanAsked } from './plan.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
@@ -187,7 +187,7 @@ export interface LaidOver extends Pick<Asked, 'sorted' | 'settled' | 'still'> {
  * is new stands where the rules have it, and the plan has to speak only of what is wrong now. Nothing goes out for this.
  */
 export function* layOver(
-  facts: WorkFacts, work: Work, { sorted: found, settled: settledOf, hidden, called = new Map() }: Pick<Asked, 'sorted' | 'settled' | 'hidden'> & Pick<PlanAsked, 'called'>, last: LastList,
+  facts: WorkFacts, work: Work, { sorted: found, settled: settledOf, core = (row) => row, hidden, called = new Map() }: Pick<Asked, 'sorted' | 'settled' | 'hidden'> & Pick<PlanAsked, 'core' | 'called'>, last: LastList,
 ): Slices<LaidOver> {
   const { sorted, was: origin } = underOneName(found, last, hidden);
   const settled = (row: SortedWorkstream) => settledOf(origin.get(row) ?? row);
@@ -201,9 +201,10 @@ export function* layOver(
   const isOwn = owning(sorted.workstreams);
   for (const row of asked.rows.values()) {
     yield;
-    const its = matching.best(row.stream, isOwn)?.row ?? matching.called(row.stream);
+    const { stream, settled: { group: isMoved, parts: isMixed } } = row;
+    const its = matching.best(isMixed ? { ...stream, ...core(origin.get(stream) ?? stream) } : stream, isOwn)?.row ?? (isChanged(row.settled) ? undefined : matching.called(stream));
     if (!its) continue;
-    if (matching.isRefiled(row.stream.threads, row.stream.group, its)) {
+    if (!isMoved && matching.isRefiled(stream.threads, stream.group, its)) {
       refiled.add(row);
       continue;
     }
@@ -227,9 +228,10 @@ export function* layOver(
   }
   const ids = new Map([...asked.groups].map(([id, key]) => [key, id]));
   const idOf = (key: string) => ids.get(key) ?? `new ${key}`;
+  const now = Map.groupBy(was, ([, row]) => row);
   /** One that has its name from the rules follows them, unless several rows are one now, or none of them is in it. */
   const nameOf = (row: LastRow) => {
-    const names = [...was].filter(([, one]) => one === row).map(([{ stream }]) => nameKey(stream.name));
+    const names = (now.get(row) ?? []).map(([{ stream }]) => nameKey(stream.name));
     return row.namedBy === 'plan' || !names.length || (names.length > 1 && names.includes(nameKey(row.name))) ? row.name : '';
   };
   const answer: PlanAnswer = {

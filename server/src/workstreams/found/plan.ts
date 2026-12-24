@@ -2,6 +2,7 @@ import type { z } from 'zod';
 import type { WorkstreamsFinding } from '../../types.js';
 import { Answering, answerSchema, type Answered } from './answer.js';
 import type { Work, WorkFacts } from './facts.js';
+import type { Things } from './kept.js';
 import { keeping, layOver, unsentOf, type LastList } from './last.js';
 import { nameKey } from './names.js';
 import { asking, type Asked } from './question.js';
@@ -20,6 +21,8 @@ export type Ask = <T>(
 ) => Promise<{ ok: true; data: T; plan: string } | ({ ok: false } & WhyNot)>;
 
 export interface PlanAsked extends Pick<Asked, 'settled' | 'hidden'> {
+  /** What was in a row before the person put more into it. */
+  core?: (row: SortedWorkstream) => Things;
   /** What the person calls the groups that they named, by the key of each. The list has them as they were found. */
   called?: ReadonlyMap<string, string>;
   /** What the last look said to keep, or null at the first one. What did not change keeps its name and its group. */
@@ -44,8 +47,8 @@ export interface PlanSorted {
  * Where its answer is wrong, the row stands as it was. The facts have to hold all of the work, also what a machine or a
  * tracker that is away said last: what the plan made of work that is not in them is forgotten.
  */
-export async function sortByPlan(facts: WorkFacts, work: Work, sorted: Sorted, { last, settled, hidden, called = new Map(), ask, signal }: PlanAsked): Promise<PlanSorted> {
-  const laid = last ? await inTurns(layOver(facts, work, { sorted, settled, hidden, called }, last)) : { sorted, settled, fresh: undefined };
+export async function sortByPlan(facts: WorkFacts, work: Work, sorted: Sorted, { last, settled, core, hidden, called = new Map(), ask, signal }: PlanAsked): Promise<PlanSorted> {
+  const laid = last ? await inTurns(layOver(facts, work, { sorted, settled, core, hidden, called }, last)) : { sorted, settled, fresh: undefined };
   const { groups } = laid.sorted;
   // The plan reads each group as the person calls it.
   const first = { ...laid, sorted: { ...laid.sorted, groups: groups.map((group) => ({ ...group, name: called.get(group.key) ?? group.name })) } };

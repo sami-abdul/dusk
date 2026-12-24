@@ -73,9 +73,9 @@ const none: ReadonlySet<string> = new Set();
 const areSame = (some: ReadonlySet<string>, others: ReadonlySet<string>) => some.size === others.size && [...some].every((one) => others.has(one));
 
 /** The list as the person has it, with the groups by the names that were found, and beside those what the person calls them. */
-const forPlan = ({ sorted, settled, called }: Said): Pick<PlanAsked, 'settled' | 'called'> & { sorted: Sorted } => ({
+const forPlan = ({ sorted, settled, core, called }: Said): Pick<PlanAsked, 'settled' | 'core' | 'called'> & { sorted: Sorted } => ({
   sorted: { ...sorted, groups: sorted.groups.map((group) => ({ ...group, name: called.get(group.key)?.found ?? group.name })) },
-  settled, called: new Map([...called].map(([key, { name }]) => [key, name])),
+  settled, core, called: new Map([...called].map(([key, { name }]) => [key, name])),
 });
 
 export class Planning {
