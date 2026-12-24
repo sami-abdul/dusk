@@ -14,7 +14,6 @@ import {
   onboardingPreferencesSchema,
   onboardingStatusSchema,
   quietHoursConfigSchema,
-  workspaceOverridesSchema,
   type AlertSettings,
   type AlertSettingsPatch,
   type InstallKind,
@@ -122,7 +121,6 @@ export function coercePreferences(raw: unknown): OnboardingPreferences {
   const maintenance = maintenanceModelConfigSchema.nullable().safeParse(upgradeStoredMaintenance(source.maintenanceModel ?? null));
   const quiet = quietHoursConfigSchema.safeParse({ ...defaults.quietHours, ...record(source.quietHours) });
   const alerts = alertPreferencesSchema.safeParse({ ...defaults.alerts, ...record(source.alerts) });
-  const overrides = workspaceOverridesSchema.safeParse(source.workspaceOverrides ?? []);
   const consent = maintenanceConsentSchema.nullable().safeParse(source.maintenanceConsent ?? null);
   return {
     maintenanceModel: maintenance.success ? maintenance.data : null,
@@ -131,7 +129,6 @@ export function coercePreferences(raw: unknown): OnboardingPreferences {
     maintenanceConsent: consentFor(consent.success ? consent.data : null, maintenance.success ? maintenance.data : null),
     quietHours: quiet.success ? quiet.data : defaults.quietHours,
     alerts: alerts.success ? alerts.data : defaults.alerts,
-    workspaceOverrides: overrides.success ? overrides.data : [],
   };
 }
 

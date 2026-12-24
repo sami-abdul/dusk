@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
+import { answerFor, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import type { LinkedGitHub } from '../linked-accounts/types.js';
 import { createApp } from '../index.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -858,6 +859,29 @@ describe('Workstreams live updates', () => {
       });
       expect(res.statusCode).toBe(200);
       expect(broadcast).toHaveBeenCalledWith({ changed: [res.json()], syncedAt });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('moves nothing for a phone that is signed out while the trackers are read', async () => {
+    let stillIn = true;
+    const assignWorkstream = vi.fn();
+    const app = Fastify();
+    app.addHook('preHandler', (_req, _reply, done) => answerFor(() => stillIn, done));
+    registerTrackerWorkstreamsRoutes(app, {
+      config, runGh: async () => noPrs(), plane: quick,
+      request: (...asked) => {
+        stillIn = false;
+        return planeFetch(...asked);
+      },
+      readKey: (_file, names) => names.includes('PLANE_API_KEY') ? readKey() : null,
+      contexts: { assignWorkstream, placeWorkstreams: placed },
+    });
+    try {
+      const res = await app.inject({ method: 'PATCH', url: '/api/workstreams/tracker/one/context', payload: { contextId: null } });
+      expect([res.statusCode, res.json()]).toEqual([409, { error: SIGNED_OUT_UNSAVED }]);
+      expect(assignWorkstream).not.toHaveBeenCalled();
     } finally {
       await app.close();
     }

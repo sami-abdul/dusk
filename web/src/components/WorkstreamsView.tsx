@@ -126,7 +126,7 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
       });
       if (props.contexts?.some(context => context.hidden && context.contextId === saved.contextId)) {
         toast.info(`${row.title} moved to ${saved.contextLabel}`, {
-          description: 'That context is hidden. Show it in Settings to see this workstream again.',
+          description: 'That workspace is hidden. Show it in Settings to see this again.',
         });
       }
     } catch (err) {
@@ -183,7 +183,7 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
           <div className="flex flex-wrap items-center gap-3">
             {data?.syncedAt && (
               <span className="text-caption text-ink-secondary" aria-live="polite">
-                Synced <time dateTime={data.syncedAt} title={new Date(data.syncedAt).toLocaleString()}>{formatRelativeTime(data.syncedAt)}</time>
+                Checked <time dateTime={data.syncedAt} title={new Date(data.syncedAt).toLocaleString()}>{formatRelativeTime(data.syncedAt)}</time>
               </span>
             )}
             <Button type="button" size="compact" variant="tertiary" leadingIcon={RefreshCw} loading={busy} onClick={refresh}>Refresh</Button>
