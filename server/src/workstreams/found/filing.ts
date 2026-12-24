@@ -58,10 +58,12 @@ class Filed {
   readonly seen = new Set<string>();
   readonly projects = new Map<string, string>();
   readonly rest: FiledThread | null;
+  private readonly list: FoundList | null;
   private readonly groupsAt: ReadonlyMap<string, readonly { id: string; group: string }[]>;
 
   /** `list` is null until the first look after a start. Then only the rows that were kept say something. */
-  constructor(rows: readonly Listed[], private readonly list: FoundList | null, before: ReadonlyMap<string, FiledThread | null>) {
+  constructor({ rows, list, dismissed }: Pick<ToFile, 'rows' | 'list' | 'dismissed'>, before: ReadonlyMap<string, FiledThread | null>) {
+    this.list = list;
     this.rest = list?.rest ? { groupId: list.rest, workstreamId: null } : null;
     this.groupsAt = Map.groupBy(rows.flatMap(({ one }) => one.places.map(({ id }) => ({ id, group: one.group }))), ({ id }) => id);
     for (const { one, share } of rows) {
@@ -70,6 +72,8 @@ class Filed {
         if (!this.threads.has(ref) || before.get(ref)?.workstreamId === one.id) this.threads.set(ref, { groupId: one.group, workstreamId: one.id });
       }
     }
+    // What the person put into a group stays there, also when they dismissed it, and whatever a title says.
+    for (const [ref, groupId] of dismissed) if (!this.threads.has(ref)) this.threads.set(ref, { groupId, workstreamId: null });
     for (const place of new Set([...this.groupsAt.keys(), ...list?.work.places.keys() ?? []])) {
       const group = this.placeOf(place);
       if (group !== undefined) this.places.set(place, group);
@@ -77,7 +81,7 @@ class Filed {
     if (list) this.fileTheRest(list, rows);
   }
 
-  private fileTheRest({ facts, work, heads, dismissed }: FoundList, rows: readonly Listed[]) {
+  private fileTheRest({ facts, work, heads }: FoundList, rows: readonly Listed[]) {
     for (const { environmentId, projects, threads } of facts.machines) {
       for (const project of projects) this.projects.set(`${environmentId}:${project.id}`, projectPlace(environmentId, project));
       for (const { id } of threads) this.seen.add(`${environmentId}:${id}`);
@@ -89,7 +93,7 @@ class Filed {
     const inGroup = (groupId: Maybe<string>) => (groupId ? { groupId, workstreamId: null } : undefined);
     // The threads that others work for first, since those go by them.
     for (const { ref, leader, place } of [...work.threads.values()].sort((a, b) => Number(a.leader !== null) - Number(b.leader !== null))) {
-      const filed = isIn(ref) ?? isIn(leader) ?? inGroup(dismissed.get(ref) ?? dismissed.get(leader ?? '')) ?? inGroup(heads.get(ref) ?? heads.get(leader ?? '')) ?? inGroup(this.places.get(place ?? '')) ?? this.rest;
+      const filed = isIn(ref) ?? isIn(leader) ?? inGroup(heads.get(ref) ?? heads.get(leader ?? '')) ?? inGroup(this.places.get(place ?? '')) ?? this.rest;
       if (!this.threads.has(ref)) this.threads.set(ref, filed);
     }
     const holding = Map.groupBy(rows.flatMap(({ one, share }) => share?.tasks.map(({ id }) => ({ id, group: one.group })) ?? []), ({ id }) => id);
@@ -126,14 +130,16 @@ function contextNaming({ workspaces }: Pick<WorkFacts, 'workspaces'>, one: Param
 export interface ToFile {
   rows: readonly Listed[];
   list: FoundList | null;
+  /** The group of each thread in one that the person dismissed. */
+  dismissed: ReadonlyMap<string, string>;
   groups: Filing['groups'];
   went: Filing['went'];
 }
 
 /** Hands out the filing of the newest list, and says when an answer of it can be another one. */
 export class Filer {
-  private filed = new Filed([], null, new Map());
-  private of: Pick<ToFile, 'rows' | 'list'> = { rows: [], list: null };
+  private of: Pick<ToFile, 'rows' | 'list' | 'dismissed'> = { rows: [], list: null, dismissed: new Map() };
+  private filed = new Filed(this.of, new Map());
   private said = '';
   private current!: Filing;
 
@@ -146,10 +152,10 @@ export class Filer {
   }
 
   /** Whether an answer can be another one now. */
-  file({ rows, list, groups, went }: ToFile): boolean {
+  file({ rows, list, dismissed, groups, went }: ToFile): boolean {
     if (rows !== this.of.rows || list !== this.of.list) {
-      this.filed = new Filed(rows, list, this.filed.threads);
-      this.of = { rows, list };
+      this.of = { rows, list, dismissed };
+      this.filed = new Filed(this.of, this.filed.threads);
     }
     const { threads, places, tasks, rest, seen, projects } = this.filed;
     const shown = groups.map(({ id, name, hidden }) => ({ id, name, hidden }));

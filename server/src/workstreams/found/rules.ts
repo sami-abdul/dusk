@@ -1,6 +1,7 @@
 import type { WorkPlacePart } from '../../types.js';
 import { DAY, gather, GONE_MS, mayHold, ownerOf, type Place, type Pull, type Task, type Thread, type Work, type WorkFacts } from './facts.js';
 import { Groups, type SortedGroup, type Speaker, type Votes } from './groups.js';
+import { groupNamed } from './named.js';
 import { after, headOf, inside, isFolder, isHead, isKind, isName, isPeriod, keyWords, nameKey, partsOf, says, shown, slugWords, spell, telling, withoutVerb } from './names.js';
 import { NAMED_BY, oneWork, PARTS, Piece, PLAIN, withoutPart, type About } from './piece.js';
 import { holdTasks, sharing, type PlaceShare } from './shares.js';
@@ -51,6 +52,9 @@ const BIG_FAMILY = 10;
 const OWN_TASKS = 3;
 /** An area that several titles of the person's begin with is a group with this many rows, and one that only a tool names with one more. */
 const GROUP_SIZE = 2;
+
+/** What the person says of a thread's group themself. All else is known from its place, or from nothing. */
+const SAID: ReadonlySet<Speaker> = new Set(['area', 'filed', 't3Group', 'title']);
 
 /** What the title of one of the person's threads says. */
 interface Saying extends About {
@@ -769,6 +773,12 @@ class Sorter {
       (piece, group) => (group === rest ? piece.group ?? rest : group));
   }
 
+  /** Whether the person picked the group of a place, or the settings file names this very one. */
+  private isNamed(id: string | null) {
+    const place = this.work.places.get(id ?? '');
+    return place !== undefined && groupNamed(this.facts, place) !== null;
+  }
+
   /** The group that the settings file, or the person, gives the first of these places that has one. */
   private settingOf(places: readonly (string | null)[]): string | null {
     for (const id of places) {
@@ -865,9 +875,13 @@ class Sorter {
       }
     }
     // No open thread of the person's is lost. What nothing places stands under its group, also when the person made that in T3.
-    for (const { thread: { ref, place }, group } of this.unsure) {
+    const groupsAt = Map.groupBy(workstreams.flatMap(({ piece, group }) => piece.places.map(({ id }) => ({ id, key: group.key }))), ({ id }) => id);
+    for (const { thread: { ref, place }, group, by } of this.unsure) {
       const known = this.groups.all.get(group ?? '');
-      const key = known && (known.configured !== null || holds(known.key)) ? known.key : this.settingOf([place]) ?? (known?.made ? known.key : rest);
+      // Whose the place is, is a guess. When all work there is in one group, the thread is too.
+      const isSaid = SAID.has(by) || (by === 'pattern' && !this.facts.ownWorkspaces) || this.isNamed(place);
+      const [worked, another] = isSaid ? [] : new Set(groupsAt.get(place ?? '')?.map(({ key }) => key));
+      const key = worked && !another ? worked : known && (known.configured !== null || holds(known.key)) ? known.key : this.settingOf([place]) ?? (known?.made ? known.key : rest);
       if (!placed.has(ref) && !this.heads.get(key)?.includes(ref)) this.heads.set(key, [...(this.heads.get(key) ?? []), ref]);
     }
     const used = new Set([...workstreams.map(({ group }) => group.key), ...homes.values(), ...this.heads.keys()]);

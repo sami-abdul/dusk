@@ -177,17 +177,17 @@ export class FoundWorkstreams {
   }
 
   move(placeId: string, to: WorkPlaceMove): WorkstreamsChanged {
-    const [place] = this.finder.now.rows.flatMap(({ one }) => one.places.filter((share) => placeIdOf(share, one) === placeId));
-    if (!place) throw gonePlace();
+    const [its] = this.finder.now.rows.flatMap(({ one }) => one.places.filter((share) => placeIdOf(share, one) === placeId).map((place) => ({ place, from: one.id })));
+    if (!its) throw gonePlace();
     return this.apply(() => {
       const { kept } = this.finder.now;
-      if ('workstreamId' in to) return { kept: brought(kept, this.require(to.workstreamId).id, place) };
+      if ('workstreamId' in to) return { kept: brought(kept, this.require(to.workstreamId).id, its.place, its.from) };
       const group = this.groupOf(to)!.id;
       this.checkName(to.newName, group);
       const made: KeptWorkstream = {
         id: newId(), name: to.newName, namedBy: 'rule', group, threads: [], places: [], seenAt: new Date().toISOString().slice(0, 10), shown: null, given: { name: to.newName, group, stays: true },
       };
-      return { kept: brought([...kept, made], made.id, place), made: made.id };
+      return { kept: brought([...kept, made], made.id, its.place, its.from), made: made.id };
     });
   }
 
@@ -196,7 +196,7 @@ export class FoundWorkstreams {
     const { last } = this;
     if (last?.token !== token) throw nothingToUndo();
     const [hidden, known] = [this.saved.hiddenGroups(), new Set(last.stand.kept.map(({ id }) => id))];
-    this.deps.store.transaction(() => {
+    this.wholly(() => {
       this.saved.putBack(last.groups, last.hidden);
       this.finder.back(last.stand, [...last.stand.kept, ...this.finder.now.kept.filter(({ id }) => !known.has(id) && id !== last.made)]);
     });
@@ -248,7 +248,7 @@ export class FoundWorkstreams {
   /** Makes a change of the person's, and keeps how all stood before it until the next one. */
   private apply(change: () => { kept?: readonly KeptWorkstream[]; made?: string; madeGroup?: string }): WorkstreamsChanged {
     const before = { stand: this.finder.now, groups: this.saved.groups(), hidden: this.saved.hiddenGroups() };
-    const { made, madeGroup } = this.deps.store.transaction(() => {
+    const { made, madeGroup } = this.wholly(() => {
       const { kept = before.stand.kept, ...made } = change();
       this.finder.change(kept);
       return made;
@@ -257,6 +257,17 @@ export class FoundWorkstreams {
     this.follow(before.hidden);
     const id = made ?? madeGroup;
     return { ...this.changed(), ...(id ? { made: id } : {}), undo: this.last.token };
+  }
+
+  /** Does all of a change or nothing of it. What could not be written down is not on the screen either. */
+  private wholly<T>(change: () => T): T {
+    const { now } = this.finder;
+    try {
+      return this.deps.store.transaction(change);
+    } catch (err) {
+      this.finder.now = now;
+      throw err;
+    }
   }
 
   /** What every other screen shows goes by the hidden groups, and nothing that has no place of its own stands in one of them. */
@@ -299,8 +310,8 @@ export class FoundWorkstreams {
   }
 
   private file(done?: () => void): void {
-    const { rows, list, went } = this.finder.now;
-    if (this.filer.file({ rows, list, went, groups: this.groups() })) done?.();
+    const { rows, list, dismissed, went } = this.finder.now;
+    if (this.filer.file({ rows, list, dismissed, went, groups: this.groups() })) done?.();
   }
 
   private now(): Now {

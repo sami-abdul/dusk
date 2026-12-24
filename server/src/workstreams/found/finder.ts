@@ -2,7 +2,7 @@ import { BRAND } from '@dusk/shared/brand';
 import type { WorkstreamsFinding } from '../../types.js';
 import { foundKey } from './groups.js';
 import type { KeptWorkstream } from './kept.js';
-import { listOf, looking, rowsOf, type FoundList, type Listed, type Sight } from './look.js';
+import { dismissedOf, listOf, looking, rowsOf, type FoundList, type Listed, type Sight } from './look.js';
 import { Memory } from './seen.js';
 import { looseOf } from './shown.js';
 import { inTurns } from './slices.js';
@@ -58,6 +58,8 @@ export interface Stand {
   rows: readonly Listed[];
   /** What is known of each workstream, in the list or not. */
   kept: readonly KeptWorkstream[];
+  /** The group of each thread in one that the person dismissed. */
+  dismissed: ReadonlyMap<string, string>;
   /** For a group that left the list, the one that all of its workstreams went to. */
   went: Readonly<Record<string, string>>;
   /** How much stands under each group that something stands in. */
@@ -91,7 +93,7 @@ export class Finder {
     this.memory = new Memory(deps.saved, WRITE_MS);
     const stored = deps.saved.list();
     const kept = stored?.workstreams ?? [];
-    this.now = { sight: null, list: null, kept, rows: rowsOf(kept), went: stored?.went ?? {}, loose: new Map(Object.entries(stored?.groups ?? {})) };
+    this.now = { sight: null, list: null, kept, rows: rowsOf(kept), dismissed: dismissedOf(kept), went: stored?.went ?? {}, loose: new Map(Object.entries(stored?.groups ?? {})) };
     if (stored) this.finding = { state: 'done', ...stored.finding };
   }
 
@@ -130,7 +132,7 @@ export class Finder {
   change(kept: readonly KeptWorkstream[]): void {
     const { sight, list } = this.now;
     if (sight) this.take(sight, listOf(sight, { kept, groups: this.deps.saved.groups(), rows: this.now.rows, away: list!.away, asked: false }), false);
-    else this.now = { ...this.now, kept, rows: rowsOf(kept) };
+    else this.now = { ...this.now, kept, rows: rowsOf(kept), dismissed: dismissedOf(kept) };
     this.write(true);
   }
 
@@ -251,13 +253,13 @@ export class Finder {
 
   private take(sight: Sight, list: FoundList, asked: boolean): void {
     this.keepGroups(list, asked);
-    const { rows, kept } = list;
+    const { rows, kept, dismissed } = list;
     const counts = [...list.loose.keys()].map((id) => [id, looseOf(list, id)] as const).filter(([, { tasks, pulls }]) => tasks.length + pulls.length)
       .map(([id, { tasks, pulls }]) => [id, { tasks: tasks.length, pullRequests: pulls.length }] as const);
     // A dismissed one can be brought back into its group, also when nothing else is in there.
     const filled = [...rows.map(({ one }) => one.group), ...list.heads.values(), ...kept.flatMap(({ given }) => given?.dismissed?.group ?? [])];
     const loose = new Map([...filled.map((id) => [id, { tasks: 0, pullRequests: 0 }] as const), ...counts]);
-    this.now = { ...this.now, sight, list, rows, kept, loose };
+    this.now = { ...this.now, sight, list, rows, kept, dismissed, loose };
     this.now = { ...this.now, went: this.follow(list) };
   }
 

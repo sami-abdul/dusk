@@ -24,8 +24,8 @@ export interface Given {
   group?: string;
   pinned?: true;
   context?: string;
-  /** The places that they moved here. Nobody else has those any more. */
-  brought?: PlaceShare[];
+  /** The places that they moved here, with the IDs of those that had them. Nobody else has those places any more. */
+  brought?: (PlaceShare & { from?: string[] })[];
   /** What has been its own since they took it out of the list, also once it is back. A look gives none of it to another one. */
   own?: Things;
   /** They made it or brought it back, so it is in the list also when a look finds nothing of it. */
@@ -47,6 +47,8 @@ export interface KeptWorkstream extends Things {
   seenAt: string;
   /** As it was last on the screen. Null for one that is not in the list any more, and has its ID again when it comes back. */
   shown: FoundWorkstream | null;
+  /** What was in it there, when that is something else than what the look found, by the person's word. */
+  had?: Things;
   given?: Given;
 }
 
@@ -122,7 +124,7 @@ export function match<R extends Row>(work: Work, rows: readonly R[], kept: reado
     for (const [key, weight] of signs) for (const { one, isOwn } of having.get(key) ?? []) add(one, isOwn || !one.given?.dismissed ? weight : SHARED, isOwn ? weight : 0);
     const group = groupOf(row);
     // A name alone finds one again whose thread is gone, but only in its own group.
-    for (const { one } of named.get(nameKey(row.name)) ?? []) if (scores.has(one) || one.group === group) add(one, SAME_NAME);
+    for (const { one } of named.get(nameKey(row.name)) ?? []) if (scores.has(one) || one.group === group || one.given?.group === group) add(one, SAME_NAME);
     const all = sumOf(signs);
     return [...scores].filter(([one, { sum }]) => sum >= ENOUGH && may(row, one))
       .map(([one, { sum, own }]) => ({ row, one, score: sum * (one.given ? CHANGED : 1) + (own > 0 && own * 2 >= all ? OWN : 0) }));

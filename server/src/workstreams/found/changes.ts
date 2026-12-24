@@ -17,13 +17,15 @@ export function say(one: KeptWorkstream, more: { [K in keyof Given]?: Given[K] |
 }
 export const sayOf = (kept: Kept, id: string, more: Parameters<typeof say>[1]): Kept => kept.map((one) => (one.id === id ? say(one, more) : one));
 
-/** What one has alone: its threads, all of a project or its part of one, and the repositories where nobody else in the list works. */
+/** What nobody else in the list has: its threads, all of a project or its part of one, and the repositories where only this one works. */
 function ownOf({ one }: Listed, rows: readonly Listed[], kept: Kept): Things {
   // What came to it with another one stays that one's, so that it can go back there.
   const others = new Set(kept.filter(({ id, given }) => id !== one.id && given?.dismissed?.why !== 'wrong').flatMap(({ given }) => [...(given?.own ? keysOf(given.own) : []), ...(given?.brought ?? []).map(placeKey)]));
   const isShared = ({ id }: PlaceShare) => rows.some((other) => other.one !== one && other.one.places.some((place) => place.id === id));
+  // "Reports & Exports" is a thread of both.
+  const inOthers = new Set(rows.flatMap((other) => (other.one === one ? [] : other.one.threads)));
   return {
-    threads: one.threads.filter((ref) => !others.has(ref)),
+    threads: one.threads.filter((ref) => !others.has(ref) && !inOthers.has(ref)),
     places: one.places.filter((place) => place.part?.by !== 'chosen' && !others.has(placeKey(place)) && (isTracker(place) || (place.main && !isShared(place)))),
   };
 }
@@ -48,17 +50,20 @@ export function restored(kept: Kept, id: string): Kept {
   });
 }
 
-/** Gives a place to one alone. */
-export function brought(kept: Kept, id: string, { id: at, part, tasks }: PlaceShare): Kept {
+/** Gives a place to one alone. `from` is the one that has it now. */
+export function brought(kept: Kept, id: string, { id: at, part, tasks }: PlaceShare, from: string): Kept {
   const place: PlaceShare = { id: at, part, ...(tasks ? { tasks } : {}), ...(part || isTracker({ id: at }) ? {} : { main: true }) };
   const [key, picked] = [placeKey(place), new Set(part?.by === 'chosen' ? tasks : [])];
+  // Moved on from there, it is still none of the first one's.
+  const before = kept.flatMap(({ given }) => given?.brought ?? []).filter((one) => placeKey(one) === key && (!picked.size || one.tasks?.some((task) => picked.has(task))));
+  const others = [...new Set([from, ...before.flatMap((one) => one.from ?? [])])].filter((one) => one !== id);
   const left = (all: readonly PlaceShare[] = []) => all.flatMap((one): PlaceShare[] => {
     if (placeKey(one) !== key) return [one];
     const others = part?.by === 'chosen' ? one.tasks?.filter((task) => !picked.has(task)) ?? [] : [];
     return others.length ? [{ ...one, tasks: others }] : [];
   });
   return kept.map((one) => {
-    if (one.id === id) return say(one, { brought: [...left(one.given?.brought), place] });
+    if (one.id === id) return say(one, { brought: [...left(one.given?.brought), { ...place, from: others }] });
     const { given } = one;
     if (!given?.brought && !given?.own) return one;
     const rest = left(given.brought);

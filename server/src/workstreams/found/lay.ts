@@ -2,8 +2,8 @@ import type { Thread, Work } from './facts.js';
 import { isTracker, joinPlaces, keysOf, match, placeKey, signsOf, sumOf, type KeptWorkstream, type Things } from './kept.js';
 import type { Mentions } from './mentions.js';
 import { keyWords, nameKey, says } from './names.js';
-import type { SortedWorkstream } from './rules.js';
-import type { PlaceShare } from './shares.js';
+import type { Sorted, SortedWorkstream } from './rules.js';
+import { picks, type PlaceShare } from './shares.js';
 
 /*
  * Lays what the person said over the rows of a look. Whoever sorted them, the rules or a plan, knows nothing of it, so
@@ -36,10 +36,8 @@ export interface Overlay {
 }
 
 interface Laying {
-  rows: readonly SortedWorkstream[];
+  sorted: Sorted;
   kept: readonly KeptWorkstream[];
-  /** The person's open threads that are in no row. */
-  loose: readonly string[];
   /** The ID of the group that a row was found in. */
   groupOf: (row: SortedWorkstream) => string | undefined;
   /** What the person's own words about a workstream name. */
@@ -54,6 +52,19 @@ interface Claim {
   isAlone: boolean;
 }
 
+/** What each one went into when the person called it a duplicate, and that one after it. One that is no duplicate is itself. */
+export function endsOf(kept: readonly KeptWorkstream[]): (one: KeptWorkstream) => KeptWorkstream {
+  const byId = new Map(kept.map((one) => [one.id, one]));
+  return (one) => {
+    let at = one;
+    for (const seen = new Set<string>(); at.given?.dismissed?.of && !seen.has(at.id);) {
+      seen.add(at.id);
+      at = byId.get(at.given.dismissed.of) ?? at;
+    }
+    return at;
+  };
+}
+
 /** When the person wrote in a thread, or made it, after that moment. */
 const laterIn = ({ own, handed, wroteAt, madeAt }: Thread, until: number) => {
   const at = Math.max(wroteAt, own && !handed ? madeAt : 0);
@@ -61,48 +72,41 @@ const laterIn = ({ own, handed, wroteAt, madeAt }: Thread, until: number) => {
 };
 
 class Overlaying {
-  private readonly byId: ReadonlyMap<string, KeptWorkstream>;
+  private readonly endOf: ReturnType<typeof endsOf>;
   private readonly threads = new Map<string, KeptWorkstream>();
   private readonly tasks = new Map<string, KeptWorkstream>();
   private readonly places = new Map<string, Claim>();
   private readonly back = new Map<KeptWorkstream, number>();
+  private readonly held = new Set<KeptWorkstream>();
   private readonly laid = new Map<KeptWorkstream, Laid>();
   private readonly fresh: Laid[] = [];
 
   constructor(private readonly work: Work, private readonly given: Laying) {
-    this.byId = new Map(given.kept.map((one) => [one.id, one]));
+    this.endOf = endsOf(given.kept);
     this.claim();
     this.wake();
   }
 
   lay(): Overlay {
-    const { work, given: { rows, kept, groupOf } } = this;
+    const { work, given: { sorted: { workstreams: rows }, kept, groupOf } } = this;
     const wrong = kept.filter((one) => one.given?.dismissed?.why === 'wrong').map((one) => ({ one, ...this.madeOf(one) }));
     const apart = rows.flatMap((row) => {
       const again = wrong.find((one) => this.isAgain(row, one));
       return again ? [{ row, of: again.one }] : [];
     });
     const left = rows.filter((row) => !apart.some((one) => one.row === row));
-    const matched = match(work, left, kept.filter((one) => !this.isWrong(this.endOf(one))), { groupOf, may: (row, one) => this.may(row, this.endOf(one)) });
+    const matched = match(work, left, kept.filter((one) => !this.isWrong(this.endOf(one))), { groupOf, may: (row, one) => this.may(row, one) });
     // Where the look sees the person at work again, it is no longer out of date.
     for (const [row, one] of matched) for (const ref of row.threads) this.notice(this.endOf(one), work.threads.get(ref)!);
-    for (const row of left) this.divide(row, matched.get(row));
+    this.hold(matched);
+    const found = new Set(matched.values());
+    for (const row of left) this.divide(row, matched.get(row), found);
     this.addClaims();
     for (const one of kept) if (this.stays(one)) this.at(one);
-    const all = [...this.laid.values()];
-    const listed = all.filter((laid) => !this.isHidden(laid.one!) && (laid.row || this.stays(laid.one!) || this.isAlive(laid)));
-    for (const laid of listed) if (!laid.row) this.remember(laid, all);
-    return { listed: [...listed, ...this.fresh], hidden: all.filter(({ one }) => this.isHidden(one!)), apart, back: this.back };
-  }
-
-  /** What a duplicate went into, and that one after it. */
-  private endOf(one: KeptWorkstream): KeptWorkstream {
-    let at = one;
-    for (const seen = new Set<string>(); at.given?.dismissed?.of && !seen.has(at.id);) {
-      seen.add(at.id);
-      at = this.byId.get(at.given.dismissed.of) ?? at;
-    }
-    return at;
+    const laid = [...this.laid.values()];
+    const listed = laid.filter((its) => !this.isHidden(its.one!) && (its.row || this.stays(its.one!) || this.isAlive(its)));
+    for (const its of listed) if (!its.row) this.remember(its, laid);
+    return { listed: [...listed, ...this.fresh], hidden: laid.filter(({ one }) => this.isHidden(one!)), apart, back: this.back };
   }
 
   private isWrong({ given }: KeptWorkstream) {
@@ -116,7 +120,7 @@ class Overlaying {
   /** Whether it is in the list also when a look finds nothing of it. One that has just come back is. */
   private stays(one: KeptWorkstream) {
     const { dismissed, stays, pinned, context, brought } = one.given ?? {};
-    return dismissed ? this.back.has(one) : Boolean(stays || pinned || context || brought);
+    return dismissed ? this.back.has(one) : Boolean(stays || pinned || context || brought || this.held.has(one));
   }
 
   /** Says whose each thread and place is by the person's word. What they moved by hand goes first, then what they wrote, then what one had when it left the list. */
@@ -191,15 +195,48 @@ class Overlaying {
   }
 
   /** Whether a row can be that one. No open thread of the person's leaves the list with a dismissed one that never had it. */
-  private may({ threads }: SortedWorkstream, end: KeptWorkstream): boolean {
+  private may({ threads }: SortedWorkstream, one: KeptWorkstream): boolean {
+    const end = this.endOf(one);
     if (!this.isHidden(end)) return true;
-    const others = threads.map((ref) => this.work.threads.get(ref)!).filter(({ ref, own, settled }) => own && !settled && this.claimerOf(ref) !== end);
-    return !others.length || others.some((thread) => laterIn(thread, end.given!.dismissed!.until) > 0);
+    const others = threads.filter((ref) => this.isOpenThread(ref) && !one.threads.includes(ref) && this.claimerOf(ref) !== end);
+    return !others.length || others.some((ref) => laterIn(this.work.threads.get(ref)!, end.given!.dismissed!.until) > 0);
   }
 
   private claimerOf(ref: string): KeptWorkstream | undefined {
     const one = this.threads.get(ref);
     return one && this.endOf(one);
+  }
+
+  /**
+   * What the person changed stays, also when a look has no row for it any more: it made one of it and another, shared it
+   * out, or takes its thread for one about all of the group. What it had is its own then, unless another one had that too.
+   */
+  private hold(matched: ReadonlyMap<SortedWorkstream, KeptWorkstream>) {
+    const { work, given: { kept } } = this;
+    const found = new Set([...matched.values()].map((one) => this.endOf(one)));
+    const lost = kept.filter((one) => one.given && !one.given.dismissed && !found.has(one));
+    if (!lost.length) return;
+    const taken = new Set([...[...found].flatMap(keysOf), ...this.threads.keys(), ...this.places.keys()]);
+    for (const one of lost) {
+      const threads = one.threads.filter((ref) => work.threads.has(ref) && !taken.has(ref));
+      const places = one.places.filter((place) => work.places.has(place.id) && (isTracker(place) || place.main) && !taken.has(placeKey(place)));
+      if (!this.isOpen({ threads, places })) continue;
+      for (const ref of threads) this.threads.set(ref, one);
+      for (const place of places) this.places.set(placeKey(place), { one, place, isAlone: false });
+      this.held.add(one);
+    }
+  }
+
+  /** Whether something in these is open. */
+  private isOpen({ threads, places }: Things): boolean {
+    const { tasks, pulls } = this.work;
+    return threads.some((ref) => this.isOpenThread(ref)) || places.some((place) => (isTracker(place)
+      ? [...tasks.values()].some((task) => task.open && task.place === place.id && picks(place, task)) : [...pulls.values()].some((pull) => pull.place === place.id)));
+  }
+
+  private isOpenThread(ref: string) {
+    const { own, settled } = this.work.threads.get(ref)!;
+    return own && !settled;
   }
 
   private at(one: KeptWorkstream): Laid {
@@ -218,7 +255,7 @@ class Overlaying {
   }
 
   /** Gives a row to the one that it is, without what is somebody else's by the person's word. */
-  private divide(row: SortedWorkstream, one: KeptWorkstream | undefined) {
+  private divide(row: SortedWorkstream, one: KeptWorkstream | undefined, found: ReadonlySet<KeptWorkstream>) {
     const { work } = this;
     const end = one && this.endOf(one);
     const takers = new Map<KeptWorkstream, number>();
@@ -268,26 +305,27 @@ class Overlaying {
     }
 
     const makesRow = places.some((place) => (place.part ? place.part.by !== 'chosen' : isTracker(place) || place.main || place.starts?.length))
-      || threads.some((ref) => work.threads.get(ref)!.own && !work.threads.get(ref)!.settled);
+      || threads.some((ref) => this.isOpenThread(ref));
     const part = { group: row.group, threads, places };
     if (takers.size && !makesRow) {
       const [[most]] = [...takers].sort((a, b) => b[1] - a[1]);
       this.at(most).parts.push(part);
     } else if (end) {
       const laid = this.at(end);
-      if (end === one) laid.row = row;
+      // A plan sees a duplicate as part of the one that it went into, so a row with something of both is that one.
+      if (end === one || (!found.has(end) && !laid.row && [...keysOf(end), ...(end.given?.own ? keysOf(end.given.own) : [])].some((key) => signs.has(key)))) laid.row = row;
       laid.parts.push(part);
     } else this.fresh.push({ one: null, row, parts: [part] });
   }
 
   /** Adds what is somebody's by the person's word, whatever row it was in. */
   private addClaims() {
-    const { work, given: { loose } } = this;
+    const { work, given: { sorted } } = this;
     for (const [ref, one] of this.threads) this.put(one, { threads: [ref] });
     for (const { one, place, isAlone } of this.places.values()) this.put(one, { places: [isAlone ? { ...place, given: true } : place] });
     for (const [id, one] of this.tasks) this.put(one, { places: [{ id: work.tasks.get(id)!.place, part: { by: 'chosen', text: null }, tasks: [id], given: true }] });
     // A thread that names nothing is with the work of its repository.
-    for (const ref of loose) {
+    for (const ref of sorted.groups.flatMap(({ threads }) => threads)) {
       const claim = this.places.get(work.threads.get(ref)?.place ?? '');
       if (claim && !this.threads.has(ref) && !this.isHidden(this.endOf(claim.one))) this.put(claim.one, { threads: [ref] });
     }
@@ -295,7 +333,7 @@ class Overlaying {
 
   /** Whether something in it is open. What only the person's word holds together is over with its last thread. */
   private isAlive({ parts }: Laid): boolean {
-    return parts.some(({ group, threads }) => group !== null || threads.some((ref) => this.work.threads.get(ref)!.own && !this.work.threads.get(ref)!.settled));
+    return parts.some(({ group, threads }) => group !== null || threads.some((ref) => this.isOpenThread(ref)));
   }
 
   /** One that the look has nowhere, and that stays in the list, has what it had and nobody else has now. */

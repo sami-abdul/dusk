@@ -1,0 +1,229 @@
+import { listContexts } from '../../contexts/service.js';
+import type { WorkFacts } from './facts.js';
+import { foundKey } from './groups.js';
+import { isTracker, joinPlaces, type KeptWorkstream, type Things } from './kept.js';
+import { endsOf, lay, thingsOf, type Laid, type Overlay } from './lay.js';
+import type { Sight } from './look.js';
+import { mentions, type Mentions } from './mentions.js';
+import { groupNamed } from './named.js';
+import { nameKey } from './names.js';
+import type { Settled } from './question.js';
+import type { Sorted, SortedWorkstream } from './rules.js';
+import type { PlaceShare } from './shares.js';
+import { newGroupId, type StoredGroup } from './store.js';
+
+/*
+ * What a look sorted, with all that the person said laid over it. The list is made of this. A plan that sorts the work gets
+ * the same, so that it goes on from what the person made of their list, and not from what the rules did.
+ */
+
+/** What is kept of each workstream and of each group. */
+export interface Known {
+  kept: readonly KeptWorkstream[];
+  groups: readonly StoredGroup[];
+}
+
+/** Gives each group of a look the ID that it had before. */
+class GroupIds {
+  readonly of = new Map<string, string>();
+  private readonly taken = new Set<string>();
+  private readonly stored: readonly StoredGroup[];
+  private readonly contexts: ReadonlyMap<string, string>;
+
+  constructor(facts: WorkFacts, private readonly sorted: Sorted, stored: readonly StoredGroup[]) {
+    this.contexts = new Map(listContexts(facts.workspaces).map(({ id, label }) => [id, label]));
+    this.stored = stored.filter(({ id, configured }) => !configured || this.contexts.has(id));
+    for (const { key, configured } of sorted.groups) if (configured) this.of.set(key, configured);
+    this.giveAll(({ key }) => this.stored.find((one) => one.key === key && this.isFree(one)));
+    // The person can make a group before Dusk finds it, or give its name to one of the settings file.
+    this.giveAll(({ name }) => this.stored.find((one) => this.isFree(one) && [one.givenName, one.foundName].some((known) => known !== null && nameKey(known) === nameKey(name))));
+  }
+
+  /** One that has another name now is where most of its workstreams were. The others are new. */
+  fill(matched: ReadonlyMap<SortedWorkstream, KeptWorkstream>) {
+    const rows = [...matched];
+    this.giveAll(({ key }) => {
+      const were = rows.filter(([row]) => row.group === key).map(([, { group }]) => group);
+      const often = (id: string) => were.filter((one) => one === id).length;
+      return this.stored.filter((one) => one.key !== null && !one.configured && this.isFree(one) && were.includes(one.id)).sort((a, b) => often(b.id) - often(a.id))[0];
+    });
+    const size = (key: string) => this.sorted.workstreams.filter(({ group }) => group === key).length;
+    for (const { key } of this.sorted.groups.filter(({ key: one }) => !this.of.has(one)).sort((a, b) => size(b.key) - size(a.key))) this.of.set(key, newGroupId());
+  }
+
+  /** Whether there is a group with this ID, in this look or by the person's word. */
+  isThere(id: string): boolean {
+    return this.contexts.has(id) || this.stored.some((one) => one.id === id && !one.configured) || [...this.of.values()].includes(id);
+  }
+
+  /** The groups by their IDs, as a look would name them: also one that this look has nothing in, and with the name that the person gave. */
+  sayings(): Map<string, { key: string; name: string; configured: string | null }> {
+    const given = new Map(this.stored.map(({ id, givenName }) => [id, givenName]));
+    const all = new Map(this.stored.flatMap(({ id, key, givenName, foundName, configured }) => {
+      const name = givenName ?? foundName;
+      return configured || name === null ? [] : [[id, { key: key ?? foundKey(name), name, configured: null as string | null }] as const];
+    }));
+    for (const { key, name } of this.sorted.groups) all.set(this.of.get(key)!, { key, name: given.get(this.of.get(key)!) ?? name, configured: null });
+    for (const [id, label] of this.contexts) all.set(id, { key: id, name: given.get(id) ?? label, configured: id });
+    return all;
+  }
+
+  private isFree({ id, configured }: StoredGroup) {
+    return configured || !this.taken.has(id);
+  }
+
+  private giveAll(find: (group: Sorted['groups'][number]) => StoredGroup | undefined) {
+    for (const group of this.sorted.groups) {
+      const held = this.of.has(group.key) ? undefined : find(group);
+      if (!held) continue;
+      this.of.set(group.key, held.id);
+      this.taken.add(held.id);
+    }
+  }
+}
+
+/** What the person wrote, as far as it names a repository, a project or a task that the settings file or their own choice gives nobody else. */
+function readWords({ facts, work, sorted }: Sight, { kept, groups: stored }: Known, ids: ReadonlyMap<string, string>) {
+  const calls = new Set([...sorted.groups.map(({ name }) => name), ...stored.flatMap(({ givenName, foundName }) => [givenName ?? '', foundName ?? ''])].filter(Boolean).map(nameKey));
+  const read = mentions(work, (name) => calls.has(nameKey(name)));
+  const isFree = (place: string, group: string) => (groupNamed(facts, work.places.get(place)!) ?? group) === group;
+  const isNear = (group: string) => (place: string) => ids.get(sorted.homes.get(place) ?? '') === group;
+  const of = new Map<KeptWorkstream, Mentions>();
+  for (const one of kept) {
+    if (!one.given?.context || one.given.dismissed) continue;
+    const group = one.given.group ?? one.group;
+    const { places, tasks } = read(one.given.context, isNear(group));
+    of.set(one, { places: places.filter((place) => isFree(place, group)), tasks: tasks.filter(({ place }) => isFree(place, group)) });
+  }
+  /** The group of each place that the words about one name. */
+  const groups = new Map<string, string | null>();
+  for (const { id, context } of stored) {
+    if (!context) continue;
+    for (const place of read(context, isNear(id)).places) if (isFree(place, id)) groups.set(place, groups.has(place) ? null : id);
+  }
+  return { of, groups };
+}
+
+/** Whether nobody else can say that it is theirs: all of a project, and the repository that is called after a workstream. */
+const isOwnPlace = (place: PlaceShare) => !place.part && (isTracker(place) || place.main === true);
+
+/** Where everything is, by the look and by the person's word over that. Groups are said by their IDs. */
+export interface Placed {
+  ids: GroupIds;
+  overlay: Overlay;
+  /** All that is in each one, those that the person dismissed as out of date included. */
+  things: ReadonlyMap<Laid, Things>;
+  groups: ReadonlyMap<Laid, string>;
+  homes: ReadonlyMap<string, string>;
+  /** The group of each thread of the person's that is in no workstream. */
+  heads: ReadonlyMap<string, string>;
+}
+
+export function placing(sight: Sight, known: Known): Placed {
+  const { facts, work, sorted } = sight;
+  const ids = new GroupIds(facts, sorted, known.groups);
+  const words = readWords(sight, known, ids.of);
+  const overlay = lay(work, { sorted, kept: known.kept, groupOf: ({ group }) => ids.of.get(group), mentioned: words.of });
+  const all = [...overlay.hidden, ...overlay.listed];
+  ids.fill(new Map(all.flatMap(({ one, row }) => (one && row ? [[row, one] as const] : []))));
+  const things = new Map(all.map((laid) => [laid, thingsOf(laid)]));
+  const groups = new Map(all.map((laid) => {
+    const { one, row } = laid;
+    const said = [one?.given?.dismissed?.group, one?.given?.group].find((id) => id !== undefined && ids.isThere(id))
+      ?? things.get(laid)!.places.filter(isOwnPlace).map(({ id }) => words.groups.get(id)).find(Boolean);
+    return [laid, said ?? (row ? ids.of.get(row.group)! : one!.group)];
+  }));
+
+  const homes = new Map([...sorted.homes].flatMap(([place, key]) => (ids.of.has(key) ? [[place, ids.of.get(key)!] as const] : [])));
+  for (const [place, group] of words.groups) if (group) homes.set(place, group);
+  for (const laid of all) {
+    for (const place of things.get(laid)!.places.filter(isOwnPlace)) {
+      // Where the person put a workstream, there is also what comes to its places and that no workstream has.
+      if ((laid.one?.given?.group || !homes.has(place.id)) && !groupNamed(facts, work.places.get(place.id)!)) homes.set(place.id, groups.get(laid)!);
+    }
+  }
+
+  const inRows = new Set([...things.values()].flatMap(({ threads }) => threads));
+  const heads = new Map(sorted.groups.flatMap(({ key, threads }) => threads.filter((ref) => !inRows.has(ref))
+    .map((ref) => [ref, words.groups.get(work.threads.get(ref)!.place ?? '') ?? ids.of.get(key)!] as const)));
+  for (const { row, of } of overlay.apart) {
+    const group = of.given?.group && ids.isThere(of.given.group) ? of.given.group : ids.of.get(row.group)!;
+    for (const ref of row.threads) if (work.threads.get(ref)!.own && !inRows.has(ref)) heads.set(ref, group);
+  }
+  return { ids, overlay, things, groups, homes, heads };
+}
+
+/** One that the person took out of the list, for a plan that must not build it again. */
+export interface DismissedRow extends Things {
+  name: string;
+  why: 'out_of_date' | 'wrong';
+  /** The key of its group. */
+  group: string;
+}
+
+/** The list as the person has it, in the shape that the rules give theirs. */
+export interface Said {
+  sorted: Sorted;
+  /** What of a row the person changed. Two rows whose parts they chose are two things to them. */
+  settled: (row: SortedWorkstream) => Settled | undefined;
+  /** What they wrote about a row, and about a group by its key. */
+  context: (row: SortedWorkstream) => string | null;
+  groupContext: (key: string) => string | null;
+  /** The newest first. What is out of date is not in `sorted` any more, and what was wrong is loose there. */
+  dismissed: readonly DismissedRow[];
+  /** Puts what is out of date back into a list that was made of `sorted`, for `listOf`, which leaves it out again. */
+  whole: (made: Sorted) => Sorted;
+}
+
+export function asSaid(sight: Sight, known: Known): Said {
+  const { ids, overlay: { listed, hidden, back }, things, groups, homes, heads } = placing(sight, known);
+  const { work, sorted } = sight;
+  const sayings = ids.sayings();
+  const byKey = new Map([...sayings.values()].map((group) => [group.key, group]));
+  // The settings file can lack a group by now that one was in.
+  const keyOf = (id: string) => sayings.get(id)?.key ?? sorted.groups[0].key;
+  const isOwn = (ref: string) => Number(work.threads.get(ref)!.own);
+  const rowOf = (laid: Laid): SortedWorkstream => {
+    const { one, row } = laid;
+    const names = [one?.given?.name, row?.name ?? one!.name, ...row?.others ?? []].filter((name) => name !== undefined);
+    const [name, ...others] = names.filter((name, i) => names.findIndex((other) => nameKey(other) === nameKey(name)) === i);
+    const { threads, places } = things.get(laid)!;
+    return { name, namedBy: row?.namedBy ?? one!.namedBy, others, group: keyOf(groups.get(laid)!), threads: [...threads].sort((a, b) => isOwn(b) - isOwn(a)), places };
+  };
+  const isBare = ({ threads, places }: Things) => threads.length + places.length === 0;
+  // One without anything in it says nothing, unless the person wrote about it.
+  const rows = new Map(listed.filter((laid) => !isBare(things.get(laid)!) || laid.one?.given?.context).map((laid) => [rowOf(laid), laid.one]));
+
+  const loose = Map.groupBy([...heads].filter(([ref]) => !work.threads.get(ref)!.settled), ([, id]) => keyOf(id));
+  const homesNow = new Map([...homes].map(([place, id]) => [place, keyOf(id)]));
+  const used = new Set([...sorted.groups.map(({ key }) => keyOf(ids.of.get(key)!)), ...[...rows.keys()].map(({ group }) => group), ...homesNow.values(), ...loose.keys()]);
+
+  const endOf = endsOf(known.kept);
+  const byId = new Map(known.kept.map((one) => [one.id, one]));
+  /** Those that the person put together, or took something out of. */
+  const made = new Set(known.kept.flatMap((one) => [
+    ...(endOf(one) !== one || one.given?.own || one.given?.brought ? [endOf(one)] : []),
+    ...(one.given?.brought ?? []).flatMap(({ from = [] }) => from.flatMap((id) => byId.get(id) ?? []).map(endOf)),
+  ]));
+  return {
+    sorted: { groups: [...used].map((key) => ({ ...byKey.get(key)!, threads: loose.get(key)?.map(([ref]) => ref) ?? [] })), workstreams: [...rows.keys()], homes: homesNow },
+    settled(row) {
+      const one = rows.get(row);
+      return one?.given && { name: one.given.name !== undefined || isBare(row), group: one.given.group !== undefined || isBare(row), parts: made.has(one) };
+    },
+    context: (row) => rows.get(row)?.given?.context ?? null,
+    groupContext: (key) => known.groups.find(({ id }) => keyOf(id) === key)?.context ?? null,
+    dismissed: known.kept.flatMap((one) => {
+      const { why, group, at } = one.given?.dismissed ?? {};
+      if (!why || why === 'duplicate' || back.has(one)) return [];
+      const its = known.kept.filter((other) => endOf(other) === one).flatMap((other) => [other, ...(other.given?.own ? [other.given.own] : [])]);
+      return [{ at: at!, name: one.given!.name ?? one.name, why, group: keyOf(group!), threads: [...new Set(its.flatMap(({ threads }) => threads))], places: joinPlaces(its.flatMap(({ places }) => places)) }];
+    }).sort((a, b) => b.at.localeCompare(a.at)).map(({ at: _at, ...one }) => one),
+    whole(list) {
+      const out = hidden.map(rowOf);
+      const there = new Set(list.groups.map(({ key }) => key));
+      const missing = [...new Set(out.map(({ group }) => group))].filter((key) => !there.has(key));
+      return { ...list, workstreams: [...list.workstreams, ...out], groups: [...list.groups, ...missing.map((key) => ({ ...byKey.get(key)!, threads: [] }))] };
+    },
+  };
+}
