@@ -6,18 +6,30 @@
  * answers look stale, so treat each input format as a storage format.
  */
 
-import type { EnvironmentSource, InboxCard, NeedsOperatorItem } from './types.js';
+import type { Needed } from './contracts/needed.js';
+import type { AskItem, EnvironmentSource, InboxCard, NeedsOperatorItem, OfferedAnswer } from './types.js';
 
 // Available in Node and in every browser. Declared here because shared code loads neither set of types.
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
 
-export type DecisionChoice = 'default' | 'approve' | 'override' | 'hold' | 'done';
+/** `offered` is an answer that the picked plan read in the message, see `contracts/asks.ts`. */
+export type DecisionChoice = 'default' | 'approve' | 'override' | 'hold' | 'done' | 'offered';
 
 /** One answer. The `expected*` fields say what the operator saw, so a stale answer gets a 409. */
 export interface DecisionSelection {
   index: number;
   choice: DecisionChoice;
+  /** With `offered`, for a message to a person: the text that went out, when the operator changed it. */
   overrideText?: string;
+  /**
+   * With `offered`: which of `answers` of the item, or its default. `missing` asks the agent for what the item points at
+   * and the thread does not hold, and leaves the item open.
+   */
+  offered?: number | 'default' | 'missing';
+  /** With `offered`: the `id` of the reading that the operator saw. */
+  reading?: string;
+  /** With `offered`: the operator pressed once more, for an answer with `confirm`. */
+  confirmed?: boolean;
   /** Approve the plan only. The operator still has to complete the external step. */
   awaitOperator?: boolean;
   /** Required for `default` and `approve`: the exact default the operator saw. */
@@ -39,12 +51,40 @@ export interface StoredAnsweredDecision {
   answeredAt: string;
   itemHash: string;
   itemNumber: number;
+  /**
+   * `words`: no button was pressed. The person wrote to the agent, and the picked plan read that this settles
+   * the item. `choice` is `override` then, and `text` holds the words of theirs that settle it.
+   */
+  by?: 'words';
+  /** The ID that message has in T3. */
+  said?: string;
+}
+
+/** `metadata.closedByWords` of a card that is done because the plan read that the person's own words settled what was left. */
+export interface ClosedByWords {
+  at: string;
+  /** When the person wrote them. They can have taken a while to get to the agent, so what is newer than they are goes by this. */
+  writtenAt?: string;
+  words: string;
+  /** The ID that message has in T3. */
+  said?: string;
+}
+
+/** An item that the person moved to another day in their own words. It is still open, and nothing is needed for it until then. */
+export interface MovedDecision extends Needed {
+  /** When they wrote these words. */
+  movedAt: string;
+  itemHash: string;
 }
 
 export interface StoredAnsweredDecisionsState {
   askMessageId: string | null;
   items: Record<string, StoredAnsweredDecision>;
   revisions?: Record<string, string>;
+  /** By index, the revision with which the person put an item off by "Not now", or let the agent wait for their step. It counts while that is the newest. */
+  held?: Record<string, string>;
+  /** By index, like `items`. An item stands in one of the two at most. */
+  moved?: Record<string, MovedDecision>;
   /** Older clients could defer an untouched item without sending any version fields. */
   legacyPending?: number[];
 }
@@ -235,6 +275,60 @@ export function legacyHashDecisionItem(
   ).slice(0, 16);
 }
 
+// ---- Answers that the picked plan read in the message ----
+
+
+/** The press that `offered` names. Null when this item has none of that name. */
+export function offeredPress(
+  reading: AskItem | undefined,
+  offered: DecisionSelection['offered']
+): Pick<OfferedAnswer, 'says' | 'effect' | 'confirm'> | null {
+  if (!reading || offered === undefined) return null;
+  if (offered === 'missing') return reading.missing && { says: reading.missing.says, effect: 'none', confirm: false };
+  return (offered === 'default' ? reading.default : reading.answers[offered]) ?? null;
+}
+
+/** So much of an agent's own words is enough for it to know them again. */
+const KNOWN_BY = 80;
+
+/** The start of some words, on one line and without a quotation mark, so nothing in them can end a quotation of them. */
+function startOf(text: string): string {
+  const words = text.replace(/["\u201c-\u201f\u00ab\u00bb]/g, "'").replace(/\s+/g, ' ').trim();
+  return words.length <= KNOWN_BY ? words : `${words.slice(0, KNOWN_BY).replace(/\s+\S*$/, '')}...`;
+}
+
+/** The question of an item as the agent knows it: in its own words, never in the sentence that a plan made of them. */
+export const askedWords = ({ ask, reading }: { ask: string; reading?: AskItem }): string => (reading ? startOf(reading.quote) : ask);
+
+/** What the agent hears once a message to a person went out. A text that the person changed goes back as a whole. */
+export function sentWords(to: string | null, text: string, changed = false): string {
+  const sent = `I sent ${to ? `${to} ` : ''}`;
+  return changed ? `${sent}this text: “${text.trim()}”` : `${sent}your text “${startOf(text)}”`;
+}
+
+/**
+ * How a reply says which item it is for, by the number that the agent gave it, else by the agent's own words. '' for the
+ * only one.
+ */
+export function itemPrefix(
+  { itemNumber, reading }: Pick<NeedsOperatorItem, 'itemNumber' | 'reading'>, index: number, several: boolean
+): string {
+  if (!several && !reading?.oneOfSeveral) return '';
+  const number = reading ? reading.number : itemNumber ?? index + 1;
+  return number === null ? `On “${startOf(reading!.quote)}”: ` : `${number}. `;
+}
+
+/** What an `offered` answer says to the agent, without the name of its item. Null when the item has no such answer. */
+export function offeredWords(
+  { reading }: Pick<NeedsOperatorItem, 'reading'>,
+  { offered, overrideText }: Pick<DecisionSelection, 'offered' | 'overrideText'>
+): string | null {
+  const press = offeredPress(reading, offered);
+  if (!press) return null;
+  const message = typeof offered === 'number' && reading!.answers[offered].sent && reading!.brings.find(({ what }) => what === 'message');
+  return message && overrideText?.trim() ? sentWords(message.to, overrideText, true) : press.says;
+}
+
 // ---- Questions T3 asks through its own prompt ----
 
 export interface RuntimeQuestion {
@@ -298,12 +392,6 @@ export function computeQuestionsHash(questions: readonly RuntimeQuestion[]): str
     options: (Array.isArray(q.options) ? q.options : []).map(normalizeRuntimeOption),
   }));
   return sha256Hex(JSON.stringify(canonical));
-}
-
-/** The hash of a raw question list, or null when it holds no question. */
-export function computeNativeQuestionsHash(raw: unknown): string | null {
-  const questions = normalizeRuntimeQuestions(raw);
-  return questions.length > 0 ? computeQuestionsHash(questions) : null;
 }
 
 // ---- Words ----

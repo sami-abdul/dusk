@@ -9,19 +9,54 @@ The web app SHALL take the name of a card's kind, who asks, the name of its link
 
 #### Scenario: The agent waits
 - **WHEN** an agent asks "Merge pull request 214?" with "Default: wait" or "Default: none"
-- **THEN** the card offers "Approve", "Answer" and "Not now", says that the agent waits for the answer, and nothing on it sends the word "wait"
+- **THEN** the card shows that default and offers "Approve default" first, then "Approve", "Answer" and "Not now"
+- **AND** "Approve default" tells the agent that its default is fine, in the agent's own words, and to ask again only when something changes, and the question counts as answered
+
+#### Scenario: Several questions, some with a default to wait
+- **WHEN** a card holds five questions with a default, and three of them say to wait
+- **THEN** each of the five offers "Approve default", and one button approves all five
+
+#### Scenario: A default that reaches somebody or cannot be taken back
+- **WHEN** the default of a question sends something to a person, spends money, gives an access or deletes something, at once or later by itself
+- **THEN** the question offers "Approve default" as well, it is not among those that one button approves together, and the words that go out stand on the card before they are sent
+
+#### Scenario: The agent changed its default
+- **WHEN** the person approves "Default: wait", and the agent has asked the same with another default meanwhile
+- **THEN** nothing goes out, and the card shows the new default
+
+#### Scenario: A sign-in whose default is to wait
+- **WHEN** an agent asks for a sign-in with "Default: wait" and the person approves the default
+- **THEN** the agent reads that its default is fine, and nothing says that the sign-in was done
 
 #### Scenario: One question with a default
 - **WHEN** a card holds one question whose default can be undone
 - **THEN** one button takes the default, and it sends at once
 
 #### Scenario: Sign-in an agent needs
-- **WHEN** an agent asks the person to sign in somewhere
-- **THEN** the card offers "I did it", "Answer" and "Not now", and nothing to approve
+- **WHEN** an agent asks the person to sign in somewhere or do a task outside Dusk
+- **THEN** the card offers "Done", "Answer" and "Not now", and nothing to approve
+- **AND** with a default it offers "Approve default", "Done", "Something else" and "Not now"
+- **AND** when the agent asked for one word to say after it, such as reply "filed", "Done" sends that word along
 
 #### Scenario: Item from GitHub
 - **WHEN** a card comes from a linked GitHub account
 - **THEN** its link reads "Open on GitHub", it names the person who asks, and it has no reply box
+
+### Requirement: A Machine That Does Not Answer Is Named
+While the server cannot reach the machine of an open card, the card SHALL say so by the name of that machine, since when it is out of reach, and what happens to an answer given now. It SHALL NOT use words that could mean that the question is too old to answer. The list SHALL say it only once the machine has been away for more than a minute, because a T3 that updates itself is gone for a moment. A machine that has to be connected again SHALL lead to where that is done.
+
+#### Scenario: A computer that sleeps
+- **WHEN** Studio has been out of reach since 14:05 and the person opens a card of an agent there
+- **THEN** the card says that Studio has been out of reach since 14:05, and that an answer waits here and goes out by itself once it is back
+- **AND** its row in the list says "Out of reach" beside the name of the machine
+
+#### Scenario: T3 starts again
+- **WHEN** T3 on Studio is gone for ten seconds
+- **THEN** no row in the list changes
+
+#### Scenario: A machine that refused the server
+- **WHEN** T3 on Studio no longer lets the server in
+- **THEN** the card says that Studio has to be connected again before it takes an answer, with a link to Connections
 
 ### Requirement: A Thread Opens Where The Person Can Read It
 A button that opens a thread in T3 SHALL lead to that thread on the device it is pressed on, or SHALL NOT be there. On the computer that runs the server it SHALL open T3's app when that is installed, and else T3's own page there. Beside the app the card SHALL offer the page of a machine that the T3 on this computer does not link to. On another computer it SHALL open T3's own page when T3 answers at the address that computer came to, or at another one on the same network, and else T3's page on the web. On a phone or a tablet it SHALL lead to T3's page on the web, from which T3's app takes the thread, and the card SHALL offer T3's own page beside it when T3 answers at such an address. The page of the T3 on this computer SHALL be used for the threads of a machine it links to and reaches, and the page of that machine for all others. A person SHALL be able to choose T3's page on the web for a machine. A page SHALL open in a tab of its own. Where nothing would open the thread, the card SHALL say which computer it is on.
@@ -140,11 +175,11 @@ The time of a message in a chat log or a mail SHALL be read the same way: as it 
 - **THEN** the message moves to its new time and the chat stays archived
 
 ### Requirement: The Reason To Wait Is Kept
-When an agent gives a reason for having no default, the card SHALL show it.
+When an agent's default is to wait, the card SHALL show it in the agent's own words, with the reason it gave.
 
 #### Scenario: Wait, because
 - **WHEN** an agent's default line reads "wait, because the old prices stay in search results for days"
-- **THEN** the question says that the agent waits, and why
+- **THEN** the question shows that default as the agent wrote it, with the reason
 
 ### Requirement: Alerts Stay Until Their Cause Is Gone
 An alert about a plan, an account, a machine or a reader SHALL say what stopped, since when and what that means for the person. When the repair is made in Dusk, one button SHALL lead to it, and else the card SHALL say where it is made. When looking again can find that it works, the alert SHALL offer Check again, which SHALL say what it found. An alert SHALL close when its cause is gone or was taken away, and only then, and the page SHALL say so when that happens while the person looks at it. It SHALL offer Snooze and SHALL NOT offer Done, Hide, Priority or an answer, and Dusk SHALL refuse Done, Hide and an answer from a page that still offers them. Its words SHALL NOT change while its cause stays the same, and Health SHALL use the same ones. A card that asks for a plan for tidying is about a choice and SHALL keep Done. So SHALL an alert that says only that nothing new came, because the person may no longer use what it is about.
@@ -216,9 +251,9 @@ Close and Tomorrow on a tracker item SHALL wait a few seconds with an Undo befor
 ### Requirement: Hiding Once Is The Normal Choice
 Hide SHALL hide the one card. A rule that hides later cards SHALL be made only in a second step that names what it hides. The same SHALL hold for a priority that applies to later cards.
 
-#### Scenario: Hide with two keys
-- **WHEN** the person presses X and then Enter
-- **THEN** that card is hidden and no rule exists
+#### Scenario: Hide with one key
+- **WHEN** the person presses X
+- **THEN** that card is hidden, no rule exists, and the notice offers one for its thread
 
 ### Requirement: Rules Are Named And Can Be Overruled
 A card hidden by a rule SHALL name the rule in words and SHALL offer to remove it. A card the person reopened SHALL stay open, whatever rules match it.
@@ -254,10 +289,3 @@ A message of an agent SHALL show the agent's name and logo. A card from an accou
 #### Scenario: Older message of an agent
 - **WHEN** a conversation holds an older message that ends with "DONE", "Needs operator: none" and "Default: none"
 - **THEN** the message shows without those lines
-
-### Requirement: An Inbox Without T3 Says So
-When no T3 is connected, an empty Inbox SHALL say that nothing can arrive yet and lead to connecting one.
-
-#### Scenario: Setup skipped
-- **WHEN** a person skips setup and no T3 is connected
-- **THEN** the empty Inbox offers to connect T3 and does not say that they are caught up

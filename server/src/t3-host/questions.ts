@@ -1,6 +1,7 @@
 import { answersFor, answersMark, answersText, questionsMark, toldAnswers, type CardQuestion, type T3Drafts, type T3Question, type ToldAnswer } from '@dusk/shared/t3-asks';
 import { cutText } from '../long-texts.js';
 import { NOT_PENDING } from './asks.js';
+import { SIGN_IN_ENDS } from './sign-ins.js';
 import type { TriedAnswer } from './tried-answers.js';
 import { hide } from './types.js';
 
@@ -29,8 +30,8 @@ export function keep(requestId: string, itemId: string, questions: readonly T3Qu
 
 /** What a card says while the words of a question are not known, or are more than it can show. */
 export const UNREAD_QUESTION = 'The agent asks something in T3';
-/** The line that a list, a title and an alert have for a question. The card itself shows every word. */
-export const headline = ([first]: readonly T3Question[]): string => cutText(first.question.replace(/\s+/g, ' ').trim(), 300);
+/** What a list, a title and an alert have of a question, as it was written: they take the marks out when they show it. The card itself shows every word. */
+export const headline = ([first]: readonly T3Question[]): string => cutText(first.question.trim(), 300);
 
 /** The question that a card shows, or null for any other card. */
 export function questionOf(card: { metadata: Record<string, unknown> }): KeptQuestion | null {
@@ -130,4 +131,9 @@ export function howItEnded({ status, answers }: { status?: string | null; answer
   const sent = shown && tried?.drafts ? answersFor(shown, tried.drafts) : null;
   const isOurs = tried?.answers === answersMark(answers) || (sent !== null && shownAs(answersText(answers), answersText(sent)));
   return isOurs ? 'answered_in_dusk' : 'answered_in_t3';
+}
+
+/** The same for a sign-in or a machine to connect, by the state that T3 gives it. */
+export function signInEnd(state: string): string {
+  return Object.hasOwn(SIGN_IN_ENDS, state) ? SIGN_IN_ENDS[state as keyof typeof SIGN_IN_ENDS] : NOT_PENDING;
 }

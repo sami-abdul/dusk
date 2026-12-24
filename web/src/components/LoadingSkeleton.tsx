@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, type CSSProperties, ty
 import { BRAND } from '@dusk/shared';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { PANEL_COLUMN, keptPanelWidth } from '@/lib/work-panel-width';
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -280,6 +281,25 @@ function QueueRowSkeleton({ index }: { index: number }) {
         <div className="mt-0.5 flex items-center gap-1.5">
           <SkeletonBone className="h-4 w-14 rounded-full" />
           {index % 2 === 0 && <SkeletonBone className="h-4 w-20 rounded-full" />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A row of the Workstreams list before it comes, wide or narrow like the row itself. */
+export function WorkRowBones() {
+  return (
+    <div className="flex h-[53px] items-center gap-3 px-3 @max-[600px]/work-list:h-[79px] @max-[600px]/work-list:items-start @max-[600px]/work-list:gap-2.5 @max-[600px]/work-list:px-2.5 @max-[600px]/work-list:pt-3">
+      <SkeletonBone className="size-[15px] shrink-0 rounded-full" />
+      <div className="flex min-w-0 flex-1 gap-3 @max-[600px]/work-list:flex-col @max-[600px]/work-list:gap-2.5 @max-[600px]/work-list:pt-0.5">
+        <div className="w-[178px] shrink-0 space-y-2">
+          <SkeletonBone className="h-3 w-3/5" />
+          <SkeletonBone className="h-2.5 w-2/5 @max-[600px]/work-list:hidden" />
+        </div>
+        <div className="min-w-0 flex-1 space-y-2">
+          <SkeletonBone className="h-3 w-3/5 @max-[600px]/work-list:w-5/6" />
+          <SkeletonBone className="h-2.5 w-2/5" />
         </div>
       </div>
     </div>
@@ -741,21 +761,15 @@ export function ViewSkeleton({
           </div>
         </div>
         <div className="flex min-h-0 flex-1">
-          <div className="min-w-0 flex-1 px-2.5 pt-1.5 max-md:px-1.5">
+          <div className="@container/work-list min-w-0 flex-1 px-2.5 pt-1.5 max-md:px-1.5">
             {[4, 3, 3].map((rows, group) => (
               <div key={group} className="pt-3.5">
                 <div className="flex h-[30px] items-center px-3"><SkeletonBone className="h-3 w-24" /></div>
-                {Array.from({ length: rows }, (_, i) => (
-                  <div key={i} className="flex h-[53px] items-center gap-3 px-3">
-                    <SkeletonBone className="size-[15px] shrink-0 rounded-full" />
-                    <div className="w-[178px] shrink-0 space-y-2 max-md:w-28"><SkeletonBone className="h-3 w-3/5" /><SkeletonBone className="h-2.5 w-2/5" /></div>
-                    <div className="min-w-0 flex-1 space-y-2"><SkeletonBone className="h-3 w-3/5" /><SkeletonBone className="h-2.5 w-2/5" /></div>
-                  </div>
-                ))}
+                {Array.from({ length: rows }, (_, i) => <WorkRowBones key={i} />)}
               </div>
             ))}
           </div>
-          <div className="hidden w-[clamp(300px,27.5%,344px)] shrink-0 space-y-3 border-l border-[var(--hairline)] px-5 pt-4 min-[1280px]:block">
+          <div className={cn('hidden shrink-0 space-y-3 border-l border-[var(--hairline)] px-5 pt-4 min-[1280px]:block', PANEL_COLUMN)} style={{ width: keptPanelWidth() ?? undefined }}>
             <SkeletonBone className="h-4 w-32" />
             <SkeletonBone className="h-3 w-4/5" />
             <SkeletonBone className="h-14 w-full rounded-xl" />

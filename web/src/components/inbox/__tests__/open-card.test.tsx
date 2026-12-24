@@ -1,7 +1,9 @@
 import { act, Children, isValidElement, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { InboxView } from '@/components/InboxView';
+import { ChunkErrorBoundary, type ChunkErrorBoundaryProps } from '@/components/ChunkErrorBoundary';
+import { BackToList, InboxView } from '@/components/InboxView';
 import { AlertCard } from '@/components/inbox/AlertCard';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { InboxQueue } from '@/components/inbox/InboxQueue';
@@ -62,7 +64,7 @@ function Page({ list, workspace: first, chosen }: { list: InboxCard[]; workspace
   };
   view = InboxView({
     snapshot, workspaceFilter: workspace, selectedCardId, jumpRequest, paletteOpen: false,
-    onJumpHandled: () => setJumpRequest(null), onSelectCard: setSelectedCardId,
+    onJumpHandled: () => setJumpRequest(null), onSelectCard: setSelectedCardId, onJumpToCard: page.jump,
     onSnapshot: setSnapshot, onOpenHealth: () => undefined,
   });
   return null;
@@ -94,7 +96,7 @@ async function returnFromAnotherView(list: InboxCard[], workspace = 'all') {
   await mount(list, workspace, chosen);
 }
 
-function find<P>(type: (props: P) => unknown, node: ReactNode): P | null {
+function find<P>(type: ((props: P) => unknown) | (new (props: P) => unknown), node: ReactNode): P | null {
   for (const child of Children.toArray(node)) {
     if (!isValidElement<{ children?: ReactNode }>(child)) continue;
     if ((child as ReactElement).type === type) return child.props as P;
@@ -231,6 +233,21 @@ describe('which card opens', () => {
     expect(openCard()).toBe('b');
   });
 
+  it.each([['a card', 'b', openCard], ['an alert', 'alert', openAlert]])('leaves the list on the page when %s cannot be drawn, and on a phone the way back to it', async (_what, id, open) => {
+    large = false;
+    await mount([...five, ...cards(['alert', ALERT])]);
+    await press(id);
+    expect([open(), queue().covered]).toEqual([id, true]);
+    const around = find<ChunkErrorBoundaryProps>(ChunkErrorBoundary, view)!;
+    const boundary = new ChunkErrorBoundary(around);
+    Object.assign(boundary.state, ChunkErrorBoundary.getDerivedStateFromError(new RangeError('Invalid time value')));
+    const instead = boundary.render();
+    expect(renderToStaticMarkup(instead)).toContain('Could not open this card');
+    const back = find<{ onBack: () => void }>(BackToList, instead)!;
+    await act(async () => back.onBack());
+    expect(queue().covered).toBe(false);
+  });
+
   it('stays in Open when the open card was done while another view was on the screen', async () => {
     await mount(five);
     await press('b');
@@ -247,6 +264,23 @@ describe('which card opens', () => {
     await press('d');
     await returnFromAnotherView(list);
     expect(openCard()).toBe('b');
+  });
+
+  it('has the card that returns first at the top of Later, and the one closed last at the top of Closed', async () => {
+    const back = (snoozedUntil: string | null): Partial<InboxCard> => ({ status: 'snoozed', snoozedUntil });
+    const closed = (status: CardStatus, resolvedAt: string | null, updatedAt: string): Partial<InboxCard> => ({ status, resolvedAt, updatedAt });
+    await mount(cards(
+      ['tomorrow', back('2026-01-02T09:00:00.000Z')], ['no time', back(null)], ['tonight', back('2026-01-01T19:00:00.000Z')],
+      // It was closed first, and the server has written it anew since.
+      ['first', closed('done', '2026-01-01T06:00:00.000Z', '2026-01-01T09:00:00.000Z')],
+      ['last', closed('hidden', '2026-01-01T08:00:00.000Z', '2026-01-01T08:00:00.000Z')],
+      ['between', closed('done', null, '2026-01-01T07:00:00.000Z')]
+    ));
+    const shown = () => queue().cards.map((card) => card.id);
+    await tab('later');
+    expect(shown()).toEqual(['tonight', 'tomorrow', 'no time']);
+    await tab('closed');
+    expect(shown()).toEqual(['last', 'between', 'first']);
   });
 
   it('stays open when its thread goes to another group, names that one, and is followed by the next in the list', async () => {
@@ -489,6 +523,16 @@ describe('a link that opens a card', () => {
     expect([openCard(), queue().query, queue().statusTab]).toEqual(['x', '', 'later']);
     await act(async () => page.jump('a'));
     expect([openCard(), queue().statusTab]).toEqual(['a', 'open']);
+  });
+
+  it('leads from a closed card to the newer question of its thread, past a filter', async () => {
+    const list = cards(['first', { threadId: 'labels', status: 'done' }], ['second', { threadId: 'labels' }], ['other']);
+    await mount(list);
+    await tab('closed');
+    await act(async () => queue().onQuery('first'));
+    expect(openCard()).toBe('first');
+    await act(async () => find<ComponentProps<typeof CardDetail>>(CardDetail, view)!.onOpenCard!('second'));
+    expect([openCard(), queue().statusTab, queue().query]).toEqual(['second', 'open', '']);
   });
 
   it('leads from a card that is gone to the Open tab', async () => {

@@ -28,6 +28,7 @@ const UNNAMED = 'Your plan';
 
 /** Why nobody was asked. */
 function unasked(why: Extract<SortingPlan, { plan: null }>['why'], config: PlanAsking['config']): WhyNot {
+  if (why === 'no_t3') return { reason: why, note: 'There is no T3 on this computer, so no plan sorts your work.' };
   if (why === 'no_plan') return { reason: why, note: 'No plan is picked to sort your work.' };
   if (why === 'not_agreed') return { reason: why, note: 'Your plan sorts your work as soon as you agree to it in Settings.' };
   const problem = t3ProfileProblem(config);

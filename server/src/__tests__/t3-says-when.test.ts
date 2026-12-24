@@ -154,9 +154,11 @@ describe('The history reader', () => {
   }
 
   it('waits while T3 says that its agents only work, and looks by itself after ten seconds for what it left out', async () => {
-    const { history, look, writes } = await justLooked();
+    const { t3, history, look, writes } = await justLooked();
     passes(5_000);
     writes('pages', 'I found three mistakes.');
+    // A thread that an agent opened for itself.
+    t3.send(t3.updated(listed('helper', 'helper', { createdBy: 'agent', status: 'running', activeRunId: 'run:helper:1' })));
     await later();
     expect(await look()).toBe(0);
     passes(4_000);
@@ -258,6 +260,8 @@ describe('The history reader', () => {
   it.each<[string, 'reads everything' | 'asks only what changed', (t3: Machine) => unknown]>([
     ['says that an agent waits for a sign-in', 'reads everything',
       (t3) => t3.live('pages', 'turn-item.updated', { type: 'secret_request', status: 'waiting' })],
+    ['waits for a person itself in a thread that an agent opened', 'reads everything', (t3) => t3.send(t3.updated(listed('helper', 'helper', {
+      createdBy: 'agent', status: 'waiting', pendingRuntimeRequest: { id: 'request-1', kind: 'user_input', createdAt: at(2) } })))],
     ['says what an agent asks with its form', 'reads everything', (t3) => t3.live('pages', 'turn-item.updated',
       { id: 'item-1', type: 'user_input_request', requestId: 'request-1', status: 'waiting', questions: [{ id: 'colour', question: 'Which colour?' }] })],
     ['lists a new thread in a way that cannot be read here', 'asks only what changed',

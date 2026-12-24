@@ -7,6 +7,44 @@ export function fieldIn(view: Element): Element | null {
   return active && view.contains(active) && active.matches('input, textarea') ? active : null;
 }
 
+/** Where a message ends in the conversation, however far that is scrolled. */
+export const footIn = (view: HTMLElement, row: Element): number =>
+  row.getBoundingClientRect().bottom - view.getBoundingClientRect().top + view.scrollTop;
+
+/** The day stands this far into the top of the conversation. */
+const HEAD = 40;
+/** Room below a sent message for the head of the decisions, clear of the fade at the foot. */
+const BELOW = 160;
+
+/** Brings a message that the person just sent into sight, and goes no further than that. */
+export function showSent(view: HTMLElement, row: Element): void {
+  const { top, height } = row.getBoundingClientRect();
+  const at = top - view.getBoundingClientRect().top;
+  view.scrollTop += at - Math.max(HEAD, Math.min(at, view.clientHeight - height - BELOW));
+}
+
+/** The letters and digits of a text, because its marks and spaces are drawn another way than they are written. */
+const lettersOf = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+/** A headline can be cut, and this much of it still says which words it was. */
+const ENOUGH = 48;
+const BLOCKS = 'p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote';
+
+/** The last part of a message that says these words, because an agent asks at the end. Null when none does. */
+export function partThatSays<T extends { textContent: string | null }>(parts: readonly T[], words: string): T | null {
+  const sought = lettersOf(words).slice(0, ENOUGH);
+  return sought === '' ? null : parts.findLast(({ textContent }) => lettersOf(textContent ?? '').includes(sought)) ?? null;
+}
+
+/**
+ * What a person has to see of an ask before they can answer it: what can be pressed, or else the words of the question.
+ * Null when neither is found, and then the end of the ask says it best.
+ */
+export function whatIsAsked(ask: Element, answers: HTMLElement | null, words: string): Element | null {
+  if (answers && answers.offsetHeight > 0) return answers;
+  return ask.querySelector('[data-question-form], [data-sign-in], [data-runtime-request], [data-tracker-triage]')
+    ?? partThatSays([...ask.querySelectorAll(BLOCKS)], words);
+}
+
 /**
  * Keeps the field that a person types in where it stands in the view, whatever joins or grows above it:
  * the rest of the conversation, the full text of a long question, a picture.
@@ -50,8 +88,13 @@ export function fieldKeeper(view: HTMLElement) {
   };
 }
 
+const focusedDecision = (view: HTMLElement): Element | null => {
+  const active = document.activeElement;
+  return active && view.contains(active) ? active.closest('[data-decision-row]') : null;
+};
+
 /**
- * Keeps a person's place in the conversation when the room for it changes on a phone.
+ * Keeps a person's place in the conversation when the room for it changes on a phone or in a narrow column.
  *
  * A keyboard takes the lower half of the card, so the line above the reply field stays above it.
  * A field inside the conversation stands in the middle of what the keyboard leaves. When only the
@@ -83,8 +126,9 @@ export function placeKeeper(view: HTMLElement, cardHeight: () => number) {
     if (keyboard) writingInside = field !== null;
     if (field) return field.scrollIntoView({ block: keyboard ? 'center' : 'nearest' });
     if (keyboard || foot > end - 8) view.scrollTop = Math.max(0, foot - next);
-    // The button that was just pressed is never covered by what it brought up
-    if (press.target?.isConnected && performance.now() - press.at < PRESS_MS) press.target.scrollIntoView({ block: 'nearest' });
+    // The button that was just pressed is never covered by what it brought up, nor is the decision that a key acts on
+    const acted = performance.now() - press.at < PRESS_MS ? press.target : focusedDecision(view);
+    if (acted?.isConnected) acted.scrollIntoView({ block: 'nearest' });
   };
 
   return {

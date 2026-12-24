@@ -18,12 +18,12 @@ import {
 const CONFETTI = ['#EE6018', '#F59E0B', '#8B5CF6', '#3F5F9A', '#2E8540', '#EE6018', '#F59E0B', '#8B5CF6', '#1F7A8C', '#D97706'];
 
 const TASK_LABELS = [
-  ['approve', 'Approve'],
+  ['approve', 'Answer'],
   ['voice', 'Voice'],
-  ['teach', 'Teach'],
+  ['teach', 'Hide'],
 ] as const;
 
-/** Approve · Voice · Teach, ticking off as the operator tries each one. */
+/** Answer · Voice · Hide, ticking off as the operator tries each one. */
 export function SampleProgress({ state }: { state: SampleInboxState }) {
   const count = completedCount(state);
   return (
@@ -130,7 +130,7 @@ function Ask({ card, children }: { card: SampleCard; children?: ReactNode }) {
 
 /**
  * The sample inbox card: a list of three asks out of twelve threads, and one card each for
- * approving, replying by voice and teaching a rule. Each is built as a card in the app is.
+ * approving the defaults, replying by voice and hiding what needs nobody. Each is built as a card in the app is.
  * Presentational: state comes from `useSampleInbox`.
  */
 export function DuskDemoCard({
@@ -251,11 +251,11 @@ export function DuskDemoCard({
                 >
                   {state.done.approve ? (
                     <>
-                      <Check aria-hidden="true" /> Approved
+                      <Check aria-hidden="true" /> Answered
                     </>
                   ) : (
                     <>
-                      Approve defaults {!touch && <Cap>↵</Cap>}
+                      Approve all defaults {!touch && <Cap>↵</Cap>}
                     </>
                   )}
                 </motion.button>
@@ -329,44 +329,34 @@ export function DuskDemoCard({
               <span className="onb-bubble-meta">Agent</span>
               {teach.said}
             </div>
-            <div className="onb-teach">
-              {state.done.teach ? (
+            <div className="onb-teach" aria-live="polite">
+              {!state.done.teach ? (
+                <p>Nothing here needs you. One press puts it away.</p>
+              ) : (
                 <motion.p
-                  role="status"
+                  key={state.always ? 'always' : 'once'}
                   initial={reduceMotion ? false : { opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={spring.moderate}
                 >
-                  In your own inbox, updates like this stay hidden from now on. This is a sample, so no rule was saved.
+                  {state.always
+                    ? 'In your own inbox, later cards of this thread go to Closed by themselves. This is a sample, so no rule was saved.'
+                    : 'In your own inbox, this card is in Closed now.'}
                 </motion.p>
-              ) : (
-                <>
-                  <label htmlFor="onb-demo-rule" className="font-semibold">
-                    Why didn&apos;t this need you?
-                  </label>
-                  <input
-                    id="onb-demo-rule"
-                    className="onb-input mt-1.5"
-                    data-demo-rule
-                    value={state.rule}
-                    maxLength={160}
-                    onChange={(e) => dispatch({ type: 'rule', text: e.target.value })}
-                  />
-                </>
               )}
             </div>
             <div className="onb-float-foot">
               <button
                 type="button"
                 className="onb-btn ml-auto"
-                data-variant={state.done.teach ? 'ok' : 'glow'}
+                data-variant={state.always ? 'ok' : 'glow'}
                 data-demo-teach
-                disabled={!state.rule.trim() || state.done.teach}
-                onClick={() => dispatch({ type: 'teach' })}
+                disabled={state.always}
+                onClick={() => dispatch({ type: state.done.teach ? 'always' : 'hide' })}
               >
-                {state.done.teach ? <Check aria-hidden="true" /> : <EyeOff aria-hidden="true" />}
-                {state.done.teach ? 'Hidden' : 'Remember and hide'}
-                {!touch && !state.done.teach && <Cap>↵</Cap>}
+                {state.always ? <Check aria-hidden="true" /> : <EyeOff aria-hidden="true" />}
+                {state.always ? 'Hidden from now on' : state.done.teach ? 'Always hide this thread' : 'Hide'}
+                {!touch && !state.always && <Cap>{state.done.teach ? '↵' : 'X'}</Cap>}
               </button>
             </div>
           </motion.div>

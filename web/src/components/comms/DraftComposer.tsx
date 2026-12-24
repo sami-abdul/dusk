@@ -1,6 +1,6 @@
-import { BRAND } from '@dusk/shared';
+import { beforeCut, BRAND } from '@dusk/shared';
 import { useEffect, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
-import { CloudOff, Copy, ExternalLink, MessageSquareReply, PencilLine } from 'lucide-react';
+import { CloudOff, Copy, ExternalLink, MessageSquareReply, PencilLine, Scissors } from 'lucide-react';
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
@@ -12,7 +12,7 @@ import { onChannel } from '@/lib/comms-words';
 import { useOpenInT3, type OpenThread } from '@/lib/open-in-t3';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { ComposerField, ComposerFrame, SLIDER_BOX } from './ComposerFrame';
+import { ComposerField, ComposerFrame, ComposerWords, QUIET_FRAME, SLIDER_BOX } from './ComposerFrame';
 import { Button, useFingers } from './controls';
 import { draftConfirmKey, useDraftActions, type LaterAsk } from './useDraftActions';
 import { useFieldMax } from './useFieldMax';
@@ -30,6 +30,8 @@ export interface DraftComposerProps {
   menu?: ReactNode;
   then?: ReactNode;
   offline: boolean;
+  /** A reply to the card with this draft is on its way. A confirmation can close that card, and a closed one takes no reply. */
+  replying?: boolean;
   /** Changes with every sync. */
   stamp: string;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
@@ -38,10 +40,10 @@ export interface DraftComposerProps {
 }
 
 /** The way to the thread that a notice asks to look into, or where that thread is. */
-function TheThread({ link, place }: OpenThread) {
+function TheThread({ link, place, variant = 'ghost' }: OpenThread & { variant?: 'ghost' | 'primary' }) {
   if (!link) return place && <span className="px-1">{`It is in ${place}.`}</span>;
   return (
-    <Button asChild variant="ghost" trailingIcon={ExternalLink}>
+    <Button asChild variant={variant} trailingIcon={ExternalLink}>
       <a {...link}>Open thread</a>
     </Button>
   );
@@ -66,12 +68,37 @@ function OutdatedNotice({ sent, busy, onYes, onNo }: { sent: boolean; busy: bool
 
 const CARE = 'flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-[12px] leading-[17px] text-[var(--u-high-ink)]';
 
+/** An agent's draft in the composer. One of which a part is missing can only be read. */
+export function DraftComposer(props: DraftComposerProps) {
+  const start = beforeCut(props.item.fullText);
+  return start === null ? <WholeDraft {...props} /> : <CutDraft {...props} start={start} />;
+}
+
+/** Its end is not known here, so it is neither copied nor marked as sent. */
+function CutDraft({ item, to, menu, start }: DraftComposerProps & { start: string }) {
+  const thread = useOpenInT3()(item.threadLink);
+  return (
+    <ComposerFrame
+      data-draft-cut
+      data-read-only
+      chip={{ tone: 'high', icon: Scissors, label: 'Draft, cut off' }}
+      to={`For ${to} · ${item.channel}`}
+      menu={menu}
+      hint="Only the start of this draft is here, because its message is very long. Open the thread in T3 to read and copy all of it."
+      className={QUIET_FRAME}
+      left={(thread.link || thread.place) && <TheThread {...thread} variant="primary" />}
+    >
+      {start && <ComposerWords>{start}</ComposerWords>}
+    </ComposerFrame>
+  );
+}
+
 /**
- * An agent's draft in the composer: read it, change it, send it back for changes, or copy it, send
- * it yourself and confirm. Nothing here sends anything to the person.
+ * Read it, change it, send it back for changes, or copy it, send it yourself and confirm. Nothing here
+ * sends anything to the person.
  */
-export function DraftComposer({
-  item, closed, waiting, to, account, menu, then, offline, stamp, onSnapshot, onConfirmed, onUnsaved,
+export function WholeDraft({
+  item, closed, waiting, to, account, menu, then, offline, replying = false, stamp, onSnapshot, onConfirmed, onUnsaved,
 }: DraftComposerProps) {
   const activeDraftConfirmKey = draftConfirmKey(item);
   const fingers = useFingers();
@@ -121,6 +148,8 @@ export function DraftComposer({
   const told = item.threadId ? ', and the agent knows' : ' to mark it sent';
   const hint = offline ? (
     `${BRAND.name} does not answer. Your changes are kept, and you can confirm once it is back.`
+  ) : replying ? (
+    'Your reply is on its way. You can confirm once the agent has it.'
   ) : over ? (
     <>This draft closed meanwhile. If you sent it, slide{told}.</>
   ) : draft.copied ? (
@@ -138,7 +167,7 @@ export function DraftComposer({
           </span>
           <span className="flex flex-wrap items-center gap-1.5">
             <TheThread {...thread} />
-            <Button type="button" variant="secondary" loading={draft.confirming} disabled={draft.confirming || offline} onClick={() => void draft.retryConfirm()}>
+            <Button type="button" variant="secondary" loading={draft.confirming} disabled={draft.confirming || offline || replying} onClick={() => void draft.retryConfirm()}>
               Tell the agent again
             </Button>
           </span>
@@ -146,7 +175,8 @@ export function DraftComposer({
       )}
       {draft.laterAsk && (
         <div className={fingers ? '[&_[data-slot=banner-action]]:h-11 [&_[data-slot=banner-action]]:px-4' : undefined}>
-          <LaterQuestion ask={draft.laterAsk} busy={busy || draft.copying} yesDisabled={draft.yesDisabled} onYes={draft.answerYes} onNo={draft.answerNo} />
+          <LaterQuestion ask={draft.laterAsk} busy={busy || draft.copying} yesDisabled={draft.yesDisabled || (replying && draft.laterAsk.mode === 'send')}
+            onYes={draft.answerYes} onNo={draft.answerNo} />
         </div>
       )}
 
@@ -198,7 +228,7 @@ export function DraftComposer({
               key={activeDraftConfirmKey}
               size={fingers ? 'md' : 'sm'}
               shimmer={false}
-              disabled={busy || offline}
+              disabled={busy || offline || replying}
               pendingLabel="Confirming"
               successLabel="Marked sent"
               onConfirm={draft.confirm}

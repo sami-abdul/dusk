@@ -70,7 +70,7 @@ async function come() {
 async function openStep(list?: WorkstreamsAnswer, more: Partial<Parameters<typeof WorkstreamsStep>[0]> = {}, inside?: (view: ReactNode) => ReactNode) {
   if (list) server.list = list;
   const screen = await mount(() => {
-    const drawn = WorkstreamsStep({ live: true, planName: 'Studio Max', touch: false, saver, onPickPlan, onContinue, onBack: vi.fn(), ...more });
+    const drawn = WorkstreamsStep({ live: true, t3: 'here', planName: 'Studio Max', touch: false, saver, onPickPlan, onContinue, onBack: vi.fn(), ...more });
     views.push(byAttr(drawn, 'data-onb-work')['data-onb-work']);
     return drawn;
   }, inside);
@@ -364,6 +364,41 @@ describe('what the workstreams step shows', () => {
     }
   });
 
+  describe('without a T3 on this computer', () => {
+    const NO_T3 = { by: 'rules' as const, plan: null, reason: 'no_t3' as const, note: 'There is no T3 on this computer, so no plan sorts your work.' };
+    const speaks = (screen: Mounted) => plain(screen.markup()).match(/\bT3\b|\bplans?\b|\bthreads?\b/gi);
+
+    it('names the tools that can bring work, and neither T3 nor a plan', async () => {
+      const screen = await openStep(foundWork({ groups: [], workstreams: [], finding: NO_T3 }), { t3: 'none', planName: null });
+      expect([view(screen), words(screen)[0]]).toEqual(['empty', 'No workstreams yet']);
+      expect(part(screen.markup(), /class="onb-work-none">(.*?)<\/p>/)).toBe('Connect GitHub, Linear or Plane, and your work comes up here.');
+      expect(speaks(screen)).toBeNull();
+    });
+
+    it('shows the work from a tool, and misses no plan', async () => {
+      const tasks = foundWork({ finding: NO_T3 });
+      const list = { ...tasks, workstreams: tasks.workstreams.map((one) => ({ ...one, counts: { ...one.counts, threads: 0 } })) };
+      const screen = await openStep(list, { t3: 'none', planName: null });
+      expect(rows(screen)).toHaveLength(2);
+      expect(hasAttr(screen.view(), 'data-onb-pick-plan')).toBe(false);
+      expect(speaks(screen)).toBeNull();
+    });
+
+    it('counts the threads of another computer, whose plans are of no use here', async () => {
+      const screen = await openStep(foundWork({ finding: NO_T3 }), { t3: 'elsewhere', planName: null });
+      expect(rows(screen)[0]).toEqual(rows(await openStep(foundWork()))[0]);
+      expect(notes(screen)).toEqual([COUNTED]);
+      expect(hasAttr(screen.view(), 'data-work-why')).toBe(false);
+    });
+
+    it('leads to the plan as soon as T3 is there, whatever the last look says', async () => {
+      const screen = await openStep(foundWork({ finding: NO_T3 }), { planName: null });
+      expect(why(screen)).toBe(`Without a plan, ${BRAND.name} can only sort by T3 project. You can add one later in Settings.`);
+      await click(byAttr(screen.view(), 'data-onb-pick-plan'));
+      expect(onPickPlan).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('names what is not in the list, and keeps an old list when a new one cannot be read', async () => {
     const screen = await openStep(foundWork({
       finding: { missing: ['Tower'] }, tools: { configured: ['linear'], syncedAt: null, unavailable: ['linear'], signedOut: ['linear'] },
@@ -488,7 +523,7 @@ describe('putting the list right in setup', () => {
     places = ['menu group:g1', 'menu work:w3', 'back group:g2', 'back work:w2', 'away'];
     const screen = await openStep();
     await pick(screen, 'menu group:g2', { do: 'hide' });
-    expect(said(screen)).toBe('Studio is hidden. The work in it goes on.');
+    expect(said(screen)).toBe('Studio is hidden. So are its cards and conversations. The work in it goes on.');
     expect(rows(screen).map((one) => one[0])).toEqual(['Northwind']);
     expect(went.at(-1)).toBe('menu group:g1');
     await pick(screen, 'dismiss work:w2', { do: 'dismiss', how: { why: 'wrong' } });

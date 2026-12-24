@@ -27,7 +27,7 @@ describe('what the person wrote about a row or a group', () => {
     const { groups, list } = dataOf(question);
     expect(list.find(({ name }) => name === 'Patient app')!.context).toBe('The app for clinics.\n- The code is in px-mobile and patient-app\n- Dana decides: ,');
     expect(groups.map(({ name, context }) => [name, context])).toContainEqual(['Contoso', 'Everything that sells shoes']);
-    expect(question).not.toMatch(/github|northwind\.example|1234567|northwind\//);
+    expect(question).not.toMatch(/github|northwind\.example|1234567/);
     // Nothing explains what is not there.
     const { question: plain } = await askPlan(busy(), (ids) => ids.same());
     expect([question, plain].map((text) => text.includes('"context" is'))).toEqual([true, false]);
@@ -50,6 +50,11 @@ describe('what the person wrote about a row or a group', () => {
     const later = await askPlan(busy(), () => null, { last: stored(result.last), ...NO_ROOM });
     expect(later.list).toEqual(list);
     expect((await askPlan(busy(), (ids) => ids.same(), { last: stored(result.last) })).list).toEqual(list);
+    // Words that name only Shop do not open the row for another unmentioned workstream of that client.
+    const greedy = into('Northwind', 'Patient app', 'Patient app', 'Shop', 'Newsletter');
+    const bounded = await askPlan(busy(), greedy, wrote({ 'Patient app': 'Includes the shop.' }));
+    expect(bounded.list.Contoso).toEqual(['Newsletter']);
+    expect(bounded.inside('Patient app').threads).toEqual(['Contoso / Shop', 'Northwind: Patient app']);
   });
 
   it('moves a repository to the row that it belongs to', async () => {

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { askTextHash } from '@dusk/shared';
+import { askTextHash, type DraftLaterActivity } from '@dusk/shared';
 import { newTryId } from './access-api';
 import type { api } from './api';
 import type { InboxCard } from './types';
@@ -12,7 +12,7 @@ import type { InboxCard } from './types';
  */
 
 /** What the server gets of a message, without what each try adds. */
-type Fixed<Options> = Omit<Options, 'clientRequestId' | 'confirmNotDelivered' | 'signal'>;
+type Fixed<Options> = Omit<Options, 'clientRequestId' | 'confirmNotDelivered' | 'sendAnyway' | 'waitedMs' | 'signal'>;
 
 export interface Outgoing {
   /** T3 takes each ID once, so a message can go out again until T3 has it. */
@@ -42,10 +42,16 @@ export interface Outgoing {
   stopped?: boolean;
   /** One of its tries may have brought it to T3. */
   mayHaveArrived?: boolean;
-  /** The person knows that, and sent it again. */
+  /** The person looked in T3 before the next try, and it was not there. That holds until a try may have brought it. */
   sentAnyway?: boolean;
+  /** When the person sent it again. */
+  againAt?: number;
   /** Why the last try did not bring it to T3. */
   reason?: string;
+  /** What came after the draft that it is about. It stopped, so the card can ask whether it still goes out. */
+  later?: DraftLaterActivity;
+  /** The newest one of these that the person knows of, as T3 names it. */
+  knows?: string;
 }
 
 /** What an open card asks now. The words belong to it, because an agent can change them under one ID. */
@@ -55,6 +61,8 @@ export const askOf = (card: Pick<InboxCard, 'askMessageId' | 'body' | 'metadata'
 const PREFIX = 'ci.message.';
 /** What the browser had no room for. It lasts as long as the page. */
 const unstored = new Map<string, string>();
+/** The files of messages, for Edit. The browser keeps the messages, and its page keeps the files. */
+const files = new Map<string, File[]>();
 const readers = new Set<() => void>();
 const tell = () => { for (const reader of [...readers]) reader(); };
 
@@ -143,6 +151,11 @@ function drop(id: string): void {
 
 /** Whether a reload of the page would lose a message. */
 export const holdsUnstored = (): boolean => unstored.size > 0;
+export const isUnstored = (id: string): boolean => unstored.has(id);
+
+export const filesOf = (id: string): File[] => files.get(id) ?? [];
+/** Whether Edit of a message brings its files back, which a reload of the page would lose. */
+export const holdsFiles = (): boolean => outgoing().some(({ id }) => files.has(id));
 
 const find = (id: string) => outgoing().find((message) => message.id === id) ?? null;
 
@@ -156,18 +169,26 @@ export function change(id: string, to: (message: Outgoing) => Outgoing): Outgoin
 }
 
 /** What the person sends. From here on it goes out by itself. Returns its ID. */
-export function send(message: Omit<Outgoing, 'id' | 'at' | 'tries' | 'nextAt'>): string {
+export function send(message: Omit<Outgoing, 'id' | 'at' | 'tries' | 'nextAt'>, attached: File[] = []): string {
   const id = newTryId();
+  for (const old of [...files.keys()]) if (!find(old)) files.delete(old);
+  if (attached.length > 0) files.set(id, attached);
   // A clock that was set back must not change the order.
   const at = Math.max(Date.now(), (outgoing().at(-1)?.at ?? 0) + 1);
   keep({ ...message, id, at, tries: 0, nextAt: 0 });
   return id;
 }
 
-/** A stopped message goes out again, under the same ID. Whoever says so has looked whether T3 has it. */
+/**
+ * A stopped message goes out again, under the same ID. Whoever says so has looked whether T3 has it, and has seen
+ * what came after the draft that it is about.
+ */
 export const sendAgain = (id: string) =>
   change(id, (message) => (message.stopped
-    ? { ...message, stopped: false, reason: undefined, tries: 0, nextAt: 0, mayHaveArrived: false, sentAnyway: message.mayHaveArrived }
+    ? {
+        ...message, stopped: false, reason: undefined, tries: 0, nextAt: 0, mayHaveArrived: false, sentAnyway: message.mayHaveArrived,
+        againAt: Date.now(), later: undefined, knows: message.later?.messageId ?? message.knows,
+      }
     : message));
 
 /** One try takes no longer than this. The server gives up on T3 long before. */
@@ -178,6 +199,9 @@ export const TURN_MS = LIMIT_MS + 5_000;
 /** Whether a try is under way, in whichever window. */
 export const underWay = ({ since }: Pick<Outgoing, 'since'>, now = Date.now()): boolean =>
   since !== undefined && now - since < TURN_MS;
+
+/** A message whose try ended while nobody heard what became of it, so nobody has looked since. */
+export const unheard = (message: Outgoing): Outgoing => ({ ...message, since: undefined, mayHaveArrived: true, sentAnyway: false });
 
 /**
  * Removes a message, unless a try is under way, because that may bring it to T3. `withLater` takes along what was
@@ -192,7 +216,7 @@ export function take(id: string, withLater = false): Outgoing[] {
   if (taken.some((one) => underWay(one))) return [];
   for (const one of taken) drop(one.id);
   // The window that made a try can be gone, and then nobody heard what became of it.
-  return taken.map((one) => (one.since === undefined ? one : { ...one, since: undefined, mayHaveArrived: true }));
+  return taken.map((one) => (one.since === undefined ? one : unheard(one)));
 }
 
 /** Undo of a removal. It goes on where it was. */

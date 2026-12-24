@@ -6,15 +6,19 @@
  */
 
 import { z } from 'zod';
+import { askItemSchema, askReadingSchema } from './contracts/asks.schema.js';
 import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { t3HealthSchema } from './contracts/environments.schema.js';
 import { workstreamsFoundEventSchema } from './contracts/found-workstreams.schema.js';
+import { neededSchema } from './contracts/needed.schema.js';
 import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './contracts/onboarding.schema.js';
+import { pageAlertSchema } from './contracts/page-alerts.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
+import { MAX_DRAFT_WORDS } from './drafts.js';
 import type { StateChanges } from './state-changes.js';
 import {
-  HOST_CAPABILITY_NAMES, REPLY_MAX_CHARS,
+  HOST_CAPABILITY_NAMES, LONGEST_BROUGHT, REPLY_MAX_CHARS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
   type AutomationTaskConfig, type CommsItem, type CommsMessage, type DashboardSnapshot, type HealthCheck,
   type HealthResponse, type HostCapabilities, type InboxCard, type LiveEventMap, type LiveEventName,
@@ -24,10 +28,13 @@ import {
 } from './types.js';
 
 export * from './contracts/access.schema.js';
+export * from './contracts/asks.schema.js';
 export * from './contracts/comms.schema.js';
 export * from './contracts/environments.schema.js';
 export * from './contracts/found-workstreams.schema.js';
+export * from './contracts/needed.schema.js';
 export * from './contracts/onboarding.schema.js';
+export * from './contracts/page-alerts.schema.js';
 export * from './contracts/contexts.schema.js';
 export * from './contracts/workstreams.schema.js';
 
@@ -76,6 +83,8 @@ export const needsOperatorItemSchema = z.object({
   sensitive: z.boolean().optional(),
   deadlinePkt: nullableText,
   deadlineAt: nullableText.optional(),
+  needed: neededSchema.nullish(),
+  reading: askItemSchema.optional(),
 }) satisfies z.ZodType<NeedsOperatorItem>;
 
 export const inboxCardSchema = z.object({
@@ -119,6 +128,9 @@ export const inboxCardSchema = z.object({
   metadata: z.record(z.unknown()),
   updatedAt: z.string(),
   reopenedAt: z.string().optional(),
+  reading: z.object({ since: z.string() }).optional(),
+  askReading: askReadingSchema.optional(),
+  askReadSince: z.string().optional(),
 }) satisfies z.ZodType<InboxCard>;
 
 // ---- Workstreams ----
@@ -209,6 +221,7 @@ export const t3CoverageSchema = z.object({
   threadsOmitted: count,
   messageWindowsTruncated: count,
   asksOmitted: count,
+  draftsUnread: count.optional(),
   threadsUnread: count.optional(),
 }) satisfies z.ZodType<T3Coverage>;
 
@@ -224,6 +237,10 @@ export const commsMessageSchema = z.object({
   automatedEvidence: z.boolean().optional(),
   truncated: z.boolean().optional(),
   syntheticId: z.boolean().optional(),
+  address: z.string().optional(),
+  knownBy: z.enum(['name', 'address']).optional(),
+  keyText: z.string().optional(),
+  speaksTo: z.enum(['you', 'others']).optional(),
 }) satisfies z.ZodType<CommsMessage>;
 
 export const commsItemSchema = z.object({
@@ -245,12 +262,13 @@ export const commsItemSchema = z.object({
   state: z.enum(['needs_reply', 'pending_review', 'approved', 'waiting', 'archived']),
   conversationKey: nullableText.optional(),
   sourceMessageId: nullableText.optional(),
+  askKey: z.string().optional(),
   lastInboundAt: nullableText.optional(),
   lastActivityAt: nullableText.optional(),
   keyAt: z.string().optional(),
   waitReason: z.enum([
     'operator_replied', 'automated', 'acknowledged', 'call', 'unparsed',
-    'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler',
+    'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler', 'for_someone_else',
   ]).nullable().optional(),
   contact: z.string(),
   subject: z.string(),
@@ -325,6 +343,7 @@ export const preferenceRuleSchema = z.object({
   ruleType: z.enum(['boost', 'demote', 'suppress']),
   matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
   matchValue: z.string(),
+  matchName: nullableText.optional(),
   priorityOverride: priority.nullable(),
   reason: z.string(),
   active: z.boolean(),
@@ -423,7 +442,9 @@ export const dashboardSnapshotSchema = z.object({
   people: z.array(commsPersonSchema).optional(),
   health: z.array(healthCheckSchema),
   t3: t3HealthSchema.optional(),
+  unconnected: z.enum(['not_opened', 'not_installed']).optional(),
   tidyingFault: tidyingFaultSchema.optional(),
+  tidyingUpdatedAt: nullableText.optional(),
   tidying: z.literal(true).optional(),
   subscriptions: z.array(subscriptionStatusSchema),
   trackers: z.array(trackerItemSchema),
@@ -470,6 +491,7 @@ export const liveEventSchemas = {
   timeline_updated: timelineUpdatedEventSchema,
   workstreams_updated: workstreamsUpdatedEventSchema,
   workstreams_found: workstreamsFoundEventSchema,
+  alert: pageAlertSchema,
   catalog: z.object({ providers: z.array(z.unknown()) }),
   heartbeat: z.object({ ts: z.string() }),
 } satisfies { [Name in LiveEventName]: z.ZodType<LiveEventMap[Name]> };
@@ -523,9 +545,16 @@ export type CardExpectations = z.output<typeof cardExpectations>;
  */
 const expectedTextHash = z.string().length(64).optional();
 
+/**
+ * How long ago the person pressed, since an answer can wait for a connection. No time of day, because the page's clock may
+ * stand wrong. What they pressed wins over what they wrote before it, and over nothing they wrote later.
+ */
+const waitedMs = z.number().int().min(0).optional();
+
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
   message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
+  waitedMs,
   clientRequestId: z.string().trim().min(1).max(200).optional(),
   markDone: z.boolean().optional().default(true),
   confirmSent: z.boolean().optional().default(false),
@@ -537,7 +566,7 @@ export const cardReplyRequestSchema = z.object({
   expectedTextHash,
   expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
   expectedBodyHash: z.string().min(1).max(128).optional(),
-  expectedDraftBody: z.string().max(50_000).optional(),
+  expectedDraftBody: z.string().max(MAX_DRAFT_WORDS).optional(),
   expectedDraftId: z.string().max(256).nullable().optional(),
   expectedDraftContact: z.string().max(256).nullable().optional(),
   expectedDraftChannel: z.string().max(128).nullable().optional(),
@@ -572,10 +601,13 @@ export const cardDecideRequestSchema = z.object({
     .array(
       z.object({
         index: z.number().int().min(0).max(50),
-        choice: z.enum(['default', 'approve', 'override', 'hold', 'defer', 'done'])
+        choice: z.enum(['default', 'approve', 'override', 'hold', 'defer', 'done', 'offered'])
           .transform((choice) => choice === 'defer' ? 'hold' as const : choice),
         awaitOperator: z.boolean().optional(),
-        overrideText: z.string().max(4000).optional(),
+        overrideText: z.string().max(LONGEST_BROUGHT + 2_000).optional(),
+        offered: z.union([z.number().int().min(0).max(20), z.enum(['default', 'missing'])]).optional(),
+        reading: z.string().max(64).optional(),
+        confirmed: z.boolean().optional(),
         expectedDefaultAction: z.string().max(4000).optional(),
         expectedAsk: z.string().max(4000).optional(),
         expectedContext: z.string().max(4000).nullable().optional(),
@@ -595,6 +627,7 @@ export const cardDecideRequestSchema = z.object({
     .optional()
     .default([]),
   markDone: z.boolean().optional(),
+  waitedMs,
   clientRequestId: z.string().min(1).max(128).optional(),
   confirmNotDelivered: z.boolean().optional().default(false),
 });
@@ -620,6 +653,13 @@ export const takeDefaultRequestSchema = z.object({
 })
 .optional();
 
+/** `POST /api/cards/:id/undo-move`. It names the move that the person saw, by the day and the message of its `needed`. */
+export const undoMoveRequestSchema = z.object({
+  index: z.number().int().min(0),
+  day: z.string(),
+  messageId: nullableText,
+});
+
 /** `POST /api/cards/:id/status`. */
 export const cardStatusRequestSchema = cardExpectations.extend({
   status: cardStatus,
@@ -627,13 +667,6 @@ export const cardStatusRequestSchema = cardExpectations.extend({
   expectedSnoozedUntil: z.string().max(128).nullable().optional(),
   snoozedUntil: z.string().datetime().nullable().optional(),
   note: z.string().max(1000).nullable().optional(),
-  rememberRule: z
-    .object({
-      matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
-      matchValue: z.string().min(1).max(200),
-      reason: z.string().min(1).max(300),
-    })
-    .optional(),
 });
 
 /** `POST /api/cards/batch-status`. */
