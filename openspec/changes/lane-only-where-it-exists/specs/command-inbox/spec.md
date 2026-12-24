@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A Lane Only Where Agents Know One
-The reply field SHALL offer a lane only while the folder that `wattsonDir` names exists on the computer Dusk runs on. Where it does not exist, the page SHALL NOT show the word in the reply field, and no message SHALL carry a lane to an agent, whatever the page sent and whatever a person chose before. A missing folder SHALL raise no alert and no error. The `capabilities` of `GET /api/health` SHALL say with the boolean `lanes` whether the folder exists. Where the folder exists, the button, its two choices and what they send SHALL stay as they are.
+The reply field SHALL offer a lane only while the folder that `wattsonDir` names exists on the computer Dusk runs on. Where it does not exist, the page SHALL NOT show the word in the reply field, and no message SHALL carry a lane to an agent, whatever the page sent and whatever a person chose before. A missing folder SHALL raise no alert and no error. A card of another, linked computer SHALL follow the computer Dusk runs on, because T3 does not say what is installed there. The `capabilities` of `GET /api/health` SHALL say with the boolean `lanes` whether the folder exists. Where the folder exists, the button, its two choices and what they send SHALL stay as they are.
 
 #### Scenario: Computer without the kit
 - **WHEN** a person opens a card whose thread has a plan and a model, and the folder does not exist

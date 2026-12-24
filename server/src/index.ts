@@ -2743,7 +2743,7 @@ export async function createApp(opts?: {
             }
           }
           const messageName = named ? ids.messageId : null;
-          if (retry) store.repeatDispatchedReply(retry.id, ids.messageId, messageName);
+          if (retry) store.repeatDispatchedReply(retry.id, ids.messageId, messageName, hashReplyText(finalMessage));
           // A note about a draft gets its IDs from this record, right before it goes out.
           dispatchId = retry?.id ?? openTry(prior)?.id ?? (newRecord = store.recordDispatchedReply(
             card.threadId,
@@ -3090,7 +3090,7 @@ export async function createApp(opts?: {
         let dispatchId: string;
         try {
           const messageName = named ? ids.messageId : null;
-          if (retry) store.repeatDispatchedReply(retry.id, ids.messageId, messageName);
+          if (retry) store.repeatDispatchedReply(retry.id, ids.messageId, messageName, hashReplyText(composed.message));
           dispatchId = retry?.id ?? store.recordDispatchedReply(
             card.threadId,
             card.id,

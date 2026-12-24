@@ -1,4 +1,4 @@
-import { cpSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hashReplyText, matchDispatchedReplies } from '../collectors/t3.js';
@@ -243,6 +243,26 @@ describe('An answer to a card of this device is one message in T3', () => {
       expect(await inbox.post(`/api/cards/${card.id}/${route}`, body)).toMatchObject({ status: 200, ok: true });
     }
     expect(t3.answers()).toEqual([expect.stringMatching(/^max lane\n\nWhy blue\?$/), expect.stringMatching(/^max lane\n\n.*use blue/s)]);
+  });
+
+  it('leaves the lane out of a second try once the kit went, and knows that one by its new words', async () => {
+    const kit = folder();
+    const { t3, inbox, card } = await laptop({ items: [item('Pick a colour', 'use blue')] }, { kit });
+    const same = { expectedAskMessageId: card.askMessageId, lane: 'max' };
+    for (const [route, body] of [
+      ['reply', { ...same, message: 'Why blue?', clientRequestId: 'r-1', markDone: false }],
+      ['decide', { ...same, decisions: [{ index: 0, choice: 'default', expectedAsk: 'Pick a colour' }], clientRequestId: 'd-1' }],
+    ] as const) {
+      mkdirSync(kit, { recursive: true });
+      t3.state.next = 'command lost';
+      expect(await inbox.post(`/api/cards/${card.id}/${route}`, body)).toMatchObject({ status: 503, mayHaveArrived: true });
+      await inbox.online();
+      rmSync(kit, { recursive: true });
+      expect(await inbox.post(`/api/cards/${card.id}/${route}`, body)).toMatchObject({ status: 200, ok: true });
+    }
+    expect(t3.answers()).toEqual(['Why blue?', expect.stringMatching(/^(?!max lane).*use blue/s)]);
+    const known = inbox.store.getRecentDispatchedReplies(null, 'thread-1').get('thread-1')!.map((one) => one.messageHash);
+    expect(known.sort()).toEqual(t3.answers().map(hashReplyText).sort());
   });
 
   it('writes down what a confirmed draft is called in T3 before it goes out, and leaves it to the person when no answer comes', async () => {
