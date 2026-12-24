@@ -270,6 +270,15 @@ export const commsItemSchema = z.object({
     subject: z.string(),
     from: z.string().optional(),
     answer: z.object({ text: z.string(), at: z.string() }).optional(),
+    outgoing: z.object({
+      id: z.string(),
+      text: z.string(),
+      at: z.string(),
+      goesAt: z.string(),
+      state: z.enum(['waiting', 'going', 'sent', 'unsure', 'back']),
+      why: z.string().optional(),
+      byAgent: z.boolean().optional(),
+    }).optional(),
   }).optional(),
   id: z.string(),
   workspace: z.string(),
@@ -286,6 +295,7 @@ export const commsItemSchema = z.object({
   waitReason: z.enum([
     'operator_replied', 'automated', 'acknowledged', 'call', 'unparsed',
     'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler', 'for_someone_else',
+    'dismissed',
   ]).nullable().optional(),
   contact: z.string(),
   subject: z.string(),
@@ -459,6 +469,7 @@ export const dashboardSnapshotSchema = z.object({
   people: z.array(commsPersonSchema).optional(),
   health: z.array(healthCheckSchema),
   t3: t3HealthSchema.optional(),
+  unconnected: z.enum(['not_opened', 'not_installed']).optional(),
   tidyingFault: tidyingFaultSchema.optional(),
   tidyingUpdatedAt: nullableText.optional(),
   tidying: z.literal(true).optional(),
@@ -737,7 +748,7 @@ export const cardPriorityRequestSchema = cardExpectations.extend({
 
 /** `POST /api/comms/:id/action`. Records what the operator did. It never sends anything. */
 export const commsActionRequestSchema = z.object({
-  action: z.enum(['approved_sent', 'archive', 'request_revision']),
+  action: z.enum(['approved_sent', 'archive', 'request_revision', 'dismiss', 'undismiss']),
   revisionNote: z.string().max(4000).optional(),
   expectedBodyHash: z.string().min(1).max(128).optional(),
   expectedContact: z.string().max(256).nullable().optional(),

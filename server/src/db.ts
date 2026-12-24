@@ -42,6 +42,7 @@ import type {
   CommsWaitReason,
   HealthCheck,
   InboxCard,
+  OutgoingReply,
   PreferenceRule,
   Priority,
   RuntimeConfig,
@@ -147,6 +148,40 @@ function legacyCommsEventKey(item: CommsItem): string {
   return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
 
+function inboundEventTexts(item: CommsItem, keepMediaNotes = false): string[] | null {
+  const msgs = item.messages ?? [];
+  if (msgs.length === 0) return null;
+  const allInbound = msgs.filter((m) => !m.isOperator);
+  if (allInbound.length === 0) return null;
+  const mac = !keepMediaNotes && isWhatsAppMacConversation(item.conversationKey);
+  return allInbound.map((m) => {
+    const text = m.keyText ?? m.text;
+    return normalizeCommsEventText(mac ? withoutWhatsAppMediaNote(text) : text);
+  });
+}
+
+/**
+ * Whether a re-read of a dismissed conversation only dropped older messages from the front of the
+ * read window (for example a 7-day vault cutoff or WhatsApp's 40-message limit), leaving the newest
+ * incoming message and every remaining incoming text intact.
+ */
+function isTrimmedWindowCopy(item: CommsItem, existing: CommsItem): boolean {
+  const newLast = item.messages?.findLast((m) => !m.isOperator);
+  const oldLast = existing.messages?.findLast((m) => !m.isOperator);
+  if (!newLast || !oldLast) return false;
+  const newId = item.sourceMessageId || newLast.id || null;
+  const oldId = existing.sourceMessageId || oldLast.id || null;
+  if (!newId || !oldId || newId !== oldId || newLast.id !== oldLast.id) return false;
+  const newAt = commsEventAt(item) ?? (item.sourceMessageId ? null : newLast.sentAt ?? null);
+  const oldAt = commsEventAt(existing) ?? (existing.sourceMessageId ? null : oldLast.sentAt ?? null);
+  if (!newAt || newAt !== oldAt || newLast.sentAt !== oldLast.sentAt) return false;
+  const newTexts = inboundEventTexts(item);
+  const oldTexts = inboundEventTexts(existing);
+  if (!newTexts || !oldTexts || newTexts.length === 0 || newTexts.length >= oldTexts.length) return false;
+  const offset = oldTexts.length - newTexts.length;
+  return newTexts.every((text, i) => text === oldTexts[offset + i]);
+}
+
 // File timestamps change when a snapshot is copied. Use the source event, including repeated text
 // and material edits to any inbound message at a stable event ID and timestamp.
 export function commsEventKey(item: CommsItem, keepMediaNotes = false): string {
@@ -156,17 +191,7 @@ export function commsEventKey(item: CommsItem, keepMediaNotes = false): string {
   // An appended transcript can be newer than the envelope copied from the previous snapshot.
   const latestId = message?.id && message.id !== id ? message.id : null;
   const at = commsEventAt(item) ?? (item.sourceMessageId ? null : message?.sentAt);
-  let inboundTexts: string[] | null = null;
-  if (msgs.length > 0) {
-    const allInbound = msgs.filter((m) => !m.isOperator);
-    if (allInbound.length > 0) {
-      const mac = !keepMediaNotes && isWhatsAppMacConversation(item.conversationKey);
-      inboundTexts = allInbound.map((m) => {
-        const text = m.keyText ?? m.text;
-        return normalizeCommsEventText(mac ? withoutWhatsAppMediaNote(text) : text);
-      });
-    }
-  }
+  const inboundTexts = inboundEventTexts(item, keepMediaNotes);
   // Where only the user wrote, the words of the whole conversation count, without the names behind mentions.
   const allTexts = msgs.some(({ keyText }) => keyText !== undefined) ? msgs.map((m) => `${m.sender}: ${m.keyText ?? m.text}`).join('\n') : item.fullText;
   const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(allTexts)];
@@ -179,8 +204,25 @@ export function commsEventKey(item: CommsItem, keepMediaNotes = false): string {
 }
 
 function suppressionKey(item: CommsItem): string {
-  const key = JSON.stringify([item.workspace, item.channel, item.conversationKey || item.id]);
+  const identity = item.linkedReply ? item.id : (item.conversationKey || item.id);
+  const key = JSON.stringify([item.workspace, item.channel, identity]);
   return 'comms_suppression:' + crypto.createHash('sha256').update(key).digest('hex');
+}
+
+type SuppressedWaitReason = 'resolved_by_reconciler' | 'dismissed';
+const DISMISSED_SUPPRESSION_PREFIX = 'dismissed:';
+
+/** Encodes a suppressed event key and its wait reason; plain hex remains `resolved_by_reconciler` for existing rows. */
+function encodeSuppression(eventKey: string, reason: SuppressedWaitReason): string {
+  return reason === 'dismissed' ? `${DISMISSED_SUPPRESSION_PREFIX}${eventKey}` : eventKey;
+}
+
+function decodeSuppression(raw: string | null): { key: string; reason: SuppressedWaitReason } | null {
+  if (raw === null) return null;
+  if (raw.startsWith(DISMISSED_SUPPRESSION_PREFIX)) {
+    return { key: raw.slice(DISMISSED_SUPPRESSION_PREFIX.length), reason: 'dismissed' };
+  }
+  return { key: raw, reason: 'resolved_by_reconciler' };
 }
 
 export function normalizeCommsChannel(raw: string): string {
@@ -1253,10 +1295,14 @@ export class Store {
     this.db.prepare('UPDATE dispatched_replies SET written_at = ? WHERE message_id = ?').run(writtenAt, messageId);
   }
 
-  /** How many answers in a person's own words or choices an ask had. A default and a confirmed draft name their own request. */
+  /**
+   * How many answers in a person's own words or choices an ask had. A default and a confirmed draft name their own request, by the ID of
+   * the reply as it was before it named its ask. Both begin alike.
+   */
   repliesInOwnWords(cardId: string, askMessageId: string | null): number {
     const row = this.db.prepare(
-      'SELECT COUNT(*) AS n FROM dispatched_replies WHERE card_id = ? AND ask_message_id IS ? AND client_request_id IS NOT reply_id'
+      `SELECT COUNT(*) AS n FROM dispatched_replies
+       WHERE card_id = ? AND ask_message_id IS ? AND substr(client_request_id, 1, 19) IS NOT substr(reply_id, 1, 19)`
     ).get(cardId, askMessageId) as { n: number };
     return row.n;
   }
@@ -3816,26 +3862,40 @@ export class Store {
           : commsEventKey(existing))
       : null;
     const compared = existing ? comparedByMessages(item, existing) : null;
-    const changed = compared?.changed ?? Boolean(existing && existingEventKey !== eventKey &&
+    const rawChanged = compared?.changed ?? Boolean(existing && existingEventKey !== eventKey &&
       // A row whose messages were marked again does not know what time its newest one has in keys.
       (existing.keyAt || existingEventKey !== commsEventKey({ ...item, keyAt: undefined })));
+    const changed = rawChanged && !(
+      existing?.state === 'waiting' && existing.waitReason === 'dismissed' && isTrimmedWindowCopy(item, existing)
+    );
     if (compared?.older ?? (changed && existing && isOlderCopy(item, existing))) return;
 
     const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
-    let storedSuppression = this.getMeta(suppression);
-    if (!changed && storedSuppression !== null && storedSuppression === existingEventKey && storedSuppression !== eventKey) {
+    let storedSuppression = decodeSuppression(this.getMeta(suppression));
+    if (!changed && storedSuppression !== null && storedSuppression.key === existingEventKey && storedSuppression.key !== eventKey) {
       // The same messages under another key: what was settled stays settled.
-      this.setMeta(suppression, eventKey);
-      storedSuppression = eventKey;
+      this.setMeta(suppression, encodeSuppression(eventKey, storedSuppression.reason));
+      storedSuppression = { key: eventKey, reason: storedSuppression.reason };
     }
-    const suppressed = Boolean(
+    const suppressedByMeta = Boolean(
       inbound &&
-      (storedSuppression === eventKey ||
-        (storedSuppression !== null &&
-          existing &&
-          (storedSuppression === legacyCommsEventKey(existing) || storedSuppression === notedKey) &&
+      storedSuppression !== null &&
+      (storedSuppression.key === eventKey ||
+        (existing &&
+          (storedSuppression.key === legacyCommsEventKey(existing) || storedSuppression.key === notedKey) &&
           commsEventKey(existing) === eventKey))
     );
+    // Linked connectors store one row per message sharing one conversationKey, so kv_meta alone
+    // only holds one event per channel (and older reconciler rows used conversationKey).
+    // An unchanged row already settled by Dismiss or tidying stays settled with its reason.
+    const sameSettledReason: SuppressedWaitReason | null =
+      inbound &&
+      !changed &&
+      existing?.state === 'waiting' &&
+      (existing.waitReason === 'dismissed' || existing.waitReason === 'resolved_by_reconciler')
+        ? existing.waitReason
+        : null;
+    const suppressed = suppressedByMeta || sameSettledReason !== null;
     if (changed && !suppressed) this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
 
     // A draft's ID is made of its words, so a new version is another draft and a closed one stays closed.
@@ -3843,8 +3903,10 @@ export class Store {
       (existing.state === 'archived' && !(inbound && changed)))
       ? existing.state
       : suppressed ? 'waiting' : item.state;
+    const suppressedReason: SuppressedWaitReason | null = sameSettledReason
+      ?? (suppressedByMeta ? storedSuppression!.reason : null);
     const waitReason: CommsWaitReason | null = state !== 'waiting' ? null
-      : suppressed ? 'resolved_by_reconciler' : item.waitReason ?? null;
+      : suppressedReason ?? item.waitReason ?? null;
     const effectiveUpdatedAt =
       existing &&
       (existing.state === 'approved' || existing.state === 'archived') &&
@@ -3857,6 +3919,12 @@ export class Store {
         ? existing.updatedAt
         : item.updatedAt;
     const messagesJson = JSON.stringify(item.messages ?? []);
+    let outgoing = existing?.linkedReply?.outgoing;
+    // Once it is answered in the account itself, nobody has to say what became of a reply from here.
+    if (state !== 'needs_reply') {
+      if (outgoing?.state === 'back') outgoing = undefined;
+      else if (outgoing?.state === 'unsure') outgoing = { ...outgoing, text: '', state: 'sent' };
+    }
     this.db
       .prepare(UPSERT_COMMS)
       .run(
@@ -3887,6 +3955,7 @@ export class Store {
           ...item.linkedReply, draftSaved: existing?.linkedReply?.draftSaved || item.linkedReply.draftSaved,
           // They wrote again, so the answer from here is no longer the last word.
           answer: changed ? undefined : existing?.linkedReply?.answer,
+          outgoing,
         }) : null,
         item.askKey ?? null
       );
@@ -3929,15 +3998,54 @@ export class Store {
    * The row gets the moment of the answer, which tells it apart from one that was put away.
    */
   markReplySent(id: string, text: string, at = new Date().toISOString()): void {
-    this.updateCommsState(id, 'archived');
-    this.db.prepare(`UPDATE comms_items SET updated_at = ?, linked_reply_json = json_set(linked_reply_json, '$.answer', json(?))
-      WHERE id = ? AND linked_reply_json IS NOT NULL`).run(at, JSON.stringify({ text, at }), id);
+    const reply = this.updateCommsState(id, 'archived')?.linkedReply;
+    if (!reply) return;
+    // A page knows a reply by its ID, so that one stays. One that came back never went out.
+    const outgoing: OutgoingReply | undefined = reply.outgoing && reply.outgoing.state !== 'back'
+      ? { ...reply.outgoing, text: '', state: 'sent' } : undefined;
+    this.db.prepare('UPDATE comms_items SET updated_at = ?, linked_reply_json = ? WHERE id = ?')
+      .run(at, JSON.stringify({ ...reply, answer: { text, at }, outgoing }), id);
+  }
+
+  /**
+   * Puts `next` in the place of `now`, the reply from here as somebody read it. Null is no reply. Returns false and
+   * stores nothing when another one stands there by now, or the same in another state: two servers can have this
+   * database open, and only one of them may send it or take it back.
+   */
+  replaceOutgoingReply(id: string, now: Pick<OutgoingReply, 'id' | 'state'> | null, next: OutgoingReply | null): boolean {
+    const written = next ? `json_set(linked_reply_json, '$.outgoing', json(?))` : `json_remove(linked_reply_json, '$.outgoing')`;
+    const { changes } = this.db.prepare(`UPDATE comms_items SET linked_reply_json = ${written} WHERE id = ? AND linked_reply_json IS NOT NULL
+        AND json_extract(linked_reply_json, '$.outgoing.id') IS ? AND json_extract(linked_reply_json, '$.outgoing.state') IS ?`)
+      .run(...(next ? [JSON.stringify(next)] : []), id, now?.id ?? null, now?.state ?? null);
+    return Number(changes) === 1;
+  }
+
+  /** The conversations with a reply that waits to go out, or that was going out when the server stopped, in the order they were written. */
+  commsOnTheirWay(): CommsItem[] {
+    const rows = this.db.prepare(`SELECT * FROM comms_items WHERE json_extract(linked_reply_json, '$.outgoing.state') IN ('waiting', 'going')
+      ORDER BY json_extract(linked_reply_json, '$.outgoing.at')`).all() as Record<string, unknown>[];
+    return rows.map((row) => this.rowToComms(row));
+  }
+
+  /** Every stored message of one conversation in a linked account. */
+  commsInLinkedConversation(connectorId: string, conversationKey: string): CommsItem[] {
+    const rows = this.db.prepare('SELECT * FROM comms_items WHERE conversation_key = ? AND id >= ? AND id < ?')
+      .all(conversationKey, ...linkedIdRange(connectorId)) as Record<string, unknown>[];
+    return rows.map((row) => this.rowToComms(row));
   }
 
   private closeLinkedCommsCard(id: string): void {
     const card = this.getCardByFingerprint(id);
     if (card?.kind === 'linked_item' && (card.status === 'open' || card.status === 'snoozed')) {
+      const priorSnoozedUntil = card.status === 'snoozed' ? card.snoozedUntil : null;
       this.updateCardStatus(card.id, 'done', { resolutionNote: 'comms_closed' });
+      if (priorSnoozedUntil) {
+        this.db.prepare(`UPDATE cards SET metadata_json = json_set(metadata_json, '$.linkedSnoozedUntil', ?) WHERE id = ?`)
+          .run(priorSnoozedUntil, card.id);
+      } else {
+        this.db.prepare(`UPDATE cards SET metadata_json = json_remove(metadata_json, '$.linkedSnoozedUntil') WHERE id = ?`)
+          .run(card.id);
+      }
     }
   }
 
@@ -3945,13 +4053,47 @@ export class Store {
     const current = this.getCommsById(item.id);
     if (!current || current.direction !== 'inbound' || current.state !== 'needs_reply' ||
         current.workspace !== item.workspace || commsEventKey(current) !== commsEventKey(item)) return false;
+    // The person's own reply is on its way there, or they have to look what became of it.
+    const sent = current.linkedReply?.outgoing;
+    if (sent && sent.state !== 'sent') return false;
     this.runInTransaction(() => {
-      if (reason === 'resolved_by_reconciler') {
-        this.setMeta(suppressionKey(current), commsEventKey(current));
+      if (reason === 'resolved_by_reconciler' || reason === 'dismissed') {
+        this.setMeta(suppressionKey(current), encodeSuppression(commsEventKey(current), reason));
       }
       this.db.prepare("UPDATE comms_items SET state = 'waiting', wait_reason = ? WHERE id = ?")
         .run(reason, item.id);
       if (current.linkedReply) this.closeLinkedCommsCard(item.id);
+    });
+    return true;
+  }
+
+  /** Puts a dismissed conversation back under "Waiting on you" when nothing newer has arrived. */
+  restoreDismissedCommsEvent(item: CommsItem): boolean {
+    const current = this.getCommsById(item.id);
+    if (!current || current.direction !== 'inbound' || current.state !== 'waiting' ||
+        current.waitReason !== 'dismissed' || current.workspace !== item.workspace ||
+        commsEventKey(current) !== commsEventKey(item)) return false;
+    const card = current.linkedReply ? this.getCardByFingerprint(item.id) : null;
+    if (card?.kind === 'linked_item' && typeof card.metadata.linkedMissingSince === 'string' && card.metadata.linkedMissingSince.length > 0) {
+      return false;
+    }
+    this.runInTransaction(() => {
+      const suppression = suppressionKey(current);
+      if (decodeSuppression(this.getMeta(suppression))?.key === commsEventKey(current)) {
+        this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
+      }
+      this.db.prepare("UPDATE comms_items SET state = 'needs_reply', wait_reason = NULL WHERE id = ?")
+        .run(item.id);
+      if (card?.kind === 'linked_item' && card.status === 'done' && card.resolutionNote === 'comms_closed') {
+        const priorSnoozedUntil = typeof card.metadata.linkedSnoozedUntil === 'string' ? card.metadata.linkedSnoozedUntil : null;
+        if (priorSnoozedUntil && Date.parse(priorSnoozedUntil) > Date.now()) {
+          this.updateCardStatus(card.id, 'snoozed', { snoozedUntil: priorSnoozedUntil });
+        } else {
+          this.updateCardStatus(card.id, 'open');
+        }
+        this.db.prepare(`UPDATE cards SET metadata_json = json_remove(metadata_json, '$.linkedSnoozedUntil') WHERE id = ?`)
+          .run(card.id);
+      }
     });
     return true;
   }
@@ -3974,6 +4116,11 @@ export class Store {
         .run(state, now, id);
     }
     if (updated?.linkedReply && state !== 'needs_reply') this.closeLinkedCommsCard(id);
+    if (state === 'waiting' && updated?.linkedReply?.outgoing?.state === 'unsure') {
+      const { outgoing } = updated.linkedReply;
+      this.replaceOutgoingReply(id, outgoing, { ...outgoing, text: '', state: 'sent' });
+      return this.getCommsById(id);
+    }
     return updated;
   }
 
@@ -4098,13 +4245,17 @@ export class Store {
       const item = repaired(before);
       if (item === before) continue;
       // A message from an account that it no longer lists waits for nothing, and gives no reason.
-      const settled = before.state === 'archived' || before.state === 'approved' || before.waitReason === 'resolved_by_reconciler' ||
+      const settled = before.state === 'archived' || before.state === 'approved' ||
+        before.waitReason === 'resolved_by_reconciler' || before.waitReason === 'dismissed' ||
         Boolean(before.linkedReply && before.state === 'waiting' && !before.waitReason);
       const { direction, state, waitReason } = settled ? before : item;
       // Without this the next read would take it for a new message, and bring back what was put away.
       const key = commsEventKey(item);
       const suppression = suppressionKey(before);
-      if (this.getMeta(suppression) === commsEventKey(before)) this.setMeta(suppression, key);
+      const priorSuppression = decodeSuppression(this.getMeta(suppression));
+      if (priorSuppression?.key === commsEventKey(before)) {
+        this.setMeta(suppression, encodeSuppression(key, priorSuppression.reason));
+      }
       write.run(JSON.stringify(item.messages), direction, state, waitReason ?? null, item.sourceMessageId ?? null, item.lastInboundAt ?? null,
         item.keyAt ?? null, key, id);
       if (!item.linkedReply || state === before.state) continue;

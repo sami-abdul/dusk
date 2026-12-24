@@ -69,6 +69,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ['J', '↓'], label: 'Next person' },
       { keys: ['K', '↑'], label: 'Previous person' },
+      { keys: ['E'], label: 'Dismiss from Waiting on you' },
     ],
   },
   {
