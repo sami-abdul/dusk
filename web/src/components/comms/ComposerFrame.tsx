@@ -49,7 +49,7 @@ export function ComposerFrame({ chip, to, menu, children, hint, then, left, righ
       {children}
       {/* On a phone on its side the two rows are one, under the hint */}
       <div className="low:sm:mt-1.5 low:sm:flex low:sm:flex-wrap low:sm:items-center low:sm:justify-end low:sm:gap-x-3">
-        <div className="mt-2 flex flex-wrap items-start justify-between gap-x-4 gap-y-1 low:sm:contents">
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 low:sm:contents">
           <p data-composer-hint className="min-w-[200px] flex-1 px-0.5 text-[12px] leading-[17px] text-[var(--ink-secondary)] low:sm:order-first low:sm:basis-full">
             {hint}
           </p>

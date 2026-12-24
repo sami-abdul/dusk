@@ -642,7 +642,7 @@ async function checkOlderMail(id: Provider, read: Read, rows: CommsItem[], scann
 export function messageReaders(
   generationOf: (id: string) => number,
   openMessages: () => CommsItem[] = () => []
-): Record<Provider, LinkedReader> {
+) {
   let slackPage: SlackPage | undefined;
   const offsets = { missive: 0, 'outlook-zoho': 0 };
   const reader = (id: Provider, collect: (
@@ -650,6 +650,8 @@ export function messageReaders(
   ) => Promise<Page>): LinkedReader => async (cred, ctx) => {
     const generation = generationOf(id);
     let authFailed = false;
+    /** Whether the service answered at all, so its fault is not taken for a computer without a network. */
+    let answered = false;
     const limitedMethods = new Set<string>();
     try {
       const read: Read = async (path, allowMissing) => {
@@ -663,12 +665,14 @@ export function messageReaders(
         const res = await ctx.http({
           url: messageServices[id] + path, method: path === 'auth.test' ? 'POST' : 'GET', headers: { Authorization: `Bearer ${cred.token}` },
         });
+        answered = true;
         if (id === 'slack' && slackPage && slackPage.generation === generation &&
             (res.status === 429 || (res.body as { error?: string } | null)?.error === 'ratelimited')) {
           slackPage.retryAt = Math.max(slackPage.retryAt, Date.now() + (res.retryAfterMs || 60_000));
           limitedMethods.add(method);
           throw new RateLimited();
         }
+        if (res.status === 429) throw new RateLimited();
         if (id === 'slack' && (res.body as { error?: string } | null)?.error === 'invalid_cursor') throw new ExpiredCursor();
         if (allowMissing && id === 'slack' && (res.body as { error?: string } | null)?.error === 'missing_scope') {
           throw new ThreadUnavailable();
@@ -710,12 +714,13 @@ export function messageReaders(
       const result = items.map(m => messageItem(id, generation, m)).filter(m => m !== null);
       ctx.signal?.throwIfAborted();
       return { items: result, scanned, afterStored: commit };
-    } catch {
-      return authFailed && generation === generationOf(id)
-        ? { items: [], authFailed: true } : { items: [], error: 'could not be read' };
+    } catch (error) {
+      if (authFailed && generation === generationOf(id)) return { items: [], authFailed: true };
+      const limited = error instanceof RateLimited || limitedMethods.size > 0;
+      return { items: [], error: limited ? 'is rate limited for now' : answered ? 'sent an answer that could not be read' : 'could not be read' };
     }
   };
-  return {
+  const readers: Record<Provider, LinkedReader> = {
     slack: reader('slack', async (read, signal, limitedMethods) => {
       const generation = generationOf('slack');
       if (slackPage?.generation !== generation) {
@@ -770,5 +775,12 @@ export function messageReaders(
     }),
     missive: reader('missive', missive),
     'outlook-zoho': reader('outlook-zoho', outlook),
+  };
+  return {
+    readers,
+    /** Lets the next read ask the service, also while it had asked for a pause. */
+    askAgain(id: string): void {
+      if (id === 'slack' && slackPage) slackPage.retryAt = 0;
+    },
   };
 }

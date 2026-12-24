@@ -25,7 +25,7 @@ const other: TrackerPullRequest = {
 const issue: TrackerIssue = {
   id: '1', issueKey: 'PAY-4', title: 'Add customer search', priority: 'High', stateName: 'In Review',
   stateGroup: 'started', stateColor: '#1188cc', url: 'https://linear.example.test/issue/PAY-4',
-  assigneeName: 'Dana', labels: ['Search'], updatedAt: '2026-06-01T12:00:00Z', pullRequests: [pull],
+  assigneeName: 'Dana', labels: ['Search'], updatedAt: '2026-06-01T12:00:00Z', dueDate: null, pullRequests: [pull],
 };
 const row: TrackerWorkstream = {
   id: 'one:linear:payments', workspaceId: 'one', workspaceLabel: 'Studio', contextId: 'one', contextLabel: 'Studio',
@@ -208,6 +208,14 @@ describe('tracker tab', () => {
     expect(none).not.toContain('out of date');
     expect(waits({ workstreams: [sibling] })).not.toContain('Its issues here');
     expect(waits({ unavailable: ['linear', 'github'] })).toContain('Could not refresh GitHub.');
+    expect(waits({ ...onlyGitHub, unavailable: ['github'], signedOut: ['github'] }))
+      .toContain(`${BRAND.name} can no longer read GitHub. Connect it again in Settings, Connectors. Its pull requests here may be out of date.`);
+    // They stand under the issues of the other tools too.
+    const github = (workstream: TrackerWorkstream) => waits({ unavailable: ['github'], signedOut: ['github'], workstreams: [workstream] });
+    for (const workstream of [{ ...row, unmatchedPrs: [] }, { ...sibling, unmatchedPrs: [other] }]) {
+      expect(github(workstream)).toContain('Its pull requests here may be out of date.');
+    }
+    expect(github(sibling)).not.toContain('out of date');
     expect(waits({}, contextsHiding('one', 'care'))).toContain('No matching workstreams');
     // Disconnecting it takes the line off at once, before the next read.
     expect(waits(withoutSources({ ...data, unavailable: ['linear'], signedOut: ['linear'] }, ['linear']))).not.toMatch(/can no longer read|Payments/);
@@ -348,7 +356,7 @@ describe('context picker', () => {
 
   it('shows the context and lists every one, with the default and hidden ones marked', async () => {
     const picker = await open(row, contextsHiding('care'));
-    expect(picker.html()).toContain('aria-label="Context: Studio"');
+    expect(picker.html()).toContain('aria-label="Workspace: Studio"');
     expect(picker.items()).toEqual([['Studio (default)', true], ['Care (hidden)', false]]);
   });
 
@@ -358,11 +366,11 @@ describe('context picker', () => {
     onAssign.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
     await picker.pick('Care');
     expect(onAssign).toHaveBeenCalledWith(row, 'care');
-    expect(picker.html()).toContain('aria-label="Context: Care" aria-busy="true"');
+    expect(picker.html()).toContain('aria-label="Workspace: Care" aria-busy="true"');
     await picker.pick('Studio');
     expect(onAssign).toHaveBeenCalledTimes(1);
     await act(async () => finish());
-    expect(picker.html()).toContain('aria-label="Context: Studio"');
+    expect(picker.html()).toContain('aria-label="Workspace: Studio"');
     expect(picker.html()).not.toContain('aria-busy');
   });
 
@@ -437,7 +445,7 @@ describe('contexts in the Workstreams tab', () => {
   const shown = () => {
     const html = render(view);
     const titles = [...html.matchAll(/data-workstream-title[^>]*>([^<]+)/g)].map(match => match[1]);
-    const badges = [...html.matchAll(/aria-label="Context: ([^"]+)"/g)].map(match => match[1]);
+    const badges = [...html.matchAll(/aria-label="Workspace: ([^"]+)"/g)].map(match => match[1]);
     return titles.map((title, i) => `${title} in ${badges[i]}`);
   };
 
@@ -652,9 +660,9 @@ describe('contexts in the Workstreams tab', () => {
 
   it('leaves a workstream where it was when the save is refused', async () => {
     await open();
-    http.mockResolvedValueOnce(Response.json({ error: 'Unknown context: care' }, { status: 400 }));
+    http.mockResolvedValueOnce(Response.json({ error: 'It is gone.' }, { status: 400 }));
     await move('care');
     expect(shown()).toEqual(['Payments in Studio', 'Tickets in Care']);
-    expect(toast.error).toHaveBeenCalledWith('Could not move Payments. Unknown context: care');
+    expect(toast.error).toHaveBeenCalledWith('Could not move Payments. It is gone.');
   });
 });

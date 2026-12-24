@@ -93,9 +93,9 @@ const withoutEndMarks = (link: string) => link.replace(/(?<![.,;:!])[.,;:!]+$/, 
 
 const linksIn = (text: string): string[] => (text.match(HTTPS_LINK) ?? []).map(withoutEndMarks);
 
-/** One bounded read for all masked URLs on this page. Never return a raw CLI message or error. */
+/** One bounded read for all masked URLs on this page. Never return a raw CLI message or error. Calls `missing` when T3 could not be asked. */
 export async function restoreThreadLinks(
-  config: RuntimeConfig, threadId: string, texts: string[], runIds: (string | null | undefined)[] = []
+  config: RuntimeConfig, threadId: string, texts: string[], runIds: (string | null | undefined)[] = [], missing?: () => void
 ): Promise<string[]> {
   if (!isValidThreadId(threadId) || NON_USER_ID.test(threadId) ||
       !texts.some((text) => text.includes(MASK) && linksIn(text).some((url) => url.includes(MASK)))) {
@@ -107,10 +107,14 @@ export async function restoreThreadLinks(
       AND json_extract(payload_json, '$.createdBy') = 'user'
       AND json_extract(payload_json, '$.parentThreadId') IS NULL
       AND json_extract(payload_json, '$.lineage.parentThreadId') IS NULL LIMIT 1`);
+  if (eligible.error) missing?.();
   const title = eligible.rows[0]?.title;
   if (eligible.error || typeof title !== 'string' || !eligibleThread(config, threadId, title)) return texts;
   const response = await getT3ThreadMessages(config, threadId, 50);
-  if (!response.ok) return texts;
+  if (!response.ok) {
+    missing?.();
+    return texts;
+  }
   const data = response.data as {
     thread?: { threadId?: string; title?: string; createdBy?: string; archived?: boolean; parentThreadId?: string };
     messages?: { role?: string; text?: unknown; runId?: string | null }[];
@@ -149,10 +153,10 @@ export async function unmaskThreadLinksViaCli(
 }
 
 export async function restoreTimelineLinks(
-  config: RuntimeConfig, threadId: string, messages: ThreadMessageItem[]
+  config: RuntimeConfig, threadId: string, messages: ThreadMessageItem[], missing?: () => void
 ): Promise<ThreadMessageItem[]> {
   const texts = await restoreThreadLinks(
-    config, threadId, messages.map((m) => m.role === 'assistant' ? m.text : ''), messages.map((m) => m.runId)
+    config, threadId, messages.map((m) => m.role === 'assistant' ? m.text : ''), messages.map((m) => m.runId), missing
   );
   return messages.map(({ runId: _runId, ...message }, index) =>
     message.role === 'assistant' ? { ...message, text: texts[index] } : message);

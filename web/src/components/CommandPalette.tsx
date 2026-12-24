@@ -19,7 +19,7 @@ import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
-import { URGENCY_TONE } from '@/lib/card-kinds';
+import { cardHeadline, URGENCY_TONE } from '@/lib/card-kinds';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, Workstream } from '@/lib/types';
 import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
@@ -158,7 +158,7 @@ export function CommandPalette({
     const mentioned: PaletteResult[] = [];
     /**
      * A command is found by its keys and by the words of its name. Enter takes the first line, so a command
-     * that only mentions a typed word, as the sync does "threads", stands below the cards and threads.
+     * that only mentions a typed word, as "Open recent activity" does "recent", stands below the cards and threads.
      */
     const command = (keys: string, item: PaletteResult) => {
       const allBegin = (text: string) =>
@@ -169,10 +169,10 @@ export function CommandPalette({
     };
 
     // Actions
-    command('sync refresh now', {
+    command('check everything sync refresh now', {
       id: 'act_sync',
       group: 'Action',
-      label: 'Sync all connectors & threads now',
+      label: 'Check everything now',
       sublabel: 'Read T3, your trackers and your messages again',
       icon: RefreshCw,
       onSelect: () => {
@@ -215,8 +215,8 @@ export function CommandPalette({
       command('activity history audit log', {
         id: 'act_history',
         group: 'Action',
-        label: 'Open recent activity log',
-        sublabel: `${snapshot.recentAudit.length} recent dispatches, switches, and triage actions`,
+        label: 'Open recent activity',
+        sublabel: 'What you sent, changed and closed',
         icon: History,
         onSelect: () => {
           onOpenActivity();
@@ -225,11 +225,12 @@ export function CommandPalette({
       });
     }
 
-    command('settings automation cleanup reconcile schedule tidying plan', {
+    // The second half is what earlier versions called these.
+    command('settings general alerts quiet hours phones browsers signed in out workspaces tidying plan schedule priority noise rules speak voice machines connections connectors about contexts automation cleanup reconcile maintenance', {
       id: 'act_settings',
       group: 'Navigation',
-      label: 'Automation & cleanup settings',
-      sublabel: 'Pick the plan that tidies your inbox, and how often it runs',
+      label: 'Settings',
+      sublabel: 'Alerts, your phone, workspaces, and the plan that tidies your inbox',
       icon: Settings,
       onSelect: () => {
         onNavigate('settings');
@@ -278,7 +279,7 @@ export function CommandPalette({
         out.push({
           id: c.id,
           group: 'Needs you',
-          label: c.summary,
+          label: cardHeadline(c),
           sublabel: withWsLabel(c.workspace, baseSublabel),
           icon: Inbox,
           urgency: getUrgencyLevel(c),

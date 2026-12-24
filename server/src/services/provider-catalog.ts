@@ -18,6 +18,8 @@ export interface ProviderOptionSpec {
 export interface ProviderModelSpec {
   id: string;
   label: string;
+  /** T3 starts a new thread on this one, unless the person picked another. */
+  isDefault?: true;
   options: ProviderOptionSpec[];
 }
 
@@ -316,7 +318,10 @@ function modelsFor(settings: Json, manifest: Json, id: string, driver: string, i
   ]);
   return [...order].flatMap((slug) =>
     typeof slug === 'string' && models.has(slug) && !hidden.has(slug)
-      ? [{ id: slug, label: models.get(slug)!, options: manifestModelOptions(spec, profilesBySlug.get(slug), driver) }] : []
+      ? [{
+          id: slug, label: models.get(slug)!, ...(slug === record(spec.defaults).chat ? { isDefault: true as const } : {}),
+          options: manifestModelOptions(spec, profilesBySlug.get(slug), driver),
+        }] : []
   );
 }
 
@@ -369,6 +374,7 @@ export function parseOrchestratorCapabilities(
       models.push({
         id: slug,
         label: label(m.label ?? m.name, manifestLabels.get(slug) ?? slug),
+        ...(m.isDefault === true ? { isDefault: true as const } : {}),
         options: liveModelOptions(m.options, driver),
       });
     }

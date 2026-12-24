@@ -7,6 +7,8 @@ import { connectedCount, findMachines, isRead, machineButton, machineText } from
 import { NoAnswerError } from '@/lib/reach';
 import { connectPlan, EXAMPLE_MACHINES } from '../connect-step';
 import { CONNECT_COPY, ConnectT3Step } from '../ConnectT3Step';
+import { ConnectorsStep } from '../ConnectorsStep';
+import { TIDYING_STEP, TOOLS_STEP } from '../flow-state';
 import { ImportPreviewStep } from '../ImportPreviewStep';
 import { CONNECTING_RESCAN_FOR_MS, CONNECTING_RESCAN_MS, OnboardingFlow, READ_ONLY_NOTE, UNPAIRED_NOTE } from '../OnboardingFlow';
 import type { OnboardingMode } from '../onboarding-types';
@@ -339,6 +341,19 @@ describe('step 2 in setup', () => {
   const main = (flow: Mounted) => byType(flow.view(), ConnectT3Step) as unknown as Parameters<typeof ConnectT3Step>[0];
   const scans = () => http.mock.calls.filter(([url]) => String(url) === '/api/onboarding/scan-preview').map(([, init]) => JSON.parse(String(init?.body)) as { refresh: boolean });
 
+  const tidying = (flow: Mounted) => byType(flow.view(), TidyingStep) as unknown as Parameters<typeof TidyingStep>[0];
+  /** From the plans to the tools, with a plan picked. */
+  async function pickAPlan(flow: Mounted) {
+    await call(tidying(flow).onPick, codexPick);
+    await call(tidying(flow).onContinue);
+  }
+  /** From the plans to the screen that shows what came in. */
+  async function toWork(flow: Mounted) {
+    await pickAPlan(flow);
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    await settle();
+  }
+
   /** Setup at step 2 of a first run, over a server that keeps the machines. */
   async function atConnect(machines: SetupMapMachine[], { mode = 'first-run' as OnboardingMode, looking = false } = {}) {
     vi.useFakeTimers();
@@ -388,8 +403,8 @@ describe('step 2 in setup', () => {
     set('env-studio', joined);
     await later(MACHINES_MOVING_MS);
     expect(step(flow)).toBe(3);
-    // The import screen reads T3 again, so the new machine's threads are there.
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }, { workspaceOverrides: [], refresh: true }]);
+    // T3 is read again, so the new machine's threads are there.
+    expect(scans()).toEqual([{ refresh: false }, { refresh: true }]);
   });
 
   it('stays until T3 has said which machines it links to, however long that takes', async () => {
@@ -445,7 +460,7 @@ describe('step 2 in setup', () => {
     await call(main(flow).onWithout);
     expect(step(flow)).toBe(3);
     // Coming back later, the marker connects as the button does, whatever was chosen before.
-    await call(byType(flow.view(), ImportPreviewStep).onBack);
+    await call(tidying(flow).onBack);
     await click(byAttr(flow.view(), 'data-onb-dash', 3));
     await settle();
     expect(presses()).toHaveLength(2);
@@ -464,8 +479,8 @@ describe('step 2 in setup', () => {
     const reads = scans().length;
     set('env-studio', joined);
     await later(MACHINES_MOVING_MS);
-    expect(scans().slice(reads)).toEqual([{ workspaceOverrides: [], refresh: true }]);
-    expect(byType(flow.view(), ImportPreviewStep).scan).toMatchObject({ status: 'ready' });
+    expect(scans().slice(reads)).toEqual([{ refresh: true }]);
+    expect(tidying(flow).flow.scan).toMatchObject({ status: 'ready' });
     expect(step(flow)).toBe(3);
   });
 
@@ -473,17 +488,16 @@ describe('step 2 in setup', () => {
     const { flow, set } = await atConnect([newHere]);
     await call(main(flow).onContinue);
     await call(main(flow).onWithout);
-    await call(byType(flow.view(), ImportPreviewStep).onContinue);
     await settle();
-    expect(step(flow)).toBe(4);
-    await call(byType(flow.view(), TidyingStep).onPick, codexPick);
+    expect(step(flow)).toBe(TIDYING_STEP);
+    await call(tidying(flow).onPick, codexPick);
     const reads = scans().length;
     set('env-here', { ...joined, route: 'local' });
     await later(MACHINES_MOVING_MS);
-    expect(scans().slice(reads)).toEqual([{ workspaceOverrides: [], refresh: true }]);
+    expect(scans().slice(reads)).toEqual([{ refresh: true }]);
     expect(flow.markup()).toContain('Tidy with Codex');
     expect(flow.markup()).not.toContain(UNPAIRED_NOTE);
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
   });
 
   it('stays where the person went when a press ends after they left', async () => {
@@ -532,7 +546,7 @@ describe('step 2 in setup', () => {
     const { flow, set, presses } = await atConnect([withState(here, closed)]);
     expect(flow.markup()).toContain('0 of 1 connected');
     // Its threads are read, for the import screen.
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }]);
+    expect(scans()).toEqual([{ refresh: false }]);
     await call(main(flow).onContinue);
     set('env-here', closed);
     await later(MACHINES_MOVING_MS * 2);
@@ -547,7 +561,7 @@ describe('step 2 in setup', () => {
     set('env-here', { ...joined, route: 'local' });
     await later(MACHINES_RECHECK_MS);
     expect(flow.markup()).not.toContain(UNPAIRED_NOTE);
-    expect(scans().slice(1)).toEqual([{ workspaceOverrides: [], refresh: true }]);
+    expect(scans().slice(1)).toEqual([{ refresh: true }]);
     set('env-here', { ...readOnly, route: 'local' });
     await later(MACHINES_RECHECK_MS);
     expect(flow.markup()).toContain(READ_ONLY_NOTE);
@@ -556,21 +570,21 @@ describe('step 2 in setup', () => {
   it('asks the same question from the marker of every later step, and then opens that step', async () => {
     const { flow, set, presses } = await atConnect([here, withState(studio, asleep)]);
     await call(main(flow).onWithout);
-    await call(byType(flow.view(), ImportPreviewStep).onContinue);
-    expect(step(flow)).toBe(4);
+    await pickAPlan(flow);
+    expect(step(flow)).toBe(TOOLS_STEP);
     await click(byAttr(flow.view(), 'data-onb-dash', 2));
-    await click(byAttr(flow.view(), 'data-onb-dash', 4));
+    await click(byAttr(flow.view(), 'data-onb-dash', TOOLS_STEP));
     await settle();
     expect(presses()).toEqual(['connect env-studio']);
     expect(step(flow)).toBe(2);
     set('env-studio', asleep);
     await later(MACHINES_MOVING_MS);
     expect(step(flow)).toBe(2);
-    await click(byAttr(flow.view(), 'data-onb-dash', 4));
+    await click(byAttr(flow.view(), 'data-onb-dash', TOOLS_STEP));
     await settle();
     set('env-studio', joined);
     await later(MACHINES_MOVING_MS);
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TOOLS_STEP);
   });
 
   describe('a machine whose threads come late', () => {
@@ -587,6 +601,7 @@ describe('step 2 in setup', () => {
     it('shows them on the import screen once it wakes up, though another machine brought its own', async () => {
       const { flow, set, state } = await atConnect([here, withState(studio, asleep)]);
       await call(main(flow).onWithout);
+      await toWork(flow);
       expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
       const before = scans().length;
       await pass(MACHINES_RECHECK_MS * 3);
@@ -608,6 +623,7 @@ describe('step 2 in setup', () => {
     it('waits for them a minute at most, then says they come in by themselves', async () => {
       const { flow, state } = await atConnect([here, withState(studio, joined)]);
       await call(main(flow).onContinue);
+      await toWork(flow);
       state.sending = ['env-studio'];
       await call(preview(flow).onRescan);
       await settle();
@@ -628,6 +644,7 @@ describe('step 2 in setup', () => {
     it('brings them when the machine comes back long after that minute, though T3 cannot be read just then', async () => {
       const { flow, set, state } = await atConnect([here, withState(studio, joined)]);
       await call(main(flow).onContinue);
+      await toWork(flow);
       expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop', 'Studio'] });
       set('env-studio', asleep);
       await pass(MACHINES_RECHECK_MS);
@@ -658,9 +675,9 @@ describe('step 2 in setup', () => {
     expect(flow.markup()).toContain('T3 is not answering on this device. Open T3, then try again.');
     await call(main(flow).onWithout);
     expect(step(flow)).toBe(3);
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }]);
+    expect(scans()).toEqual([{ refresh: false }]);
     expect(flow.markup()).toContain(UNPAIRED_NOTE);
-    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    await pickAPlan(flow);
     expect(flow.markup()).toContain(UNPAIRED_NOTE);
     // The person opens T3, comes back and presses Try again.
     await click(byAttr(flow.view(), 'data-onb-dash', 2));
@@ -669,7 +686,7 @@ describe('step 2 in setup', () => {
     await later(MACHINES_MOVING_MS);
     expect(step(flow)).toBe(3);
     expect(flow.markup()).not.toContain(UNPAIRED_NOTE);
-    expect(scans().at(-1)).toEqual({ workspaceOverrides: [], refresh: true });
+    expect(scans().at(-1)).toEqual({ refresh: true });
   });
 
   it('changes nothing in a replay, and marks its examples', async () => {

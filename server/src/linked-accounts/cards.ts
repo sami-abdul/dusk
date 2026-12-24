@@ -1,3 +1,4 @@
+import { CARDS_STAY } from '@dusk/shared/alerts';
 import type { HealthCheck, InboxCard } from '@dusk/shared/types';
 import { getConnectorCatalogEntry } from '../connectors/catalog.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
@@ -101,41 +102,9 @@ export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: stri
   };
 }
 
-/** The alert raised when a service refuses a linked account. The sync turns it into a sign-in card. */
-export function signInAlertCard(connectorId: string, summary: string, workspace: string, nowIso: string): NewCard {
-  const name = connectorName(connectorId);
-  const checkId = linkedCheckId(connectorId);
-  return {
-    fingerprint: `health:${checkId}`,
-    kind: 'auth_grant',
-    workspace,
-    priority: 'urgent',
-    basePriority: 'urgent',
-    score: 116,
-    status: 'open',
-    title: `Sign in to ${name}`,
-    summary,
-    body: summary,
-    recommendedDefault: null,
-    defaultDeadlinePkt: null,
-    dueAt: null,
-    askMessageId: null,
-    reversibleDefault: false,
-    items: [{ ask: `Sign in to ${name}`, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
-    threadId: null,
-    threadTitle: null,
-    threadLink: null,
-    sourceRef: `health:${checkId}`,
-    sender: name,
-    channel: 'Connectors',
-    buriedTurns: 0,
-    askCreatedAt: nowIso,
-    snoozedUntil: null,
-    resolvedAt: null,
-    resolutionNote: null,
-    appliedRuleIds: [],
-    metadata: { checkId },
-  };
+/** The check of an account that could not be read, though nobody has to sign in to it again. */
+export function unreadHealthCheck(connectorId: string, reason: string, nowIso: string): HealthCheck {
+  return linkedHealthCheck(connectorId, 'degraded', `${connectorName(connectorId)} ${reason}. ${CARDS_STAY}`, nowIso);
 }
 
 export function linkedHealthCheck(

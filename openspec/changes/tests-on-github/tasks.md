@@ -31,4 +31,4 @@
 - [x] 5.1 A push to `main` takes its answer from the commit that has passed with the same files
 - [x] 5.2 A push that only brings `main` into a branch that has passed runs nothing, while `MERGE_LINE` is set
 - [x] 5.3 Tests for every rule, in a real repository and against a made-up GitHub
-- [ ] 5.4 Proof on GitHub: a green tip with a clean merge, the same one started again, a red tip, a merge solved by hand, a landing and a push to `main` by hand
+- [x] 5.4 Proof on GitHub: a green tip with a clean merge, the same one started again, a red tip, a merge solved by hand, a landing and a push to `main` by hand

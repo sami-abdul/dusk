@@ -22,6 +22,9 @@ const versions = (folder: string) => fs.readdirSync(path.join(folder, '.versions
 const copies = (folder: string) => (fs.existsSync(path.join(folder, 'backups')) ? fs.readdirSync(path.join(folder, 'backups')) : []);
 const git = (folder: string, ...args: string[]) => execFileSync('git', ['-C', folder, ...args], { encoding: 'utf8' }).trim();
 
+/** What the version that runs says about its build. */
+const built = (folder: string) => JSON.parse(read(folder, '.versions/current/server/dist/build.json')) as { commit: string; changed: boolean };
+
 /** A version that opens the inbox and then ends with an error. */
 const FALLS_OVER = {
   'server/src/index.js': `
@@ -435,6 +438,43 @@ describe('What a person changed', () => {
     expect(await product.run(folder, 'update', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('has 1 commit of your own') });
   });
 
+  for (const how of ['archive', 'git'] as const) {
+    it(`says so when a copy from ${how === 'git' ? 'git' : 'an archive'} was changed before it was installed, and names the file later`, async (t) => {
+      const product = await begin(t);
+      const folder = product.get(how);
+      fs.writeFileSync(path.join(folder, 'README.md'), 'My own words.\n');
+      expect(await product.works(folder, 'install', '--yes')).toMatch(/^This installs Small \S+ \(\w{7}\) with changes of your own in /);
+      expect(built(folder)).toMatchObject({ changed: true });
+      product.release(2);
+      expect(await product.run(folder, 'update', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('would replace them:\n  README.md\nNothing was changed.') });
+    });
+  }
+
+  it('is known by the times of the files, and by the original only when a copy lost them', async (t) => {
+    const product = await begin(t);
+    const folder = path.join(product.home, 'my copy');
+    // Unlike a move, this gives every file a new time.
+    execFileSync('cp', ['-R', product.unpack(), folder]);
+    expect(await product.works(folder, 'install', '--yes')).toMatch(/^This installs Small \S+ \(\w{7}\) in /);
+    expect(built(folder)).toMatchObject({ changed: false });
+    const first = built(folder).commit;
+    expect(await product.works(folder, 'update', '--yes')).toContain('already the newest version');
+    product.release(2, { 'docs/old/plan.md': 'A plan.\n' });
+    await product.works(folder, 'update', '--yes');
+    expect(product.fetched).toEqual(['main', first, 'main', first]);
+    expect(read(folder, 'docs/old/plan.md')).toBe('A plan.\n');
+    // From here on they have the times of the version they came with, also those that did not change.
+    product.release(3, { 'docs/old/plan.md': null });
+    await product.works(folder, 'update', '--yes');
+    expect(product.fetched.slice(4)).toEqual(['main']);
+    expect(built(folder)).toMatchObject({ changed: false });
+    expect(fs.existsSync(path.join(folder, 'docs'))).toBe(false);
+    fs.writeFileSync(path.join(folder, 'voice/uv.lock'), 'mine\n');
+    product.release(4);
+    expect((await product.run(folder, 'update', '--yes')).out).toContain('would replace them:\n  voice/uv.lock\nNothing was changed.');
+    expect(product.fetched.slice(5)).toEqual(['main']);
+  });
+
   it('names a build by hand that did not finish', async (t) => {
     const product = await begin(t);
     const folder = product.get('git');
@@ -457,11 +497,21 @@ describe('What a person changed', () => {
     product.release(2);
     expect((await product.run(first, 'update')).code).toBe(2);
     expect(versions(first)).toHaveLength(1);
-    const older = product.unpack();
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const file = product.receive();
+    const older = [product.unpack(), file];
     product.release(3);
     expect((await product.run(first, 'update', '--yes')).code).toBe(0);
-    expect(await product.run(first, 'update', older, '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('is older than the one in use') });
+    for (const one of older) expect(await product.run(first, 'update', one, '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('is older than the one in use') });
+    expect(await product.run(first, 'update', 'gone.tar.gz', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining(`There is no ${first}/gone.tar.gz.\n`) });
+
+    // The guide names the file as it was sent, and the older one still lies where the browser puts them.
+    const later = product.receive();
+    const named = (await product.run(first, 'update', `${file}.gz`, '--yes')).out;
+    expect(named).toContain(`There is no ${file}.gz. This takes ${file}, the name that Safari gives it.\n`);
+    expect(named).toContain(`\nA later file is there too: ${later}\n`);
+    const again = await product.run(first, 'update', later, '--yes');
+    expect(again).toMatchObject({ code: 0, out: expect.stringContaining(`${later} holds the version in use, `) });
+    expect(again.out).not.toContain('A later file');
   });
 });
 
