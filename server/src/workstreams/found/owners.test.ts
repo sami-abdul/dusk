@@ -109,7 +109,7 @@ describe('whose a thread is', () => {
     expect([...owners.of(by('Launch: Orbit'))]).toEqual([]);
   });
 
-  it.each(['Urgent', 'In progress', 'To do', 'On hold', 'This week', 'High priority', 'Sprint 12', 'December', 'Q3'])('is not of a group of T3 that only says when: %s', (group) => {
+  it.each(['Urgent', 'In progress', 'To do', 'On hold', 'This week', 'High priority', 'Follow up', 'Not started', 'Sprint 12', 'December', 'Q3'])('is not of a group of T3 that only says when: %s', (group) => {
     const { owners, by } = know(life([['misc', 'Patient app', [], { group }], ['misc', 'Tiles', [], { group: 'Kitchen' }]]));
     expect([...owners.of(by('Patient app'))]).toEqual([]);
     expect([...owners.of(by('Tiles'))]).toEqual(['kitchen']);

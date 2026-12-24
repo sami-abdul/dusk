@@ -158,8 +158,8 @@ export class Groups {
     const key = known?.key ?? foundKey(text);
     if (!known) this.keep(key, shown(text), { configured: null, firm, made, said });
     const group = this.all.get(key)!;
-    // The person's word for a client is a better name than that of an account or a team.
-    if (said && !group.said && !group.made) Object.assign(group, { name: shown(text), short: shown(text) });
+    // The person's word for a client is a better name than that of an account or a team. "Fabrikam mobile" says more than that.
+    if (said && !group.said && !group.made && keyWords(text).join('').length <= group.words.join('').length) Object.assign(group, { name: shown(text), short: shown(text) });
     group.firm ||= firm;
     group.made ||= made;
     group.said ||= said;

@@ -20,7 +20,13 @@ export interface Things {
 }
 
 /** What the person puts before their titles, or a group of T3 that they file threads in, with the accounts that are the same owner's. */
-interface Label { text: string; words: Words; accounts: readonly string[] }
+interface Label {
+  text: string;
+  words: Words;
+  accounts: readonly string[];
+  /** Whether it can be the person's word for an account that is called otherwise. A kind of work is nobody, and a group of T3 can have a part of the work only. */
+  isWord: boolean;
+}
 
 /** What is known of the owner of some things. */
 interface Whose {
@@ -46,8 +52,8 @@ const NEARLY_ALL = 0.75;
 const OWN = '';
 const NOBODY = '?';
 /** Groups of T3 that say when, and not whose. */
-const WHEN = new Set(`urgent important priority high medium low now next soon later someday this today tomorrow week weekly month daily to do todo doing done progress wip hold ready start started
-  finished open old new active waiting wait blocked paused parked parking follow review backlog icebox inbox archive archived misc other`.split(/\s+/).flatMap((word) => keyWords(word)));
+const WHEN = new Set(`urgent important priority high medium low now next soon later someday this today tomorrow week weekly month daily to do todo doing done progress wip hold ready not start started
+  finished open old new active waiting wait blocked paused parked parking follow up review backlog icebox inbox archive archived misc other`.split(/\s+/).flatMap((word) => keyWords(word)));
 /** How much a thread, a place and a part of one say of whose a row is. */
 const WEIGHS = { thread: 3, place: 2, part: 1 } as const;
 
@@ -80,11 +86,13 @@ function isCalledAfter(name: Words, owner: Words): boolean {
   return words.join('').length > 2 && (name.join('') === words.join('') || (name.length >= end && words.every((word, i) => word === name[i])));
 }
 
+/** Whether a group only says when, and not whose. */
+export const saysWhen = (group: string) => isPeriod(group) || keyWords(group).every((word) => WHEN.has(word));
+
 /** What the person says of whose a thread is: what stands before its name, and the group of T3 that they filed it in. */
 const labelsOf = ({ title, group }: Pick<Thread, 'title' | 'group'>): string[] => {
   const { area } = partsOf(title);
-  const isWhen = !group || isPeriod(group) || keyWords(group).every((word) => WHEN.has(word));
-  return [...new Set([area && isName(area) ? area : '', isWhen ? '' : group!].filter((text) => nameKey(text)))];
+  return [...new Set([area && isName(area) ? area : '', !group || saysWhen(group) ? '' : group].filter((text) => nameKey(text)))];
 };
 
 export class Owners {
@@ -100,10 +108,13 @@ export class Owners {
   /** What the settings file calls the groups that it has. */
   private readonly groupNames: ReadonlyMap<string, Words>;
   private readonly labels = new Map<string, Label>();
+  /** Nobody knows the person's own account, so it can be any of these. */
+  private readonly isUnsure: boolean;
   private readonly found = new Map<string, string | null>();
   private readonly held = new Map<string, Whose>();
 
   constructor({ me, workspaces, ownWorkspaces }: Pick<WorkFacts, 'me' | 'workspaces' | 'ownWorkspaces'>, private readonly work: Work) {
+    this.isUnsure = me.isUnsure === true;
     this.groupNames = new Map(ownWorkspaces ? listContexts(workspaces).map(({ id, label }) => [id, keyWords(label)]) : []);
     const places = [...work.places.values()];
     const repositories = places.filter(({ kind }) => kind === 'repository');
@@ -126,7 +137,7 @@ export class Owners {
     }
     const own = [...work.threads.values()].filter((thread) => thread.own);
     const used = [...new Set(own.flatMap(({ place }) => this.accountAt.get(place ?? '') ?? []))];
-    this.left = this.findLeft(projects, used.length ? used : this.accounts, me.isUnsure);
+    this.left = this.findLeft(projects, used.length ? used : this.accounts);
     this.readLabels(own, new Set([...projects.map(({ name }) => nameKey(name)), ...repositories.map(({ name }) => nameKey(name.split('/').at(-1)!))]));
   }
 
@@ -159,10 +170,26 @@ export class Owners {
     return owner === NOBODY ? null : owner ?? null;
   }
 
-  /** What an owner of `ownerOf` is called: as the person writes it before their titles, and as its account. What is only called like a product of theirs comes after what is called like them. */
+  /**
+   * What an owner of `ownerOf` is called, the best first: as the person writes it before their titles, and as its account.
+   * A word that is not like the account comes after one that is, since it can be a product of theirs, and is no name when others have it too.
+   */
   namesOf(owner: string): string[] {
-    const isLike = ({ words }: Label) => Number(isOneOwner(words, keyWords(owner)));
-    return [...[...this.labels.values()].filter(({ words, accounts }) => accounts.includes(owner) || words.join(' ') === owner).sort((a, b) => isLike(b) - isLike(a)).map(({ text }) => text), owner];
+    const its = [...this.labels.values()].filter(({ words, accounts }) => accounts.includes(owner) || words.join(' ') === owner);
+    const like = its.filter(({ words }) => isOneOwner(words, keyWords(owner)));
+    const others = this.isUnsure ? [] : its.filter((label) => !like.includes(label) && label.isWord && label.accounts.length === 1);
+    return [...[...like, ...others].map(({ text }) => text), owner];
+  }
+
+  /** Whether an owner of `ownerOf` is an account, and not only a word before a title. */
+  isAccount(owner: string): boolean {
+    return this.accounts.includes(owner);
+  }
+
+  /** The same for all things of which the same is known, so that none of them is another owner's than the others. */
+  signOf(things: Things): string {
+    const { accounts, labels, trackers, homes, settings } = this.whose(things);
+    return JSON.stringify([accounts, labels, [...trackers], [...homes], [...settings]]);
   }
 
   /** The account that a repository is in, or that works on the tasks of a project. Null when it is the person's own, or when nobody knows. */
@@ -267,7 +294,7 @@ export class Owners {
    * one account that has nothing in the other, each belongs to the other. One with a project or a team for an account is
    * none of these: it holds the work for several. As long as nobody knows the person's own account, it can be the one that is left.
    */
-  private findLeft(projects: readonly Place[], accounts: readonly string[], isUnsure = false): ReadonlyMap<string, string> {
+  private findLeft(projects: readonly Place[], accounts: readonly string[]): ReadonlyMap<string, string> {
     const trackers = [...Map.groupBy(projects, (place) => this.trackerOf(place))].map(([key, all]) => ({
       key, isCalled: all.some((place) => this.calledAfter(place)), isOwn: sure(this.named.get(key), OFTEN, NEARLY_ALL) === OWN,
       its: new Set(all.flatMap((place) => this.surelyOn(place) ?? [])),
@@ -275,7 +302,7 @@ export class Owners {
     const open = trackers.filter(({ key }) => !this.workingIn(key));
     if (accounts.length === 1) return new Map(open.filter(({ its }) => [...its].every((name) => name === accounts[0] || name === OWN)).map(({ key }) => [key, accounts[0]]));
     const one = only(open.filter(({ isCalled, isOwn }) => !isCalled && !isOwn));
-    if (!one || isUnsure) return new Map();
+    if (!one || this.isUnsure) return new Map();
     const account = only(accounts.filter((name) => !trackers.some((other) => other !== one && other.its.has(name))));
     return new Map(account !== undefined && [...one.its].every((name) => name === account) ? [[one.key, account]] : []);
   }
@@ -302,7 +329,8 @@ export class Owners {
       // An account is the one's that nearly all titles there begin with. A kind of work can be done for many.
       const accounts = this.accounts.filter((one) => isLike(one) || ((at.get(one) ?? 0) > 1 && at.get(one)! >= labelled.get(one)! * NEARLY_ALL && (!kind || at.get(one)! * 2 > all.length)));
       if (kind && !accounts.length && all.filter(({ accounts: its }) => its.length).length * 2 > all.length) continue;
-      this.labels.set(key, { text: shown(text), words, accounts });
+      const isSaid = all.some(({ thread }) => nameKey(partsOf(thread.title).area ?? '') === key);
+      this.labels.set(key, { text: shown(text), words, accounts, isWord: isSaid && !isKind(text) });
     }
   }
 
