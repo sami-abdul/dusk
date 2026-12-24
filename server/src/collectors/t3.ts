@@ -6455,7 +6455,8 @@ async function filterInactiveAndQueuedT3Messages(
 
   // The steps and the runs of the messages are looked up in the same moment, so both go to the reader
   // in one start. Both are flat rows (never json_group_array/json_object so t3-history secret masking
-  // cannot corrupt nested JSON strings), grouped in TypeScript. A full answer is asked again in halves.
+  // cannot corrupt nested JSON strings), grouped in TypeScript. A full answer is asked again for as many
+  // rows as the reader prints, and one that is still full in halves.
   const rowsFor = (keys: number) => Math.min(T3_SQL_FLAT_BATCH_MAX_ROWS, keys + 10);
   interface TurnItemBatch {
     threadIds: Set<string>;
@@ -6494,11 +6495,11 @@ async function filterInactiveAndQueuedT3Messages(
 
   const fetchTurnItemsFlat = async (
     chunkThreadIds: string[],
-    chunkMsgIds: string[]
+    chunkMsgIds: string[],
+    maxRows = rowsFor(chunkMsgIds.length)
   ): Promise<{ rows: RawTurnItemMetaRow[]; error: string | null }> => {
     const tIds = chunkThreadIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
     const mIds = chunkMsgIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
-    const maxRows = rowsFor(chunkMsgIds.length);
     const res = await runT3Sql<RawTurnItemMetaRow>(
       config,
       `SELECT
@@ -6526,10 +6527,12 @@ async function filterInactiveAndQueuedT3Messages(
       LIMIT ${maxRows}`,
       maxRows, STEP_COLUMNS
     );
-    if (res.error || res.rows.length < maxRows || chunkMsgIds.length <= 1) return res;
+    if (res.error || res.rows.length < maxRows) return res;
+    if (maxRows < T3_SQL_FLAT_BATCH_MAX_ROWS) return fetchTurnItemsFlat(chunkThreadIds, chunkMsgIds, T3_SQL_FLAT_BATCH_MAX_ROWS);
+    if (chunkMsgIds.length <= 1) return res;
     const mid = Math.ceil(chunkMsgIds.length / 2);
-    const left = await fetchTurnItemsFlat(chunkThreadIds, chunkMsgIds.slice(0, mid));
-    const right = await fetchTurnItemsFlat(chunkThreadIds, chunkMsgIds.slice(mid));
+    const left = await fetchTurnItemsFlat(chunkThreadIds, chunkMsgIds.slice(0, mid), maxRows);
+    const right = await fetchTurnItemsFlat(chunkThreadIds, chunkMsgIds.slice(mid), maxRows);
     const error = left.error ?? right.error;
     return { rows: error ? [] : [...left.rows, ...right.rows], error };
   };
@@ -6592,9 +6595,9 @@ async function filterInactiveAndQueuedT3Messages(
   const fetchRunsFlat = async (
     chunkThreadIds: string[],
     chunkRunIds: string[],
-    chunkUserMsgIds: string[]
+    chunkUserMsgIds: string[],
+    maxRows = rowsFor(chunkRunIds.length + chunkUserMsgIds.length)
   ): Promise<T3Answer<RawRunMetaRow>> => {
-    const maxRows = rowsFor(chunkRunIds.length + chunkUserMsgIds.length);
     const predicates: string[] = [];
     if (chunkRunIds.length > 0) {
       predicates.push(`run_id IN (${chunkRunIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')})`);
@@ -6630,19 +6633,24 @@ async function filterInactiveAndQueuedT3Messages(
       LIMIT ${maxRows}`,
       maxRows, { columns: RUN_COLUMNS }
     );
-    if (res.error) return res;
-    if (res.rows.length >= maxRows && (chunkRunIds.length > 1 || chunkUserMsgIds.length > 1)) {
+    if (res.error || res.rows.length < maxRows) return res;
+    if (maxRows < T3_SQL_FLAT_BATCH_MAX_ROWS) {
+      return fetchRunsFlat(chunkThreadIds, chunkRunIds, chunkUserMsgIds, T3_SQL_FLAT_BATCH_MAX_ROWS);
+    }
+    if (chunkRunIds.length > 1 || chunkUserMsgIds.length > 1) {
       const midRun = Math.ceil(chunkRunIds.length / 2);
       const midMsg = Math.ceil(chunkUserMsgIds.length / 2);
       const left = await fetchRunsFlat(
         chunkThreadIds,
         chunkRunIds.slice(0, midRun),
-        chunkUserMsgIds.slice(0, midMsg)
+        chunkUserMsgIds.slice(0, midMsg),
+        maxRows
       );
       const right = await fetchRunsFlat(
         chunkThreadIds,
         chunkRunIds.slice(midRun),
-        chunkUserMsgIds.slice(midMsg)
+        chunkUserMsgIds.slice(midMsg),
+        maxRows
       );
       if (left.error || right.error) {
         return {
@@ -7080,7 +7088,8 @@ async function readT3History(
         SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
       FROM orchestration_v2_projection_runs
       WHERE requested_at >= '${since24h}'
-      GROUP BY 1`,
+      GROUP BY 1
+      ORDER BY 2 DESC`,
       50, ['acct', 'runs', 'failed']
     ),
     collectActiveRunsByThread(config),

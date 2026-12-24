@@ -113,7 +113,7 @@ describe('the reads of one moment', () => {
   it.each([
     ['one of them cannot be answered', ['SELECT n FROM nothing']],
     ['the reader answers something else', ["SELECT 1 AS n UNION ALL SELECT 2"]],
-  ])('go alone for ten minutes when %s', async (what, [query]) => {
+  ])('go alone for an hour when %s, and take no others with them', async (what, [query]) => {
     const config = server();
     const other = async () => [{ ok: 1 }] as Row[];
     const both = () => Promise.all([
@@ -121,12 +121,15 @@ describe('the reads of one moment', () => {
       readTogether(config, { query, columns: ['n'], maxRows: 2 }, ask),
     ]);
     const clock = vi.spyOn(performance, 'now').mockReturnValue(1_000_000);
+    const warned = vi.spyOn(console, 'warn').mockReturnValue();
     expect(await both()).toEqual([null, null]);
+    expect(warned).toHaveBeenCalledTimes(1);
     starts = [];
-    clock.mockReturnValue(1_000_000 + 9 * 60_000);
+    clock.mockReturnValue(1_000_000 + 59 * 60_000);
     expect(await both()).toEqual([null, null]);
     expect(starts).toEqual([]);
-    clock.mockReturnValue(1_000_000 + 11 * 60_000);
+    expect(await Promise.all([read(config, 'SELECT 5 AS n', ['n']), read(config, 'SELECT 6 AS m', ['m'])])).toEqual([[{ n: 5 }], [{ m: 6 }]]);
+    clock.mockReturnValue(1_000_000 + 61 * 60_000);
     expect(await Promise.all([read(config, 'SELECT 5 AS n', ['n']), read(config, 'SELECT 6 AS n', ['n'])])).toEqual([[{ n: 5 }], [{ n: 6 }]]);
   });
 });
@@ -152,7 +155,7 @@ describe('a pass over a large inbox', () => {
     starts = [];
     failing = 'UNION ALL\nSELECT 1 AS read';
     const alone = await pass({ ...config });
-    expect(starts.filter(joins)).toHaveLength(1);
+    expect(starts.filter(joins)).toHaveLength(3);
     expect(starts.length).toBeGreaterThan(9);
     expect(alone).toEqual(together);
   });

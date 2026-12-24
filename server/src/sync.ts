@@ -112,6 +112,8 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
 
 /** How long a sync that has read T3 still waits for accounts, so its answer holds the quick ones. */
 const ACCOUNTS_GRACE_MS = 2000;
+/** How long a thread on T3's list counts as open. A sync that waited longer for something else asks T3 again. */
+const T3_LIST_PROVES_MS = 2000;
 /** How often T3 is read while accounts are still being read, as with a window open. */
 const T3_DURING_ACCOUNTS_MS = 2000;
 
@@ -170,6 +172,8 @@ export class SyncEngine {
   private liveRequests = new Map<string, RuntimeCard>();
   private activeRunsByThread = new Map<string, ActiveRunInfo>();
   private lastT3DbSignature: string | null = null;
+  /** When T3's thread list was last asked for. */
+  private t3ListedAt = -Infinity;
   private lastThreadVersions = new Map<string, string>();
   private listeners = new Set<() => void>();
   private timelineListeners = new Set<(event: TimelineUpdatedEvent) => void>();
@@ -1230,6 +1234,7 @@ export class SyncEngine {
 
   /** What T3's threads wait for and say. The first questions of both go to the history reader in one start. */
   private async readT3(dispatchedReplies: ReturnType<Store['getRecentDispatchedReplies']>) {
+    this.t3ListedAt = performance.now();
     const requests = collectT3RuntimeRequests(this.config);
     const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
     const t3Res = await collectFromT3(
@@ -1250,9 +1255,10 @@ export class SyncEngine {
     return { runtime: await requests, t3Res, autoReconcileEnabled };
   }
 
-  /** Which of these threads T3 says are closed, or not a person's own. The list just read proves its threads open. */
+  /** Which of these threads T3 says are closed, or not a person's own. A list read a moment ago proves its threads open. */
   private findInactive(t3Res: T3CollectionResult, threadIds: readonly string[]) {
-    const listed = new Set(t3Res.workstreams.map((workstream) => workstream.threadId));
+    const isNew = performance.now() - this.t3ListedAt < T3_LIST_PROVES_MS;
+    const listed = new Set(isNew ? t3Res.workstreams.map((workstream) => workstream.threadId) : []);
     return findInactiveThreadIds(this.config, threadIds.filter((id) => !listed.has(id)));
   }
 

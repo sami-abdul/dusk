@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { collectHealthAndUsage } from '../collectors/health.js';
 import { T3_CHANGE_MARK_TAG } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import { createApp } from '../index.js';
@@ -869,6 +870,19 @@ describe('the fingerprint and kept answers stay honest', () => {
     seedThread('th-general', 'Private', t0);
     bumpDbMtime(9000);
     expect((await server!.sync.syncT3Fast()).ran).toBe(true);
+  });
+
+  it('closes the card of a thread that is settled while a sync waits for something else', async () => {
+    seedOpenAsks();
+    await startServer();
+    expect(openCardThreads().has('th-ask')).toBe(true);
+    vi.mocked(collectHealthAndUsage).mockImplementationOnce(async () => {
+      seedThread('th-ask', 'Alpha Decision', t0, { settledOverride: 'settled' });
+      moveClocks(5000, 5000);
+      return { health: [], subscriptions: [], alertCards: [], failedSourcePrefixes: [] } as unknown as Awaited<ReturnType<typeof collectHealthAndUsage>>;
+    });
+    await server!.sync.syncNow(false);
+    expect(openCardThreads().has('th-ask')).toBe(false);
   });
 
   it('closes a question that finished and then lost its row in T3', async () => {
