@@ -15,7 +15,7 @@ export interface LeftWords {
   of: string | null;
   what: string | null;
   text: string;
-  /** The names of the files that go with it. */
+  /** The names of the files that go with it. Two of them can have the same one. */
   files: string[];
   /** Whether it was sent: not at all, without getting there, or maybe with. */
   sent: 'no' | 'refused' | 'maybe';
@@ -41,7 +41,7 @@ function leftIn(cardId: string, messages: readonly Outgoing[]): Pick<LeftWords, 
   if (!text && files.length === 0) return null;
   // The box marks words that came back into it and may have arrived
   const maybe = askChanged === 'reply' || messages.some(({ mayHaveArrived }) => mayHaveArrived);
-  return { text, files: [...new Set(files)], sent: maybe ? 'maybe' : messages.length > 0 ? 'refused' : 'no' };
+  return { text, files, sent: maybe ? 'maybe' : messages.length > 0 ? 'refused' : 'no' };
 }
 
 function dropAll(cardId: string): void {
