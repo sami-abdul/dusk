@@ -987,7 +987,7 @@ async function main() {
         'the tabs count them by how they stand'
       );
       const row = (await text(PAYMENTS)).replace(/\s+/g, ' ');
-      for (const words of ['Needs you', 'One review waits for you.', 'Review: PAY-42 Show invoice total', 'Waits on Morgan']) {
+      for (const words of ['Needs you', 'One review waits for you.', 'Waits on Morgan']) {
         check(row.includes(words), `a row says "${words}"`);
       }
       check(!row.includes('PAY-44'), 'its tasks stay folded until a press');
@@ -1021,7 +1021,7 @@ async function main() {
       await cdp.pointerClick('[data-work-part-tab="about"]', 'About in the panel');
       await until(`${WORK_PART} === 'about'`, 'the switch of the panel shows About');
       const about = await text('[data-work-panel]');
-      for (const words of ['You wait for', 'Where it lives', 'studio/core']) check(about.includes(words), `About shows "${words}"`);
+      for (const words of ['You wait for', 'Review: PAY-42 Show invoice total', 'Where it lives', 'studio/core']) check(about.includes(words), `About shows "${words}"`);
       equal(await count('[data-work-page] :is(a[href^="t3code:"], a[href*="/threads/"])'), 0, 'no thread links');
 
       const showWork = (tab) => cdp.pointerClick(`[data-work-title] [data-tab="${tab}"]`, `Workstreams tab ${tab}`);

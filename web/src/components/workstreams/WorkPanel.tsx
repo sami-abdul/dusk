@@ -58,7 +58,12 @@ export function PanelTitle({ name, under, onMenu, moves = false, renaming = null
             data-work-in-group
             aria-label={`In ${under}. Move it to another group`}
             aria-haspopup="menu"
-            className={cn(group, 'relative flex max-w-full cursor-pointer items-center gap-0.5 rounded-[5px] text-[var(--ink-tertiary)] outline-none after:absolute after:-inset-x-1.5 after:-inset-y-1 hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]')}
+            className={cn(
+              group,
+              'relative flex max-w-full cursor-pointer items-center gap-0.5 rounded-[5px] text-[var(--ink-tertiary)] outline-none after:absolute after:-inset-x-1.5 after:-inset-y-1 hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]',
+              // For a finger the name above it belongs to it, unless that is a field right now
+              !renaming && 'pointer-coarse:after:-top-5 pointer-coarse:after:-bottom-[7px]'
+            )}
             onClick={(event) => onMenu('move', event.currentTarget)}
           >
             <span className="truncate">{under}</span>

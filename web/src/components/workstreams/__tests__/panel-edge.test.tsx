@@ -1,3 +1,4 @@
+import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installBrowser, mount, press, withData } from '@/components/comms/__tests__/harness';
 import { PanelEdge, usePanelWidth } from '../PanelEdge';
@@ -38,6 +39,22 @@ it('is as wide as the mouse pulls it, within what both sides need, and is kept w
   expect(storage.getItem(KEY)).toBe('720');
   await on('onPointerMove', { clientX: 1500 });
   expect(view.now().width).toBe(720);
+});
+
+it('keeps the width of a quick pull, whose release comes before the page is drawn again', async () => {
+  const { onPointerDown, onPointerMove, onPointerUp } = props as Record<string, (event: object) => void>;
+  const at = (clientX: number) => ({ currentTarget: edge(), button: 0, pointerId: 1, clientX });
+  await act(async () => {
+    onPointerDown(at(1000));
+    onPointerMove(at(840));
+    onPointerUp(at(840));
+  });
+  expect([view.now().width, storage.getItem(KEY)]).toEqual([600, '600']);
+  // A press without a pull changes nothing
+  storage.removeItem(KEY);
+  await on('onPointerDown', { clientX: 1000 });
+  await on('onPointerUp');
+  expect(storage.getItem(KEY)).toBeNull();
 });
 
 it('goes by the arrow keys too, and two presses bring the usual width back', async () => {
