@@ -106,9 +106,10 @@ describe('what an alert lets the person do', () => {
   const machine: Card = { source: 't3', kind: 'auth_grant', metadata: { environment: { signIn: true } } };
   const agentAsk: Card = { source: 't3', kind: 'auth_grant', metadata: { environment: { signIn: false } } };
 
-  it('closes by itself, except the two about tidying, which a person can do without', () => {
+  it('closes by itself, except one that offers a plan for tidying or a machine to connect, which a person can do without', () => {
     expect([alert('linked:github', 'auth_grant'), alert('t3:history-reader'), machine].map(closesByItself)).toEqual([true, true, true]);
-    expect([alert('pick-tidying-plan'), alert('maintenance-plan'), agentAsk].map(closesByItself)).toEqual([false, false, false]);
+    expect([alert('pick-tidying-plan'), alert('maintenance-plan'), alert('connect-machine'), agentAsk].map(closesByItself))
+      .toEqual([false, false, false, false]);
     expect([alert('pick-tidying-plan'), machine, agentAsk].map(isHostAlert)).toEqual([true, true, false]);
   });
 

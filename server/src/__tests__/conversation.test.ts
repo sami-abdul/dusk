@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { readableText } from '../long-texts.js';
 import { Conversation, CONVERSATION_BOUNDS, type ThreadReader } from '../t3-host/conversation.js';
 import type { ThreadPart } from '../t3-host/types.js';
 import type { ThreadMessageItem } from '../types.js';
@@ -49,6 +50,13 @@ describe('A conversation that goes on while it is read', () => {
 
     held[2].text = held[2].text.replace('The first?', 'The second?');
     expect((await conversation.message('m3'))!.text).toBe(held[2].text);
+  });
+
+  it('shows a message with the words its card has, also when that one holds hundreds of blanks in a row', async () => {
+    const held = talk(3);
+    held[2].text = `The table.${' '.repeat(400)}Which one?`;
+    const { conversation } = t3(held, 3);
+    expect((await conversation.page(16)).messages.at(-1)).toMatchObject({ text: readableText(held[2].text), truncated: true });
   });
 
   it('has the end of a message the agent was still writing at the last look', async () => {

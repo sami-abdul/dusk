@@ -45,6 +45,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
@@ -53,6 +54,8 @@ import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
+import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
+import { cardOfThread } from '@/lib/card-search';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
 import { openThread } from '@/lib/environments-api';
@@ -69,7 +72,7 @@ import {
   sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
-import { decisionDigitsClaimed } from '@/lib/key-scope';
+import { decisionDigitsClaimed, isOverlayTarget, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
   isShortcutSuppressedAfterInvoluntaryBlur,
@@ -337,6 +340,7 @@ export function App() {
   const [sseDisconnected, setSseDisconnected] = useState(false);
   // On a phone an open card or conversation lies over the top bar and the tab bar
   const [barsCovered, setBarsCovered] = useState(false);
+  const [cardShown, setCardShown] = useState(false);
   // Whether Dusk answers at all. When it does again, everything is loaded anew.
   const away = useAway();
   useRememberDusk(snapshot?.hostName, snapshot?.serverBootId);
@@ -464,15 +468,22 @@ export function App() {
     });
   }, []);
 
-  // Clear any pending overlays and toasts whenever authentication lock activates.
-  useEffect(() => {
-    if (!authRequired) return;
+  const closeWindows = useCallback(() => {
     setPaletteOpen(false);
     setActivityOpen(false);
     setShortcutsOpen(false);
     setNewWorkstreamOpen(false);
+  }, []);
+  // The back gesture, and the browser's back button, close what is open, then go to the inbox, and leave only from there.
+  useBackLayer(BACK.window, paletteOpen || activityOpen || shortcutsOpen || newWorkstreamOpen, closeWindows);
+  useBackLayer(BACK.view, view !== 'inbox' && !authRequired, () => setView('inbox'));
+
+  // Clear any pending overlays and toasts whenever authentication lock activates.
+  useEffect(() => {
+    if (!authRequired) return;
+    closeWindows();
     toast.dismiss();
-  }, [authRequired]);
+  }, [authRequired, closeWindows]);
 
   // Fetch dynamic T3 provider + model + effort catalog and refresh on SSE updates, sync, or picker open.
   const catalogReqSeqRef = useRef(0);
@@ -685,7 +696,7 @@ export function App() {
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
   }, []);
 
-  // Global shortcuts: Cmd+K palette, ? shortcuts guide, and 1-5 view switching outside inputs
+  // Global shortcuts outside inputs: Cmd+K palette, ? shortcuts guide, Z undo, and 1-5 view switching
   useEffect(() => {
     ensureShortcutGuardInstalled();
     const onKey = (e: KeyboardEvent) => {
@@ -699,7 +710,9 @@ export function App() {
         setPaletteOpen((v) => !v);
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // Undo works with and without the modifier it has in other apps.
+      const undo = e.key.toLowerCase() === 'z' && !e.altKey && !e.shiftKey;
+      if (!undo && (e.metaKey || e.ctrlKey || e.altKey)) return;
       if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       const target = e.target as HTMLElement | null;
       const inEditable = Boolean(
@@ -715,8 +728,12 @@ export function App() {
         return;
       }
       if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || modalDialogOpen()) return;
+      if (isOverlayTarget(target) || target?.closest('[role="slider"]')) return;
+      if (undo) {
+        if (e.repeat || takeBackLast(view === 'inbox')) e.preventDefault();
+        return;
+      }
       if ((view === 'inbox' && inboxBusy) || (view === 'comms' && commsBusy)) return;
-      if (target?.closest('[role="dialog"], [role="slider"]')) return;
       // On a card with several open decisions the digits pick a decision, not a view.
       if (view === 'inbox' && decisionDigitsClaimed()) return;
       if (e.key === '1') {
@@ -781,13 +798,29 @@ export function App() {
     [snapshot, workspaceFilter]
   );
 
+  const openFromNotice = useCallback((cardId: string) => {
+    // A press in a notice leaves the focus where it was, for example in the reply of the card that goes
+    // now. The keys would then wait for the rest of a sentence that nobody is writing.
+    const field = document.activeElement;
+    if (isTypingTarget(field)) (field as HTMLElement).blur();
+    handleJumpToCard(cardId);
+  }, [handleJumpToCard]);
+
+  // Undo opens the card it brings back, but never at the cost of a selection, a file that waits to be
+  // sent or another screen. The notice names the card, and a press on the name opens it from anywhere.
+  useEffect(() => openCardsWith((cardId) => {
+    if (view === 'inbox' && !inboxBusy) openFromNotice(cardId);
+  }), [view, inboxBusy, openFromNotice]);
+
   const handleJumpToThread = useCallback(
     (ws: Workstream) => {
-      const card = snapshot?.cards.find(c => c.status === 'open' && c.threadId === ws.threadId);
+      const card = cardOfThread(snapshot?.cards ?? [], ws.threadId);
       if (card) return handleJumpToCard(card.id);
       const url = safeT3Link(openThread(ws.threadLink, ws));
-      if (url) window.open(url, '_blank', 'noopener,noreferrer');
-      else toast.error('No link available for this thread');
+      if (!url) return void toast.error('This thread cannot be opened', { description: 'It has no link to T3, and none of the cards listed here is from it.' });
+      window.open(url, '_blank', 'noopener,noreferrer');
+      // Without T3 on this device the browser does nothing, and does not say so either.
+      toast('Opening in T3', { description: `“${ws.title}”` });
     },
     [snapshot, handleJumpToCard]
   );
@@ -856,6 +889,8 @@ export function App() {
   // edges and gap with each notice.
   const windowHeight = useSyncExternalStore(onResize, () => window.innerHeight);
   const noticesThatFit = Math.floor((windowHeight - sidebarFootHeight - 54) / (noticeHeight + 34));
+  const noticesAtOnce = phone ? 3 : Math.min(3, Math.max(1, noticesThatFit));
+  useEffect(() => noticesWithRoom(noticesAtOnce), [noticesAtOnce]);
   const touch = useFinger();
   const NAV_ITEMS: {
     id: ViewId;
@@ -864,7 +899,7 @@ export function App() {
     icon: typeof Inbox;
     badge?: keyof typeof railBadges;
   }[] = [
-    { id: 'inbox', label: 'Needs you', shortLabel: 'Inbox', icon: Inbox, badge: 'inbox' },
+    { id: 'inbox', label: 'Needs you', shortLabel: 'Needs you', icon: Inbox, badge: 'inbox' },
     { id: 'workstreams', label: 'Workstreams', shortLabel: 'Streams', icon: Activity },
     { id: 'comms', label: 'Comms', shortLabel: 'Comms', icon: MessageSquare, badge: 'comms' },
     { id: 'health', label: 'Health', shortLabel: 'Health', icon: Server, badge: 'health' },
@@ -955,9 +990,10 @@ export function App() {
             // own rule for a popover would hold them at the top. The sidebar is as wide with a larger
             // font, so they are too.
             className={phone ? undefined : 'top-auto! start-[10px]! w-[216px]!'}
-            maxVisible={phone ? undefined : Math.min(3, Math.max(1, noticesThatFit))}
+            maxVisible={noticesAtOnce}
             frontRef={notice}
-            onJumpToCard={handleJumpToCard}
+            onJumpToCard={openFromNotice}
+            openCardId={view === 'inbox' && cardShown ? selectedCardId : null}
           />
         )}
 
@@ -1171,6 +1207,7 @@ export function App() {
                   onOpenComms={handleJumpToComms}
                   onOpenConnectors={openConnectors}
                   onCover={setBarsCovered}
+                  onCardShown={setCardShown}
                 />
               </ChunkErrorBoundary>
             ) : view === 'workstreams' ? (
@@ -1187,7 +1224,6 @@ export function App() {
                     onOpenSettings={() => openSettingsAt('general')}
                     onWorkspaceFilter={setWorkspaceFilter}
                     onCover={setBarsCovered}
-                    onLeave={() => setView('inbox')}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1404,7 +1440,12 @@ export function App() {
                     ) : null
                   }
                 >
-                  <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+                  <ShortcutsModal
+                    open={shortcutsOpen}
+                    card={view === 'inbox' ? snapshot.cards.find(({ id }) => id === selectedCardId) : null}
+                    trackers={snapshot.trackers}
+                    onClose={() => setShortcutsOpen(false)}
+                  />
                 </Suspense>
               </ChunkErrorBoundary>
             )}
@@ -1417,6 +1458,7 @@ export function App() {
                 <Suspense fallback={<div className="onb onb-overlay" aria-hidden="true" />}>
                   <OnboardingFlow
                     mode={onboarding.mode}
+                    fromSettings={onboarding.fromSettings}
                     state={onboarding.state}
                     dark={dark}
                     onToggleTheme={toggleTheme}
