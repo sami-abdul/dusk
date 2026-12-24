@@ -39,6 +39,11 @@ export interface StoredAnsweredDecision {
   answeredAt: string;
   itemHash: string;
   itemNumber: number;
+  /**
+   * `words`: no button was pressed. The person wrote to the agent, and the picked plan read that this settles
+   * the item. `choice` is `override` then, and `text` holds the words of theirs that settle it.
+   */
+  by?: 'words';
 }
 
 export interface StoredAnsweredDecisionsState {

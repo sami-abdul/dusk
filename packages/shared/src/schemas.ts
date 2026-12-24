@@ -119,6 +119,7 @@ export const inboxCardSchema = z.object({
   metadata: z.record(z.unknown()),
   updatedAt: z.string(),
   reopenedAt: z.string().optional(),
+  reading: z.literal('answer').optional(),
 }) satisfies z.ZodType<InboxCard>;
 
 // ---- Workstreams ----
