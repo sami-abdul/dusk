@@ -8,7 +8,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { APP } from '../../lib/product.mjs';
-import { api, BASE } from '../lib/app.mjs';
+import { api, BASE, job } from '../lib/app.mjs';
 import { installBrowsers, openPage, walkSetup } from '../lib/browsers.mjs';
 import { agree, said, takeAway } from '../lib/commands.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
@@ -66,20 +66,23 @@ export default async function run(report, { repo, out, home, temp }) {
     const running = terminal.start(prepare(), /Dictation is ready/, { timeoutMs: 10 * 60_000 });
     while (!fs.existsSync(mark) && Date.now() - from < 5 * 60_000) await sleep(50);
     // The packages are there now, and the speech model is not.
-    await sleep(1500);
+    const ended = await Promise.race([running, sleep(1500)]);
+    const onItsWay = fs.existsSync(mark) && !ended;
     await terminal.interrupt();
-    const { ready: done, output } = await running;
+    const { output } = await running;
     const form = new FormData();
     form.append('file', new Blob([Buffer.alloc(1000)]), 'voice.webm');
     const { status } = await fetch(`${BASE}/api/voice/transcribe`, { method: 'POST', body: form });
     const story = `stopped after ${((Date.now() - from) / 1000).toFixed(0)} s. A recording then gets the answer ${status}.\n${output.split('\n').slice(-8).join('\n')}`;
-    check(!done && status === 503, story);
+    check(onItsWay && status === 503, `${onItsWay ? '' : 'It was not on its way any more.\n'}${story}`);
     return story;
   }, { needs: tool });
 
   const prepared = 'The command for dictation';
+  let pid;
   await report.point(prepared, async () => {
     const command = prepare();
+    pid = job()?.pid;
     const from = Date.now();
     const answer = await terminal.run(command, { timeoutMs: 10 * 60_000 });
     check(answer.status === 0 && answer.output.includes('Dictation is ready.'), said({ ...answer, output: answer.output.split('\n').slice(-25).join('\n') }));
@@ -91,7 +94,7 @@ export default async function run(report, { repo, out, home, temp }) {
   await report.point(ready, async () => {
     let status;
     for (let i = 0; i < 90 && !(status = (await api('/api/snapshot')).voiceStatus).available; i++) await sleep(1000);
-    check(status.available, JSON.stringify(status));
+    check(status.available && pid && job()?.pid === pid, `${JSON.stringify(status)}, by process ${job()?.pid} and before by ${pid}`);
     return JSON.stringify(status);
   }, { needs: prepared });
 

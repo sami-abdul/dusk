@@ -5,6 +5,7 @@ import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
 import { ADDRESS, api, BASE, buildApp, waitFor } from '../lib/app.mjs';
 import { answerCard, goToStep, installBrowsers, openPage, realFaults, walkScreens, walkSetup } from '../lib/browsers.mjs';
+import { takeAway } from '../lib/commands.mjs';
 import { cardOf, cards, holds, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { everyProcess, holdStill } from '../lib/processes.mjs';
 import { check } from '../lib/report.mjs';
@@ -54,6 +55,7 @@ export default async function run(report, { repo, out, home, temp }) {
     check(ready, output);
   };
   await report.point(`A fresh ${APP}, and Chrome`, async () => {
+    await takeAway(home);
     buildApp({ repo, folder, temp });
     fs.rmSync(path.join(folder, 'data'), { recursive: true, force: true });
     const browsers = installBrowsers(temp);
@@ -232,23 +234,25 @@ export default async function run(report, { repo, out, home, temp }) {
     }
     const woke = Date.now();
     const since = () => `${((Date.now() - woke) / 1000).toFixed(1)} s`;
-    await machineIs(thisMac, 'online', 60);
-    const first = since();
-    await machineIs(isStudio, 'online', 60);
-    const second = since();
-    const card = await cardOf(threads['Choose the new sign for the door'], 45);
-    check(card, 'What the second machine asked meanwhile did not reach the inbox.');
+    const card = await cardOf(threads['Choose the new sign for the door'], 60);
+    check(card, 'What the second machine asked meanwhile did not reach the inbox within a minute.');
     const arrived = since();
     await page.locator(`[data-card-id="${card.id}"]`).first().waitFor({ timeout: 15_000 }).catch(async () => {
       await shot('9-page-lacks-it');
       throw new Error(`The page does not show what the second machine asked meanwhile. On the screen:\n${await words()}`);
     });
     const shown = since();
+    // The server slept as well, so what it says of this Mac may be from before. A new ask shows that it is back.
+    laptop.disconnect();
+    const here = await newAsk(laptop, 'Rename the export file');
     await staysFor(20);
     await shot('9-after-sleep');
     const said = (await page.evaluate(() => window.saidOnTop)).map(([at, text]) => `${((at - woke) / 1000).toFixed(1)} s: ${text || 'nothing more'}`);
-    const more = (await cards()).filter((one) => !known.has(one.id) && one.id !== card.id);
-    const story = `This Mac's T3 was back ${first} after waking, the second machine after ${second}. What it asked meanwhile was in ${APP} after ${arrived} and on the open page after ${shown}. The line on top of the page said: ${said.join(', ') || 'nothing'}.`;
+    const asked = ['Choose the new sign for the door', 'Rename the export file'].map((name) => threads[name]);
+    const more = (await cards()).filter((one) => !known.has(one.id) && !asked.some((id) => JSON.stringify(one).includes(id)));
+    const states = [(await machine(thisMac))?.status, (await machine(isStudio))?.status];
+    const story = `What the second machine asked meanwhile was in ${APP} ${arrived} after waking and on the open page after ${shown}. On this Mac ${here}. The line on top of the page said: ${said.join(', ') || 'nothing'}.`;
+    check(states.every((one) => one === 'online'), `${story}\nAt the end this Mac is ${states[0]} and the second machine ${states[1]}.`);
     check(more.length === 0, `${story}\nCards that came with waking: ${more.map((one) => `"${one.title}" (${one.kind})`).join(', ')}`);
     check((await page.locator('[data-away-strip]').count()) === 0, `${story}\nThat line is still there.`);
     return story;

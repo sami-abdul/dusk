@@ -64,7 +64,8 @@ export default async function run(report, { repo, out, home, temp }) {
   // ---- What is there before the first line is typed ----
 
   await takeAway(home);
-  fs.rmSync(path.join(home, 'dusk'), { recursive: true, force: true });
+  // Both folders that the README names. Another part may have left them.
+  for (const name of ['dusk', 'dusk-moved']) fs.rmSync(path.join(home, name), { recursive: true, force: true });
   fs.mkdirSync(downloads, { recursive: true });
 
   const node = 'Node.js from the installer on its site';

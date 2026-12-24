@@ -173,7 +173,8 @@ export default async function run(report, { repo, out, home, temp }) {
     return `In that window gh is ${program || 'not found'}.\n${text}`;
   }, { needs: `${APP} as a service on a Mac where nobody signed in to anything` });
 
-  await report.point('The Tailscale app answers a program without a window', async () => {
+  // Nobody opened the app here and gave it its rights, so it has no answer. This looks at what it tries to be.
+  await report.point(`Asked as ${APP} asks it, Tailscale's app is a command and not a window`, async () => {
     installApp('tailscale-app', '/Applications/Tailscale.app');
     // Run by Node.js, as the server runs it: a program that launchd starts itself is always the window.
     const asked = (extra) => fromLaunchd(['/usr/local/bin/node', '-e', `
@@ -184,7 +185,7 @@ export default async function run(report, { repo, out, home, temp }) {
     `], { temp, env: { HOME: home, PATH: '/usr/bin:/bin' } });
     const [command, plain] = [await asked({ TAILSCALE_BE_CLI: '1' }), await asked({})];
     const lines = `As ${APP} asks it, it ${command.output}\nWithout the word to act as a command, it ${plain.output}`;
-    check(!/GUI/.test(command.output), lines);
+    check(!/GUI/.test(command.output) && /GUI/.test(plain.output), lines);
     return lines;
   });
 

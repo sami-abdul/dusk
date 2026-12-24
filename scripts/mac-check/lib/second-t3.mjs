@@ -139,10 +139,13 @@ export async function openBothT3({ home, temp, out, route }) {
 /** Links this Mac's T3 to the second one, as a person does with a code that T3 there shows. */
 export async function linkT3(laptop, studio) {
   const { credential } = JSON.parse(await studio.run(['auth', 'pairing', 'create', '--ttl', '5m', '--label', 'Laptop', '--base-url', studio.url, '--json']));
-  const said = await laptop.run(['environment', 'link', studio.url, '--pairing-code', credential, '--access', 'full-access']);
+  const hidden = (text) => text.replaceAll(credential, '…');
+  const said = await laptop.run(['environment', 'link', studio.url, '--pairing-code', credential, '--access', 'full-access']).catch((err) => {
+    throw new Error(hidden(err.message));
+  });
   const links = JSON.parse(await laptop.run(['environment', 'list', '--json']));
   check(JSON.stringify(links).includes(studio.id), `T3 lists ${JSON.stringify(links)}`);
-  return said.replaceAll(credential, '…');
+  return hidden(said);
 }
 
 /** Closes both and gives this Mac's programs their environment back. */

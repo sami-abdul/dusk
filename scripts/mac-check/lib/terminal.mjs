@@ -96,7 +96,10 @@ export class Terminal {
     return { status, seconds: (Date.now() - started) / 1000, output: this.#shown(command, from) };
   }
 
-  /** Types a command that keeps running, such as `pnpm start`, and waits until it shows `until`. */
+  /**
+   * Types a command that keeps running, such as `pnpm start`, and waits until it shows `until`. One that
+   * shows it and ends, such as a start that is refused, is not ready.
+   */
   async start(command, until, { timeoutMs = 60_000 } = {}) {
     const before = this.#count().length;
     const from = this.screen.length;
@@ -105,7 +108,10 @@ export class Terminal {
     this.#type(command);
     while (Date.now() < deadline) {
       const output = this.#shown(command, from);
-      if (until.test(output)) return { ready: true, status: null, output };
+      if (until.test(output)) {
+        const status = await this.#ended(before + 1, 1000);
+        return { ready: status === null, status, output };
+      }
       if (this.#count().length > before) return { ready: false, status: await this.#ended(before + 1, 1000), output };
       await sleep(100);
     }

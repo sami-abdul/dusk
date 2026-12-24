@@ -15,6 +15,8 @@ export const said = ({ status, output }) => `${output}\nended with ${status}`;
 /** Types a command that asks before it changes anything, and answers: with Return, or with the word it wants. */
 export async function agree(terminal, command, { asks = /Go on\? \[Y\/n\]/, word = '' } = {}) {
   const asked = await terminal.start(command, asks, { timeoutMs: 180_000 });
+  // What it asks instead would take the next command for its answer.
+  if (!asked.ready) await terminal.interrupt();
   check(asked.ready, `It did not ask.\n${said(asked)}`);
   const done = await terminal.answer(word, { timeoutMs: BUILD_MS });
   return { ...done, output: `${asked.output}\n${done.output}` };
@@ -23,14 +25,16 @@ export async function agree(terminal, command, { asks = /Go on\? \[Y\/n\]/, word
 /** Which build answers now. */
 export const build = async () => (await api('/api/health')).build ?? 'one without a name';
 
-/** Takes away the login service and whatever still answers, so the next copy is alone on this Mac. */
+/** Takes away all but the folder with the code: the login service, whatever still answers, the settings and the log. */
 export async function takeAway(home) {
   spawnSync('launchctl', ['bootout', `gui/${process.getuid()}/${SERVICE}`]);
-  fs.rmSync(path.join(home, 'Library', 'LaunchAgents', `${SERVICE}.plist`), { force: true });
   for (let tries = 0, pid = listener(); pid; pid = listener(), tries++) {
     // launchctl comes back before the server has ended.
     if (tries >= 20) signal(pid, 'SIGKILL');
     await sleep(500);
+  }
+  for (const name of [`Library/LaunchAgents/${SERVICE}.plist`, `Library/Logs/${SERVICE}.log`, `.config/${SERVICE}`]) {
+    fs.rmSync(path.join(home, name), { recursive: true, force: true });
   }
 }
 

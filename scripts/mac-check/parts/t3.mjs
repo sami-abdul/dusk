@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { APP } from '../../lib/product.mjs';
 import { ADDRESS, api, BASE, buildApp, INSTALL, UNINSTALL, waitFor } from '../lib/app.mjs';
 import { answerCard, goToStep, installBrowsers, openPage, walkScreens, walkSetup } from '../lib/browsers.mjs';
+import { takeAway } from '../lib/commands.mjs';
 import { cardOf, cards, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { check } from '../lib/report.mjs';
 import { lookAtScreen } from '../lib/screen.mjs';
@@ -17,7 +18,15 @@ export const title = `${APP} with the real T3 for Mac`;
 export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
   const START = 'node server/dist/start.js';
-  const picture = (name) => lookAtScreen(path.join(out, `${name}.jpg`), { temp });
+  /** Takes a picture of the screen. Without one the point goes on, and says so. */
+  const picture = (name) => {
+    try {
+      lookAtScreen(path.join(out, `${name}.jpg`), { temp });
+      return '';
+    } catch (err) {
+      return `\n${err.message}`;
+    }
+  };
   const tidy = (text) => text.replaceAll(home, '~');
 
   let terminal;
@@ -30,6 +39,7 @@ export default async function run(report, { repo, out, home, temp }) {
   const words = async () => (await page.locator('body').innerText()).replace(/\n{2,}/g, '\n').trim();
 
   await report.point(`A built copy of ${APP}, and Chrome`, async () => {
+    await takeAway(home);
     buildApp({ repo, folder, temp });
     fs.rmSync(path.join(folder, 'data'), { recursive: true, force: true });
     browsers = installBrowsers(temp);
@@ -73,12 +83,12 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point('T3 opens and its server answers', async () => {
     const seconds = await t3.start();
-    picture('3-t3-opened');
-    check(seconds !== null, `T3's server does not answer after two minutes. Its folder: ${fs.existsSync(t3.data) ? fs.readdirSync(t3.data).join(', ') : 'none'}`);
+    const taken = picture('3-t3-opened');
+    check(seconds !== null, `T3's server does not answer after two minutes. Its folder: ${fs.existsSync(t3.data) ? fs.readdirSync(t3.data).join(', ') : 'none'}${taken}`);
     await sleep(5000);
-    picture('4-t3-after-a-moment');
+    const later = picture('4-t3-after-a-moment');
     const { port, serverVersion, host } = t3.runtime();
-    return `after ${seconds.toFixed(1)} s, version ${serverVersion}, on ${host ?? '127.0.0.1'}:${port}`;
+    return `after ${seconds.toFixed(1)} s, version ${serverVersion}, on ${host ?? '127.0.0.1'}:${port}${taken}${later}`;
   }, { needs: installed });
   const open = 'T3 opens and its server answers';
 

@@ -175,8 +175,9 @@ export default async function run(report, { repo, out, home, temp }) {
       await sleep(2000);
     }
     const seconds = ((Date.now() - from) / 1000).toFixed(0);
-    const story = `${told(now)}\nafter ${seconds} s, ${job().pid === pid ? 'by the same process' : 'after a restart'}\n-- the panel:\n${await turns('ready', '7-panel-allowed')}`;
-    check(now.value?.state === 'ready', story);
+    const same = job()?.pid === pid;
+    const story = `${told(now)}\nafter ${seconds} s, ${same ? 'by the same process' : 'after a restart'}\n-- the panel:\n${await turns('ready', '7-panel-allowed')}`;
+    check(now.value?.state === 'ready' && same, story);
     return story;
   }, { needs: refused });
 
