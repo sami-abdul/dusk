@@ -3,6 +3,7 @@ import { ArrowRight } from 'lucide-react';
 import { SteadyBox } from '@/components/SteadyBox';
 import {
   answeredFromHereAt,
+  hasClosedDraft,
   ownMessageIds,
   threadMessages,
   withSentReplies,
@@ -136,7 +137,7 @@ export function ConversationColumn({
         onRetry={onReadAgain}
         emptyLine={
           thread.entries.length === 0 && thread.drafts.length > 0
-            ? `No messages with ${name} ${onChannel(thread.channel)} yet.${status === 'open' ? ' The draft below starts the conversation.' : ''}`
+            ? `No messages with ${name} ${onChannel(thread.channel)} yet.${status === 'open' && !hasClosedDraft(thread) ? ' The draft below starts the conversation.' : ''}`
             : 'No messages are stored for this conversation.'
         }
       />

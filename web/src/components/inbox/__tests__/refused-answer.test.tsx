@@ -172,6 +172,19 @@ describe('an answer that the server refuses', () => {
     expect(decide).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the number of its question when the page is loaded again once the agent has asked something else', async () => {
+    await open(asked('ask-a'));
+    await type(1, 'Keep the old logo.');
+    refuse(MOVED);
+    look();
+    await send();
+    const seen = look();
+    const next = asked('ask-b', [question('Which font?', 1)]);
+    await reload(next);
+    await seen.shows(next);
+    expect(composer().note).toBe('2. Keep the old logo.');
+  });
+
   it('is back in its place when the page cannot look again', async () => {
     await open(asked('ask-a'));
     await type(1, 'Keep the old logo.', 'And tell Dana.');

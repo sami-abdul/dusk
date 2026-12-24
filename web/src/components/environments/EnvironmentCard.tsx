@@ -7,9 +7,9 @@ import { typedText, withTypedText } from '@/components/decision/logic';
 import { keptText, type useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { Banner, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { api, replyFailure } from '@/lib/api';
+import { api, ApiError, replyFailure } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { readCardDraft, writeCardDraft } from '@/lib/draft-store';
+import { readCardDraft, sha256Hex, writeCardDraft } from '@/lib/draft-store';
 import { askKey, type Source } from '@/lib/environments-api';
 import type { DashboardSnapshot, InboxCard, ReplyFailure } from '@/lib/types';
 
@@ -115,7 +115,7 @@ export function LinkedReply({ card, decision, threadUrl, onSnapshot }: {
     const request = requestFor(card, answer);
     try {
       const { keptOpen, snapshot } = await api.replyCard(card.id, answer, {
-        expectedAskMessageId: card.askMessageId ?? null, expectedItems: buildExpectedReplyItems(card),
+        expectedAskMessageId: card.askMessageId ?? null, expectedTextHash: sha256Hex(card.body), expectedItems: buildExpectedReplyItems(card),
         clientRequestId: request.id, markDone: card.kind !== 'outbound_draft',
       });
       noteTried(card, null);
@@ -131,6 +131,8 @@ export function LinkedReply({ card, decision, threadUrl, onSnapshot }: {
       const why = replyFailure(e);
       noteTried(card, { ...request, missed: !why.mayHaveArrived });
       setFailed({ ask, failure: why });
+      // The card is no longer what the person answered. It shows what it says now, with their text in the box.
+      if (e instanceof ApiError && e.status === 409) void api.getSnapshot().then(onSnapshot, () => undefined);
       // The button that was pressed took the focus with it, unless the person has gone on to something else.
       const at = box.current;
       if (at && at.ownerDocument.activeElement === at.ownerDocument.body) at.focus({ preventScroll: true });
