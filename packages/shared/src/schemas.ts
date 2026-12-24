@@ -230,6 +230,8 @@ export const commsMessageSchema = z.object({
   automatedEvidence: z.boolean().optional(),
   truncated: z.boolean().optional(),
   syntheticId: z.boolean().optional(),
+  address: z.string().optional(),
+  knownBy: z.enum(['name', 'address']).optional(),
   keyText: z.string().optional(),
   speaksTo: z.enum(['you', 'others']).optional(),
 }) satisfies z.ZodType<CommsMessage>;
