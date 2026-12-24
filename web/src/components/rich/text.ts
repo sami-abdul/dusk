@@ -40,7 +40,7 @@ export function stripClosingBlock(body: string): string {
   const tailIsBlank = tail.every((l) => !l.trim());
   if (!hasKeywordLine && !tailIsBlank) return body;
 
-  return lines.slice(0, stateIdx).join('\n').replace(/\s+$/, '');
+  return lines.slice(0, stateIdx).join('\n').trimEnd();
 }
 
 const DRAFT_BLOCK_SOURCE = String.raw`\*\*Draft for ([^,\n*]+),\s*([^*\n]+)\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|NEEDS YOU|DONE|\*\*Draft for)|$)`;
@@ -58,8 +58,8 @@ export function stripDraftBlock(body: string, draft: string): string {
   let m: RegExpExecArray | null;
   while ((m = re.exec(body)) !== null) {
     if (m[3].trim() !== wanted) continue;
-    const before = body.slice(0, m.index).replace(/\s+$/, '');
-    const after = body.slice(m.index + m[0].length).replace(/^\s+/, '');
+    const before = body.slice(0, m.index).trimEnd();
+    const after = body.slice(m.index + m[0].length).trimStart();
     const rest = [before, after].filter(Boolean).join('\n\n');
     // An ask that was nothing but the draft keeps its text: a bubble is never left empty.
     return rest || body;
@@ -94,10 +94,13 @@ export function normalizeTypedBullets(body: string): string {
 
 /** The longest text drawn as Markdown. A longer one is a log or a whole file. */
 export const MAX_MARKDOWN_CHARS = 60_000;
-/** A line whose quotes and lists stand a hundred deep in each other, or that begins with as many steps of indent. */
-const DEEP_LINE = /^(?:[ \t]{200}|(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))){100})/m;
+/** A line whose quotes, lists and footnotes stand a hundred deep in each other, or that begins with as many steps of indent. */
+const DEEP_LINE = /^(?:[ \t]{200}|(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t])|\[\^[^\]\s]+\]:)){100})/m;
 /** Each closing bracket with no opening one before it makes the reader of Markdown look through the whole text. */
 const MAX_LOOSE_BRACKETS = 1_000;
+/** Each block of code gets a frame with buttons of its own. */
+const FENCES = /^[ \t]{0,20}(?:```|~~~)/gm;
+const MAX_FENCES = 600;
 
 /**
  * Whether a text is shown as it was written, without its marks turned into a page. Lists in lists
@@ -106,6 +109,7 @@ const MAX_LOOSE_BRACKETS = 1_000;
  */
 export function isTooMuchMarkdown(text: string): boolean {
   if (text.length > MAX_MARKDOWN_CHARS || DEEP_LINE.test(text)) return true;
+  if ((text.match(FENCES)?.length ?? 0) > MAX_FENCES) return true;
   let open = 0;
   let loose = 0;
   for (let i = 0; i < text.length; i++) {

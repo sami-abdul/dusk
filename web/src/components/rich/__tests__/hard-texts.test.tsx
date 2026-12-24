@@ -23,7 +23,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('a message that is too much for Markdown', () => {
   it('shows as it was written when its marks stand thousands deep', () => {
-    for (const piece of ['> ', '>', '- ', '+ ', '* ', '1. ', '12) ', '> - ', '- 1. > ']) {
+    for (const piece of ['> ', '>', '- ', '+ ', '* ', '1. ', '12) ', '> - ', '- 1. > ', '[^a]: ']) {
       const text = `${filled(piece, 20_000)}the end`;
       const markup = draw(text);
       expect(markup, piece).toContain('data-as-written');
@@ -41,7 +41,19 @@ describe('a message that is too much for Markdown', () => {
       expect(isTooMuchMarkdown(text), piece).toBe(true);
       expect(cost(() => draw(text)), piece).toBeLessThan(400);
     }
-    expect(isTooMuchMarkdown(filled(']', 20_000))).toBe(true);
+    for (const piece of [']', '```\n', '~~~\na\n']) expect(isTooMuchMarkdown(filled(piece, 20_000)), piece).toBe(true);
+  });
+
+  it('shows a hundred of its files as cards, and the others as words', () => {
+    for (const piece of [
+      '/srv/shots/a.png ', '![a](/srv/shots/a.png) ', '![a](https://a.example/a.png) ', '`/srv/out/a.csv` ', '[a](/srv/out/a.html) ', '/srv/out/a.html\n\n',
+    ]) {
+      expect(draw(piece.repeat(100)).split('<figure'), piece).toHaveLength(101);
+      const markup = draw(`${piece.repeat(400)} the end`);
+      expect(markup.split('<figure'), piece).toHaveLength(101);
+      expect(markup.split(/<code>\/srv\/|href="https:\/\/a\.example\/a\.png"/), piece).toHaveLength(301);
+      expect(markup, piece).toContain('the end');
+    }
   });
 
   it('is not a message people and agents write', () => {
