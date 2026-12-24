@@ -1,4 +1,5 @@
 import { pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '@dusk/shared';
+import { DRAFT_BLOCK } from '@dusk/shared/drafts';
 import type { NeedsOperatorItem } from '@/lib/types';
 
 const CLOSING_WORD = /^(\*\*)?(?:NEEDS YOU|DONE|RUNNING|FAILED)\1$/;
@@ -65,32 +66,32 @@ export function askWords(body: string, decisions: readonly Pick<NeedsOperatorIte
   return above && below ? `${above}\n\n${below}` : above || below;
 }
 
+/** What stands right below a draft without being a part of it. */
 const CLOSES_DRAFT = /^(?:\*\*)?(?:NEEDS YOU|DONE|RUNNING|FAILED|Needs operator)\b/;
-const DRAFT_BLOCK_SOURCE = String.raw`\*\*Draft for ([^,\n*]+),\s*([^*\n]+)\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|NEEDS YOU|DONE|\*\*Draft for)|$)`;
 
 /**
- * Remove from an agent message the `**Draft for <contact>, <channel>**` block whose text is
- * `draft`. A draft card shows that text in its own bubble, where it can be edited, so the ask
- * does not repeat it. Any other draft block stays, and so does a block whose text differs. The
- * pattern is the one the server reads drafts with. Closing lines right below the draft are no part
- * of it, so they stay.
+ * Remove from an agent message the `**Draft for <contact>, <channel>**` blocks whose text is one of
+ * `drafts`. A draft card shows each of those by itself, where it can be edited, so the ask does not
+ * repeat them. Any other draft block stays, and so does a block whose text differs. Closing lines right
+ * below a draft are no part of it, so they stay too.
  */
-export function stripDraftBlock(body: string, draft: string): string {
-  const wanted = draft.trim();
-  if (!body || !wanted) return body;
-  const re = new RegExp(DRAFT_BLOCK_SOURCE, 'g');
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(body)) !== null) {
+export function stripDraftBlocks(body: string, drafts: readonly string[]): string {
+  const wanted = drafts.map((draft) => draft.trim()).filter(Boolean);
+  if (wanted.length === 0) return body;
+  const kept: string[] = [];
+  let from = 0;
+  for (const m of body.matchAll(DRAFT_BLOCK)) {
     const block = m[3].trim();
-    const closing = block.slice(wanted.length).trim();
-    if (!block.startsWith(wanted) || (closing && !CLOSES_DRAFT.test(closing))) continue;
-    const before = body.slice(0, m.index).trimEnd();
-    const after = [closing, body.slice(m.index + m[0].length).trim()].filter(Boolean).join('\n\n');
-    const rest = [before, after].filter(Boolean).join('\n\n');
-    // An ask that was nothing but the draft keeps its text: a bubble is never left empty.
-    return rest || body;
+    const at = wanted.findIndex((draft) => block === draft || (block.startsWith(draft) && CLOSES_DRAFT.test(block.slice(draft.length).trim())));
+    if (at < 0) continue;
+    const [draft] = wanted.splice(at, 1);
+    // The number of one in a list goes with it.
+    kept.push(body.slice(from, m.index).replace(/(^|\n)[ \t]*(?:\d{1,9}[.)]|[-+*])[ \t]*$/, '$1'), block.slice(draft.length));
+    from = m.index + m[0].length;
   }
-  return body;
+  if (from === 0) return body;
+  // An ask that was nothing but its drafts keeps its text: a bubble is never left empty.
+  return [...kept, body.slice(from)].map((part) => part.trim()).filter(Boolean).join('\n\n') || body;
 }
 
 /** The lines of a text, and whether each stands in a fenced block, also one in a list or a quote. The marks of the block count as in it. */

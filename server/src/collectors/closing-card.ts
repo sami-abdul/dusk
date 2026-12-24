@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import { normalizeCommsChannel } from '../db.js';
 import { keeping } from '../long-texts.js';
 import type { CardKind, InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import type { PlainAsk } from './plain-ask.js';
@@ -8,6 +7,7 @@ import {
   extractDraftBlocks,
   fingerprintAsk,
   inferCardKindAndPriority,
+  type DraftBlock,
   type ParsedClosingBlock,
 } from './t3.js';
 
@@ -60,7 +60,7 @@ export interface ClosingAsk {
   /** Names the ask: the same words in the same thread give the same fingerprint. */
   fingerprint: string;
   items: NeedsOperatorItem[];
-  drafts: ReturnType<typeof extractDraftBlocks>;
+  drafts: readonly DraftBlock[];
 }
 
 /**
@@ -73,14 +73,15 @@ export function readClosingAsk(
   threadId: string,
   threadTitle: string,
   text: string,
-  block: ParsedClosingBlock
+  block: ParsedClosingBlock,
+  /** Those of the whole message, when `text` leaves something out. */
+  drafts: readonly DraftBlock[] = extractDraftBlocks(text)
 ): ClosingAsk {
   const state = block.state === 'FAILED' ? 'FAILED' : 'NEEDS YOU';
   const summary =
     block.items[0]?.ask ??
     text.split(/\r?\n/).find((line) => line.trim().length > 12)?.trim().slice(0, 160) ??
     `${threadTitle} needs your input`;
-  const drafts = extractDraftBlocks(text);
   let { kind, priority } = inferCardKindAndPriority(state, summary, drafts.length > 0);
 
   // Classify EVERY item (not just the first) so a sensitive secondary item (auth_grant / outbound_draft)
@@ -113,19 +114,15 @@ export const plainLines = (ask: string): ParsedClosingBlock => ({
 });
 
 /** The same for a question in plain words. An offer of more work gets the priority that never alerts. */
-export function readPlainQuestion(threadId: string, threadTitle: string, text: string, { ask, offer }: Pick<PlainAsk, 'ask' | 'offer'>): ClosingAsk {
-  const said = readClosingAsk(threadId, threadTitle, text, plainLines(ask));
+export function readPlainQuestion(threadId: string, threadTitle: string, text: string, { ask, offer }: Pick<PlainAsk, 'ask' | 'offer'>,
+  drafts?: readonly DraftBlock[]): ClosingAsk {
+  const said = readClosingAsk(threadId, threadTitle, text, plainLines(ask), drafts);
   return {
     ...said,
     // It speaks of a message to somebody, and hands over no draft that could be sent from the card.
     kind: said.kind === 'outbound_draft' && !said.drafts.length ? 'decision' : said.kind,
     priority: offer ? 'low' : said.priority,
   };
-}
-
-/** What the card of a draft keeps of it: the words, and who gets them where. */
-export function draftLines({ drafts: [draft] }: Pick<ClosingAsk, 'drafts'>) {
-  return draft ? { draftBody: draft.body, draftContact: draft.contact, draftChannel: normalizeCommsChannel(draft.channel) } : {};
 }
 
 /** The card with some of its questions, once the person dealt with the others. */
@@ -153,7 +150,7 @@ export interface ClosingAskSource {
   buriedTurns: number;
 }
 
-/** The open card of an ask. The reader adds `metadata`: the `draftLines`, and what only that reader knows. */
+/** The open card of an ask. The reader adds `metadata`: the `draftFacts`, and what only that reader knows. */
 export function closingCard(
   ask: ClosingAsk,
   source: ClosingAskSource

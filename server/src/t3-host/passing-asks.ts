@@ -4,6 +4,7 @@ import { asksAllOf, isAskedIn, type Turn } from '../collectors/reports.js';
 import {
   answersAsk, asksAgent, canBeFor, isForAsk, quotesAsk, supersedesOpenAskInThread, type ComparedAsk, type ParsedClosingBlock,
 } from '../collectors/t3.js';
+import { collected } from '../collectors/thread-drafts.js';
 import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import {
@@ -22,8 +23,8 @@ type ClosingMark = MessageMark & { closing: ParsedClosingBlock };
 
 /** The questions of each message as a card shows them. A thread is read often, and its messages mostly stay as they are. */
 const onCards = new WeakMap<ParsedClosingBlock, ClosingAsk>();
-function askOf({ closing, text }: ClosingMark): ClosingAsk {
-  const ask = onCards.get(closing) ?? readClosingAsk('', '', readableText(text ?? ''), closing);
+function askOf({ closing, text, drafts }: ClosingMark): ClosingAsk {
+  const ask = onCards.get(closing) ?? readClosingAsk('', '', readableText(text ?? ''), closing, drafts);
   onCards.set(closing, ask);
   return ask;
 }
@@ -59,14 +60,15 @@ const isAsked = { since: -Infinity, isReopened: false, isCurrent: true, isHeard:
 
 function waiting(mark: ClosingMark, kind: Waiting['kind']): Waiting {
   const { items, askText, kind: card, drafts } = askOf(mark);
-  const asked = { dedupKey: mark.id, askText, bodyText: mark.text ?? '', kind: card, isAuthAsk: card === 'auth_grant', block: mark.closing, createdAt: mark.writtenAt };
+  const asked = { dedupKey: mark.id, askText, bodyText: mark.text ?? '', drafts: mark.drafts, kind: card, isAuthAsk: card === 'auth_grant', block: mark.closing,
+    createdAt: mark.writtenAt };
   return { id: mark.id, kind, items, asked, hasDraft: drafts.length > 0, ...isAsked };
 }
 
 /** A question that waits in the inbox, when T3 does not show its message. */
 function fromInbox({ askId: id, askAt, content }: Pick<Closable, 'askId' | 'content'> & { askAt?: string }, kind: Waiting['kind']): Waiting {
   const closing: ParsedClosingBlock = { state: 'NEEDS YOU', items: content?.items ?? [], hadExplicitAskLine: true };
-  return waiting({ id, closing, text: content?.body ?? '', writtenAt: content?.writtenAt ?? askAt ?? '' } as ClosingMark, kind);
+  return waiting({ id, closing, ...collected(content?.body ?? ''), writtenAt: content?.writtenAt ?? askAt ?? '' } as ClosingMark, kind);
 }
 
 /** Whether a message has the newest text of an older draft, whatever words ask for the yes to it. */

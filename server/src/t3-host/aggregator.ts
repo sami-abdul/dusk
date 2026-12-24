@@ -18,11 +18,12 @@ import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shar
 import {
   anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, holdsDraft, isHeld, isInPassing, isPlaceholder, latestClosing,
   laterHuman, newestOf, notAnswers, noteGap, noteHuman, noteMessage, noteRead, onRun, openClosingAsks, openPlainAsk, replyCovers, resolveRun, runMovedOn,
-  sameFailure, sameMomentBefore, stands, tellsOfFailure, time, withAsides, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED,
+  sameFailure, sameMomentBefore, stands, takenBackBy, tellsOfFailure, time, withAsides, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
 import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
+import { LinkedDrafts } from './linked-drafts.js';
 import { linkedSource, type LinkedSource } from './linked-source.js';
 import { listedProject, setupOf } from './new-thread.js';
 import { openInPassing } from './passing-asks.js';
@@ -57,6 +58,10 @@ type Thread = {
   /** Those with a card that T3's list does not name, until T3 has said how they stand or how they ended. */
   unnamedSignIns: Set<string>;
   queue: Set<string>;
+  /** Runs that were taken back in T3, and the messages that started them. */
+  takenBack: Set<string>;
+  /** T3 has sent the thread's messages since the machine connected. */
+  read: boolean;
   evidence: ThreadEvidence;
   /** When each run T3 has listed started, by run ID. */
   runStarts: Map<string, string>;
@@ -276,8 +281,9 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
     ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(),
     signIns: existing?.signIns ?? new Map(), readSignIns: existing?.readSignIns ?? new Set(),
     unnamedSignIns: existing?.unnamedSignIns ?? new Set(),
-    queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
-    runStates: existing?.runStates ?? new Map(), said, behind, waitsBehind: existing?.waitsBehind ?? null,
+    queue: existing?.queue ?? new Set<string>(), takenBack: existing?.takenBack ?? new Set(), read: existing?.read ?? false,
+    evidence, runStarts: existing?.runStarts ?? new Map(), runStates: existing?.runStates ?? new Map(), said, behind,
+    waitsBehind: existing?.waitsBehind ?? null,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
@@ -359,7 +365,8 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       // A sign-in can have ended meanwhile, and the list never says so of one while the thread waits for something else.
       known?.readSignIns.clear();
     }
-    host.threads = new Map([...kept, ...event.threads.map((row) => [row.id, thread(row, host.threads.get(row.id))] as const)]);
+    host.threads = new Map([...kept, ...event.threads.map((row) =>
+      [row.id, { ...thread(row, host.threads.get(row.id)), read: false }] as const)]);
     return touched(event.threads.map((row) => row.id));
   }
   if (event.type === 'thread.removed') { host.threads.delete(event.threadId); return touched([event.threadId]); }
@@ -405,10 +412,12 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       else if (!state.finished.has(request.id)) state.requests.set(request.id, request);
     }
     for (const item of projection.turnItems ?? []) if ('requestId' in item) hear(state, item);
-    // When a run started does not change, so even a late read says it.
+    // When a run started does not change, so even a late read says it. Nor does a run come back once it was taken back.
     const older = late || (event.sequence ?? Infinity) < said.run;
     noteRuns(state, projection.runs, older);
+    for (const id of projection.runs.flatMap(takenBackBy)) state.takenBack.add(id);
     for (const item of projection.turnItems ?? []) if (!('requestId' in item)) hearSignIn(state, item);
+    state.read = true;
     // T3 lists every run that goes on. One that it leaves out ended while nobody listened, and nothing else says so.
     const listed = new Set(projection.runs.map((r) => r.id));
     if (!older) for (const [id, status] of state.runStates) if ((active.has(status) || status === 'queued') && !listed.has(id)) state.runStates.set(id, OVER);
@@ -442,6 +451,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     noteRuns(state, [event.run]);
   } else {
     queue.delete(event.run.id);
+    for (const id of takenBackBy(event.run)) state.takenBack.add(id);
     // The thread itself says so after all that was written in the run.
     state.behind.delete(event.run.id);
     if (active.has(event.run.status) || row.activeRunId === event.run.id) {
@@ -666,6 +676,7 @@ const REMOVED_LIMIT = 1000;
 export class EnvironmentAggregator {
   private hosts = new Map<string, Host>();
   private readonly cards: LinkedCards;
+  private readonly drafts: LinkedDrafts;
   /** The group each removed thread stood in, by thread key, newest last. */
   private removed = new Map<string, string | null>();
   /** Called with the card of each new ask. */
@@ -702,6 +713,7 @@ export class EnvironmentAggregator {
       const state = this.hosts.get(ask.environmentId)?.threads.get(ask.nativeThreadId);
       return state ? runList(state) : [];
     }, (ask) => this.reopen(ask), ({ environmentId, nativeThreadId }) => this.evidenceOf(environmentId, nativeThreadId));
+    this.drafts = new LinkedDrafts(config, store, (id) => this.cards.keeps(id));
   }
 
   /** Until when an ask is an old one, which `oldAsksUntil` reads: it never alerts when it is first seen or opens again. */
@@ -735,6 +747,7 @@ export class EnvironmentAggregator {
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
       projects: prior?.projects ?? new Map(), plans: prior?.plans ?? [], settings: prior?.settings ?? null,
       plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false, back: prior?.back });
+    if (adapter.host.enabled) this.drafts.comeBack(adapter.host.id);
     if (!prior) this.waitForList(adapter.host.id);
   }
 
@@ -747,9 +760,10 @@ export class EnvironmentAggregator {
     this.tellTogether(id);
   }
 
-  /** A machine taken out of Connections takes its cards off the list. Closed says why. */
+  /** A machine taken out of Connections takes its cards off the list, and its drafts out of Comms. Closed says why. */
   remove(id: string) {
     this.cards.remove(id);
+    this.drafts.leave(id);
     clearTimeout(this.hosts.get(id)?.back?.ends);
     this.hosts.delete(id);
   }
@@ -783,6 +797,10 @@ export class EnvironmentAggregator {
     const end = event.type === 'runtime-request.updated' ? event.request : event.type === 'sign-in.updated' ? asRequest(event.item) : null;
     if (threadId && !state && end && end.status !== 'pending') this.closeRequests(id, threadId, new Map([[end.id, end]]));
     this.file();
+    for (const threadId of ids) {
+      const state = host.threads.get(threadId);
+      if (state) this.drafts.look(id, state);
+    }
     return forCards;
   }
 
@@ -810,6 +828,7 @@ export class EnvironmentAggregator {
 
   /** Brings the cards up to date with the asks, and alerts for the new ones. Returns whether a card changed. */
   private file(): boolean {
+    this.drafts.nameThreads();
     const { opened, changed, next } = this.cards.file();
     clearTimeout(this.later);
     this.later = next === null ? undefined : setTimeout(() => { if (this.file()) this.onChanged?.(); }, next).unref();
@@ -827,10 +846,10 @@ export class EnvironmentAggregator {
 
   /**
    * The history reader was just checked, so an ask that waited for a reader that does not read shows
-   * now. Cards that a person opened again and changed contexts are looked at as well.
+   * now. Cards that a person opened again, changed contexts and machines turned off are looked at as well.
    */
   check() {
-    const changed = this.cards.check();
+    const cards = this.cards.check();
     const leftToKit = Date.now() - this.sawKit() < KIT_GONE_MS;
     // The kit is gone, so what its agents asked since counts, also in a thread that T3 says nothing new of.
     if (this.leftToKit && !leftToKit) for (const host of this.hosts.values()) this.settle(host, [...host.threads.keys()], null);
@@ -840,7 +859,10 @@ export class EnvironmentAggregator {
       const free = [...host.threads].filter(([, { waitsBehind }]) => waitsBehind && this.cards.isPutAway(waitsBehind)).map(([id]) => id);
       this.settle(host, free, null);
     }
-    if (this.file() || changed) this.onChanged?.();
+    const filed = this.file();
+    const drafts = this.drafts.check([...this.hosts].map(([id, { adapter, threads }]) =>
+      [id, { enabled: adapter.host.enabled, threads: threads.values() }]));
+    if (cards || filed || drafts) this.onChanged?.();
   }
 
   /**
@@ -1515,8 +1537,11 @@ export class EnvironmentAggregator {
     return words ? { ...card, metadata: { ...card.metadata, t3SignIn: { ...signIn, words } } } : card;
   }
 
-  /** Those threads of every machine that pass. Only those are put together, because a click waits for them. */
-  liveThreads(passes: (thread: { id: string; title: string }) => boolean): LiveThread[] {
+  /**
+   * Those threads of every machine that pass, `key` being what the drafts of a thread call it. Only those are
+   * put together, because a click waits for them.
+   */
+  liveThreads(passes: (thread: { key: string; title: string }) => boolean): LiveThread[] {
     const waiting = new Set(this.onList().map((card) => {
       const { environmentId, threadId } = linkedSource(card)!;
       return scoped(environmentId, threadId);
@@ -1524,13 +1549,15 @@ export class EnvironmentAggregator {
     const groupOf = this.groups();
     return [...this.hosts.values()].filter(({ adapter }) => adapter.host.enabled).flatMap(({ adapter, threads }) => {
       const { environmentId, environmentName, stale } = tags(adapter);
-      return [...threads.values()].filter(({ row }) => passes(row)).map((state) => {
+      const isThisDevice = environmentId === this.config.t3EnvironmentId;
+      const key = (id: string) => (isThisDevice ? id : scoped(environmentId, id));
+      return [...threads.values()].filter(({ row }) => passes({ key: key(row.id), title: row.title })).map((state) => {
         const { row } = state;
         const threadId = scoped(environmentId, row.id);
         return {
           threadId, nativeThreadId: row.id, title: row.title, ...this.place(environmentId, state, groupOf),
           status: statusOf(state, waiting.has(threadId)), threadLink: link(environmentId, row.id), lastActivityAt: row.updatedAt,
-          offline: stale ? environmentName : null, isThisDevice: environmentId === this.config.t3EnvironmentId,
+          offline: stale ? environmentName : null, isThisDevice,
         };
       });
     });

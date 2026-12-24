@@ -1479,6 +1479,8 @@ export async function bootSyntheticApp(options = {}) {
   const threads = threadRows(nowMs, chartPath);
   fs.writeFileSync(path.join(dirs.bin, 'threads.json'), JSON.stringify(threads.rows));
   writeExecutable(path.join(dirs.bin, 't3-history'), T3_HISTORY_STANDIN);
+  // T3's own file, which has to be there for its history to count as read. The stand-in answers for it.
+  fs.writeFileSync(path.join(dirs.t3, 'statev2.sqlite'), '');
   writeExecutable(path.join(dirs.bin, 't3'), T3_CLI_STANDIN);
   writeSyntheticVault(dirs.meetings, nowMs);
 

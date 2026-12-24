@@ -24,7 +24,9 @@ export const quietTrackers = (today: string) => ({
   collectPlaneTrackers: vi.fn(async () => ({ items: [], error: null })),
 });
 
-export const quietPush = () => ({
+/** Everything of the alerts but the service itself: a linked card is filed under the names that the real module gives it. */
+export const quietPush = async () => ({
+  ...(await vi.importActual<typeof import('../../services/push.js')>('../../services/push.js')),
   PushService: class {
     getPublicKey() {
       return null;

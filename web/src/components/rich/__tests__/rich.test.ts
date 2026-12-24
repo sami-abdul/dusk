@@ -22,7 +22,7 @@ import {
   looksLikeDiff,
   looksLikeHtmlDocument,
   splitLocalMedia,
-  stripDraftBlock,
+  stripDraftBlocks,
 } from '../text';
 
 describe('RFC 4180 delimited parser', () => {
@@ -196,7 +196,7 @@ describe('agent message text helpers', () => {
     }
   });
 
-  it('drops only the draft block a draft card already shows', () => {
+  it('drops only the draft blocks a draft card already shows', () => {
     const draft = 'Hi Partner One, confirming Thursday at 15:00.\nI will share the agenda the day before.';
     const body = [
       'Partner One asked to confirm the call. Here is the message for you to send.',
@@ -206,27 +206,36 @@ describe('agent message text helpers', () => {
       '',
       'Used: the calendar hold from Monday',
     ].join('\n');
-    expect(stripDraftBlock(body, draft)).toBe(
+    expect(stripDraftBlocks(body, [draft])).toBe(
       'Partner One asked to confirm the call. Here is the message for you to send.\n\nUsed: the calendar hold from Monday'
     );
     // A second draft for someone else is not the one on screen, so it stays.
     const two = `${body}\n\n**Draft for Contact A, Email**\nHello Contact A, the notes are attached.`;
-    const stripped = stripDraftBlock(two, draft);
+    const stripped = stripDraftBlocks(two, [draft]);
     expect(stripped).not.toContain('confirming Thursday');
     expect(stripped).toContain('**Draft for Contact A, Email**');
     expect(stripped).toContain('the notes are attached.');
     // No matching block, an edited draft, or an ask that is only the draft: nothing is lost.
-    expect(stripDraftBlock(body, 'Some other text')).toBe(body);
-    expect(stripDraftBlock('No draft here.', draft)).toBe('No draft here.');
+    expect(stripDraftBlocks(body, ['Some other text'])).toBe(body);
+    expect(stripDraftBlocks('No draft here.', [draft])).toBe('No draft here.');
     const onlyDraft = `**Draft for Partner One, WhatsApp**\n${draft}`;
-    expect(stripDraftBlock(onlyDraft, draft)).toBe(onlyDraft);
-    expect(stripDraftBlock(body, '')).toBe(body);
+    expect(stripDraftBlocks(onlyDraft, [draft])).toBe(onlyDraft);
+    // A card with several drafts shows each of them by itself.
+    expect(stripDraftBlocks(`${two}\n\nWhich one first?`, [draft, 'Hello Contact A, the notes are attached.\n\nWhich one first?'])).toBe(
+      'Partner One asked to confirm the call. Here is the message for you to send.\n\nUsed: the calendar hold from Monday'
+    );
+    const onlyDrafts = `${onlyDraft}\n\n**Draft for Contact A, Email**\nHello Contact A.`;
+    expect(stripDraftBlocks(onlyDrafts, [draft, 'Hello Contact A.'])).toBe(onlyDrafts);
+    // Those in a list take their numbers along.
+    expect(stripDraftBlocks(`Two to send.\n\n1. ${onlyDraft}\n\n2. **Draft for Contact A, Email**\n\nHello Contact A.\n\nUsed: the notes`,
+      [draft, 'Hello Contact A.'])).toBe('Two to send.\n\nUsed: the notes');
+    expect(stripDraftBlocks(body, [''])).toBe(body);
     // The closing lines are no part of the draft, whatever their word.
     for (const word of ['NEEDS YOU', 'RUNNING', '**DONE**']) {
       const closing = `${word}\nNeeds operator: Send it, and pick the day.\nDefault: none`;
-      expect(stripDraftBlock(`Here it is.\n\n${onlyDraft}\n\n${closing}`, draft), word).toBe(`Here it is.\n\n${closing}`);
+      expect(stripDraftBlocks(`Here it is.\n\n${onlyDraft}\n\n${closing}`, [draft]), word).toBe(`Here it is.\n\n${closing}`);
     }
-    expect(stripDraftBlock(`${onlyDraft}\nAnd one more line.`, draft)).toBe(`${onlyDraft}\nAnd one more line.`);
+    expect(stripDraftBlocks(`${onlyDraft}\nAnd one more line.`, [draft])).toBe(`${onlyDraft}\nAnd one more line.`);
   });
 
   it('finds local media paths in prose and ignores URLs', () => {

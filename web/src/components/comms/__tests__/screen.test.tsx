@@ -281,7 +281,7 @@ it('lists in the panel what a summary lists, so it agrees with its own status li
   const point = (text: string): CommsOpenPoint => ({ id: text, text, at: ago(HOUR), itemId: 'dana', messageId: 'dana-m1' });
   const summary = { text: 'Dana wants a day.', waitingOnYou: [point('Say whether Thursday works')], waitingOnThem: [], madeAt: ago(5), madeBy: 'Claude', upToMessageId: 'dana-m1' };
   const markup = renderToStaticMarkup(
-    <AboutPanel person={directoryOf([dana]).people[0]!} state="ready" nowMs={NOW} onRetry={() => {}} onOpen={() => {}} about={{
+    <AboutPanel person={directoryOf([dana]).people[0]!} state="ready" nowMs={NOW} onRetry={() => {}} onOpen={() => {}} onThisIsMe={null} about={{
       personId: 'dana', status: { line: 'One thing waits for you.', since: null, tone: 'attention' }, facts: [], draft: null, calls: { next: null, last: null }, work: [],
       waitingOnYou: [point('Does Thursday work?'), point('See you there')], waitingOnThem: [point('Which hall?')], summary,
     }} />
@@ -304,7 +304,7 @@ it('finds whoever was answered in the search over everything, and nobody who was
   for (const shown of [snapshot, cut]) {
     const markup = renderToStaticMarkup(
       <FluidProvider>
-        <CommandPalette open snapshot={shown} onClose={nothing} onNavigate={nothing} onSelectCard={nothing} onSelectComms={nothing} onSyncNow={nothing} />
+        <CommandPalette open snapshot={shown} onClose={nothing} onNavigate={nothing} onSelectCard={nothing} onSelectComms={nothing} onSyncNow={nothing} onOpenSettings={nothing} />
       </FluidProvider>
     );
     expect(['answered', 'answered-before', 'put-away'].filter((id) => markup.includes(`data-palette-result="${id}"`))).toEqual(['answered']);
