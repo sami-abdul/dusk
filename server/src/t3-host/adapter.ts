@@ -18,6 +18,7 @@ import type { T3ProviderLimits } from './provider-limits.js';
 import { RpcClient, offline, type PeerLink } from './rpc-client.js';
 import type { EnvironmentStore } from './store.js';
 import { authorization, checkedJson, describe, target, verifySession, type Target } from './transport.js';
+import { WorkList } from './work-list.js';
 import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentView, LinkedEnvironmentStatus } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
@@ -156,6 +157,8 @@ const LOST_MS = 10_000;
 
 export class T3HostAdapter {
   readonly manager: RouteManager;
+  /** The projects and threads of this machine, an agent's too. They stay while it is away. */
+  readonly work = new WorkList();
   /** Since when T3 has refused the pairing without a pause, as far as this run of the server saw, and when it last did. */
   private refusing: { since: number; last: number } | null = null;
   private client?: RpcClient;
@@ -190,7 +193,8 @@ export class T3HostAdapter {
   private linksAt = 0;
   /** Counts changes to what the server advertises, so an answer to an older question is dropped. */
   private linksGeneration = 0;
-  private linksLoading?: { generation: number; done: Promise<void> };
+  /** The question that is out, and the one that follows it. */
+  private linksLoading?: { generation: number; done: Promise<void>; next?: Promise<void> };
 
   constructor(readonly host: Environment, private readonly config: RuntimeConfig,
     private readonly store: EnvironmentStore, private readonly event: (event?: StreamEvent) => void,
@@ -235,13 +239,18 @@ export class T3HostAdapter {
 
   /**
    * Reads the environments this machine links to in T3, at most once in `everyMs` unless forced. A
-   * failure keeps the last list and never touches the connection.
+   * failure keeps the last list and never touches the connection. Forced while a question is out, it
+   * asks once more after that one, whose answer may be from before what just changed.
    */
   refreshLinks(force = false, everyMs = 60_000): Promise<void> {
     const client = this.client;
     if (!this.peerLinks || !client?.ready || !this.connected) return Promise.resolve();
     const generation = this.linksGeneration;
-    if (this.linksLoading?.generation === generation) return this.linksLoading.done;
+    const out = this.linksLoading;
+    if (out?.generation === generation) {
+      if (force) out.next ??= out.done.then(() => this.refreshLinks(true));
+      return out.next ?? out.done;
+    }
     if (!force && Date.now() - this.linksAt < everyMs) return Promise.resolve();
     const askedAt = this.linksAt = Date.now();
     const outdated = () => client !== this.client || this.stopped || generation !== this.linksGeneration || !this.peerLinks;
@@ -614,6 +623,7 @@ export class T3HostAdapter {
       environmentId: this.host.id, target: this.address(route), session: { ...session, scopes: [...scopes] },
       accepts: (thread) => isOperatorRootThread(this.config, thread),
       held: this.held,
+      onList: (raw, first) => { if (client === this.client) this.work.take(raw, first); },
       onChange: (connected, unauthorized) => {
         if (client !== this.client || this.stopped) return;
         if (connected) this.tookNone = false;
@@ -661,6 +671,17 @@ export class T3HostAdapter {
   async providerLimits(): Promise<T3ProviderLimits[] | null> {
     if (!this.client?.ready || !this.connected) return null;
     return this.client.providerLimits();
+  }
+
+  /** Has this machine's T3 look again at how one plan stands. What it finds comes with its list of plans. */
+  async refreshPlan(instanceId: string): Promise<void> {
+    if (!this.client?.ready || !this.connected) {
+      throw new HostError(`${this.host.name} is not connected, so ${BRAND.name} cannot check now.`, 503);
+    }
+    await this.client.refreshPlan(instanceId).catch((error: unknown) => {
+      // A T3 that cannot look again on request still says by itself what changed.
+      if (!(error instanceof HostError) || error.status !== 502) throw error;
+    });
   }
 
   /** The same as T3 sent it last by itself, without asking. */

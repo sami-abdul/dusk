@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  alertInfo, alertKind, alertWords, BRAND, canCheckAgain, CARDS_STAY, closesByItself, isHostAlert, onlyClosesByItself, PICK_PLAN,
+  alertInfo, alertKind, alertWords, BRAND, canCheckAgain, CARDS_STAY, closesByItself, isHostAlert, onlyClosesByItself, PICK_PLAN, planMachine,
 } from '../index.js';
 import type { HealthCheck, InboxCard } from '../types.js';
 
@@ -13,6 +13,9 @@ const check = (id: string, called: string, over: Partial<Asked> = {}): Asked =>
 const ALERTS: [Asked, boolean, { who: string; title: string; button: string | null }][] = [
   [check('sub-auth:acct-a', 'Subscription Auth: acct-a'), true, { who: 'acct-a', title: 'Sign in to acct-a again', button: null }],
   [check('sub-auth:gemini', 'Subscription Auth: gemini'), true, { who: 'Gemini', title: 'Sign in to Gemini again', button: null }],
+  [check('sub-auth:@laptop/claudeAgent', 'Claude Max on Laptop'), true, {
+    who: 'Claude Max on Laptop', title: 'Sign in to Claude Max on Laptop again', button: null,
+  }],
   [check('wattson:logins', 'Logins'), true, { who: 'Your plans', title: 'A plan needs a new sign-in', button: null }],
   [check('t3:history-reader', 'T3 History Connector'), false, { who: 'T3', title: "T3's history could not be read", button: null }],
   [check('t3:runtime-requests', 'T3 requests'), false, { who: 'T3', title: "T3's open questions could not be read", button: null }],
@@ -43,6 +46,14 @@ describe('the words of an alert', () => {
     expect(words.line).toMatch(/\.$/);
     expect(words.line).not.toBe(title);
     expect(`${words.title} ${words.line} ${words.steps}`).not.toMatch(/HTTP|re-?auth|connector|subscription|tracker|sync|—/i);
+  });
+
+  it('say of a plan where it is signed in to, and where it is turned off when T3 would tell of that', () => {
+    const [fromT3, fromReadings] = [check('sub-auth:@laptop/codex', 'Codex on Laptop'), check('sub-auth:acct-a', 'Subscription Auth: acct-a')];
+    const where = 'In T3, open Settings, then Providers.';
+    expect(alertWords(fromReadings, true).steps).toBe(where);
+    expect(alertWords(fromT3, true).steps).toBe(`${where} If you no longer use this plan, turn it off there, and this card closes.`);
+    expect([fromT3.id, fromReadings.id, 'connector:linear'].map(planMachine)).toEqual(['laptop', null, null]);
   });
 
   it('are the same however often the check comes back with other numbers', () => {
@@ -101,11 +112,11 @@ describe('what an alert lets the person do', () => {
     expect([alert('pick-tidying-plan'), machine, agentAsk].map(isHostAlert)).toEqual([true, true, false]);
   });
 
-  it('is done only when its cause is gone, except one that says no more than that nothing new came', () => {
-    const quiet = [alert('connector:whatsapp-bridge'), alert('wattson:stale')];
+  it('is done only when its cause is gone, except one that may be about something the person no longer uses', () => {
+    const quiet = [alert('connector:whatsapp-bridge'), alert('wattson:stale'), alert('wattson:logins', 'auth_grant')];
     expect([alert('linked:github', 'auth_grant'), alert('connector:linear'), machine].map(onlyClosesByItself)).toEqual([true, true, true]);
-    expect([...quiet, alert('pick-tidying-plan'), agentAsk].map(onlyClosesByItself)).toEqual([false, false, false, false]);
-    expect(quiet.map(closesByItself)).toEqual([true, true]);
+    expect([...quiet, alert('pick-tidying-plan'), agentAsk].map(onlyClosesByItself)).toEqual([false, false, false, false, false]);
+    expect(quiet.map(closesByItself)).toEqual([true, true, true]);
   });
 
   it('is looked at again only where a second look can find something else', () => {

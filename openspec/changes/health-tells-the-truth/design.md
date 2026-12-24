@@ -38,7 +38,7 @@ When the live connection is lost, the page says from when its facts are, and sho
 
 `GET /api/plans` lists every plan the T3 on this computer has, with the room left. The numbers come from `quotaFor` in `services/maintenance-plans.ts`, and the words from `components/tidying/plans.ts`, so Health and the tidying cards never say two things about one plan. A plan that is off in T3, or whose program is not on this computer, is left out. When T3 did not send the plans just now, the page says so and gives none of them a tick.
 
-A plan that ran out or is signed out does not count on the badge. T3 also lists a program that the person never signed in to, and a count that never goes away means nothing.
+A plan that ran out does not count on the badge, and neither does one that is signed out from the start. T3 also lists a program that the person never signed in to, and a count that never goes away means nothing. A plan that was signed in before and is not any more counts, because `card-words-and-actions` raises an alert for it.
 
 ### Tools
 

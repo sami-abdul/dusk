@@ -2,7 +2,7 @@
 
 ## Mode and visual world
 
-- **Impeccable mode:** Operate. Scanning speed, a clear urgency order and fast task flow outrank decoration.
+- **What comes first:** Scanning speed, a clear urgency order and fast task flow outrank decoration.
 - **Soft Light (`:root`, the default):** warm paper canvas `#F7F5F0`, fog rail `#F6F5F2`, surfaces `#FEFEFE` / `#FFFFFF` / `#F4F4F7`, selection `#EAEEF7`, hairlines `rgba(17,25,48,0.075)` and `rgba(17,25,48,0.13)`, ink `#12182A` / `#4A5266` / `#767E94`, slate-indigo brand `#3F5F9A`.
 - **Soft Velvet Charcoal (`.dark`, by toggle):** canvas `#1A1C1F`, rail `#202226`, surfaces `#24262A` / `#2C2F34` / `#1F2125`, selection `#30333A`, hairlines `rgba(255,255,255,0.09)` and `rgba(255,255,255,0.16)`, ink `#EDEEF0` / `#B4B8C0` / `#848993`, brand `#8FB2EA`.
 - The choice is stored under `command-inbox-theme-v2`. A script in `web/index.html` applies it and sets `theme-color` (`#F7F5F0` light, `#1A1C1F` dark) before the first paint. There is no ambient aura and no third theme.
@@ -100,6 +100,15 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 
 - Fluid springs (`spring.fast`, `spring.moderate`, `spring.slow` in `web/src/lib/springs.ts`) and the Fluid hover highlight that glides from row to row.
 - `prefers-reduced-motion: reduce` stops the urgent ring, the breathing dots and the view reveal.
+
+## With a finger
+
+- `web/src/touch.css` holds these sizes for every page. Each button, menu row, option and field is at least 44px high, no text is under 12px, and the text of a field has 16px, so an iPhone does not zoom. A new component needs no word about it, and with a mouse nothing changes.
+- A control that has to look smaller, such as a switch, reaches past its own edge with `after:absolute after:-inset-…`. The stylesheet leaves those alone.
+- The glass controls are drawn at fixed sizes. Give them a larger `size` while `useFinger()` is true.
+- A small drawing with letters in it sets `--least-text: 0px` for itself.
+- A phone on its side is about 390px high. The variant `turned:` is for it: put what takes a line of its own beside something else there.
+- The page reaches under the notch and the home bar. The shell and every layer that covers the page keep what can be read or pressed clear of them, with `env(safe-area-inset-…)`. At the top write `var(--edge-top,env(safe-area-inset-top))`: while Dusk is away, the line at the top keeps clear of the notch for them. A menu comes from `MenuContent` in `components/Menu.tsx`, which keeps it inside the free part of the screen.
 
 ## Focus and keys
 

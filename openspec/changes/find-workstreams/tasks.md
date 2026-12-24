@@ -6,11 +6,11 @@
 
 ## 2. Found by rules
 
-- [ ] 2.1 Keep what each T3 sends of projects, repositories, branches, pull requests and who started a thread
-- [ ] 2.2 Sort threads, repositories and tracker projects into workstreams and groups without a model
-- [ ] 2.3 Names from titles, tracker projects and repositories, and none that reads like a repository
+- [x] 2.1 Keep what each T3 sends of projects, repositories, branches, pull requests and who started a thread
+- [x] 2.2 Sort threads, repositories and tracker projects into workstreams and groups without a model
+- [x] 2.3 Names from titles, tracker projects and repositories, and none that reads like a repository
 - [ ] 2.4 Where each one stands, what comes next, whom it waits on, and its open asks
-- [ ] 2.5 A made-up list that looks like real life comes out as a colleague would write it down
+- [x] 2.5 A made-up list that looks like real life comes out as a colleague would write it down
 
 ## 3. Found by the plan
 

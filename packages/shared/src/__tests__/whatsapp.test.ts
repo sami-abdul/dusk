@@ -40,7 +40,7 @@ describe('WhatsApp reply target', () => {
   });
 
   it('reads a phone number only from a person chat ID', () => {
-    expect(whatsappPhoneFromChatId('923001234567@s.whatsapp.net')).toBe('923001234567');
+    expect(whatsappPhoneFromChatId('12025550143@s.whatsapp.net')).toBe('12025550143');
     expect(whatsappPhoneFromChatId('status@broadcast')).toBeNull();
     expect(whatsappPhoneFromChatId('12@s.whatsapp.net')).toBeNull();
   });

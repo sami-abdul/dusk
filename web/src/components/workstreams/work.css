@@ -28,6 +28,8 @@
 .work-name {
   display: block;
   max-width: 100%;
+  /* The whole row is what a finger hits */
+  min-height: 0;
   overflow: hidden;
   border-radius: 4px;
   color: var(--ink);
