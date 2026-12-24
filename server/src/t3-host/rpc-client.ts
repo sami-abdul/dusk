@@ -354,8 +354,8 @@ export class RpcClient {
 
   private shell(raw: unknown) {
     const item = shell.safeParse(raw).data;
-    // A message that cannot be read changes nothing. Ending the connection over it would only bring it again.
-    if (!item) return;
+    // Ending the connection over a message that cannot be read would only bring it again.
+    if (!item) return this.unread();
     switch (item.kind) {
       case 'snapshot': {
         const rows = item.snapshot?.threads;
@@ -370,15 +370,14 @@ export class RpcClient {
       }
       case 'thread.updated': {
         const { id, thread, left } = this.row(item.thread);
-        if (!id) return;
+        if (!id) return this.unread();
         if (left || item.location === 'archive') return this.remove(id);
         if (!thread) return this.follow(id, true);
         this.options.onEvent({ type: 'thread.updated', thread, sequence: item.sequence });
         return this.track(thread);
       }
       case 'thread.removed':
-        if (item.threadId) this.remove(item.threadId);
-        return;
+        return item.threadId ? this.remove(item.threadId) : this.unread();
       // Projects do not show in the inbox. T3 sends a `thread.removed` for each thread of a removed one.
       case 'project.updated':
       case 'project.removed':
@@ -388,9 +387,16 @@ export class RpcClient {
       case 'cursor':
       case 'thread.patched':
       case 'snapshot-required':
+        return;
       // A kind of a newer T3.
       default:
+        this.unread();
     }
+  }
+
+  /** T3 said something on its list that nobody here can read. It may have been news of any thread. */
+  private unread() {
+    this.options.onEvent({ type: 'conversation.updated' });
   }
 
   /**

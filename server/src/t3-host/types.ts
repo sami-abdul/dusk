@@ -121,7 +121,8 @@ export const streamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('queue.updated'), threadId, run }),
   z.object({ type: z.literal('projection'), threadId, projection, sequence }),
   // Something else of the thread that its conversation may show, such as that a message reached the agent.
-  z.object({ type: z.literal('conversation.updated'), threadId }),
+  // Without a thread, T3 said something that cannot be read, which may be about any of them.
+  z.object({ type: z.literal('conversation.updated'), threadId: threadId.optional() }),
 ]);
 export type StreamEvent = z.infer<typeof streamEvent>;
 export class HostError extends Error {

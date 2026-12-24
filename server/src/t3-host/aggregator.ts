@@ -195,6 +195,10 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     host.threads.set(event.thread.id, thread(event.thread, host.threads.get(event.thread.id), event.sequence));
     return touched([event.thread.id]);
   }
+  if (!event.threadId) {
+    for (const state of host.threads.values()) state.news = ++lastNews;
+    return touched([]);
+  }
   const state = host.threads.get(event.threadId);
   if (!state) return touched([]);
   const { row, queue, said } = state;

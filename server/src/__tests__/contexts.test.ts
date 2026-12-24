@@ -583,7 +583,7 @@ describe('background work of a hidden context', () => {
     expect(JSON.stringify(await snapshot())).not.toContain('run-t-services');
     const updatedAt = new Date().toISOString();
     server.sync.emitTimelineUpdated({ threadIds: ['t-alpha', 't-services'], dbChanged: false, updatedAt });
-    server.sync.emitTimelineUpdated({ threadIds: ['t-services'], dbChanged: false, updatedAt });
+    for (const dbChanged of [false, true]) server.sync.emitTimelineUpdated({ threadIds: ['t-services'], dbChanged, updatedAt });
     expect(events.map((event) => event.threadIds)).toEqual([['t-alpha']]);
     await setHidden('Studio', false);
     server.sync.emitTimelineUpdated({ threadIds: ['t-services'], dbChanged: false, updatedAt });

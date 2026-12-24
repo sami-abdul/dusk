@@ -268,7 +268,7 @@ export class SyncEngine {
     if (hidden.size > 0) {
       const workspaces = this.threadWorkspaces();
       const threadIds = event.threadIds.filter((id) => !isWorkspaceHidden(workspaces(id) ?? '', hidden));
-      if (threadIds.length === 0 && !event.dbChanged && event.threadIds.length > 0) return;
+      if (threadIds.length === 0 && event.threadIds.length > 0) return;
       event = { ...event, threadIds };
     }
     for (const fn of this.timelineListeners) {
@@ -282,11 +282,15 @@ export class SyncEngine {
 
   /**
    * Tells open pages which conversations changed with T3's database. The link to this computer's T3 has said it of
-   * the threads it holds, so only those it says nothing of are in question. Without the link any thread is.
+   * the threads it holds. Without the link a pass compared the threads on T3's list, and one that found no change
+   * there knows of none. An open conversation of any other thread is in question too.
    */
   private tellConversations(threadIds: string[], dbChanged: boolean, updatedAt = new Date().toISOString()): void {
     const newsOf = dbChanged ? this.environmentNews?.() : null;
-    if (newsOf) threadIds = [...new Set([...threadIds, ...this.conversations.doubtful(newsOf)])];
+    if (newsOf || (dbChanged && threadIds.length > 0)) {
+      const doubtful = this.conversations.doubtful((id) => (newsOf ? newsOf(id) !== null : this.lastThreadVersions.has(id)));
+      threadIds = [...new Set([...threadIds, ...doubtful])];
+    }
     if (threadIds.length > 0 || (dbChanged && !newsOf)) this.emitTimelineUpdated({ threadIds, dbChanged, updatedAt });
   }
 

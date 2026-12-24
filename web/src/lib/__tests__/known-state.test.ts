@@ -304,19 +304,19 @@ describe('the live stream', () => {
     expect(disconnected.at(-1)).toBe(false);
   });
 
-  it('has an open conversation read again once it is back, as nobody said what changed meanwhile', async () => {
+  it('has an open conversation read again once it is there, as nobody said what changed before', async () => {
     const news = vi.fn();
     const off = subscribeTimelineUpdated(news);
     await open();
-    sources[0].emit('snapshot', state(1, ['a']));
-    sources[0].emit('heartbeat', '');
-    expect(news).not.toHaveBeenCalled();
-    sources[0].onerror?.();
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(news).not.toHaveBeenCalled();
-    sources[1].emit('heartbeat', '');
-    sources[1].emit('heartbeat', '');
-    expect(news.mock.calls).toMatchObject([[{ threadIds: [], dbChanged: true }]]);
+    for (const source of [0, 1]) {
+      expect(news).toHaveBeenCalledTimes(source);
+      sources[source].emit('snapshot', state(1, ['a']));
+      sources[source].emit('heartbeat', '');
+      expect(news).toHaveBeenCalledTimes(source + 1);
+      expect(news).toHaveBeenLastCalledWith(expect.objectContaining({ threadIds: [], dbChanged: true }));
+      sources[source].onerror?.();
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
     off();
   });
 

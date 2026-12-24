@@ -18,9 +18,12 @@ export interface ThreadState {
  * seconds while an agent works. So an answer is given again while T3 wrote nothing, or said nothing of the thread.
  */
 export class KeptConversations<T extends object, Refusal extends string> {
-  private readonly kept = new Map<string, ThreadState & { readAt: number; answer: T }>();
-  /** The threads pages asked for, the last one last, and whether a read brought less than a page asked for. */
-  private readonly asked = new Map<string, boolean>();
+  private readonly kept = new Map<string, ThreadState & { readAt: number; answer: Promise<T | Refusal> }>();
+  /**
+   * The threads pages asked for, the last one last. `short`: a read brought less than a page asked for. `told`:
+   * pages were told to ask again, and none has.
+   */
+  private readonly asked = new Map<string, 'answered' | 'short' | 'told'>();
 
   constructor(private readonly stateOf: (threadId: string) => ThreadState) {}
 
@@ -28,41 +31,44 @@ export class KeptConversations<T extends object, Refusal extends string> {
    * What a page asks of a thread, told apart by `which`. A word in place of an answer says why there is none.
    * It is not kept, nor is an answer of which `read` says that a part is missing.
    */
-  async get(threadId: string, which: string, read: (missing: () => void) => Promise<T | Refusal>): Promise<T | Refusal> {
+  get(threadId: string, which: string, read: (missing: () => void) => Promise<T | Refusal>): Promise<T | Refusal> {
     const key = `${threadId} ${which}`;
     // Taken before the read, so what changes during it counts as a change since.
     const { files, news } = this.stateOf(threadId);
     const readAt = performance.now();
-    const short = this.asked.get(threadId) ?? false;
+    const short = this.asked.get(threadId) === 'short';
     this.asked.delete(threadId);
-    this.asked.set(threadId, short);
+    this.asked.set(threadId, short ? 'short' : 'answered');
     if (this.asked.size > MOST_ASKED) this.asked.delete(this.asked.keys().next().value!);
     const last = this.kept.get(key);
     if (last && readAt - last.readAt < KEPT_MS && ((news !== null && news === last.news) || (files !== null && files === last.files))) {
       return last.answer;
     }
-    // A page never gets older words again than those that come now.
-    this.kept.delete(key);
     let whole = true;
-    const answer = await read(() => { whole = false; });
-    if (typeof answer !== 'object' || !whole) {
-      if (this.asked.has(threadId)) this.asked.set(threadId, true);
-    } else if (news !== null || files !== null) {
-      this.kept.delete(key);
-      this.kept.set(key, { files, news, readAt, answer });
-      if (this.kept.size > MOST) this.kept.delete(this.kept.keys().next().value!);
-    }
+    const answer = read(() => { whole = false; });
+    // Kept at once, so pages that ask at the same moment share a read, and none gets older words again later.
+    const mine = { files, news, readAt, answer };
+    this.kept.delete(key);
+    this.kept.set(key, mine);
+    if (this.kept.size > MOST) this.kept.delete(this.kept.keys().next().value!);
+    void answer.then((result) => whole && typeof result === 'object', () => false).then((good) => {
+      if (good) return;
+      if (this.kept.get(key) === mine) this.kept.delete(key);
+      if (this.asked.has(threadId)) this.asked.set(threadId, 'short');
+    });
     return answer;
   }
 
   /**
-   * The open conversations that may be other ones since T3 wrote something, so that pages ask again: those T3 says
-   * nothing of, and once more each that a read brought only a part of.
+   * The open conversations that may be other ones since T3 wrote something, so that pages ask again: those nobody
+   * `knows` of, and once more each that a read brought only a part of. One that no page asked for since it was
+   * named here is open nowhere any more.
    */
-  doubtful(newsOf: (threadId: string) => string | null): string[] {
-    return [...this.asked].flatMap(([threadId, short]) => {
-      if (!short && newsOf(threadId) !== null) return [];
-      this.asked.set(threadId, false);
+  doubtful(knows: (threadId: string) => boolean): string[] {
+    return [...this.asked].flatMap(([threadId, state]) => {
+      if (state === 'told') this.asked.delete(threadId);
+      if (state === 'told' || (state === 'answered' && knows(threadId))) return [];
+      this.asked.set(threadId, 'told');
       return threadId;
     });
   }

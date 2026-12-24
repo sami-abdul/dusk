@@ -132,7 +132,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const before = threadId && aggregate.lookup(id, threadId)?.news;
     if (event) aggregate.update(id, event);
     if (deps.listening && !deps.listening()) return;
-    if (id === config.t3EnvironmentId && (event?.type === 'snapshot' || (threadId && aggregate.lookup(id, threadId)?.news !== before))) {
+    const unnamed = event?.type === 'snapshot' || (event?.type === 'conversation.updated' && !threadId);
+    if (id === config.t3EnvironmentId && (unnamed || (threadId && aggregate.lookup(id, threadId)?.news !== before))) {
       tellConversation(threadId);
     }
     if (event?.type === 'conversation.updated') return;
@@ -156,7 +157,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   let anyThread = false;
   let newsTimer: NodeJS.Timeout | undefined;
   let newsAt = -Infinity;
-  /** Without a thread, any of them may have changed, as while the link was away. */
+  /** Without a thread, any of them may have changed, as while the link was away or silent. */
   function tellConversation(threadId?: string) {
     if (threadId) news.add(threadId);
     else anyThread = true;
@@ -169,19 +170,27 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     }, Math.max(JOIN_MS, newsAt + CONVERSATION_MS - performance.now())).unref();
   }
 
+  /** Whether T3 writes and says nothing of it, and how often that began. It may never say what it wrote meanwhile. */
+  let silent = false;
+  let silences = 0;
   /**
-   * What this computer's T3 last said of each of its threads, by a name that is another one after every news and
-   * on every connection. Null while T3 may have more to say than came: the link is away, or silent although T3
-   * writes, or T3 does not tell what a thread at work does.
+   * What this computer's T3 last said of each of its threads, by a name that is another one after every news, on
+   * every connection and after every silence. Null while T3 may have more to say than came: the link is away, or
+   * silent although T3 writes, or T3 does not tell what a thread at work does.
    */
   sync.environmentNews = () => {
     const adapter = localAdapter();
     const spoke = adapter?.spoke;
     const writtenAt = spoke ? t3WrittenAt(config) : null;
-    if (!adapter || !spoke || writtenAt === null || writtenAt >= spoke.at + SILENT_MS) return null;
+    if (!adapter || !spoke || writtenAt === null) return null;
+    const before = silent;
+    silent = writtenAt >= spoke.at + SILENT_MS;
+    if (silent && !before) silences++;
+    if (before && !silent) tellConversation();
+    if (silent) return null;
     return (threadId) => {
       const thread = aggregate.lookup(config.t3EnvironmentId, threadId);
-      return thread && (!thread.row.activeRunId || adapter.follows(threadId)) ? `${spoke.connection}/${thread.news}` : null;
+      return thread && (!thread.row.activeRunId || adapter.follows(threadId)) ? `${spoke.connection}/${silences}/${thread.news}` : null;
     };
   };
 

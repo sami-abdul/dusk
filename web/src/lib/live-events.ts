@@ -146,7 +146,6 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
   let retryDelayMs = initialRetryDelayMs;
-  let connected = false;
 
   const disarmWatchdog = () => {
     if (watchdogTimer !== null) {
@@ -216,14 +215,13 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     const source = createEventSource(`${url}?changes=1${since ? `&since=${encodeURIComponent(since)}` : ''}`);
     es = source;
     armWatchdog();
-    let missedSome = connected;
-    connected = true;
+    let first = true;
 
     const recordLiveActivity = () => {
       if (!active || es !== source) return;
-      if (missedSome) {
-        // While no stream was there, nobody told the page which conversations changed. It may have one of them open.
-        missedSome = false;
+      if (first) {
+        // Before this stream nobody told the page which conversations changed. It may have one of them open.
+        first = false;
         notifyTimelineUpdated({ threadIds: [], dbChanged: true, updatedAt: new Date().toISOString() });
       }
       retryDelayMs = initialRetryDelayMs;
