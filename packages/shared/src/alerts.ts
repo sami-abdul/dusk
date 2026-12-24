@@ -1,5 +1,5 @@
 import { BRAND } from './brand.js';
-import { isTrackerAuthError } from './sorting.js';
+import { isTrackerAuthError, planMachine } from './sorting.js';
 import type { HealthCheck, InboxCard } from './types.js';
 
 /**
@@ -63,9 +63,12 @@ export type FixPlace = 'connections' | 'connectors' | 'tidying-plan';
 /** The one button of an alert. */
 export interface AlertFix {
   text: string;
-  to: FixPlace;
+  /** `t3-plans` is T3's own page for the plans of a machine. */
+  to: FixPlace | 't3-plans';
   /** The tool whose row opens in Connectors, such as `github`. */
   tool?: string;
+  /** The machine whose plans T3 shows, by its ID. */
+  machine?: string;
 }
 
 export interface AlertWords {
@@ -76,7 +79,7 @@ export interface AlertWords {
   line: string;
   /** Where to put it right when no button leads there. */
   steps: string | null;
-  fix: AlertFix | null;
+  fix: (AlertFix & { to: FixPlace }) | null;
 }
 
 /** What the card of an alert carries beside its words, in `metadata.alert`. */
@@ -106,7 +109,9 @@ export function alertWords(check: Pick<HealthCheck, 'id' | 'name' | 'summary' | 
 
   switch (check.id) {
     case 'wattson:logins':
-      return words('A plan needs a new sign-in', SIGN_IN.line, { who: 'Your plans', steps: SIGN_IN.steps });
+      return words('A plan needs a new sign-in', SIGN_IN.line, {
+        who: 'Your plans', steps: `${SIGN_IN.steps} If it is a plan you no longer use, press Done.`,
+      });
     case 't3:history-reader':
       return words("T3's history could not be read", `Some cards may be missing. ${AGAIN}`, { who: 'T3' });
     case 't3:runtime-requests':
@@ -134,15 +139,19 @@ export function alertWords(check: Pick<HealthCheck, 'id' | 'name' | 'summary' | 
   }
 
   if (check.id.startsWith('sub-auth:')) {
-    // A name in small letters alone, such as "gemini", is a word here.
-    const plan = check.id.slice('sub-auth:'.length).replace(/^[a-z]+$/, (word) => word[0].toUpperCase() + word.slice(1));
-    return words(`Sign in to ${plan} again`, SIGN_IN.line, { who: plan, steps: SIGN_IN.steps });
+    // What T3 told of closes as soon as T3 says otherwise. The other ones go by their own readings, by a name
+    // that is a word when it has small letters alone, such as "gemini".
+    const told = planMachine(check.id) !== null;
+    const plan = told ? check.name : check.id.slice('sub-auth:'.length).replace(/^[a-z]+$/, (word) => word[0].toUpperCase() + word.slice(1));
+    return words(`Sign in to ${plan} again`, SIGN_IN.line, {
+      who: plan, steps: SIGN_IN.steps + (told ? ' If you no longer use this plan, turn it off there, and this card closes.' : ''),
+    });
   }
 
   // A tool the person connected in Settings.
   const id = /^(?:linked|connector):(.+)$/.exec(check.id)?.[1];
   if (id) {
-    const open = (text: string): { fix: AlertFix } => ({ fix: { text, to: 'connectors', tool: id } });
+    const open = (text: string): Pick<AlertWords, 'fix'> => ({ fix: { text, to: 'connectors', tool: id } });
     // An account keeps its full name in the list, which rules for its priority were saved under.
     const who = check.id.startsWith('linked:') ? check.name : tool;
     if (refused && check.id.startsWith('linked:')) {
@@ -174,8 +183,8 @@ export function isHostAlert(card: Pick<InboxCard, 'source' | 'metadata'>): boole
 
 /** Cards about the plan for tidying. Whoever wants no tidying may be done with them. */
 const TIDYING = new Set<unknown>(['pick-tidying-plan', 'maintenance-plan']);
-/** Alerts that say only that nothing new came. Nobody can tell a fault from something the person no longer uses. */
-const SILENT = new Set<unknown>(['connector:whatsapp-bridge', 'wattson:stale']);
+/** Alerts that say only that nothing new came, or that some plan is signed out. Nobody can tell a fault there from something the person no longer uses. */
+const UNSURE = new Set<unknown>(['connector:whatsapp-bridge', 'wattson:stale', 'wattson:logins']);
 
 /** Whether the card closes once its cause is gone. */
 export function closesByItself(card: Pick<InboxCard, 'source' | 'metadata'>): boolean {
@@ -187,7 +196,7 @@ export function closesByItself(card: Pick<InboxCard, 'source' | 'metadata'>): bo
  * still signed out, so such a card can only be put off.
  */
 export function onlyClosesByItself(card: Pick<InboxCard, 'source' | 'metadata'>): boolean {
-  return closesByItself(card) && !SILENT.has(card.metadata.checkId);
+  return closesByItself(card) && !UNSURE.has(card.metadata.checkId);
 }
 
 /** Whether looking again now can find it works. A tool that refused is not asked again until it is connected again. */
