@@ -267,7 +267,7 @@ describe('health response', () => {
   it('accepts a server without capabilities and refuses anything but booleans', () => {
     const base = { ok: true, syncedAt: '2026-12-20T00:00:00.000Z', authRequired: false };
     expect(schemas.healthResponseSchema.parse(base)).toEqual(base);
-    const capabilities = { quota: true, watch: false, vault: false, voice: true };
+    const capabilities = { quota: true, watch: false, vault: false, voice: true, lanes: false };
     expect(schemas.healthResponseSchema.parse({ ...base, capabilities })).toEqual({ ...base, capabilities });
     expect(schemas.healthResponseSchema.safeParse({ ...base, capabilities: { ...capabilities, vault: '/home/x/vault' } }).success)
       .toBe(false);
