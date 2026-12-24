@@ -586,21 +586,58 @@ describe('a list that stays open', () => {
   });
 
   it('keeps what a scan found when an older answer comes late, and asks again for what that answer had', async () => {
-    const scan = held<ConnectorSetupResponse>();
-    const late = held<ConnectorSetupResponse>();
-    let now = unscanned([github(), connected]);
-    const getSetup = vi.fn(async () => now);
+    const [scan, late, again] = [held<ConnectorSetupResponse>(), held<ConnectorSetupResponse>(), held<ConnectorSetupResponse>()];
+    const getSetup = vi.fn(async () => unscanned([github(), connected]));
     const list = await open({ getSetup, runMachineCheck: () => scan.promise });
-    getSetup.mockReturnValueOnce(late.promise);
+    getSetup.mockReturnValueOnce(late.promise).mockReturnValueOnce(again.promise);
     await live('09:00:00');
-    now = setupOf([foundGitHub(), ranOut]);
     await act(async () => scan.give(setupOf([foundGitHub(), connected])));
-    await settle();
-    expect(await list.html('github')).toContain('Found on this Mac');
-    expect(await list.html('linear')).toContain('Sign in again');
     await act(async () => late.give(setupOf([github(), connected])));
     await settle();
     expect(await list.html('github')).toContain('Found on this Mac');
+    await act(async () => again.give(setupOf([foundGitHub(), ranOut])));
+    await settle();
+    expect(await list.html('github')).toContain('Found on this Mac');
+    expect(await list.html('linear')).toContain('Sign in again');
+  });
+
+  it('does not go back to what a scan brought when a newer answer was there before it', async () => {
+    const scan = held<ConnectorSetupResponse>();
+    let now = unscanned([foundGitHub(), connected]);
+    const getSetup = vi.fn(async () => now);
+    const list = await open({ getSetup, runMachineCheck: () => scan.promise });
+    now = setupOf([foundGitHub(), ranOut]);
+    await live('09:00:00', 'broken');
+    await act(async () => scan.give(setupOf([foundGitHub(), connected])));
+    await settle();
+    expect(await list.html('linear')).toContain('Sign in again');
+  });
+
+  it('asks again with the next state when no answer came, though nothing new was checked', async () => {
+    const { now, getSetup } = answers(connected);
+    const list = await open({ getSetup });
+    await live('09:00:00');
+    now.rows = [ranOut];
+    getSetup.mockRejectedValueOnce(new NoAnswerError(null));
+    await live('09:00:00', 'broken');
+    expect(await list.html('linear')).toContain('data-status="connected"');
+    await live('09:00:00', 'broken');
+    expect(await list.html('linear')).toContain('Sign in again');
+  });
+
+  it('asks again with the next state when a press here left an answer out', async () => {
+    const late = held<ConnectorSetupResponse>();
+    const { now, getSetup } = answers(connected, foundGitHub());
+    const list = await open({ getSetup, connect: vi.fn(async () => ({ ok: true as const, service: connectedGitHub(null) })) });
+    await live('09:00:00');
+    now.rows = [ranOut, connectedGitHub(null)];
+    getSetup.mockReturnValueOnce(late.promise);
+    await live('09:00:00', 'broken');
+    await list.press('github', 'data-onb-connect');
+    await act(async () => late.give(setupOf([ranOut, foundGitHub()])));
+    await settle();
+    expect(await list.html('github')).toContain('data-status="connected"');
+    await live('09:00:00', 'broken');
     expect(await list.html('linear')).toContain('Sign in again');
   });
 

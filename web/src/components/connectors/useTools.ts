@@ -168,18 +168,24 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     }
   }, []);
 
-  /** Asks for the list again. An answer is dropped when a change was made here meanwhile, or when a later question was answered first. */
+  /**
+   * Asks for the list again. An answer is dropped when a change was made here meanwhile, or when a later question was
+   * answered first. False when what the answer had is not on the page: none came, or a change was made.
+   */
   const refresh = useCallback(async () => {
     const at = changes.current;
     const mine = ++asked.current;
     try {
       const next = await api.getSetup();
-      if (!alive.current || at !== changes.current || mine < answered.current) return;
+      if (!alive.current || at !== changes.current) return false;
+      if (mine < answered.current) return true;
       answered.current = mine;
       take(next);
+      return true;
     } catch {
       misses.current += 1;
       if (alive.current && misses.current >= MISSES_SHOWN) setLoadError(`${BRAND.name} does not answer right now. This page tries again by itself.`);
+      return false;
     }
   }, [api, take]);
 
@@ -204,15 +210,16 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
       saidYes.current ||= pressed;
       setScanning(true);
       setScanError(null);
+      const from = answered.current;
       try {
         const next = await latest(() => api.runMachineCheck(saidYes.current));
         saidYes.current = false;
         if (!alive.current) return;
-        // A question for the list that is still under way can bring an older answer than this one, so it is asked again.
-        const underWay = asked.current > answered.current;
+        // A question for the list asked meanwhile may still bring an older answer than this one, or have brought a newer one.
+        const meanwhile = asked.current > from;
         answered.current = ++asked.current;
         take(next);
-        if (underWay) void refresh();
+        if (meanwhile) void refresh();
         setPlaces((prev) => (pressed || !prev || !listInUse() ? placesOf(next) : prev));
       } catch (err) {
         if (alive.current) setScanError(`Could not look for tools. ${words(err)}`);
@@ -270,7 +277,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     const ask = () => {
       if (!due || hidden()) return;
       due = false;
-      void refresh();
+      // What it did not bring is asked for with the next state that comes.
+      void refresh().then((heard) => { due ||= !heard; });
     };
     const stop = subscribeLiveSnapshot((snapshot) => {
       const now = accountsAt(snapshot);

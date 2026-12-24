@@ -629,8 +629,9 @@ describe('new installs with no settings files', () => {
     });
 
     it('says what to set when Plane does not know whose key it is', async () => {
-      // An older Plane has no such page, and a key may belong to somebody who is not listed.
-      for (const owner of [() => new Response('', { status: 404 }), () => Response.json({}), () => Response.json({ id: 'u9' })]) {
+      // An older Plane has no such page, a key may not be allowed to ask, and it may belong to somebody who is not listed.
+      const silent = [404, 403].map((status) => () => new Response('', { status }));
+      for (const owner of [...silent, () => Response.json({}), () => Response.json({ id: 'u9' })]) {
         expect(await read({ operatorNames: [] }, { owner })).toMatchObject({
           mine: [], error: 'Plane operator could not be matched in members',
           why: `${BRAND.name} cannot tell which person in Plane you are. ${REPAIR}`, repair: REPAIR,

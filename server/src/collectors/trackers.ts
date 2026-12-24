@@ -746,12 +746,14 @@ async function readPlane(
         const meRes = await fetch(`${planeBaseUrl.replace(/\/$/, '')}/api/v1/users/me/`, {
           headers, redirect: 'error', signal: AbortSignal.timeout(10000),
         });
-        if (meRes.status === 401 || meRes.status === 403) return { items: [], error: `Plane HTTP ${meRes.status}` };
+        const refused = meRes.status === 401 || meRes.status === 403;
+        if (refused && linkedKey) return { items: [], error: `Plane HTTP ${meRes.status}` };
         if (meRes.ok) {
           const me = (await meRes.json()) as { id?: unknown } | null;
           if (typeof me?.id === 'string' && me.id) keyOwnerId = me.id;
-        } else if (meRes.status !== 404) {
-          // An older Plane has no such page, so asking again would not help there.
+        } else if (!refused && meRes.status !== 404) {
+          // Asking again can help here. It does not help with an older Plane, which has no such page, or with
+          // a key that may read the projects and not ask this.
           keyOwnerError = `HTTP ${meRes.status}`;
         }
       } catch (err) {
