@@ -259,6 +259,18 @@ describe('a conversation that a card or a link names', () => {
     expect(view.onPointLost).not.toHaveBeenCalled();
   });
 
+  it('opens a closed one again that the page showed before it was loaded anew, also from the server', async () => {
+    const back = { commsId: 'mira', nonce: 1, tab: 'waiting_on_you' as const };
+    const here = await asking({ jumpRequest: back, directory: directoryOf([dana, closed(mira)]) });
+    expect(here.now().lost).toBeNull();
+    expect(here.onFound).toHaveBeenCalledWith(expect.objectContaining({ itemId: 'mira', tab: 'waiting_on_you' }));
+    const ask = async (): Promise<AskedAnswer> => ({ item: closed(mira), person: directoryOf([closed(mira)]).everyone[0]! });
+    const there = await asking({ jumpRequest: back, ask });
+    await there.change({ jumpRequest: back, ask, directory: directoryOf([dana, closed(mira)]) });
+    expect(there.now().lost).toBeNull();
+    expect(there.onFound).toHaveBeenCalledOnce();
+  });
+
   it('says that a card is over because the operator answered', async () => {
     const answer = { text: 'Yes.', at: ago(1) };
     const linkedReply = { connectorId: 'slack' as const, generation: 1, recipient: 'Dana Reyes', subject: 'x', answer };
