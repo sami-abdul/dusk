@@ -52,7 +52,10 @@ const words = () => looks().replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").rep
 
 function Pane(props: SignInFormProps) {
   const form = SignInForm(props);
-  expect(form.key).toBe(props.way.mark);
+  // As on the page, other words of T3 make another form.
+  return <Shown key={form.key} form={form} />;
+}
+function Shown({ form }: { form: ReactElement }) {
   view = (form.type as (props: unknown) => ReactElement<Props>)(form.props);
   parts().forEach((one, at) => (one.input as (box: Box) => void)(boxes[at] ??= new Box()));
   return null;
@@ -113,6 +116,8 @@ describe('the fields of a sign-in', () => {
     // A browser puts no password of its own into the hidden one, and learns nothing of any.
     expect(inputs.map((input) => /autoComplete="([\w-]+)"/i.exec(input)![1])).toEqual(['off', 'one-time-code', 'off']);
     for (const input of inputs) expect(input).not.toMatch(/ name=| value=/);
+    // Who can read it is read out with the first one, before anything is typed.
+    expect(inputs.map((input) => /aria-describedby="([^"]+)"/.exec(input)?.[1])).toEqual([/<p id="([^"]+)" data-sign-in-way/.exec(looks())![1], undefined, undefined]);
     expect(looks()).toMatch(/aria-label="Show Password" aria-pressed="false"/);
     expect(looks().match(/aria-label="Show/g)).toHaveLength(1);
   });
@@ -251,6 +256,9 @@ describe('what a person types for a sign-in', () => {
     await act(async () => { window.dispatchEvent(new Event('pagehide')); });
     expect(inBoxes()).toEqual(['', '', '']);
     await type('dana@example.com', TYPED);
+    await open(FIELDS, { way: { mark: 'b', isReadable: true } });
+    expect([inBoxes(), button('save').disabled]).toEqual([['', '', ''], true]);
+    await type('dana@example.com', TYPED);
     await leave();
     expect(inBoxes()).toEqual(['', '', '']);
   });
@@ -265,7 +273,7 @@ describe('what a person types for a sign-in', () => {
     await minutes(5);
     await act(async () => end(refusal(false)));
     expect(inBoxes()).toEqual(['', '', '']);
-    expect(words()).toContain('Not sent');
+    expect(words()).toMatch(/so what you typed is gone\. Not sent/);
   });
 
   it('is told as not sent where the card is gone by then', async () => {

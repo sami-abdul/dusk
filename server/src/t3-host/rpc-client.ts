@@ -39,11 +39,9 @@ const envelope = z.object({
 });
 // Why T3 refused a request, in a sentence or in a name of its own such as `agent_stopped`. A fault of T3's own comes without
 // either, and can quote what was sent.
-const refusal = z.array(z.object({ error: z.object({ message: z.string().optional(), reason: z.string().optional() }) }).nullable().catch(null));
-const reasonIn = (cause: unknown) => {
-  const { message, reason } = refusal.safeParse(cause).data?.find((part) => part)?.error ?? {};
-  return message ?? reason;
-};
+const maybeWords = z.string().optional().catch(undefined);
+const refusal = z.array(z.object({ error: z.object({ message: maybeWords, reason: maybeWords }) }).nullable().catch(null));
+const reasonIn = (cause: unknown) => refusal.safeParse(cause).data?.map((part) => part?.error.message ?? part?.error.reason).find((said) => said !== undefined);
 // A message of T3's thread list stream. A `snapshot` is T3's full list, unless it carries
 // `resolvedRepositoryIdentityRoots`: then it brings details of the projects' repositories, and its
 // thread list is empty on purpose. T3's own client tells the two apart by that field.

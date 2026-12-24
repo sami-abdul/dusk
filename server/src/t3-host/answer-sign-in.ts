@@ -1,6 +1,6 @@
 import type { SignInAnswer, SignInField } from '@dusk/shared/t3-sign-ins';
 import type { T3HostAdapter } from './adapter.js';
-import { notTaken } from './answer-question.js';
+import { NO_WORD, notTaken } from './answer-question.js';
 import { NOT_PENDING } from './asks.js';
 import { whyClosed } from './linked-cards.js';
 import { signInEnd } from './questions.js';
@@ -65,6 +65,8 @@ export async function answerSignIn({ adapter, machine, threadId, id, mark, news 
     // T3 said no. How the request stands now says more than its reason, but for one.
     const now = await adapter.signIn(threadId, id).catch(() => undefined);
     if (now !== undefined && now?.state !== 'pending') throw over(now);
+    // A T3 that stops breaks off what it was doing without a reason, and may have saved the answer before.
+    if (now === undefined && error.said === undefined) throw new UnknownOutcome(NO_WORD, 503);
     throw new HostError(error.said === 'agent_stopped' ? 'The agent that asked has stopped, so it takes no answer any more.' : notTaken(machine), 409);
   }
 }

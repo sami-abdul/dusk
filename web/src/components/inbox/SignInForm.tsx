@@ -24,8 +24,8 @@ const PRIVATE = {
 } as const;
 
 /** One field. Its text is in the field alone: React does not hold it, and it is not in the markup of the page. */
-function Field({ field, input, isNamed, isShown, isLast, isLocked, onType, onEnter, onShow }: {
-  field: SignInField; input: Ref<HTMLInputElement>; isNamed: boolean; isShown: boolean; isLast: boolean; isLocked: boolean;
+function Field({ field, input, about, isNamed, isShown, isLast, isLocked, onType, onEnter, onShow }: {
+  field: SignInField; input: Ref<HTMLInputElement>; about: string | undefined; isNamed: boolean; isShown: boolean; isLast: boolean; isLocked: boolean;
   onType(): void; onEnter(event: KeyboardEvent): void; onShow(): void;
 }) {
   const id = useId();
@@ -39,7 +39,7 @@ function Field({ field, input, isNamed, isShown, isLast, isLocked, onType, onEnt
       <input ref={input} id={id} type={hides ? 'password' : 'text'} readOnly={isLocked} data-sign-in-field={field.name ?? ''}
         // A browser fills a password that it keeps for this address into any other hidden field.
         autoComplete={hides ? 'one-time-code' : 'off'} {...PRIVATE}
-        aria-label={isNamed ? undefined : field.label} aria-required={!field.isOptional}
+        aria-label={isNamed ? undefined : field.label} aria-required={!field.isOptional} aria-describedby={about}
         placeholder={field.placeholder ?? (isNamed ? undefined : 'Paste or type it here')}
         enterKeyHint={isLast ? 'go' : 'next'} onInput={onType} onKeyDown={onEnter} className={cn(FIELD, field.isHidden && 'pr-11')} />
       {field.isHidden && <button type="button" aria-label={`Show ${field.label}`} aria-pressed={isShown} title={isShown ? 'Hide it' : 'Show it'}
@@ -90,6 +90,7 @@ function Form({ title, fields, way, place, blocked, isReworded, onAnswer, onMiss
   /** What is on its way, to come back into the fields when none of it went out. It is dropped once nobody is there for that. */
   const sent = useRef<string[] | null>(null);
   const settled = useSettled();
+  const about = useId();
   const others = readAlong(useContext(T3State));
   useUnsentWork(typed.some);
 
@@ -154,7 +155,7 @@ function Form({ title, fields, way, place, blocked, isReworded, onAnswer, onMiss
       if (sent.current && !why.mayHaveArrived) {
         sent.current.forEach((text, at) => { if (inputs.current[at]) inputs.current[at].value = text; });
         look();
-      }
+      } else if (answer.type === 'save' && !why.mayHaveArrived) setIsTooLate(true);
       setFailure(why);
     } finally {
       sent.current = null;
@@ -182,15 +183,18 @@ function Form({ title, fields, way, place, blocked, isReworded, onAnswer, onMiss
   };
 
   return <form data-sign-in-form noValidate autoComplete="off" onSubmit={save} className="space-y-3">
-    {isReworded && <p role="status" className="text-[12px] leading-[17px] text-[var(--u-high-ink)]">T3 changed what it asks for. Read it again, then answer.</p>}
+    {/* It comes with the new fields, and only an alert is read out when it does. */}
+    {isReworded && <p role="alert" className="text-[12px] leading-[17px] text-[var(--u-high-ink)]">T3 changed what it asks for. Read it again, then answer.</p>}
     {fields.map((field, at) => <Field key={at} field={field} input={(input) => { inputs.current[at] = input; }}
+      // Read out with the first field, before anything is typed.
+      about={at ? undefined : others ? `${about}way ${about}others` : `${about}way`}
       isNamed={fields.length > 1 || field.label !== title || field.isOptional} isShown={shown === at} isLast={at === fields.length - 1} isLocked={going !== null}
       onType={() => { look(); setIsTooLate(false); }} onEnter={(event) => enter(event, at)} onShow={() => show(at)} />)}
-    <p data-sign-in-way className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">
+    <p id={`${about}way`} data-sign-in-way className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">
       {way.isReadable ? `${place} keeps it in a private file that this agent can read.` : `${place} keeps it and never shows it to the agent.`}
       {` ${BRAND.name} passes it on and keeps nothing of it.`}
     </p>
-    {others && <p data-sign-in-others className="text-[12px] leading-[17px] text-[var(--u-high-ink)]">{others}</p>}
+    {others && <p id={`${about}others`} data-sign-in-others className="text-[12px] leading-[17px] text-[var(--u-high-ink)]">{others}</p>}
     {isTooLate && <p role="status" data-sign-in-emptied className="text-[12px] leading-[17px] text-[var(--u-high-ink)]">
       This page was out of sight for a while, so what you typed is gone.
     </p>}

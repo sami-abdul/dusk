@@ -4,7 +4,8 @@ import { inspect } from 'node:util';
 import { signInOf, type SignInAnswer } from '@dusk/shared/t3-sign-ins';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { answerFor, SIGNED_OUT } from '../access/asker.js';
-import { signInItem } from '../t3-host/types.js';
+import { answerSignIn } from '../t3-host/answer-sign-in.js';
+import { HostError, signInItem, UnknownOutcome } from '../t3-host/types.js';
 import { anotherMachine, at, cleanUp, database, dusk, later, type Machine } from './fixtures/linked-machine.js';
 import { alerts, card, closed, FIELDS, here, online, shown, SIGN_IN, stored, wants, type Dusk } from './fixtures/sign-ins.js';
 
@@ -183,6 +184,18 @@ describe('An answer to a sign-in, over the link', () => {
     expect(await closed(d)).toMatchObject({ note: 'saved_in_t3' });
     expect(t3.state.given).toHaveLength(1);
   }, 20_000);
+
+  it('counts as not known when T3 breaks off without a reason and cannot be asked again, as when it stops', async () => {
+    const now = signInItem.parse({ id: 'item-1', type: 'secret_request', secretStatus: 'pending', ...SIGN_IN });
+    const send = (said?: string) => answerSignIn({ machine: 'Studio', threadId: 'build', id: now.id, mark: now.form!.mark, news: () => {}, adapter: {
+      signIn: async () => { throw new HostError('Studio is away.', 503); },
+      answerSignIn: async (_threadId, _itemId, decide) => { decide(now); throw new HostError('T3 refused the request.', 502, said); },
+    } }, SAVE).catch((error: unknown) => error);
+    const lost = await send();
+    expect([lost instanceof UnknownOutcome, (lost as Error).message]).toEqual([true, UNKNOWN]);
+    const refused = await send('store_failed');
+    expect([refused instanceof UnknownOutcome, (refused as Error).message]).toEqual([false, NOT_TAKEN]);
+  });
 
   it('is not kept for a machine that is away', async () => {
     const { t3, d } = await waiting();
