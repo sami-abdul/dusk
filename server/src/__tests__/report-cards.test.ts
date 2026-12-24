@@ -472,7 +472,8 @@ describe('only on this computer', { timeout: 60_000 }, () => {
       here.dusk.store.db.prepare(`UPDATE cards SET fingerprint = 'an earlier one', items_json = '[]', title = 'x', summary = 'x', status = ?,
         resolution_note = ?, resolved_at = ? WHERE id = ?`).run(status, note, note && new Date().toISOString(), id);
       await side.restart();
-      expect(all()).toMatchObject([{ id, status, items: [{ ask: DAY, defaultAction: 'Tuesday.' }, { ask: LIST, defaultAction: 'Print it on Friday.' }] }]);
+      // One that is done is left as it was, whatever it said.
+      expect(all()).toMatchObject([{ id, status, items: left ? [{ ask: DAY, defaultAction: 'Tuesday.' }, { ask: LIST, defaultAction: 'Print it on Friday.' }] : [] }]);
       expect(waiting()).toHaveLength(left);
     });
 });

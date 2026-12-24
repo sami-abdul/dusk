@@ -4368,8 +4368,10 @@ export interface CardMark {
   said?: string;
   /** Whether this is the text of the message on its card. Left out for a card that says nothing of what became of the ask. */
   shows?: (text: string) => boolean;
-  /** Whether each of these questions stood on its card. An older version may have stopped before one. Left out while it does not matter. */
+  /** Whether each of these questions stood on its card. An older version may have stopped before one. Left out when a person opened it. */
   hadAll?: (items: readonly NeedsOperatorItem[]) => boolean;
+  /** It was the card of what the agent asked in passing, which leaves out what another card asks. */
+  isReport?: boolean;
 }
 
 /** A card that the person put to Later. Nothing that the agent asked up to `until` takes its place. */
@@ -5810,7 +5812,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const isIts = Boolean(askMessageId) && ask.messageId === askMessageId;
     // A later message can ask in passing what the card did not show. That card may have left its words to a newer one.
     const isAll = () => mark.hadAll?.(ask.items) ?? true;
-    if (isPassing(ask)) return isIts ? isAll() : !askMessageId && ask.dedupKey === mark.fingerprint;
+    if (isPassing(ask)) return isIts ? Boolean(mark.isReport) || isAll() : !askMessageId && ask.dedupKey === mark.fingerprint;
     if (!askMessageId) return ask.dedupKey === mark.fingerprint;
     if (!isIts && (mark.thisMessageOnly || ask.kind === 'outbound_draft' || !ask.mergedMessageIds.has(askMessageId))) return false;
     const text = () => (isIts ? ask.bodyText : messages.find((message) => message.message_id === askMessageId)?.text ?? '').trim();

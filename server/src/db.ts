@@ -1607,11 +1607,13 @@ export class Store {
     said: string | null;
     /** Whether a plan closed it, which had read that nothing on it waits. */
     isRead: boolean;
+    /** Whether it was the card of what the agent asked in passing. */
+    isReport: boolean;
   }[] {
     const rows = this.db.prepare(
       `SELECT id, fingerprint, thread_id, status, ask_created_at, ask_message_id, resolved_at, resolution_note, snoozed_until, reopened_at, updated_at,
          CASE WHEN status = 'done' AND instr(metadata_json, '"closedByWords"') > 0 THEN json_extract(metadata_json, '$.closedByWords.said') END AS said,
-         status = 'done' AND instr(metadata_json, '"closedByReading"') > 0 AS is_read
+         status = 'done' AND instr(metadata_json, '"closedByReading"') > 0 AS is_read, instr(metadata_json, '"reportedAt"') > 0 AS is_report
        FROM cards WHERE status IN ('done', 'hidden', 'snoozed') AND ${threadId ? 'thread_id = ?' : "COALESCE(thread_id, '') != ''"}
          AND NOT (status = 'done' AND COALESCE(resolution_note, '') = 'settled_in_t3')
          AND (instr(metadata_json, '"t3RuntimeRequest"') = 0
@@ -1634,6 +1636,7 @@ export class Store {
       reopenedAt: text(r.reopened_at),
       said: text(r.said),
       isRead: Boolean(r.is_read),
+      isReport: Boolean(r.is_report),
     }));
   }
 
@@ -1671,18 +1674,14 @@ export class Store {
       if (ofThread) ofThread.push(mark);
       else marks.set(threadId, [mark]);
     };
-    for (const { id, threadId, status, fingerprint, askMessageId, closedAt, resolutionNote, reopenedAt, said, isRead } of closed) {
+    for (const { id, threadId, status, fingerprint, askMessageId, closedAt, resolutionNote, reopenedAt, said, isRead, isReport } of closed) {
       if (status === 'snoozed') continue;
       // The texts of all closed cards are long, and few are asked for.
       const shows = (text: string) => this.db.prepare('SELECT 1 FROM cards WHERE id = ? AND body = ?').get(id, text) !== undefined;
       const its = { cardId: id, fingerprint, askMessageId, ...(SAYS_NOTHING_OF_ASK.includes(resolutionNote ?? '') && !isRead ? {} : { shows }) };
-      // The card of a report leaves out on purpose what another card asks.
-      const hadAll = (items: readonly NeedsOperatorItem[]) => {
-        const card = this.getCardById(id);
-        return !card || card.metadata.reportedAt !== undefined || showedAll(card.items, items);
-      };
+      const hadAll = (items: readonly NeedsOperatorItem[]) => showedAll(this.getCardById(id)?.items ?? [], items);
       if (reopenedAt) note(threadId, { ...its, at: reopenedAt, open: true });
-      note(threadId, { ...its, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', hadAll, ...(said ? { said } : {}) });
+      note(threadId, { ...its, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', isReport, hadAll, ...(said ? { said } : {}) });
     }
     for (const card of [...this.listCards('open'), ...this.listCards('snoozed')]) {
       if (!card.threadId || !card.reopenedAt) continue;
