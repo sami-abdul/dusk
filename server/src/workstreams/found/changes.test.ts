@@ -362,6 +362,24 @@ describe('a group', () => {
     expect(['Shop', 'Gift cards'].map((name) => called(apart, name).groupId)).toEqual([id, group(apart, 'Fabrikam').id]);
   });
 
+  it('has what is found again of one whose name the person gave it when that one had left the list', async () => {
+    const [{ machines, board }, { id }] = [life, group(await list(), 'Northwind')];
+    const isTheirs = (project: string | null) => ['web', 'sw', 'sa'].includes(project ?? '');
+    news({
+      machines: machines.map((one) => ({ ...one, projects: one.projects.filter((project) => !isTheirs(project.id)), threads: one.threads.filter(({ projectId }) => !isTheirs(projectId)) })),
+      board: board.filter(({ title }) => !/^(Shop|Website)/.test(title)),
+    });
+    expect((await look()).groups.map(({ name }) => name)).not.toContain('Contoso');
+    await send('PATCH', `/groups/${id}`, { name: 'Contoso' });
+    news({ machines, board });
+    for (let i = 0; i < 2; i++) {
+      const after = await look();
+      expect(after.groups.filter(({ name }) => name === 'Contoso').map((one) => one.id)).toEqual([id]);
+      expect(['Billing', 'Shop'].map((name) => called(after, name).groupId)).toEqual([id, id]);
+      await restart();
+    }
+  });
+
   it('takes nothing in while it is hidden, whether the person picks it or types its name', async () => {
     const now = await list();
     const { id } = group(now, 'Contoso');
