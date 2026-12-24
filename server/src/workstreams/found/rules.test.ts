@@ -407,7 +407,8 @@ describe('two owners who call their things alike', () => {
         ['AU-1', 'Lamps: brighter ones'], ['AU-2', 'Lamps: a new switch'], ['AU-3', 'Doors: a new lock'], ['AU-4', 'Doors: paint them'], ['AU-5', 'Booking: by phone'], ['AU-6', 'Booking: in groups'],
       ])],
     });
-    expect(inside(given, 'Lamps', 'Personal')).toMatchObject({ threads: 1, tasks: [], places: ['boiler-shop/core'] });
+    // The group for the rest does not say whose they are, so the name does.
+    expect(inside(given, 'Boiler shop lamps')).toMatchObject({ threads: 1, tasks: [], places: ['boiler-shop/core'] });
     expect(inside(given, 'Lamps', 'Fabrikam')).toMatchObject({ threads: 0, tasks: ['AU-1', 'AU-2'], places: ['Autumn by start Lamps'] });
     expect(inside(given, 'Doors').tasks).toEqual(['AU-3', 'AU-4']);
     expect(inside(given, 'Booking').tasks).toEqual(['BOOK-1', 'AU-5', 'AU-6']);
