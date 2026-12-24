@@ -43,17 +43,6 @@ Where the main pointer is a finger and dictation is not set up, a reply SHALL ha
 - **WHEN** a person snoozes the card that is open
 - **THEN** the notice has no "Open card"
 
-### Requirement: A Thread Opens In T3 From A Phone
-On a phone or a tablet every way into T3 SHALL lead to T3's web address of the thread, because nothing there takes the links of T3's app for computers. T3's phone app opens that address where it is installed, and T3's page does elsewhere. Dusk SHALL stay open behind it. Where Dusk does not know the machine of a thread, it SHALL NOT offer the way. On a computer the choice in Settings SHALL stay as it is.
-
-#### Scenario: A card of this computer on a phone
-- **WHEN** a person on a phone presses "Open in T3" on a card of the computer Dusk runs on, and Settings opens its threads in T3's app
-- **THEN** the thread opens at its web address, in T3's phone app where there is one
-
-#### Scenario: The same card on a computer
-- **WHEN** a person with a mouse presses "Open in T3" on that card
-- **THEN** T3's app for computers opens, as before
-
 ### Requirement: Notices Where They Can Be Seen
 On a phone a notice SHALL stand at the top of the part of the page that is seen, also while an iPhone has pushed the page up for its keyboard.
 

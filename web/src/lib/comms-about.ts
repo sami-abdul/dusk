@@ -1,7 +1,6 @@
 import { commsDisplayName, type CommsAbout, type CommsOpenPoint } from '@dusk/shared';
 import { buildCommsChat, CHANNEL_ORDER, draftArrived, isClosedDraft, isComment, timeOf, type CommsPerson, type CommsThread } from './comms-people';
 import { plainLine } from './comms-words';
-import { threadLinkHere } from './t3-link';
 import type { CommsItem, CommsMessage } from './types';
 
 /**
@@ -103,8 +102,7 @@ export function safeAboutLink(raw: string | null | undefined): string | null {
   if (!raw) return null;
   try {
     const url = new URL(raw.trim());
-    if (url.protocol === 't3-thread:') return threadLinkHere(raw.trim());
-    return ['https:', 'http:', 'mailto:', 'tel:'].includes(url.protocol) ? url.toString() : null;
+    return ['https:', 'http:', 'mailto:', 'tel:', 't3-thread:'].includes(url.protocol) ? url.toString() : null;
   } catch {
     return null;
   }

@@ -276,6 +276,7 @@ export default function Lightbox({
           <div className="truncate text-[13px] text-[var(--ink)]" title={image.name}>
             {image.name}
           </div>
+          {many && <div className="text-[12px] tabular-nums text-[var(--ink-tertiary)] sm:hidden">{safeIndex + 1} of {images.length}</div>}
         </div>
         <span data-lightbox-meta className="hidden items-center gap-1.5 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)] sm:inline-flex">
           {natural ? (

@@ -12,8 +12,6 @@ Comms has layers for the back gesture since `comms-three-pane`: each open layer 
 
 **One entry in the history for each open thing.** The hook of Comms is used for all of them, with one list of what lies on what: the view, the card or conversation, what lies over it, setup, a window, a menu, a picture. Setup has one entry for each screen, so back does what its Back button does. From the first screen it leads to Settings when setup was opened there, and leaves the page when it opened by itself. Menus have an entry only with a finger. With a mouse nobody goes back to close a menu, and each entry costs the browser's forward button its place.
 
-**A way into T3 that a phone takes.** `t3-thread:` links open T3's app for computers. T3's phone app has a scheme of its own and takes the web addresses of threads, so nothing on a phone answers the old link. `safeT3Link` is the one place every way into T3 goes through, and it gives a phone the web address. A machine Dusk has no ID of has none, and the button goes. The other way was to ask in Settings, but the choice there is one for each computer, not for each phone.
-
 ## Risks
 
 - Chrome skips entries that a page added before anybody touched it. A card that an alert opened then leaves the app with the first back, as it does today.

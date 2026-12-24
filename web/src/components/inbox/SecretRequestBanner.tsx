@@ -28,13 +28,11 @@ import type {
   T3UserInputQuestion,
   T3UserInputRequest,
 } from '@/lib/pr11-types';
-import { threadLinkHere } from '@/lib/t3-link';
 import { cn } from '@/lib/utils';
 
 /**
  * Validates a T3 deep-link: accepts `https:`, `http:`, and `t3-thread:` URLs only.
- * Rejects `javascript:`, `data:`, and malformed URLs. On a phone a `t3-thread:` link becomes T3's
- * web address of the thread, or null where there is none, so no button leads nowhere.
+ * Rejects `javascript:`, `data:`, and malformed URLs.
  */
 export function safeT3Link(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -42,8 +40,13 @@ export function safeT3Link(raw: string | null | undefined): string | null {
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 't3-thread:') return threadLinkHere(trimmed);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
+    if (
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 't3-thread:'
+    ) {
+      return parsed.toString();
+    }
   } catch {
     // invalid URL
   }

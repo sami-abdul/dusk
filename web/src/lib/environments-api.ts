@@ -4,7 +4,6 @@ import {
   type EnvironmentView, type PairRequest, type RouteKind, type SetupMap,
 } from '@dusk/shared';
 import { ApiError, apiFetch } from './api';
-import { T3_WEB, webThread } from './t3-link';
 import type { ThreadMessageItem } from './types';
 
 // The records come from the shared contracts, so the server and the browser cannot drift apart.
@@ -20,9 +19,15 @@ export function saidByServer(err: unknown): string {
   return err instanceof ApiError && err.isServerJsonError ? err.message : `${BRAND.name} did not answer. Try again.`;
 }
 
-/** Where the threads of a machine open, as chosen in Settings. */
-export const openThread = (link: string, source: unknown): string =>
-  ((source as Partial<Source>).linkOut === 'web' && webThread(link)) || link;
+const T3_WEB = 'https://app.t3.codes';
+
+export function openThread(link: string, source: unknown) {
+  if ((source as Partial<Source>).linkOut !== 'web') return link;
+  const parts = /^t3-thread:\/\/v2\/([^/]+)\/(.+)$/.exec(link);
+  if (!parts) return link;
+  const encode = (id: string) => encodeURIComponent(id).replaceAll('.', '%2E');
+  return T3_WEB + '/threads/' + encode(parts[1]) + '/' + encode(parts[2]);
+}
 
 /** T3's own page on the web for the plans of a machine, where a person signs in to one. */
 export const plansPage = (environmentId: string) => `${T3_WEB}/settings/providers?environmentId=${encodeURIComponent(environmentId)}`;
