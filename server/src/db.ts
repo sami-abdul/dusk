@@ -1291,8 +1291,9 @@ export class Store {
       if (ofThread) ofThread.push(mark);
       else marks.set(threadId, [mark]);
     };
-    for (const { threadId, status, fingerprint, askMessageId, closedAt } of closed) {
-      if (status !== 'snoozed') note(threadId, { fingerprint, askMessageId, at: closedAt, open: false });
+    for (const { threadId, status, fingerprint, askMessageId, closedAt, resolutionNote } of closed) {
+      if (status === 'snoozed') continue;
+      note(threadId, { fingerprint, askMessageId, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed' });
     }
     for (const card of [...this.listCards('open'), ...this.listCards('snoozed')]) {
       if (!card.threadId || !card.reopenedAt) continue;

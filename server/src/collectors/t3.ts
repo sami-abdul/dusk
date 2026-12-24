@@ -4167,6 +4167,8 @@ export interface CardMark {
   draftId?: string | null;
   at: string;
   open: boolean;
+  /** It closed with its pull request, at the time a sync saw that. The agent can have asked the same again before. */
+  thisMessageOnly?: boolean;
 }
 
 /** How the messages of a thread are read, beside what they say. */
@@ -5353,7 +5355,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         ask.dedupKey === mark.fingerprint &&
         (!mark.askMessageId ||
           ask.messageId === mark.askMessageId ||
-          (ask.kind !== 'outbound_draft' && ask.mergedMessageIds.has(mark.askMessageId)));
+          (!mark.thisMessageOnly && ask.kind !== 'outbound_draft' && ask.mergedMessageIds.has(mark.askMessageId)));
       if (!mark.open) {
         for (const ask of [...leftOpen, ...openAsks].filter(isMarked)) resolveAsk(ask, mark.at);
         if (openAsks.length === 0) resetCycleAsks();
