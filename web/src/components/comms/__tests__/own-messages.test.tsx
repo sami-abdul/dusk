@@ -80,6 +80,7 @@ describe('the person\'s own messages', () => {
     expect(names).toEqual([['theirs', 'Dana Reyes']]);
     expect(markup).toContain('>Teammate<');
     expect(drawn([chat({ id: 'note', contact: 'Northwind', channel: 'Missive', lines: [[30, 'Missive', 'They asked for the plan.']] })], 'note').names).toEqual([]);
+    expect(drawn([chat({ id: 'group', contact: 'Market crew (group)', lines: [[30, 'Dana Reyes', 'Who brings the tables?'], [20, 'Group member', 'I can.'], [10, 'Group member 0001', 'Me too.']] })], 'group').names).toEqual([['theirs', 'Dana Reyes']]);
   });
 });
 

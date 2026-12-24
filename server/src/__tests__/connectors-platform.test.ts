@@ -826,8 +826,9 @@ describe('Phase 4 — Deduplicated Expired-Token Recovery Alerts & Auto-Clear', 
     expect(openRows).toHaveLength(1);
     expect(upsertedFingerprints.every((fp) => fp === 'connector_auth_recovery:outlook-zoho')).toBe(true);
 
-    // Re-authenticate Outlook -> alert card MUST auto-clear cleanly
+    // Re-authenticate Outlook -> alert card MUST auto-clear cleanly. Nothing says that it is the same account as before.
     probeStatus = 200;
+    store.upsertConnector({ id: 'outlook-zoho', tier: 'tier_b', status: 'reconnect_required', metadata: { me: { name: 'Dana Reyes', address: null } } });
     const s2 = oauth.startAuthorization({
       connectorId: 'outlook-zoho',
       redirectUri: 'http://127.0.0.1:8470/api/connectors/outlook-zoho/oauth/callback',
@@ -837,7 +838,8 @@ describe('Phase 4 — Deduplicated Expired-Token Recovery Alerts & Auto-Clear', 
     expect(healthMonitor.listRecoveryAlertCards()).toEqual([]);
     expect(store.listOpenAlerts()).toEqual([]);
     expect(resolvedFingerprints).toContain('connector_auth_recovery:outlook-zoho');
-    expect(store.getConnector('outlook-zoho')?.status).toBe('connected');
+    expect(store.getConnector('outlook-zoho')).toMatchObject({ status: 'connected', metadata: {} });
+    expect(store.getConnector('outlook-zoho')!.metadata).toEqual({});
 
     const probeAfter = await healthMonitor.probeConnector('outlook-zoho');
     expect(probeAfter.ok).toBe(true);

@@ -691,6 +691,7 @@ export class OAuthPkceManager {
       connectedAt: obtainedAt,
       lastProbeError: null,
       authMode: tokenRecord.authMode,
+      metadata: {},
       updatedAt: obtainedAt,
     });
 

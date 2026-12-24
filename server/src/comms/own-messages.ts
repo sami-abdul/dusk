@@ -37,6 +37,7 @@ const RELAYED_RE = /\svia\s/i;
  */
 export function markOwnMessages<M extends CommsMessage>(messages: readonly M[], who: Who, channel = '', toolKnows = false): M[] {
   const said = who.me?.said ?? {};
+  const inSettings = who.operatorEmail?.trim().toLowerCase();
   const group = normalizeChannelGroup(channel);
   const fullNames = (names: readonly string[]) => names.map((name) => commsFullName(name)).filter((name) => name !== null);
   const signedIn = fullNames(who.me?.names ?? []);
@@ -48,10 +49,10 @@ export function markOwnMessages<M extends CommsMessage>(messages: readonly M[], 
   const judge = ({ sender, address: from, external, automatedEvidence }: M): 'said' | 'address' | 'account' | 'fits' | null => {
     const key = nameKey(sender);
     if (Object.hasOwn(said, key)) return said[key].mine ? 'said' : null;
-    const address = from ?? emailAddressIn(sender);
-    if (address && who.me?.addresses.includes(address.toLowerCase())) return 'address';
+    const address = (from ?? emailAddressIn(sender))?.toLowerCase();
+    if (address && (address === inSettings || who.me?.addresses.includes(address))) return 'address';
     // The settings promise that their address decides about mail. An older row of a shared inbox did not keep it.
-    if (who.operatorEmail?.trim() && (address || external)) return null;
+    if (inSettings && (address || external)) return null;
     if (toolKnows || automatedEvidence || (address && isRelayAddress(address)) || RELAYED_RE.test(sender)) return null;
     const name = nameOf(sender);
     if (signedIn.includes(name)) return 'account';

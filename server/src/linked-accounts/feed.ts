@@ -251,7 +251,7 @@ export async function collectLinkedAccounts(
       if (item.comms) {
         const team = config.workspaces.find(ws => ws.id === workspace)?.teamMemberNames;
         const who = { ...config, operatorNames: config.operatorNames ?? [] };
-        const row = withOwnMessages({ ...item.comms, workspace }, who);
+        const [row] = withOwnMessages([{ ...item.comms, workspace }], who);
         if (classifyStoredCommsItem(row, namesOf(who), team).state !== 'needs_reply') continue;
         seen.add(card.fingerprint);
         comms.push(row);

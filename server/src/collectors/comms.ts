@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { mailSender } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
@@ -1505,7 +1506,8 @@ export function normalizeEmailSubject(subject: string): string {
   return out.replace(/\s+/g, ' ').trim().slice(0, 140);
 }
 
-const senderIdentity = keeping((sender) => {
+/** Whom the key of a mail names for its writer, or for the one it went to. */
+export const senderIdentity = keeping((sender) => {
   const name = cutText(sender, MAX_NAME);
   const email = name.match(EMAIL_ADDRESS_RE)?.[0];
   if (email) return email.toLowerCase();
@@ -1553,6 +1555,17 @@ export function conversationKeyForVaultFile(
     return `email:${account}`;
   }
   return dedupeKeyForVaultFilename(filename);
+}
+
+/**
+ * What is looked at together to tell which messages the person wrote, because two in it could be them: one
+ * conversation, or the mails with one subject in one mailbox. A mail without a subject says no more than whose it is.
+ */
+export function judgedWith({ id, channel, sourceFile, conversationKey }: Pick<CommsItem, 'id' | 'channel' | 'sourceFile' | 'conversationKey'>): string {
+  if (channel !== 'Email' || !sourceFile || !conversationKey) return id;
+  const other = mailSender(conversationKey);
+  const thread = other === null ? conversationKey : conversationKey.slice(0, -other.length - 1);
+  return thread.endsWith(':from') ? conversationKey : thread;
 }
 
 /**
@@ -2532,13 +2545,27 @@ export function classifyStoredCommsItem(
 }
 
 /**
- * A stored conversation with the messages marked that the person wrote, by what is known of them now, and judged
- * again when that changed a mark. The same object when it changed none.
+ * Stored conversations with the messages marked that the person wrote, by what is known of them now, and judged again
+ * where that changed a mark. The same object where it changed none.
  */
-export function withOwnMessages(item: CommsItem, config: Who & Pick<RuntimeConfig, 'workspaces'>): CommsItem {
+export function withOwnMessages(items: readonly CommsItem[], config: Who & Pick<RuntimeConfig, 'workspaces'>): CommsItem[] {
+  const marked = new Map<CommsItem, StoredMessage[]>();
+  for (const together of Map.groupBy(items, judgedWith).values()) {
+    const [{ channel, linkedReply, conversationKey }] = together;
+    const toolKnows = Boolean(linkedReply) || isWhatsAppMacConversation(conversationKey);
+    const before: StoredMessage[] = together.flatMap((item) => item.messages ?? []);
+    // The row of a mail does not say that a machine wrote it.
+    const judged = channel !== 'Email' || toolKnows ? before
+      : before.map((message) => ({ ...message, automatedEvidence: isAutomatedEmailBody(message.text, message.sender) }));
+    const after = markOwnMessages(judged, config, channel, toolKnows)
+      .map((message, index) => ({ ...message, automatedEvidence: before[index].automatedEvidence }));
+    for (const item of together) marked.set(item, after.splice(0, item.messages?.length));
+  }
+  return items.map((item) => judgedAgain(item, marked.get(item)!, config));
+}
+
+function judgedAgain(item: CommsItem, messages: StoredMessage[], config: Who & Pick<RuntimeConfig, 'workspaces'>): CommsItem {
   const before: StoredMessage[] = item.messages ?? [];
-  const toolKnows = Boolean(item.linkedReply) || isWhatsAppMacConversation(item.conversationKey);
-  const messages = markOwnMessages(before, config, item.channel, toolKnows);
   if (messages.every((message, index) => message.isOperator === before[index].isOperator && message.byName === before[index].byName)) return item;
   const inbound = messages.findLast((message) => !message.isOperator && message.external !== false) ?? messages.findLast((message) => !message.isOperator);
   const marked: CommsItem = {
@@ -2835,22 +2862,18 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
     candidates.sort(newestFirst);
 
     // The key of a mail that the person sent names whom it went to, so who wrote is found out before there are keys.
-    // Mails with one subject in one mailbox are one conversation here: there, two people could be the person.
-    const mailsBySubject = new Map<string, ParsedMessageBlock[]>();
-    for (const entry of candidates) {
+    const mails = candidates.flatMap((entry) => {
       const mail = entry.channel === 'Email' ? load(entry) : null;
-      if (!mail) continue;
-      const subject = conversationKeyForVaultFile(entry.f, 'Email', { ...mail.parsed, lastSender: '', isOperatorLast: false }, mail.fm.account);
-      const same = mailsBySubject.get(subject);
-      if (same) same.push(mail.parsed);
-      else mailsBySubject.set(subject, [mail.parsed]);
-    }
-    for (const mails of mailsBySubject.values()) {
-      const marked = markOwnMessages(mails.map(({ messages }) => messages[0]), config, 'Email');
-      mails.forEach((mail, index) => {
-        mail.messages = [marked[index]];
-        mail.isOperatorLast = marked[index].isOperator;
-      });
+      if (!mail) return [];
+      const conversationKey = conversationKeyForVaultFile(entry.f, 'Email', mail.parsed, mail.fm.account);
+      return [{ parsed: mail.parsed, together: judgedWith({ id: entry.f, channel: 'Email', sourceFile: entry.f, conversationKey }) }];
+    });
+    for (const together of Map.groupBy(mails, (mail) => mail.together).values()) {
+      const marked = markOwnMessages(together.map(({ parsed }) => ({ ...parsed.messages[0], automatedEvidence: parsed.bodyLooksAutomated })), config, 'Email');
+      for (const [index, { parsed }] of together.entries()) {
+        parsed.messages = [{ ...marked[index], automatedEvidence: parsed.messages[0].automatedEvidence }];
+        parsed.isOperatorLast = marked[index].isOperator;
+      }
     }
 
     // Group every candidate by conversation. Because candidates are already newest first, each

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
+import { mailSender } from '@dusk/shared/comms-people';
 import { LIST_CUT } from '@dusk/shared/long-text';
 import { isWhatsAppMacConversation, withoutWhatsAppMediaNote } from '@dusk/shared/whatsapp';
 import {
@@ -10,6 +11,8 @@ import {
   deriveStoredConversationKey,
   extractSnapshotClock,
   extractVaultFileDate,
+  judgedWith,
+  senderIdentity,
 } from './collectors/comms.js';
 import { shownEntry } from './activity.js';
 import {
@@ -89,17 +92,23 @@ function isOlderCopy(item: CommsItem, stored: CommsItem): boolean {
 }
 
 /**
- * How a copy compares with the stored row when they do not agree on who wrote a message. That became known better, so
- * their keys and times say nothing, and only a message that came since counts. Null when they agree.
+ * How a copy compares with the stored row when it became known better since who wrote a message. Their keys and times
+ * say nothing then, and only a message that came since counts. Null when both agree on who wrote.
  */
 function comparedByMessages(item: CommsItem, stored: CommsItem): { changed: boolean; older: boolean } | null {
-  const before = new Map((stored.messages ?? []).map((message) => [message.id, message]));
   const now = item.messages ?? [];
-  if (!now.some(({ id, isOperator }) => before.has(id) && before.get(id)!.isOperator !== isOperator)) return null;
-  const newer = now.slice(now.findLastIndex(({ id }) => before.has(id)) + 1);
+  const here = new Set(now.map(({ id }) => id));
+  // A mail that was taken for the person's own stood with the one it went to. It is in a row of its writer's now.
+  const other = stored.channel === 'Email' && stored.sourceFile ? mailSender(stored.conversationKey ?? '') : null;
+  const before = (stored.messages ?? []).filter(({ id, isOperator, sender }) =>
+    here.has(id) || isOperator || other === null || senderIdentity(sender) === other);
+  const marks = new Map(before.map(({ id, isOperator }) => [id, isOperator]));
+  const agree = before.length === (stored.messages ?? []).length && now.every(({ id, isOperator }) => (marks.get(id) ?? isOperator) === isOperator);
+  if (agree || now.length === 0) return null;
+  const newer = now.slice(now.findLastIndex(({ id }) => marks.has(id)) + 1);
   return {
     changed: newer.some(({ isOperator }) => !isOperator),
-    older: newer.length === 0 && now.at(-1)!.id !== stored.messages!.at(-1)!.id,
+    older: newer.length === 0 && now.at(-1)!.id !== before.at(-1)!.id,
   };
 }
 
@@ -3789,29 +3798,34 @@ export class Store {
   }
 
   /**
-   * Goes through every stored conversation after it became known better who the person is. `repaired` returns the
-   * same object for one that stays as it is. What was put away or settled stays so.
+   * Goes through every stored conversation after it became known better who the person is. `repaired` gets those that
+   * are looked at together, and returns the same object for one that stays as it is.
    */
-  repairOwnMessages(repaired: (item: CommsItem) => CommsItem): void {
-    const rows = this.db.prepare(`SELECT id FROM comms_items WHERE direction <> 'outbound_draft' AND messages_json LIKE '%"isOperator":%'`).all();
-    const write = this.db.prepare(`UPDATE comms_items SET messages_json = ?, direction = ?, state = ?, wait_reason = ?,
-      source_message_id = ?, last_inbound_at = ?, key_at = ?, event_key = ? WHERE id = ?`);
-    for (const id of idsOf(rows)) {
-      const before = this.getCommsById(id)!;
-      const item = repaired(before);
-      if (item === before) continue;
-      const settled = before.state === 'archived' || before.state === 'approved' || before.waitReason === 'resolved_by_reconciler';
-      const { direction, state, waitReason } = settled ? before : item;
-      // Without this the next read would take it for a new message, and bring back what was put away.
-      const key = commsEventKey(item);
-      const suppression = suppressionKey(before);
-      if (this.getMeta(suppression) === commsEventKey(before)) this.setMeta(suppression, key);
-      write.run(JSON.stringify(item.messages), direction, state, waitReason ?? null, item.sourceMessageId ?? null, item.lastInboundAt ?? null,
-        item.keyAt ?? null, key, id);
-      if (!item.linkedReply || state === before.state) continue;
-      if (state !== 'needs_reply') this.closeLinkedCommsCard(id);
-      else if (this.getCardByFingerprint(id)?.resolutionNote === 'comms_closed') this.updateCardStatus(this.getCardByFingerprint(id)!.id, 'open');
+  repairOwnMessages(repaired: (items: CommsItem[]) => CommsItem[]): void {
+    const rows = this.db.prepare(`SELECT id, channel, source_file AS sourceFile, conversation_key AS conversationKey FROM comms_items
+      WHERE direction <> 'outbound_draft' AND messages_json LIKE '%"isOperator":%'`).all() as unknown as Parameters<typeof judgedWith>[0][];
+    for (const together of Map.groupBy(rows, judgedWith).values()) {
+      const stored = together.map(({ id }) => this.getCommsById(id)!);
+      for (const [index, item] of repaired(stored).entries()) if (item !== stored[index]) this.storeMarks(item, stored[index]);
     }
+  }
+
+  /** Stores a conversation whose messages were marked again. What was put away or settled stays so. */
+  private storeMarks(item: CommsItem, before: CommsItem): void {
+    const settled = before.state === 'archived' || before.state === 'approved' || before.waitReason === 'resolved_by_reconciler';
+    const { direction, state, waitReason } = settled ? before : item;
+    // Without this the next read would take it for a new message, and bring back what was put away.
+    const key = commsEventKey(item);
+    const suppression = suppressionKey(before);
+    if (this.getMeta(suppression) === commsEventKey(before)) this.setMeta(suppression, key);
+    this.db.prepare(`UPDATE comms_items SET messages_json = ?, direction = ?, state = ?, wait_reason = ?,
+      source_message_id = ?, last_inbound_at = ?, key_at = ?, event_key = ? WHERE id = ?`)
+      .run(JSON.stringify(item.messages), direction, state, waitReason ?? null, item.sourceMessageId ?? null, item.lastInboundAt ?? null,
+        item.keyAt ?? null, key, item.id);
+    if (!item.linkedReply || state === before.state) return;
+    const card = this.getCardByFingerprint(item.id);
+    if (state !== 'needs_reply') this.closeLinkedCommsCard(item.id);
+    else if (card?.resolutionNote === 'comms_closed') this.updateCardStatus(card.id, 'open');
   }
 
   /**

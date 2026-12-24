@@ -55,7 +55,7 @@ export class WhoIsMe {
     const known = JSON.stringify([RULES, operatorNames, operatorEmail, me]);
     if (this.store.getMeta(MARKED) === known) return;
     this.store.transaction(() => {
-      this.store.repairOwnMessages((item) => withOwnMessages(item, this.config));
+      this.store.repairOwnMessages((items) => withOwnMessages(items, this.config));
       this.store.setMeta(MARKED, known);
     });
   }

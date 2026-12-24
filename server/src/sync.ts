@@ -2198,9 +2198,9 @@ export class SyncEngine {
     const refreshedEvalByThread = await this.reconcileT3AnsweredAndDrafts(t3Res, initialDispatchIds);
     // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded hourly snapshots & drafts
     // WhatsApp was read before the waits above: keep only chats the user still allows now.
-    const allowedWhatsappComms = (this.whatsapp?.keepChosen(whatsappComms) ?? []).map((item) => withOwnMessages(item, this.config));
+    const allowedWhatsappComms = withOwnMessages(this.whatsapp?.keepChosen(whatsappComms) ?? [], this.config);
     // "This is me" can have been pressed since the files were read, and counts for them too.
-    const vaultNow = this.config.me === readFor ? vaultComms : vaultComms.map((item) => withOwnMessages(item, this.config));
+    const vaultNow = this.config.me === readFor ? vaultComms : withOwnMessages(vaultComms, this.config);
     for (const c of [...vaultNow, ...allowedWhatsappComms, ...t3Res.draftComms]) {
       this.store.upsertCommsItem(c);
     }

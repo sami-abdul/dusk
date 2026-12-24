@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { collectVaultComms, withOwnMessages } from '../collectors/comms.js';
+import { collectVaultComms, withOwnMessages as withOwnMessagesIn } from '../collectors/comms.js';
 import { signedInAs, WhoIsMe } from '../comms/me.js';
 import { markOwnMessages, type Me, type Who } from '../comms/own-messages.js';
 import { apiKeyVerdict, mailboxOwner } from '../connectors/api-keys.js';
@@ -35,6 +35,8 @@ function conversation(messages: CommsMessage[], patch: Partial<CommsItem> = {}):
     threadId: null, threadLink: null, sourceMessageId: last.id, lastInboundAt: last.sentAt, lastActivityAt: last.sentAt, createdAt: at(0), updatedAt: last.sentAt!, ...patch,
   };
 }
+
+const withOwnMessages = (item: CommsItem, who: Parameters<typeof withOwnMessagesIn>[1]) => withOwnMessagesIn([item], who)[0];
 
 describe('whose message it is', () => {
   it('takes a longer name for the person when it begins with their full name', () => {
@@ -87,6 +89,9 @@ describe('whose message it is', () => {
     // One that was stored before the address was kept with it.
     expect(theirs([mail()], settings, 'Missive')).toEqual([]);
     expect(theirs([mail('robin@agency.example')], known(), 'Missive')).toEqual(['Robin Hale Moreno']);
+
+    // A row from before Dusk knew who wrote it.
+    expect(theirs([mail('Robin@Studio.example'), say('Desk <robin@studio.example>')], settings, 'Missive')).toEqual(['Robin Hale Moreno', 'Desk <robin@studio.example>']);
 
     const signedIn = known({ operatorNames: ['me', 'you'], me: { ...nobody, addresses: ['robin@agency.example'], names: ['Robin Hale'] } });
     expect(theirs([say('R. H. <Robin@Agency.example>'), say('Dana Reyes <dana@northwind.example>')], signedIn, 'Email')).toEqual(['R. H. <Robin@Agency.example>']);
@@ -177,6 +182,21 @@ describe('what is stored', () => {
     new WhoIsMe(store, config(), () => []).refresh();
     store.upsertCommsItem(withOwnMessages(item, config()));
     expect(store.getCommsById(item.id)).toMatchObject({ state: 'waiting' });
+  });
+
+  it('leaves both where they are when two who could be the person wrote about the same, each in a row of their own', () => {
+    const store = new Store(':memory:');
+    const from = (sender: string, subject: string, text = 'Can you bring a cake?') => {
+      const conversationKey = `email:ops@studio.example:${subject}:${sender.match(/<(.*)>/)![1]}`;
+      const row = conversation([say(sender, text)], { channel: 'Email', conversationKey, subject: `${subject} · 2026-12-01` });
+      store.upsertCommsItem(row);
+      return row.id;
+    };
+    const [moreno, lopez] = ['Robin Hale Moreno <robin@agency.example>', 'Robin Hale Lopez <lopez@northwind.example>'];
+    const rows = [from(moreno, 're: party: cake'), from(lopez, 're: party: cake'), from(moreno, 'plan'), from(moreno, 'from'), from(lopez, 'from'),
+      from(moreno, 'digest', 'This is an automated message.')];
+    new WhoIsMe(store, config(), () => []).refresh();
+    expect(rows.map((id) => store.getCommsById(id)!.messages![0].isOperator)).toEqual([false, false, true, true, true, false]);
   });
 
   describe('and the next read that knows better who wrote', () => {
@@ -305,6 +325,56 @@ describe('what is stored', () => {
         ['party:lopez@northwind.example', 'Robin Hale Lopez', 'needs_reply', [false]],
         ['party:robin@agency.example', 'Robin Hale Moreno', 'needs_reply', [false]],
       ]);
+
+      // Mails without a subject have nothing to do with each other, and what a machine sends in their name is not theirs.
+      note2('1300', 'Robin Hale <robin@studio.example>', 'Lee Park <lee@studio.example>', '', 'Can you call me?');
+      note2('1400', moreno, dana, '', 'Can you send the numbers?');
+      note2('1500', moreno, dana, 'Digest', 'This is an automated message. Can you confirm it?');
+      const others = collectVaultComms({ ...config(), vaultDir: dir }).items.filter(({ conversationKey }) => /:(?:from|digest):/.test(conversationKey!));
+      expect(others.map(({ conversationKey, messages: read }) => [conversationKey!.split(':').slice(2).join(':'), read![0].isOperator]).sort()).toEqual([
+        ['digest:robin@agency.example', false], ['from:dana@northwind.example', true], ['from:lee@studio.example', true],
+      ]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('gives a mail back to its writer when the person says that it is not theirs', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'own-messages-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'meetings'));
+      const mail2 = (clock: string, from: string, to: string, body: string) => fs.writeFileSync(path.join(dir, 'meetings', `2026-12-02-studio-inbox-${clock}.md`),
+        `---\nsource: zoho-mail\naccount: ops@studio.example\ntitle: Team Inbox\n---\n- Sender: ${from}\n- To: ${to}\n- Subject: Logo\n- Received: 2026-12-02T${clock.slice(0, 2)}:00:00Z\n\n${body}\n`);
+      const dana = 'Dana Reyes <dana@northwind.example>';
+      mail2('0900', dana, 'ops@studio.example', 'Can you send the logo?');
+      mail2('1000', 'Robin Hale Moreno <robin@agency.example>', dana, 'Sent it. Can you check the colours?');
+      const store = new Store(':memory:');
+      const who = config({ vaultDir: dir });
+      const me = new WhoIsMe(store, who, () => []);
+      /** What a sync does with the files: whose conversation it is, its state, and which of its mails are the person's own. */
+      const sync = () => {
+        me.refresh();
+        const { items, supersededFiles } = collectVaultComms(who);
+        for (const item of items) store.upsertCommsItem(item);
+        store.pruneSupersededVaultSnapshots(items, supersededFiles);
+        return store.listComms().map(({ contact, state, messages }) => [contact, state, messages!.map(({ isOperator }) => isOperator)]).sort();
+      };
+      const joined = (state: string) => [['Dana Reyes', state, [false, true]]];
+      const apart = (state: string) => [['Dana Reyes', state, [false]], ['Robin Hale Moreno', 'needs_reply', [false]]];
+      expect(sync()).toEqual(joined('waiting'));
+      me.say('Robin Hale Moreno', false);
+      for (let i = 0; i < 2; i++) expect(sync()).toEqual(apart('needs_reply'));
+      me.say('Robin Hale Moreno', null);
+      for (let i = 0; i < 2; i++) expect(sync()).toEqual(joined('waiting'));
+
+      // What was put away stays so both times, also when Dana wrote once more after it.
+      mail2('1100', dana, 'ops@studio.example', 'And the poster, can you send it?');
+      expect(sync()).toEqual([['Dana Reyes', 'needs_reply', [false, true, false]]]);
+      store.updateCommsState(store.listComms()[0].id, 'archived');
+      me.say('Robin Hale Moreno', false);
+      expect(sync()).toEqual([['Dana Reyes', 'archived', [false, false]], ['Robin Hale Moreno', 'needs_reply', [false]]]);
+      me.say('Robin Hale Moreno', null);
+      expect(sync()).toEqual([['Dana Reyes', 'archived', [false, true, false]]]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -397,7 +467,8 @@ describe('"This is me" on a name', () => {
   });
 
   it('refuses a name that is none, and one that can be many people', async () => {
-    const wrong = [{}, { name: ' ', mine: true }, { name: 'Rob', mine: 'yes' }, { name: 'x'.repeat(301), mine: true }, { name: 'Teammate', mine: true }, { name: '"missive"', mine: true }];
+    const wrong = [{}, { name: ' ', mine: true }, { name: 'Rob', mine: 'yes' }, { name: 'x'.repeat(301), mine: true }, { name: 'Teammate', mine: true }, { name: '"missive"', mine: true },
+      { name: 'Group member', mine: true }, { name: 'Group member 0001', mine: true }];
     for (const payload of wrong) expect((await put(payload)).status).toBe(400);
   });
 
