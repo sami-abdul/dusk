@@ -38,11 +38,12 @@ On the plan step of setup, a person SHALL be able to read each plan whole and pi
 #### Scenario: The last plan on a phone
 - **WHEN** the person presses the last of four plans on a phone 360 pixels wide and 740 pixels high
 - **THEN** all of that plan stands above the sentence, with its own button
+- **AND** opening its lists of models and efforts keeps all of it there
 
 #### Scenario: A small phone
 - **WHEN** setup asks for the plan on a phone 320 pixels wide and 568 pixels high
 - **THEN** the first plan is on screen at once, and the sentence with its button comes after the last one
 
 #### Scenario: A phone held sideways
-- **WHEN** setup asks for the plan in a window 844 pixels wide and 390 pixels high
-- **THEN** the person can scroll to every plan and read all of it, and then to the sentence with its button
+- **WHEN** setup asks for the plan in a browser on a phone held sideways, with 800 by 290 pixels for the page
+- **THEN** the person can scroll to every plan and read all of it, and then to the sentence with its button, both on screen at once

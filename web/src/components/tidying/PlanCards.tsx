@@ -5,6 +5,9 @@ import { ProviderLogo } from '../ProviderLogo';
 import { cardPick, fitPick, heldOrder, pickModelText, planOnScreen, planRoom, recommendedPlan, roomAgain, waitingText, withRoomOf } from './plans';
 import './plan-cards.css';
 
+/** Brings the card that this button is in into view, all of it. */
+const showWhole = (button: HTMLElement | undefined) => button?.parentElement?.scrollIntoView?.({ block: 'nearest' });
+
 /**
  * One large card per plan that can run tidying, for setup and for Settings: its logo, its name, the
  * model that would run, and how much is left in words and as a bar. No card is picked unless `pick`
@@ -53,13 +56,17 @@ export function PlanCards({
     onPick(cardPick(plan, plans.inUse));
   };
 
-  // A card grows by its note and its buttons as it is picked. One at the lower edge comes into view
-  // whole, so what the note says about a plan that cannot run is read before the button is pressed.
+  // A card grows by its note and its buttons as it is picked, and by its lists as they open. One at the
+  // lower edge comes into view whole, so what the note says about a plan that cannot run is read before
+  // the button is pressed, and the lists do not open out of sight.
   useEffect(() => {
     if (!picked || chosen.current !== picked) return;
     chosen.current = null;
-    cards.current.get(picked)?.parentElement?.scrollIntoView?.({ block: 'nearest' });
+    showWhole(cards.current.get(picked));
   }, [picked]);
+  useEffect(() => {
+    if (changing) showWhole(cards.current.get(changing));
+  }, [changing]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0;
