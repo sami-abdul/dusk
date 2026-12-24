@@ -56,7 +56,7 @@ export class ItselfHand implements Hand {
     }
     if (what === 'remember') {
       if (!standsIn(text, words)) return [{ text: 'Not remembered', name: nameOf(text), refused: 'It is not what you wrote.' }];
-      const id = `said-${crypto.randomUUID()}`;
+      const id = crypto.randomUUID();
       remembered.add({ id, text });
       note('maintenance_remember', `You asked to remember: ${nameOf(text)}`, null);
       return [{ text: 'Remembered', name: nameOf(text), to: WHERE, undo: { forget: id } satisfies Undo, made: { kind: 'sentence', id, name: nameOf(text) } }];
