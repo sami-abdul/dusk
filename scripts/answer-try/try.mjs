@@ -6,9 +6,10 @@
  *   node scripts/answer-try/try.mjs --plan <plan> --with <model>[:<effort>] [--with ...] [case ...]
  *
  * <plan> is the ID that T3 gives it, such as `claudeAgent`, from the settings of the T3 in `--t3 <folder>` or
- * ~/.t3/userdata. Without a case it runs all of them. `--at-once <n>` says how many at a time, 2 if not given, and
- * `--times <n>` asks each one again. `--words` only shows the questions. The results go to `--out <folder>`, or to
- * a new folder for temporary files. All names and texts are made up.
+ * ~/.t3/userdata. Without a case it runs all of them, and a part of a name stands for all that have it: `after-` for what a
+ * person writes once they have answered. `--at-once <n>` says how many at a time, 2 if not given, and `--times <n>` asks each
+ * one again. `--words` only shows the questions. The results go to `--out <folder>`, or to a new folder for temporary files.
+ * All names and texts are made up.
  */
 import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -31,8 +32,9 @@ const { tsImport } = await import(pathToFileURL(createRequire(new URL('../../ser
 const server = (file) => tsImport(new URL(`../../server/src/${file}`, import.meta.url).href, import.meta.url);
 const { answerPrompt, answerQuestion, answerSchema, answerValidator, checked, itemsOf } = await server('answers/question.ts');
 
-const names = positionals.length ? positionals : Object.keys(CASES);
-const unknown = names.filter((name) => !CASES[name]);
+const named = (part) => (CASES[part] ? [part] : Object.keys(CASES).filter((name) => name.includes(part)));
+const unknown = positionals.filter((part) => !named(part).length);
+const names = positionals.length ? [...new Set(positionals.flatMap(named))] : Object.keys(CASES);
 if (unknown.length || (!asked.words && (!asked.plan || !asked.with.length))) {
   console.error(`${unknown.length ? `No such case: ${unknown.join(', ')}\n` : ''}Usage: node scripts/answer-try/try.mjs --plan <plan> --with <model>[:<effort>] [case ...]\n\nCases:\n${
     Object.entries(CASES).map(([name, { words }]) => `  ${name.padEnd(28)} ${words.replaceAll('\n', ' / ').slice(0, 90)}`).join('\n')}`);
@@ -40,10 +42,11 @@ if (unknown.length || (!asked.words && (!asked.plan || !asked.with.length))) {
 }
 
 /** The question of a case, as the app puts it. */
-function questionOf({ ask, before = [], words, later = [] }) {
+function questionOf({ ask, before = [], settled = {}, words, later = [] }) {
   const { asked: body, items } = ASKS[ask];
   const onCard = items.map((one, at) => ({ itemNumber: at + 1, ask: one.ask, context: one.context, defaultAction: one.default ?? '', hasDefault: one.default !== null }));
-  return answerQuestion(itemsOf({ items: onCard, summary: body, recommendedDefault: null }), body, before, words, later);
+  const settledBy = (number) => (typeof settled === 'string' ? settled : settled[number] ?? null);
+  return answerQuestion(itemsOf({ items: onCard, summary: body, recommendedDefault: null }).map((one) => ({ ...one, settledBy: settledBy(one.number) })), body, before, words, later);
 }
 
 if (asked.words) {
@@ -72,11 +75,11 @@ async function startTime() {
 function judge({ want, asks }, question, reading) {
   const said = checked(question, reading);
   const wrong = [];
-  for (const { number } of question.items) {
-    const [is, wanted] = [said.get(number).settled, want[number] ?? 'open'];
-    if (wanted === 'any' || (wanted === 'open' ? is !== 'yes' : is === wanted)) continue;
+  for (const { number, settledBy } of question.items) {
+    const [is, wanted] = [said.get(number).settled, want[number] ?? (settledBy === null ? 'open' : 'as it was')];
+    if (wanted === 'any' || (wanted === 'open' ? is !== 'yes' : wanted === 'as it was' ? is !== 'again' : is === wanted)) continue;
     // A card with one item was closed at once by the word rules. Only a sure "no" opens it again.
-    const what = is === 'yes' ? 'CLOSED' : wanted === 'yes' ? 'left open' : 'not sure';
+    const what = is === 'again' ? 'opened' : wanted === 'again' ? 'NOT OPENED' : is === 'yes' ? 'CLOSED' : wanted === 'yes' ? 'left open' : 'not sure';
     const quoted = reading.items.find((item) => item.number === number)?.settled === 'yes' && is !== 'yes' ? ', and the words it names are not the person\'s' : '';
     wrong.push(`${what}: ${number} is ${is} and should be ${wanted}${quoted}`);
   }
@@ -98,7 +101,7 @@ async function tryWith(pick) {
     for (let name = waiting.shift(); name; name = waiting.shift()) {
       const question = questionOf(CASES[name]);
       const from = performance.now();
-      const answer = await runStructuredLlm(config, { provider: asked.plan, model, effort }, answerPrompt(question), answerSchema, answerValidator(question));
+      const answer = await runStructuredLlm(config, { provider: asked.plan, model, effort }, answerPrompt(question), answerSchema(question), answerValidator(question));
       const ms = performance.now() - from;
       const wrong = answer.ok ? judge(CASES[name], question, answer.data) : [`NO ANSWER: ${answer.error}`];
       results.push({ name, words: CASES[name].words, ms: Math.round(ms), wrong, answer: answer.ok ? answer.data : null });
@@ -110,7 +113,7 @@ async function tryWith(pick) {
   const count = (start) => results.flatMap(({ wrong }) => wrong).filter((text) => text.startsWith(start)).length;
   const line = [
     `${results.filter(({ wrong }) => !wrong.length).length} of ${results.length} right`,
-    `closed and should not be: ${count('CLOSED')}`, `left open: ${count('left open')}`, `not sure: ${count('not sure')}`, `asks back wrong: ${count('asks')}`, `no answer: ${count('NO ANSWER')}`,
+    `closed and should not be: ${count('CLOSED')}`, `not opened again: ${count('NOT OPENED')}`, `left open: ${count('left open')}`, `opened again and should not be: ${count('opened')}`, `not sure: ${count('not sure')}`, `asks back wrong: ${count('asks')}`, `no answer: ${count('NO ANSWER')}`,
     ...(times.length ? [`half within ${seconds(at(times, 0.5))}`, `nine of ten within ${seconds(at(times, 0.9))}`, `the slowest ${seconds(times.at(-1))}`,
       `within three seconds: ${times.filter((ms) => ms <= 3_000).length} of ${times.length}`] : []),
   ].join('\n  ');

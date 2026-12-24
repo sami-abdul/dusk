@@ -1,5 +1,6 @@
 import { forwardRef, useRef } from 'react';
 import { Check, Clock, RotateCcw } from 'lucide-react';
+import { plainWords } from '@dusk/shared/markdown';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
@@ -17,8 +18,8 @@ import {
   type StoredAnswer,
 } from './logic';
 
-/** The person's own words that settled an item, or null when a button did. */
-const wordsOf = ({ by, text }: StoredAnswer): string | null => (by === 'words' && text.trim()) || null;
+/** The person's own words that settled an item, without the marks they wrote them with, or null when a button did. */
+const wordsOf = ({ by, text }: StoredAnswer): string | null => (by === 'words' && plainWords(text).trim()) || null;
 
 function answerSummary(answer: StoredAnswer): string {
   switch (answer.choice) {
@@ -27,7 +28,7 @@ function answerSummary(answer: StoredAnswer): string {
     case 'approve':
       return 'Approved';
     case 'override':
-      return answer.text ? `You said: ${answer.text}` : 'Your own answer';
+      return answer.text ? `You said: ${plainWords(answer.text)}` : 'Your own answer';
     case 'done':
       return 'Completed';
     case 'hold':
@@ -94,6 +95,8 @@ export interface DecisionRowProps {
   waiting?: boolean;
   /** Nothing is left to do for it. While it is still open, a tick in place of its number says so. */
   settled?: boolean;
+  /** Later words of the person opened it again while somebody is at the panel, so it stands folded for now, and says so. */
+  openAgain?: boolean;
   /** True when another tab updated this row's answer or the agent's proposed default changed after staging. */
   stale?: boolean;
   /** Why this row is stale (`'revision'` vs `'default_changed'`). */
@@ -120,19 +123,20 @@ export interface DecisionRowProps {
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, waiting = false, settled = false, stale = false, staleReason = null, multi, roomy = false, active, disabled, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
+  { row, draft, pending, waiting = false, settled = false, openAgain = false, stale = false, staleReason = null, multi, roomy = false, active, disabled, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
   ref
 ) {
   const words = row.answered && wordsOf(row.answered);
   if (!pending && row.answered) {
     const { onItsWay } = row.answered;
     return (
-      <div ref={ref} data-decision-row data-index={row.index} data-state={onItsWay ? 'on-its-way' : 'answered'} className="group/answered">
+      <div ref={ref} data-decision-row data-index={row.index} data-state={openAgain ? 'open-again' : onItsWay ? 'on-its-way' : 'answered'} className="group/answered">
         <button
           type="button"
           onClick={onReopen}
           disabled={disabled || onItsWay}
-          aria-label={`Item ${row.number} answered. ${answerSummary(row.answered)}. ${onItsWay ? 'On its way' : 'Change the answer'}`}
+          aria-label={openAgain ? `Item ${row.number} is open again. Answer it`
+            : `Item ${row.number} answered. ${answerSummary(row.answered)}. ${onItsWay ? 'On its way' : 'Change the answer'}`}
           className={cn(
             'flex w-full gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none',
             // The tick, the number and "Change" stay on the first line when the person's words stand below it
@@ -143,15 +147,23 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           {onItsWay ? (
             <Clock size={14} className="mx-px shrink-0 text-[var(--ink-tertiary)]" aria-hidden />
           ) : (
-            <span className={cn('flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--ok-soft)] text-[var(--ok-ink)]', words && 'mt-px')}>
-              <Check size={10} strokeWidth={3.2} aria-hidden />
+            <span
+              className={cn(
+                'flex h-4 w-4 shrink-0 items-center justify-center rounded-full',
+                openAgain ? 'border border-[var(--hairline-strong)]' : 'bg-[var(--ok-soft)] text-[var(--ok-ink)]',
+                words && 'mt-px'
+              )}
+            >
+              {!openAgain && <Check size={10} strokeWidth={3.2} aria-hidden />}
             </span>
           )}
           {multi && (
             <span className="shrink-0 font-mono text-[11px] leading-[18px] tabular-nums text-[var(--ink-tertiary)]">{row.number}</span>
           )}
           <span className="min-w-0 flex-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-            <span className="block truncate">{row.ask}</span>
+            <span className="block truncate">
+              <InlineMarkdown plainLinks text={row.ask} />
+            </span>
             {words && (
               <span data-answer-words className="line-clamp-2 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
                 “{words}”
@@ -169,10 +181,10 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               onItsWay ? 'text-[var(--ink-tertiary)]' : 'text-[var(--brand-ink)]',
               roomy ? 'text-[12px]' : 'text-[11px]',
               // A finger cannot hover, so on a phone the word is always there
-              !roomy && !onItsWay && 'opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100'
+              !roomy && !onItsWay && !openAgain && 'opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100'
             )}
           >
-            {onItsWay ? 'On its way' : 'Change'}
+            {onItsWay ? 'On its way' : openAgain ? 'Open again' : 'Change'}
           </span>
         </button>
       </div>

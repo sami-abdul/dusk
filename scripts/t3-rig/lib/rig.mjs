@@ -817,7 +817,8 @@ export class Rig {
    */
   async plan(machine, name, { used, week, signedOut } = {}) {
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-    const dir = path.join(this.agentDir(machine), 'plans', id);
+    // Dusk asks only a plan whose folder is in the home folder of the machine.
+    const dir = path.join(this.home(machine), '.plans', id);
     const file = path.join(dir, 'plan.json');
     fs.mkdirSync(dir, { recursive: true });
     const before = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
@@ -828,7 +829,7 @@ export class Rig {
       await client.call('server.updateSettings', {
         patch: { providerInstances: { ...providerInstances, [id]: {
           driver: 'codex', displayName: name, enabled: true,
-          config: { enabled: true, binaryPath: '/rig/codex.mjs', homePath: `/rig-agent/plans/${id}` },
+          config: { enabled: true, binaryPath: '/rig/codex.mjs', homePath: `${HOME}/.plans/${id}` },
         } } },
       });
     }
@@ -982,7 +983,12 @@ export class Rig {
       // T3 keeps the files as they are after each turn, a moment after its end, and goes back only from there.
       if (!point || !checkpoints.some((one) => one.runId === last)) continue;
       await client.command({ type: 'checkpoint.rollback', threadId, scopeId: point.scopeId, checkpointId: point.id, restoreFiles: false });
-      return;
+      // T3 takes the command at once and goes back a moment later.
+      for (; Date.now() < until; await sleep(200)) {
+        const now = await client.call('orchestration.getThreadProjection', { threadId, fields: ['runs'] });
+        if (now.runs.find((one) => one.id === last)?.status === 'rolled_back') return;
+      }
+      throw new RigError(`T3 on ${label(machine)} did not go back in that thread within ${seconds} seconds.`);
     }
     throw new RigError(`T3 on ${label(machine)} kept nothing to go back to in that thread.`);
   }

@@ -42,6 +42,10 @@
       "types": "./dist/comms-people.d.ts",
       "default": "./dist/comms-people.js"
     },
+    "./drafts": {
+      "types": "./dist/drafts.d.ts",
+      "default": "./dist/drafts.js"
+    },
     "./sorting": {
       "types": "./dist/sorting.d.ts",
       "default": "./dist/sorting.js"
@@ -61,6 +65,10 @@
     "./long-text": {
       "types": "./dist/long-text.d.ts",
       "default": "./dist/long-text.js"
+    },
+    "./markdown-limits": {
+      "types": "./dist/markdown-limits.d.ts",
+      "default": "./dist/markdown-limits.js"
     },
     "./restart": {
       "types": "./dist/restart.d.ts",
@@ -93,6 +101,10 @@
     "./about": {
       "types": "./dist/about.d.ts",
       "default": "./dist/about.js"
+    },
+    "./markdown": {
+      "types": "./dist/markdown.d.ts",
+      "default": "./dist/markdown.js"
     }
   },
   "scripts": {
@@ -103,6 +115,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "mdast-util-from-markdown": "^2.0.2",
+    "mdast-util-gfm": "^3.1.0",
+    "micromark-extension-gfm": "^3.0.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {

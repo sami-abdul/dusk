@@ -353,12 +353,13 @@ export const TIDYING_ASK = `${BRAND.name} sorts your work and clears asks that n
 
 /**
  * All that tidying sends, in the same words wherever a plan is picked or offered. A task that sends
- * anything else needs new words here first, and a mark in the agreement, as `sorting` is one.
+ * anything else needs new words here first, and a mark in the agreement, as `sorting` is one. What the
+ * person answers has no mark: whoever agreed before these words named it is not asked again.
  */
 export const TIDYING_DISCLOSURE =
   'The plan you pick gets what your agents ask and what you answer them, failed checks and conversations that wait for you, each message with its sender, channel, subject and day. ' +
   "When it can't run, another of your plans gets them. " +
-  'To sort your work, the plan you pick also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, how much is open in each, and any context you add.';
+  'To sort your work, the plan you pick also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, the account, team or initiative behind them, how much is open in each, and any context you add.';
 
 /** A fresh copy of the defaults: quiet 22:00 to 08:00, Tier-1 alerts on, routine turns muted. */
 export function defaultOnboardingPreferences(): OnboardingPreferences {

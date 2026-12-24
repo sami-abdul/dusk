@@ -113,8 +113,14 @@ export function DecisionPanel({
   const focusRowFor = useRef<number | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
-  /** The rows that the person's words settled while somebody is at the panel. */
+  /** The rows that the person's words settled or opened again while somebody is at the panel. */
   const waiting = useWaitingRows(cardId, rows, panelRef);
+  const waits = waiting.settled.size + waiting.opened.size > 0;
+  /** A row that still stands folded, as it stood. One that something is chosen for stands open. */
+  const foldedStill = ({ index }: RowModel) => {
+    const stood = waiting.opened.get(index);
+    return stood && !isPending(stood, draft) ? stood : undefined;
+  };
 
   const hasChoices = selections.length > 0 || problems.length > 0;
   const takeAll = canTakeAllDefaults(rows, draft) && !hasChoices;
@@ -125,7 +131,7 @@ export function DecisionPanel({
 
   // One of the two buttons only marks rows, and the other sends. While somebody is at the panel neither turns into the other, or goes away.
   const offered = useRef<{ button: 'all' | 'safe' | null; count: number }>({ button: null, count: 0 });
-  if (waiting.size === 0) {
+  if (!waits) {
     offered.current = { button: takeAll ? 'all' : safeUnset.length > 0 ? 'safe' : null, count: takeAll ? pending.length : safeUnset.length };
   }
   const { button, count: offeredCount } = offered.current;
@@ -382,7 +388,7 @@ export function DecisionPanel({
               <span className="inline-flex flex-wrap items-center justify-center gap-1">
                 {/* Fewer words would bring the button beside the count on a small phone, and the rows up with it. */}
                 <span className="grid justify-items-center">
-                  {waiting.size > 0 && <span className="col-start-1 row-start-1 invisible" aria-hidden>{safeWords(offeredCount)}</span>}
+                  {waits && <span className="col-start-1 row-start-1 invisible" aria-hidden>{safeWords(offeredCount)}</span>}
                   <span className="col-start-1 row-start-1">{safeWords(safeUnset.length || offeredCount)}</span>
                 </span>
                 {!touch && <KeyCaps aria-hidden keys="⇧D" className="hidden sm:inline-flex" />}
@@ -410,6 +416,7 @@ export function DecisionPanel({
             draft.rows[String(row.index)],
             draft.reopened.includes(row.index)
           );
+          const stood = foldedStill(row);
           return (
           <DecisionRow
             key={row.index}
@@ -417,10 +424,11 @@ export function DecisionPanel({
               if (el) rowRefs.current.set(row.index, el);
               else rowRefs.current.delete(row.index);
             }}
-            row={row}
+            row={stood ?? row}
+            openAgain={stood !== undefined}
             draft={draft.rows[String(row.index)] ?? EMPTY_ROW}
-            pending={waiting.has(row.index) || isPending(row, draft)}
-            waiting={waiting.has(row.index)}
+            pending={waiting.settled.has(row.index) || (!stood && isPending(row, draft))}
+            waiting={waiting.settled.has(row.index)}
             settled={!isPending(row, draft)}
             stale={staleReason !== null}
             staleReason={staleReason}
@@ -431,7 +439,8 @@ export function DecisionPanel({
             onChoice={(choice) => choose(row, choice)}
             onText={(text) => setText(row.index, text)}
             onReopen={() => {
-              reopen(row.index);
+              if (stood) waiting.open(row.index);
+              else reopen(row.index);
               setActiveIndex(row.index);
             }}
             onKeepAnswer={() => closeReopened(row.index)}
