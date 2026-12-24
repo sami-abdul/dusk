@@ -20,7 +20,7 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
-import { useDayClock } from '@/hooks/useDayClock';
+import { useDayClock, useSteadyClock } from '@/hooks/useDayClock';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
@@ -388,11 +388,7 @@ export function InboxView({
   }, [covering]);
   const [detailBusy, setDetailBusy] = useState(false);
   const nowMs = useDayClock();
-  const [queueInteracting, setQueueInteracting] = useState(false);
-  const [queueNowMs, setQueueNowMs] = useState(() => nowMs);
-  useEffect(() => {
-    if (!queueInteracting) setQueueNowMs(nowMs);
-  }, [nowMs, queueInteracting]);
+  const [queueNowMs, onQueueHand] = useSteadyClock(nowMs);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -682,7 +678,7 @@ export function InboxView({
         activeCardId={activeCard?.id ?? null}
         marksOpenCard={isLargeViewport || !touch}
         nowMs={queueNowMs}
-        onInteractChange={setQueueInteracting}
+        onHand={onQueueHand}
         workspaceLabelFor={groupLabel}
         selectMode={selectMode}
         selectedIds={selectedIds}

@@ -445,8 +445,8 @@ export interface InboxQueueProps {
   /** False where a finger works the list and it has the screen to itself: no card is open there. */
   marksOpenCard?: boolean;
   nowMs: number;
-  /** Called when pointer, touch or focus enters or leaves the queue, so midnight rollover never moves rows under the hand. */
-  onInteractChange?: (interacting: boolean) => void;
+  /** Hears of each sign that somebody is at work in the queue, with its moment, and of null once nobody is. No row moves under their hand. */
+  onHand?: (at: number | null) => void;
   workspaceLabelFor: ((card: InboxCard) => string | null) | null;
   selectMode: boolean;
   selectedIds: Set<string>;
@@ -477,7 +477,7 @@ export function InboxQueue({
   activeCardId,
   marksOpenCard = true,
   nowMs,
-  onInteractChange,
+  onHand,
   workspaceLabelFor,
   selectMode,
   selectedIds,
@@ -496,21 +496,12 @@ export function InboxQueue({
   const filter = `${threadFilter?.threadId ?? ''}|${query.trim().toLowerCase()}`;
   const filtered = filter !== '|';
   const listKey = `${placeKey}|${filter}`;
-  const interactingRef = useRef({ pointer: false, touch: false, focus: false, reported: false });
-  const syncInteracting = useCallback(() => {
-    const state = interactingRef.current;
-    const active = state.pointer || state.touch || state.focus;
-    if (active !== state.reported) {
-      state.reported = active;
-      onInteractChange?.(active);
-    }
-  }, [onInteractChange]);
-  useEffect(() => () => {
-    if (interactingRef.current.reported) {
-      interactingRef.current.reported = false;
-      onInteractChange?.(false);
-    }
-  }, [onInteractChange]);
+  const hand = useRef({ pointer: false, touch: false, focus: false });
+  const handIs = useCallback((part: Partial<typeof hand.current>) => {
+    const { pointer, touch, focus } = Object.assign(hand.current, part);
+    onHand?.(pointer || touch || focus ? Date.now() : null);
+  }, [onHand]);
+  useEffect(() => () => onHand?.(null), [onHand]);
 
   const nothingToday =
     statusTab === 'open' && !filtered && cards.length > 0 && sections !== null &&
@@ -539,37 +530,16 @@ export function InboxQueue({
       data-inbox-queue
       aria-label="Needs you queue"
       inert={covered || undefined}
-      onPointerEnter={(event) => {
-        if (event.pointerType !== 'touch') {
-          interactingRef.current.pointer = true;
-          syncInteracting();
-        }
-      }}
-      onPointerLeave={() => {
-        interactingRef.current.pointer = false;
-        syncInteracting();
-      }}
-      onTouchStart={() => {
-        interactingRef.current.touch = true;
-        syncInteracting();
-      }}
-      onTouchEnd={() => {
-        interactingRef.current.touch = false;
-        syncInteracting();
-      }}
-      onTouchCancel={() => {
-        interactingRef.current.touch = false;
-        syncInteracting();
-      }}
-      onFocus={() => {
-        interactingRef.current.focus = true;
-        syncInteracting();
-      }}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          interactingRef.current.focus = false;
-          syncInteracting();
-        }
+      onPointerMove={({ pointerType }) => { if (pointerType !== 'touch') handIs({ pointer: true }); }}
+      onPointerLeave={() => handIs({ pointer: false })}
+      onWheel={() => handIs({ pointer: true })}
+      onTouchStart={() => handIs({ touch: true })}
+      onTouchEnd={() => handIs({ touch: false })}
+      onTouchCancel={() => handIs({ touch: false })}
+      onKeyDown={() => handIs({ focus: true })}
+      onFocus={() => handIs({ focus: true })}
+      onBlur={({ currentTarget, relatedTarget }) => {
+        if (!currentTarget.contains(relatedTarget as Node | null)) handIs({ focus: false });
       }}
       className={cn(
         hiddenOnMobile ? 'hidden lg:flex' : 'flex',
