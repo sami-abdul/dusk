@@ -1,9 +1,12 @@
 /** Dusk in a browser, for what a person does there. */
 import path from 'node:path';
-import { openBrowser, sleep } from '../../lib/synthetic-app.mjs';
+import { CdpClient, openBrowser, sleep } from '../../lib/synthetic-app.mjs';
 
 /** The field for an answer: the composer, or the plain one that a card of a linked machine has. */
 const FIELD = '[data-prompt-composer] textarea, [data-linked-reply] textarea';
+const find = (selector) => `document.querySelector(${JSON.stringify(selector)})`;
+/** The link with this name, as a person or a screen reader finds it. */
+const named = (name) => `[...document.querySelectorAll('a')].find((one) => (one.ariaLabel ?? one.textContent).trim() === ${JSON.stringify(name)} && one.getClientRects().length)`;
 
 export class Page {
   constructor(browser, url, out) {
@@ -15,19 +18,54 @@ export class Page {
   }
 
   /** Chrome's first start on a busy machine can take longer than the helper waits, so it gets a second try. */
-  static async open(url, out) {
-    return new Page(await openBrowser().catch(() => openBrowser()), url, out);
+  static async open(url, out, options) {
+    return new Page(await openBrowser(options).catch(() => openBrowser(options)), url, out);
+  }
+
+  /** Opens a card from the list. A card that comes in can move the rows right under the mouse, so a press on another one counts as none. */
+  async card(cardId) {
+    const { cdp, navigate } = this.browser;
+    const row = `[data-card-id="${cardId}"]`;
+    await navigate(`${this.url}/?view=inbox`);
+    await cdp.waitFor(find(row), 'the card in the list', 15_000);
+    const open = `${find(`${row}[aria-current="true"]`)} && ${find('[data-card-detail], article')}`;
+    for (let tries = 1; ; tries++) {
+      await cdp.pointerClick(row);
+      if (await cdp.waitFor(open, 'the open card', 5000).then(() => true, (error) => { if (tries === 3) throw error; })) return;
+    }
+  }
+
+  /** Where a link on the page leads, or null when there is none with this name. */
+  link(name) {
+    return this.browser.cdp.evalJs(`${named(name)}?.href ?? null`);
+  }
+
+  /** The other tabs of this browser, as Chrome lists them. */
+  async tabs() {
+    const { host, pathname } = new URL(this.browser.cdp.ws.url);
+    const all = await (await fetch(`http://${host}/json/list`)).json();
+    return all.filter(({ id, type }) => type === 'page' && !pathname.endsWith(id));
+  }
+
+  /** Presses a link on the page and returns the tab it opens, once its address is there. */
+  async follow(name) {
+    const before = (await this.tabs()).map(({ id }) => id);
+    await this.browser.cdp.pressWhenStill(`(() => {
+      const box = ${named(name)}?.getBoundingClientRect();
+      return box ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : null;
+    })()`, `the link "${name}"`);
+    for (const until = Date.now() + 15_000; Date.now() < until; await sleep(100)) {
+      const tab = (await this.tabs()).find(({ id, url }) => !before.includes(id) && /^https?:/.test(url));
+      if (tab) return new CdpClient(tab.webSocketDebuggerUrl);
+    }
+    throw new Error(`"${name}" opened no tab. It leads to ${await this.link(name)}.`);
   }
 
   /** Opens a card, types an answer and sends it. Returns the request the page made for that. */
   async answer(cardId, text, name) {
-    const { cdp, navigate, requests } = this.browser;
-    const row = `[data-card-id="${cardId}"]`;
-    const find = (selector) => `document.querySelector(${JSON.stringify(selector)})`;
+    const { cdp, requests } = this.browser;
     this.status = undefined;
-    await navigate(`${this.url}/?view=inbox`);
-    await cdp.waitFor(find(row), 'the card in the list', 15_000);
-    await cdp.pointerClick(row);
+    await this.card(cardId);
     await cdp.waitFor(find(FIELD), 'a field for the answer', 15_000);
     await cdp.pointerClick(FIELD);
     await cdp.type(text);
