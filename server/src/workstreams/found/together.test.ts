@@ -193,6 +193,142 @@ describe('what the person changes in a list that a plan sorted', () => {
   });
 });
 
+describe('what the person writes about their work', () => {
+  const write = (name: string, context: string | null) => found.change(id(name), { context, contextWas: row(name).context });
+  const describeGroup = (name: string, context: string | null) => found.changeGroup(group(name), { context, contextWas: found.answer().groups.find((one) => one.name === name)!.context });
+  /** The plan has this question now. All that it does not have as it stood is named. */
+  const opened = () => plan.now.ids.sent.list.filter(({ last }) => !last).map(({ name }) => name);
+  /** Has nothing sorted again for a day. */
+  const isDone = async () => { const { length } = plan.questions; for (let hour = 0; hour < 24; hour++) await pass(HOUR); expect(plan.questions).toHaveLength(length); };
+  const answer = async (say: (ids: Ids) => unknown) => { plan.now.answer(say); await pass(); };
+
+  it('has the plan sort again by itself, and what it makes of the words stays', async () => {
+    await pass(HOUR);
+    write('Newsletter', 'It goes to the clinics of Northwind, with the bookings.');
+    await pass(4_000);
+    expect([plan.questions.length, found.answer().finding.state]).toEqual([1, 'done']);
+    await pass(2_000);
+    expect([plan.questions.length, found.answer().finding.state]).toEqual([2, 'asking']);
+    expect(plan.now.ids.sent.list.find(({ name }) => name === 'Newsletter')).toMatchObject({ context: 'It goes to the clinics of Northwind, with the bookings.' });
+    expect(opened()).toEqual(['Newsletter']);
+    // Without the words no plan can put the work of two clients together.
+    await answer((all) => but(all, [{ name: 'Bookings', group: all.group('Northwind'), has: all.rows('Bookings', 'Newsletter') }, { name: 'Shop news', group: all.group('Northwind'), has: [all.row('Online shop')] }]));
+    expect(names()).toEqual({ ...SORTED, Retail: ['Online shop'] });
+    expect(row('Bookings')).toMatchObject({ context: 'It goes to the clinics of Northwind, with the bookings.', namedBy: 'plan' });
+    await stands(picture());
+    await isDone();
+
+    // The words are gone, so the plan can take apart what they held together.
+    write('Bookings', null);
+    await pass(MINUTE);
+    expect(opened()).toEqual(['Bookings']);
+    await answer((all) => but(all, [{ name: 'Newsletter', group: all.group('Retail'), has: [all.thread('Contoso / Newsletter')] }]));
+    expect(names()).toEqual(SORTED);
+    await stands(picture());
+    await isDone();
+  });
+
+  it('moves a repository to the workstream that they say it belongs to', async () => {
+    write('Billing', 'The code for phones is only for paying.');
+    await pass(MINUTE);
+    await answer((all) => but(all, [{ name: 'Billing', group: all.group('Northwind'), has: [all.row('Billing'), all.place('px-mobile')] }]));
+    const at = (name: string) => row(name).places.map((place) => place.id);
+    for (let i = 0; i < 2; i++) {
+      expect([at('Billing').includes(PHONE), at('Bookings').includes(PHONE)]).toEqual([true, false]);
+      await stands(picture());
+    }
+  });
+
+  it('counts for a group too, and only for what goes there or leaves it', async () => {
+    describeGroup('Retail', 'All that sells, and the billing for it.');
+    await pass(MINUTE);
+    expect(plan.now.ids.sent.groups.find(({ name }) => name === 'Retail')).toMatchObject({ context: 'All that sells, and the billing for it.' });
+    await answer((all) => but(all, [
+      { name: 'Billing', group: all.group('Retail'), has: [all.row('Billing')] }, { name: 'Office files', group: all.group('Retail'), has: [all.row('Office files')] }, { name: 'Lisbon trip', group: all.group('Northwind'), has: [all.row('Lisbon trip')] },
+    ]));
+    expect(names()).toEqual({ ...SORTED, Northwind: ['Bookings', 'Office files'], Retail: ['Billing', 'Newsletter', 'Online shop'] });
+    await stands(picture());
+    await isDone();
+  });
+
+  it('is read once, a minute after the last question at the earliest, and only when they press while they tidy by hand', async () => {
+    await pass(30_000);
+    write('Billing', 'Invoices');
+    await pass(10_000);
+    write('Newsletter', 'Every month');
+    await pass(15_000);
+    expect(plan.questions).toHaveLength(1);
+    await pass(10_000);
+    expect([plan.questions.length, opened().sort()]).toEqual([2, ['Billing', 'Newsletter']]);
+    // What they write while the plan reads goes into the next question.
+    write('Lisbon trip', 'In May');
+    await pass(10_000);
+    await answer((all) => all.same());
+    await pass(MINUTE);
+    expect([plan.questions.length, opened()]).toEqual([3, ['Lisbon trip']]);
+    await answer((all) => all.same());
+    // Neither the same words again nor another change of the person's is anything to read.
+    const { undo } = write('Billing', null);
+    found.undo(undo!);
+    found.change(id('Billing'), { pinned: true });
+    found.dismiss(id('Newsletter'), { why: 'out_of_date' });
+    await isDone();
+    plan.alone = false;
+    write('Billing', 'Invoices and reminders');
+    await isDone();
+    found.find();
+    await pass();
+    expect(opened()).toEqual(['Billing']);
+  });
+
+  it('goes to no plan from a hidden group, and to the next one that sorts when the last gave no answer', async () => {
+    describeGroup('Retail', 'All that sells');
+    found.changeGroup(group('Retail'), { hidden: true });
+    await isDone();
+    found.changeGroup(group('Retail'), { hidden: false });
+    await pass(MINUTE);
+    expect(plan.questions).toHaveLength(2);
+    plan.now.fail({ reason: 'no_answer', note: 'Studio Max did not answer in time.' });
+    await pass(16 * MINUTE);
+    expect([plan.questions.length, plan.now.ids.sent.groups.find(({ name }) => name === 'Retail')?.context]).toEqual([3, 'All that sells']);
+  });
+
+  it('keeps nothing of what they deleted', async () => {
+    write('Billing', 'Owed by the baker');
+    await pass(MINUTE);
+    await answer((all) => all.same());
+    write('Billing', null);
+    await pass(MINUTE);
+    await answer((all) => all.same());
+    await restart();
+    expect(JSON.stringify(['work_list', 'work_plan', 'work_groups'].map((table) => store.db.prepare(`SELECT * FROM ${table}`).all()))).not.toContain('baker');
+  });
+});
+
+describe('what the person took out of the list', () => {
+  /** The plan puts the same things together again, and gives the name that is gone to something else. */
+  const again = (all: Ids) => but(all, [
+    { name: 'Files', group: all.group('Northwind'), has: [all.thread('Northwind: Reports'), all.thread('Northwind: Exports')] }, { name: 'Office files', group: all.group('Northwind'), has: [all.row('Garden shed')] },
+  ]);
+
+  it.each(['wrong', 'out_of_date'] as const)('is named to the plan, and it does not bring it back: %s', async (why) => {
+    found.dismiss(id('Office files'), { why });
+    await begin('home', 'Garden shed', { made: 1 });
+    const now = picture();
+    await ask((all) => {
+      const { dismissed } = all.sent;
+      expect(why === 'wrong' ? dismissed!.wrong : dismissed!.over).toEqual(why === 'wrong' ? [{ name: 'Office files', had: [all.thread('Northwind: Reports'), all.thread('Northwind: Exports')].sort() }] : ['Office files']);
+      return why === 'wrong' ? again(all) : but(all, [{ name: 'Office files', group: all.group('Northwind'), has: [all.row('Garden shed')] }]);
+    });
+    const rest = () => { const { workstreams, ...more } = picture(); return { ...more, workstreams: workstreams.filter(({ name }) => name !== 'Garden shed') }; };
+    for (const then of [async () => undefined, restart, () => ask((all) => all.same()), restart]) {
+      await then();
+      expect(rest()).toEqual({ ...now, workstreams: now.workstreams });
+      expect(found.answer().workstreams.map(({ name }) => name)).toContain('Garden shed');
+    }
+  });
+});
+
 describe('a row of the rules that the plan made two of', () => {
   const REPOSITORY = 'repository:github.com/contoso/shop-web';
   beforeEach(async () => {

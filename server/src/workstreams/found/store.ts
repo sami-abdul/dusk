@@ -5,6 +5,7 @@ import type { WorkGroup, WorkstreamsFinding } from '../../types.js';
 import type { KeptWorkstream } from './kept.js';
 import type { LastList } from './last.js';
 import type { WhyNot } from './plan.js';
+import type { ReadTexts } from './texts.js';
 
 /** A group that Dusk found or the person made, or the name they gave to one of the settings file. */
 export interface StoredGroup {
@@ -41,6 +42,8 @@ export interface StoredPlanning {
   plan: string | null;
   /** The ID of that plan. It stays when the list is lost. */
   planId: string | null;
+  /** What it read of the person's own words. */
+  read: ReadTexts;
   /** Why the last question got no answer. */
   failure: WhyNot | null;
   /** The person wants a question that got neither an answer nor a reason so far. */

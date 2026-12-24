@@ -11,6 +11,7 @@ interface SentRow {
   id: string;
   name?: string;
   group: string;
+  context?: string;
   last?: true;
   settled?: true;
   threads?: Named | string[];
@@ -24,8 +25,9 @@ interface SentRow {
   agents?: string[];
 }
 export interface Sent {
-  groups: { id: string; name: string; fixed?: true; apart?: true; loose?: Named }[];
+  groups: { id: string; name: string; fixed?: true; apart?: true; context?: string; loose?: Named }[];
   list: SentRow[];
+  dismissed?: { over?: string[]; wrong?: { name: string; had: string[] }[] };
 }
 /** The data of a question, without the words before it. */
 export const dataOf = (question: string): Sent => JSON.parse(question.slice(question.lastIndexOf('\n') + 1));
@@ -48,13 +50,13 @@ export class Ids {
 const written = ({ groups, workstreams }: Sorted) => Object.fromEntries(groups.map(({ key, name }) =>
   [name, workstreams.filter(({ group }) => group === key).map((one) => one.name).sort()] as const).filter(([, names]) => names.length));
 
-/** Asks a plan that answers with what `say` makes of the question, and tells what became of the list. */
-export async function askPlan(given: WorkFacts, say: (ids: Ids) => unknown, { settled, ...more }: Partial<PlanAsked & Pick<Theirs, 'settled'>> = {}) {
+/** Asks a plan that answers with what `say` makes of the question, and tells what became of the list. The person can have changed rows, and written about them. */
+export async function askPlan(given: WorkFacts, say: (ids: Ids) => unknown, { settled = () => undefined, context, groupContext, isNews, dismissed, ...more }: Partial<PlanAsked & Omit<Theirs, 'sorted' | 'was'>> = {}) {
   const work = gather(given);
   const rules = sortByRules(given, work);
   let question = '';
   const result = await sortByPlan(given, work, rules, {
-    last: null, hidden: new Set(), ...(settled ? { saying: (sorted) => ({ sorted, settled, was: (one) => one }) } : {}),
+    last: null, hidden: new Set(), saying: (sorted) => ({ sorted, settled, context, groupContext, isNews, dismissed, was: (one) => one }),
     ask: async (text, _schema, validator) => {
       question = text;
       const read = validator.safeParse(say(new Ids(dataOf(text))));

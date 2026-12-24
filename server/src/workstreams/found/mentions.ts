@@ -1,4 +1,5 @@
 import type { Task, Work } from './facts.js';
+import { keyWords, says } from './names.js';
 
 /*
  * What the person wrote about a workstream or a group can name where its work is. Without a plan nobody guesses what a
@@ -75,6 +76,14 @@ function* linesOf(text: string): Generator<{ line: string; isListOut: boolean }>
     if (isTitle) isListOut = NOT.test(line) || (isItem && isListOut);
     [hasBegun, isAfterGap] = [!isTitle || isItem, false];
   }
+}
+
+/** Where a sentence turns, as in "for Contoso now, no longer for Northwind". */
+const TURN = /[.!?;,]\s|(?<![\p{L}\p{N}])(?:but|instead|aber|sondern|jedoch)(?![\p{L}\p{N}])/u;
+/** Whether a text says this name, in a part of it that does not say what is not so. What it means beyond that is for a plan to read. */
+export function isNamedIn(text: string, name: string): boolean {
+  const words = keyWords(name);
+  return words.join('').length > 2 && [...linesOf(flat(text))].some(({ line, isListOut }) => !isListOut && line.split(TURN).some((part) => !NOT.test(part) && says(keyWords(part), words)));
 }
 
 /** Reads texts of the person's. `isGroup` says of a name that it is that of a group: naming it says nothing of the work. */

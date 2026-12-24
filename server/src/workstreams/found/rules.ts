@@ -22,6 +22,8 @@ export interface SortedWorkstream {
   group: string;
   /** The other groups that something in it is of, by their keys, when the person put it there. It stays in there also when one of them is kept apart. */
   foundIn?: readonly string[];
+  /** A plan put it together or into its group because the person's own words say so, and no title says otherwise since then. */
+  isTold?: true;
   /** The person's threads in it, and then those that work for them. */
   threads: string[];
   places: PlaceShare[];

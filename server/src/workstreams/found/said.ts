@@ -202,11 +202,14 @@ export interface Said {
   /** What they wrote about a row, and about a group by its key. */
   context: (row: SortedWorkstream) => string | null;
   groupContext: (key: string) => string | null;
+  /** Whether no plan has read that yet, or they deleted it since one did. */
+  isNews: (of: SortedWorkstream | string) => boolean;
   /** The newest first. What is out of date is not in `sorted` any more, and what was wrong is loose there. */
   dismissed: readonly DismissedRow[];
 }
 
-export function asSaid(sight: Sight, known: Known): Said {
+/** `unread` has the IDs of the workstreams and groups whose texts no plan has read. */
+export function asSaid(sight: Sight, known: Known, unread: ReadonlySet<string> = new Set()): Said {
   const { ids, overlay: { listed, hidden, back }, things, groups, homes, heads } = placing(sight, known);
   const { work, sorted } = sight;
   const sayings = ids.sayings();
@@ -237,6 +240,7 @@ export function asSaid(sight: Sight, known: Known): Said {
   const homesNow = new Map([...homes].map(([place, id]) => [place, keyOf(id)]));
   const used = new Set([...sorted.groups.map(({ key }) => keyOf(ids.of.get(key)!)), ...[...rows.keys()].map(({ group }) => group), ...homesNow.values(), ...loose.keys()]);
 
+  const saidOf = (key: string) => known.groups.find(({ id }) => sayings.get(id)?.key === key);
   const endOf = endsOf(known.kept);
   const byId = new Map(known.kept.map((one) => [one.id, one]));
   /** Those that the person put together, or took something out of. */
@@ -254,7 +258,8 @@ export function asSaid(sight: Sight, known: Known): Said {
     },
     was: (row) => laidOf.get(row)!.row,
     context: (row) => rows.get(row)?.given?.context ?? null,
-    groupContext: (key) => known.groups.find(({ id }) => sayings.get(id)?.key === key)?.context ?? null,
+    groupContext: (key) => saidOf(key)?.context ?? null,
+    isNews: (of) => unread.has((typeof of === 'string' ? saidOf(of) : rows.get(of))?.id ?? ''),
     dismissed: known.kept.flatMap((one) => {
       const { why, group, at } = one.given?.dismissed ?? {};
       if (!why || why === 'duplicate' || back.has(one)) return [];

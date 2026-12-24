@@ -6,6 +6,7 @@ import { sortByPlan, type Ask, type WhyNot } from './plan.js';
 import { asSaid, callsOf, type Known } from './said.js';
 import { atOnce } from './slices.js';
 import type { FoundStore, StoredPlanning } from './store.js';
+import { readIn, unreadIn } from './texts.js';
 
 /*
  * Decides when the picked plan is asked to sort the work, and lays its last answer over every later look. A question
@@ -16,7 +17,7 @@ import type { FoundStore, StoredPlanning } from './store.js';
 
 /** The least time between two questions that nobody asked for. */
 const PAUSE_MS = 3_600_000;
-/** The same when much is new, as after a tool was connected: at least so many threads and projects, and a fifth of the list. */
+/** The same when they wrote what belongs where, or when much is new, as after a tool was connected: at least so many threads and projects, and a fifth of the list. */
 const SOON_MS = 60_000;
 const MUCH = 5;
 /** The pause after a question without an answer. It is twice as long after each further one. */
@@ -66,7 +67,7 @@ export interface Looked {
   rows: number;
 }
 
-const NEVER: StoredPlanning = { version: 1, last: null, plan: null, planId: null, failure: null, isDue: false, isWanted: false, askedAt: 0, fails: 0 };
+const NEVER: StoredPlanning = { version: 1, last: null, plan: null, planId: null, read: {}, failure: null, isDue: false, isWanted: false, askedAt: 0, fails: 0 };
 const NOT_YET: WhyNot = { reason: 'no_answer', note: 'Your plan has not sorted your work yet.' };
 const BROKEN: WhyNot = { reason: 'no_answer', note: `Something went wrong while ${BRAND.name} sorted your work.` };
 const none: ReadonlySet<string> = new Set();
@@ -205,7 +206,7 @@ export class Planning {
   /** Asks the plan, or comes back when it may be asked. */
   private next(): void {
     clearTimeout(this.timer);
-    const { deps: { sorter, warn, hidden }, sight, stored: { last, planId, failure, isDue, isWanted, askedAt, fails }, looked: { readyAt, unsorted, rows } } = this;
+    const { deps: { sorter, warn, hidden, known }, sight, stored: { last, planId, read, failure, isDue, isWanted, askedAt, fails }, looked: { readyAt, unsorted, rows } } = this;
     // An answer that is not in the list yet can have placed all that is new there.
     if (!sorter || !sight || this.isIdle || this.run || this.asked) return;
     if (sorter.refusal()) {
@@ -217,10 +218,11 @@ export class Planning {
     if (!areSame(sight.facts.hidden, hidden())) return;
     // Without the answer that made them, nobody knows what was in the groups that the person hid. So only a press asks then.
     const isLost = !last && planId !== null;
-    if (!isDue && (isLost || !sorter.byItself() || !(isWanted || !last || unsorted))) return;
+    const isNews = unreadIn(known(), sight.facts.hidden, read).size > 0;
+    if (!isDue && (isLost || !sorter.byItself() || !(isWanted || !last || unsorted || isNews))) return;
     const now = Date.now();
     // One that could not go out took no room, so only the rest after it counts.
-    const pause = fails ? Math.min(RETRY_MS * 2 ** (fails - 1), LONGEST_MS) : failure || unsorted >= Math.max(MUCH, rows / 5) ? SOON_MS : PAUSE_MS;
+    const pause = fails ? Math.min(RETRY_MS * 2 ** (fails - 1), LONGEST_MS) : failure || isNews || unsorted >= Math.max(MUCH, rows / 5) ? SOON_MS : PAUSE_MS;
     // The clock can have been wrong.
     const at = this.isNext ? readyAt : Math.max((askedAt > now ? 0 : askedAt) + pause, this.restsUntil, readyAt);
     if (now < at) this.timer = setTimeout(() => this.next(), at - now).unref();
@@ -231,10 +233,11 @@ export class Planning {
     const { facts, work } = sight;
     const run = new AbortController();
     [this.run, this.hiddenThen] = [run, facts.hidden];
-    const { last } = this.stored;
+    const { last, read } = this.stored;
     const known = this.deps.known();
+    const unread = unreadIn(known, facts.hidden, read);
     const ask = async () => sortByPlan(facts, work, sight.sorted, {
-      last, called: callsOf(sight, known), saying: (sorted) => asSaid({ ...sight, sorted }, known), hidden: facts.hidden, ask: this.ask!, signal: run.signal,
+      last, called: callsOf(sight, known), saying: (sorted) => asSaid({ ...sight, sorted }, known, unread), hidden: facts.hidden, ask: this.ask!, signal: run.signal,
     });
     const got = await ask().catch((err: unknown) => {
       this.deps.warn?.(err);
@@ -250,7 +253,7 @@ export class Planning {
     }
     this.run = null;
     if (got.plan !== null) {
-      this.keep({ last: got.last, plan: got.plan, planId: this.asked?.id ?? null, failure: null, isDue: false, isWanted: false, fails: 0 });
+      this.keep({ last: got.last, plan: got.plan, planId: this.asked?.id ?? null, read: readIn(known, facts.hidden, read), failure: null, isDue: false, isWanted: false, fails: 0 });
       return this.deps.answered();
     }
     this.asked = null;

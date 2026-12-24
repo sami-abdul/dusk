@@ -21,8 +21,8 @@ export type Ask = <T>(
   question: string, schema: Record<string, unknown>, validator: z.ZodType<T, z.ZodTypeDef, unknown>, signal?: AbortSignal
 ) => Promise<{ ok: true; data: T; plan: string } | ({ ok: false } & WhyNot)>;
 
-/** The list as the person has it. */
-export type Theirs = Pick<Said, 'sorted' | 'settled' | 'was'>;
+/** The list as the person has it, and what they wrote about it and took out of it. */
+export type Theirs = Pick<Said, 'sorted' | 'settled' | 'was'> & Pick<Asked, 'context' | 'groupContext' | 'isNews' | 'dismissed'>;
 
 export interface PlanAsked extends Pick<Asked, 'hidden'> {
   /** Lays what the person said over a list that has nothing of it. Without this they said nothing. */
@@ -57,10 +57,11 @@ export async function sortByPlan(
   const laid = last ? await inTurns(layOver(facts, work, { sorted, hidden, called }, last)) : { sorted, still: null, fresh: undefined };
   const { sorted: { groups } } = laid;
   const theirs = saying(laid.sorted);
-  const { settled, was } = theirs;
+  const { was, isNews } = theirs;
   // The plan reads each group as the person calls it.
-  const first = { settled, fresh: laid.fresh, sorted: { ...theirs.sorted, groups: theirs.sorted.groups.map((group) => ({ ...group, name: called.get(group.key) ?? group.name })) } };
-  const still = new Set(first.sorted.workstreams.filter((row) => laid.still?.has(was(row)!)));
+  const first = { ...theirs, fresh: laid.fresh, sorted: { ...theirs.sorted, groups: theirs.sorted.groups.map((group) => ({ ...group, name: called.get(group.key) ?? group.name })) } };
+  // Where they wrote something else, the plan looks at it anew.
+  const still = new Set(first.sorted.workstreams.filter((row) => laid.still?.has(was(row)!) && !isNews?.(row)));
   // A group that has the name of a hidden one now is that one to the person, although Dusk found it by itself. One that they named so is not.
   const names = new Set([...first.sorted.groups, ...groups, ...last?.groups ?? []].filter(({ key }) => hidden.has(key)).map(({ name }) => plainKey(name)));
   const away = new Set([...hidden, ...first.sorted.groups.filter(({ key, name }) => !called.has(key) && names.has(plainKey(name))).map(({ key }) => key)]);
