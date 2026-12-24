@@ -27,9 +27,17 @@ Text a person typed for an Inbox card SHALL be either in that card's reply box o
 - **WHEN** a page from before this change holds a message that did not go out, and is loaded again after the update
 - **THEN** the message is under the conversation, says that Dusk was updated, and goes out only after the person edited it
 
+#### Scenario: Two messages of the same moment
+- **WHEN** T3 has taken a message that the conversation does not show yet, and the person's next one carries the same time
+- **THEN** the next one stands below it
+
+#### Scenario: A clock that was set back
+- **WHEN** the clock of the computer is set back between two messages
+- **THEN** the second one stands below the first, and Dusk says how long it has waited since the person pressed Send
+
 #### Scenario: Remove by mistake
 - **WHEN** a person removes a message that waits and presses Undo
-- **THEN** it is back in its place and goes out as before
+- **THEN** it is back in its place, or right below one that took the same time meanwhile, and goes out as before
 
 ### Requirement: One Send Is One Message In T3
 A message SHALL get its ID when the person presses Send and SHALL keep it in T3. Sending it again, by the person, by the browser on its own, after a reload or from a second window, SHALL NOT make a second message or a second turn. A message SHALL count as sent when T3 holds its ID, and only then leave the browser. While T3 or Dusk cannot be reached or gives no answer, the browser SHALL say so at the message and SHALL send it again on its own with the same ID, and at once when the machine or Dusk is back. A message Dusk sent SHALL be recognised in T3 by its ID, and text typed by hand in T3 SHALL NOT be taken for it, whatever its words.
