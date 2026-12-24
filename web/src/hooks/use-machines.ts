@@ -22,11 +22,13 @@ export interface Machines {
   machines: readonly SetupMapMachine[] | null;
   /** T3 is still being asked which machines it links to. */
   looking: boolean;
+  /** Tailscale is on where this app runs, so `scan` can find more, or this page has looked before. */
+  tailscale: boolean;
   /** The server is there, and did not say how the machines stand when it was last asked. */
   lost: boolean;
-  /** What went wrong with a press or a look on the tailnet, or that the look found nothing. */
+  /** What went wrong with a press or a look through Tailscale, or that the look found nothing. */
   note: string | null;
-  /** A look on the tailnet is running. */
+  /** A look through Tailscale is running. */
   scanning: boolean;
   connect: (ids: readonly string[]) => void;
   scan: () => void;
@@ -48,6 +50,8 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   const [lost, setLost] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+  /** Looked through Tailscale here. That button stays when Tailscale goes off then, so it keeps the keyboard's place. */
+  const [looked, setLooked] = useState(false);
   /** Counts the answers, so the next question waits for the last one. */
   const [answers, setAnswers] = useState(0);
   const apiRef = useRef(api);
@@ -109,11 +113,12 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
 
   const scan = useCallback(() => {
     setNote(null);
+    setLooked(true);
     setScanning(true);
     void apiRef.current.scanTailnet().then((next) => {
       // A look takes a while, and its answer is as new as its end.
       show(next, ++asked.current);
-      if (alive.current && !next.machines.some((m) => m.source === 'tailnet')) setNote('No other T3 found on your tailnet.');
+      if (alive.current && !next.machines.some((m) => m.source === 'tailnet')) setNote('No other T3 found through Tailscale.');
     }, (err) => {
       if (alive.current) setNote(saidByServer(err));
     }).finally(() => { if (alive.current) setScanning(false); });
@@ -133,5 +138,5 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   const machines = useMemo(() => (map && pressed.length
     ? map.machines.map((m) => (pressed.includes(m.environmentId) ? { ...m, connection: connecting } : m))
     : map?.machines ?? null), [map, pressed]);
-  return { machines, looking: map?.looking ?? false, lost, note, scanning, connect, scan, reload, pair };
+  return { machines, looking: map?.looking ?? false, tailscale: looked || (map?.tailscale ?? false), lost, note, scanning, connect, scan, reload, pair };
 }

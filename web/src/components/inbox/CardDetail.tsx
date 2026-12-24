@@ -525,6 +525,7 @@ export function CardDetail({
     ),
     siblingAskSummaries,
     queue: messageQueue,
+    lanes: snapshot.lanes,
   });
   clearAfterEnqueueRef.current = reply.clearDraftAfterEnqueue;
   restoreFilesRef.current = reply.setFiles;
