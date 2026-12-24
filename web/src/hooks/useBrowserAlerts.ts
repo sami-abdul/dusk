@@ -246,7 +246,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
   const turnOff = async () => {
     // A sign-up or a test can take half a minute or longer. The press counts, and its turn comes after that.
     if (work.current && !(await itsTurn('off'))) return;
-    return run('off', async () => {
+    return run('off', async (newest) => {
       let sub: PushSubscription | null = null;
       try {
         sub = await signUp();
@@ -259,7 +259,8 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
         // The answer can get lost after the server heard it, so ask before saying that nothing changed.
         if (!sub || (await alertsApi.status(sub.endpoint).catch(() => null))?.known !== false) {
           rememberTurnedOff(false);
-          if (chosenAlerts() === 'off') chooseAlerts(standing.current);
+          // Where "Off" was pressed again meanwhile, that press has its own turn.
+          if (newest() && chosenAlerts() === 'off') chooseAlerts(standing.current);
           throw err;
         }
       }
@@ -319,10 +320,13 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
       if (busy) return;
       // The page does not show that a change of the sound is on its way. The test comes after it, unless something else is pressed.
       const press = ++presses.current;
+      const [change, wanted] = [changes.current, chosenAlerts()];
       setBusy('test');
       setMessage(null);
       while (work.current) await work.current;
       if (press !== presses.current) return;
+      // That change failed and was taken back, which the page says. A test would say something else in its place.
+      if (change === changes.current && chosenAlerts() !== wanted) return setBusy(null);
     }
     return run('test', async () => testHere(await signUp(), chosenAlerts() === 'sound'), noTest);
   };

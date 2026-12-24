@@ -1115,6 +1115,39 @@ describe('the choice between a notification and one with a sound', () => {
     expect([picked(), asked().at(-1), sent('/api/push/test')]).toEqual(['notices', false, [{ endpoint: HERE }]]);
   });
 
+  it.each([
+    ['twice', []],
+    ['again after another choice', ['notices']],
+  ] as const)('is "Off", also on the server, when that is pressed %s and only the first try fails', async (_how, between) => {
+    signedUpBefore();
+    chooseAlerts('sound');
+    await mount();
+    const real = answer.getMockImplementation()!;
+    onTestFinished(() => void answer.mockImplementation(real));
+    let fail!: () => void;
+    let tries = 0;
+    answer.mockImplementation(async (url, body) => {
+      if (url === '/api/push/unsubscribe' && ++tries === 1) await new Promise<void>((_, reject) => { fail = () => reject(new TypeError('Failed to fetch')); });
+      return real(url, body);
+    });
+    await pick('off');
+    for (const choice of between) await pick(choice);
+    await pick('off');
+    await act(async () => fail());
+    expect([picked(), [...signedUp], alertsTurnedOff()]).toEqual(['off', [], true]);
+  });
+
+  it('says that it could not change when a test waits for a change that fails, and sends none', async () => {
+    signedUpBefore();
+    chooseAlerts('notices');
+    await mount();
+    const held = holdBack();
+    await pick('sound');
+    await press('Send a test');
+    await act(async () => held[0].fail());
+    expect([picked(), text().includes('Could not change it.'), sent('/api/push/test')]).toEqual(['notices', true, []]);
+  });
+
   it('is "Off" in the end when that was pressed last, whatever else is on its way', async () => {
     let goAhead!: () => void;
     const real = subscribe.getMockImplementation()!;
