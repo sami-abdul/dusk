@@ -203,7 +203,7 @@ describe('the list', () => {
     expect(called(found, 'Lisbon trip')).toMatchObject({ standing: 'moving', status: null, next: null, asks: 0, askCards: [], counts: { threads: 1 }, places: [{ name: 'Personal' }] });
   });
 
-  it('loses nothing of a machine that sends its list during a look', async () => {
+  it('loses nothing of a machine that sends its list while the others are sorted', async () => {
     const life = busy();
     const first = start(source(life));
     await look(first);
