@@ -1,4 +1,5 @@
-import { isDirectory } from '../adapters/files.js';
+import { createLanesAdapter } from '../adapters/lanes.js';
+import type { LanesAdapter } from '../adapters/types.js';
 import { classifyWorkspace } from '../config.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert, isWorkspaceHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
@@ -6,9 +7,9 @@ import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workst
 import type { T3HostAdapter } from './adapter.js';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
-  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, inOrder, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
+  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, inOrder, isPlaceholder, latestClosing, laterHuman, newestOf,
   notAnswers, noteHuman, noteMessage, noteWindow, onRun, openClosingAsk, openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
-  sameMomentBefore, stands, tellsOfFailure, time, withAsides, AT_WORK, LEFT_LIST, NOT_PENDING, RECOVERED,
+  sameMomentBefore, stands, tellsOfFailure, time, withAsides, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
@@ -92,7 +93,17 @@ type Host = {
   adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[];
   /** When T3 last sent anything. What it holds is known up to then. */
   heardAt: number;
+  /** While its threads are read for the first time since it connected. */
+  back?: Back;
 };
+/**
+ * A machine that is back. What its agents asked while nobody listened comes at once, dozens of questions after a
+ * week away, so one alert tells of all of them. `left` are the threads that have yet to be read, `until` is when
+ * the newest thing in its list happened, and `cards` are the cards to tell of. What is asked later is news by itself.
+ */
+interface Back { left: Set<string>; until: number; cards: Set<string>; ends?: NodeJS.Timeout }
+/** How long the first of these cards waits for the others. T3 can take long to answer for all its threads. */
+const TOGETHER_MS = 30_000;
 /** A machine's thread, for a page that only links to it. */
 export type LiveThread = Pick<Workstream, 'threadId' | 'title' | 'workspace' | 'status' | 'threadLink' | 'lastActivityAt'> & {
   nativeThreadId: string;
@@ -156,7 +167,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const requests = pending || older ? new Map(existing?.requests) : new Map<string, Pending>();
   const requestsKnown = pending || older ? Boolean(existing?.requestsKnown && (!pending || requests.has(pending.id))) : true;
   if (pending) requests.set(pending.id, pending);
-  const evidence = existing?.evidence ?? emptyEvidence();
+  const evidence = existing?.evidence ?? emptyEvidence(row.id);
   if (row.latestVisibleMessage) noteMessage(evidence, row.latestVisibleMessage);
   noteHuman(evidence, row.latestUserAuthoredMessageAt, row.updatedAt);
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
@@ -226,11 +237,11 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     }
     // When a run started does not change, so even a late read says it.
     noteRuns(state, projection.runs, late || (event.sequence ?? Infinity) < said.run);
-    noteWindow(state.evidence, projection.messages);
+    const window = noteWindow(state.evidence, projection.messages);
     const { messages } = inOrder(projection.messages);
     const latest = messages.at(-1);
     if (latest && latest.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) row.latestVisibleMessage = latest;
-    return { ids: [event.threadId], fresh: !late && messages.length > 0, window: messages.map(markOf) };
+    return { ids: [event.threadId], fresh: !late && messages.length > 0, window };
   } else if (event.type === 'runtime-request.updated') {
     said.requests = event.sequence ?? said.requests;
     if (event.request.status === 'pending') state.requests.set(event.request.id, event.request);
@@ -288,15 +299,10 @@ function leftToRun(state: Thread, report: MessageMark): boolean {
   return status === 'failed' || active.has(status ?? '');
 }
 
-/** How a run ends that did not get through. The text it left behind is no question to the person. */
-const CUT_SHORT = new Set(['failed', 'interrupted', 'cancelled', 'rolled_back']);
-
-/** The question in plain words that a thread stopped at, asked at `since` or later, once its agent is through. */
-function plainAsk(state: Thread, since: number): MessageMark | null {
-  const mark = atWork(state) ? null : openPlainAsk(state.evidence);
-  if (!mark || time(mark.writtenAt) < since) return null;
-  const status = onRun(mark, latestRun(state)) ? state.row.status : state.runStates.get(runOfMark(state, mark).id ?? '');
-  return CUT_SHORT.has(status ?? '') ? null : mark;
+/** What T3 says of how the run of a message goes, or how it ended. While the agent works, a run it says nothing of has only begun. */
+function runStatus(state: Thread, mark: MessageMark): string | undefined {
+  if (onRun(mark, latestRun(state))) return state.row.status;
+  return state.runStates.get(runOfMark(state, mark).id ?? '') ?? (atWork(state) ? 'running' : undefined);
 }
 
 /** The asks a thread waits on now, from what T3 has sent. `plainSince`: since when a question in plain words is one. */
@@ -315,6 +321,8 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, plainSince: number): As
   });
   if (asks.length) return asks;
   const closing = openClosingAsk(state.evidence);
+  const question = closing ? null : openPlainAsk(state.evidence);
+  const plain = question && time(question.writtenAt) >= plainSince ? question : null;
   /** How far the agent went on after a message, and when it wrote it. */
   const wrote = (mark: MessageMark) => ({ writtenAt: mark.writtenAt,
     buriedTurns: state.evidence.marks.slice(state.evidence.marks.indexOf(mark) + 1).filter((m) => m.agent && !m.streaming).length });
@@ -331,7 +339,8 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, plainSince: number): As
       // The run ended with this ask and failed. One card says both.
       ...(row.status === 'failed' && onRun(closing, run) ? { runFailed: true, runId: run.id, runStartedAt: run.startedAt } : {}),
     }));
-  } else if (row.status === 'failed') {
+  } else if (row.status === 'failed' && !(plain && !plain.plain?.offer && !onRun(plain, run))) {
+    // A question from an earlier run stands alone, as closing lines do: the answer to it starts the agent again.
     const last = latestClosing(state.evidence);
     // The agent's own FAILED report on this run is the card this device's reader files, under the
     // message's ID. Using that ID here lets this device's store recognise the same ask in any state.
@@ -365,20 +374,27 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, plainSince: number): As
         priority: 'urgent', runId: own.id, runStartedAt: own.startedAt, ...(untied ? { untiedReport: untied } : {}),
         ...(words ? wrote(words) : {}),
       }));
-  } else {
-    const mark = closing ? null : plainAsk(state, plainSince);
-    if (mark?.plain) {
-      const { ask: summary, offer } = mark.plain;
-      asks.push(make('plain', mark.id, mark.updatedAt, {
-        cardKind: 'decision', summary, body: mark.text || summary, items: [], priority: 'high', ...wrote(mark), ...(offer ? { offer } : {}),
-      }));
-    }
+  } else if (plain?.plain) {
+    const { ask: summary, offer } = plain.plain;
+    asks.push(make('plain', plain.id, plain.updatedAt, {
+      cardKind: 'decision', summary, body: plain.text || summary, items: [], priority: 'high', ...wrote(plain), ...(offer ? { offer } : {}),
+    }));
   }
   return asks;
 }
 
 /** How old a question in plain words may be when Dusk first reads its machine. Older ones have waited too long to be news. */
 const PLAIN_MS = 3 * 86_400_000;
+/** Of two such questions in a thread, the one it waits on first: the newer one, and an offer only while nothing is asked. */
+const firstPlain = (a: Pick<AskInput, 'askAt' | 'content'>, b: Pick<AskInput, 'askAt' | 'content'>) =>
+  Number(Boolean(a.content.offer)) - Number(Boolean(b.content.offer))
+  || time(b.content.writtenAt ?? b.askAt) - time(a.content.writtenAt ?? a.askAt);
+
+/** When the kit was last seen on this computer, by the name it is kept under, and how often that is noted. */
+const KIT_SEEN = 'plain_questions_kit_seen';
+const KIT_NOTED_MS = 5 * 60_000;
+/** How long it has to be gone. An update of it can take its folder away for a moment. */
+const KIT_GONE_MS = 10 * 60_000;
 
 /**
  * How long a machine must have refused its pairing before that alerts. Sooner, another address of it may still be
@@ -421,12 +437,22 @@ export class EnvironmentAggregator {
   private removed = new Map<string, string>();
   /** Called with the card of each new ask. */
   onOpened?: (card: InboxCard) => void;
+  /** Called in its place with all the cards that a machine brings as it is back, and its name. */
+  onReturned?: (cards: InboxCard[], machine: string) => void;
   /** Called when cards changed with no news from a machine, so the inbox is sent again. */
   onChanged?: () => void;
   /** Files again the asks that wait for the history reader. */
   private later?: NodeJS.Timeout;
 
+  private readonly kit: LanesAdapter;
+  /** When it was last seen, in milliseconds, once that was asked, and when that was last noted. */
+  private kitSeen: number | null = null;
+  private kitNoted = -Infinity;
+  /** Whether questions in plain words were left to the kit when that was last looked at. */
+  private leftToKit = false;
+
   constructor(private readonly config: RuntimeConfig, private readonly asks: EnvironmentAskStore, private readonly store: Store) {
+    this.kit = createLanesAdapter(config);
     this.cards = new LinkedCards(config, store, asks, (id) => this.hosts.get(id)?.adapter.host, (ask) => {
       const state = this.hosts.get(ask.environmentId)?.threads.get(ask.nativeThreadId);
       return state ? runList(state) : [];
@@ -436,25 +462,37 @@ export class EnvironmentAggregator {
   /** Until when an ask is an old one, which `oldAsksUntil` reads: it never alerts when it is first seen or opens again. */
   set oldUntil(until: LinkedCards['oldUntil']) { this.cards.oldUntil = until; }
 
+  /** When the kit was last seen on this computer, in milliseconds. */
+  private sawKit(): number {
+    const now = Date.now();
+    if (this.kit.isAvailable()) {
+      this.kitSeen = now;
+      if (now - this.kitNoted >= KIT_NOTED_MS) this.store.setMeta(KIT_SEEN, new Date(this.kitNoted = now).toISOString());
+    }
+    return this.kitSeen ??= time(this.store.getMeta(KIT_SEEN));
+  }
+
   /**
    * Since when a question in plain words is an ask on a machine, in milliseconds: some days before the machine
-   * was connected, or before the first start that knew such questions. Never where the kit is installed, whose
-   * agents write closing lines when they wait.
+   * was first connected, or before the first start that knew such questions. Never where the kit is installed, whose
+   * agents write closing lines when they wait, nor for what they asked before it was gone.
    */
-  private plainSince({ adapter }: Host): number {
-    if (isDirectory(this.config.wattsonDir)) return Infinity;
-    return Math.max(this.cards.oldUntil.plain, time(adapter.host.addedAt)) - PLAIN_MS;
+  private plainSince({ adapter: { host } }: Host): number {
+    const kit = this.sawKit();
+    if (Date.now() - kit < KIT_GONE_MS) return Infinity;
+    return Math.max(kit, Math.max(this.cards.oldUntil.plain, time(host.firstAddedAt ?? host.addedAt)) - PLAIN_MS);
   }
 
   attach(adapter: T3HostAdapter) {
     const prior = this.hosts.get(adapter.host.id);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
-      heardAt: prior?.heardAt ?? -Infinity });
+      heardAt: prior?.heardAt ?? -Infinity, back: prior?.back });
   }
 
   /** A machine taken out of Connections takes its cards off the list. Closed says why. */
   remove(id: string) {
     this.cards.remove(id);
+    clearTimeout(this.hosts.get(id)?.back?.ends);
     this.hosts.delete(id);
   }
 
@@ -466,8 +504,37 @@ export class EnvironmentAggregator {
     const listed = event.type === 'snapshot' ? new Set([...event.threads.map((t) => t.id), ...(event.unread ?? [])]) : null;
     if (listed) for (const [threadId, state] of host.threads) if (!listed.has(threadId)) this.rememberRemoved(id, state);
     const { ids, fresh, window } = reduce(host, event);
+    if (event.type === 'snapshot' && this.onReturned) {
+      // T3 sends each thread by itself after its list, but for those whose last message the list has.
+      const left = event.threads.filter((row) => !row.latestVisibleMessage).map((row) => row.id);
+      const until = event.threads.reduce((newest, row) => Math.max(newest, time(row.updatedAt), time(row.latestRunCompletedAt)), -Infinity);
+      host.back = { left: new Set(left), until, cards: host.back?.cards ?? new Set(), ends: host.back?.ends };
+    } else if (event.type === 'projection' || event.type === 'thread.removed') host.back?.left.delete(event.threadId);
     this.settle(host, ids, listed, fresh, window ?? null);
     this.file();
+  }
+
+  /** Tells of what a machine brought once every thread of it is read, or at the latest when that `isDue`. */
+  private tellTogether(id: string, isDue = false) {
+    const host = this.hosts.get(id);
+    const back = host?.back;
+    if (!back) return;
+    // The history reader has the first word on an ask of this computer, so a card of it can still be on its way.
+    const isRead = !back.left.size && !(id === this.config.t3EnvironmentId && this.later !== undefined);
+    if (!isRead && !isDue) {
+      if (back.cards.size) back.ends ??= setTimeout(() => this.tellTogether(id, true), TOGETHER_MS).unref();
+      return;
+    }
+    clearTimeout(back.ends);
+    host.back = isRead ? undefined : { ...back, cards: new Set(), ends: undefined };
+    const cards = [...back.cards].flatMap((card) => this.store.getCardById(card) ?? []).filter((card) => card.status === 'open' && this.shows(card));
+    if (cards.length > 1) this.onReturned?.(cards, host.adapter.host.name);
+    else for (const card of cards) this.onOpened?.(card);
+  }
+
+  /** Whether an alert is about to tell of this card together with others. */
+  holds(card: InboxCard): boolean {
+    return [...this.hosts.values()].some(({ back }) => back?.cards.has(card.id));
   }
 
   /** Brings the cards up to date with the asks, and alerts for the new ones. Returns whether a card changed. */
@@ -475,7 +542,13 @@ export class EnvironmentAggregator {
     const { opened, changed, next } = this.cards.file();
     clearTimeout(this.later);
     this.later = next === null ? undefined : setTimeout(() => { if (this.file()) this.onChanged?.(); }, next).unref();
-    for (const card of opened) if (this.shows(card)) this.onOpened?.(card);
+    for (const card of opened) {
+      if (!this.shows(card)) continue;
+      const back = this.hosts.get(linkedSource(card)?.environmentId ?? '')?.back;
+      if (back && time(card.askCreatedAt) <= back.until) back.cards.add(card.id);
+      else this.onOpened?.(card);
+    }
+    for (const id of this.hosts.keys()) this.tellTogether(id);
     return changed;
   }
 
@@ -485,6 +558,10 @@ export class EnvironmentAggregator {
    */
   check() {
     const changed = this.cards.check();
+    const leftToKit = Date.now() - this.sawKit() < KIT_GONE_MS;
+    // The kit is gone, so what its agents asked since counts, also in a thread that T3 says nothing new of.
+    if (this.leftToKit && !leftToKit) for (const host of this.hosts.values()) this.settle(host, [...host.threads.keys()], null);
+    this.leftToKit = leftToKit;
     if (this.file() || changed) this.onChanged?.();
   }
 
@@ -567,7 +644,7 @@ export class EnvironmentAggregator {
       }
       // What a person sent from this inbox without answering, such as a question back, closes nothing.
       const asides = this.asides(environmentId, threadId);
-      const state = asides.length ? { ...held, evidence: withAsides(held.evidence, asides) } : held;
+      const state = { ...held, evidence: { ...withAsides(held.evidence, asides), runStatus: (mark: MessageMark) => runStatus(held, mark) } };
       const window = read && notAnswers(read, asides);
       const stored = this.asks.standing(environmentId, threadId);
       const runs = runList(state);
@@ -668,7 +745,11 @@ export class EnvironmentAggregator {
           for (const s of failures) if (anchorOf(s) === ask.askId) this.asks.nameRun(s.id, ask.content);
         } else if (named && closed) this.asks.fileAnswered(ask, closed);
       }
-      const live = found.filter((ask) => !answers.has(ask));
+      // Of a thread's questions in plain words one is on the list. A stored one counts as long as nothing dealt with
+      // it, also when T3 does not send its message any more.
+      const [question] = [...found.filter((ask) => ask.kind === 'plain'),
+        ...stored.filter((ask) => ask.kind === 'plain' && !closureOf({ ...ask, kind: 'plain' }, state.evidence))].sort(firstPlain);
+      const live = found.filter((ask) => !answers.has(ask) && (ask.kind !== 'plain' || ask.id === question?.id));
       for (const ask of live) {
         // A full read may open again an ask that an inference closed: a closing block, or the
         // agent's own report on a failed run that is still the thread's latest word. A run's
@@ -702,8 +783,14 @@ export class EnvironmentAggregator {
           const kind = tellsOfFailure(ask) && state.runStates.get(ask.content.runId ?? '') === 'failed' ? 'failed' : ask.kind;
           const closed = closureOf({ ...ask, kind }, state.evidence, stillFailed, runs);
           if (closed) this.asks.resolve(ask.id, closed.note, closed);
-          // Nothing says yet that the question is dealt with, but the thread does not wait for it now.
-          else if (ask.kind === 'plain' && ask.status === 'open' && (atWork(state) || live.length)) this.asks.resolve(ask.id, AT_WORK);
+          else if (ask.kind === 'plain' && ask.id !== question?.id) this.asks.resolve(ask.id, 'superseded_in_t3');
+          // The thread waits for something else first. The question stands, and comes back after that.
+          else if (ask.kind === 'plain' && live.length) {
+            if (ask.status === 'open') this.asks.resolve(ask.id, BEHIND);
+          } else if (ask.kind === 'plain' && ask.status === 'done') {
+            // Only a full read says what became of a question while its thread was not in the list.
+            if (fresh || ask.resolutionNote === BEHIND) this.asks.restore(ask.id);
+          }
           // A closing block that closed with its thread, and a full read shows nothing that dealt with
           // it. It stands, as it would had the thread stayed, unless a later one stored here replaced it.
           else if (fresh && ask.kind === 'closing' && ask.status === 'done') {
@@ -711,7 +798,7 @@ export class EnvironmentAggregator {
             else this.asks.restore(ask.id);
           }
           // The agent went on so far that the read does not hold the ask any more. Its answers quote it from then on.
-          else if (fresh && ask.kind === 'closing' && window && !window.some((m) => m.id === ask.askId)) {
+          else if (fresh && ask.kind !== 'failed' && window && !window.some((m) => m.id === ask.askId)) {
             const buriedTurns = window.filter((m) => m.agent && !m.streaming).length;
             if (buriedTurns > (ask.content.buriedTurns ?? 0)) this.asks.record({ ...ask, content: { ...ask.content, buriedTurns } });
           }
@@ -737,6 +824,7 @@ export class EnvironmentAggregator {
   /** Stops every wait, as the server closes. */
   stop() {
     clearTimeout(this.later);
+    for (const { back } of this.hosts.values()) clearTimeout(back?.ends);
   }
 
   /** Our own messages on a thread that left their ask open. When T3 wrote one is kept as soon as T3 shows it. */
@@ -764,7 +852,7 @@ export class EnvironmentAggregator {
     const said = messages.find((m) => m.id === last?.id && wordings.includes(m.text));
     const run = said && runs.find(({ userMessageId, status }) => userMessageId === said.id && (active.has(status) || status === 'queued'));
     if (!run) return null;
-    const read = messages.some((m) => m.role === 'assistant' && onRun(markOf(m), { id: run.id, startedAt: run.startedAt ?? null }));
+    const read = messages.some((m) => m.role === 'assistant' && onRun({ runId: m.runId ?? null, at: time(m.updatedAt) }, { id: run.id, startedAt: run.startedAt ?? null }));
     return read ? null : said.id;
   }
 

@@ -6,10 +6,13 @@
 
 ## 2. The card
 
-- [x] 2.1 A third kind of ask: opens when the thread stops at the question, closes when the person or the agent writes
-- [x] 2.2 Off the list while the agent works, T3 asks or a message waits, and back without a second alert
-- [x] 2.3 Three days before the machine was connected, and never where the kit is installed
+- [x] 2.1 A third kind of ask: opens when the run is over, and stays until the person writes, a newer question comes or closing lines speak for the thread
+- [x] 2.2 Off the list while something else of the thread has a card, and back without a second alert
+- [x] 2.3 Three days before the machine was first connected, and never where the kit is installed
 - [x] 2.4 The words, the kind and the priority of the card, and why it closed
+- [x] 2.5 Only questions for the person: not what an agent says to itself, nor what it asks another agent
+- [x] 2.6 A prompt of a schedule is no message of the person
+- [x] 2.7 One alert for all that a machine brings as it connects
 
 ## 3. Around it
 

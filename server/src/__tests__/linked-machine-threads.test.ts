@@ -10,7 +10,7 @@ import { ROUTE_BOUNDS, RouteManager } from '../t3-host/route-manager.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
 import type { EnvironmentStore } from '../t3-host/store.js';
 import { AuthError, HostError, type Environment, type Route, type StreamEvent } from '../t3-host/types.js';
-import type { RuntimeConfig } from '../types.js';
+import type { InboxCard, RuntimeConfig } from '../types.js';
 import {
   anotherMachine, at, cleanUp, cleanup, database, DONE, dusk, FAILED, later, listed, NEEDS, pair, project, said, type Listed,
   type Machine, type Said,
@@ -469,10 +469,13 @@ describe('A failed run on another machine', () => {
 
   it('alerts once when Dusk starts again before the report arrives', async () => {
     const t3 = await anotherMachine();
+    t3.hold(listed('other', 'Other'), []);
+    const inbox = await dusk(t3);
+    await inbox.shows('Other');
     const { row, report } = failedNow();
     t3.hold(listed('import', 'Nightly import', row), [report('report')]);
     t3.state.failReads = Infinity;
-    const inbox = await dusk(t3);
+    t3.send(t3.updated(t3.rows.get('import')!));
     await vi.waitFor(() => expect(inbox.alerts).toEqual(['@studio/import/failed:run:import:1']), { timeout: 5000 });
     await inbox.close();
     t3.state.failReads = 0;
@@ -1202,9 +1205,9 @@ describe('The scan in setup', () => {
 
   it.each([['unknown', 'sending'], ['healthy', 'sending'], ['offline', 'signed_out']])(
     'counts a machine whose other route is %s as %s after one route refused the pairing', (health, state) => {
-      const machines = new EnvironmentAggregator({} as RuntimeConfig, {} as EnvironmentAskStore, {} as Store);
+      const machines = new EnvironmentAggregator({} as RuntimeConfig, {} as EnvironmentAskStore, { listCards: () => [] as InboxCard[] } as Store);
       const routes = [{ kind: 'lan', health: 'unauthorized' }, { kind: 'tailnet', health }];
       machines.attach({ status: 'sign_in', host: { id: 'studio', name: 'Studio', enabled: true, routes } } as unknown as T3HostAdapter);
-      expect(machines.threadLists()).toEqual([{ environmentId: 'studio', label: 'Studio', state, threads: [] }]);
+      expect(machines.threadLists()).toEqual([{ environmentId: 'studio', label: 'Studio', state, threads: [], waiting: 0, unread: 0 }]);
     });
 });

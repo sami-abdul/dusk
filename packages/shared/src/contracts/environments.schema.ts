@@ -65,6 +65,7 @@ export const t3EnvironmentSchema = z.object({
   preferredRoute: routeKindSchema.nullable(),
   activeRoute: routeKindSchema.nullable(),
   addedAt: z.string(),
+  firstAddedAt: z.string().optional(),
   refusedAt: z.string().optional(),
   t3Version: z.string().nullable(),
   switchedAt: z.number(),

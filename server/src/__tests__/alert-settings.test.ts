@@ -175,6 +175,23 @@ describe('which cards alert', () => {
     expect(alerted()).toEqual(['card-1', '@studio/ask-2']);
   });
 
+  it('those that a computer brings at once make one alert, for the most urgent or the newest of them', async () => {
+    const { push, alerted } = copy();
+    const words = () => vi.mocked(webpush.sendNotification).mock.calls.map(([, body]) => JSON.parse(String(body)).title);
+    const ask = (n: number, over: Partial<InboxCard> = {}) => card({ id: `ask-${n}`, fingerprint: `ask-${n}`, title: `Ask ${n}`, askMessageId: `ask-${n}`,
+      askCreatedAt: new Date(Date.now() + n * 1000).toISOString(), ...over });
+    const quiet = ask(9, { priority: 'low' });
+    expect(await push.notifyTogether([ask(1), ask(3), quiet, ask(2)], 'Studio')).toBe(true);
+    await push.notifyTogether([ask(4), ask(5, { priority: 'urgent' }), ask(6)], 'Studio');
+    expect(words()).toEqual(['Studio: 3 cards need you', '[Urgent] Studio: 3 cards need you']);
+    expect(alerted()).toEqual(['ask-3', 'ask-5']);
+    // Each of them counts as told. A quiet card among them is none, and one that is left alerts with its own words.
+    for (const n of [1, 2, 3, 4, 5, 6]) await push.notifyForCard(ask(n));
+    expect(await push.notifyTogether([ask(1), quiet], 'Studio')).toBe(false);
+    await push.notifyTogether([ask(7), ask(1), quiet], 'Studio');
+    expect(words().slice(2)).toEqual(['Ask 7']);
+  });
+
   it('the ones that never alerted in an earlier version stay quiet after the update', async () => {
     const waiting = card({ kind: 'pr_review', askCreatedAt: '2026-01-10T12:00:00.000Z' });
     const store = new Store(':memory:');
@@ -232,6 +249,22 @@ describe('changing alerts in Settings', () => {
     expect([await alertsAt('2026-07-16T10:29:59Z'), await alertsAt('2026-07-16T10:30:00Z')]).toEqual([false, true]);
     // An hour later in UTC once summer time is over.
     expect([await alertsAt('2026-12-16T03:59:59Z'), await alertsAt('2026-12-16T04:00:00Z')]).toEqual([true, false]);
+  });
+
+  it('counts for cards that a computer brings at once, of which one alerts when the quiet hours end', async () => {
+    await start();
+    vi.setSystemTime(new Date('2026-07-15T00:00:00Z'));
+    await signUp(LAPTOP);
+    const sent = vi.spyOn(webpush, 'sendNotification').mockResolvedValue(took);
+    await send('PATCH', '/api/alerts', { quietHours: { start: '23:00', end: '06:30', timezone: 'UTC' }, alerts: { urgentFailures: false } });
+    vi.setSystemTime(new Date('2026-07-16T03:00:00Z'));
+    const ask = (id: string, kind: CardKind = 'decision') => card({ id, kind, fingerprint: id, askMessageId: id, askCreatedAt: new Date().toISOString() });
+    const cards = [ask('ask-1'), ask('ask-2'), ask('failed', 'failed_run')];
+    expect(await server!.push.notifyTogether(cards, 'Studio')).toBe(false);
+    expect(sent).not.toHaveBeenCalled();
+    vi.setSystemTime(new Date('2026-07-16T06:31:00Z'));
+    for (const one of cards) await server!.push.notifyForCard(one);
+    expect(sent.mock.calls.map(([, body]) => JSON.parse(String(body)).cardId)).toEqual(['ask-1']);
   });
 
   it('works for someone who skipped setup, and changes nothing else', async () => {

@@ -122,7 +122,10 @@ const T3_DURING_ACCOUNTS_MS = 2000;
 export class SyncEngine {
   /** Adds paired machines' threads to a snapshot. It leaves out the same workspaces the snapshot did. */
   environmentFeed?: (base: DashboardSnapshot, hiddenWorkspaceIds: ReadonlySet<string>) => DashboardSnapshot;
-  /** Whether a card is on the list now. One of a paired machine that is turned off is not, and does not alert. */
+  /**
+   * Whether a card is on the list now and alerts by itself. One of a paired machine that is turned off does not,
+   * nor one that `notifyTogether` is about to tell of.
+   */
   environmentShows?: (card: InboxCard) => boolean;
   /** Paired machines that must be connected again, as cards that alert. They are not stored. */
   environmentAlerts?: () => InboxCard[];
@@ -296,10 +299,18 @@ export class SyncEngine {
 
   /** Sends the alerts of cards that were just filed, such as a paired machine's, unless their context is hidden. */
   notifyCards(cards: readonly InboxCard[]): void {
-    const allowed = cards.filter(this.contexts.pushFilter());
-    if (allowed.length === 0) return;
-    void Promise.allSettled(allowed.map((card) => Promise.race([
-      this.push.notifyForCard(card),
+    this.alert(cards.filter(this.contexts.pushFilter()).map((card) => this.push.notifyForCard(card)));
+  }
+
+  /** Sends one alert for all the cards that a machine brought as it came back. */
+  notifyTogether(cards: readonly InboxCard[], machine: string): void {
+    this.alert([this.push.notifyTogether(cards.filter(this.contexts.pushFilter()), machine)]);
+  }
+
+  private alert(sent: readonly Promise<boolean>[]): void {
+    if (sent.length === 0) return;
+    void Promise.allSettled(sent.map((one) => Promise.race([
+      one,
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000).unref?.()),
     ]))).catch((err) => console.warn('[push] batch notify error:', err));
   }

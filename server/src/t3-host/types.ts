@@ -58,6 +58,10 @@ export const message = z.object({
   id: threadId, text: z.string(), role: z.enum(['user', 'assistant', 'system']), updatedAt: z.string(),
   createdAt: z.string().optional(), createdBy: z.string().optional(), runId: z.string().nullish(),
   streaming: z.boolean().optional(),
+  /** The scheduled task that wrote it. T3 says that a person did, when a person made the task. */
+  scheduledTaskId: z.string().nullish(),
+  /** The thread whose agent wrote it, on this machine or on a linked one. */
+  senderThreadId: z.string().nullish(), linkedSender: z.unknown().optional(),
 });
 // Who started a thread and where it hangs. The local reader uses the same fields to keep agent-made
 // threads out of the inbox, so a paired machine must not drop them at the wire.

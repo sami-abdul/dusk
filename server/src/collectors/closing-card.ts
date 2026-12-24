@@ -91,7 +91,7 @@ export function readClosingAsk(
  * The same for a question in plain words, as if its closing lines had held that one ask without a default.
  * An offer of more work gets the priority that never alerts.
  */
-export function readPlainQuestion(threadId: string, threadTitle: string, text: string, { ask, offer }: PlainAsk): ClosingAsk {
+export function readPlainQuestion(threadId: string, threadTitle: string, text: string, { ask, offer }: Pick<PlainAsk, 'ask' | 'offer'>): ClosingAsk {
   const said = readClosingAsk(threadId, threadTitle, text, {
     state: 'NEEDS YOU', hadExplicitAskLine: true,
     items: [{ itemNumber: 1, ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, deadlineAt: null }],

@@ -114,7 +114,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
   sync.environmentFeed = (base, hiddenWorkspaceIds) => aggregate.merge(base, hiddenWorkspaceIds);
-  sync.environmentShows = (card) => aggregate.shows(card);
+  sync.environmentShows = (card) => aggregate.shows(card) && !aggregate.holds(card);
   sync.environmentAlerts = () => aggregate.refused();
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
   /** The checks that a start or a finished setup asked for. While one runs, a T3 that is not there may still turn up. */
@@ -125,6 +125,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     looking: searching > 0, readsHistory: t3HistoryAvailable(config), otherProfile: t3ProfileState(config) === 'mismatch',
   });
   aggregate.onOpened = (card) => sync.notifyCards([card]);
+  aggregate.onReturned = (cards, machine) => sync.notifyTogether(cards, machine);
   aggregate.onChanged = () => publish(config.t3EnvironmentId);
 
   let flush: NodeJS.Timeout | undefined;
@@ -561,6 +562,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       localFallback: !to || (prior?.localFallback ?? (kind === 'local' && localHistoryReadable(config))),
       // When the person last connected it. What an agent asked there before then alerts nobody.
       addedAt: prior && !found.operator ? prior.addedAt : now, t3Version: info?.serverVersion ?? prior?.t3Version ?? null,
+      firstAddedAt: prior?.firstAddedAt ?? prior?.addedAt ?? now,
       linkOut: prior?.linkOut ?? 'app', preferredRoute: prior?.preferredRoute ?? null,
       activeRoute: prior?.activeRoute ?? null, switchedAt: prior?.switchedAt ?? 0,
     });

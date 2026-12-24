@@ -7,7 +7,7 @@ import { personTimeZone } from '../person-time.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { askPushAlias, pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, AT_WORK, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
+import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, BEHIND, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
   REWORDED, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import type { Environment } from './types.js';
@@ -39,7 +39,7 @@ export function whyClosed(note: string | null, machine: string): string {
     case LEFT_LIST: return 'This thread was archived, settled or deleted in T3.';
     case NOT_PENDING: return 'T3 no longer waits for this.';
     case RECOVERED: return 'The agent has gone on since this run failed.';
-    case AT_WORK: return 'The agent is at work in this thread again. This comes back if it stops here once more.';
+    case BEHIND: return 'This thread waits for something else first. This question comes back after that.';
     case OUT_OF_SIGHT: return 'So much happened in this thread since that nothing shows whether somebody answered. Look in T3, and answer there.';
     case MAYBE_ASKED_SINCE:
       return 'So much happened in this thread since that the agent may wait for something else by now. Look in T3, or answer in your own words.';

@@ -306,16 +306,35 @@ export class PushService {
       !cameBefore(sub.createdAt) && !(beforeUpdate && pushServiceOf(sub.endpoint) === 'Apple'));
   }
 
+  /** Whether the person wants alerts for a card like this. */
+  protected allows(_card: InboxCard): boolean { return true; }
+
   /** Whether `notifyForCard` would send for this card now, without claiming or sending anything. */
-  wouldNotify(card: InboxCard, nowDate = new Date()): boolean {
-    if (!this.keys) return false;
-    if (!isTier1PushWorthy(card, nowDate, this.quietHours()).shouldSend) return false;
+  wouldNotify(card: InboxCard, nowDate = new Date(), quietHours = this.quietHours()): boolean {
+    if (!this.keys || !this.allows(card)) return false;
+    if (!isTier1PushWorthy(card, nowDate, quietHours).shouldSend) return false;
     if (alertKeys(card, this.config.t3EnvironmentId).some((key) => this.store.hasPushBeenSent(key))) return false;
     return this.browsersFor(card).length > 0;
   }
 
-  async notifyForCard(card: InboxCard, nowDate = new Date()): Promise<boolean> {
-    if (!this.keys) return false;
+  /**
+   * One alert for cards that came at once, such as all that the agents of a machine asked while it was away. The
+   * most urgent of them alerts, or else the newest, and says how many there are. The others count as sent, so that
+   * none of them alerts later by itself.
+   */
+  async notifyTogether(cards: readonly InboxCard[], machine: string, nowDate = new Date()): Promise<boolean> {
+    // In the quiet hours they wait as one alert too.
+    const atAnyHour = { ...this.quietHours(), enabled: false };
+    const [first, ...others] = cards.filter((card) => this.wouldNotify(card, nowDate, atAnyHour)).sort((a, b) =>
+      Number(b.priority === 'urgent') - Number(a.priority === 'urgent') || Date.parse(b.askCreatedAt) - Date.parse(a.askCreatedAt));
+    if (!first) return false;
+    for (const card of others) this.store.claimPush(alertKeys(card, this.config.t3EnvironmentId), card.id);
+    return this.notifyForCard(first, nowDate, others.length ? { title: `${machine}: ${others.length + 1} cards need you`, body: first.title } : {});
+  }
+
+  /** `words` stand in place of the card's own. */
+  async notifyForCard(card: InboxCard, nowDate = new Date(), words: { title?: string; body?: string } = {}): Promise<boolean> {
+    if (!this.keys || !this.allows(card)) return false;
     const verdict = isTier1PushWorthy(card, nowDate, this.quietHours());
     if (!verdict.shouldSend) return false;
 
@@ -334,8 +353,8 @@ export class PushService {
     if (!this.store.claimPush(keys, card.id)) return false;
 
     const payload = JSON.stringify({
-      title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${card.title}`,
-      body: card.summary.slice(0, 180),
+      title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${words.title ?? card.title}`,
+      body: (words.body ?? card.summary).slice(0, 180),
       cardId: card.id,
       // Relative, so each browser opens the card at the address it uses itself.
       url: `/?card=${encodeURIComponent(card.id)}`,

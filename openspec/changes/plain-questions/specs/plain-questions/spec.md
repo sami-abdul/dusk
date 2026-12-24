@@ -42,30 +42,85 @@ When the message says that the asked work is done and only offers more, a card f
 - **WHEN** an agent writes "Everything is done. Want me to add tests as well?"
 - **THEN** the card stands at the end of the list and no alert is sent
 
-### Requirement: One Card for One Stop
-A question in plain words SHALL have a card only while it is the newest message of its thread and the thread waits for nothing else. While the agent works, while T3 asks something in that thread, while a failed run or closing lines have a card, or while a message of the person waits in the queue, there SHALL be no card for it. When the thread stops at the same question again, its card SHALL come back as it was, without a second alert. A message of the person, or a newer message of the agent, SHALL close it.
+### Requirement: A Question Stays Until It Is Dealt With
+The newest question that an agent asked since the person last wrote in its thread SHALL stay on the list, whatever the agent does after it. A message of the person SHALL close it, a newer question of the agent SHALL take its place, and closing lines that say how the thread stands SHALL close it or take its place. `RUNNING` SHALL NOT close it. An offer SHALL NOT take the place of a question.
+
+What an agent, the system or a schedule puts into the thread SHALL NOT count as a message of the person, also when T3 names the person who made the schedule as its author.
+
+#### Scenario: The agent wakes up by itself
+- **WHEN** an agent asks and stops, and later a test in the background ends, a helper sends its result, a schedule starts or another agent writes, and the agent answers that
+- **THEN** the card stays as it is the whole time, and no second alert is sent
+
+#### Scenario: One more line in the same run
+- **WHEN** an agent asks "Monday or Tuesday? Tell me which day you want.", goes on working and ends the run with "I noted the open point."
+- **THEN** the question has a card
+
+#### Scenario: A newer question
+- **WHEN** the agent goes on by itself and asks something else
+- **THEN** the card shows the newer question, and it alerts
 
 #### Scenario: The person answers in T3
 - **WHEN** the person writes in that thread in T3
 - **THEN** the card closes and Closed says that it was answered in T3
 
-#### Scenario: The run did not end well
-- **WHEN** the person stopped the run, or it failed
-- **THEN** the text it left behind makes no card of its own
+#### Scenario: The person asks back in the Inbox
+- **WHEN** the person answers the card with a question, and the agent replies to it
+- **THEN** the card stays until the agent has replied, and closes then
+
+#### Scenario: Closing lines after it
+- **WHEN** the agent later ends a message with `DONE`
+- **THEN** the card closes
+
+### Requirement: Only Questions for the Person
+A message SHALL count whole only when it ended a run that got through. When the agent went on after it in the same run, or the run failed or was stopped, it SHALL count only when its question speaks to the person or it says that the agent waits for them. A question in a run that another agent began SHALL NOT make a card, unless the person wrote into that run too. While a message of the person waits that the agent has not read, a question SHALL have no card.
+
+#### Scenario: An agent talks to itself
+- **WHEN** an agent writes "I need the log first." or "Is the build through?" and goes on in the same run
+- **THEN** there is no card
+
+#### Scenario: Another agent asked something
+- **WHEN** another agent writes into a thread and its agent answers "Which branch do you mean?"
+- **THEN** there is no card
+
+#### Scenario: The run was stopped
+- **WHEN** a run is stopped right after "Should I publish it now, or wait until Monday?"
+- **THEN** the question has a card
+
+### Requirement: One Card for One Thread
+A question in plain words SHALL have no card while T3 itself asks something in that thread, or while closing lines or a failed run have one. When nothing else waits there any more, its card SHALL come back as it was, without a second alert. A question from an earlier run SHALL go before a failed run.
+
+#### Scenario: T3 asks for an approval
+- **WHEN** T3 waits for an approval in a thread with such a question
+- **THEN** only the approval has a card, and the question has one again once that is decided
 
 ### Requirement: No Old Questions
-A question in plain words SHALL make a card only when it was written less than three days before its machine was connected, or later. After an update that brings this rule, the first start with it counts instead of an earlier connection.
+A question in plain words SHALL make a card only when it was written less than three days before its machine was connected for the first time, or later. After an update that brings this rule, the first start with it counts instead of an earlier connection.
 
 #### Scenario: Setup on a computer with old threads
 - **WHEN** a person connects T3 with threads whose last message is a question from two weeks ago
 - **THEN** none of those is a card, and a question from yesterday is one
 
+#### Scenario: Connected again
+- **WHEN** T3 had signed Dusk out for a week, and the person connects the machine again
+- **THEN** what its agents asked in that week is on the list
+
+### Requirement: One Alert for a Machine That Is Back
+All cards that a machine brings as it connects SHALL make one alert, which says how many there are. It SHALL go out once every thread of the machine is read, and at the latest half a minute after the first of these cards. None of them SHALL alert by itself later. What an agent asks after the machine sent its list SHALL alert by itself.
+
+#### Scenario: A week away
+- **WHEN** a machine comes back whose agents asked sixty questions meanwhile
+- **THEN** all sixty are on the list, and one alert says "60 cards need you" with the name of the machine
+
 ### Requirement: Agents That Follow the Kit
-On a computer where the kit is installed whose agents write closing lines, a question in plain words SHALL NOT make a card.
+On a computer where the kit is installed whose agents write closing lines, a question in plain words SHALL NOT make a card. When the kit has been gone for ten minutes, only what is asked after it was last seen SHALL count. A question that is on the list when the kit appears SHALL stay there.
 
 #### Scenario: The kit is installed
 - **WHEN** the kit's folder exists on the computer Dusk runs on
 - **THEN** only closing lines, failed runs and T3's own requests make cards, as before
+
+#### Scenario: The kit's folder is moved
+- **WHEN** the folder is gone for a minute during an update, or for good
+- **THEN** no question from before that becomes a card
 
 ### Requirement: The Same Number in Setup
 For every connected machine, the server SHALL be able to say how many of its cards wait on the person. The number SHALL come from the cards themselves.

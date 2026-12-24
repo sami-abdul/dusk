@@ -11,6 +11,12 @@ export interface PlainAsk {
   ask: string;
   /** The agent is done and offers more work. It waits for nothing. */
   offer: boolean;
+  /**
+   * It puts a question to the person, or says itself that it waits for them. Agents talk to themselves while they
+   * work, "I need the log first" or "How far is the build?", so only such an ask counts from a message that the
+   * agent went on after in the same run.
+   */
+  sure: boolean;
 }
 
 /** A heading, a paragraph or one item of a list. `seen` is as long as `raw`, with fillers for what is not the agent's own words. */
@@ -28,7 +34,10 @@ type Act = 'asks' | 'leave' | 'needs' | 'waits' | 'offers';
 interface Sentence { raw: string; words: string; question: boolean; part: number; act: Act | null }
 
 /** Longer lines and sentences are data, not words. Reading only this much of them keeps every pattern here fast. */
+const OPENING = 4_000;
+const ENDING = 40_000;
 const LONGEST_LINE = 2_000;
+const LONGEST_PART = 6_000;
 const LONGEST_SENTENCE = 600;
 const LONGEST_TITLE = 280;
 
@@ -56,15 +65,20 @@ function partsOf(text: string): Part[] {
   const parts: Part[] = [];
   let fence: string | null = null;
   let apart = true;
+  let read = 0;
   for (const whole of text.replace(/\r\n?/g, '\n').split('\n')) {
-    const line = whole.slice(0, LONGEST_LINE);
+    // Its beginning says what kind of line it is, and what it asks comes last.
+    const line = whole.length <= LONGEST_LINE ? whole : `${whole.slice(0, LONGEST_LINE / 2)}. ${whole.slice(-LONGEST_LINE / 2)}`;
+    read += whole.length + 1;
     const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1] ?? null;
     if (fence) {
       if (mark?.startsWith(fence) && line.trim() === mark) fence = null;
       continue;
     }
     if (mark) fence = mark;
-    if (mark || !line.trim() || HIDDEN_LINE.test(line) || RULE_LINE.test(line)) {
+    // Of a very long message its beginning and its end are read.
+    const between = read > OPENING && read < text.length - ENDING;
+    if (mark || between || !line.trim() || HIDDEN_LINE.test(line) || RULE_LINE.test(line)) {
       apart = true;
       continue;
     }
@@ -76,8 +90,9 @@ function partsOf(text: string): Part[] {
     // A line that is set in belongs to the item above it, also after an empty line.
     const goesOn = kind === 'text' && last && (last.kind === 'item' ? /^(?: {2,}|\t)/.test(line) : last.kind === 'text' && !apart);
     if (goesOn) {
-      last.raw += ' ' + raw;
-      last.seen += ' ' + own(raw);
+      // What is asked comes last.
+      last.raw = `${last.raw} ${raw}`.slice(-LONGEST_PART);
+      last.seen = `${last.seen} ${own(raw)}`.slice(-LONGEST_PART);
     } else {
       parts.push({ kind, raw, seen: own(raw) });
     }
@@ -233,6 +248,14 @@ const STEP = /\b(?:go ahead|proceed|continue|carry on|keep going|go on|start|beg
 /** Who reads the message is meant. A report asks "What changed?" of nobody, and answers it. */
 const TO_PERSON = /\b(?:you(?:r|rs|'d|'ll|'re|'ve)?|should|(?:shall|can|could|may|do|would|must|did) (?:i|we)|want me|which (?:one|of (?:these|them|those|the)))\b/;
 const ASKS_WHAT = /^(?:and |so |but |then )*(?:what|why|how|when|where|who|which)\b/;
+/** A question of fact, which an agent asks itself while it works: "Next: is the build through?" */
+const TO_ITSELF = /(?:^|[:;,] )(?:and |so |but |then |now |next |first )*(?:what|why|how|when|where|who|which(?!.*\bor\b)|is|are|was|were|does|do|did|has|have|had|will)\b/;
+/** The agent takes the next step itself: "Should I look at the log first? Let me see." */
+const BY_ITSELF = /^(?:\w+,? )?(?:let me|let's|i'll|i will|i'm going to)\b/;
+/** The person, in the languages here. */
+const YOU = /\byou(?:rs?|'\w+)?\b|(?<!\p{L})(?:dich|dir|deine?\p{L}?|ti|usted|toi|vous|votre)(?!\p{L})|あなた|ご|منك|आप/u;
+/** What somebody else asked, as the agent tells it: "The customer wrote: Can you send the invoice again?" */
+const REPORTED = /^(?!.*\bi (?:wrote|asked)\b)[^:]{1,60}\b(?:wrote|writes|asked|asks|replied|commented)(?: [^:]{1,30})?: /;
 const TOLD = /\b(?:you (?:asked|wanted to know|said|wrote|mentioned)|asked myself)\b/;
 const ANSWERED = any(
   '^(?:yes|yep|yeah|no|nope|because|not (?:really|yet|any ?more)|it (?:depends|was|is|does|did)|there (?:is|are|was|were)|turns out|short answer|in short)\\b',
@@ -250,7 +273,7 @@ const NOT_CHECKED = /\b(?:haven't|have not|didn't|did not|couldn't|could not) (?
 
 /** Words as a person reads them in one line, without the marks of Markdown. */
 function plain(raw: string): string {
-  const text = raw.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*|__|~~|`/g, '')
+  const text = raw.slice(0, 2 * LONGEST_SENTENCE).replace(/!?\[([^\][]*)\]\([^()]*\)/g, '$1').replace(/\*\*|__|~~|`/g, '')
     .replace(/(^|[\s("'])[*_](?=\S)|(?<=\S)[*_](?=$|[\s)"'.,;:!?])/g, '$1').replace(/\s+/g, ' ').trim();
   return text.length <= LONGEST_TITLE ? text : text.slice(0, LONGEST_TITLE).replace(/\s+\S*$/, '') + ' …';
 }
@@ -259,7 +282,7 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
   if (NEEDS.test(words)) return 'needs';
   if (heading) return null;
   if (question || LEADS_LIST.test(words)) {
-    if (COURTESY.test(words) || (next && (ANSWERED.test(next) || TOLD.test(words)))) return null;
+    if (REPORTED.test(words) || COURTESY.test(words) || (next && (ANSWERED.test(next) || TOLD.test(words)))) return null;
     // A choice such as "Should I keep it, or start anew?" is no plain yes.
     if (LEAVE.test(words) && !ASKS_WHAT.test(words) && !/\bor\b/.test(words)) return EXTRA.test(words) ? 'offers' : 'leave';
     // A question that ends the message is for its reader. Any other may be one that the report answers itself.
@@ -288,8 +311,9 @@ export function readPlainAsk(text: string): PlainAsk | null {
   for (const [at, { kind }] of parts.entries()) blocks.push(kind === 'item' && at > 0 ? blocks[at - 1] : at);
   const end = blocks[parts.length - 1];
   const nearEnd = blocks[Math.max(0, end - 1)];
+  const lastOf = new Map(sentences.map((sentence) => [sentence.part, sentence]));
   const leadsList = (sentence: Sentence) => parts[sentence.part].kind !== 'item' && parts[sentence.part + 1]?.kind === 'item'
-    && sentence === sentences.findLast(({ part }) => part === sentence.part);
+    && sentence === lastOf.get(sentence.part);
 
   const first = parts.findIndex(({ kind }) => kind !== 'heading');
   const opening = sentences.filter(({ part }) => part === first).map(({ words }) => words).join(' ');
@@ -350,9 +374,16 @@ export function readPlainAsk(text: string): PlainAsk | null {
     // What is needed is told first, and what is asked last.
     if (value && (!best || value > rank(best) || (value === rank(best) && sentence.act !== 'needs'))) best = sentence;
   }
-  if (best) return { ask: title(best), offer: false };
+  const isSure = (sentence: Sentence): boolean => {
+    if (!sentence.question) return sentence.act === 'asks' || YOU.test(sentence.words);
+    // More questions may follow, and the list that this one leads.
+    const next = sentences.slice(sentences.indexOf(sentence) + 1)
+      .find(({ act, part }) => (act === null || act === 'offers') && !(leadsList(sentence) && blocks[part] === blocks[sentence.part]));
+    return TO_PERSON.test(sentence.words) ? !next || !BY_ITSELF.test(next.words) : !next && !TO_ITSELF.test(sentence.words);
+  };
+  if (best) return { ask: title(best), offer: false, sure: isSure(best) };
 
   const offer = sentences.findLast(({ act, question, words, part }) => part >= nearEnd
     && (act === 'leave' ? question || GO.test(words) || /\byou\b/.test(words) : act === 'offers' && question && part >= end));
-  return offer ? { ask: title(offer), offer: true } : null;
+  return offer ? { ask: title(offer), offer: true, sure: false } : null;
 }

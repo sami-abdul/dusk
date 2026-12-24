@@ -22,16 +22,33 @@ A paired machine's threads come in over T3's own connection. `asks.ts` keeps wha
 
 **An offer is a card, and a quiet one.** "Want me to add tests as well?" is the most common end of a finished run. It is a question to the person, so it is on the list. The agent is done without the answer, so it gets the low priority, which never alerts.
 
-**The newest message by when it was begun.** T3 can touch an old message again, which changes when it was last updated. It does not change when the agent began it.
+**The newest question since the person last wrote stands, whatever the agent does after it.** An agent that asks in plain words says nowhere when that is over. It also goes on without the person: a test in the background ends, a helper sends its result, a schedule starts, another agent writes. The first version closed the question with the agent's next message, and each of these lost it. Now the search goes back from the newest message. It ends at a message of the person, at closing lines, or at a question the person asked back in Dusk, once the agent has replied to that. Of what it finds before that end, the newest question has the card. An offer never takes the place of a question.
 
-**Put away and closed are two things.** While the agent works, nobody knows whether the question still stands. So the ask closes with a note of its own, `working_in_t3`, and opens again by itself when the thread stops at the same message. A person's message and a newer message of the agent close it for good.
+**`RUNNING` ends nothing.** It says only that the agent goes on. A `Needs operator:` line under it makes no card today, so closing the question would leave the person with nothing. When such a line makes a card, it takes the question's place like the other closing lines: `takesOver` asks the same function that opens the card.
 
-**A kind of its own.** Closing lines stay open however much an agent writes after them, because the agent said what it needs. A question in plain words is only as good as its place at the end. The two close by different rules, so the ask store calls it `plain`. A Dusk from before this change that reads such an ask finds no closing lines in its message and closes it.
+**By when it was begun.** T3 can touch an old message again, which changes when it was last updated. It does not change when the agent began it.
 
-**Off where the kit is.** The kit tells agents never to end with a question unless they mean it, and to write the lines when they do. Its folder is what says that it is there.
+**The last message of a run counts whole, any other only when it is surely for the person.** An agent that asks and then writes one more line in the same run still asked. But agents also talk to themselves while they work: "I need the log first", "How far is the build?" So a message that the agent went on after counts only when its question speaks to the person, or when it says that it waits for them. The same holds for the last message of a run that failed or was stopped, because the agent did not choose to end there. Of 1,723 notes that agents wrote in the middle of runs on this project, the rule takes none for an ask, and it finds 50 of the 63 real asks. A run the person took back asks nothing.
+
+**What an agent asks another agent is not for the person.** When another agent's message began the run, the question goes back to that agent. When the person wrote into the same run, it can be for them.
+
+**A schedule is not the person.** T3 names the person who made the schedule as the one who wrote its prompt. Dusk took that for an answer, which closed every kind of card of that thread. The prompt carries the ID of its task, so it no longer counts.
+
+**What the agent has not heard yet.** A message that the person wrote while the agent worked waits until the run is over. The question at the end of that run may be answered by it, so there is no card until the agent has read the message and stopped again.
+
+**Put away and closed are two things.** While T3 asks something itself in the thread, or closing lines or a failed run have a card, the question has none: one card for one stop. It closes with a note of its own, `behind_another_ask`, and opens again by itself, without a second alert, when nothing else waits there. A question from an earlier run goes before the card of a failed run, as closing lines do, because the answer to it starts the agent again.
+
+**A kind of its own.** The ask store calls such an ask `plain`. A Dusk from before this change that reads one finds no closing lines in its message and closes it.
+
+**Off where the kit is.** The kit tells agents never to end with a question unless they mean it, and to write the lines when they do. Its folder is what says that it is there. Dusk notes when it last saw the folder. Only once it has been gone for ten minutes do questions count, and only those asked since it was last there, so an update that moves the folder brings no flood. A question that is on the list when the folder appears stays there: the person has not answered it.
+
+**One alert for a machine that is back.** After a week away, a machine can bring sixty questions at once. All of them get a card, and one alert says how many there are. It goes out when all threads are read, or half a minute after the first card. What is asked after the machine sent its list alerts by itself.
+
+**When the machine was first connected decides which questions are too old.** Pairing a machine again sets the time from which asks alert. It must not hide what its agents asked while T3 had signed Dusk out, so the first time is kept next to it.
 
 ## Risks
 
-- An agent that wakes up by itself after its question, such as when a task in the background ends, writes something newer and closes its own card. The closing lines have no such limit.
+- A question that the agent settled by itself stays on the list until the person writes there or puts it away. Losing one is worse, and tidying clears such cards.
+- A question in plain words after closing lines that still wait has no card of its own. The thread has one already.
 - Languages: the question mark counts in all of them. Asks without one are known in English, German, Spanish, French, Japanese, Arabic and Hindi, with fewer ways of asking than in English.
 - An offer whose message does not say that the work is done looks like an ask, so it alerts.
