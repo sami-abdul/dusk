@@ -32,9 +32,15 @@ function Root() {
   return code ? <LinkPage key={code} code={code} /> : <App />;
 }
 
-createRoot(document.getElementById('root')!).render(
+const start = () => createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <Root />
     <BootComplete />
   </StrictMode>
 );
+
+// The build puts the stylesheet behind the mark in the body, and not every browser makes the program wait for it there.
+const looks = document.querySelector<HTMLLinkElement & { lost?: boolean }>('body > link[rel="stylesheet"]');
+if (looks && !looks.sheet) looks.addEventListener('load', start, { once: true });
+// Without its looks the app does not start: `index.html` says that it could not load.
+else if (!looks?.lost) start();
