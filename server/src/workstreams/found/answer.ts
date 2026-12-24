@@ -5,7 +5,7 @@ import { foundKey, Groups, type SortedGroup } from './groups.js';
 import { joinPlaces } from './kept.js';
 import { isNamedIn } from './mentions.js';
 import { namedInSettings } from './named.js';
-import { after, inside, isFolder, isPeriod, nameKey, partsOf, plainKey, shown, tidy } from './names.js';
+import { after, areAlike, inside, isFolder, isPeriod, nameKey, partsOf, plainKey, shown, tidy } from './names.js';
 import { isChanged, isOpen, LATELY, owning, type AskedRow, type AskedThing, type Numbered } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
@@ -176,7 +176,7 @@ export interface Before {
   told?: ReadonlySet<PlanAnswer['workstreams'][number]>;
   /** The groups that the person hid. Of the last list each stays the one that it was, also when another has its name now. */
   hidden?: ReadonlySet<string>;
-  /** The groups that the person named. Only the very name means one of these: they can have an "Acme 2" beside "Acme". */
+  /** The groups that the person named. A name with another number means none of these: they can have an "Acme 2" beside "Acme". */
   given?: ReadonlySet<string>;
 }
 
@@ -276,7 +276,7 @@ export class Answering {
 
   private groupCalled(name: string): string | undefined {
     const all = [...this.groupNames];
-    return (all.find(([, one]) => plainKey(one) === plainKey(name)) ?? all.find(([key, one]) => !this.given.has(key) && nameKey(one) === nameKey(name)))?.[0];
+    return (all.find(([, one]) => plainKey(one) === plainKey(name)) ?? all.find(([key, one]) => (this.given.has(key) ? areAlike(one, name) : nameKey(one) === nameKey(name))))?.[0];
   }
 
   /** The group that an entry names, by its ID or by its name. */
@@ -313,16 +313,30 @@ export class Answering {
     return namedInSettings(this.facts.workspaces, scope ? { scope, entity: { id: id.split(':').slice(2).join(':'), name } } : { repository: name }) !== undefined;
   }
 
-  private readTie(one: Asked, lost: ReadonlySet<string>): Tie | null {
+  /**
+   * Whether only the person's move can have a row where it is, since a title or a border keeps it in the group where it was
+   * found. A plan makes nothing one with that: without the move the two are of two clients. `isTold` says that the person
+   * wrote that they belong together, which goes before a title.
+   */
+  private isBound(row: AskedRow, isTold: boolean): boolean {
+    const { settled, stream: { group, foundIn = [] } } = row;
+    return settled.group === true && foundIn.some((found) => {
+      const tie = this.readTie(row, new Set(), found);
+      return this.work.apart.has(group) || (tie !== null && tie.by !== 'owner' && tie.group !== group && !(isTold && tie.by !== 'firm'));
+    });
+  }
+
+  /** `found` is said of a group that something is in without the person's word. */
+  private readTie(one: Asked, lost: ReadonlySet<string>, found?: string): Tie | null {
     const { threads, places, apart } = this.work;
-    const group = groupOf(one);
+    const group = found ?? groupOf(one);
     const row = isRow(one) ? one : one.row;
     const own = (isRow(one) ? one.stream.threads : one.kind === 'thread' ? [one.ref] : []).flatMap((ref) => (lost.has(ref) ? [] : threads.get(ref) ?? [])).filter((thread) => thread.own);
     // A part of a project can be about something else than the project.
     const at = (isRow(one) ? one.stream.places.flatMap(({ id, part }) => (part || lost.has(id) ? [] : id)) : [one.kind === 'place' ? one.ref : own[0]?.place ?? '']).flatMap((id) => places.get(id) ?? []);
     const named = at.filter((place) => this.isNamedThere(place));
     if (!isRow(one) && one.kind === 'place' && named.length) return { group: named[0].setting!, by: 'firm' };
-    if (apart.has(group) || row?.settled.group || (isRow(one) && named.some(({ setting }) => setting === group))) return { group, by: 'firm' };
+    if (apart.has(group) || (found === undefined && row?.settled.group) || (isRow(one) && named.some(({ setting }) => setting === group))) return { group, by: 'firm' };
     const said = own.flatMap((thread) => [partsOf(thread.title).area, thread.group]).flatMap((text) => this.groupSaid(text));
     if (said.includes(group)) return { group, by: this.fixed.has(group) ? 'title' : 'word' };
     const client = mostOf(said.filter((key) => !this.fixed.has(key)));
@@ -417,13 +431,17 @@ export class Answering {
   }
 
   /** Decides the group of an entry and drops what cannot be in it. `isOne` is not said when it put two together that are the person's. */
-  private settle({ group: named, rows, things, isTold }: Entry): (Pick<Target, 'group' | 'home' | 'isTold'> & { members: Asked[]; isOne: boolean }) | null {
-    const [first] = rows.filter(isTheirs).sort((a, b) => weigh(b) - weigh(a));
-    const its = rows.filter((row) => row === first || !isTheirs(row));
-    const isOne = its.length === rows.length;
+  private settle({ group: named, rows, things: all, isTold }: Entry): (Pick<Target, 'group' | 'home' | 'isTold'> & { members: Asked[]; isOne: boolean }) | null {
     // What stood stays in its group, until the person writes something else about that one or the one that it would go to.
-    const [stood, said] = [stillOf(rows, things)?.stream.group, this.groupNamed(named)];
+    const [stood, said] = [stillOf(rows, all)?.stream.group, this.groupNamed(named)];
     const wanted = stood === undefined || [stood, said].some((key) => key !== undefined && this.asked.news.has(key)) ? said : stood;
+    const [first] = rows.filter(isTheirs).sort((a, b) => weigh(b) - weigh(a));
+    const near = rows.filter((row) => row === first || !isTheirs(row));
+    const isBound = first !== undefined && this.isBound(first, isTold || this.isTold(first, near, wanted));
+    const its = isBound ? [first] : near;
+    // Nor does it get a thread or a place from there, which would go along with it when they take their word back.
+    const things = isBound ? all.filter(({ row, group }) => row === first || first.stream.foundIn?.includes(group)) : all;
+    const isOne = its.length === rows.length && things.length === all.length;
     const free = new Set([...its, ...things].filter((one) => { const tie = this.ties.get(one); return tie && tie.by !== 'firm' && (isTold || this.isTold(one, its, wanted)); }));
     const tieOf = (one: Asked) => (free.has(one) ? null : this.ties.get(one));
     const tiesOf = (some: readonly Asked[]) => some.flatMap((one) => { const tie = tieOf(one); return tie ? [{ ...tie, weight: weigh(one) }] : []; });

@@ -361,7 +361,7 @@ class Overlaying {
     for (const [ref, claimer] of along) {
       take(claimer, ref);
       // A repository that others work in too shows beside each thread there, unless the person gave it to one alone.
-      const shared = row.places.filter(({ id, part }) => !part && id === work.threads.get(ref)!.place && !givenTo.has(id));
+      const shared = row.places.filter(({ id, part }) => !part && id === work.threads.get(ref)!.place && !givenTo.has(id) && !this.places.get(id)?.isAlone);
       this.put(claimer, { threads: [ref], places: shared.map(({ id }) => ({ id, part: null })) });
     }
 

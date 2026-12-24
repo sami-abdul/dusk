@@ -106,9 +106,14 @@ export const pending = z.object({
   id: threadId, kind: z.string().max(100), createdAt: z.string(), userOnly: z.boolean().optional(),
 });
 export const message = z.object({
-  id: threadId, text: z.string(), role: z.enum(['user', 'assistant', 'system']), updatedAt: z.string(),
+  // A newer T3 may name others who write. What they say asks nothing and answers nothing, and the rest of the thread is read.
+  id: threadId, text: z.string(), role: z.enum(['user', 'assistant', 'system']).catch('system'), updatedAt: z.string(),
   createdAt: z.string().optional(), createdBy: z.string().optional(), runId: z.string().nullish(),
   streaming: z.boolean().optional(),
+  /** The scheduled task that wrote it. T3 says that a person did, when a person made the task. */
+  scheduledTaskId: z.string().nullish(),
+  /** The thread whose agent wrote it, on this machine or on a linked one. */
+  senderThreadId: z.string().nullish(), linkedSender: z.unknown().optional(),
   // T3 lists messages with one of these from anywhere in the thread, also from before its newest part.
   delegatedCompletion: z.unknown().optional(), workflowScript: z.unknown().optional(),
 }).transform((said): typeof said & { words?: string } => {
@@ -179,7 +184,7 @@ export const project = newThreadChoices.pick({ defaultModelSelection: true, defa
 export type Project = z.infer<typeof project>;
 /** What T3 keeps of a question or an approval that an agent waits on. The words are in an entry of the thread. */
 export const runtimeRequest = pending.extend({
-  status: z.string(),
+  status: z.string(), resolvedAt: z.string().nullish(),
   /** Whether an answer still finds the agent. `message` is one that goes on with a new turn. */
   responseCapability: z.object({ type: z.string() }).optional().catch(undefined),
   /** What was answered, by the ID of the question. */

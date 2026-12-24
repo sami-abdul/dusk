@@ -83,6 +83,7 @@ import {
   markOperatorMessages,
   parseClosingBlock,
   runT3Sql,
+  tellUnread,
 } from './collectors/t3.js';
 import {
   computeQuestionsHash,
@@ -104,7 +105,7 @@ import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
 import { readableText } from './long-texts.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
-import { tidyingProblem } from './services/automation-llm.js';
+import { askVersions, tidyingProblem } from './services/automation-llm.js';
 import { listTidyingPlans, MaintenancePlanner, roomsIn } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
@@ -178,7 +179,7 @@ import { CommsSummaries } from './comms/summaries.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import type { GroupSources } from './contexts/grouping.js';
-import { ContextService } from './contexts/service.js';
+import { cardsForView, ContextService } from './contexts/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -1019,10 +1020,22 @@ export async function createApp(opts?: {
     historySeen ||= hasHistorySource();
     if (!historySeen) return false;
     const storedDispatches = store.getRecentDispatchedReplies(14).get(card.threadId);
-    const live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches, {
+    const rules = {
       doneRuleFrom: store.doneRuleFrom(),
       cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
-    });
+    };
+    let live: Awaited<ReturnType<typeof checkLiveT3ThreadAskState>>;
+    try {
+      live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches, rules);
+    } catch (error) {
+      tellUnread(`thread ${card.threadId}`, error);
+      reply.code(409).send({
+        error: `${BRAND.name} cannot read this thread any more, so it cannot tell whether the question still waits. Nothing was sent. Answer it in T3.`,
+        dispatchFailedBeforeDelivery: true,
+        retryable: false,
+      });
+      return true;
+    }
     if (live.status === 'unavailable') {
       reply.code(503).send({
         error:
@@ -2222,10 +2235,12 @@ export async function createApp(opts?: {
     settingsUnread: () => t3SettingsUnread(config),
     listSubscriptions: () => store.listSubscriptions(),
     problem: (id) => tidyingProblem(config, id),
+    look: (ids, fresh) => askVersions(config, ids, fresh),
     profileProblem: () => t3ProfileProblem(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
+  sync.tidies = () => automation.busy;
   const planSaved = watchSorter({ config, onboarding, automation }, () => foundWorkstreams.sorterChanged());
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
@@ -2308,7 +2323,14 @@ export async function createApp(opts?: {
       taskId: z.string().refine(isAutomationTask, 'Unknown automation task').optional(),
     }).strict().parse(req.body ?? {});
     const result = await automation.run(taskId);
-    return { ...result, snapshot: sync.buildSnapshot() };
+    // Cards of hidden groups are tidied too, but the page has none of them, so it could neither show nor undo that.
+    // Asked before a card is read, because that brings the group of each up to date.
+    const hidden = contexts.hiddenGroups();
+    const closed = result.closed.filter(({ id }) => {
+      const card = store.getCardById(id);
+      return card !== null && cardsForView([card], hidden).length > 0;
+    });
+    return { ...result, closed, snapshot: sync.buildSnapshot() };
   });
 
   registerOnboardingRoutes(app, {

@@ -1,8 +1,10 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Check, ChevronDown, Gauge, Loader2, Mic, Paperclip, RotateCw, X } from 'lucide-react';
+import { BRAND } from '@dusk/shared/brand';
 import { AskChangedLine } from '@/components/composer/AskChangedLine';
 import { ComposerEdgeBanners } from '@/components/composer/ComposerEdgeBanners';
+import { questionOf } from '@/components/decision/useDecisionDraft';
 import {
   buildFallbackProviderCatalog,
   ModelEffortPicker,
@@ -18,6 +20,7 @@ import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
+import { noRecordingWords, whyNoRecording } from '@/lib/dictation';
 import {
   appendVoiceTranscriptToStoredCardDraft,
   getNativeUserInputQuestionsHash,
@@ -49,18 +52,21 @@ function VoiceBar({
   levels,
   elapsedMs,
   recording,
+  waiting,
   onCancel,
   onStop,
 }: {
   levels: number[];
   elapsedMs: number;
   recording: boolean;
+  /** The recording is kept here, because nobody answers. */
+  waiting: boolean;
   onCancel: () => void;
   onStop: () => void;
 }) {
   return (
     <motion.div
-      data-voice-bar={recording ? 'recording' : 'transcribing'}
+      data-voice-bar={recording ? 'recording' : waiting ? 'waiting' : 'transcribing'}
       role="status"
       aria-live="polite"
       initial={{ opacity: 0, height: 0 }}
@@ -89,19 +95,22 @@ function VoiceBar({
               ))}
             </span>
             <span className="sr-only">Recording. {formatElapsed(elapsedMs)} so far.</span>
-            <Button type="button" size="icon-compact" variant="ghost" aria-label="Discard recording" onClick={onCancel}>
-              <X />
-            </Button>
-            <Button type="button" size="compact" variant="primary" leadingIcon={Check} onClick={onStop}>
-              Use
-            </Button>
           </>
         ) : (
           <>
             <Loader2 size={14} className="shrink-0 motion-safe:animate-spin text-[var(--ink-tertiary)]" aria-hidden />
-            <span className="text-[12.5px] text-[var(--ink-secondary)]">Turning speech into text</span>
+            <span className="min-w-0 flex-1 text-[12.5px] leading-[16px] text-[var(--ink-secondary)]">
+              {waiting ? `Your recording waits until ${BRAND.name} answers` : 'Turning speech into text'}
+            </span>
           </>
         )}
+        <Button type="button" size="icon-compact" variant="ghost" aria-label="Discard recording" onClick={onCancel}>
+          <X />
+        </Button>
+        {/* It stays after the press, or a second tap on the same place would throw the recording away. */}
+        <Button type="button" size="compact" variant="primary" leadingIcon={Check} disabled={!recording} onClick={onStop}>
+          Use
+        </Button>
       </div>
     </motion.div>
   );
@@ -225,33 +234,30 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     title: card.title,
     summary: card.summary,
   };
-  const voiceTargetKey = `${card.id}::${card.askMessageId ?? ''}`;
+  const voiceTargetKey = `${card.id}::${card.askMessageId ?? ''}::${questionOf(card) ?? ''}`;
   const voice = useVoiceRecorder(insertTranscript, {
+    place: card.id,
     targetKey: voiceTargetKey,
     onBackgroundTranscript: (text, capturedTargetKey) => {
       const snap = voiceCardSnapshotRef.current;
-      const [capturedCardId, capturedAskRaw] = capturedTargetKey ? capturedTargetKey.split('::') : [snap.cardId, snap.askMessageId ?? ''];
+      const [capturedCardId, capturedAskRaw, capturedQuestion] = capturedTargetKey ? capturedTargetKey.split('::') : [snap.cardId, snap.askMessageId ?? ''];
       const capturedAsk = capturedAskRaw ? capturedAskRaw : null;
-      // If still mounted on the same card after an ask change, do not overwrite ask B's draft.
-      if (capturedCardId === snap.cardId && capturedAsk !== snap.askMessageId) {
-        cardToast.warning('Voice note not applied to newer ask', {
-          cardId: snap.cardId,
-          cardTitle: snap.title || snap.summary,
-          description: 'This card updated with a newer ask while transcription finished.',
-        });
-        return;
-      }
       appendVoiceTranscriptToStoredCardDraft(
         capturedCardId,
         capturedAsk,
         text,
-        capturedCardId === snap.cardId ? snap.questionsHash : undefined
+        capturedCardId === snap.cardId ? snap.questionsHash : undefined,
+        capturedQuestion
       );
       cardToast.success('Voice note saved to draft', {
         cardId: capturedCardId,
         cardTitle: snap.title || snap.summary,
         description: text.slice(0, 80),
       });
+    },
+    onBackgroundError: (message) => {
+      const snap = voiceCardSnapshotRef.current;
+      cardToast.error('Voice note not captured', { cardId: snap.cardId, cardTitle: snap.title || snap.summary, description: message });
     },
     onDiscardedOnUnmount: () => {
       const snap = voiceCardSnapshotRef.current;
@@ -262,7 +268,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
       });
     },
   });
-  const voiceAvailable = snapshot.voiceStatus.available;
+  const voiceAvailable = snapshot.voiceStatus.available && whyNoRecording() === null;
 
   useEffect(() => {
     if (!voice.error) return;
@@ -560,6 +566,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
             levels={voice.levels}
             elapsedMs={voice.elapsedMs}
             recording={voice.recording}
+            waiting={voice.waiting}
             onCancel={voice.cancel}
             onStop={voice.stop}
           />
@@ -668,7 +675,11 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                   phone's keyboard has a microphone of its own. */}
               {(voiceAvailable || !touch) && (
                 <Tooltip
-                  content={voiceAvailable ? (voice.recording ? 'Stop and use' : 'Record a voice note') : 'Voice is not set up on this host'}
+                  content={
+                    voiceAvailable
+                      ? (voice.recording ? 'Stop and use' : 'Record a voice note')
+                      : snapshot.voiceStatus.available ? noRecordingWords() : 'Dictation is not set up. Settings says how.'
+                  }
                   shortcut={voiceAvailable && !voice.recording ? 'Space' : undefined}
                 >
                   <Button

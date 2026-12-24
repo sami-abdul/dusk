@@ -3,6 +3,7 @@ import { Copy, ShieldCheck } from 'lucide-react';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
+import { copyText } from '@/lib/copy-text';
 import { cn } from '@/lib/utils';
 
 export interface DraftConfirmBarProps {
@@ -43,12 +44,8 @@ export function DraftConfirmBar({
 }: DraftConfirmBarProps) {
   const where = channel?.trim() || 'the channel';
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(draftText);
-      toast.success('Draft copied', { description: `Paste it into ${where} and send it yourself.` });
-    } catch {
-      toast.error('Could not copy', { description: 'Select the draft text and copy it by hand.' });
-    }
+    if (await copyText(draftText)) toast.success('Draft copied', { description: `Paste it into ${where} and send it yourself.` });
+    else toast.error('Could not copy', { description: 'Select the draft text and copy it by hand.' });
   };
 
   return (

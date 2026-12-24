@@ -32,5 +32,9 @@ export const quietPush = () => ({
     async notifyForCard() {
       return false;
     }
+    bringTogether() {}
+    untold() {
+      return [];
+    }
   },
 });

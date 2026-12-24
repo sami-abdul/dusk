@@ -146,6 +146,21 @@ describe('a card of a thread that is in no workstream', () => {
     });
   });
 
+  it('crosses no border of a client that is kept apart, also when titles speak of that one by the name that the person gave it', async () => {
+    const workspaces = [own('launch', 'Launch', { githubRepos: ['northwind/shop'], fallback: true, isolated: false }), own('clinic', 'Clinic', { isolated: true, githubRepos: ['clinic/files'] })];
+    const studio = machine('Studio', [project('desk', 'Desk'), project('shop', 'shop', 'northwind/shop'), project('files', 'files', 'clinic/files')], [
+      ...['Checkout', 'Returns'].map((name) => thread('shop', `Launch: ${name}`)), ...['Rota', 'Beds'].map((name) => thread('files', `Clinic: ${name}`)),
+      done('desk', 'Harbor: Old notes', 'desk'), done('shop', 'Harbor: Old notes', 'shop'), done('files', 'Launch: Old notes', 'files'),
+    ]);
+    const { look, shows, rename } = inbox({ workspaces, machines: [studio] }, { 'Studio:desk': 'gone', 'Studio:shop': 'gone', 'Studio:files': 'gone' });
+    await look();
+    rename('Clinic', 'Harbor');
+    expect(shows().cards).toEqual({ 'Studio:desk': 'Harbor', 'Studio:shop': 'Launch', 'Studio:files': 'Harbor' });
+    // From now on the look finds that name too.
+    await look({ machines: [{ ...studio, threads: [...studio.threads, thread('desk', 'Harbor: Lamps'), thread('desk', 'Harbor: Prices')] }] });
+    expect(shows()).toEqual({ menu: ['Launch', 'Harbor'], cards: { 'Studio:desk': 'Harbor', 'Studio:shop': 'Launch', 'Studio:files': 'Harbor' } });
+  });
+
   it('tells a group from one that has a number after the same name', async () => {
     const workspaces = [own('second', 'Acme 2', { fallback: true }), own('first', 'Acme')];
     const studio = machine('Studio', [project('desk', 'Desk')], [

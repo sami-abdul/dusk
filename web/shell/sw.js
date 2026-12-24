@@ -47,15 +47,25 @@ self.addEventListener('push', (event) => {
   } catch {
     data.body = event.data.text();
   }
+  const tag = data.tag || 'command-inbox';
   event.waitUntil(
-    self.registration.showNotification(data.title, {
-      body: data.body,
-      tag: data.tag || 'command-inbox',
-      data: { url: data.url || '/' },
-      requireInteraction: false,
-    })
+    self.registration
+      .showNotification(data.title, {
+        body: data.body,
+        tag,
+        // Without this, one that comes while the last with its tag still stands takes its place in silence.
+        renotify: true,
+        data: { url: data.url || '/' },
+        requireInteraction: false,
+      })
+      .then(() => tellPages({ type: 'ALERT_SHOWN', tag }))
   );
 });
+
+// A page that sent a test says when it came.
+async function tellPages(message) {
+  for (const page of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) page.postMessage(message);
+}
 
 function sendOpenCardWithAck(client, targetUrl, timeoutMs = 450) {
   return new Promise((resolve) => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { askPlan, but } from '../../__tests__/made-up-plan.js';
-import { apart, away, busy, machine, neighbours, NOW, thread } from '../../__tests__/made-up-work.js';
+import { apart, away, busy, machine, neighbours, NOW, pull, row, thread } from '../../__tests__/made-up-work.js';
 import type { FoundWorkstream } from '../../types.js';
 import { brought, dismissed, restored, sayOf } from './changes.js';
 import type { KeptWorkstream } from './kept.js';
@@ -149,14 +149,27 @@ describe('the list that a plan gets', () => {
     await stands(now.then(say('Lab orders', { group: 'globex' })));
   });
 
-  it('keeps all of a row that the person put across such a border when a plan puts another one into it', async () => {
+  it('keeps all of a row that the person put across such a border, and of one that a plan puts into that', async () => {
     const { life, list, ...now } = bordered.then(say('Intake', { group: 'globex' }));
     const { result: { sorted: { workstreams, homes } } } = await askPlan(life.facts, (ids) => but(ids, [{ name: 'Front desk', group: ids.group('Globex'), has: ids.rows('Intake', 'Invoices') }]), {
       saying: (sorted) => asSaid({ ...life, sorted }, now),
     });
-    const [desk] = [...shareOut(life.work, workstreams, homes).of].flatMap(([{ name, group }, share]) => (name === 'Front desk' ? [[group, ...idsOf(share)]] : []));
-    const its = ['Intake', 'Invoices'].map((name) => idsOf(list.rows.find(({ one }) => one.name === name)!.share!));
-    expect(desk).toEqual(['globex', ...its[0].map((ids, i) => [...new Set([...ids, ...its[1][i]])].sort())]);
+    const its = new Map([...shareOut(life.work, workstreams, homes).of].map(([{ name, group }, share]) => [name, [group, ...idsOf(share)]]));
+    for (const name of ['Intake', 'Invoices']) expect([name, its.get(name)]).toEqual([name, ['globex', ...idsOf(list.rows.find(({ one }) => one.name === name)!.share!)]]);
+    expect(its.has('Front desk')).toBe(false);
+  });
+
+  it.each([['threads', 'repository:github.com/orbit-tools/cli', 71], ['tasks', 'linear:linearProjects:orbit-tools', 72]])('has what they opened for a client that is kept apart when the person moves a place with its %s', async (_what, place, number) => {
+    const { machines: [one], board, ...rest } = apart();
+    const at = 'abc-laboratories/abc-api';
+    const life = begin(atOnce(looking({
+      ...rest, machines: [{ ...one, threads: [...one.threads, thread('cli', 'Share the flag', { by: 'agent', pulls: [[at, 71, 'Share the flag']] })] }],
+      board: [...board.filter(({ title }) => title !== 'Orbit tools'), row('linear:linearProjects', 'Orbit tools', null, [['GLO-7', 'Name the release', { pulls: [pull(at, 72, 'Name the release')] }]], 'globex')],
+    })));
+    const from = life.list.rows.find(({ one: its }) => its.places.some(({ id }) => id === place))!.one.name;
+    const now = life.then(move(place, from, 'Invoices'));
+    expect(now.list.rows.find(({ one: { name } }) => name === 'Invoices')!.share!.pulls.map(({ shown }) => `${shown.repository} ${shown.number}`)).toContain(`${at} ${number}`);
+    await stands(now);
   });
 
   it('has two groups whose names differ in a number alone, when the person made one of them', async () => {
@@ -268,6 +281,14 @@ describe('a look that cuts the rows in another way', () => {
       expect(later.names).toEqual(now.names.filter((name) => name !== 'Patient app'));
       expect(later.row('Exports')).toMatchObject({ id: now.id('Exports'), pinned: now.row('Exports').pinned, threads: expect.arrayContaining([...now.row('Exports').threads, ...now.row('Patient app').threads]) });
     }
+  });
+
+  it('shows a repository that the person gave to one alone in no other one, also when it makes one row of the two', () => {
+    const now = [move(PLATFORM, 'Billing', 'Reports'), say('Billing', { pinned: true })].reduce((all, step) => all.then(step), first);
+    const holders = ({ list: { rows } }: Standing) => rows.filter(({ one }) => one.places.some(({ id }) => id === PLATFORM)).map(({ one }) => one.name);
+    expect(holders(now)).toEqual(['Reports']);
+    const one = joined('Platform', 'Reports', 'Billing');
+    for (const later of [now.then(undefined, one), now.then(undefined, one).then(undefined, one)]) expect([later.names, holders(later)]).toEqual([now.names, ['Reports']]);
   });
 
   it('gives a duplicate to the one that it went into, also when both are one row now', () => {

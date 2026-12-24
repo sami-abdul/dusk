@@ -3,7 +3,7 @@ import type { WorkstreamsFinding } from '../../types.js';
 import { foundKey } from './groups.js';
 import { keysOf, type KeptWorkstream } from './kept.js';
 import { dismissedOf, listOf, looking, rowsOf, type Before, type FoundList, type Listed, type Sight } from './look.js';
-import { plainKey } from './names.js';
+import { areAlike, plainKey } from './names.js';
 import { Planning, type Sorter } from './planning.js';
 import { Memory } from './seen.js';
 import { looseOf } from './shown.js';
@@ -319,7 +319,12 @@ export class Finder {
   /** Keeps the found groups. The name that the person knows stays, unless they asked, a plan gave another one, or the group goes by another one now. */
   private keepGroups({ groups }: FoundList, asked: boolean): void {
     const known = new Map(this.deps.saved.groups().map((group) => [group.id, group]));
-    const news = groups.map(({ id, key, name }) => {
+    /** Whether this look has one only by the name that the person gave it. What it was found by stays, or work that comes under that again would be another group. */
+    const isByGiven = ({ id, key, name }: FoundList['groups'][number]) => {
+      const before = known.get(id);
+      return before !== undefined && before.givenName !== null && before.key !== null && before.key !== id && before.key !== key && areAlike(before.givenName, name);
+    };
+    const news = groups.filter((group) => !isByGiven(group)).map(({ id, key, name }) => {
       const before = known.get(id);
       return { id, key, name: this.planning.nameOf(key) ?? (!asked && before?.key === key && before.foundName ? before.foundName : name) };
     }).filter(({ id, key, name }) => known.get(id)?.key !== key || known.get(id)?.foundName !== name);
