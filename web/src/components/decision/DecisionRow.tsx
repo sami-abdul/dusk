@@ -1,5 +1,6 @@
 import { forwardRef, useRef } from 'react';
 import { Check, Clock, RotateCcw } from 'lucide-react';
+import { plainWords } from '@dusk/shared/markdown';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
@@ -24,7 +25,7 @@ function answerSummary(answer: StoredAnswer): string {
     case 'approve':
       return 'Approved';
     case 'override':
-      return answer.text ? `You said: ${answer.text}` : 'Your own answer';
+      return answer.text ? `You said: ${plainWords(answer.text)}` : 'Your own answer';
     case 'done':
       return 'Completed';
     case 'hold':
@@ -140,7 +141,9 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           {multi && (
             <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">{row.number}</span>
           )}
-          <span className="min-w-0 flex-1 truncate text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{row.ask}</span>
+          <span className="min-w-0 flex-1 truncate text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
+            <InlineMarkdown plainLinks text={row.ask} />
+          </span>
           <span className="max-w-[46%] shrink-0 truncate text-[12px] leading-[18px] text-[var(--ink-tertiary)]">
             {answerSummary(row.answered)}
           </span>

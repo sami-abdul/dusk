@@ -1,4 +1,5 @@
 import { asCollectedText } from '@dusk/shared/long-text';
+import { plainWords } from '@dusk/shared/markdown';
 
 /**
  * What somebody else wrote can be hard for a program and say nothing more to a person: several
@@ -25,6 +26,9 @@ const LINE_BREAK = /\r\n|[\n\r\u2028\u2029]/;
 /** The start of a text, with a mark that something is missing. Never half of a character. */
 export const cutText = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, max - 1).replace(/[\ud800-\udbff]$/, '')}\u2026`;
+
+/** What a text says in one line of at most `max` characters, without its marks. Only the start of a longer one is read. */
+export const lineOf = (text: string, max: number): string => cutText(plainWords(cutText(text, 2_000)), max);
 
 /** The title of a thread. It is long enough for the words by which a thread is kept out of the inbox. */
 export const shortTitle = (title: string): string => cutText(title, 1_000);
