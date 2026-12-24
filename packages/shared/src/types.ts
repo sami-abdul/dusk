@@ -248,7 +248,8 @@ export interface CommsMessage {
  */
 export type CommsWaitReason =
   | 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
-  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else';
+  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else'
+  | 'dismissed';
 
 /**
  * A reply that the person sent from here, and what became of it. The server keeps it for a moment, so that they can

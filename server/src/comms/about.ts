@@ -157,6 +157,7 @@ function restingLine(item: CommsItem | undefined): string {
     case 'bridge_stub': return `${BRAND.name} cannot show the last message, such as a photo or a voice note. Open the app to see it.`;
     case 'unparsed': return `${BRAND.name} cannot tell who wrote last.`;
     case 'resolved_by_reconciler': return 'This was answered already. Nobody waits for you.';
+    case 'dismissed': return 'You dismissed this. Nobody waits for you.';
     default: return 'Nobody waits for an answer.';
   }
 }
@@ -270,7 +271,7 @@ function askedOfThem(
     // Newest first, so the first one says whether the thread is over. "Thanks", a sticker and a word to somebody else answer nothing.
     // An answer in a Slack channel may not have reached Dusk.
     const open = !isSlackChannel(item) &&
-      (next === 'you' || next === 'them' || ['acknowledged', 'bridge_stub', 'for_someone_else'].includes(item.waitReason ?? ''));
+      (next === 'you' || next === 'them' || ['acknowledged', 'bridge_stub', 'for_someone_else', 'dismissed'].includes(item.waitReason ?? ''));
     const thread = threads.get(key) ?? { messages: [], key: item.conversationKey ?? null, channelGroup, open };
     threads.set(key, thread);
     const answer = item.linkedReply?.answer;

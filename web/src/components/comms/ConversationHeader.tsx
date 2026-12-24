@@ -41,6 +41,12 @@ export interface ArchiveAction {
   held: boolean;
 }
 
+export interface DismissAction {
+  /** Clears waiting conversations from "Waiting on you" without archiving them or touching drafts. */
+  onDismiss: () => void;
+  busy: boolean;
+}
+
 export interface ConversationHeaderProps {
   person: CommsPerson;
   groupLabel: string | null;
