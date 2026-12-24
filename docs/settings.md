@@ -25,9 +25,9 @@ If you installed Dusk with `--no-service`, press `Ctrl+C` in its terminal and ru
 | `t3DataDir`, `t3CliBin` | [Where T3 is](t3.md#where-dusk-looks-for-t3) | The usual places |
 | `workspaces` | Your areas of work, see below | Work and Personal |
 
-## Contexts
+## Workspaces
 
-A context is an area of work, such as one client or one product. **Settings** lists them all, each with a switch that shows or hides it. Each workspace is a context of its own unless it names one, and workspaces with the same `context` are shown and hidden together:
+A workspace is an area of work, such as one client or one product. **Settings** lists them all, each with a switch that shows or hides it. Workspaces with the same `context` are one line there, and are shown and hidden together:
 
 ```json
 {
@@ -41,9 +41,9 @@ A context is an area of work, such as one client or one product. **Settings** li
 
 What no pattern names goes to the workspace with `"fallback": true`, or to the second one when none has it. `venture` is the older name of `context` and still works. When a workspace has both, `context` wins.
 
-Hiding a context takes its cards, conversations, projects and counts out of the app, and its cards send no alerts. Nothing else changes, so it is up to date when you show it again. Alerts about the computer, such as a broken connection, always show. `GET /api/snapshot?includeHidden=1` answers with the hidden rows too.
+Hiding a workspace takes its cards, conversations, projects and counts out of the app, and its cards send no alerts. Nothing else changes, so it is up to date when you show it again. Alerts about the computer, such as a broken connection, always show. `GET /api/snapshot?includeHidden=1` answers with the hidden rows too.
 
-In **Workstreams** you can give a project another context from the menu on its row. That counts for this screen only. Cards and conversations follow their workspace. To undo it, pick the context marked default.
+In **Workstreams** you can give a project another workspace from the menu on its row. That counts for this screen only. Cards and conversations stay where they are. To undo it, pick the one marked default.
 
 ## Linear, Jira, Plane and GitLab
 

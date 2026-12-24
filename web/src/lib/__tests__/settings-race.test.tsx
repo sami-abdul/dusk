@@ -29,7 +29,7 @@ const snapshot: DashboardSnapshot = {
 const initial: AutomationSettingsState = {
   enabled: true, intervalMinutes: 30, provider: '', model: '', effort: null, updatedAt: null, providerNote: null, suggestedPlan: null, profile: 'local',
   tasks: ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health'].map((id) => ({
-    id, label: id, enabled: true, description: 'Maintenance task', lastStatus: 'idle',
+    id, label: id, enabled: true, description: 'What it does', lastStatus: 'idle',
     lastRunAt: null, lastSummary: null, lastError: null, lastDurationMs: null,
   })),
   recentRuns: [],
@@ -125,7 +125,7 @@ function holdResponse() {
 
 function expectSettings(enabled: boolean, minutes: number) {
   const html = markup();
-  expect(html).toContain(enabled ? '>Enabled<' : '>Paused<');
+  expect(html).toContain(enabled ? '>On<' : '>Off<');
   expect(html).toContain(`aria-checked="true" data-interval-pill="${minutes}"`);
   expect(html.match(/data-automation-task="/g)).toHaveLength(3);
 }
@@ -191,6 +191,37 @@ describe('settings request order', () => {
     expect(onSnapshot).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
     expect(methods()).toEqual(['GET', 'POST', 'PATCH']);
+  });
+
+  it.each(['all', 'single'])('says that tidying is running already, and not that it failed (%s)', async (which) => {
+    const info = vi.spyOn(toast, 'info').mockReturnValue('info');
+    await mount();
+    const busy = { ...run, status: 'skipped', summary: '“Clear old asks” is running already.' };
+    http.mockResolvedValueOnce(Response.json({ ...ran, runs: [busy], run: busy, summary: busy.summary }));
+    if (which === 'all') await press('data-run-all-automation', true);
+    else await press('data-run-task', run.taskId);
+    expect(info).toHaveBeenCalledWith('Tidying is running already', { description: busy.summary });
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('says that a part was running already when the rest is done', async () => {
+    const info = vi.spyOn(toast, 'info').mockReturnValue('info');
+    await mount();
+    const busy = { ...run, id: 'busy', status: 'skipped', summary: '“Clear old asks” is running already.' };
+    http.mockResolvedValueOnce(Response.json({ ...ran, runs: [busy, run], run: busy, summary: busy.summary }));
+    await press('data-run-all-automation', true);
+    expect(info).toHaveBeenCalledWith('Part of tidying was running already', { description: busy.summary });
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it.each(['all', 'single'])('names what ran and leaves the result to say what came of it (%s)', async (which) => {
+    await mount();
+    const nothing = { ...run, summary: 'Tidying is off, so no summary was written.' };
+    http.mockResolvedValueOnce(Response.json({ ...ran, runs: [nothing], run: nothing, summary: nothing.summary }));
+    if (which === 'all') await press('data-run-all-automation', true);
+    else await press('data-run-task', run.taskId);
+    expect(toast.success).toHaveBeenCalledWith(which === 'all' ? 'Tidying' : 'reconcile_cards', { description: nothing.summary });
   });
 
   it('refreshes a task still marked running without interrupting a newer save', async () => {
@@ -330,9 +361,9 @@ describe('automation response validation', () => {
     await mount(response);
     const html = markup();
     expect(html).toContain('role="alert"');
-    expect(html).toContain('Could not load automation settings');
+    expect(html).toContain('Could not load these settings');
     expect(html).toContain('Retry');
-    expect(html).not.toMatch(/Paused|Manual only|No maintenance tasks|data-toggle="master-automation"/);
+    expect(html).not.toMatch(/Only by hand|What tidying does|data-toggle="master-automation"/);
     expect(control('data-run-all-automation', true)?.disabled).toBe(true);
     http.mockResolvedValueOnce(Response.json({ settings: initial }));
     await retry();
@@ -373,7 +404,7 @@ describe('automation response validation', () => {
     { settings: { ...initial, recentRuns: [{}] } },
   ].map((body) => [body] as const))('rejects invalid settings payload %# before normalization', async (body) => {
     http.mockResolvedValueOnce(Response.json(body));
-    await expect(pr11Api.getAutomationSettings()).rejects.toThrow(/automation settings/);
+    await expect(pr11Api.getAutomationSettings()).rejects.toThrow('The answer could not be read.');
   });
 
   it.each([0, 1440])('accepts a server cadence of %i minutes', async (intervalMinutes) => {
@@ -394,7 +425,7 @@ describe('automation response validation', () => {
     expect(onSnapshot).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledOnce();
-    expect(markup()).toContain('Could not load automation settings');
+    expect(markup()).toContain('Could not load these settings');
     await retry();
     expectSettings(false, 30);
     expect(methods()).toEqual(['GET', 'POST', 'GET', 'GET']);
@@ -531,7 +562,7 @@ describe('PR #12 Round 5 — Settings late-pause notice race, unmount/remount, a
       vi.advanceTimersByTime(SETTINGS_SLOW_READ_MS);
     });
     expect(markup()).toContain('data-settings-slow-load');
-    expect(markup()).toContain('Still loading automation settings');
+    expect(markup()).toContain('Still loading these settings');
     expect(markup()).toContain('data-retry-settings-load');
 
     // Click Retry -> fires fresh read-only GET, loads cleanly, and ignores the stalled first GET

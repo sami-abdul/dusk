@@ -1,5 +1,6 @@
 import { workstreamContextUpdateSchema } from '@dusk/shared/schemas';
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import type { ContextService } from '../contexts/service.js';
 import type { TrackerSnapshot, WorkstreamContext, WorkstreamSource, WorkstreamsUpdatedEvent } from '../types.js';
 import { createTrackerWorkstreamsService, type SourceSnapshot, type TrackerDependencies } from './service.js';
@@ -70,6 +71,7 @@ export function registerTrackerWorkstreamsRoutes(
     const { workstreamId } = req.params as { workstreamId: string };
     const { contextId } = workstreamContextUpdateSchema.parse(req.body);
     const snapshot = await tracker.latest();
+    if (!askerStillIn()) return reply.code(409).send({ error: SIGNED_OUT_UNSAVED });
     const row = snapshot.workstreams.find(({ id }) => id === workstreamId);
     if (!row) return reply.code(404).send({ error: 'This workstream is no longer listed. Refresh and try again.' });
     contexts.assignWorkstream(workstreamId, contextId);
