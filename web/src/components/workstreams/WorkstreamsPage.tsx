@@ -204,7 +204,14 @@ export function WorkstreamsPage({
         const next = lineOf(list, own) ? own : latest.current.current;
         if (next) focusLine(list, next);
       }
-      if (list && line?.isConnected && before !== undefined) list.scrollTop += line.getBoundingClientRect().top - before;
+      if (!list || !line?.isConnected || before === undefined) return;
+      const off = () => line.getBoundingClientRect().top - before;
+      list.scrollTop += off();
+      // At its end the list can go no further, so the foot gets the room that is missing
+      if (off() > 1 && line.matches('[data-work-foot]')) {
+        line.style.paddingBottom = `${parseFloat(getComputedStyle(line).paddingBottom) + off()}px`;
+        list.scrollTop += off();
+      }
     };
     return () => {
       commit.current = null;
