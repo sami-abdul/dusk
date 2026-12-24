@@ -32,6 +32,7 @@ interface Step {
   card?: InboxCard;
   /** The cards that a person put away with it, and what tells that from another end of theirs. Tidying chooses by itself. */
   chosen?: { ids: string[]; to: CardStatus; note?: string };
+  /** Where the cards came from. */
   from: CardStatus;
   /** How many stay because a reply is on its way to them. */
   staying: number;
