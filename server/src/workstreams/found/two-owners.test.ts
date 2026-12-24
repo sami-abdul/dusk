@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { askPlan, but, dataOf, held, Ids } from '../../__tests__/made-up-plan.js';
 import { clients, facts, machine, many, project, row, thread, workspace } from '../../__tests__/made-up-work.js';
+import { Answering } from './answer.js';
 import { gather, type WorkFacts } from './facts.js';
 import { layOver, type LastList } from './last.js';
 import { Owners } from './owners.js';
-import { areShared, asking, type Asked } from './question.js';
+import { areShared, asking, numbering, type Asked } from './question.js';
 import { sortByRules } from './rules.js';
 import { atOnce } from './slices.js';
 
@@ -210,7 +211,9 @@ describe('an answer that takes things out of a row', () => {
   });
 
   it.each<[string, string, (ids: Ids) => string[]]>([
-    ['its one open project and calls it otherwise', 'Doors', (ids) => [ids.place(PROJECT)]], ['all that it has', 'Door agents', (ids) => [ids.place(PROJECT), ids.place(REPOSITORY)]],
+    ['its one open project and calls it otherwise', 'Doors', (ids) => [ids.place(PROJECT)]],
+    ['its one open project beside an unknown ID', 'Doors', (ids) => [ids.place(PROJECT), 'W999']],
+    ['all that it has', 'Door agents', (ids) => [ids.place(PROJECT), ids.place(REPOSITORY)]],
   ])('leaves a row whole when it names %s', async (_what, name, has) => {
     for (const one of await twice(life(), (ids) => but(ids, [{ name, group: ids.group('Fabrikam labs'), has: has(ids) }], [], ['Door agents']))) {
       expect(rowsOf(one)).toContainEqual({ name, has: [OWN, 'plane: Door agents'] });
@@ -243,6 +246,120 @@ describe('an answer that takes things out of a row', () => {
       expect(withThis(one, THEIRS)).toEqual([expect.arrayContaining(['Fabrikam: Security HQ', 'plane: Door agents'])]);
       expect(withThis(one, OWN)).toEqual([expect.arrayContaining(['Launch: Security'])]);
     }
+  });
+
+  it('does not mark a place that only went along as main', () => {
+    const base = life({ repositories: [OWN, THEIRS] });
+    const given = { ...base, board: [...base.board, row('plane:planeProjects', 'Door keys', null, [['DK-1', 'Cut a key', { state: 'completed' }]])] };
+    const work = gather(given);
+    const keys = [...work.places.values()].find((place) => place.name === 'Door keys')!.id;
+    const raw = sortByRules(given, work);
+    const sorted = {
+      ...raw,
+      workstreams: raw.workstreams.map((stream) => (stream.name === 'Door agents' ? { ...stream, places: [...stream.places, { id: keys, part: null }] } : stream)),
+    };
+    const asked = atOnce(numbering(work, { sorted, settled: () => undefined, hidden: new Set() }));
+    const rowOf = (name: string) => [...asked.rows.values()].find(({ stream }) => stream.name === name)!;
+    const idOfPlace = (name: string) => [...asked.things.values()].find(({ kind, ref }) => kind === 'place' && work.places.get(ref)?.name === name)!.id;
+    const groupId = (group: string) => [...asked.groups].find(([, key]) => key === group)![0];
+    const [sec, launch, doors] = ['Security', 'Launch security', 'Door agents'].map(rowOf);
+    const got = {
+      work,
+      ...atOnce(new Answering(given, work, sorted, asked, {
+        groups: [],
+        workstreams: [
+          { name: 'Security', group: groupId(sec.stream.group), has: [sec.id, idOfPlace('Door agents')] },
+          { name: 'Launch security', group: groupId(launch.stream.group), has: [launch.id, doors.id] },
+        ],
+      }).result()),
+    };
+    expect(withThis(got, THEIRS)).toEqual([expect.arrayContaining(['Fabrikam: Security HQ', 'plane: Door agents', 'plane: Door keys'])]);
+    const security = got.sorted.workstreams.find(({ places }) => places.some(({ id }) => id === keys))!;
+    expect(security.places.find(({ id }) => id === keys)?.main).toBeUndefined();
+  });
+
+  it('decides whether a quiet place goes along without depending on row order', () => {
+    // Entry F (`Mixed`) holds row R3 (`boiler-shop/agents` + an unowned thread, losing `boiler-shop/agents` to `Boiler Shop`)
+    // and takes Fabrikam's project out of R1 (`Door agents`, which also holds Fabrikam's quiet repository `THEIRS` and `OWN`).
+    const base = life({ repositories: [OWN, THEIRS] });
+    const [machine0] = base.machines;
+    const given = { ...base, machines: [{ ...machine0, threads: [...machine0.threads, thread('rocket', 'Hold the door', { id: 'hold', made: 20 })] }] };
+    const work = gather(given);
+    const raw = sortByRules(given, work);
+    const boilerAgents = [...work.places.values()].find((place) => place.name === 'boiler-shop/agents')!.id;
+    const fabrikam = raw.groups.find(({ name }) => name === 'Fabrikam labs')!.key;
+    const sorted = {
+      ...raw,
+      workstreams: [
+        ...raw.workstreams.filter((stream) => !stream.threads.includes('Studio:hold')).map((stream) => (stream.name === 'Boiler Shop' ? { ...stream, places: stream.places.filter(({ id }) => id !== boilerAgents) } : stream)),
+        { name: 'Mixed', namedBy: 'rule' as const, others: [], group: fabrikam, threads: ['Studio:hold'], places: [{ id: boilerAgents, part: null, main: true as const }] },
+      ],
+    };
+    const asked = atOnce(numbering(work, { sorted, settled: () => undefined, hidden: new Set() }));
+    const rowOf = (name: string) => [...asked.rows.values()].find(({ stream }) => stream.name === name)!;
+    const placeId = (name: string) => [...asked.things.values()].find(({ kind, ref }) => kind === 'place' && work.places.get(ref)?.name === name)!.id;
+    const groupId = (group: string) => [...asked.groups].find(([, key]) => key === group)![0];
+    const [mixedRow, boiler, launch, doors] = ['Mixed', 'Boiler Shop', 'Launch security', 'Door agents'].map(rowOf);
+    // `Mixed` comes before `Boiler Shop`, so `Door agents` is visited before `Mixed` in `takeOut`.
+    const got = {
+      work,
+      ...atOnce(new Answering(given, work, sorted, asked, {
+        groups: [],
+        workstreams: [
+          { name: 'Mixed', group: groupId(fabrikam), has: [mixedRow.id, placeId('Door agents')] },
+          { name: 'Boiler Shop', group: groupId(boiler.stream.group), has: [boiler.id, placeId('boiler-shop/agents')] },
+          { name: 'Launch security', group: groupId(launch.stream.group), has: [launch.id, doors.id] },
+        ],
+      }).result()),
+    };
+    expect(withThis(got, THEIRS)).toEqual([expect.arrayContaining(['Hold the door', 'plane: Door agents'])]);
+    expect(withThis(got, OWN)).toEqual([expect.arrayContaining(['Launch: Security'])]);
+    expect(withThis(got, 'boiler-shop/agents')).toEqual([expect.arrayContaining(['Boiler Shop HQ'])]);
+    expect(mixed(got)).toEqual([]);
+  });
+
+  it('stops when two refusals depend on each other without leaving a moved thread counted in its old row', () => {
+    // Own repositories `danareyes/alpha` and `danareyes/beta` put "alpha" and "beta" in `things`, so `Owners` sees no two owners while `readTie` ties each thread by its prefix.
+    const given = facts({
+      machines: [machine('Studio', [project('alpha', 'Alpha', 'danareyes/alpha'), project('beta', 'Beta', 'danareyes/beta')], [
+        thread('alpha', 'Alpha: First', { id: 'a1', made: 20 }), thread('beta', 'Beta: First', { id: 'b1', made: 19 }),
+        thread('alpha', 'Alpha: Second', { id: 'a2', made: 20 }), thread('beta', 'Beta: Second', { id: 'b2', made: 19 }),
+        thread('alpha', 'Alpha: Anchor', { id: 'aa', made: 18 }), thread('beta', 'Beta: Anchor', { id: 'ba', made: 18 }),
+      ])],
+    });
+    const work = gather(given);
+    const raw = sortByRules(given, work);
+    const alpha = 'found:alpha';
+    const beta = 'found:beta';
+    const sorted = {
+      ...raw,
+      groups: [
+        { key: alpha, name: 'Alpha', configured: null, threads: [] },
+        { key: beta, name: 'Beta', configured: null, threads: [] },
+      ],
+      workstreams: [
+        { name: 'Alpha anchor', namedBy: 'rule' as const, others: [], group: alpha, threads: ['Studio:aa'], places: [] },
+        { name: 'Beta anchor', namedBy: 'rule' as const, others: [], group: beta, threads: ['Studio:ba'], places: [] },
+        { name: 'First pair', namedBy: 'rule' as const, others: [], group: alpha, threads: ['Studio:a1', 'Studio:b1'], places: [] },
+        { name: 'Second pair', namedBy: 'rule' as const, others: [], group: alpha, threads: ['Studio:a2', 'Studio:b2'], places: [] },
+      ],
+    };
+    const asked = atOnce(numbering(work, { sorted, settled: () => undefined, hidden: new Set() }));
+    const idOfRow = (name: string) => [...asked.rows.values()].find(({ stream }) => stream.name === name)!.id;
+    const idOfThread = (ref: string) => [...asked.things.values()].find(({ kind, ref: its }) => kind === 'thread' && its === ref)!.id;
+    const alphaId = [...asked.groups].find(([, key]) => key === alpha)![0];
+    const got = {
+      work,
+      ...atOnce(new Answering(given, work, sorted, asked, {
+        groups: [],
+        workstreams: [
+          { name: 'First pair', group: alphaId, has: [idOfRow('First pair'), idOfThread('Studio:a2')] },
+          { name: 'Second pair', group: alphaId, has: [idOfRow('Second pair'), idOfThread('Studio:a1')] },
+        ],
+      }).result()),
+    };
+    expect(withThis(got, 'Alpha: First')).toEqual([['Alpha: First', 'Beta: First']]);
+    expect(withThis(got, 'Alpha: Second')).toEqual([['Alpha: Second', 'Beta: Second']]);
   });
 
   it('keeps a row in the group that the settings file names when the entry taking its project out is dropped', async () => {

@@ -438,16 +438,24 @@ export class Answering {
   /** Reads each row that an entry has without what others take out of it, and what the rest of it is tied to. */
   private takeOut() {
     const placeOf = (ref: string) => this.work.threads.get(ref)?.place ?? [];
-    for (const [row, its] of this.takenOut) {
+    const direct = [...this.takenOut].map(([row, its]) => [row, new Map(its.flatMap(({ thing, entry }) => (this.refused.has(thing) ? [] : [[thing.ref, entry] as const])))] as const);
+    const mark = (row: AskedRow, refs: ReadonlySet<string>) => {
       const { threads, places } = row.stream;
-      const taken = new Map(its.flatMap(({ thing, entry }) => (this.refused.has(thing) ? [] : [[thing.ref, entry] as const])));
-      const refs = new Set([...taken.keys(), ...this.restOf(row, taken, true).along.keys()]);
       const go = new Set(this.following(row, refs));
       // Where only these worked, in a place of others, nobody of the row is any more.
       const [were, are] = [new Set([...go].flatMap(placeOf)), new Set(threads.filter((ref) => !go.has(ref)).flatMap(placeOf))];
-      this.gone.set(row, new Set([...refs, ...go, ...places.filter((place) => !this.isOwn(place) && were.has(place.id) && !are.has(place.id)).map(({ id }) => id)]));
-      this.ties.set(row, this.readTie(row));
+      const next = new Set([...refs, ...go, ...places.filter((place) => !this.isOwn(place) && were.has(place.id) && !are.has(place.id)).map(({ id }) => id)]);
+      const grew = next.size > (this.gone.get(row)?.size ?? 0);
+      this.gone.set(row, next);
+      return grew;
+    };
+    // Seed direct removals across every row first, then repeat `along` until nothing else leaves, so `beside` does not depend on visit order.
+    for (const [row, taken] of direct) mark(row, new Set(taken.keys()));
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const [row, taken] of direct) if (mark(row, new Set([...taken.keys(), ...this.restOf(row, taken, true).along.keys()]))) grew = true;
     }
+    for (const [row] of direct) this.ties.set(row, this.readTie(row));
     this.clients = new Set([...this.ties.values()].flatMap((tie) => (tie && tie.by !== 'owner' ? tie.group : [])));
   }
 
@@ -505,7 +513,7 @@ export class Answering {
     const entries = read.map(({ ids, ...entry }) => {
       const its = ids.filter((id) => often.get(id) === 1);
       const made: Entry = { ...entry, rows: its.flatMap((id) => rows.get(id) ?? []), things: its.flatMap((id) => things.get(id) ?? []) };
-      raw.set(made, ids);
+      raw.set(made, ids.filter((id) => rows.has(id) || things.has(id)));
       return made;
     });
     const [holds, takes] = [new Map(entries.flatMap((entry) => entry.rows.map((row) => [row, entry]))), new Map(entries.flatMap((entry) => entry.things.map((thing) => [thing, entry])))];
@@ -577,14 +585,15 @@ export class Answering {
   }
 
   /** Decides the group of an entry and drops what cannot be in it. `isOne` is not said when it put two together that the person changed, or two owners' things. */
-  private settle({ group: named, rows, things: all, letIn }: Entry): (Pick<Target, 'group' | 'home'> & { members: Asked[]; isOne: boolean }) | null {
+  private settle({ group: named, rows, things: all, letIn }: Entry, locked?: ReadonlySet<AskedThing>): (Pick<Target, 'group' | 'home'> & { members: Asked[]; isOne: boolean }) | null {
     // Two rows that the person changed are two things to them.
     const [first] = rows.filter(({ settled }) => isChanged(settled)).sort((a, b) => this.weigh(b) - this.weigh(a));
     const isBound = first !== undefined && this.isBound(first);
+    const open = locked ? all.filter((thing) => !locked.has(thing)) : all;
     const can = [
       ...rows.filter((row) => row === first || !(isChanged(row.settled) || isBound)),
       // Nor does it get a thread or a place from there, which would go along with it when they take their word back.
-      ...(isBound ? all.filter(({ row, group }) => row === first || first.stream.foundIn?.includes(group)) : all),
+      ...(isBound ? open.filter(({ row, group }) => row === first || first.stream.foundIn?.includes(group)) : open),
     ];
     const kept = this.ofOneOwner(can, first, letIn);
     const isMost = this.sumOf(kept) >= MOST * this.sumOf(can);
@@ -622,21 +631,22 @@ export class Answering {
   private *read(): Slices<ReturnType<Answering['readOnce']>> {
     for (let turn = 1; ; turn++) {
       this.apart.clear();
-      const got = this.readOnce();
+      // Once past TURNS, anything already in `refused` stays refused so `stays` and `refused` match exactly on exit.
+      const got = this.readOnce(turn > TURNS ? this.refused : undefined);
       const stays = new Set([...this.takenOut.values()].flat().flatMap(({ thing }) => (got.thingTo.has(thing) ? [] : [thing])));
       const isKnown = [...stays].every((thing) => this.refused.has(thing));
-      if (isKnown && (turn > TURNS || stays.size === this.refused.size)) return got;
+      if (isKnown && stays.size === this.refused.size) return got;
       this.refused = turn < TURNS ? stays : new Set([...this.refused, ...stays]);
       this.takeOut();
       yield;
     }
   }
 
-  private readOnce() {
+  private readOnce(locked?: ReadonlySet<AskedThing>) {
     const { rows } = this.asked;
     const [rowTo, thingTo] = [new Map<AskedRow, SaidTarget>(), new Map<AskedThing, SaidTarget>()];
     for (const entry of this.answered) {
-      const settled = this.settle(entry);
+      const settled = this.settle(entry, locked);
       if (!settled) continue;
       const { group, home, members, isOne } = settled;
       const its = members.filter(isRow);
@@ -703,7 +713,7 @@ export class Answering {
       if (!heir.rows.includes(row)) heir.rows.push(row);
       for (const target of taking.values()) target.at = Math.min(target.at, at + 0.5);
       const targetOf = new Map([...taking.values()].map((target) => [target.entry, target]));
-      this.divide(stream, new Map<string, Target>([...[...along].map(([ref, entry]) => [ref, targetOf.get(entry)!] as const), ...taking]), heir.making);
+      this.divide(stream, new Map<string, Target>([...[...along].map(([ref, entry]) => [ref, targetOf.get(entry)!] as const), ...taking]), heir.making, new Set(taking.keys()));
     }
     yield;
     this.bring(thingTo);
@@ -749,7 +759,7 @@ export class Answering {
   }
 
   /** Gives each part of a row what belongs to its threads and places. What is left goes to the heir. */
-  private divide(stream: SortedWorkstream, taking: ReadonlyMap<string, Target>, heir: Making) {
+  private divide(stream: SortedWorkstream, taking: ReadonlyMap<string, Target>, heir: Making, named: ReadonlySet<string>) {
     const { threads } = this.work;
     const to = (ref: string | null) => taking.get(ref ?? '')?.making ?? heir;
     const all = stream.threads.flatMap((ref) => threads.get(ref) ?? []);
@@ -763,7 +773,7 @@ export class Answering {
       const making = to(share.id);
       const here = share.part ? null : at.get(share.id);
       // The answer says whose it is, whoever else works in it. Where others live too, only who has a thread there does.
-      if (taking.has(share.id)) making.live({ ...share, main: true });
+      if (named.has(share.id)) making.live({ ...share, main: true });
       else if (!here || here.has(making) || this.isOwn(share)) making.live(share);
       for (const other of here ?? []) if (other !== making) other.live({ id: share.id, part: null });
       if (share.part?.by !== 'chosen') continue;
