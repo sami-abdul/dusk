@@ -1,6 +1,6 @@
 import { apiFetch } from './api';
 import type {
-  FoundWorkstreamDetail, WorkGroupChange, WorkGroupMake, WorkPlaceMove, WorkstreamChange, WorkstreamMerge,
+  FoundWorkstreamDetail, WorkGroupChange, WorkGroupDetail, WorkGroupMake, WorkPlaceMove, WorkstreamChange, WorkstreamMerge,
   WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsUndo,
 } from './types';
 
@@ -24,14 +24,18 @@ export async function readFoundWorkstreams(signal?: AbortSignal): Promise<Workst
   return whole(await apiFetch<WorkstreamsAnswer>(base, { signal }));
 }
 
-/** One workstream with what waits in it, its tasks and its pull requests. */
-export async function readFoundWorkstream(id: string, signal?: AbortSignal): Promise<FoundWorkstreamDetail> {
-  const detail = await apiFetch<FoundWorkstreamDetail>(at(id), { signal });
+async function opened<T extends FoundWorkstreamDetail | WorkGroupDetail>(id: string, url: string, signal?: AbortSignal): Promise<T> {
+  const detail = await apiFetch<T>(url, { signal });
   if (detail?.id !== id || ![detail.waits, detail.tasks, detail.pullRequests].every(Array.isArray)) {
     throw new Error('Incomplete answer from the server');
   }
   return detail;
 }
+
+/** One workstream with what waits in it, its tasks and its pull requests. */
+export const readFoundWorkstream = (id: string, signal?: AbortSignal) => opened<FoundWorkstreamDetail>(id, at(id), signal);
+/** What belongs to a group and to none of its workstreams. */
+export const readWorkGroup = (id: string, signal?: AbortSignal) => opened<WorkGroupDetail>(id, at('groups', id), signal);
 
 /** Looks again. It answers at once, and `finding.state` moves on from there. */
 export const findWorkstreams = () => send('POST', at('find'));

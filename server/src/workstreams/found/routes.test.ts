@@ -1,5 +1,5 @@
 import Fastify from 'fastify';
-import { workstreamsAnswerSchema, workstreamsChangedSchema } from '@dusk/shared/schemas';
+import { workGroupDetailSchema, workstreamsAnswerSchema, workstreamsChangedSchema } from '@dusk/shared/schemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
@@ -12,6 +12,7 @@ import { FoundWorkstreams } from './service.js';
 
 const machine = (label: string, state: MachineThreadList['state'], arrived = false): MachineThreadList =>
   ({ environmentId: `env-${label.toLowerCase()}`, label, state, arrived, threads: [] });
+const loose = { tasks: 0, pullRequests: 0 };
 const noTools: SourceSnapshot = { configured: [], unavailable: [], workstreams: [], syncedAt: null };
 const without = { held: () => noTools, read: async () => noTools };
 
@@ -54,7 +55,7 @@ describe('the calls for found workstreams', () => {
       machine('Porch', 'offline', true),
     ];
     expect(await open()).toEqual({
-      groups: [{ id: 'work', name: 'Work', hidden: false }, { id: 'personal', name: 'Personal', hidden: false }],
+      groups: [{ id: 'work', name: 'Work', hidden: false, loose }, { id: 'personal', name: 'Personal', hidden: false, loose }],
       workstreams: [],
       finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, missing: ['Studio', 'Desk'] },
       tools: { configured: [], unavailable: [], syncedAt: null },
@@ -96,16 +97,16 @@ describe('the calls for found workstreams', () => {
 
   it('adds, renames and hides a group, keeps it over a restart and tells the other windows', async () => {
     const added = workstreamsChangedSchema.strict().parse((await send('POST', '/groups', { name: '  Northwind\t\n shop ' })).json());
-    expect(added.groups.at(-1)).toEqual({ id: added.made, name: 'Northwind shop', hidden: false });
+    expect(added.groups.at(-1)).toEqual({ id: added.made, name: 'Northwind shop', hidden: false, loose });
     await send('PATCH', `/groups/${added.made}`, { name: 'Northwind', hidden: true });
     await send('PATCH', '/groups/personal', { name: 'Home' });
     expect(told).toHaveLength(3);
 
     const again = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], tools: without });
     expect(again.answer().groups).toEqual([
-      { id: 'work', name: 'Work', hidden: false },
-      { id: 'personal', name: 'Home', hidden: false },
-      { id: added.made, name: 'Northwind', hidden: true },
+      { id: 'work', name: 'Work', hidden: false, loose },
+      { id: 'personal', name: 'Home', hidden: false, loose },
+      { id: added.made, name: 'Northwind', hidden: true, loose },
     ]);
     // The settings file no longer has one that the person renamed. It goes, and its name comes back with it.
     const shorter = new FoundWorkstreams({
@@ -127,8 +128,11 @@ describe('the calls for found workstreams', () => {
     expect(told).toEqual([]);
   });
 
-  it('answers 404 for the detail of one that is gone', async () => {
+  it('answers 404 for the detail of one that is gone, and of a group', async () => {
     expect((await app.inject('/api/workstreams/gone')).statusCode).toBe(404);
+    expect((await app.inject('/api/workstreams/groups/gone')).statusCode).toBe(404);
+    const detail = workGroupDetailSchema.strict().parse((await app.inject('/api/workstreams/groups/work')).json());
+    expect(detail).toEqual({ id: 'work', name: 'Work', hidden: false, loose, waits: [], tasks: [], pullRequests: [] });
   });
 });
 

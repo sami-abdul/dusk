@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   changeWorkGroup, changeWorkstream, findWorkstreams, makeWorkGroup, mergeWorkstream, movePlace, readFoundWorkstream,
-  readFoundWorkstreams, undoWorkstreams,
+  readFoundWorkstreams, readWorkGroup, undoWorkstreams,
 } from '@/lib/found-workstreams-api';
 import { startManagedSseStream, subscribeWorkstreamsFound, type EventSourceLike } from '@/lib/live-events';
 import type { WorkstreamsAnswer } from '@/lib/types';
 
 const list: WorkstreamsAnswer = {
-  groups: [{ id: 'work', name: 'Work', hidden: false }],
+  groups: [{ id: 'work', name: 'Work', hidden: false, loose: { tasks: 0, pullRequests: 0 } }],
   workstreams: [],
   finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, missing: [] },
   tools: { configured: [], unavailable: [], syncedAt: null },
@@ -44,6 +44,9 @@ describe('the calls for found workstreams', () => {
     expect(sent()).toEqual(['POST', '/api/workstreams/groups', { name: 'Northwind' }]);
     await changeWorkGroup('work', { hidden: true });
     expect(sent()).toEqual(['PATCH', '/api/workstreams/groups/work', { hidden: true }]);
+    http.mockResolvedValueOnce(Response.json({ ...list.groups[0], waits: [], tasks: [], pullRequests: [] }));
+    expect(await readWorkGroup('work')).toMatchObject({ name: 'Work', tasks: [] });
+    expect(sent()).toEqual(['GET', '/api/workstreams/groups/work', undefined]);
     await undoWorkstreams('u1');
     expect(sent()).toEqual(['POST', '/api/workstreams/undo', { undo: 'u1' }]);
   });

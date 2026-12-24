@@ -23,6 +23,10 @@ export function registerFoundWorkstreamsRoutes(app: FastifyInstance, found: Foun
     fresh(reply);
     return found.detail(idOf(req));
   });
+  app.get(`${url}/groups/:id`, async (req, reply) => {
+    fresh(reply);
+    return found.groupDetail(idOf(req));
+  });
   app.post(`${url}/find`, async () => found.find());
   app.patch(`${url}/:id`, async (req) => found.change(idOf(req), workstreamChangeSchema.parse(req.body)));
   app.post(`${url}/:id/merge`, async (req) => found.merge(idOf(req), workstreamMergeSchema.parse(req.body).into));

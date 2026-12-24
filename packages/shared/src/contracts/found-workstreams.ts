@@ -11,6 +11,11 @@ export interface WorkGroup {
   id: string;
   name: string;
   hidden: boolean;
+  /**
+   * How much is known to belong to the group and to none of its workstreams, such as a pull request without
+   * an issue in a repository that several of them share. It stands under the group, never under a guess.
+   */
+  loose: { tasks: number; pullRequests: number };
 }
 
 /** How a workstream stands, the one that needs the person first. */
@@ -21,13 +26,28 @@ export type WorkstreamStanding = (typeof WORKSTREAM_STANDINGS)[number];
 export const WORK_PLACE_KINDS = ['repository', 'linear', 'plane', 't3_project'] as const;
 export type WorkPlaceKind = (typeof WORK_PLACE_KINDS)[number];
 
+/**
+ * Which tasks of a project belong to a workstream when several workstreams share that project. `start`: those
+ * whose title begins with the text and a colon. `name`: those whose title says the text anywhere. `chosen`:
+ * those that the plan or the person picked one by one, without a text.
+ */
+export interface WorkPlacePart {
+  by: 'start' | 'name' | 'chosen';
+  text: string | null;
+}
+
 /** Where a workstream lives. Threads are never listed as places. */
 export interface WorkPlace {
+  /** A repository that several workstreams share has the same ID in each. A part of a project has its own. */
   id: string;
   kind: WorkPlaceKind;
   /** As its own tool shows it. Here a repository's name is right. */
   name: string;
   url: string | null;
+  /** Null when the whole place belongs to the workstream, and for every repository. */
+  part: WorkPlacePart | null;
+  /** Other workstreams live there too. */
+  shared: boolean;
 }
 
 /** The next step in a workstream, and where it opens. */
@@ -44,7 +64,7 @@ export const WORKSTREAM_WAIT_KINDS = ['review', 'answer', 'late', 'due'] as cons
 
 /** One thing that waits in a workstream. The asks of its threads are not here: they are in the Inbox. */
 export interface WorkstreamWait {
-  /** `you` for the person, or else the name of whoever it waits on. */
+  /** `you` for the person, or else the first name of whoever it waits on. */
   on: string;
   kind: (typeof WORKSTREAM_WAIT_KINDS)[number];
   /** The title of the task or the pull request. */
@@ -74,9 +94,9 @@ export interface FoundWorkstream {
   status: string | null;
   /** Null when no task, pull request or ask names a next step. */
   next: WorkstreamStep | null;
-  /** The people it waits on. The person is never among them. */
+  /** The people it waits on, by first name, each once. The person is never among them. */
   waitsOn: string[];
-  /** How many asks of its threads are open in the Inbox. */
+  /** How many asks of its threads are open in the Inbox. A thread that works on two workstreams counts in both. */
   asks: number;
   /** The cards of those asks, the most urgent first, so that a press on the number can open them there. */
   askCards: string[];
@@ -88,9 +108,9 @@ export interface FoundWorkstream {
 
 /**
  * Why the plan did not sort the list on screen. `not_agreed`: one is picked, and the person has not said
- * yet that it may read the names.
+ * yet that it may read the names. `off`: tidying is off or paused, so nothing goes to a plan.
  */
-export const WORKSTREAMS_WITHOUT_PLAN = ['no_plan', 'not_agreed', 'no_room', 'no_answer'] as const;
+export const WORKSTREAMS_WITHOUT_PLAN = ['no_plan', 'not_agreed', 'off', 'no_room', 'no_answer'] as const;
 
 export interface WorkstreamsFinding {
   /**
@@ -154,6 +174,13 @@ export interface FoundWorkstreamDetail extends FoundWorkstream {
   pullRequests: TrackerPullRequest[];
 }
 
+/** `GET /api/workstreams/groups/:id`: what `loose` counts, read when that is opened. */
+export interface WorkGroupDetail extends WorkGroup {
+  waits: WorkstreamWait[];
+  tasks: FoundTask[];
+  pullRequests: TrackerPullRequest[];
+}
+
 /** The longest name of a workstream or a group. */
 export const WORK_NAME_MAX = 60;
 
@@ -173,7 +200,10 @@ export interface WorkstreamMerge {
   into: string;
 }
 
-/** `PATCH /api/workstreams/places/:placeId`: into another workstream, or into a new one. */
+/**
+ * `PATCH /api/workstreams/places/:placeId`: into another workstream, or into a new one. A repository that several
+ * share then belongs to that one alone.
+ */
 export type WorkPlaceMove = { workstreamId: string } | { newName: string; groupId: string } | { newName: string; newGroup: string };
 
 /** `POST /api/workstreams/groups` */

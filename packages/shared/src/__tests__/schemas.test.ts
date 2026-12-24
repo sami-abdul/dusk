@@ -5,7 +5,7 @@ import {
   LIVE_EVENT_NAMES, mergePreferences, ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, onboardingStepNumber, ROUTE_KINDS, ROUTE_LABELS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
   type CommsAbout, type CommsItem, type CommsMessage, type CommsPerson, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
-  type FoundWorkstream, type FoundWorkstreamDetail, type WorkGroup, type WorkPlace, type WorkstreamsAnswer, type WorkstreamsChanged,
+  type FoundWorkstream, type FoundWorkstreamDetail, type WorkGroup, type WorkGroupDetail, type WorkPlace, type WorkstreamsAnswer, type WorkstreamsChanged,
   type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type NeedsOperatorItem,
   type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PairRequest, type PreferenceRule, type RouteHint,
   type StateChanges, type SubscriptionStatus, type T3Coverage, type T3Environment, type T3Project, type ThreadMessageItem,
@@ -57,6 +57,7 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.trackerItemSchema>>().toEqualTypeOf<TrackerItem>();
     expectTypeOf<Out<typeof schemas.trackerSnapshotSchema>>().toEqualTypeOf<TrackerSnapshot>();
     expectTypeOf<Out<typeof schemas.workGroupSchema>>().toEqualTypeOf<WorkGroup>();
+    expectTypeOf<Out<typeof schemas.workGroupDetailSchema>>().toEqualTypeOf<WorkGroupDetail>();
     expectTypeOf<Out<typeof schemas.workPlaceSchema>>().toEqualTypeOf<WorkPlace>();
     expectTypeOf<Out<typeof schemas.workspaceDefinitionSchema>>().toEqualTypeOf<WorkspaceDefinition>();
     expectTypeOf<Out<typeof schemas.workspaceSummarySchema>>().toEqualTypeOf<WorkspaceSummary>();

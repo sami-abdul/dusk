@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {
   WORK_NAME_MAX, WORK_PLACE_KINDS, WORKSTREAM_STANDINGS, WORKSTREAM_WAIT_KINDS, WORKSTREAMS_WITHOUT_PLAN,
   type FoundTask, type FoundWorkstream, type FoundWorkstreamDetail, type WorkGroup, type WorkGroupChange,
-  type WorkGroupMake, type WorkPlace, type WorkPlaceMove, type WorkstreamChange, type WorkstreamMerge,
+  type WorkGroupDetail, type WorkGroupMake, type WorkPlace, type WorkPlaceMove, type WorkstreamChange, type WorkstreamMerge,
   type WorkstreamsAnswer, type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamsUndo,
   type WorkstreamWait,
 } from './found-workstreams.js';
@@ -16,6 +16,7 @@ export const workGroupSchema = z.object({
   id: z.string(),
   name: z.string(),
   hidden: z.boolean(),
+  loose: z.object({ tasks: count, pullRequests: count }),
 }) satisfies z.ZodType<WorkGroup>;
 
 export const workPlaceSchema = z.object({
@@ -23,6 +24,8 @@ export const workPlaceSchema = z.object({
   kind: z.enum(WORK_PLACE_KINDS),
   name: z.string(),
   url: z.string().nullable(),
+  part: z.object({ by: z.enum(['start', 'name', 'chosen']), text: z.string().nullable() }).nullable(),
+  shared: z.boolean(),
 }) satisfies z.ZodType<WorkPlace>;
 
 export const foundWorkstreamSchema = z.object({
@@ -60,6 +63,12 @@ export const foundWorkstreamDetailSchema = foundWorkstreamSchema.extend({
   tasks: z.array(foundTaskSchema),
   pullRequests: z.array(trackerPullRequestSchema),
 }) satisfies z.ZodType<FoundWorkstreamDetail>;
+
+export const workGroupDetailSchema = workGroupSchema.extend({
+  waits: z.array(workstreamWaitSchema),
+  tasks: z.array(foundTaskSchema),
+  pullRequests: z.array(trackerPullRequestSchema),
+}) satisfies z.ZodType<WorkGroupDetail>;
 
 const state = z.enum(['never', 'reading', 'asking', 'done', 'failed']);
 

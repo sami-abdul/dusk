@@ -2,8 +2,8 @@ import type { Store } from '../../db.js';
 import { listContexts } from '../../contexts/service.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
 import type {
-  FoundWorkstream, FoundWorkstreamDetail, RuntimeConfig, TrackerReading, WorkGroup, WorkGroupChange, WorkPlaceMove,
-  WorkstreamChange, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
+  FoundWorkstream, FoundWorkstreamDetail, RuntimeConfig, TrackerReading, WorkGroup, WorkGroupChange, WorkGroupDetail,
+  WorkPlaceMove, WorkstreamChange, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
 } from '../../types.js';
 import type { SourceSnapshot } from '../service.js';
 import { FoundStore } from './store.js';
@@ -63,6 +63,13 @@ export class FoundWorkstreams {
 
   detail(id: string): FoundWorkstreamDetail {
     return { ...this.require(id), waits: [], tasks: [], pullRequests: [] };
+  }
+
+  /** What belongs to a group and to none of its workstreams. */
+  groupDetail(id: string): WorkGroupDetail {
+    const group = this.groups().find((one) => one.id === id);
+    if (!group) throw goneGroup();
+    return { ...group, waits: [], tasks: [], pullRequests: [] };
   }
 
   /** Looks again. It returns at once, and open windows hear how far it is. */
@@ -137,7 +144,9 @@ export class FoundWorkstreams {
       const name = givenName ?? foundName;
       return named || !name ? [] : [{ id, name }];
     });
-    return [...configured, ...own].map((group) => ({ ...group, hidden: hidden.has(group.id) }));
+    return [...configured, ...own].map((group) => ({
+      ...group, hidden: hidden.has(group.id), loose: { tasks: 0, pullRequests: 0 },
+    }));
   }
 
   private tools(): TrackerReading {
