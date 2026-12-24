@@ -343,8 +343,9 @@ describe('One press connects a machine', () => {
     await vi.waitFor(() => expect(lists.mock.settledResults.at(-1)?.type).toBe('rejected'), PATIENT);
     expect(await dusk.map()).toMatchObject({ looking: true, machines: [{ environmentId: 'laptop' }] });
 
-    // After that it is gone.
+    // After that it is gone. The last look may have started one more run, and the time moves on only after its end.
     rmSync(d.cli);
+    await vi.waitFor(() => expect(lists.mock.settledResults).toHaveLength(lists.mock.calls.length), PATIENT);
     later(31_000);
     await vi.waitFor(async () => {
       expect((await dusk.map()).looking).toBe(true);
