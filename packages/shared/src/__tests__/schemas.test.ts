@@ -1,12 +1,13 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { z } from 'zod';
 import {
-  CONNECTOR_SEND_POLICIES, defaultOnboardingPreferences, HOST_CAPABILITY_NAMES,
-  LAST_SAVED_STEP, LIVE_EVENT_NAMES, mergePreferences, ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, onboardingStepNumber, ROUTE_KINDS, ROUTE_LABELS,
-  savedStep, stepSavedAs,
+  aboutTask, CONNECTOR_SEND_POLICIES, defaultOnboardingPreferences, HOST_CAPABILITY_NAMES,
+  LAST_SAVED_STEP, LIVE_EVENT_NAMES, mergePreferences, ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, onboardingStepNumber, pullBuild, ROUTE_KINDS, ROUTE_LABELS,
+  savedStep, stepSavedAs, threadBuild,
   type ActiveRunInfo, type AskItem, type AskReading, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
   type CommsAbout, type CommsItem, type CommsMessage, type CommsPerson, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
-  type FoundWorkstream, type FoundWorkstreamDetail, type WorkGroup, type WorkGroupDetail, type WorkPlace, type WorkstreamsAnswer, type WorkstreamsChanged,
+  type FoundWorkstream, type FoundWorkstreamDetail, type WorkBuild, type WorkBuildsAnswer, type WorkGroup, type WorkGroupDetail, type WorkMessagesAnswer,
+  type WorkModule, type WorkPlace, type WorkReview, type WorkstreamsAnswer, type WorkstreamsChanged,
   type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type NeedsOperatorItem,
   type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PairRequest, type PreferenceRule, type RouteHint,
   type StateChanges, type SubscriptionStatus, type T3Coverage, type T3Environment, type T3Project, type ThreadMessageItem,
@@ -59,8 +60,12 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.timelineUpdatedEventSchema>>().toEqualTypeOf<TimelineUpdatedEvent>();
     expectTypeOf<Out<typeof schemas.trackerItemSchema>>().toEqualTypeOf<TrackerItem>();
     expectTypeOf<Out<typeof schemas.trackerSnapshotSchema>>().toEqualTypeOf<TrackerSnapshot>();
+    expectTypeOf<Out<typeof schemas.workBuildSchema>>().toEqualTypeOf<WorkBuild>();
+    expectTypeOf<Out<typeof schemas.workBuildsAnswerSchema>>().toEqualTypeOf<WorkBuildsAnswer>();
     expectTypeOf<Out<typeof schemas.workGroupSchema>>().toEqualTypeOf<WorkGroup>();
     expectTypeOf<Out<typeof schemas.workGroupDetailSchema>>().toEqualTypeOf<WorkGroupDetail>();
+    expectTypeOf<Out<typeof schemas.workMessagesAnswerSchema>>().toEqualTypeOf<WorkMessagesAnswer>();
+    expectTypeOf<Out<typeof schemas.workModuleSchema>>().toEqualTypeOf<WorkModule>();
     expectTypeOf<Out<typeof schemas.workPlaceSchema>>().toEqualTypeOf<WorkPlace>();
     expectTypeOf<Out<typeof schemas.workspaceDefinitionSchema>>().toEqualTypeOf<WorkspaceDefinition>();
     expectTypeOf<Out<typeof schemas.workspaceSummarySchema>>().toEqualTypeOf<WorkspaceSummary>();
@@ -114,6 +119,88 @@ describe('found workstreams', () => {
     [{ why: 'duplicate' }, false], [{ why: 'wrong', of: 'shop' }, false], [{ why: 'boring' }, false], [{}, false],
   ])('are dismissed for a reason, and a duplicate names the other one: %j', (body, right) => {
     expect(schemas.workstreamDismissSchema.safeParse(body).success).toBe(right);
+  });
+});
+
+describe('the builds of a workstream', () => {
+  const build: WorkBuild = {
+    id: pullBuild('https://github.com/Northwind/Shop-Web/pull/214'), title: 'Checkout in one step', stage: 'held',
+    holds: [{ kind: 'ask', on: 'you', since: '2026-12-24T08:00:00.000Z', url: null, card: 'card-1' }],
+    pull: { repository: 'Northwind/Shop-Web', number: 214, url: 'https://github.com/Northwind/Shop-Web/pull/214', draft: false, author: 'Dana' },
+    checks: 'passing', reviewers: ['Omar'],
+    reviews: [{ by: 'Claude Code', agent: true, said: 'rounds', at: null, url: null, rounds: { count: 3, found: 8, fixed: 7 } }],
+    agents: [{ ref: 'studio:t-1', title: 'Checkout', link: 't3-thread://v2/studio/t-1', machine: 'Studio', model: 'Opus 5.6', running: false, ranAt: null }],
+    task: 'NW-142', taskId: 'nw-142', taskBy: 'name', module: null, startedAt: null, movedAt: null, landedAt: null,
+  };
+  const passes = (change: object) => schemas.workBuildSchema.safeParse({ ...build, ...change }).success;
+
+  it('go by one ID, whoever writes the address of the pull request', () => {
+    expect(build.id).toBe('pull:https://github.com/northwind/shop-web/pull/214');
+    for (const more of ['/', '/files', '/files#diff-1', '?w=1', '#issuecomment-7', '/commits/123']) {
+      expect(pullBuild(`https://github.com/Northwind/Shop-Web/pull/214${more}`)).toBe(build.id);
+    }
+    expect(pullBuild('https://git.example.com/Lumen/Billing/-/merge_requests/7/diffs')).toBe('pull:https://git.example.com/lumen/billing/-/merge_requests/7');
+    expect(pullBuild('https://example.com/changes/7?tab=files')).toBe('pull:https://example.com/changes/7?tab=files');
+    expect(pullBuild('https://dev.azure.com/lumen/billing/_git/api/pullrequest/7?_a=files')).toBe('pull:https://dev.azure.com/lumen/billing/_git/api/pullrequest/7');
+    // An owner can be called "pull", and its repository can begin with a number.
+    expect(pullBuild('https://github.com/pull/123-app/pull/5/files')).toBe('pull:https://github.com/pull/123-app/pull/5');
+    // The ID of a thread keeps its letters: T3 tells them apart.
+    expect(passes({ id: threadBuild('studio:mcp:launch:4C3e'), pull: null })).toBe(true);
+    expect(threadBuild('studio:mcp:launch:4C3e')).toBe('thread:studio:mcp:launch:4C3e');
+    expect(passes({ id: 'https://github.com/northwind/shop-web/pull/214' })).toBe(false);
+    expect(passes({ id: `pull:https://example.com/${'c'.repeat(1_400)}` })).toBe(false);
+    expect([passes({ pull: null }), passes({ id: threadBuild('studio:t-1') })]).toEqual([false, false]);
+    // That of another pull request, and one that `pullBuild` did not make.
+    expect([passes({ id: pullBuild('https://github.com/northwind/shop-web/pull/215') }), passes({ id: `pull:${build.pull!.url}` })]).toEqual([false, false]);
+  });
+
+  it('say how their task is known, also when the person said that there is none', () => {
+    const none = { task: null, taskId: null };
+    expect([passes({ ...none, taskBy: 'person' }), passes({ ...none, taskBy: null })]).toEqual([true, true]);
+    expect([passes({ taskBy: null }), passes({ taskId: null }), passes({ task: null })]).toEqual([false, false, false]);
+    expect([passes({ ...none, taskBy: 'tool' }), passes({ ...none, taskBy: 'name' })]).toEqual([false, false]);
+  });
+
+  it('open nothing that is no page on the web, and no thread anywhere but in T3', () => {
+    expect(passes({})).toBe(true);
+    for (const url of ['javascript:alert(1)', 'data:text/html,hello', 'file:///etc/hosts', '//example.com', '']) {
+      expect(passes({ holds: [{ ...build.holds[0], url }] })).toBe(false);
+      expect(passes({ reviews: [{ ...build.reviews[0], url }] })).toBe(false);
+      expect(passes({ pull: { ...build.pull, url } })).toBe(false);
+      expect(passes({ agents: [{ ...build.agents[0], link: url }] })).toBe(false);
+    }
+  });
+
+  it('count the rounds of a review only where there were some', () => {
+    const review = (change: Partial<WorkReview>) => schemas.workReviewSchema.safeParse({ ...build.reviews[0], ...change }).success;
+    expect([review({}), review({ rounds: null }), review({ said: 'approved' }), review({ said: 'approved', rounds: null })]).toEqual([true, false, false, true]);
+    expect(review({ rounds: { count: 0, found: 0, fixed: 0 } })).toBe(false);
+  });
+
+  it('never say that more tasks are done, looked at or worked on than there are', () => {
+    const progress = (done: number, review: number, moving: number) => schemas.workProgressSchema.safeParse({ all: 10, done, review, moving }).success;
+    expect([progress(7, 2, 1), progress(7, 2, 2), progress(0, 0, 0), progress(-1, 0, 0)]).toEqual([true, false, true, false]);
+  });
+
+  it.each([
+    [{ task: 'nw-131' }, true], [{ task: null }, true], [{ module: 'milestone:7' }, true], [{ module: null }, true], [{ asFound: true }, true],
+    // One press says one thing.
+    [{ task: 'nw-131', module: null }, false], [{ asFound: false }, false], [{ task: '' }, false], [{}, false],
+  ])('are put where the person says: %j', (body, right) => {
+    expect(schemas.workBuildChangeSchema.safeParse(body).success).toBe(right);
+  });
+
+  it.each([
+    [{ about: threadBuild(`studio:${'t'.repeat(512)}`) }, true], [{ link: 'confirmed' }, true], [{ link: 'not_about_it' }, true],
+    [{ about: 'workstream' }, true], [{ about: 'NW-131' }, false], [{ link: 'certain' }, false], [{ about: '' }, false], [{ about: aboutTask({ id: 'nw-131' }), link: 'confirmed' }, false],
+  ])('get a message or lose it as the person says: %j', (body, right) => {
+    expect(schemas.workMessageChangeSchema.safeParse(body).success).toBe(right);
+  });
+
+  it('show a message on one line, whichever way its tool breaks one', () => {
+    const says = (text: string) => schemas.workMessageSchema.shape.text.safeParse(text).success;
+    expect(says('The prices are in. Can you look?')).toBe(true);
+    for (const end of ['\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029']) expect(says(`The prices are in.${end}Can you look?`)).toBe(false);
   });
 });
 
