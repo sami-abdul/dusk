@@ -17,6 +17,7 @@ Step 2 of setup moves on although a machine it lists is not connected. A machine
 - The texts for a wrong link, a wrong code and another T3 on this computer say what to do next. A link that works only on the machine it was made on is named as that before it is tried.
 - A machine that setup went on without, or that T3 links to later, gets one quiet card once it can be connected, with the press that connects it. After Done it is never offered again.
 - This computer goes by the name its person gave it on every screen, without the `.local` a Mac adds.
+- T3 lists Dusk as `Dusk on Laptop`, whichever way it was connected, and a disconnect and the removal name that entry. Before, it stood there as `Dusk`, `command-inbox` or `t3 pair`.
 - **BREAKING** Dusk's own T3 Connect sign-in is gone, with its routes, its tab, its texts and `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID`. It never worked for anyone.
 
 ## Capabilities
@@ -34,7 +35,7 @@ Step 2 of setup moves on although a machine it lists is not connected. A machine
 ## Impact
 
 - Shared: `packages/shared/src/contracts/environments.ts`, `environments.schema.ts`, the card that offers a machine in `alerts.ts` and `sorting.ts`, and their tests.
-- Server: `server/src/t3-host/` (`transport.ts`, `setup-map.ts`, `adapter.ts`, `route-manager.ts`, `routes.ts`, `store.ts`, `types.ts`, `aggregator.ts`, a small edit in `rpc-client.ts` for the limit on links, the new `connector.ts`, `address.ts` and `pair-client.ts`, `connect.ts` deleted), `server/src/adapters/tailscale.ts`, a new `server/src/adapters/t3-links.ts`, the new `connect-offers.ts` and `server/src/this-computer.ts` with what reads this computer's name, the profile text in `server/src/config.ts` and `server/src/sync.ts`, and `server/src/__tests__/`.
+- Server: `server/src/t3-host/` (`transport.ts`, `setup-map.ts`, `adapter.ts`, `route-manager.ts`, `routes.ts`, `store.ts`, `types.ts`, `aggregator.ts`, a small edit in `rpc-client.ts` for the limit on links, the new `connector.ts`, `address.ts` and `pair-client.ts`, `connect.ts` deleted), `server/src/adapters/tailscale.ts`, a new `server/src/adapters/t3-links.ts`, the name of the session for T3's tools in `server/src/services/t3-mcp.ts`, the new `connect-offers.ts` and `server/src/this-computer.ts` with what reads this computer's name, the profile text in `server/src/config.ts` and `server/src/sync.ts`, and `server/src/__tests__/`.
 - Web: `web/src/components/onboarding/` (step 2 and its list, the new `connect-step.ts` and `PairMachine.tsx`, `leaveConnect` and what it calls in `OnboardingFlow.tsx`, the quiet read in `flow-state.ts`, `live-sources.ts` and `environments.ts` deleted), `web/src/components/environments/`, the new `web/src/lib/machines.ts` and `web/src/hooks/use-machines.ts`, `web/src/lib/environments-api.ts`, `web/src/App.tsx`, the button on a card in `web/src/components/inbox/ConnectMachine.tsx`, and tests.
 - `README.md`, `docs/t3.md`, the texts on sign-in and route order in `openspec/changes/dusk-platform-phases-1-4`, `scripts/mac-check/lib/browsers.mjs`, which goes on from step 2 on a Mac without T3, `scripts/t3-rig/lib/rig.mjs`, whose `ready` presses Connect, and `scripts/lib/remove.mjs`, which names Dusk's entry in T3 by its new label.
 - Stored machines keep working. Their session is used on the addresses T3 gives, and a read-only one is put right with one press.

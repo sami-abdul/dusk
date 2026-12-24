@@ -110,6 +110,11 @@
   .work-place > :first-child:not(a) { padding-right: 30px; }
 }
 
+/* A narrow window makes the line as high as a finger needs, also beside a mouse, and its words stand in the middle */
+@media (max-width: 767px) {
+  .work-place > .work-dots { top: 0; bottom: 0; margin-block: auto; }
+}
+
 /* What is dragged stays pale where it was, a small card goes along with the mouse, and what takes it is marked */
 .work-card { position: fixed; top: -100px; left: 0; max-width: 260px; overflow: hidden; padding: 7px 12px; border-radius: 9px; border: 1px solid var(--hairline-strong); background: var(--surface); color: var(--ink); font-size: 13px; line-height: 20px; font-variation-settings: "wght" 530; text-overflow: ellipsis; white-space: nowrap; }
 [data-work-taken] { opacity: 0.45; }

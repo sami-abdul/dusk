@@ -37,10 +37,11 @@ function answers(id: ServiceId, when: (req: FakeRequest) => boolean, reply: Fake
 const asBefore = (id: ServiceId) => { bench.services.services[id].instead = undefined; };
 /** Reads every tool again each eight minutes, until `minutes` have passed. */
 async function readsFor(minutes: number) {
-  for (let gone = 8; gone <= minutes; gone += 8) {
-    vi.setSystemTime(Date.now() + 8 * 60_000);
-    await bench.tick();
-  }
+  for (let gone = 8; gone <= minutes; gone += 8) await readsIn(8);
+}
+async function readsIn(minutes: number) {
+  vi.setSystemTime(Date.now() + minutes * 60_000);
+  await bench.tick();
 }
 async function connected(id: ServiceId) {
   await bench.connect(id);
@@ -397,7 +398,7 @@ describe('the work items of Plane', () => {
     put([issue(1)], [issue(2)], [issue(3)]);
     await connected('plane');
     put([issue(4)], [issue(5)], [issue(6)]);
-    answers('plane', inProject(2), { status: 429, headers: { 'retry-after': '30' } });
+    answers('plane', inProject(2), { status: 429, headers: { 'retry-after': '600' } });
     const before = bench.services.services.plane.requests.length;
     await bench.tick();
     expect(stored()).toEqual([2, 3, 4]);
@@ -431,12 +432,12 @@ describe('the work items of Plane', () => {
     await connected('plane');
     expect(stored()).toEqual([1]);
     put([issue(1002), issue(1001), ...done, issue(1)]);
-    await bench.tick();
+    await readsIn(1);
     expect(stored()).toEqual([1, 1001, 1002]);
     expect(await line('plane')).toBe(`3 open issues are assigned to you, 3 are due. ${WHOLE}`);
     // One that Plane still lists, and as finished, needs no time.
     put([issue(1002, { state: 'state-done' }), issue(1001), ...done, issue(1)]);
-    await bench.tick();
+    await readsIn(1);
     expect(stored()).toEqual([1, 1001]);
     await readsFor(16);
     expect(stored()).toEqual([1001]);

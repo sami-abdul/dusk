@@ -130,6 +130,14 @@ it('gives a repository to another workstream or one of its own, and says before 
   expect(said()).toBe('This one is no longer in the list.');
 });
 
+it('says which part of a project it moves', async () => {
+  const part = place('platform#name:shop', 'Platform', { kind: 'linear', part: { by: 'name', text: 'Shop' }, shared: true });
+  const own = [row('shop', 'north', { places: [part, web] }), ...rows.slice(1)];
+  view = await mount(() => MenuPages({ open: true, menu: placeMenu('shop', part.id), groups, rows: own, without: [], onAct }));
+  await pick('Move to another workstream');
+  expect(labels()[0]).toBe('Move “Shop” in Platform to');
+});
+
 it('adds a repository or project that another workstream has, and names that one beside it', async () => {
   view = await mount(pages(placeMenu('shop')));
   expect(labels()).toEqual(['northwind/security, Security', 'northwind/billing, Billing', 'northwind/other, Security']);

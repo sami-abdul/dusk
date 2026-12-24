@@ -136,6 +136,12 @@ describe('a repository or project that goes somewhere else', () => {
   });
 });
 
+it('shows a repository once when two workstreams that share it become one', () => {
+  const web = place('web', 'northwind/shop-web', { shared: true });
+  const next = after(mergeWork({ ...shop, places: [web] }, billing), answer([north, lumen], [{ ...shop, places: [web] }, { ...billing, places: [web] }]));
+  expect(next.workstreams.map(({ places }) => places.map(({ id }) => id))).toEqual([['web']]);
+});
+
 describe('what goes out, and what the page says', () => {
   it('sends the text that the person saw together with their own', () => {
     void describeWork('work', 'shop', 'Mine', 'Older').send();

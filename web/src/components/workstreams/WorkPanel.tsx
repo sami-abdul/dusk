@@ -9,6 +9,7 @@ import { safeHttpUrl } from '@/lib/api';
 import { fullMoment } from '@/lib/comms-words';
 import type { FoundWorkstream, FoundWorkstreamDetail, WorkstreamWait } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { placeName } from '@/lib/workstreams-changes';
 import { placesInOrder } from '@/lib/workstreams-list';
 import { PLACE_TOOLS, counted, movedWords, partWords, statusLine, waitWords } from '@/lib/workstreams-words';
 import { NameField, type NameFieldProps } from './NameField';
@@ -209,7 +210,7 @@ export function WorkPanel({
                   meta={partWords(place)}
                   href={safeHttpUrl(place.url)}
                 />
-                {onPlaceMenu && <DotsButton name={place.name} held={heldPlace === place.id} onPress={(button) => onPlaceMenu(button, place.id)} />}
+                {onPlaceMenu && <DotsButton name={placeName(place)} held={heldPlace === place.id} onPress={(button) => onPlaceMenu(button, place.id)} />}
               </div>
             ))}
             {!everyPlace && few.length < places.length && (

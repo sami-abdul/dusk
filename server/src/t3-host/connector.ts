@@ -114,7 +114,7 @@ interface Attempt {
   onTailscale: boolean;
   /** Ends the press when the machine is disconnected or paired another way meanwhile. It then stores nothing. */
   cut: AbortController;
-  /** The press handed that machine its code, so the T3 there may have let this app in. */
+  /** The press handed that machine its code and holds no session for it yet, so the T3 there may have let this app in. */
   traded: boolean;
   done: Promise<void>;
 }
@@ -366,6 +366,7 @@ export class Connector {
         const session = await exchange(to, credential, this.limit(PRESS_BOUNDS.reachMs + 3_000, attempt), MACHINE_SCOPES);
         attempt.cut.signal.throwIfAborted();
         const machine = this.deps.store(to, info, session);
+        attempt.traded = false;
         machine.offer('link', targets);
         return machine;
       } catch (error) {

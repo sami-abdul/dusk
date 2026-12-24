@@ -159,7 +159,8 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
     underWay.set(own, turn);
     const sent = await turn;
     if (alive.current) settled(sent);
-    else if (sent.error) toast.error(`The context of “${name}” is not saved`, { description: 'Open it again. What you typed is still there.' });
+    // The field that took its place says so itself
+    else if (sent.error && !joins.has(own)) toast.error(`The context of “${name}” is not saved`, { description: 'Open it again. What you typed is still there.' });
   };
   // Closed and opened again while its text was on its way. What another one sent as it went is on its way only now.
   useEffect(() => {
@@ -167,6 +168,13 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
     const join = () => {
       const turn = underWay.get(own);
       if (!turn) return;
+      // The one before it may have been typed in after this one was drawn
+      const typed = typedContext(kind, id);
+      if (typed) {
+        setText(typed.text);
+        setWas(typed.was);
+        setWriting(true);
+      }
       setState('saving');
       void turn.then((sent) => {
         if (here) settled(sent);
