@@ -52,7 +52,7 @@ function thread(id = 'shop') {
     /** Sends the row of the list, as T3 does after each step. */
     lists: () => send({ type: 'thread.updated', thread: row() }),
     /** Sends the thread whole, as T3 does when Dusk reads it. */
-    shows: (all = messages) => send({ type: 'projection', threadId: id, projection: { messages: all, runs, runtimeRequests: [], turnItems: [] } }),
+    shows: (all = messages) => send({ type: 'projection', threadId: id, projection: { messages: all, runs, runtimeRequests: [], turnItems: { questions: [], signIns: [], wrong: [] } } }),
     snapshot: () => ({ type: 'snapshot', threads: [row()] }),
     says(message: Said) {
       const known = messages.findIndex((m) => m.id === message.id);
@@ -735,7 +735,7 @@ describe('An ask that the person moves to another day', () => {
     await reads(d);
     await isMoved(d, t3);
     const source = linkedSource(d.card('ask-1')!)!;
-    const live = { messages: t3.messages, runs: t3.runs, runtimeRequests: [], turnItems: [] } as unknown as Parameters<ReturnType<typeof d.machines.closedBy>>[0];
+    const live = { messages: t3.messages, runs: t3.runs, runtimeRequests: [], turnItems: { questions: [], signIns: [], wrong: [] } } as unknown as Parameters<ReturnType<typeof d.machines.closedBy>>[0];
     expect(d.machines.closedBy(source, 'reply-1', false)(live)).toBeNull();
     d.machines.answered(shownAsk(source));
     expect(d.list()).toEqual([]);
