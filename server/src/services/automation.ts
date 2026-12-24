@@ -339,8 +339,8 @@ export class AutomationService {
   private whole = false;
   /** The names T3 gave its plans, by their IDs. */
   private readonly planNames = new Map<string, string>();
-  /** The models of each plan that take the level `low`, by the ID of the plan. */
-  private readonly quickModels = new Map<string, string[]>();
+  /** The models of each plan, by its ID. */
+  private readonly planModels = new Map<string, MaintenanceModelCandidate['models']>();
   /** Its plan is the newest pick, whichever profile that was made under. Read `settings` for the plan that counts now. */
   private readonly state: AutomationSettingsState;
   private readonly picks: Picks;
@@ -448,7 +448,8 @@ export class AutomationService {
     if (!pick) return { none: 'no-plan', why: NO_PICK };
     const taken = chosen ?? pick;
     if (!taken.provider || !taken.model) return { none: 'no-room', why: `${NONE_CAN}.` };
-    const plan = quick && this.quickModels.get(taken.provider)?.includes(taken.model) ? { ...taken, effort: 'low' } : taken;
+    const model = this.planModels.get(taken.provider)?.find(({ id }) => id === taken.model);
+    const plan = quick && model?.efforts.some(({ value }) => value === 'low') ? { ...taken, effort: 'low' } : taken;
     const basis = { ...pick, profile: profileOnDisk(this.config) };
     const stop = signal ? AbortSignal.any([signal, changed]) : changed;
     return {
@@ -609,7 +610,7 @@ export class AutomationService {
     const saved = this.currentPick() ?? rulesOnly;
     for (const { providerInstanceId: id, displayName, models } of candidates) {
       this.planNames.set(id, displayName);
-      this.quickModels.set(id, models.filter((model) => model.efforts.some(({ value }) => value === 'low')).map((model) => model.id));
+      this.planModels.set(id, models);
     }
     // Plans read under a profile the folder no longer names are not offered or acted on here.
     if (profileOnDisk(this.config) !== asked) {
