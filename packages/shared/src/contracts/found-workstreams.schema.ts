@@ -114,13 +114,14 @@ export const workstreamsChangedSchema = workstreamsAnswerSchema.extend({
 
 /**
  * Characters that show nothing and that no script or emoji needs, as pages often have them in between letters. Tags can
- * spell a whole sentence that only a model reads. The flag of Wales and its like need a few of them.
+ * spell a whole sentence that only a model reads, and so can the long row of variation selectors. The flag of Wales and
+ * its like need a few tags, and a Chinese character one selector.
  */
-const INVISIBLE = /[\u00AD\u200B\u200E\u200F\u2060\uFEFF]|(?<!\u{1F3F4}[\u{E0061}-\u{E007A}]{0,6})[\u{E0000}-\u{E007F}]/gu;
+const INVISIBLE = /[\u00AD\u200B\u200E\u200F\u2060-\u2064\uFEFF]|(?<!\p{Script=Han})[\u{E0100}-\u{E01EF}]|(?<!\u{1F3F4}[\u{E0061}-\u{E007A}]{0,6})[\u{E0000}-\u{E007F}]/gu;
 /** Shows nothing either, or turns the letters after it around. */
 const UNREADABLE = /[\p{Cc}\u202A-\u202E\u2066-\u2069]/u;
-/** At least one character that a person can see. */
-const READABLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
+/** At least one character that a person can see. The fillers of Hangul and the empty Braille cell count as letters and signs, but are blank. */
+const READABLE = /(?![\u115F\u1160\u2800\u3164\uFFA0])[\p{L}\p{N}\p{P}\p{S}]/u;
 /** A name as it is kept: on one line, with single spaces, also when it was pasted with tabs or line breaks. */
 const name = z.string()
   .transform((value) => value.replace(INVISIBLE, '').replace(/\s+/gu, ' ').trim())
