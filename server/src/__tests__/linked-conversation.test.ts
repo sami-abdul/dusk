@@ -3,7 +3,7 @@ import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { CONVERSATION_BOUNDS } from '../t3-host/conversation.js';
 import type { ThreadMessageItem } from '../types.js';
 import {
-  anotherMachine, at, cleanUp, database, dusk, listed, ownHistory, said, type Listed, type Machine, type Said,
+  anotherMachine, at, cleanUp, database, dusk, listed, NEEDS, ownHistory, said, type Listed, type Machine, type Said,
 } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
@@ -50,7 +50,7 @@ async function readBack(d: Dusk, name: string) {
 describe('The conversation of a thread on another machine', () => {
   it('shows who said what, in order, and the run that works', async () => {
     const t3 = await anotherMachine();
-    const { messages, runs } = hold(t3, 'launch', 3, 2);
+    const { messages, runs } = hold(t3, 'launch', 3, 2, { status: 'running', activeRunId: 'run:launch:3', latestRunCompletedAt: null });
     messages.push(said('blank', 'assistant', '  \n', 4.3));
     Object.assign(runs[2], { status: 'running', completedAt: null, providerInstanceId: 'claudeAgent' });
     const d = await dusk(t3);
@@ -61,9 +61,15 @@ describe('The conversation of a thread on another machine', () => {
     expect(page.messages.map(({ role, createdBy, deliveryState, createdAt, text }) => ({ role, createdBy, deliveryState, createdAt, text }))).toEqual(
       messages.slice(0, -1).map(({ role, createdBy, createdAt, text }) => ({ role, createdBy, deliveryState: role === 'user' ? 'sent' : undefined, createdAt, text })));
 
+    const working = async () => Object.keys((await d.call('GET', '/snapshot')).body.activeRunsByThread);
+    expect(await working()).toEqual(['@studio/launch']);
+
     // A run that waits for the person does not work.
-    t3.hold(t3.rows.get('launch')!, messages, [{ id: 'request-1', kind: 'user_input', status: 'pending', createdAt: at(5) }]);
+    const asked = { id: 'request-1', kind: 'user_input', status: 'pending', createdAt: at(5) };
+    t3.hold({ ...t3.rows.get('launch')!, status: 'waiting', pendingRuntimeRequest: asked, updatedAt: at(5) }, messages, [asked]);
+    t3.send(t3.updated(t3.rows.get('launch')!));
     expect((await read(d, '@studio/launch')).activeRun).toBeNull();
+    await vi.waitFor(async () => expect(await working()).toEqual([]));
   });
 
   it('goes back to the first message with nothing missing, nothing twice and no page that is short too early', async () => {
@@ -341,6 +347,15 @@ describe('The conversation of a thread on this computer', () => {
     await d.environments.checkLocal();
     expect(await whole()).toEqual(read);
     expect(t3.state.talk).toEqual([]);
+  });
+
+  it('says on its card that the files it names are here, as no card of another machine does', async () => {
+    for (const [t3EnvironmentId, thisDevice] of [['studio', true], ['laptop', false]] as const) {
+      const t3 = await anotherMachine();
+      t3.hold(listed('shop', 'Colours of the shop'), [said('ask', 'assistant', NEEDS('Which blue?'), 1)]);
+      const d = await dusk(t3, undefined, { t3EnvironmentId });
+      await vi.waitFor(async () => expect((await d.board())['Colours of the shop']?.metadata.environment).toMatchObject({ thisDevice }));
+    }
   });
 
   it('tells the page of news under the name the page has for the thread', async () => {

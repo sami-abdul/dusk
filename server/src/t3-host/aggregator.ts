@@ -685,7 +685,8 @@ export class EnvironmentAggregator {
     const info = adapter ? tags(adapter) : { environmentId: source.environmentId, environmentName: source.environmentName,
       environmentKind: source.environmentKind, activeRoute: null, stale: false, linkOut: 'app' as const };
     return { ...info, ...card, threadId: threadId ?? scoped(source.environmentId, source.threadId),
-      metadata: { ...card.metadata, environment: { ...source, ...info, signIn: false } } };
+      metadata: { ...card.metadata, environment: {
+        ...source, ...info, signIn: false, thisDevice: source.environmentId === this.config.t3EnvironmentId } } };
   }
 
   /** Those threads of every machine that pass. Only those are put together, because a click waits for them. */
@@ -726,7 +727,8 @@ export class EnvironmentAggregator {
         const source = { ...info, threadLink, nativeThreadId: row.id };
         const requests = [...state.requests.values()].map((r) => ({ ...r, ...source }));
         const open = byThread.get(threadId) ?? [];
-        const activeRun = row.activeRunId && active.has(row.status) ? {
+        // A run that waits for the person's answer does not work.
+        const activeRun = row.activeRunId && active.has(row.status) && !requests.length ? {
           ...source, runId: row.activeRunId, status: row.status === 'running' || row.status === 'waiting'
             ? 'running' as const : 'starting' as const,
           startedAt: row.latestRunStartedAt ?? row.updatedAt, provider: row.providerInstanceId,

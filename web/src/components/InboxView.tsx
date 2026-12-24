@@ -1,4 +1,4 @@
-import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
+import { SignInCard } from '@/components/environments/EnvironmentCard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCheck } from 'lucide-react';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
@@ -923,8 +923,8 @@ export function InboxView({
               </Button>
             </div>
           </div>
-        ) : activeCard?.metadata?.environment ? (
-          <EnvironmentCard key={activeCard.id} card={activeCard} onBack={() => setMobileDetailOpen(false)} onSnapshot={onSnapshot} />
+        ) : activeCard && (activeCard.metadata?.environment as Partial<Source> | undefined)?.signIn ? (
+          <SignInCard key={activeCard.id} card={activeCard} onBack={() => setMobileDetailOpen(false)} />
         ) : activeCard ? (
           <CardDetail
             key={activeCard.id}

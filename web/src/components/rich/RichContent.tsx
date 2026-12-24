@@ -1,4 +1,4 @@
-import { memo, Suspense, useMemo, type ComponentProps, type ReactNode } from 'react';
+import { createContext, memo, Suspense, useContext, useMemo, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
@@ -41,6 +41,9 @@ function HtmlPreview(props: ComponentProps<typeof HtmlPreviewComponent>) {
   const LazyHtmlPreview = htmlPreviewChunk.getComponent();
   return <LazyHtmlPreview {...props} />;
 }
+
+/** The machine that has the files a message names, or null when they are on this computer, which can show them. */
+export const FilesOn = createContext<string | null>(null);
 
 /**
  * Which addresses survive, and in what form. Web and mail links pass as written. A local
@@ -115,7 +118,7 @@ function Pre({ node }: ComponentProps<'pre'> & ExtraProps) {
   return <CodeFrame code={code} lang={lang} />;
 }
 
-/** A local table or page the message pointed at, shown in place. */
+/** A local table or page the message pointed at, shown in place. Any other kind is its path. */
 function LocalFileCard({ path, kind }: { path: string; kind: string }) {
   const label = fileNameOf(path);
   if (kind === 'table') {
@@ -173,12 +176,15 @@ function LocalFileCard({ path, kind }: { path: string; kind: string }) {
 
 /**
  * Files lifted out of a paragraph. Images that sit together become one gallery (a grid from two
- * up); a table or a page gets its own card. Reads the tree node, not the rendered children, so
+ * up); a table or a page gets its own card. A file of another machine cannot be opened here, so it
+ * is its path, and the group says where it is. Reads the tree node, not the rendered children, so
  * each file is built once from what the message said.
  */
 function MediaGroup({ node }: ExtraProps) {
+  const machine = useContext(FilesOn);
   const blocks: ReactNode[] = [];
   let images: RichImage[] = [];
+  let away = 0;
   const flush = () => {
     if (images.length === 0) return;
     blocks.push(<ImageGallery key={`images-${blocks.length}`} images={images} />);
@@ -186,18 +192,21 @@ function MediaGroup({ node }: ExtraProps) {
   };
   for (const child of node?.children ?? []) {
     if (!isElement(child)) continue;
-    if (child.tagName === 'img') {
+    const source = String(child.properties?.src ?? '');
+    const elsewhere = machine !== null && (child.tagName === 'local-file' || source.startsWith('/'));
+    if (elsewhere) away += 1;
+    if (child.tagName === 'img' && !elsewhere) {
       images.push({
-        source: String(child.properties?.src ?? ''),
+        source,
         alt: typeof child.properties?.alt === 'string' ? child.properties.alt : undefined,
       });
-    } else if (child.tagName === 'local-file') {
+    } else if (child.tagName === 'local-file' || elsewhere) {
       flush();
       blocks.push(
         <LocalFileCard
           key={`file-${blocks.length}`}
-          path={String(child.properties?.dataPath ?? '')}
-          kind={String(child.properties?.dataKind ?? '')}
+          path={String(child.properties?.dataPath ?? source)}
+          kind={elsewhere ? 'elsewhere' : String(child.properties?.dataKind ?? '')}
         />
       );
     }
@@ -206,14 +215,20 @@ function MediaGroup({ node }: ExtraProps) {
   return (
     <div data-media-group className="not-typeset flex flex-col gap-2">
       {blocks}
+      {away > 0 && (
+        <p data-files-elsewhere className="text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
+          {away === 1 ? 'This file is' : 'These files are'} on {machine}.
+        </p>
+      )}
     </div>
   );
 }
 
 /** An image that could not be lifted to a card (inside a heading or a table cell): a link to it. */
 function InlineImage({ src, alt }: ComponentProps<'img'> & ExtraProps) {
+  const machine = useContext(FilesOn);
   const image = resolveImage({ source: String(src ?? ''), alt: alt ?? undefined });
-  if (!image.src) return <span>{image.alt}</span>;
+  if (!image.src || (machine !== null && !image.remote)) return <span>{image.alt}</span>;
   return (
     <a href={image.src} target="_blank" rel="noopener noreferrer" data-inline-image>
       {image.alt || image.name}

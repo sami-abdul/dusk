@@ -1,0 +1,248 @@
+import { act, useState, type ComponentProps } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SignInCard } from '@/components/environments/EnvironmentCard';
+import { buildCardChat, CardDetail } from '@/components/inbox/CardDetail';
+import { clearThreadTimelineCache } from '@/components/inbox/useThreadTimeline';
+import { InboxView } from '@/components/InboxView';
+import * as toastModule from '@/components/liquid-glass/glass-toast';
+import { byAttr, call, click, findAll, json, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
+import { FluidProvider } from '@/lib/fluid-provider';
+import type { Source } from '@/lib/environments-api';
+import { notifyTimelineUpdated } from '@/lib/live-events';
+import type { DashboardSnapshot, InboxCard, ThreadMessageItem } from '@/lib/types';
+
+const ASK = 'The shop has two shades of blue.\n\nNEEDS YOU\nNeeds operator: Which blue do you want?\nDefault: the light one';
+const at = (minute: number) => `2026-12-01T09:${String(minute).padStart(2, '0')}:00.000Z`;
+
+/** A card of the machine "Studio" as the server sends it: its machine stands on the card and in its source. */
+function linkedCard(change: Partial<InboxCard> = {}, source: Partial<Source> = {}, metadata: object = {}): InboxCard {
+  const machine = { environmentId: 'studio', environmentName: 'Studio', environmentKind: 'desktop', activeRoute: 'lan', stale: false, linkOut: 'web', ...source };
+  return {
+    id: 'card-1', fingerprint: 'fp-1', kind: 'decision', workspace: 'work', priority: 'high', basePriority: 'high', score: 50, status: 'open',
+    title: 'Which blue do you want?', summary: 'Which blue do you want?', body: ASK, dueAt: null, askMessageId: 'message-ask',
+    items: [{ ask: 'Which blue do you want?', defaultAction: 'the light one', hasDefault: true, reversible: true, deadlinePkt: null }],
+    threadId: '@studio/colours', threadTitle: 'Colours of the shop', threadLink: 't3-thread://v2/studio/colours', sender: 'Colours of the shop',
+    channel: 'T3 Thread', buriedTurns: 0, askCreatedAt: at(10), updatedAt: at(10), snoozedUntil: null, resolvedAt: null, resolutionNote: null,
+    appliedRuleIds: [], ...machine, ...change, metadata: { environment: { threadId: 'colours', askId: 'message-ask', ...machine }, ...metadata },
+  } as unknown as InboxCard;
+}
+
+const said = (id: string, minute: number, text: string, role: 'user' | 'assistant' = 'assistant') =>
+  ({ id, runId: 'run-1', role, createdBy: role === 'user' ? 'user' : 'agent', text, createdAt: at(minute) }) as ThreadMessageItem;
+const TALK = [said('message-first', 1, 'Find a blue for the shop.', 'user'), said('message-note', 5, 'I look at the paint samples.'), said('message-ask', 10, ASK)];
+
+const snapshotOf = (cards: InboxCard[]) => ({
+  syncedAt: at(30), workspaces: [{ id: 'work', label: 'Work' }], counts: {}, pushStatus: {}, voiceStatus: { available: false, model: 'none' },
+  cards, workstreams: [], projects: [], comms: [], health: [], subscriptions: [], trackers: [], rules: [], recentAudit: [],
+}) as unknown as DashboardSnapshot;
+const props = (card: InboxCard, extra: Partial<ComponentProps<typeof CardDetail>> = {}): ComponentProps<typeof CardDetail> => ({
+  card, snapshot: snapshotOf([card]), nowMs: Date.parse(at(30)), workspaceLabel: 'Work', threadCount: 1, threadFilterActive: false,
+  onToggleThreadFilter() {}, keysEnabled: true, onSnapshot() {}, onOpenHealth() {}, ...extra,
+});
+const markup = (card: InboxCard, extra = {}) => renderToStaticMarkup(<FluidProvider><CardDetail {...props(card, extra)} /></FluidProvider>);
+const actions = (html: string) => [...html.matchAll(/data-action="(\w+)"/g)].map((match) => match[1]);
+/** The text of the one bubble that is marked as the ask. */
+const askOf = (html: string) => html.split('data-chat-variant="ask"').slice(1).map((part) => part.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '));
+
+let read: (url: string) => Response | Promise<Response>;
+beforeEach(() => {
+  clearThreadTimelineCache();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  stubWindow({ setInterval, clearInterval });
+  read = () => json({ ok: true, threadId: '@studio/colours', messages: TALK, activeRun: null });
+  vi.stubGlobal('fetch', async (url: string) => read(decodeURIComponent(url)));
+});
+afterEach(async () => {
+  await unmountAll();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+/** Lets answers of the stubbed server arrive. */
+const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+/** Opens a card and waits for its conversation. `show` puts another version of it on the page, as a later snapshot does. */
+async function open(card: InboxCard, extra: Partial<ComponentProps<typeof CardDetail>> = {}) {
+  let shown = props(card, extra);
+  let redraw = (_: number) => {};
+  const page = await mount(() => {
+    [, redraw] = useState(0);
+    return CardDetail(shown);
+  });
+  await settle();
+  return { ...page, async show(next: InboxCard) {
+    shown = props(next, extra);
+    await act(async () => redraw(Math.random()));
+    await settle();
+  } };
+}
+
+/** The words of the page, without its markup. */
+const words = (html: string) => html.replace(/<style.*?<\/style>/gs, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+const cannotRead = () => json({ error: 'This machine is not connected.' }, 503);
+
+describe('the card of a paired machine', () => {
+  it('opens like every other card, with its machine named and the conversation of its thread', async () => {
+    const asked: string[] = [];
+    const answer = read;
+    read = (url) => { asked.push(url); return answer(url); };
+    const html = (await open(linkedCard())).markup();
+    expect(asked).toEqual(['/api/threads/@studio/colours/messages?limit=16']);
+    expect(words(html)).toContain('Colours of the shop Decision · Work · Studio · ');
+    expect(actions(html)).toEqual(['done', 'snooze', 'priority', 'hide']);
+    expect(html).toContain('href="https://app.t3.codes/threads/studio/colours"');
+    expect(html.indexOf('Find a blue for the shop.')).toBeLessThan(html.indexOf('I look at the paint samples.'));
+    expect(askOf(html)).toHaveLength(1);
+    // One box takes the whole answer, so the ask still says what happens without one.
+    expect(askOf(html)[0]).toContain('The shop has two shades of blue. NEEDS YOU Needs operator: Which blue do you want? Default: the light one');
+    expect(html).toContain('Reply to Studio');
+    expect(html).not.toContain('data-prompt-composer');
+    expect(html).not.toContain('data-decision-panel');
+
+    // The same card, read by this computer's own history reader, has its list of decisions below.
+    const own = markup({ ...linkedCard(), metadata: {} });
+    expect(own).toContain('data-decision-panel');
+    expect(askOf(own)[0]).not.toContain('NEEDS YOU');
+    expect(own).not.toContain('Reply to Studio');
+  });
+
+  it('is not the card of a machine that needs pairing, which only leads to Connections', async () => {
+    const signIn = linkedCard({ id: '@signin/studio', kind: 'auth_grant', threadId: null, title: 'Pair Studio again' }, { signIn: true });
+    const snapshot = snapshotOf([linkedCard(), signIn]);
+    for (const [selectedCardId, view] of [['card-1', CardDetail], [signIn.id, SignInCard]] as const) {
+      const inbox = await mount(() => InboxView({ snapshot, workspaceFilter: 'all', selectedCardId, jumpRequest: null, paletteOpen: false,
+        onSelectCard() {}, onSnapshot() {}, onOpenHealth() {} }));
+      expect(findAll(inbox.view(), (el) => el.type === CardDetail || el.type === SignInCard).map((el) => el.type)).toEqual([view]);
+    }
+  });
+
+  it('marks the message it names, or the agent\'s message with its words, and otherwise says them by itself', () => {
+    const lines = [...TALK, said('message-later', 11, 'Import stopped.')];
+    const chat = (card: InboxCard) => buildCardChat(card, lines, { linked: true }).map(({ id, variant }) => (variant === 'ask' ? '* ' : '') + id);
+    expect(chat(linkedCard())).toEqual(['message-first', 'message-note', '* message-ask', 'message-later']);
+    // A run that failed without a report has the agent's last words.
+    const failed = linkedCard({ kind: 'failed_run', askMessageId: null, body: 'Import stopped.', askCreatedAt: at(20) });
+    expect(chat(failed)).toEqual(['message-first', 'message-note', 'message-ask', '* message-later']);
+    expect(chat({ ...failed, body: 'Find a blue for the shop.' })).toEqual(
+      ['message-first', 'message-note', 'message-ask', 'message-later', '* ask:card-1']);
+    // What T3 asks by itself is no message, and the nearest one is not it.
+    const question = linkedCard({ askMessageId: null, body: 'Input requested in T3', askCreatedAt: at(10) });
+    expect(chat(question)).toEqual(['message-first', 'message-note', 'message-ask', '* ask:card-1', 'message-later']);
+  });
+
+  it('shows a picture an agent made when that is on this computer, and else where it is', () => {
+    const body = 'Both shades are in /srv/shop/blue.png';
+    expect(markup(linkedCard({ body }))).not.toContain('/api/media');
+    expect(markup(linkedCard({ body }))).toContain('This file is on Studio.');
+    const own = markup(linkedCard({ body }, { thisDevice: true }));
+    expect(own).toContain('src="/api/media?path=%2Fsrv%2Fshop%2Fblue.png"');
+    expect(own).not.toContain('This file is on');
+  });
+
+  it('says that a run failed after its ask', () => {
+    expect(markup(linkedCard())).not.toContain('data-run-failed');
+    expect(askOf(markup(linkedCard({}, {}, { runFailed: true })))[0]).toContain('The run failed after this message.');
+  });
+
+  it('sends a question of T3 to T3, and offers no box for it', () => {
+    const asked = { requestId: 'request-1', kind: 'user_input_request', questions: [{ id: 'q', question: 'Which blue?', options: ['Light', 'Dark'] }] };
+    const card = linkedCard({ askMessageId: null, body: 'Input requested in T3', items: [] }, { request: true }, { t3RuntimeRequest: asked });
+    const html = markup(card);
+    expect(askOf(html)[0]).toContain('Input requested in T3');
+    expect(html.slice(html.indexOf('data-linked-reply'))).toMatch(/Answer this one in T3\..*href="https:\/\/app\.t3\.codes\/threads\/studio\/colours".*Open in T3/s);
+    expect(html).not.toContain('<textarea');
+    expect(actions(html)).toEqual(['done', 'snooze', 'priority', 'hide']);
+  });
+
+  it('says that its machine is out of reach, keeps what was read, and reads on once it is back', async () => {
+    read = cannotRead;
+    const away = linkedCard({}, { stale: true });
+    const page = await open(away);
+    expect(words(page.markup())).toContain('Studio · 01 Dec, ');
+    expect(words(page.markup())).toContain(' Out of date ');
+    expect(words(page.markup())).toContain('Studio cannot be reached right now. The current ask is still here.');
+    expect(askOf(page.markup())[0]).toContain('Which blue do you want?');
+    expect(page.markup()).not.toContain('<textarea');
+    expect(actions(page.markup())).toEqual(['done', 'snooze', 'priority', 'hide']);
+
+    read = () => json({ ok: true, threadId: '@studio/colours', messages: TALK, activeRun: null });
+    await page.show(linkedCard());
+    expect(page.markup()).toContain('I look at the paint samples.');
+    expect(page.markup()).not.toContain('data-thread-state="error"');
+    expect(words(page.markup())).not.toContain('Out of date');
+    expect(page.markup()).toContain('<textarea');
+
+    // Away again: what was read stays, and the line above it says why there is no more.
+    read = cannotRead;
+    await page.show(away);
+    await act(async () => notifyTimelineUpdated({ threadIds: ['@studio/colours'], dbChanged: false, updatedAt: at(40) }));
+    await settle();
+    expect(words(page.markup())).toContain('Studio cannot be reached right now. Showing saved messages.');
+    expect(page.markup()).toContain('I look at the paint samples.');
+  });
+
+  it('names the machine and says that it is out of reach on a phone too', () => {
+    const wide = window.matchMedia;
+    window.matchMedia = ((query: string) => ({ ...wide(query), matches: query === PHONE_QUERY })) as typeof window.matchMedia;
+    const head = (card: InboxCard) => words(markup(card, { onBack() {} }).split('</header>')[0]);
+    expect(head(linkedCard())).toContain('Decision · Work · Studio Done');
+    expect(head(linkedCard({}, { stale: true }))).toContain('Decision · Work · Studio Out of date Done');
+  });
+
+  it('is Reopen alone, with how it was dealt with and no box, once a person took it off the list', () => {
+    // The person's own press needs no reason.
+    for (const [status, note, says] of [['done', 'marked_done_in_inbox', 'Done'], ['hidden', 'hidden_by_operator', 'Hidden'],
+      ['hidden', 'batch_hidden_in_inbox', 'Hidden']] as const) {
+      const closed = markup(linkedCard({ status, resolutionNote: note }));
+      expect(actions(closed)).toEqual([]);
+      expect(closed).toContain(`<span>Status: ${says}</span>`);
+      expect(closed).toContain('Reopen');
+      expect(closed).not.toContain('data-linked-reply');
+    }
+  });
+
+  it('has no Reopen once the agent no longer waits, and says why', () => {
+    for (const [note, says] of Object.entries({ answered_in_t3: 'answered in T3', answered_in_dusk: 'answered here',
+      t3_request_completed: 'no longer asked in T3', machine_removed: 'its machine was taken out of Connections' })) {
+      const closed = markup(linkedCard({ status: 'done', resolutionNote: note }, {}, { closedByThread: { note } }));
+      expect(closed).toContain('Status: Done · ' + says);
+      expect(closed).not.toContain('Reopen');
+      expect(closed).not.toContain('data-linked-reply');
+    }
+  });
+
+  it('changes by its own ID as it is shown, and Undo takes Done and Snooze back', async () => {
+    const card = linkedCard();
+    const sent: [string, unknown][] = [];
+    const after = (status: string) => ({ ...snapshotOf([{ ...card, status, updatedAt: at(20) } as InboxCard]) });
+    const talk = read;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return talk(url);
+      const body = JSON.parse(String(init.body)) as { status: string };
+      sent.push([decodeURIComponent(url), body]);
+      return json({ ok: true, snapshot: after(body.status) });
+    });
+    const told = vi.spyOn(toastModule, 'toast').mockReturnValue('toast-1');
+    const shown = vi.fn();
+    const page = await open(card, { onSnapshot: shown });
+    const undo = async () => {
+      const notice = told.mock.lastCall![1] as unknown as { action: { label: string; onAction(): Promise<void> } };
+      expect(notice.action.label).toBe('Undo');
+      await notice.action.onAction();
+    };
+    const guard = (expectedStatus: string, expectedUpdatedAt: string) => ({ expectedStatus, expectedUpdatedAt, expectedAskMessageId: 'message-ask' });
+    for (const [status, press] of [
+      ['done', () => click(byAttr(page.view(), 'data-action', 'done'))],
+      ['snoozed', () => call(byAttr(page.view(), 'label', 'In 1 hour').onSelect)],
+    ] as const) {
+      sent.length = 0;
+      await press();
+      await settle();
+      expect(shown).toHaveBeenLastCalledWith(after(status));
+      expect(sent).toEqual([['/api/cards/card-1/status', expect.objectContaining({ status, ...guard('open', card.updatedAt) })]]);
+      await undo();
+      expect(sent[1]).toEqual(['/api/cards/card-1/status', { status: 'open', ...guard(status, at(20)) }]);
+      expect(shown).toHaveBeenLastCalledWith(after('open'));
+    }
+  });
+});

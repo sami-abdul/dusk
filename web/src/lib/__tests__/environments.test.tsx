@@ -2,8 +2,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AddEnvironmentModal, expectedMachine } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
-import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
+import { LinkedReply, SignInCard } from '@/components/environments/EnvironmentCard';
 import { draftStorageKey } from '@/components/decision/logic';
+import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { writeCardDraft } from '@/lib/draft-store';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -253,85 +254,24 @@ describe('Connections', () => {
       environmentId: 'workstation-alpha', threadId: 'shared', askId: 'second-ask', environmentName: 'Studio', linkOut: 'web', ...source } },
     ...change,
   }) as unknown as InboxCard;
-  it('keeps stale and user-only requests out of the reply flow', () => {
-    const detail = (source: Partial<Source>) => render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source)} />);
-    expect(detail({})).toContain('Review reply');
-    expect(detail({})).toContain('https://app.t3.codes/threads/workstation-alpha/shared');
-    expect(detail({})).toContain('>Colours of the shop</h2>');
-    expect(detail({ stale: true })).toContain('Out of date');
-    expect(detail({ stale: true })).not.toContain('<textarea');
-    expect(detail({ request: true })).not.toContain('<textarea');
-    expect(detail({ signIn: true })).toContain('Manage connections');
+  it('leads from the card of a machine that needs pairing to Connections, with nothing to answer', () => {
+    const html = render(<SignInCard card={askCard({ signIn: true }, { threadTitle: null, title: 'Pair Studio again' })} onBack={() => {}} />);
+    expect(html).toContain('>Pair Studio again</h2>');
+    expect(html).toContain('href="?view=settings&amp;tab=connections">Manage connections</a>');
+    expect(html).not.toMatch(/<textarea|data-action/);
   });
 
-  describe('the buttons of a paired machine\'s card', () => {
+  describe('the reply box of a paired machine\'s card', () => {
     afterEach(async () => {
       await unmountAll();
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
     });
-    const buttons = (html: string) => [...html.matchAll(/data-action="(\w+)"/g)].map((match) => match[1]);
-    const detail = (source: Partial<Source>, change: object = {}) =>
-      render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source, change)} />);
+    /** The box under the conversation of a card. `next` gives the card that stands there on each render. */
+    const openBox = (card: InboxCard, next = () => card) =>
+      mount(() => LinkedReply({ card: next(), decision: useDecisionDraft(next()), threadUrl: null }));
 
-    it('are those of every card, also for a question and while the machine is away, and none for a sign-in', () => {
-      const all = ['done', 'snooze', 'priority', 'hide'];
-      for (const source of [{}, { stale: true }, { request: true }]) expect(buttons(detail(source))).toEqual(all);
-      expect(buttons(detail({ signIn: true }))).toEqual([]);
-    });
-
-    it('are Reopen alone, with how the card was dealt with and no text box, once a person took it off the list', () => {
-      // The person's own press needs no reason.
-      for (const [status, note, says] of [['done', 'marked_done_in_inbox', 'Done'], ['hidden', 'hidden_by_operator', 'Hidden'],
-        ['hidden', 'batch_hidden_in_inbox', 'Hidden']]) {
-        const closed = detail({}, { status, resolutionNote: note });
-        expect(buttons(closed)).toEqual([]);
-        expect(closed).toContain('Reopen');
-        expect(closed).toContain(`<span>${says}</span>`);
-        expect(closed).not.toContain('<textarea');
-      }
-    });
-
-    it('are gone once the agent no longer waits, and the card says why', () => {
-      const ended = (note: string) => detail({}, { status: 'done', resolutionNote: note, metadata: { ...askCard().metadata, closedByThread: { note } } });
-      for (const [note, says] of Object.entries({ answered_in_t3: 'answered in T3', answered_in_dusk: 'answered here',
-        t3_request_completed: 'no longer asked in T3', machine_removed: 'its machine was taken out of Connections' })) {
-        expect(ended(note)).toContain('Done · ' + says);
-        expect(ended(note)).not.toContain('Reopen');
-        expect(ended(note)).not.toContain('<textarea');
-      }
-    });
-
-    it('change the card by its own ID as it is shown, and Undo takes that back', async () => {
-      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-      stubWindow();
-      const card = askCard();
-      const after = { ...card, workspace: 'work', kind: 'decision', items: [], status: 'done', updatedAt: '2026-12-01T09:05:00.000Z' };
-      const empty = ['workspaces', 'workstreams', 'projects', 'comms', 'health', 'subscriptions', 'trackers', 'rules', 'recentAudit'];
-      const snapshot = { ...Object.fromEntries(empty.map((list) => [list, []])), counts: {}, pushStatus: {}, voiceStatus: {},
-        syncedAt: after.updatedAt, cards: [after] };
-      const sent: [string, unknown][] = [];
-      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-        sent.push([decodeURIComponent(url), JSON.parse(String(init.body))]);
-        return json({ ok: true, snapshot });
-      });
-      const told = vi.spyOn(toastModule, 'toast').mockReturnValue('toast-1');
-      const shown = vi.fn();
-      const page = await mount(() => EnvironmentCard({ card, onBack: () => {}, onSnapshot: shown }));
-      const actions = findAll(page.view(), (el) => el.type instanceof Function && el.type.name === 'LinkedCardActions')[0];
-      const bar = await mount(() => (actions.type as (props: Props) => React.ReactNode)(actions.props));
-      await click(byAttr(bar.view(), 'data-action', 'done'));
-      await vi.waitFor(() => expect(shown).toHaveBeenCalledWith(snapshot));
-      expect(sent).toEqual([['/api/cards/@workstation-alpha/shared/first-ask/status', {
-        status: 'done', note: 'marked_done_in_inbox', expectedStatus: 'open', expectedUpdatedAt: card.updatedAt, expectedAskMessageId: 'second-ask' }]]);
-      const { action } = told.mock.calls[0][1] as unknown as { action: { label: string; onAction(): Promise<void> } };
-      expect([told.mock.calls[0][0], action.label]).toEqual(['Marked done', 'Undo']);
-      await action.onAction();
-      expect(sent[1]).toEqual(['/api/cards/@workstation-alpha/shared/first-ask/status', {
-        status: 'open', expectedStatus: 'done', expectedUpdatedAt: after.updatedAt, expectedAskMessageId: 'second-ask' }]);
-    });
-
-    it('send a reply for the ask the card shows, which may be newer than the card', async () => {
+    it('sends a reply for the ask the card shows, which may be newer than the card', async () => {
       vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
       stubWindow();
       const sent: Record<string, unknown>[] = [];
@@ -340,7 +280,7 @@ describe('Connections', () => {
         return json({ ok: true });
       });
       const told = vi.spyOn(toastModule.toast, 'success').mockReturnValue('toast-1');
-      const page = await mount(() => EnvironmentCard({ card: askCard(), onBack: () => {}, onSnapshot: () => {} }));
+      const page = await openBox(askCard());
       await type(findAll(page.view(), (el) => el.type === 'textarea')[0].props, 'Blue, please.');
       const press = (label: string) => click(findAll(page.view(), (el) => el.props.children === label && Boolean(el.props.onClick))[0].props);
       await press('Review reply');
@@ -350,13 +290,13 @@ describe('Connections', () => {
       expect(told.mock.calls.map(([title]) => title)).toEqual(['Reply sent to Studio']);
     });
 
-    it('keep a half-typed reply, and one that did not go out, when the card leaves the page, and not one that was sent', async () => {
+    it('keeps a half-typed reply, and one that did not go out, when the card leaves the page, and not one that was sent', async () => {
       vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
       stubWindow();
       const answers = [json({ error: 'T3 is not answering right now.' }, 503), json({ ok: true })];
       vi.stubGlobal('fetch', async () => answers.shift());
       vi.spyOn(toastModule.toast, 'success').mockReturnValue('toast-1');
-      const open = () => mount(() => EnvironmentCard({ card: askCard(), onBack: () => {}, onSnapshot: () => {} }));
+      const open = () => openBox(askCard());
       const box = (page: Awaited<ReturnType<typeof open>>) => findAll(page.view(), (el) => el.type === 'textarea')[0].props;
       const send = async (page: Awaited<ReturnType<typeof open>>) => {
         for (const label of ['Review reply', 'Confirm and send']) {
@@ -375,7 +315,7 @@ describe('Connections', () => {
       }
     });
 
-    it('share a half-typed reply with the full card, which shows the same card while this computer\'s history can be read', async () => {
+    it('shares a half-typed reply with the box of every other card, which shows the same card while this computer\'s history can be read', async () => {
       vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
       stubWindow();
       const card = askCard({}, { kind: 'decision', workspace: 'all', threadId: 'shared', channel: 'T3 Thread', sender: 'Colours of the shop',
@@ -386,7 +326,7 @@ describe('Connections', () => {
         nowMs={Date.parse('2026-12-01T10:00:00.000Z')} workspaceLabel={null} threadCount={1} threadFilterActive={false} onToggleThreadFilter={() => {}}
         keysEnabled={false} onSnapshot={() => {}} onOpenHealth={() => {}} onBack={() => {}} />);
       const linked = async () => {
-        const page = await mount(() => EnvironmentCard({ card, onBack: () => {}, onSnapshot: () => {} }));
+        const page = await openBox(card);
         return findAll(page.view(), (el) => el.type === 'textarea')[0].props;
       };
       expect(full()).not.toContain('Blue, pl');
@@ -411,7 +351,7 @@ describe('Connections', () => {
       expect(full()).not.toContain('>A plain</textarea>');
     });
 
-    it('review a reply again, with its text kept, when another ask takes over the card, and after a sent one', async () => {
+    it('has a reply reviewed again, with its text kept, when another ask takes over the card, and after a sent one', async () => {
       vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
       stubWindow();
       const sent: Record<string, unknown>[] = [];
@@ -420,7 +360,7 @@ describe('Connections', () => {
         return json({ ok: true });
       });
       let card = askCard();
-      const page = await mount(() => EnvironmentCard({ card, onBack: () => {}, onSnapshot: () => {} }));
+      const page = await openBox(card, () => card);
       const box = () => findAll(page.view(), (el) => el.type === 'textarea')[0]?.props;
       const press = (label: string) => click(findAll(page.view(), (el) => el.props.children === label && Boolean(el.props.onClick))[0].props);
       await type(box(), 'Blue');

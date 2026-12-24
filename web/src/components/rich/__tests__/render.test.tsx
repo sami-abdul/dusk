@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { RichContent } from '../RichContent';
+import { FilesOn, RichContent } from '../RichContent';
 import { resolveImage } from '../ImageCard';
 import { localPathFromUrl, transformLocalMedia, type MdNode } from '../remarkLocalMedia';
 import { normalizeTypedBullets } from '../text';
@@ -146,6 +146,24 @@ describe('RichContent rendering', () => {
     expect(html).toContain('data-image-state="blocked"');
     expect(html).toContain('Load remote image');
     expect(html).not.toContain('src="https://example.com/c.png"');
+  });
+
+  it('shows the paths of files on another machine, says where they are, and never opens the same path here', () => {
+    const away = (content: string) => renderToStaticMarkup(<FilesOn value="Studio"><RichContent content={content} /></FilesOn>);
+    const one = away('Screenshot: /srv/shots/home.png');
+    expect(one).toContain('<p>Screenshot:</p>');
+    expect(one).toMatch(/<code[^>]*>\/srv\/shots\/home\.png<\/code>/);
+    expect(one).toContain('This file is on Studio.');
+    const more = away('![one](/srv/shots/a.png) /srv/tables/sums.csv [the page](/srv/pages/start.html)\n\n## Look at ![the plan](/srv/shots/plan.png)');
+    for (const path of ['/srv/shots/a.png', '/srv/tables/sums.csv', '/srv/pages/start.html']) expect(more).toContain(`>${path}</code>`);
+    expect(more).toContain('These files are on Studio.');
+    expect(more).toMatch(/<h2[^>]*>Look at <span>the plan<\/span><\/h2>/);
+    // The part says so once, below its last file.
+    expect(more.match(/data-files-elsewhere/g)).toHaveLength(1);
+    for (const html of [one, more]) expect(html).not.toContain('/api/media');
+    // What is on the web, or written out in the message, is there on every machine.
+    const both = '![remote](https://example.com/c.png)\n\n```csv\nname,amount\nPartner One,1200\n```';
+    expect(away(both)).toBe(render(both));
   });
 
   it('frames code with its language and tints a diff', () => {
