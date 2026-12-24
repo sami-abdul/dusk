@@ -81,6 +81,7 @@ jobs:
     timeout-minutes: 5
     continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
     permissions:
+      actions: read
       contents: read
       statuses: write
     steps:
@@ -101,5 +102,9 @@ jobs:
           STATUS_NAME: dusk/versions
           MACHINES: oldest-node node-24 newest-node archive
           NEEDS: install types build start packages/shared web server
-          JOBS_RESULT: ${{ needs.try.result }}
+          JOBS: |
+            oldest-node=oldest-node
+            node-24=node-24
+            newest-node=newest-node
+            archive=archive
         run: node scripts/ci/publish.mjs results answer.json

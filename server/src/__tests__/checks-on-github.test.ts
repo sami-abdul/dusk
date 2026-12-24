@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 /* The rules in scripts/ci and .github/workflows: what counts as a pass, and what a public repository must never do. */
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const { faults, newestResults, onEach, share, shortText, uiFaults, withSecondTry, ...rules } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
+const { faults, newestResults, onEach, ranInAttempt, share, shortText, uiFaults, withSecondTry, ...rules } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
 const decide = (results: object[]) => rules.decide(results, ['types', 'build', 'packages/shared', 'server', 'web']);
 
 const passed = (part: string, files?: string[]) => ({ part, ok: true, ...(files ? { tests: files.length, files: { all: files, ran: files } } : {}) });
@@ -119,12 +119,18 @@ describe('the answer for a commit', () => {
   });
 
   it('is a failure when a job was cancelled, even if older results are present', () => {
-    const answer = rules.decide(everything(), ['types', 'build', 'packages/shared', 'server', 'web'], { cancelled: true });
-    expect(answer).toMatchObject({ ok: false, trouble: ['a job was cancelled'] });
+    const answer = rules.decide(everything(), ['types', 'build', 'packages/shared', 'server', 'web'], { cancelled: ['server 1 of 2'] });
+    expect(answer).toMatchObject({ ok: false, trouble: ['server 1 of 2: cancelled'] });
   });
 });
 
 describe('results across attempts of a run', () => {
+  const groups = {
+    'server 1 of 2': 'server-1',
+    'server 2 of 2': 'server-2',
+    'types, build, start, web, shared, ui': 'rest',
+  };
+
   it('takes the newest attempt of each part group and keeps passing groups from earlier attempts', () => {
     const entries = [
       'result-1-server-1',
@@ -140,12 +146,41 @@ describe('results across attempts of a run', () => {
       'result-2-rest/ui.json',
       'result-2-rest/attempt',
     ];
-    expect(newestResults(entries)).toEqual([
+    expect(newestResults(entries, { attempt: 2, ran: new Set(['rest']) })).toEqual([
       'result-1-server-1/server-1-2.json',
       'result-1-server-2/server-2-2.json',
       'result-2-rest/types.json',
       'result-2-rest/ui.json',
     ]);
+  });
+
+  it('drops older results of any job that ran in this attempt and failed or timed out before uploading', () => {
+    const { ran, cancelled } = ranInAttempt([
+      { name: 'server 1 of 2', started_at: '2026-12-24T22:53:24Z', conclusion: 'success' },
+      { name: 'server 2 of 2', started_at: '2026-12-24T22:58:05Z', conclusion: 'cancelled' },
+      { name: 'types, build, start, web, shared, ui', started_at: '2026-12-24T22:58:02Z', conclusion: 'failure' },
+    ], '2026-12-24T22:58:00Z', groups);
+    expect([...ran].sort()).toEqual(['rest', 'server-2']);
+    expect(cancelled).toEqual(['server 2 of 2']);
+
+    // Neither server-2 nor rest uploaded in attempt 2 (lost runner / job timeout), while attempt 1 results remain.
+    const entries = [
+      'result-1-server-1/server-1-2.json',
+      'result-1-server-2/server-2-2.json',
+      'result-1-rest/types.json',
+      'result-1-rest/ui.json',
+    ];
+    expect(newestResults(entries, { attempt: 2, ran })).toEqual([
+      'result-1-server-1/server-1-2.json',
+    ]);
+  });
+
+  it('treats a missing job in the API response as having run in this attempt', () => {
+    const { ran, cancelled } = ranInAttempt([
+      { name: 'server 1 of 2', started_at: '2026-12-24T22:53:24Z', conclusion: 'success' },
+    ], '2026-12-24T22:58:00Z', groups);
+    expect([...ran].sort()).toEqual(['rest', 'server-2']);
+    expect(cancelled).toEqual([]);
   });
 
   it('drops all older files of a group when a newer attempt finished fewer parts or none', () => {
@@ -303,12 +338,13 @@ describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repos
   });
 
   it.each([
-    ['tests.yml', 'result-*', 'needs.part.result'],
-    ['versions.yml', 'versions-*', 'needs.try.result'],
-  ])('%s loads all attempts for its answer and passes the jobs result', (name, pattern, jobsResult) => {
+    ['tests.yml', 'result-*', 'types, build, start, web, shared, ui=rest'],
+    ['versions.yml', 'versions-*', 'oldest-node=oldest-node'],
+  ])('%s loads all attempts for its answer and maps its jobs', (name, pattern, jobEntry) => {
     const text = workflows.find(([file]) => file === name)?.[1] ?? '';
     expect(text).toContain(`pattern: ${pattern}`);
     expect(text).not.toContain(`pattern: ${pattern.replace('*', '${{ github.run_attempt }}-*')}`);
-    expect(text).toContain(`JOBS_RESULT: \${{ ${jobsResult} }}`);
+    expect(text).toContain('actions: read');
+    expect(text).toContain(jobEntry);
   });
 });

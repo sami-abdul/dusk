@@ -122,6 +122,7 @@ jobs:
     timeout-minutes: 5
     continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
     permissions:
+      actions: read
       contents: read
       statuses: write
     steps:
@@ -141,7 +142,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           STATUS_NAME: dusk/tests
           NEEDS: types build start packages/shared server web ui
-          JOBS_RESULT: ${{ needs.part.result }}
+          JOBS: |
+            server 1 of 2=server-1
+            server 2 of 2=server-2
+            types, build, start, web, shared, ui=rest
         run: node scripts/ci/publish.mjs results answer.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
