@@ -9,8 +9,8 @@
 
 ## 2. Going back
 
-- [ ] 2.1 One list of what lies on what, and an entry for the view, the card, windows, menus, sheets and pictures
-- [ ] 2.2 One entry for each screen of setup
+- [x] 2.1 One list of what lies on what, and an entry for the view, the card, windows, menus, sheets and pictures
+- [x] 2.2 One entry for each screen of setup
 
 ## 3. Checks
 
