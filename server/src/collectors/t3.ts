@@ -9,7 +9,7 @@ import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultActi
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
-import { closingCard, readClosingAsk } from './closing-card.js';
+import { closingCard, draftLines, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { readTogether, type Row } from './t3-joined-reads.js';
@@ -7729,14 +7729,8 @@ async function readT3History(
           closingState: entry.block.state,
           openPrCount: openPrs.length,
           pullRequests: tracked,
-          ...(primaryDraft
-            ? {
-                draftId: draftIdFor(th.thread_id, askMsg.message_id, primaryDraft),
-                draftBody: primaryDraft.body,
-                draftContact: primaryDraft.contact,
-                draftChannel: normalizeCommsChannel(primaryDraft.channel),
-              }
-            : {}),
+          ...(primaryDraft && { draftId: draftIdFor(th.thread_id, askMsg.message_id, primaryDraft) }),
+          ...draftLines(ask),
         },
       });
     }

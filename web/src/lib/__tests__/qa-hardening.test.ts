@@ -319,6 +319,12 @@ describe('PR #11 QA hardening helpers', () => {
       expect(saved.askMessageId).toBe('ask-B');
       expect(saved.note).toBe('Keep me');
       expect(saved.rows['0'].choice).toBe('approve');
+
+      // One for the ask of the draft adds to its note, and everything else of the draft stays.
+      const draft = { askMessageId: 'ask-B', rows: { '1': { choice: 'override', text: 'Large' } }, note: 'Keep me', reopened: [], askChanged: 'text', numbers: [1, 2] };
+      store.set('ci.draft.card-w', JSON.stringify(draft));
+      appendVoiceTranscriptToStoredCardDraft('card-w', 'ask-B', 'and this');
+      expect(JSON.parse(store.get('ci.draft.card-w')!)).toEqual({ ...draft, note: 'Keep me and this' });
     } finally {
       Object.defineProperty(globalThis, 'window', { configurable: true, value: prevWindow });
     }

@@ -86,6 +86,7 @@ import {
   createThreadTimelineController,
 } from '@/components/inbox/useThreadTimeline';
 import { PendingModalOverlay, ViewSkeleton } from '@/components/LoadingSkeleton';
+import { mount } from '@/components/onboarding/__tests__/harness';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { ImageGallery } from '@/components/rich/ImageCard';
@@ -1468,11 +1469,8 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
     });
 
     const undoGuard = buildUndoCardStatusGuard(card1, 'done', doneRes.snapshot);
-    expect(undoGuard).toEqual({
-      expectedStatus: 'done',
-      expectedUpdatedAt: '2026-12-20T04:12:00.000Z',
-      expectedAskMessageId: 'ask-guard-1',
-    });
+    // It names no ask, since the agent may ask again before the person presses Undo.
+    expect(undoGuard).toEqual({ expectedStatus: 'done', expectedResolutionNote: null, expectedSnoozedUntil: null });
 
     // Simulate another tab snoozing card1 before Undo -> server responds 409 Conflict
     fetchMock.mockResolvedValueOnce(
@@ -1485,12 +1483,7 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
       status: 409,
       message: 'Card was modified in another tab.',
     });
-    expect(requestAt(1).body).toMatchObject({
-      status: 'open',
-      expectedStatus: 'done',
-      expectedUpdatedAt: '2026-12-20T04:12:00.000Z',
-      expectedAskMessageId: 'ask-guard-1',
-    });
+    expect(requestAt(1).body).toEqual({ status: 'open', expectedStatus: 'done', expectedResolutionNote: null, expectedSnoozedUntil: null });
 
     // 2. Batch status passes expectedCardStates map matching Lane 1 contract
     const expectedCardStates = buildExpectedCardStates(['c-guard-1', 'c-guard-2'], snap.cards);
@@ -2180,29 +2173,27 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       .mockRejectedValueOnce(new ApiError('Item 1 was already answered in another tab.', 409, true, true));
     const snapSpy = vi.spyOn(api, 'getSnapshot').mockResolvedValueOnce(refreshedSnap);
 
-    writeCardDraft(
-      decisionDraftStorageKey(cardBefore.id),
-      JSON.stringify({
-        askMessageId: 'ask-stale-1',
-        rows: {
-          '0': {
-            choice: 'default',
-            text: '',
-            baseAnsweredAt: null,
-            baseDefaultAction: 'Deploy at 18:00 PKT',
-            baseAsk: 'Approve staging deploy window',
-          },
-          '1': {
-            choice: 'override',
-            text: 'Keep beta region',
-            baseAnsweredAt: null,
-            baseAsk: 'Select region for worker pool',
-          },
+    const staged = JSON.stringify({
+      askMessageId: 'ask-stale-1',
+      rows: {
+        '0': {
+          choice: 'default',
+          text: '',
+          baseAnsweredAt: null,
+          baseDefaultAction: 'Deploy at 18:00 PKT',
+          baseAsk: 'Approve staging deploy window',
         },
-        reopened: [],
-        note: 'Mixed case note',
-      })
-    );
+        '1': {
+          choice: 'override',
+          text: 'Keep beta region',
+          baseAnsweredAt: null,
+          baseAsk: 'Select region for worker pool',
+        },
+      },
+      reopened: [],
+      note: 'Mixed case note',
+    });
+    writeCardDraft(decisionDraftStorageKey(cardBefore.id), staged);
 
     let reply!: CardReplyState;
     function Harness() {
@@ -2250,6 +2241,23 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       baseContext: '',
     });
     expect(savedAfter409.note).toBe('Mixed case note');
+
+    // The same when the person has left the card before the answer came. Another ask after that keeps the text
+    // with the number of its question.
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    writeCardDraft(decisionDraftStorageKey(cardBefore.id), staged);
+    decideSpy.mockRejectedValueOnce(new ApiError('Item 1 was already answered in another tab.', 409, true, true));
+    snapSpy.mockResolvedValueOnce(refreshedSnap);
+    const page = await mount(() => {
+      reply = useCardReply({ card: cardBefore, decision: useDecisionDraft(cardBefore), onSnapshot });
+      return null;
+    });
+    const sending = reply.submit();
+    await page.unmount();
+    expect(await sending).toBe(false);
+    await vi.waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(2));
+    expect(parseStoredDraft(entries.get(decisionDraftStorageKey(cardBefore.id)) ?? null, 'ask-stale-2').note)
+      .toBe('2. Keep beta region\nMixed case note');
   });
 
   it('5. preserves baseAnsweredAt across live SSE updates and reloads so stale reopened drafts warn, block blind send, and still send T1', async () => {
@@ -5507,7 +5515,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     await act(async () => root.unmount());
   });
 
-  it('8. continue-typing (P1): shortcut-guard suppresses global shortcuts after focused editable unmounts until intentional pointerdown/focus/Escape', () => {
+  it('8. continue-typing (P1): shortcut-guard holds the keys when the focused field goes away, and a click, new focus or Escape ends that at once', () => {
     const docListeners = new Map<string, Set<EventListener>>();
     const mockDoc = {
       activeElement: null as unknown,
@@ -5548,7 +5556,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       // Card A unmounts externally (textarea disconnects without firing blur)
       cardATextarea.isConnected = false;
       expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(true);
-      // Stays latched on subsequent keystrokes (e, p, x, 1-5, ?, d, r)
+      // The next key is held back too. When it ends by itself: shortcut-guard.test.ts.
       expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(true);
 
       // Intentional click (pointerdown) clears lock so shortcuts work again

@@ -39,11 +39,8 @@ export async function callOnce(
   to: Target, session: AuthSession, environmentId: string, tag: string, payload: object, signal: AbortSignal,
 ): Promise<{ value: unknown } | { failure: unknown }> {
   const url = await socketUrl(to, session, signal, environmentId);
-  // A T3 that does not know the method answers with a frame that closes the socket, or a defect.
-  const unknown = () => new LinkRefused('old_here');
   const gone = () => new HostError('T3 on this device did not answer. Try again.', 502);
   return new Promise((resolve, reject) => {
-    let opened = false;
     const socket = new WebSocket(url, {
       handshakeTimeout: 6000, maxPayload: 1024 * 1024, perMessageDeflate: false, followRedirects: false, ...socketOptions(to),
     });
@@ -55,17 +52,14 @@ export async function callOnce(
     const onAbort = () => fail(new HostError('T3 on this device did not answer in time. Try again.', 504));
     signal.addEventListener('abort', onAbort, { once: true });
     socket.on('error', () => fail(gone()));
-    socket.on('close', () => fail(opened ? unknown() : gone()));
-    socket.on('open', () => {
-      opened = true;
-      socket.send(JSON.stringify({ _tag: 'Request', id: '1', tag, payload, headers: [] }));
-    });
+    socket.on('close', () => fail(gone()));
+    socket.on('open', () => socket.send(JSON.stringify({ _tag: 'Request', id: '1', tag, payload, headers: [] })));
     socket.on('message', (data) => {
       const parsed = frame.safeParse((() => { try { return JSON.parse(data.toString()); } catch { return null; } })());
       if (!parsed.success) return;
       const { _tag, requestId, exit } = parsed.data;
       if (_tag === 'Ping') { socket.send(JSON.stringify({ _tag: 'Pong' })); return; }
-      if (_tag === 'Defect') { fail(unknown()); return; }
+      if (_tag === 'Defect') { fail(gone()); return; }
       if (_tag !== 'Exit' || requestId !== '1') return;
       end();
       resolve(exit?._tag === 'Success' ? { value: exit.value } : { failure: exit?.cause });
@@ -77,14 +71,14 @@ const answer = z.discriminatedUnion('type', [
   z.object({ type: z.literal('credential'), environmentId: z.string(), urls: z.array(z.string().max(2048)).max(32), credential: pairingCredential }),
   z.object({ type: z.literal('unsupported'), reason: z.string().max(40) }),
 ]);
-/** T3 names why it refused in the error of the first failure in the list. */
-const failures = z.array(z.object({ error: z.object({ reason: z.string().max(40) }).optional() })).min(1);
+/** T3 names why it refused in the error of the first failure in the list. For a question it does not know, a defect is there. */
+const failures = z.array(z.object({ error: z.object({ reason: z.string().max(40) }).optional(), defect: z.unknown() })).min(1);
 
 /** What T3 answered to `peerLinks.pairClient`: a pairing code and the machine's addresses, or why not. */
 export function readPairClient(raw: { value: unknown } | { failure: unknown }, environmentId: string): { credential: string; urls: string[] } {
   if ('failure' in raw) {
-    const cause = failures.safeParse(raw.failure);
-    throw new LinkRefused(refusal(cause.success ? cause.data[0].error?.reason ?? '' : ''));
+    const first = failures.safeParse(raw.failure).data?.[0];
+    throw new LinkRefused(String(first?.defect).startsWith('Unknown request tag') ? 'old_here' : refusal(first?.error?.reason ?? ''));
   }
   const parsed = answer.safeParse(raw.value);
   if (!parsed.success) throw new LinkRefused('failed');
