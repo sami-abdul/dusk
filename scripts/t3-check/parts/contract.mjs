@@ -21,8 +21,8 @@ export async function run({ report, rig, scene, dusk }) {
   // The list is a part of the version that is checked, where the packages it needs are installed.
   const file = path.join(dusk.folder, 'server', 'src', '__tests__', 't3-contract.ts');
 
-  const thread = async (machine, name, state) => {
-    const id = await rig.thread(machine, { title: name, project: 'Old work', steps: [{ say: `That is done.\n\n${closing('DONE')}` }] });
+  const thread = async (machine, name, state, by) => {
+    const id = await rig.thread(machine, { by, title: name, project: 'Old work', steps: [{ say: `That is done.\n\n${closing('DONE')}` }] });
     if (state) await rig.mark(machine, id, state);
     return id;
   };
@@ -37,6 +37,7 @@ export async function run({ report, rig, scene, dusk }) {
     script: async (threadId, steps) => rig.script(machine, threadId, steps),
     answer: async (threadId, text) => rig.answer(machine, threadId, text),
     goBack: async (threadId, turns) => rig.goBack(machine, threadId, turns),
+    opens: async (by) => thread(machine, by === 'agent' ? 'Count the stools' : 'Count the shelves', null, by),
     readRepositories: async () => {
       await sleep(REPOSITORIES_AFTER);
       await (await rig.client(machine)).list();

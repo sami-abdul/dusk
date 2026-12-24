@@ -87,11 +87,27 @@ The system SHALL expose active non-excluded T3 projects in the live snapshot and
 - **THEN** `POST /api/threads/start` rejects the request with HTTP `403` or `400` without spawning `t3`
 
 ### Requirement: Operator-Opened T3 Thread Scope
-The system SHALL include all unsettled operator-created root threads subject to archive, deletion, title, lineage and scheduled thread exclusions. It SHALL close cached non-user asks when T3 confirms their origin. A settled override or settlement newer than any reopening SHALL hide the thread, its asks and native requests.
+The system SHALL include every unsettled thread that is the person's, subject to archive, deletion and title exclusions. A thread SHALL be the person's when they opened it in T3, when T3's own command opened it, and from their first own message in it on when another agent or a scheduled task opened it. Until then such a thread SHALL be included only while T3 itself waits in it for an approval or an answer. A part of another thread's work, such as a subagent, a delegated task or a fork, and the old copy of a thread that moved to another machine SHALL stay out. The system SHALL close cached asks of threads it leaves out when T3 confirms whose they are. A settled override or settlement newer than any reopening SHALL hide the thread, its asks and native requests.
 
 #### Scenario: Agent-opened root thread is excluded from Inbox and Workstreams
-- **WHEN** an agent creates a thread or a scheduled task starts one
-- **THEN** neither Needs you nor the command palette includes it and a successful lookup closes its legacy asks
+- **WHEN** an agent or a scheduled task opens a thread, and a run in it fails or ends with `NEEDS YOU`
+- **THEN** neither Needs you nor the command palette includes it, nothing alerts, and a successful lookup closes its legacy asks
+
+#### Scenario: T3 waits in a thread that an agent opened
+- **WHEN** T3 waits for an approval or an answer in a thread without a parent, whoever opened it
+- **THEN** it has a card until T3 has the answer, and an answer from there reaches T3
+
+#### Scenario: The person writes in a thread that an agent opened
+- **WHEN** a person writes there, or answers a question of T3 there with words
+- **THEN** its asks and failed runs count from then on as in a thread of their own, and an ask from before that comes up neither as a card nor as an alert
+
+#### Scenario: A thread that T3's command opened
+- **WHEN** somebody opens a thread with `t3 thread start`
+- **THEN** its asks, its failed runs and what T3 waits for there count as in a thread the person opened in T3, because T3 does not say who typed the command
+
+#### Scenario: A thread that moved
+- **WHEN** a person moves a thread to another paired machine
+- **THEN** the thread there is included, with one card for each ask, and its old copy is not
 
 #### Scenario: Settlement between syncs
 - **WHEN** T3 confirms settlement for a cached thread
