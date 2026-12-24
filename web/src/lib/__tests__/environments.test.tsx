@@ -1,10 +1,11 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRAND, type MachineConnection, type PairRequest, type SetupMapMachine } from '@dusk/shared';
+import { BRAND, T3_DOWNLOAD, type MachineConnection, type PairRequest, type SetupMapMachine, type T3InstallState } from '@dusk/shared';
 import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentsListView, MachineButton, type Controls } from '@/components/environments/EnvironmentsListView';
 import { EnvironmentsMapView, placeCards } from '@/components/environments/EnvironmentsMapView';
+import { NoT3Here } from '@/components/environments/NoT3Here';
 import { linkedMachine, machine, setupMap } from '@/components/onboarding/__tests__/fixtures';
 import {
   byAttr, byType, call, click, findAll, json, mount, reply, settle, stubWindow, unmountAll, type Mounted,
@@ -49,7 +50,7 @@ const REVOKE = `To end ${BRAND.name}'s access there too, open Settings, Sharing 
 describe('Connections', () => {
   const http = vi.fn<typeof fetch>();
   /** What the server says, and what it was asked to do. */
-  let state: { machines: SetupMapMachine[]; list: MachineList; tailscale?: boolean };
+  let state: { machines: SetupMapMachine[]; list: MachineList; tailscale?: boolean; t3?: T3InstallState };
   let asked: string[];
 
   beforeEach(() => {
@@ -60,7 +61,7 @@ describe('Connections', () => {
     state = { machines: [here, paired, attic, asleep], list: listOf(laptop, studio) };
     http.mockImplementation(async (url, init) => {
       const name = `${init?.method ?? 'GET'} ${String(url).replace('/api/environments', '')}`;
-      if (name === 'GET /setup-map') return reply(setupMap(state.machines, false, state.tailscale));
+      if (name === 'GET /setup-map') return reply(setupMap(state.machines, false, state.tailscale, state.t3));
       if (name === 'GET ') return reply(state.list);
       asked.push(`${name} ${String(init?.body ?? '')}`);
       if (name === 'POST /connect') {
@@ -112,6 +113,46 @@ describe('Connections', () => {
     expect(html).toContain('aria-label="Connect, Laptop"');
     expect(html).not.toContain('class="env-route"');
     expect(html).not.toMatch(/\d+ links?\b/);
+  });
+
+  describe('on a computer without T3', () => {
+    const none = machine({ paired: false, connection: { state: 'absent', route: null, reason: 'No T3 Code here.' } });
+    /** The page on that computer itself, or opened from another one. */
+    const openOn = async (hostname: string, next: Partial<typeof state> = {}) => {
+      Object.assign(window.location, { hostname });
+      state = { machines: [none], list: listOf(), t3: 'not_installed', ...next };
+      return open();
+    };
+
+    it('says in one calm line how it gets one, with nothing to count, search or check', async () => {
+      const screen = await openOn('localhost');
+      const html = screen.markup();
+      expect(html).toContain('T3 Code is not on this computer. Get it and open it once, and it shows up here by itself.');
+      expect(html).toMatch(new RegExp(`<a [^>]*href="${T3_DOWNLOAD}"[^>]*target="_blank"[^>]*rel="noopener noreferrer"`));
+      for (const gone of ['connected', 'Check again', 'Find a machine', 'A green line', 'role="alert"', 'No machine has that name.']) expect(html).not.toContain(gone);
+      // Opened from another computer, it names the one that is meant.
+      expect((await openOn('laptop.example.ts.net')).markup()).toContain('T3 Code is not on Laptop.');
+      const opened = (await openOn('localhost', { t3: 'not_opened' })).markup();
+      expect(opened).toContain('T3 Code is on this computer, but it has not been opened yet. Open it once, and it shows up here by itself.');
+      expect(opened).not.toContain(T3_DOWNLOAD);
+    });
+
+    it('takes the pairing link of a T3 on another computer, and then shows that one', async () => {
+      const screen = await openOn('localhost');
+      await call(byType(screen.view(), NoT3Here).onPair);
+      const dialog = byType(screen.view(), AddEnvironmentModal) as unknown as Parameters<typeof AddEnvironmentModal>[0];
+      expect(dialog.machine).toBeUndefined();
+      state = { ...state, machines: [none, paired], list: listOf(studio) };
+      await call(dialog.pair, { mode: 'direct', link: 'https://studio.example/pair#token=abc' });
+      await call(dialog.onClose, true);
+      await settle();
+      const html = screen.markup();
+      for (const text of ['1 of 1 connected', 'Studio', 'Check again', 'T3 Code is not on this computer.']) expect(html).toContain(text);
+      // This computer is no machine of the list, and the T3 elsewhere is there already.
+      expect(html).not.toContain('No T3 Code here.');
+      expect(html).not.toContain('My T3 is on another computer');
+      expect(html).toContain(T3_DOWNLOAD);
+    });
   });
 
   it('offers a look through Tailscale only where Tailscale is on', async () => {

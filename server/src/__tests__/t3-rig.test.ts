@@ -18,7 +18,7 @@ vi.stubEnv('T3_RIG_HOME', state);
 afterAll(() => fs.rmSync(state, { recursive: true, force: true }));
 const { openAlert, subscription } = await load('alerts.mjs');
 const { fetchT3 } = await load('fetch.mjs');
-const { Rig, keep } = await load('rig.mjs');
+const { Rig, ensureImage, keep } = await load('rig.mjs');
 
 describe('an alert, as the browser of the rig gets it', () => {
   it('can be read as Dusk sends it', () => {
@@ -88,6 +88,43 @@ describe('the download of T3', () => {
     for (let times = 0; times < 2; times++) expect(await fetchT3('0.1.9', folder)).toBe('0.1.9');
     expect(asked).toEqual(['SHA256SUMS', name]);
     expect(fs.readdirSync(path.join(folder, '0.1.9')).sort()).toEqual(['client', 't3']);
+  });
+});
+
+describe('the image of the rig', () => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 't3-docker-'));
+  const builds = path.join(bin, 'builds');
+  const { PATH } = process.env;
+  // As Docker words both, without the page that Docker Hub sends along.
+  const hub = 'ERROR: failed to build: failed to solve: failed to fetch oauth token: unexpected status from POST request to https://auth.docker.io/token: 403 Forbidden';
+  const ours = '#3 [auth] library/node:pull token for registry-1.docker.io\nERROR: failed to build: failed to solve: process "/bin/sh -c npm install" did not complete successfully: exit code: 1';
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.stubEnv('PATH', PATH!);
+  });
+  afterAll(() => fs.rmSync(bin, { recursive: true, force: true }));
+
+  /** With a Docker whose first `times` builds fail with these words: the builds and the waits it came to, and whether there is an image. */
+  async function build(words: string, times: number) {
+    fs.writeFileSync(builds, '');
+    fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh
+[ "$1" = build ] || exit 0
+echo >> '${builds}'
+[ "$(wc -l < '${builds}')" -gt ${times} ] && exit 0
+printf '%s\\n' '${words}' >&2
+exit 1
+`, { mode: 0o755 });
+    vi.stubEnv('PATH', `${bin}:${PATH}`);
+    const waits: number[] = [];
+    vi.stubGlobal('setTimeout', (done: () => void, ms: number) => { waits.push(ms); setImmediate(done); });
+    const image = await ensureImage().then(() => true, () => false);
+    return { image, builds: fs.readFileSync(builds, 'utf8').length, waits };
+  }
+
+  it('is asked for up to three times when Docker Hub refuses, and once when the fault is ours', async () => {
+    expect(await build(hub, 2)).toEqual({ image: true, builds: 3, waits: [10_000, 10_000] });
+    expect(await build(hub, 3)).toEqual({ image: false, builds: 3, waits: [10_000, 10_000] });
+    expect(await build(ours, 1)).toEqual({ image: false, builds: 1, waits: [] });
   });
 });
 

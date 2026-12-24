@@ -12,6 +12,7 @@ const [codex, claude] = candidates;
 const http = vi.fn<(url: string) => Promise<unknown>>();
 const onSave = vi.fn<(change: PlanChange) => void>();
 const onReload = vi.fn();
+let win: ReturnType<typeof stubWindow>;
 
 const listOf = (patch: Partial<TidyingPlans> = {}): TidyingPlans => ({ candidates: [codex, claude], inUse: null, profile: 'env-A', notes: [], ...patch });
 const settingsWith = (patch: Partial<AutomationSettingsState> = {}): AutomationSettingsState => ({
@@ -23,7 +24,7 @@ const onCodex = { provider: 'codex-main', model: 'model-mini', effort: 'low' };
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('fetch', (url: string) => http(url));
-  stubWindow({ sessionStorage: { length: 0 } });
+  win = stubWindow({ sessionStorage: { length: 0 } });
 });
 
 afterEach(async () => {
@@ -288,6 +289,28 @@ describe('the tidying plan in Settings', () => {
 
     const failed = await open(null);
     expect(byType(failed.screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why: null, leftOut: [] });
+  });
+
+  it('says whose plans it needs where there is no T3, and reads them when the person comes back to the window with one', async () => {
+    const come = async () => { await act(async () => { for (const back of [...(win.listeners.get('focus') ?? [])]) back({}); }); await settle(); };
+    const none = listOf({ candidates: [], profile: 'local', noT3: true });
+    const { screen } = await open(none, { profile: 'local' });
+    expect(byType(screen.view(), NoPlans).offer).toEqual({ kind: 'no_t3', leftOut: [] });
+    const html = screen.markup();
+    expect(html).toContain('No plan to pick yet');
+    expect(html).toContain('on a plan that T3 on this computer has. A plan on another computer cannot do it.');
+    expect(html).toContain('Last checked just now. T3 is not set up here yet.');
+    expect(html).not.toMatch(/could not be read|did not answer/);
+    expect(notes(screen)).toEqual([]);
+    expect(hasAttr(screen.view(), 'data-save-plan')).toBe(false);
+    await come();
+    expect(http.mock.calls.map(([url]) => url)).toEqual(['/api/automation/plans', '/api/automation/plans?fresh=1']);
+    http.mockResolvedValue(answer(listOf({ profile: 'local' })));
+    await come();
+    expect(screen.markup()).toContain('data-plan="codex-main"');
+    // With plans on the page, looking at another window for a moment reads nothing again.
+    await come();
+    expect(http).toHaveBeenCalledTimes(3);
   });
 
   it('keeps the cards when they cannot be read again, and says they may be out of date', async () => {

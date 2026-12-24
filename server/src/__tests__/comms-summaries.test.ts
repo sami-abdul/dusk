@@ -55,7 +55,11 @@ beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'comms-summaries-'));
   vi.stubEnv('COMMAND_INBOX_CONFIG', path.join(root, 'none.json'));
   vi.useFakeTimers({ toFake: ['Date'], now: NOW });
-  config = { ...loadConfig(root), t3DataDir: path.join(root, 't3'), operatorNames: ['Operator'], workspaces: [workspace('studio'), workspace('northwind')] };
+  // T3 is on this computer.
+  const t3DataDir = path.join(root, 't3');
+  fs.mkdirSync(t3DataDir);
+  fs.writeFileSync(path.join(t3DataDir, 'environment-id'), 'A');
+  config = { ...loadConfig(root), t3DataDir, operatorNames: ['Operator'], workspaces: [workspace('studio'), workspace('northwind')] };
   hidden = [];
   made = 0;
   store = new Store(':memory:');

@@ -68,9 +68,12 @@ export interface NothingComesIn extends T3Words {
   kind: 'fault' | 'connecting' | 'offline';
 }
 
-/** For an empty Inbox: "caught up" is true only of what can be read. Null while T3 is connected. */
+/**
+ * For an empty Inbox: "caught up" is true only of what can be read. Null while T3 is connected, and on a computer that
+ * never had one, where what the tools bring is all there is.
+ */
 export function nothingComesIn(t3: T3Health | undefined): NothingComesIn | null {
-  if (!t3 || t3.state === 'connected') return null;
+  if (!t3 || t3.state === 'connected' || t3.state === 'absent') return null;
   const [fault] = t3Faults(t3);
   // What still connects may be all that is missing. Another T3 on this computer stays in the way.
   if (fault && (t3.state !== 'connecting' || fault.kind === 'other_profile')) return { kind: 'fault', ...t3Words(fault) };
