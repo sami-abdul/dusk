@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AboutLayer } from '@/components/comms/AboutLayer';
 import { AboutPanel } from '@/components/comms/AboutPanel';
@@ -23,15 +23,18 @@ import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { useAgainWhenBack } from '@/lib/away';
 import { isPendingDraft } from '@/lib/comms';
 import { settleReplies } from '@/lib/comms-begun-replies';
+import { endDraft, heldDrafts, readHolds, subscribeHolds } from '@/lib/comms-held-drafts';
 import {
   countChannels,
   countTabs,
   firstShown,
+  isClosedDraft,
   listPeople,
   lostConversation,
   PEOPLE_TABS,
   readDirectory,
   threadWith,
+  withHeldDrafts,
   type ChannelFilter,
   type CommsPerson,
   type CommsThread,
@@ -123,10 +126,20 @@ export function CommsView({
   const listed = useMemo(() => readDirectory(snapshot, workspaceFilter), [snapshot, workspaceFilter]);
   const whole = useWholePeople(listed.everyone);
   const stored = useStoredItems(listed.items);
-  const directory = useMemo(
+  const known = useMemo(
     () => ({ ...listed, everyone: whole.everyone, items: stored.items }),
     [listed, whole.everyone, stored.items]
   );
+  const holds = useSyncExternalStore(subscribeHolds, readHolds, readHolds);
+  const hidden = snapshot.contextVisibility?.hiddenWorkspaceIds;
+  const directory = useMemo(
+    () => withHeldDrafts(known, heldDrafts(holds).filter(({ item }) => !hidden?.includes(item.workspace)), workspaceFilter),
+    [known, holds, hidden, workspaceFilter]
+  );
+  // Confirmed on another device, so nobody has to say it here
+  useEffect(() => {
+    for (const [itemId, { unheard }] of holds) if (!unheard && known.items.get(itemId)?.state === 'approved') endDraft(itemId);
+  }, [known, holds]);
   const [tab, setTab] = useState<PeopleTab>(() =>
     jumpRequest && !lostConversation(directory, jumpRequest.commsId) ? 'all' : initialTab
   );
@@ -142,7 +155,7 @@ export function CommsView({
   );
 
   // ---- Who is open ----
-  const open = useOpenConversation({ directory, items: stored.items, hits, tab, channel, selectedId, onSelectId, openFirst: twoColumns });
+  const open = useOpenConversation({ directory, items: directory.items, hits, tab, channel, selectedId, onSelectId, openFirst: twoColumns });
   const { view, openHit, openItem, openPerson, openThread, settleIn } = open;
   /** One column at a time: whether the conversation is in front of the list. */
   const [detailOpen, setDetailOpen] = useState(Boolean(jumpRequest));
@@ -237,7 +250,9 @@ export function CommsView({
     const entries = thread.entries.filter(
       ({ conversation }, i) => i >= thread.entries.length - reach || conversation.itemId === aim?.itemId
     );
-    return [...entries, ...thread.drafts, ...(thread.sent ? [thread.sent] : [])].map(({ conversation }) => conversation);
+    // A closed draft stands as it last looked. What the server has of it now is not asked
+    const drafts = thread.drafts.filter(({ conversation }) => !isClosedDraft(conversation));
+    return [...entries, ...drafts, ...(thread.sent ? [thread.sent] : [])].map(({ conversation }) => conversation);
   }, [thread, reach, aim]);
   const { read } = stored;
   useEffect(() => read(shown), [read, shown]);
@@ -252,10 +267,10 @@ export function CommsView({
   const target = useMemo(() => {
     if (!aim) return null;
     if (aim.messageId) return { messageId: aim.messageId, nonce: aim.nonce };
-    const item = stored.items.get(aim.itemId);
+    const item = directory.items.get(aim.itemId);
     const messageId = item && !isPendingDraft(item) ? firstShown(item) : null;
     return messageId ? { messageId, nonce: aim.nonce } : null;
-  }, [aim, stored.items]);
+  }, [aim, directory.items]);
   const targetDone = useCallback((found: boolean) => {
     setAim(null);
     if (!found) toast.warning(NOT_HERE, { description: 'It is older than what is stored of this conversation.' });

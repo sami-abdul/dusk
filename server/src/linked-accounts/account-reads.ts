@@ -95,7 +95,7 @@ export interface FiledAccount extends ReadOutcome {
   changed: boolean;
   /** Whether its alerts may go out. */
   notify: boolean;
-  /** The account's generation when the read began. None when nobody could tell. */
+  /** The account's generation when the read began. None when it was not asked, or nobody could tell. */
   generation: number | undefined;
   /** The account's own Health row from this read. None when the read could not be made. */
   health: HealthCheck | undefined;
@@ -335,10 +335,12 @@ export class AccountReads {
       }
     }
     if (!current() || linked?.changedConnectorIds.has(id)) return;
-    if (!isTracker(id)) return this.file(id, visit, { generation, linked, failed });
+    // An account that was not asked has no last read. Once its key can be opened again, its row says that it is being read.
+    const found = { generation: linked || failed ? generation : undefined, linked, failed };
+    if (!isTracker(id)) return this.file(id, visit, found);
     // Nobody knows now whether this tracker has a key of its own, so nothing about it changes.
     if (provider && !linked && !readTrackerFileKey(this.deps.config, id) && !trackerDisconnected(this.deps.config, id)) {
-      return this.file(id, visit, { generation, linked, failed });
+      return this.file(id, visit, found);
     }
 
     // Whether the read uses the linked account's key, decided with the keys it starts with. A

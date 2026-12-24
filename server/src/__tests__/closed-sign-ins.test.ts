@@ -239,14 +239,20 @@ describe('the way back', () => {
 
   it('is the right key put back while Dusk runs with another one', async () => {
     await open();
-    await bench.connect('linear');
+    for (const id of ['linear', 'gitlab'] as const) await bench.connect(id);
     const right = fs.readFileSync(key());
     fs.writeFileSync(key(), `${Buffer.alloc(32, 7).toString('base64')}\n`);
     await bench.restart();
+    await bench.tick();
     expect((await setup()).closed?.reason).toBe('damaged');
     fs.writeFileSync(key(), right);
     expect(await setup()).not.toHaveProperty('closed');
-    expect(await tool('linear')).toMatchObject({ status: 'connected' });
+    // Nobody asked either of them meanwhile, so neither row says that reading it failed.
+    for (const id of ['linear', 'gitlab']) {
+      expect(await tool(id)).toMatchObject({ status: 'connected', intake: { state: 'reading', line: 'Reading what waits on you…' } });
+    }
+    await bench.tick();
+    for (const id of ['linear', 'gitlab']) expect(await tool(id)).toMatchObject({ status: 'connected', intake: { state: 'read' } });
   });
 
   it.skipIf(process.getuid?.() === 0)('says so when nothing can be written there', async () => {
