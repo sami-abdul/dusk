@@ -44,6 +44,8 @@ export interface PeopleColumnProps {
   onOpen: (hit: PersonHit) => void;
   /** Clears waiting conversations of a person from "Waiting on you". */
   onDismiss?: (person: CommsPerson) => void;
+  /** Whether this person has a waiting conversation under the active filters. */
+  canDismiss?: (person: CommsPerson) => boolean;
   isDismissing?: (personId: string) => boolean;
   /** Enter in the search: opens the first hit for the words as they stand, also before the rows show it. */
   onOpenFirst: () => void;
@@ -58,7 +60,7 @@ export interface PeopleColumnProps {
 /** The left column: find a person, narrow the list down, open them. */
 export function PeopleColumn({
   hits, openPersonId, nowMs, query, onQuery, sort, onSort, channel, channels, onChannel,
-  group, groups, onGroup, nameOf, inNeedsYou, onOpen, onDismiss, isDismissing, onOpenFirst, empty, panelId, tabId, listRef,
+  group, groups, onGroup, nameOf, inNeedsYou, onOpen, onDismiss, canDismiss, isDismissing, onOpenFirst, empty, panelId, tabId, listRef,
 }: PeopleColumnProps) {
   const fingers = useFingers();
   const rowsRef = useRef<HTMLDivElement>(null);
@@ -221,7 +223,7 @@ export function PeopleColumn({
                 groupLabel={group === 'all' && sharedNames.has(hit.person.name) ? nameOf(...placesOf(hit.person)) : null}
                 registerItem={hover.registerItem}
                 onOpen={onOpen}
-                onDismiss={fingers ? undefined : onDismiss}
+                onDismiss={!fingers && onDismiss && (!canDismiss || canDismiss(hit.person)) ? onDismiss : undefined}
                 dismissing={isDismissing?.(hit.person.id) ?? false}
               />
             ))}

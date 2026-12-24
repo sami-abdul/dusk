@@ -271,7 +271,7 @@ function askedOfThem(
     // Newest first, so the first one says whether the thread is over. "Thanks", a sticker and a word to somebody else answer nothing.
     // An answer in a Slack channel may not have reached Dusk.
     const open = !isSlackChannel(item) &&
-      (next === 'you' || next === 'them' || ['acknowledged', 'bridge_stub', 'for_someone_else'].includes(item.waitReason ?? ''));
+      (next === 'you' || next === 'them' || ['acknowledged', 'bridge_stub', 'for_someone_else', 'dismissed'].includes(item.waitReason ?? ''));
     const thread = threads.get(key) ?? { messages: [], key: item.conversationKey ?? null, channelGroup, open };
     threads.set(key, thread);
     const answer = item.linkedReply?.answer;

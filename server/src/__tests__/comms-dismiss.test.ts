@@ -413,4 +413,342 @@ describe('Dismiss in Comms', () => {
     expect(u.statusCode).toBe(200);
     expect(store.getCardById('card-slack-mira')).toMatchObject({ status: 'open' });
   });
+
+  it('keeps multiple dismissed Slack rows in the same channel dismissed on re-sync while letting a new message wait', async () => {
+    const { app, store } = await bootApp();
+    const msg1 = whatsappChat({
+      id: 'linked:slack:D-MIRA:1001',
+      channel: 'Slack',
+      conversationKey: 'D-MIRA',
+      contact: 'Mira Holt',
+      subject: 'Mira Holt',
+      sourceMessageId: '1001',
+      lastInboundAt: '2026-12-24T10:00:00.000Z',
+      lastActivityAt: '2026-12-24T10:00:00.000Z',
+      messages: [
+        { id: '1001', sender: 'Mira Holt', isOperator: false, sentAt: '2026-12-24T10:00:00.000Z', text: 'First question?', keyText: 'First question?' },
+      ],
+      linkedReply: { connectorId: 'slack', generation: 1, recipient: 'Mira Holt', subject: 'DM' },
+    });
+    const msg2 = whatsappChat({
+      id: 'linked:slack:D-MIRA:1002',
+      channel: 'Slack',
+      conversationKey: 'D-MIRA',
+      contact: 'Mira Holt',
+      subject: 'Mira Holt',
+      sourceMessageId: '1002',
+      lastInboundAt: '2026-12-24T10:05:00.000Z',
+      lastActivityAt: '2026-12-24T10:05:00.000Z',
+      messages: [
+        { id: '1002', sender: 'Mira Holt', isOperator: false, sentAt: '2026-12-24T10:05:00.000Z', text: 'Second question?', keyText: 'Second question?' },
+      ],
+      linkedReply: { connectorId: 'slack', generation: 1, recipient: 'Mira Holt', subject: 'DM' },
+    });
+    store.upsertCommsItem(msg1);
+    store.upsertCommsItem(msg2);
+
+    for (const row of [msg1, msg2]) {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/comms/${row.id}/action`,
+        payload: {
+          action: 'dismiss',
+          expectedBodyHash: sha256(row.fullText),
+          expectedEventId: row.sourceMessageId,
+          expectedLastInboundAt: row.lastInboundAt,
+        },
+      });
+      expect(res.statusCode).toBe(200);
+    }
+
+    // Next Slack sync re-upserts both rows unchanged — both must stay dismissed
+    store.upsertCommsItem(msg1);
+    store.upsertCommsItem(msg2);
+    expect(store.getCommsById(msg1.id)).toMatchObject({ state: 'waiting', waitReason: 'dismissed' });
+    expect(store.getCommsById(msg2.id)).toMatchObject({ state: 'waiting', waitReason: 'dismissed' });
+
+    // A brand-new third message in the same channel still waits on the operator
+    const msg3 = whatsappChat({
+      id: 'linked:slack:D-MIRA:1003',
+      channel: 'Slack',
+      conversationKey: 'D-MIRA',
+      contact: 'Mira Holt',
+      subject: 'Mira Holt',
+      sourceMessageId: '1003',
+      lastInboundAt: '2026-12-24T10:15:00.000Z',
+      lastActivityAt: '2026-12-24T10:15:00.000Z',
+      messages: [
+        { id: '1003', sender: 'Mira Holt', isOperator: false, sentAt: '2026-12-24T10:15:00.000Z', text: 'One more thing?', keyText: 'One more thing?' },
+      ],
+      linkedReply: { connectorId: 'slack', generation: 1, recipient: 'Mira Holt', subject: 'DM' },
+    });
+    store.upsertCommsItem(msg3);
+    store.upsertCommsItem(msg1);
+    store.upsertCommsItem(msg2);
+    expect(store.getCommsById(msg3.id)).toMatchObject({ state: 'needs_reply', waitReason: null });
+    expect(store.getCommsById(msg1.id)).toMatchObject({ state: 'waiting', waitReason: 'dismissed' });
+    expect(store.getCommsById(msg2.id)).toMatchObject({ state: 'waiting', waitReason: 'dismissed' });
+  });
+
+  it('keeps a dismissed chat dismissed when an older message drops out of the read window, while edits and new messages still reopen it', () => {
+    const dir = tempDir();
+    const store = new Store(path.join(dir, 'inbox.sqlite'));
+    const day1 = { id: 'wa-day1', sender: 'Dana Reyes', isOperator: false, sentAt: '2026-12-17T09:00:00.000Z', text: 'Old note from day 1', keyText: 'Old note from day 1' };
+    const day4 = { id: 'wa-day4', sender: 'Dana Reyes', isOperator: false, sentAt: '2026-12-20T14:00:00.000Z', text: 'Can we talk Friday?', keyText: 'Can we talk Friday?' };
+    const full = whatsappChat({
+      messages: [day1, day4],
+      sourceMessageId: day4.id,
+      lastInboundAt: day4.sentAt,
+      lastActivityAt: day4.sentAt,
+      createdAt: day1.sentAt,
+      updatedAt: day4.sentAt,
+    });
+    store.upsertCommsItem(full);
+    expect(store.resolveCommsEvent(store.getCommsById(full.id)!, 'dismissed')).toBe(true);
+
+    // Day 1 drops out of the 7-day window; newest inbound message is unchanged
+    const trimmed = whatsappChat({
+      messages: [day4],
+      sourceMessageId: day4.id,
+      lastInboundAt: day4.sentAt,
+      lastActivityAt: day4.sentAt,
+      createdAt: day4.sentAt,
+      updatedAt: day4.sentAt,
+    });
+    store.upsertCommsItem(trimmed);
+    expect(store.getCommsById(full.id)).toMatchObject({ state: 'waiting', waitReason: 'dismissed' });
+    // Repeated sync with the trimmed window also stays dismissed
+    store.upsertCommsItem(trimmed);
+    expect(store.getCommsById(full.id)).toMatchObject({ state: 'waiting', waitReason: 'dismissed' });
+
+    // Editing the remaining message still counts as changed and reopens it
+    const editedDay4 = { ...day4, text: 'Can we talk Monday instead?', keyText: 'Can we talk Monday instead?' };
+    store.upsertCommsItem(whatsappChat({
+      messages: [editedDay4],
+      sourceMessageId: day4.id,
+      lastInboundAt: day4.sentAt,
+      lastActivityAt: day4.sentAt,
+      createdAt: day4.sentAt,
+      updatedAt: day4.sentAt,
+    }));
+    expect(store.getCommsById(full.id)).toMatchObject({ state: 'needs_reply', waitReason: null });
+    store.close();
+  });
+
+  it('restores a snoozed linked_item card to snoozed on undo when snoozedUntil is still in the future', async () => {
+    const { app, store } = await bootApp();
+    const slackItem = whatsappChat({
+      id: 'slack-snoozed',
+      channel: 'Slack',
+      conversationKey: 'D-SNOOZE',
+      contact: 'Mira Holt',
+      subject: 'Mira Holt',
+      linkedReply: { connectorId: 'slack', generation: 1, recipient: 'Mira Holt', subject: 'DM' },
+    });
+    const futureSnooze = new Date(Date.now() + 3600_000).toISOString();
+    store.upsertCommsItem(slackItem);
+    store.upsertCard({
+      id: 'card-slack-snoozed',
+      fingerprint: slackItem.id,
+      workspace: 'studio',
+      kind: 'linked_item',
+      priority: 'normal',
+      basePriority: 'normal',
+      status: 'snoozed',
+      title: 'Mira Holt on Slack',
+      summary: 'Can we move it to Friday?',
+      body: 'Can we move it to Friday?',
+      recommendedDefault: null,
+      defaultDeadlinePkt: null,
+      reversibleDefault: false,
+      sender: 'Mira Holt',
+      channel: 'Slack',
+      sourceRef: null,
+      threadTitle: null,
+      buriedTurns: 0,
+      appliedRuleIds: [],
+      score: 50,
+      askCreatedAt: slackItem.createdAt,
+      dueAt: null,
+      snoozedUntil: futureSnooze,
+      resolvedAt: null,
+      resolutionNote: null,
+      threadId: null,
+      threadLink: null,
+      askMessageId: null,
+      items: [],
+      metadata: { commsId: slackItem.id },
+    });
+
+    const d = await app.inject({
+      method: 'POST',
+      url: `/api/comms/${slackItem.id}/action`,
+      payload: {
+        action: 'dismiss',
+        expectedBodyHash: sha256(slackItem.fullText),
+        expectedEventId: slackItem.sourceMessageId,
+        expectedLastInboundAt: slackItem.lastInboundAt,
+      },
+    });
+    expect(d.statusCode).toBe(200);
+    expect(store.getCardById('card-slack-snoozed')).toMatchObject({ status: 'done', resolutionNote: 'comms_closed' });
+
+    const u = await app.inject({
+      method: 'POST',
+      url: `/api/comms/${slackItem.id}/action`,
+      payload: {
+        action: 'undismiss',
+        expectedEventId: slackItem.sourceMessageId,
+        expectedLastInboundAt: slackItem.lastInboundAt,
+      },
+    });
+    expect(u.statusCode).toBe(200);
+    expect(store.getCardById('card-slack-snoozed')).toMatchObject({ status: 'snoozed', snoozedUntil: futureSnooze });
+  });
+
+  it('keeps unanswered questions you asked them visible in About after the chat is dismissed', () => {
+    const dir = tempDir();
+    const config = testConfig(dir);
+    const store = new Store(path.join(dir, 'inbox.sqlite'));
+    const chat = whatsappChat({
+      messages: [
+        { id: 'wa-ask', sender: 'Operator', isOperator: true, sentAt: '2026-12-24T09:00:00.000Z', text: 'Did you sign the studio lease?', keyText: 'Did you sign the studio lease?' },
+        { id: 'wa-reply', sender: 'Dana Reyes', isOperator: false, sentAt: '2026-12-24T10:00:00.000Z', text: 'Also, can we shift Monday?', keyText: 'Also, can we shift Monday?' },
+      ],
+      sourceMessageId: 'wa-reply',
+      lastInboundAt: '2026-12-24T10:00:00.000Z',
+      lastActivityAt: '2026-12-24T10:00:00.000Z',
+    });
+    store.upsertCommsItem(chat);
+    expect(store.resolveCommsEvent(store.getCommsById(chat.id)!, 'dismissed')).toBe(true);
+
+    const about = aboutPerson(chat.id, {
+      store,
+      people: new CommsPeople(store, config),
+      summaries: new CommsSummaries(store),
+      linkedWork: new LinkedWork(store),
+      config,
+      hiddenGroups: () => new Set(),
+    });
+    expect(about?.waitingOnThem.some((p) => p.text.includes('studio lease'))).toBe(true);
+    store.close();
+  });
+
+  it('reopens a dismissed conversation when an added message with an earlier timestamp appears in the thread, while ignoring an older copy', () => {
+    const dir = tempDir();
+    const store = new Store(path.join(dir, 'inbox.sqlite'));
+    const m1 = { id: 'wa-m1', sender: 'Dana Reyes', isOperator: false, sentAt: '2026-12-24T12:05:00.000Z', text: 'First question?', keyText: 'First question?' };
+    const first = whatsappChat({
+      messages: [m1],
+      sourceMessageId: m1.id,
+      lastInboundAt: m1.sentAt,
+      lastActivityAt: m1.sentAt,
+      createdAt: m1.sentAt,
+      updatedAt: m1.sentAt,
+    });
+    store.upsertCommsItem(first);
+    expect(store.resolveCommsEvent(store.getCommsById(first.id)!, 'dismissed')).toBe(true);
+
+    // A true older snapshot (does not include m1, earlier lastInboundAt) is ignored
+    const m0 = { id: 'wa-m0', sender: 'Dana Reyes', isOperator: false, sentAt: '2026-12-24T12:00:00.000Z', text: 'Earlier note', keyText: 'Earlier note' };
+    store.upsertCommsItem(whatsappChat({
+      messages: [m0],
+      sourceMessageId: m0.id,
+      lastInboundAt: m0.sentAt,
+      lastActivityAt: m0.sentAt,
+      createdAt: m0.sentAt,
+      updatedAt: m0.sentAt,
+    }));
+    expect(store.getCommsById(first.id)).toMatchObject({ state: 'waiting', waitReason: 'dismissed', sourceMessageId: 'wa-m1' });
+
+    // A synced thread containing an added message ordered at an earlier timestamp before m1 changes the content fingerprint and reopens
+    const m2 = { id: 'wa-m2', sender: 'Dana Reyes', isOperator: false, sentAt: '2026-12-24T12:03:00.000Z', text: 'Second question arrived late?', keyText: 'Second question arrived late?' };
+    store.upsertCommsItem(whatsappChat({
+      messages: [m2, m1],
+      sourceMessageId: m1.id,
+      lastInboundAt: m1.sentAt,
+      lastActivityAt: m1.sentAt,
+      createdAt: m2.sentAt,
+      updatedAt: m1.sentAt,
+    }));
+    expect(store.getCommsById(first.id)).toMatchObject({ state: 'needs_reply', waitReason: null });
+    store.close();
+  });
+
+  it('refuses Undo with 409 when a linked message was already read or cleared at the source since Dismiss', async () => {
+    const { app, store } = await bootApp();
+    const slackItem = whatsappChat({
+      id: 'linked:slack:D-MIRA:2001',
+      channel: 'Slack',
+      conversationKey: 'D-MIRA',
+      contact: 'Mira Holt',
+      subject: 'Mira Holt',
+      linkedReply: { connectorId: 'slack', generation: 1, recipient: 'Mira Holt', subject: 'DM' },
+    });
+    store.upsertCommsItem(slackItem);
+    store.upsertCard({
+      id: 'card-slack-cleared',
+      fingerprint: slackItem.id,
+      workspace: 'studio',
+      kind: 'linked_item',
+      priority: 'normal',
+      basePriority: 'normal',
+      status: 'open',
+      title: 'Mira Holt on Slack',
+      summary: 'Can we move it to Friday?',
+      body: 'Can we move it to Friday?',
+      recommendedDefault: null,
+      defaultDeadlinePkt: null,
+      reversibleDefault: false,
+      sender: 'Mira Holt',
+      channel: 'Slack',
+      sourceRef: null,
+      threadTitle: null,
+      buriedTurns: 0,
+      appliedRuleIds: [],
+      score: 50,
+      askCreatedAt: slackItem.createdAt,
+      dueAt: null,
+      snoozedUntil: null,
+      resolvedAt: null,
+      resolutionNote: null,
+      threadId: null,
+      threadLink: null,
+      askMessageId: null,
+      items: [],
+      metadata: { commsId: slackItem.id },
+    });
+
+    const d = await app.inject({
+      method: 'POST',
+      url: `/api/comms/${slackItem.id}/action`,
+      payload: {
+        action: 'dismiss',
+        expectedBodyHash: sha256(slackItem.fullText),
+        expectedEventId: slackItem.sourceMessageId,
+        expectedLastInboundAt: slackItem.lastInboundAt,
+      },
+    });
+    expect(d.statusCode).toBe(200);
+
+    // Next Slack poll sees the item is gone at source (read/answered in Slack)
+    store.resolveStaleLinkedItems(
+      new Set(),
+      new Set(['slack']),
+      new Map([['slack', { account: 'workspace-1', scope: '' }]])
+    );
+
+    const u = await app.inject({
+      method: 'POST',
+      url: `/api/comms/${slackItem.id}/action`,
+      payload: {
+        action: 'undismiss',
+        expectedEventId: slackItem.sourceMessageId,
+        expectedLastInboundAt: slackItem.lastInboundAt,
+      },
+    });
+    expect(u.statusCode).toBe(409);
+    expect(store.getCommsById(slackItem.id)).toMatchObject({ state: 'waiting', waitReason: 'dismissed' });
+    expect(store.getCardById('card-slack-cleared')).toMatchObject({ status: 'done', resolutionNote: 'comms_closed' });
+  });
 });

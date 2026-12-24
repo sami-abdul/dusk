@@ -79,6 +79,8 @@ export function useArchive({ view, onSnapshot, onArchived }: {
   };
 }
 
+const ROW_DISMISS_COOLDOWN_MS = 500;
+
 /**
  * Dismisses waiting conversations from "Waiting on you" while keeping them under All and leaving
  * drafts alone. Sends the last seen event so a newly arrived message is never dismissed unseen,
@@ -94,10 +96,14 @@ export function useDismiss({ view, directory, group, channel, onSnapshot, onDism
 }): {
   conversation: DismissAction | null;
   dismissPerson: (person: CommsPerson) => void;
+  /** Row click handler with a short cooldown so a second press cannot dismiss the row that shifts under the pointer. */
+  dismissRow: (person: CommsPerson) => void;
+  canDismissPerson: (person: CommsPerson) => boolean;
   isBusy: (personId: string) => boolean;
 } {
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const busyRef = useRef(new Set<string>());
+  const rowCooldownUntilRef = useRef(0);
   const setBusy = useCallback((personId: string, on: boolean) => {
     if (on) busyRef.current.add(personId);
     else busyRef.current.delete(personId);
@@ -106,22 +112,41 @@ export function useDismiss({ view, directory, group, channel, onSnapshot, onDism
 
   const restore = useCallback(async (items: readonly CommsItem[]) => {
     let putBack = 0;
-    try {
-      for (const item of items) {
+    const failed: CommsItem[] = [];
+    let firstError: unknown = null;
+    for (const item of items) {
+      try {
         const res = await api.confirmComms(item.id, 'undismiss', undefined, {
           expectedEventId: item.sourceMessageId ?? null,
           expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
         });
         putBack += 1;
         onSnapshot(res.snapshot);
+      } catch (error) {
+        if (firstError === null) firstError = error;
+        failed.push(item);
       }
-    } catch (error) {
-      toast.error(putBack > 0 ? 'Only a part was put back' : 'Could not undo', { description: errorWords(error) });
+    }
+    if (failed.length > 0) {
+      let retrying = false;
+      toast.error(putBack > 0 ? 'Only a part was put back' : 'Could not undo', {
+        description: errorWords(firstError),
+        action: {
+          label: 'Try again',
+          onAction: () => {
+            if (retrying) return;
+            retrying = true;
+            void restore(failed);
+          },
+        },
+      });
     }
   }, [onSnapshot]);
 
-  const dismissItems = useCallback(async (person: CommsPerson, items: readonly CommsItem[], isOpenPerson: boolean) => {
+  const dismissItems = useCallback(async (person: CommsPerson, items: readonly CommsItem[], isOpenPerson: boolean, fromRow = false) => {
     if (items.length === 0 || busyRef.current.has(person.id)) return;
+    if (fromRow && Date.now() < rowCooldownUntilRef.current) return;
+    if (fromRow) rowCooldownUntilRef.current = Date.now() + ROW_DISMISS_COOLDOWN_MS;
     setBusy(person.id, true);
     const done: CommsItem[] = [];
     let after: DashboardSnapshot | undefined;
@@ -160,6 +185,7 @@ export function useDismiss({ view, directory, group, channel, onSnapshot, onDism
         toast.error('Not dismissed', { description: errorWords(error) });
       }
     } finally {
+      if (fromRow) rowCooldownUntilRef.current = Date.now() + ROW_DISMISS_COOLDOWN_MS;
       setBusy(person.id, false);
     }
   }, [setBusy, onSnapshot, restore, directory.inNeedsYou, channel, group, onDismissed]);
@@ -172,12 +198,22 @@ export function useDismiss({ view, directory, group, channel, onSnapshot, onDism
       }
     : null;
 
+  const canDismissPerson = useCallback(
+    (person: CommsPerson) => personItemsToDismiss(person, directory.items, group, channel).length > 0,
+    [directory.items, group, channel]
+  );
+
   const dismissPerson = useCallback((person: CommsPerson) => {
     const items = personItemsToDismiss(person, directory.items, group, channel);
-    void dismissItems(person, items, view?.person.id === person.id);
+    void dismissItems(person, items, view?.person.id === person.id, false);
+  }, [directory.items, group, channel, dismissItems, view?.person.id]);
+
+  const dismissRow = useCallback((person: CommsPerson) => {
+    const items = personItemsToDismiss(person, directory.items, group, channel);
+    void dismissItems(person, items, view?.person.id === person.id, true);
   }, [directory.items, group, channel, dismissItems, view?.person.id]);
 
   const isBusy = useCallback((personId: string) => busyIds.has(personId), [busyIds]);
 
-  return { conversation, dismissPerson, isBusy };
+  return { conversation, dismissPerson, dismissRow, canDismissPerson, isBusy };
 }

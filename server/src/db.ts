@@ -119,6 +119,40 @@ function legacyCommsEventKey(item: CommsItem): string {
   return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
 
+function inboundEventTexts(item: CommsItem, keepMediaNotes = false): string[] | null {
+  const msgs = item.messages ?? [];
+  if (msgs.length === 0) return null;
+  const allInbound = msgs.filter((m) => !m.isOperator);
+  if (allInbound.length === 0) return null;
+  const mac = !keepMediaNotes && isWhatsAppMacConversation(item.conversationKey);
+  return allInbound.map((m) => {
+    const text = m.keyText ?? m.text;
+    return normalizeCommsEventText(mac ? withoutWhatsAppMediaNote(text) : text);
+  });
+}
+
+/**
+ * Whether a re-read of a dismissed conversation only dropped older messages from the front of the
+ * read window (for example a 7-day vault cutoff or WhatsApp's 40-message limit), leaving the newest
+ * incoming message and every remaining incoming text intact.
+ */
+function isTrimmedWindowCopy(item: CommsItem, existing: CommsItem): boolean {
+  const newLast = item.messages?.findLast((m) => !m.isOperator);
+  const oldLast = existing.messages?.findLast((m) => !m.isOperator);
+  if (!newLast || !oldLast) return false;
+  const newId = item.sourceMessageId || newLast.id || null;
+  const oldId = existing.sourceMessageId || oldLast.id || null;
+  if (!newId || !oldId || newId !== oldId || newLast.id !== oldLast.id) return false;
+  const newAt = commsEventAt(item) ?? (item.sourceMessageId ? null : newLast.sentAt ?? null);
+  const oldAt = commsEventAt(existing) ?? (existing.sourceMessageId ? null : oldLast.sentAt ?? null);
+  if (!newAt || newAt !== oldAt || newLast.sentAt !== oldLast.sentAt) return false;
+  const newTexts = inboundEventTexts(item);
+  const oldTexts = inboundEventTexts(existing);
+  if (!newTexts || !oldTexts || newTexts.length === 0 || newTexts.length >= oldTexts.length) return false;
+  const offset = oldTexts.length - newTexts.length;
+  return newTexts.every((text, i) => text === oldTexts[offset + i]);
+}
+
 // File timestamps change when a snapshot is copied. Use the source event, including repeated text
 // and material edits to any inbound message at a stable event ID and timestamp.
 export function commsEventKey(item: CommsItem, keepMediaNotes = false): string {
@@ -128,17 +162,7 @@ export function commsEventKey(item: CommsItem, keepMediaNotes = false): string {
   // An appended transcript can be newer than the envelope copied from the previous snapshot.
   const latestId = message?.id && message.id !== id ? message.id : null;
   const at = commsEventAt(item) ?? (item.sourceMessageId ? null : message?.sentAt);
-  let inboundTexts: string[] | null = null;
-  if (msgs.length > 0) {
-    const allInbound = msgs.filter((m) => !m.isOperator);
-    if (allInbound.length > 0) {
-      const mac = !keepMediaNotes && isWhatsAppMacConversation(item.conversationKey);
-      inboundTexts = allInbound.map((m) => {
-        const text = m.keyText ?? m.text;
-        return normalizeCommsEventText(mac ? withoutWhatsAppMediaNote(text) : text);
-      });
-    }
-  }
+  const inboundTexts = inboundEventTexts(item, keepMediaNotes);
   // Where only the user wrote, the words of the whole conversation count, without the names behind mentions.
   const allTexts = msgs.some(({ keyText }) => keyText !== undefined) ? msgs.map((m) => `${m.sender}: ${m.keyText ?? m.text}`).join('\n') : item.fullText;
   const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(allTexts)];
@@ -151,7 +175,8 @@ export function commsEventKey(item: CommsItem, keepMediaNotes = false): string {
 }
 
 function suppressionKey(item: CommsItem): string {
-  const key = JSON.stringify([item.workspace, item.channel, item.conversationKey || item.id]);
+  const identity = item.linkedReply ? item.id : (item.conversationKey || item.id);
+  const key = JSON.stringify([item.workspace, item.channel, identity]);
   return 'comms_suppression:' + crypto.createHash('sha256').update(key).digest('hex');
 }
 
@@ -3765,9 +3790,12 @@ export class Store {
           : commsEventKey(existing))
       : null;
     const compared = existing ? comparedByMessages(item, existing) : null;
-    const changed = compared?.changed ?? Boolean(existing && existingEventKey !== eventKey &&
+    const rawChanged = compared?.changed ?? Boolean(existing && existingEventKey !== eventKey &&
       // A row whose messages were marked again does not know what time its newest one has in keys.
       (existing.keyAt || existingEventKey !== commsEventKey({ ...item, keyAt: undefined })));
+    const changed = rawChanged && !(
+      existing?.state === 'waiting' && existing.waitReason === 'dismissed' && isTrimmedWindowCopy(item, existing)
+    );
     if (compared?.older ?? (changed && existing && isOlderCopy(item, existing))) return;
 
     const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
@@ -3777,7 +3805,7 @@ export class Store {
       this.setMeta(suppression, encodeSuppression(eventKey, storedSuppression.reason));
       storedSuppression = { key: eventKey, reason: storedSuppression.reason };
     }
-    const suppressed = Boolean(
+    const suppressedByMeta = Boolean(
       inbound &&
       storedSuppression !== null &&
       (storedSuppression.key === eventKey ||
@@ -3785,6 +3813,12 @@ export class Store {
           (storedSuppression.key === legacyCommsEventKey(existing) || storedSuppression.key === notedKey) &&
           commsEventKey(existing) === eventKey))
     );
+    // Slack stores one row per message sharing one conversationKey, so kv_meta alone only holds
+    // one event per channel. An unchanged row that is already dismissed stays dismissed.
+    const sameDismissed = Boolean(
+      inbound && !changed && existing?.state === 'waiting' && existing.waitReason === 'dismissed'
+    );
+    const suppressed = suppressedByMeta || sameDismissed;
     if (changed && !suppressed) this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
 
     // A draft's ID is made of its words, so a new version is another draft and a closed one stays closed.
@@ -3792,8 +3826,13 @@ export class Store {
       (existing.state === 'archived' && !(inbound && changed)))
       ? existing.state
       : suppressed ? 'waiting' : item.state;
+    const suppressedReason: SuppressedWaitReason | null = sameDismissed
+      ? 'dismissed'
+      : suppressedByMeta
+        ? storedSuppression!.reason
+        : null;
     const waitReason: CommsWaitReason | null = state !== 'waiting' ? null
-      : suppressed ? storedSuppression!.reason : item.waitReason ?? null;
+      : suppressedReason ?? item.waitReason ?? null;
     const effectiveUpdatedAt =
       existing &&
       (existing.state === 'approved' || existing.state === 'archived') &&
@@ -3886,7 +3925,15 @@ export class Store {
   private closeLinkedCommsCard(id: string): void {
     const card = this.getCardByFingerprint(id);
     if (card?.kind === 'linked_item' && (card.status === 'open' || card.status === 'snoozed')) {
+      const priorSnoozedUntil = card.status === 'snoozed' ? card.snoozedUntil : null;
       this.updateCardStatus(card.id, 'done', { resolutionNote: 'comms_closed' });
+      if (priorSnoozedUntil) {
+        this.db.prepare(`UPDATE cards SET metadata_json = json_set(metadata_json, '$.linkedSnoozedUntil', ?) WHERE id = ?`)
+          .run(priorSnoozedUntil, card.id);
+      } else {
+        this.db.prepare(`UPDATE cards SET metadata_json = json_remove(metadata_json, '$.linkedSnoozedUntil') WHERE id = ?`)
+          .run(card.id);
+      }
     }
   }
 
@@ -3911,15 +3958,28 @@ export class Store {
     if (!current || current.direction !== 'inbound' || current.state !== 'waiting' ||
         current.waitReason !== 'dismissed' || current.workspace !== item.workspace ||
         commsEventKey(current) !== commsEventKey(item)) return false;
+    const card = current.linkedReply ? this.getCardByFingerprint(item.id) : null;
+    if (card?.kind === 'linked_item') {
+      const missingSince = typeof card.metadata.linkedMissingSince === 'string' && card.metadata.linkedMissingSince.length > 0;
+      const goneFor = Array.isArray(card.metadata.linkedGoneFor) && card.metadata.linkedGoneFor.length > 0;
+      if (missingSince || goneFor) return false;
+    }
     this.runInTransaction(() => {
-      this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppressionKey(current));
+      const suppression = suppressionKey(current);
+      if (decodeSuppression(this.getMeta(suppression))?.key === commsEventKey(current)) {
+        this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
+      }
       this.db.prepare("UPDATE comms_items SET state = 'needs_reply', wait_reason = NULL WHERE id = ?")
         .run(item.id);
-      if (current.linkedReply) {
-        const card = this.getCardByFingerprint(item.id);
-        if (card?.kind === 'linked_item' && card.status === 'done' && card.resolutionNote === 'comms_closed') {
+      if (card?.kind === 'linked_item' && card.status === 'done' && card.resolutionNote === 'comms_closed') {
+        const priorSnoozedUntil = typeof card.metadata.linkedSnoozedUntil === 'string' ? card.metadata.linkedSnoozedUntil : null;
+        if (priorSnoozedUntil && Date.parse(priorSnoozedUntil) > Date.now()) {
+          this.updateCardStatus(card.id, 'snoozed', { snoozedUntil: priorSnoozedUntil });
+        } else {
           this.updateCardStatus(card.id, 'open');
         }
+        this.db.prepare(`UPDATE cards SET metadata_json = json_remove(metadata_json, '$.linkedSnoozedUntil') WHERE id = ?`)
+          .run(card.id);
       }
     });
     return true;

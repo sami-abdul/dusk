@@ -332,21 +332,25 @@ export function CommsView({
     },
     [view, addReply, goOn]
   );
-  const archive = useArchive({ view, onSnapshot, onArchived: goOn });
-  const dismiss = useDismiss({ view, directory, group: workspaceFilter, channel, onSnapshot, onDismissed: goOn });
+  const activeView = lost ? null : view;
+  const archive = useArchive({ view: activeView, onSnapshot, onArchived: goOn });
+  const dismiss = useDismiss({ view: activeView, directory, group: workspaceFilter, channel, onSnapshot, onDismissed: goOn });
   const dismissByKey = useCallback(() => {
+    const focused = document.activeElement?.closest<HTMLElement>('[data-comms-row], [data-comms-dismiss="row"]');
+    const id = focused?.dataset.personId;
+    if (id && (id !== openPersonId || !(twoColumns || detailShown))) {
+      const person = hits.find((hit) => hit.person.id === id)?.person;
+      if (!person || !dismiss.canDismissPerson(person)) return false;
+      dismiss.dismissPerson(person);
+      return true;
+    }
     if (twoColumns || detailShown) {
       if (!dismiss.conversation) return false;
       dismiss.conversation.onDismiss();
       return true;
     }
-    const row = document.activeElement?.closest<HTMLElement>('[data-comms-row]');
-    const id = row?.dataset.personId;
-    const person = id ? hits.find((hit) => hit.person.id === id)?.person : null;
-    if (!person || person.next !== 'you') return false;
-    dismiss.dismissPerson(person);
-    return true;
-  }, [twoColumns, detailShown, dismiss, hits]);
+    return false;
+  }, [twoColumns, detailShown, openPersonId, dismiss, hits]);
   useCommsKeys({ step: twoColumns || detailShown ? step : null, dismiss: dismissByKey, listRef, detailRef });
 
   // ---- What the browser keeps ----
@@ -497,7 +501,8 @@ export function CommsView({
               nameOf={nameOf}
               inNeedsYou={directory.inNeedsYou}
               onOpen={showPerson}
-              onDismiss={dismiss.dismissPerson}
+              onDismiss={dismiss.dismissRow}
+              canDismiss={dismiss.canDismissPerson}
               isDismissing={dismiss.isBusy}
               onOpenFirst={() => {
                 // The rows follow the words a moment later, so they can still be those of a shorter search

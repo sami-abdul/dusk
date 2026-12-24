@@ -473,4 +473,44 @@ describe('Dismiss', () => {
       expect.objectContaining({ description: 'A newer message arrived. Review the conversation first.' })
     );
   });
+
+  it('continues Undo across remaining channels after a 409 and offers Try again for failed items', async () => {
+    const danaMail = chat({ id: 'dana-mail', contact: 'Dana Reyes', channel: 'Email', subject: 'Invoice', lines: [[20, 'them', 'Can you send it?']] });
+    const confirm = vi.spyOn(api, 'confirmComms')
+      .mockResolvedValueOnce({ ok: true, snapshot: snapshotOf([dismissed(dana), danaMail]) })
+      .mockResolvedValueOnce({ ok: true, snapshot: snapshotOf([dismissed(dana), dismissed(danaMail)]) })
+      .mockRejectedValueOnce(new Error('A newer message arrived. Review the conversation first.'))
+      .mockResolvedValueOnce({ ok: true, snapshot: snapshotOf([dismissed(dana), danaMail]) })
+      .mockResolvedValueOnce({ ok: true, snapshot: snapshotOf([dana, danaMail]) });
+    const view = await dismissing([dana, danaMail]);
+    await act(async () => view.now().dismiss.dismissPerson(view.now().hits[0]!.person));
+    const dismissToast = toast.toasts()[0]!;
+    await act(async () => void dismissToast.action!.onAction!({} as never, {} as never));
+    // Both undismiss requests were attempted despite the first returning 409 (newest conversation first: dana-mail, then dana)
+    expect(confirm.mock.calls.slice(2, 4).map(([id, action]) => [id, action])).toEqual([
+      ['dana-mail', 'undismiss'],
+      ['dana', 'undismiss'],
+    ]);
+    const errorCall = vi.mocked(toast.error).mock.calls.at(-1)!;
+    expect(errorCall[0]).toBe('Only a part was put back');
+    const retryAction = (errorCall[1] as { action?: { label: string; onAction: (e: never, p: never) => void } }).action;
+    expect(retryAction?.label).toBe('Try again');
+    // Try again retries only the failed item, not dana
+    await act(async () => void retryAction!.onAction({} as never, {} as never));
+    expect(confirm.mock.calls.slice(4).map(([id, action]) => [id, action])).toEqual([['dana-mail', 'undismiss']]);
+  });
+
+  it('blocks a rapid second row dismiss on the next person within the cooldown window', async () => {
+    vi.useFakeTimers();
+    const confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([dismissed(dana), mira]) });
+    const view = await dismissing([dana, mira]);
+    const [first, second] = view.now().hits.map(({ person }) => person);
+    await act(async () => view.now().dismiss.dismissRow(first!));
+    await act(async () => view.now().dismiss.dismissRow(second!));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    await act(async () => view.now().dismiss.dismissRow(second!));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
 });

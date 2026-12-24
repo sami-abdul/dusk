@@ -147,9 +147,13 @@ export const PersonRow = memo(function PersonRow({
         <button
           type="button"
           data-comms-dismiss="row"
+          data-person-id={person.id}
           aria-label={`Dismiss ${person.name}`}
           disabled={dismissing}
-          onClick={() => onDismiss!(person)}
+          onClick={(event) => {
+            if (event.detail > 1) return;
+            onDismiss!(person);
+          }}
           className={cn(
             'absolute top-[6px] right-2 z-20 inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-2 text-[11px] leading-[16px] font-medium text-[var(--ink-secondary)] shadow-xs outline-none transition-[opacity,color,border-color,background-color] duration-100',
             'hover:border-[var(--ink-tertiary)] hover:bg-[var(--surface)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-60',
