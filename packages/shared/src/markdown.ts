@@ -6,6 +6,7 @@
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
+import { markdownLimits, TooMuchMarkdown } from './markdown-limits.js';
 
 /** The few fields of a parsed text that are read here. */
 export interface MarkNode {
@@ -29,18 +30,6 @@ export interface Phrase {
   href?: string;
 }
 
-/** The longest text drawn as Markdown. A longer one is a log or a whole file. */
-export const MAX_MARKDOWN_CHARS = 60_000;
-/** A line whose quotes, lists and footnotes stand a hundred deep in each other, or one of a list that has as many steps of indent. */
-const DEEP_LINE = /^(?:[ \t]{200,}(?:>|[-+*][ \t]|\d{1,9}[.)][ \t])|(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t])|\[\^[^\]\s]+\]:)){100})/;
-/** A line of nothing but `- - -` or `* * *`, which is a rule and no list. */
-const RULE = /^[ \t]*([-*])[ \t]*(?:\1[ \t]*)+$/;
-/** Each closing bracket with no opening one before it makes the reader of Markdown look through the whole text. */
-const MAX_LOOSE_BRACKETS = 1_000;
-/** Each block of code gets a frame with buttons of its own. */
-const FENCES = /^[ \t]{0,20}(?:```|~~~)/gm;
-const MAX_FENCES = 600;
-
 /** The lines of a text, and whether each stands in a fenced block, also one in a list or a quote. The marks of the block count as in it. */
 export function linesOf(body: string): { line: string; fenced: boolean }[] {
   let fence: string | null = null;
@@ -62,30 +51,6 @@ export function linesOf(body: string): { line: string; fenced: boolean }[] {
 export function normalizeTypedBullets(body: string): string {
   if (!body.includes('•')) return body;
   return linesOf(body).map(({ line, fenced }) => (fenced ? line : line.replace(/^(\s*)•\s+/, '$1- '))).join('\n');
-}
-
-/**
- * Whether a text is shown as it was written, without its marks turned into a page. Lists in lists
- * and quotes in quotes, thousands deep, end the drawing of a page in an error, and a text without an
- * end keeps the browser busy for as long as it takes.
- */
-export function isTooMuchMarkdown(text: string): boolean {
-  if (text.length > MAX_MARKDOWN_CHARS) return true;
-  if ((text.match(FENCES)?.length ?? 0) > MAX_FENCES) return true;
-  let open = 0;
-  let loose = 0;
-  for (const { line, fenced } of linesOf(text)) {
-    if (fenced) continue;
-    if (DEEP_LINE.test(line) && !RULE.test(line)) return true;
-    for (const mark of line) {
-      if (mark === '[') open++;
-      else if (mark === ']') {
-        if (open > 0) open--;
-        else if (++loose > MAX_LOOSE_BRACKETS) return true;
-      }
-    }
-  }
-  return false;
 }
 
 /** The nodes that hold a line of words. */
@@ -345,7 +310,17 @@ export function settleMarks<T extends MarkNode>(root: T, source: string): T {
   return root;
 }
 
-const PARSER = { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] };
+/** The tree of a text that is read for one line, or null when that takes too long. A list has many of them, so each may take less than a page. */
+function treeOf(source: string): MarkNode | null {
+  const limits = markdownLimits(100_000 + 150 * source.length);
+  try {
+    return settleMarks(fromMarkdown(source, { extensions: [gfm(), limits.text], mdastExtensions: [limits.tree, gfmFromMarkdown()] }) as MarkNode, source);
+  } catch (error) {
+    if (error instanceof TooMuchMarkdown) return null;
+    throw error;
+  }
+}
+
 /** As much of a text is read for one line. What follows it stands there as it was written. */
 const MAX_LINE_CHARS = 8_000;
 /** Without one of these a text has no mark and no link, so nothing has to be read. */
@@ -362,7 +337,8 @@ export function phrasesOf(markdown: string): Phrase[] {
   const start = markdown.slice(0, MAX_LINE_CHARS);
   // Up to a space, so that no word is cut.
   const read = start === markdown ? start : start.replace(/\s\S*$/u, '');
-  if (!MARKED.test(read) || isTooMuchMarkdown(read)) {
+  const tree = MARKED.test(read) ? treeOf(normalizeTypedBullets(read.replace(/\r\n?/gu, '\n'))) : null;
+  if (!tree) {
     const words = flat(markdown).trim();
     return words ? [{ text: words }] : [];
   }
@@ -431,8 +407,7 @@ export function phrasesOf(markdown: string): Phrase[] {
         return apart(' ');
     }
   };
-  const source = normalizeTypedBullets(read.replace(/\r\n?/gu, '\n'));
-  walk(settleMarks(fromMarkdown(source, PARSER) as MarkNode, source), {});
+  walk(tree, {});
   say(markdown.slice(read.length), {});
   const last = out.at(-1);
   // Nothing but marks, such as `---`

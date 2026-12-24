@@ -30,6 +30,8 @@ function answerSummary(answer: StoredAnswer): string {
       return 'Completed';
     case 'hold':
       return 'Deferred';
+    case 'offered':
+      return answer.text ? `You said: ${answer.text}` : 'Your answer';
   }
 }
 

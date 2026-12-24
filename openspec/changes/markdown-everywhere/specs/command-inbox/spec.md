@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Every Place Reads Markdown the Same Way
-Wherever the app shows words that an agent, a person or a tool wrote, it SHALL read them as Markdown with one reader and SHALL NOT show the marks themselves. A place that holds a whole text SHALL draw it as a page. A place that holds one line SHALL show the words only: a list, a table, a heading and a block of code become part of that line, a link shows its label, and a picture shows its description or else its file name. An alert and the names that a screen reader speaks SHALL say the same words. A mark that was left open SHALL count as closed where the text was cut, and else at the end of its line. Signs that are no mark, such as the stars and underscores in a path or between numbers, SHALL stay. What is stored, what a person types and what an agent will receive SHALL stay as it was written.
+Wherever the app shows words that an agent, a person or a tool wrote, it SHALL read them as Markdown with one reader and SHALL NOT show the marks themselves. A place that holds a whole text SHALL draw it as a page. A place that holds one line SHALL show the words only: a list, a table, a heading and a block of code become part of that line, a link shows its label, and a picture shows its description or else its file name. An alert and the names that a screen reader speaks SHALL say the same words. A mark that was left open SHALL count as closed where the text was cut, and else at the end of its line. Signs that belong to a path, a name, a sum or code SHALL stay, also inside of bold words and in the label of a link, because the words would say something else without them. What is stored, what a person types and what an agent will receive SHALL stay as it was written.
 
 #### Scenario: A question with marks
 - **WHEN** an agent asks "Approve **the new prices** in `prices.csv`, see [the plan](https://plan.example)"
@@ -17,7 +17,7 @@ Wherever the app shows words that an agent, a person or a tool wrote, it SHALL r
 - **THEN** a place that holds one line shows "Which colour? Blue, Green"
 
 #### Scenario: No mark
-- **WHEN** a line says `src/**/*.ts`, `src/__tests__/a.ts`, `snake_case_name`, `2 * 3` or `2*30 and 4*15`
+- **WHEN** a line says `src/**/*.ts`, `dist/*, build/*`, `src/__tests__/a.ts`, `snake_case_name`, `2*30 and 4*15`, `HEAD~3..HEAD~1` or `create_user(**data)`
 - **THEN** it shows as it was written
 
 #### Scenario: A question that T3 waits on

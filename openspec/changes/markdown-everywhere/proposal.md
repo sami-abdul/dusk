@@ -11,7 +11,7 @@ Agents, people and tools write in Markdown. A whole message is drawn as a page, 
 - One reader of Markdown for all of them, in `@dusk/shared/markdown`. A page draws the text with it, a line gets its words without a mark, and both close what the writer or a cut left open.
 - Lists, tables, headings and code become one line that reads well: "Which colour? Blue, Green".
 - Every place that shows words of an agent, a person or a tool uses it, on the page and in what the server sends as an alert.
-- What is no mark stays: `src/**/*.ts`, `src/__tests__/a.ts`, `snake_case_name`, `2 * 3`.
+- What belongs to a path, a name, a sum or code stays: `src/**/*.ts`, `src/__tests__/a.ts`, `snake_case_name`, `2*3*4`, `create_user(**data)`. A path without its stars is another path.
 
 What Dusk stores stays as it was written, because cards are found again by their words. So does what a person types, and what an agent will receive.
 

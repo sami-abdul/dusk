@@ -29,7 +29,7 @@ import { environmentNameSchema } from '@dusk/shared/schemas';
 import type { T3Answers } from '@dusk/shared/t3-asks';
 import { BASE_SCOPES, HostError, UnknownOutcome, dispatchPayload, environmentId, pairingCredential, routeOrder,
   type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Project, type Projection,
-  type QuestionItem, type Route, type RouteKind, type RuntimeRequest, type ShellThread, type StreamEvent } from './types.js';
+  type QuestionItem, type Route, type RouteKind, type RuntimeRequest, type ShellThread, type SignIn, type StreamEvent } from './types.js';
 
 /** How long a reply waits for a connection that went away before it may go another way, and how long the machine keeps its page. */
 const RECONNECT_MS = 60_000;
@@ -856,6 +856,12 @@ export class T3HostAdapter {
     this.checkThread(live, threadId);
     const request = live.runtimeRequests.find(({ id }) => id === requestId);
     return request ? { ...request, answers: request.answers ?? item?.answers, item: item?.requestId === requestId ? item : null } : null;
+  }
+
+  /** What T3 has just now of a sign-in that it asks for. Null when it has none by that ID. */
+  async signIn(threadId: string, itemId: string): Promise<SignIn | null> {
+    if (!this.client?.ready || !this.connected) throw offline();
+    return this.client.signIn(threadId, itemId);
   }
 
   /** Sends the answers that `decide` makes of what T3 says of a question just now. It sends nothing when that gives none, or fails. */

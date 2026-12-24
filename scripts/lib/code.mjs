@@ -12,7 +12,7 @@ import { inWords, stopped, Stop } from './talk.mjs';
  * those are never read, copied or deleted.
  */
 export const PARTS = [
-  '.gitignore', 'CLAUDE.md', 'DESIGN.md', 'NOTICES.md', 'PRODUCT.md', 'README.md', 'docs', 'openspec',
+  '.gitignore', 'CLAUDE.md', 'DESIGN.md', 'LICENSE', 'NOTICES.md', 'PRODUCT.md', 'README.md', 'docs', 'openspec',
   'package.json', 'packages', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'scripts', 'server', 'voice', 'web',
 ];
 
