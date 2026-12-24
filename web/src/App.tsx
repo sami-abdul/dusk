@@ -1008,7 +1008,7 @@ export function App() {
         {isDesktop ? (
           /* Fog sidebar: brand, search, the four destinations, the workspace, utilities */
           <aside aria-label="Sidebar" data-sidebar inert={barsCovered || undefined} className="flex w-[236px] shrink-0 flex-col px-2.5 pt-3 pb-2.5">
-            <div className="flex h-8 items-center px-1.5">{brand}</div>
+            <div className="flex h-8 shrink-0 items-center px-1.5">{brand}</div>
 
             {!authRequired && (
               <>
@@ -1016,7 +1016,7 @@ export function App() {
                   type="button"
                   onClick={() => setPaletteOpen(true)}
                   data-open-palette
-                  className="mt-3 flex h-8 w-full items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] px-2.5 text-[12.5px] text-[var(--ink-tertiary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+                  className="mt-3 flex h-8 w-full shrink-0 items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] px-2.5 text-[12.5px] text-[var(--ink-tertiary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
                 >
                   <Search className="size-3.5 shrink-0" aria-hidden />
                   <span className="flex-1 text-left">Search</span>
@@ -1031,7 +1031,7 @@ export function App() {
                 </nav>
 
                 {/* A long list ends above a notice, so its last workspace can still be reached. */}
-                <div className="mt-5 min-h-0 overflow-y-auto group-has-[[data-glass-toast]]/shell:mb-32">
+                <div className="mt-5 min-h-0 overflow-y-auto group-has-[[data-glass-toast]]/shell:mb-48">
                   <div className="px-2 pb-1 text-[11px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 560' }}>
                     Workspace
                   </div>
