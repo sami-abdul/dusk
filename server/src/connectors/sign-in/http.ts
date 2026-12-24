@@ -110,7 +110,8 @@ const LIMIT_RESET = /^((?:x-)?ratelimit-(?:[a-z]+-)*)reset(?:time)?$/;
 /** The time until a date, or a number of seconds from now, or of seconds or milliseconds since 1970. 0 when it is over. */
 function timeUntil(text: string | null, nowMs: number): number {
   const number = /^\s*\d+\s*$/.test(text ?? '') ? Number(text) : null;
-  if (number !== null && number < 1e9) return number * 1_000;
+  // Services round down, so 0 is less than a second.
+  if (number !== null && number < 1e9) return Math.max(1, number) * 1_000;
   const at = number === null ? Date.parse(text ?? '') : number < 1e12 ? number * 1_000 : number;
   return Number.isFinite(at) ? Math.max(0, at - nowMs) : 0;
 }

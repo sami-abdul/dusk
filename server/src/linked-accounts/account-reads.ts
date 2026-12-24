@@ -6,7 +6,7 @@ import { fingerprintAsk } from '../collectors/t3.js';
 import { readTrackerFileKey, trackerDisconnected } from '../collectors/tracker-credentials.js';
 import { trackerTriageContent } from '../collectors/tracker-triage.js';
 import {
-  collectLinearTrackers, collectPlaneTrackers, getTodayPkt, linkedTrackerKeyInUse,
+  collectLinearTrackers, collectPlaneTrackers, getTodayPkt, linkedTrackerKeyInUse, trackerAccountNow,
   type LinkedTrackerAccess, type TrackerReadResult,
 } from '../collectors/trackers.js';
 import { classifyWorkspace } from '../config.js';
@@ -53,8 +53,9 @@ interface Clock {
   lastSeen: number;
   account: string | null;
 }
-/** An account whose service wants to be left alone until then, and what the read that heard so came to. */
+/** An account whose service wants to be left alone until then, since when, and what the read that heard so came to. */
 interface Pause extends Pick<ReadOutcome, 'read' | 'words'> {
+  since: number;
   until: number;
   account: string | null;
 }
@@ -116,8 +117,11 @@ interface Found {
   /** Null when its key or sign-in could not be opened, or `failed` says that it could not be asked. */
   linked: LinkedFeedResult | null;
   failed?: boolean;
-  /** `linkedKey` when the read used the linked account's key, not the one in the settings file. */
-  tracker?: { res: TrackerReadResult; refused: boolean; linkedKey: boolean; changes: readonly ItemChange[] };
+  /**
+   * `linkedKey` when the read used the linked account's key, not the one in the settings file.
+   * `account` is the one it asked, also when its answer names none.
+   */
+  tracker?: { res: TrackerReadResult; refused: boolean; linkedKey: boolean; account: string | null; changes: readonly ItemChange[] };
 }
 
 export interface FiledAccount extends ReadOutcome {
@@ -175,7 +179,7 @@ export class AccountReads {
     if (this.closing) return;
     await Promise.all(this.ids().map((id) => {
       const visit = this.visits.get(id);
-      if (!visit) return timed && isAhead(this.paced.get(id) ?? 0) ? undefined : this.begin(id, { notify });
+      if (!visit) return timed && this.isPaced(id) ? undefined : this.begin(id, { notify });
       visit.notify ||= notify;
       return visit.filed;
     }));
@@ -346,17 +350,26 @@ export class AccountReads {
     return visit.filed;
   }
 
+  /** Whether the timer leaves an account alone, as its last read took many requests. A new day needs its items at once. */
+  private isPaced(id: string): boolean {
+    return isAhead(this.paced.get(id) ?? 0) && isTracker(id) && this.heardOn.get(id) === getTodayPkt();
+  }
+
   /** The pause the service of this account asked for, while it lasts. Another account has not been asked to wait. */
   private pauseOf(id: string): Pause | undefined {
     const pause = this.clocks[id]?.pause;
-    return pause && isAhead(pause.until) && pause.account === clockAccount(this.deps.provider()?.generation(id)) ? pause : undefined;
+    if (!pause || !isAhead(pause.until)) return undefined;
+    const { config, provider } = this.deps;
+    // The generation of a tracker says nothing about a key in its settings file.
+    const account = isTracker(id) ? trackerAccountNow(config, id, provider()?.trackerAccess()[id]) : clockAccount(provider()?.generation(id));
+    return pause.account === account ? pause : undefined;
   }
 
   /** Takes the place of a read during a pause. What is stored stands, and is what is known today, also after a restart. */
-  private rest(id: string, { notify }: Visit, { read, words }: Pause): void {
+  private rest(id: string, { notify }: Visit, { read, words, since }: Pause): void {
     const { store } = this.deps;
-    // Nobody asked its service, so it does not say whether this computer has a network.
-    this.reached.delete(id);
+    // Its answer shows for as long as a fault has to last that this computer has a network. After that nobody knows.
+    this.reached.set(id, Date.now() - since < PERSISTENT_MS);
     const before = store.linkedAccountState(id);
     if (isTracker(id)) store.transaction(() => this.trackerItemsAre(id, 'kept', getTodayPkt(), new Date().toISOString()));
     const changed = store.linkedAccountState(id) !== before;
@@ -414,6 +427,7 @@ export class AccountReads {
       // Taken as a key from the settings file, which has its own alert.
     }
     const collect = id === 'linear' ? collectLinearTrackers : collectPlaneTrackers;
+    const account = trackerAccountNow(this.deps.config, id, access);
     const read = timedRead(TRACKER_LIMIT_MS[id], (stop) => collect(this.deps.config, access, stop), signal);
     visit.running = read.ended;
     let res: TrackerReadResult;
@@ -434,7 +448,7 @@ export class AccountReads {
         // The alert waits for the next read.
       }
     }
-    this.file(id, visit, { generation, linked, failed, tracker: { res, refused, linkedKey, changes: visit.changes } });
+    this.file(id, visit, { generation, linked, failed, tracker: { res, refused, linkedKey, account, changes: visit.changes } });
   }
 
   /** Stores what one account sent, all of it or nothing, and says so. */
@@ -511,8 +525,10 @@ export class AccountReads {
     if (linked && !tracker) this.fileLinkedItems(id, linked, clocks[id], generation, nowIso);
     this.fileAlerts(id, rows, alerts, linked ? waiting : null);
     // Last, as the clocks above still measure from the pause before this read.
-    if (waitMs) clocks[id].pause = { until: Date.now() + waitMs, account: clockAccount(generation), ...outcome };
-    else delete clocks[id].pause;
+    if (waitMs) {
+      const since = Date.now();
+      clocks[id].pause = { since, until: since + waitMs, account: tracker?.account ?? clockAccount(generation), ...outcome };
+    } else delete clocks[id].pause;
     if (Object.keys(clocks[id]).length === 0) delete clocks[id];
     const text = JSON.stringify(clocks);
     if (text !== JSON.stringify(this.clocks)) store.setMeta(CLOCKS_KEY, text);

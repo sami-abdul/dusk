@@ -243,19 +243,23 @@ function stoppable(send: typeof fetch, outer?: AbortSignal): typeof fetch {
     send(input, { ...init, signal: init?.signal ? AbortSignal.any([outer, init.signal]) : outer })) as typeof fetch;
 }
 
-/** The longest pause that is waited out in the middle of a read. */
+/**
+ * The longest pause that is waited out in the middle of a read, and the shortest: a limit that counts
+ * the last minute frees one request after another, and may say to come back in a second for each.
+ */
 const LONGEST_WAIT_MS = 90_000;
+const SHORTEST_WAIT_MS = 5_000;
 
 /**
  * The requests of one read, until the tracker asks to be left alone. Then nothing more goes out, and
- * every other request gets the same refusal. `waits`: how many such pauses are waited out instead, once
- * the tracker has answered.
+ * every other request gets the same refusal. Until `patientUntil`, and once the tracker has answered,
+ * such a pause is waited out instead.
  */
 class TrackerRequests {
   sent = 0;
   pause: { status: number; waitMs: number } | null = null;
 
-  constructor(private readonly send: typeof fetch, private readonly signal?: AbortSignal, private waits = 0) {}
+  constructor(private readonly send: typeof fetch, private readonly signal?: AbortSignal, private readonly patientUntil = 0) {}
 
   async ask(url: string, init: RequestInit): Promise<Response> {
     while (!this.pause) {
@@ -264,7 +268,9 @@ class TrackerRequests {
       const { status } = res;
       const waitMs = status === 429 || status >= 500 ? askedWaitMs(res.headers, Date.now()) ?? (status === 429 ? USUAL_WAIT_MS : 0) : 0;
       if (!waitMs) return res;
-      if (status === 429 && this.sent > 1 && waitMs <= LONGEST_WAIT_MS && this.waits-- > 0) await sleep(waitMs, undefined, { signal: this.signal });
+      const waited = Math.max(waitMs, SHORTEST_WAIT_MS);
+      const patient = status === 429 && this.sent > 1 && waited <= LONGEST_WAIT_MS && Date.now() + waited <= this.patientUntil;
+      if (patient) await sleep(waited, undefined, { signal: this.signal });
       else this.pause = { status, waitMs };
     }
     return new Response(null, { status: this.pause.status });
@@ -593,12 +599,26 @@ function planeAccount(
   return trackerAccountStamp(config, 'plane', access.fileKey, access.fileKey ? null : linked, [access.baseUrl, access.workspace]);
 }
 
-/** Plane takes 60 requests a minute for one key, which Workstreams uses too. The reads of the timer stay within a third of that. */
+/** Plane takes 60 requests a minute for one key, which Workstreams uses too. The reads of the timer aim at a third of that. */
 const PLANE_REQUEST_MS = 3_000;
 /** The timer reads twice a minute, so few requests need no rest. */
 const TIMER_MS = 30_000;
-/** A large workspace takes more requests than that, so its read waits for the next minute this often. */
-const PLANE_WAITS = 4;
+/** A longer rest would look as if nobody read the account any more. */
+const LONGEST_REST_MS = 10 * 60_000;
+/** A large workspace takes more requests than that, so its read goes on in the next minutes. The rest of its time is for the last of them. */
+const PLANE_PATIENCE_MS = 7 * 60_000;
+
+/** The account a read would use now, as `account` of what it brings. Null when its key cannot be read. */
+export function trackerAccountNow(config: RuntimeConfig, tracker: 'linear' | 'plane', linked?: LinkedTrackerAccess | null): string | null {
+  try {
+    const access = tracker === 'plane' ? resolvePlaneAccess(config, linked) : null;
+    if (access && !('error' in access)) return planeAccount(config, access, linked);
+    const fileKey = readTrackerFileKey(config, tracker);
+    return trackerAccountStamp(config, tracker, fileKey, fileKey ? null : linked);
+  } catch {
+    return null;
+  }
+}
 
 export async function collectPlaneTrackers(
   config: RuntimeConfig, linked?: LinkedTrackerAccess | null, signal?: AbortSignal
@@ -613,13 +633,14 @@ export async function collectPlaneTrackers(
   // Every request of this read is sent for the account it started with, or not at all.
   const guard = trackerAccessGuard(config, 'plane', { fromFile: Boolean(access.fileKey), key: access.fileKey, generation: access.fileKey ? undefined : linked?.generation });
   const account = planeAccount(config, access, linked);
-  const plane = new TrackerRequests(stoppable(guard.fetch, signal), signal, PLANE_WAITS);
   const startedAt = Date.now();
+  const plane = new TrackerRequests(stoppable(guard.fetch, signal), signal, startedAt + PLANE_PATIENCE_MS);
   try {
     const result = await readPlane(config, access, plane);
     guard.check();
     const share = plane.sent * PLANE_REQUEST_MS;
-    return { ...plane.told('Plane', result), account, restMs: share > TIMER_MS ? Math.max(0, share - (Date.now() - startedAt)) : 0 };
+    const restMs = share > TIMER_MS ? Math.min(LONGEST_REST_MS, Math.max(0, share - (Date.now() - startedAt))) : 0;
+    return { ...plane.told('Plane', result), account, restMs };
   } catch (err) {
     if (err instanceof TrackerAccessChangedError) return { items: [], error: err.message };
     throw err;

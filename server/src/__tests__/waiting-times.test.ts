@@ -6,8 +6,17 @@ import { make, SERVICE_IDS, type FakeReply, type FakeRequest, type ServiceId } f
 
 /** Services that ask to be left alone for a while, and how often they are asked otherwise. Every one of them is made up. */
 
+/** While `quick`, a wait in the middle of a read passes at once, on the clock that the test moves. */
+const naps = vi.hoisted(() => ({ quick: false }));
+vi.mock('node:timers/promises', async (original) => {
+  const real = await original<typeof import('node:timers/promises')>();
+  const nap = async (ms: number) => { vi.setSystemTime(Date.now() + ms); };
+  return { ...real, setTimeout: (...args: Parameters<typeof real.setTimeout>) => (naps.quick ? nap(args[0] ?? 0) : real.setTimeout(...args)) };
+});
+
 let bench: AccountsBench;
 afterEach(async () => {
+  naps.quick = false;
   await bench?.close();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -140,6 +149,33 @@ describe('a service whose limit is used up', () => {
     expect(await bench.until(() => bench.openCards().some((title) => title.includes('Pull request 1')))).toBe(true);
   });
 
+  it('says nothing about another key that the person puts into the settings file', async () => {
+    const linearEnvFile = path.join(fs.mkdtempSync(path.join(process.env.HOME!, 'settings-')), 'linear.env');
+    fs.writeFileSync(linearEnvFile, 'LINEAR_API_KEY=key-linear\n');
+    await start({ configOverride: { linearEnvFile } });
+    await bench.tick();
+    limit('linear', 40);
+    await later(1);
+    expect(await isAsked('linear', () => later(1))).toBe(false);
+    fs.writeFileSync(linearEnvFile, 'LINEAR_API_KEY=key-of-lee\n');
+    expect(await isAsked('linear', () => later(1))).toBe(true);
+  });
+
+  it('does not make another tool the one at fault when this computer loses its network', async () => {
+    await start();
+    for (const id of ['github', 'linear'] as const) await bench.connect(id);
+    await bench.tick();
+    limit('github', 40);
+    await later(1);
+    bench.services.services.linear.instead = () => { throw new TypeError('fetch failed'); };
+    for (let round = 0; round < 6; round++) await later(5);
+    expect(alerts()).toEqual([]);
+    // GitHub answers again and Linear still does not, so now it is Linear.
+    asBefore('github');
+    for (const minutes of [10, 8, 8]) await later(minutes);
+    expect(alerts()).toEqual(['Nothing new from Linear for a while']);
+  });
+
   it('is not asked because of a change to an item either, which shows at once', async () => {
     await start();
     bench.services.linear.mine.push(make.linearIssue(1), make.linearIssue(2));
@@ -208,6 +244,25 @@ describe('Plane, which takes sixty requests a minute', () => {
     expect(await isAsked('plane', () => bench.sync.syncNow(true))).toBe(true);
   });
 
+  it('is read again after ten minutes, however many requests that takes', async () => {
+    await start();
+    bench.services.plane.projects = projects(250);
+    await bench.connect('plane');
+    await bench.tick();
+    expect(await isAsked('plane', () => later(9))).toBe(false);
+    expect(await isAsked('plane', () => later(1.5))).toBe(true);
+  });
+
+  it('is read at once on a new day, so what is due then is on its card', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 23, 23, 58) });
+    bench = await accountsBench();
+    bench.services.plane.projects = projects(40);
+    await bench.connect('plane');
+    await bench.tick();
+    expect(await isAsked('plane', () => later(1))).toBe(false);
+    expect(await isAsked('plane', () => later(1.5))).toBe(true);
+  });
+
   it('is read twice a minute while that takes few requests', async () => {
     await start();
     bench.services.plane.projects = projects(3);
@@ -229,6 +284,26 @@ describe('Plane, which takes sixty requests a minute', () => {
     expect(await bench.until(() => bench.store.listTrackerItems().length > 0, 10_000)).toBe(true);
     expect((await lines()).plane).toBe('4 open issues are assigned to you, 4 are due');
   }, 15_000);
+
+  it('comes whole also when its limit counts the last minute, so a request has to wait for an earlier one', async () => {
+    await start();
+    naps.quick = true;
+    bench.services.plane.projects = projects(110);
+    const taken: number[] = [];
+    let sent = 0;
+    bench.services.services.plane.instead = () => {
+      const now = Date.now();
+      // Every seventh request is a slow one.
+      vi.setSystemTime(now + (++sent % 7 === 0 ? 3000 : 100));
+      while (taken[0] <= now - 60_000) taken.shift();
+      if (taken.length >= 60) return { status: 429, headers: { 'retry-after': String(Math.floor((taken[0] + 60_000 - now) / 1000)) } };
+      taken.push(now);
+      return undefined;
+    };
+    await bench.connect('plane');
+    await bench.tick();
+    expect((await lines()).plane).toBe('110 open issues are assigned to you, 110 are due');
+  });
 });
 
 describe('GitHub asked through its own program', () => {
