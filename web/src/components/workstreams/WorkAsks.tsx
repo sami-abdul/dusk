@@ -3,6 +3,7 @@ import { MessageCircleQuestion } from 'lucide-react';
 import { useOutboxBadges, type CardOutboxBadge } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { CardDetail, type CardDetailProps } from '@/components/inbox/CardDetail';
+import { newerInThread } from '@/components/inbox/NewerInThread';
 import { OutboxMark } from '@/components/inbox/OutboxMark';
 import { openCardFor, type ListPlace } from '@/components/inbox/queue-place';
 import { findReplacementCard, handleInboxQueueNavigationKey, linkedCard } from '@/components/InboxView';
@@ -22,7 +23,7 @@ const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayout
 /** What a card needs from the app around the page. */
 export type AsksFromApp = Pick<
   CardDetailProps,
-  'snapshot' | 'onSnapshot' | 'onOpenHealth' | 'onBusyChange' | 'keysEnabled' | 'providerCatalog' | 'onRefreshCatalog' | 'connectorNudges' | 'onOpenComms' | 'onOpenConnectors'
+  'snapshot' | 'onSnapshot' | 'onOpenHealth' | 'onBusyChange' | 'keysEnabled' | 'providerCatalog' | 'onRefreshCatalog' | 'connectorNudges' | 'onOpenComms' | 'onOpenConnectors' | 'onOpenCard'
 > & {
   /** The card that Undo has just brought back. It opens here. */
   wanted?: string | null;
@@ -90,7 +91,7 @@ function AskLine({ card, open, index, register, name, outbox, nowMs, onOpen }: {
  *
  * The page around it has keys of its own. While the person is in the card, its keys are the ones of Needs you.
  */
-export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted = null, onWanted, keysEnabled, ...app }: WorkAsksProps) {
+export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted = null, onWanted, keysEnabled, onOpenCard, ...app }: WorkAsksProps) {
   const { snapshot } = app;
   const asks = useMemo(() => asksInOrder(cards, nowMs), [cards, nowMs]);
   const outbox = useOutboxBadges();
@@ -138,9 +139,11 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
   useIsoLayoutEffect(() => () => {
     if (!cardKeysClaimed()) return;
     claimCardKeys(false);
-    // Once the field is gone, because a focus on something else would let the rest of a sentence through as keys
+    // Once the field is gone, because a focus on something else would let the rest of a sentence through as keys.
+    // Leave the focus where it is when another view or control already took it.
     queueMicrotask(() => {
-      if (!isShortcutSuppressedAfterInvoluntaryBlur()) leave.current?.();
+      const at = document.activeElement;
+      if ((!at || at === document.body || at.isConnected === false) && !isShortcutSuppressedAfterInvoluntaryBlur()) leave.current?.();
     });
   }, []);
 
@@ -150,6 +153,10 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
     if ((!at || at === document.body) && cardKeysClaimed() && !isShortcutSuppressedAfterInvoluntaryBlur()) region.current?.focus({ preventScroll: true });
   }, []);
   const pick = useCallback((id: string) => setPicked(id), []);
+  const openCard = useCallback((id: string) => {
+    if (asks.some((card) => card.id === id)) pick(id);
+    else onOpenCard?.(id);
+  }, [asks, pick, onOpenCard]);
   /** The line in the list was pressed, so the list stays where it is. */
   const pressed = useRef(false);
   const openId = open?.id;
@@ -188,6 +195,7 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
 
   const hoverBox = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(hoverBox, { axis: 'y' });
+  const newer = open ? newerInThread(snapshot.cards, open) : null;
   if (!open) return null;
   return (
     <div ref={root} data-work-asks={asks.length} className="work-asks flex min-h-0 flex-1 flex-col">
@@ -228,7 +236,7 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
           threadFilterActive={false}
           onToggleThreadFilter={() => {}}
           keysEnabled={keysEnabled && here}
-          onOpenCard={pick}
+          onOpenCard={newer && !isHere(newer.id) && !onOpenCard ? undefined : openCard}
         />
       </div>
     </div>

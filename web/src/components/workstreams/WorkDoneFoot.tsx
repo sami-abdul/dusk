@@ -111,8 +111,12 @@ export function WorkDoneFoot({ piece, groupId, onGood, onLeave, snapshot, onSnap
     return () => {
       const here = Boolean(node?.contains(document.activeElement));
       notifyEditableContainerUnmounting(node);
-      // Once the field is gone, because a focus on something else would let the rest of a sentence through as keys
-      if (here) queueMicrotask(() => { if (!isShortcutSuppressedAfterInvoluntaryBlur()) leave.current?.(); });
+      if (!here) return;
+      // Once the field is gone, because a focus on something else would let the rest of a sentence through as keys, and only where nothing else took it
+      queueMicrotask(() => {
+        const at = document.activeElement;
+        if ((!at || at === document.body || !at.isConnected) && !isShortcutSuppressedAfterInvoluntaryBlur()) leave.current?.();
+      });
     };
   }, []);
 

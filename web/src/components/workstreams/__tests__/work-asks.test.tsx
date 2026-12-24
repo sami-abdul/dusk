@@ -18,7 +18,7 @@ const asks = (cards: readonly InboxCard[], more: Partial<WorkAsksProps> = {}) =>
   const props = { ...fromApp(cards), of: 'shop', cards: cards.filter(({ status }) => status === 'open'), nowMs: NOW, ...more };
   return () => WorkAsks(props);
 };
-const card = () => find(view.now(), (_, type) => type === CardDetail) as { card: InboxCard; count: string | null; keysEnabled: boolean; workspaceLabel: string | null } | null;
+const card = () => find(view.now(), (_, type) => type === CardDetail) as { card: InboxCard; count: string | null; keysEnabled: boolean; workspaceLabel: string | null; onOpenCard?: (id: string) => void } | null;
 const lines = () => {
   const found: { card: InboxCard; open: boolean; name: string | null; outbox: { status: string } | null; onOpen: (id: string) => void }[] = [];
   find(view.now(), (props) => {
@@ -150,6 +150,16 @@ describe('whose keys they are', () => {
     expect([cardKeysClaimed(), card()?.keysEnabled, card()?.card.id]).toEqual([false, false, 'two']);
   });
 
+  it('opens a newer question of the same thread in Needs you when the panel does not list it', async () => {
+    const onOpenCard = vi.fn();
+    const newer = question('newer', 'Newer question', { threadId: one.threadId, askCreatedAt: ago(0.1) });
+    view = await mount(() => WorkAsks({ ...fromApp([one, two, newer]), of: 'shop', cards: [one, two], nowMs: NOW, onOpenCard }));
+    await press(card()!, 'onOpenCard', 'two');
+    expect([card()?.card.id, onOpenCard.mock.calls]).toEqual(['two', []]);
+    await press(card()!, 'onOpenCard', 'newer');
+    expect(onOpenCard.mock.calls).toEqual([['newer']]);
+  });
+
   it('go back to the row once the last one is dealt with while the person was in it, and stay where they are for anybody else', async () => {
     const onLeave = vi.fn();
     view = await mount(asks([one], { onLeave }));
@@ -160,6 +170,13 @@ describe('whose keys they are', () => {
     place();
     await at(true);
     await view.again(() => null, 'elsewhere');
+    expect([onLeave.mock.calls.length, cardKeysClaimed()]).toEqual([1, false]);
+    // Another view already took the focus: leave it there
+    await view.again(asks([one], { onLeave }), 'other');
+    place();
+    await at(true);
+    (document as unknown as { activeElement: unknown }).activeElement = { isConnected: true };
+    await view.again(() => null, 'other-view');
     expect([onLeave.mock.calls.length, cardKeysClaimed()]).toEqual([1, false]);
   });
 });
