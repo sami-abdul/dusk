@@ -1080,6 +1080,8 @@
   .onb-scenic-content:has([data-onb-tidying]) { scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 0.65) transparent; }
   .onb-float[data-onb-tidying] { flex: none; max-height: none; }
   .onb-float[data-onb-tidying] > .onb-float-body { overflow: visible; -webkit-mask-image: none; mask-image: none; }
+  /* Room for the ring around its button, once that is brought into view */
+  .onb-float[data-onb-tidying] > .onb-float-foot { scroll-margin-bottom: 12px; }
 }
 
 /* The connect screen: the list of T3 machines, one row each, and the two ways on */
