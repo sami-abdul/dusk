@@ -540,8 +540,8 @@ export class AccountReads {
     if (waitMs) {
       const since = Date.now();
       clocks[id].pause = { since, until: since + waitMs, account: tracker?.account ?? clockAccount(generation), ...outcome };
-    // A request that got no answer, as after a press, says nothing about the wait that was asked for.
-    } else if (this.reached.get(id) !== false) delete clocks[id].pause;
+    // A press that met another fault, or got no answer, says nothing about the wait that was asked for.
+    } else if (outcome.read || waiting.has(id) || !this.pauseOf(id)) delete clocks[id].pause;
     if (Object.keys(clocks[id]).length === 0) delete clocks[id];
     const text = JSON.stringify(clocks);
     if (text !== JSON.stringify(this.clocks)) store.setMeta(CLOCKS_KEY, text);
@@ -704,6 +704,8 @@ export class AccountReads {
   /** Moves on since when an account cannot be read, and says whether that is for long by now. */
   private failsForLong(id: string, clocks: Clocks[string], error: string, generation: number | undefined, nowIso: string): boolean {
     this.reached.set(id, !NO_ANSWER.test(error));
+    // What a press meets during a wait says nothing about the time until the next read.
+    if (!isLimit(error) && this.pauseOf(id)) return false;
     // When not one of several accounts gets an answer, this computer has no network, and no account is at fault.
     const offline = this.reached.size > 1 && ![...this.reached.values()].includes(true);
     const nowMs = Date.parse(nowIso);

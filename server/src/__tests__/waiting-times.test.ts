@@ -135,11 +135,16 @@ describe('a service whose limit is used up', () => {
     // The check of the key meets the same limit, which says nothing about the key.
     const { probe } = (await bench.app.inject({ method: 'POST', url: '/api/connectors/github/probe' })).json();
     expect([probe.status, probe.needsReconnect, alerts()]).toEqual(['error', false, []]);
-    // Nor does a request without an answer say that the wait is over.
-    bench.services.services.github.instead = () => { throw new TypeError('fetch failed'); };
-    await bench.sync.checkAgain('linked:github');
-    expect(await isAsked('github', () => later(1))).toBe(false);
+    // Nor does a request that fails in another way say that the wait is over, or that GitHub fails for long.
+    const noAnswer = () => { throw new TypeError('fetch failed'); };
+    for (const fails of [() => ({ status: 502 }), noAnswer]) {
+      bench.services.services.github.instead = fails;
+      await bench.sync.checkAgain('linked:github');
+      expect(await isAsked('github', () => later(1))).toBe(false);
+    }
     expect((await lines()).github).toContain('asks to be read less often for a while');
+    expect(await isAsked('github', () => later(40))).toBe(true);
+    expect(alerts()).toEqual([]);
     asBefore('github');
     await bench.app.inject({ method: 'POST', url: '/api/connectors/github/probe' });
     expect(await bench.until(() => bench.health('linked:github')?.state === 'ok')).toBe(true);
