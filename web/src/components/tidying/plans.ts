@@ -23,16 +23,22 @@ export type PlanOffer =
   | { kind: 'plans'; plans: TidyingPlans }
   /** T3 answered, and has no plan that can run tidying. `leftOut` are those it has, with the reason. */
   | { kind: 'none'; leftOut: LeftOutPlan[] }
-  /** The plans could not be read. `why` is the server's own word on it, when it gave one. */
-  | { kind: 'unread'; why: string | null };
+  /** The plans could not be read. `why` is the server's own word on it, when it gave one. `leftOut` are those known all the same. */
+  | { kind: 'unread'; why: string | null; leftOut: LeftOutPlan[] };
 
 /** What the plans last read offer, null when none were read. `stale` says that the newest read failed. */
 export function planOffer(plans: TidyingPlans | null, stale = false): PlanOffer {
   // A read that failed takes no card away.
   if (plans?.candidates.length) return { kind: 'plans', plans: stale ? { ...plans, notes: [LIST_NOT_READ_AGAIN] } : plans };
+  const leftOut = plans?.leftOut ?? [];
   // That an earlier read found none says nothing once a later one failed.
-  if (!plans || stale) return { kind: 'unread', why: null };
-  return plans.notes.length ? { kind: 'unread', why: plans.notes.join(' ') } : { kind: 'none', leftOut: plans.leftOut ?? [] };
+  if (!plans || stale) return { kind: 'unread', why: null, leftOut };
+  return plans.notes.length ? { kind: 'unread', why: plans.notes.join(' '), leftOut } : { kind: 'none', leftOut };
+}
+
+/** The row that says why this plan cannot tidy, when it has one. */
+export function leftOutRow(offer: PlanOffer, id: string | undefined): LeftOutPlan | undefined {
+  return (offer.kind === 'plans' ? offer.plans : offer).leftOut?.find((plan) => plan.providerInstanceId === id);
 }
 
 /**

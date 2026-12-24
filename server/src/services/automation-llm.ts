@@ -10,6 +10,7 @@ import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { commandPath } from '../adapters/files.js';
 import type { AutomationSettingsState, RuntimeConfig } from '../types.js';
 import { isExecutableFile, t3ProfileProblem } from '../config.js';
+import { MAINTENANCE_DRIVERS } from './maintenance-plans.js';
 import { OTHER_AGENT, resolveProviderHomePath } from './provider-catalog.js';
 
 export const EFFORT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
@@ -164,6 +165,10 @@ function codexSettings(file: string): string {
 function codexSetup(homePath: string): string[] | PlanProblem {
   try {
     if (CODEX_SYSTEM_SETTINGS.some(([file, words]) => words.test(codexSettings(file)))) return { reason: managedTools('Codex'), advice: null };
+  } catch {
+    return { reason: 'The Codex settings of this whole computer could not be read.', advice: 'Ask whoever manages it.' };
+  }
+  try {
     return codexRouting(codexSettings(path.join(homePath, 'config.toml'))) ??
       { reason: 'Its Codex uses a model provider or address that tidying cannot use.', advice: null };
   } catch {
@@ -188,11 +193,13 @@ function planStart(config: Parameters<typeof resolveProviderHomePath>[0], provid
   const home = resolveProviderHomePath(config, providerInstanceId);
   if ('reason' in home) return home;
   const { driver, homePath, namedHome, binaryPath: program, variables } = home;
-  // T3 manages the program of any other agent itself.
-  if (!program) return OTHER_AGENT;
+  // No options here take the tools away from any other agent.
+  if (!program || !MAINTENANCE_DRIVERS.has(driver)) return OTHER_AGENT;
   const { HOME, USER, LANG, TMPDIR } = process.env;
-  const env: NodeJS.ProcessEnv = { HOME, USER, LANG, TMPDIR, ...variables, PATH: commandPath({ ...process.env, ...variables }) };
-  const places = path.isAbsolute(program) ? [program] : env.PATH!.split(path.delimiter).map((folder) => path.join(folder, program));
+  // A plan may have a home folder of its own. Programs are installed in the one of the person all the same.
+  const PATH = commandPath({ ...process.env, PATH: variables.PATH ?? process.env.PATH });
+  const env: NodeJS.ProcessEnv = { HOME, USER, LANG, TMPDIR, ...variables, PATH };
+  const places = path.isAbsolute(program) ? [program] : PATH.split(path.delimiter).map((folder) => path.join(folder, program));
   if (!places.some(isExecutableFile)) {
     // Only the name of the program: a path may hold the name of a person.
     return {

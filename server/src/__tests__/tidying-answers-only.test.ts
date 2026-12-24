@@ -187,6 +187,13 @@ describe('A tidying run can only answer', () => {
     expect(fs.existsSync(at('started.json'))).toBe(false);
   });
 
+  it('tells settings of the whole computer that cannot be read from those of the plan', () => {
+    profile('codex');
+    fs.mkdirSync(at('etc/codex/requirements.toml'), { recursive: true });
+    expect(tidyingProblem({ t3DataDir: dir }, 'slot')).toEqual({
+      reason: 'The Codex settings of this whole computer could not be read.', advice: 'Ask whoever manages it.' });
+  });
+
   it('lets a company\'s settings be when a run\'s own options beat them, or when they only allow things', async () => {
     profile('codex');
     fs.mkdirSync(at('etc/codex'), { recursive: true });

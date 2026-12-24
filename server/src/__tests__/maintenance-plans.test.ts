@@ -678,6 +678,22 @@ describe('the plan picked for tidying, on Health', () => {
     expect(now()).toBeNull();
   });
 
+  it('is looked at again after a minute, since what keeps another plan from starting is on the disk', () => {
+    let at = TEN;
+    let problem: typeof cannot | null = null;
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], problem: () => problem, now: () => at,
+    });
+    const t3 = [full, codex()];
+    const now = () => planner.fault({ settings: picked, changes: 0 }, []);
+    expect(now()).toMatchObject({ covered: true });
+    problem = cannot;
+    at += 59_000;
+    expect(now()).toMatchObject({ covered: true });
+    at += 1000;
+    expect(now()).toMatchObject({ covered: false });
+  });
+
   it('ends by itself once the limit has reset, before T3 says so', () => {
     let at = TEN;
     const t3 = saidOf('claudeAgent', { seven_day: 100 }, 'claude-main');

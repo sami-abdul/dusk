@@ -445,6 +445,8 @@ describe('the plan for tidying', () => {
     const unread = await mountTidying({ ...flow, scan: { status: 'error', result: null, error: 'down' } });
     expect(unread.screen.markup()).toContain('You picked another plan in another window. Continue keeps it.');
     expect(foot(unread.screen)).toBe('keep');
+    const stuck = await mountTidying({ ...flow, scan: plans({ leftOut: [{ ...chat, providerInstanceId: 'new-plan' }] }) });
+    expect(stuck.screen.markup()).toContain('You picked ChatGPT in another window. It cannot tidy. The reason is below.');
     const loading = await mountTidying({ ...flow, scan: { ...idleScan, status: 'loading' } });
     expect(byAttr(loading.screen.view(), 'data-onb-picked-elsewhere').children).toBe('You picked another plan in another window.');
   });
@@ -467,11 +469,30 @@ describe('the plan for tidying', () => {
     expect(hasAttr((await mountTidying()).screen.view(), 'data-onb-list-note')).toBe(false);
   });
 
+  it('does not say that the plan agreed to before stays where a row says why it cannot tidy', async () => {
+    const plan = { providerInstanceId: 'chat', model: 'small', effort: null };
+    const prefs = { ...defaultOnboardingPreferences(), maintenanceModel: plan, maintenanceConsent: { plan, profile: 'env-A' } };
+    const notes = ['T3 did not answer, so this list may be out of date. Press Check again in a moment.'];
+    // With no card there is nothing to press but to go on. With one, the person picks it.
+    for (const [candidates, now] of [[[], 'later'], [scanResult().maintenance.candidates, 'off']] as const) {
+      const { screen } = await mountTidying({ prefs, pick: plan, scan: plans({ candidates: [...candidates], leftOut: [chat], notes }) });
+      expect(foot(screen)).toBe(now);
+      expect(screen.markup()).toContain('T3 keeps this sign-in to itself.');
+      expect(screen.markup()).not.toContain('stays');
+    }
+  });
+
   it('says that tidying stays on the plan it uses now, where it has one, rather than that it will ask', async () => {
     const { screen } = await mountTidying({ scan: plans({ candidates: [], inUse: codexPick, notes: ['T3 did not send its list of plans.'] }) });
     expect(foot(screen)).toBe('later');
     expect(screen.markup()).toContain('You can go on. Tidying stays on the plan it uses now.');
     expect(screen.markup()).not.toContain('asks you in Needs You');
+    // Not where a row says that this very plan cannot tidy, whether T3 answered or not.
+    for (const notes of [[], ['T3 did not send its list of plans.']]) {
+      const stuck = await mountTidying({ scan: plans({ candidates: [], leftOut: [chat], inUse: { ...codexPick, providerInstanceId: 'chat' }, notes }) });
+      expect(foot(stuck.screen)).toBe('later');
+      expect(stuck.screen.markup()).toMatch(/ChatGPT.*You can go on\. \S+ shows a card in Needs You until one of your plans can tidy\./s);
+    }
   });
 
   it('shows no key cap on a touch screen or while the button is off', async () => {
