@@ -101,7 +101,7 @@ export interface WorkstreamsPageProps {
   onOpenPlan?: () => void;
   onWorkspaceFilter?: (filter: string) => void;
   /** Puts the filter back on a group that was hidden and shows again. */
-  onFilterAgain?: (group: string) => void;
+  onFilterAgain: (group: string) => void;
   /** On a phone an open workstream covers the app's own bars. */
   onCover?: (covered: boolean) => void;
 }
@@ -444,7 +444,7 @@ export function WorkstreamsPage({
       ...going,
       undone: () => {
         going.undone?.();
-        if (only) onFilterAgain?.(workspaceFilter);
+        if (only) onFilterAgain(workspaceFilter);
       },
     });
     if (only) onWorkspaceFilter?.('all');

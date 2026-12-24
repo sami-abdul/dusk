@@ -33,7 +33,6 @@ import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
-import { recallList, rememberList } from '@/components/inbox/queue-place';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
 import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
@@ -49,7 +48,7 @@ import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hove
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useChosenInSight } from '@/hooks/useChosenInSight';
 import { useElementHeight } from '@/hooks/useElementHeight';
-import { useFilterAgain } from '@/hooks/useFilterAgain';
+import { useGroupFilter } from '@/hooks/useGroupFilter';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
@@ -88,7 +87,7 @@ import {
 } from '@/lib/badges';
 import { HealthStrip } from '@/components/health/HealthStrip';
 import { allGroupsLabel, areAllContextsHidden } from '@/lib/contexts-api';
-import { resolveFilter, shownGroups } from '@/lib/groups';
+import { shownGroups } from '@/lib/groups';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
 import { follow, openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
@@ -313,21 +312,13 @@ export function App() {
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
   // The T3 profile the catalog was read under, so Settings can tell when its plans are out of date.
   const [providerCatalogProfile, setProviderCatalogProfile] = useState<string | null>(null);
-  // One of the groups of Workstreams, or all of them. A link opens its card in whichever it is. A reload comes back to the last one.
-  const [selectedWorkspace, setWorkspaceFilter] = useState(() =>
-    new URLSearchParams(window.location.search).has('card') ? 'all' : (recallList().workspace ?? 'all')
-  );
-  useEffect(() => rememberList({ workspace: selectedWorkspace }), [selectedWorkspace]);
-  const filterAgain = useFilterAgain(setSnapshot, setWorkspaceFilter);
-  // Derive the effective filter before children render so they never see a transient empty queue.
-  const workspaceFilter = resolveFilter(selectedWorkspace, snapshot);
+  const [workspaceFilter, setWorkspaceFilter, filterAgain] = useGroupFilter(snapshot);
   const previousSnapshot = useRef<DashboardSnapshot | null>(null);
   useLayoutEffect(() => {
     if (snapshot && previousSnapshot.current) preserveRetiredWorkspaceDrafts(previousSnapshot.current, snapshot);
     if (snapshot) forgetEndedAnswers(snapshot);
     previousSnapshot.current = snapshot;
-    if (selectedWorkspace !== workspaceFilter) setWorkspaceFilter(workspaceFilter);
-  }, [snapshot, selectedWorkspace, workspaceFilter]);
+  }, [snapshot]);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('card');
@@ -811,7 +802,8 @@ export function App() {
     (cardId: string) => {
       if (snapshot) {
         const card = snapshot.cards.find((c) => c.id === cardId);
-        if (card && !inGroup(card, workspaceFilter)) setWorkspaceFilter('all');
+        // Also when it stays the same: what is opened by hand keeps the filter from going back to a group later
+        setWorkspaceFilter(!card || inGroup(card, workspaceFilter) ? workspaceFilter : 'all');
       }
       setView('inbox');
       setSelectedCardId(cardId);
@@ -855,7 +847,7 @@ export function App() {
         const person = findCommsPerson(snapshot.people ?? [], commsId)?.person;
         const item = snapshot.comms.find((c) => c.id === commsId);
         const listed = person ? conversationsIn(person, workspaceFilter).length > 0 : !item || inGroup(item, workspaceFilter);
-        if (!listed) setWorkspaceFilter('all');
+        setWorkspaceFilter(listed ? workspaceFilter : 'all');
       }
       setSelectedCommsId(commsId);
       setCommsJumpRequest({ commsId, tab, nonce: Date.now() });
@@ -874,7 +866,7 @@ export function App() {
     const groups = shownGroups(snapshot);
     return groups.length < 2 ? [] : [all, ...groups.map(({ contextId, label }) => ({ value: contextId, label }))];
   }, [snapshot]);
-  const groupRow = useChosenInSight(groupTabs.find(({ value }) => value === workspaceFilter)?.value);
+  const groupRow = useChosenInSight(groupTabs.find(({ value }) => value === workspaceFilter)?.value, groupTabs);
 
   const [clockMs, setClockMs] = useState(() => Date.now());
   useEffect(() => {

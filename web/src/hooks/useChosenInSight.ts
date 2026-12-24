@@ -1,24 +1,35 @@
-import { useEffect, useRef, useState, type RefCallback } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefCallback } from 'react';
 
 /**
- * Brings the chosen one of `GlassTabs` to the middle of a row that scrolls sideways, or nothing on a phone would say which
- * one that is. At once as the row opens, and again when another one is chosen, its name changes or the phone is turned.
- * The row stays where a finger left it when others come and go. `chosen` is undefined while the row does not have it.
+ * Keeps the chosen one of `GlassTabs` in the middle of a row that scrolls sideways, or nothing on a phone would say which
+ * one that is. It goes there when the row opens or another one is chosen, and again when something in the row changes or
+ * the phone is turned, unless a finger has moved the row since. `chosen` is undefined while the row does not have it.
  */
-export function useChosenInSight(chosen: string | undefined): RefCallback<HTMLElement> {
+export function useChosenInSight(chosen: string | undefined, options: readonly unknown[]): RefCallback<HTMLElement> {
   const [row, setRow] = useState<HTMLElement | null>(null);
-  const opened = useRef<HTMLElement | null>(null);
-  useEffect(() => {
+  /** Where this has put the row, and for which one. */
+  const put = useRef<{ row: HTMLElement; chosen: string; left: number } | null>(null);
+  const bring = useCallback(() => {
     const mark = row?.querySelector('[data-glass-highlight]');
     if (!row || !mark || chosen === undefined) return;
-    const sizes = new ResizeObserver(() => {
-      const [box, one] = [row.getBoundingClientRect(), mark.getBoundingClientRect()];
-      row.scrollBy({ left: one.left + one.width / 2 - box.left - box.width / 2, behavior: opened.current === row ? 'auto' : 'instant' });
-      opened.current = row;
-    });
-    sizes.observe(row);
-    sizes.observe(mark);
-    return () => sizes.disconnect();
+    const [box, one] = [row.getBoundingClientRect(), mark.getBoundingClientRect()];
+    // Out of the page for now, so it opens anew after that
+    if (!box.width) return void (put.current = null);
+    const before = put.current?.row === row ? put.current : null;
+    const end = row.scrollWidth - row.clientWidth;
+    if (before?.chosen === chosen && Math.abs(row.scrollLeft - Math.min(before.left, end)) > 1) return;
+    // A name that is wider than the phone is read from its start
+    const by = one.left - box.left - Math.max(0, (box.width - one.width) / 2);
+    const left = Math.min(Math.max(0, row.scrollLeft + by), end);
+    row.scrollTo({ left, behavior: before && before.chosen !== chosen ? 'auto' : 'instant' });
+    put.current = { row, chosen, left };
   }, [row, chosen]);
+  useLayoutEffect(bring, [bring, options]);
+  useEffect(() => {
+    if (!row) return;
+    const sizes = new ResizeObserver(bring);
+    for (const part of [row, ...row.children]) sizes.observe(part);
+    return () => sizes.disconnect();
+  }, [row, bring]);
   return setRow;
 }

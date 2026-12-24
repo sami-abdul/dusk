@@ -1409,6 +1409,18 @@ async function main() {
       await inSight('Spring fair', 'the group that was tapped is in sight');
       await browser.navigate(synthetic.baseUrl);
       await inSight('Spring fair', 'and after a reload');
+      // Another window gives the first one a longer name, so all the others move on
+      const rename = async (name) => {
+        const id = await js(`fetch('/api/workstreams').then((answer) => answer.json()).then(({ groups }) => groups.find((one) => one.name.startsWith('Northwind')).id)`);
+        equal(await js(`fetch(${q(`/api/workstreams/groups/${id}`)}, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: ${q(JSON.stringify({ name }))} }).then((answer) => answer.status)`), 200, 'a group gets another name');
+        await until(`document.querySelector(${q(ROW)}).innerText.includes(${q(name)})`, name);
+      };
+      await rename('Northwind website and four shops');
+      await inSight('Spring fair', 'and when a group before it gets a longer name');
+      const row = `document.querySelector(${q(ROW)}).parentElement`;
+      await js(`(${row}.scrollTo({ left: 0, behavior: 'instant' }), true)`);
+      await rename('Northwind website, four shops and a warehouse');
+      equal(await js(`${row}.scrollLeft`), 0, 'a row that the person has moved stays where it is');
       await cdp.clickText('All', ROW);
       await inSight('All', 'and so is All');
       await noOverflow('a phone with more groups than it is wide');

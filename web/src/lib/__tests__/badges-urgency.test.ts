@@ -352,7 +352,7 @@ describe('live workspace and queue rendering', () => {
   });
 
   it('loads Workstreams independently of the thread snapshot', () => {
-    const html = renderToStaticMarkup(createElement(WorkstreamsView, { workspaceFilter: 'all', nowMs: 0 }));
+    const html = renderToStaticMarkup(createElement(WorkstreamsView, { workspaceFilter: 'all', nowMs: 0, onFilterAgain: () => {} }));
     expect(html).toContain('data-loading-skeleton="view-workstreams"');
     expect(html).not.toMatch(/Settle|t3-thread:|Blocked on you|workers running/);
   });

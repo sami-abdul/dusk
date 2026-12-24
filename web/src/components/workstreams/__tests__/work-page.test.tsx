@@ -13,7 +13,7 @@ const text = (html: string) => html.replace(/<style.*?<\/style>/gs, '').replace(
 
 function page(of: WorkstreamsAnswer, more: Partial<ComponentProps<typeof WorkstreamsPage>> = {}) {
   const work = { answer: of, round: 1, failed: false, reading: false, checking: false, asking: false, again: nothing, checkNow: nothing, sort: nothing, change: vi.fn() };
-  return renderToStaticMarkup(<WorkstreamsPage work={work} commit={{ current: null }} workspaceFilter="all" nowMs={NOW} {...more} />);
+  return renderToStaticMarkup(<WorkstreamsPage work={work} commit={{ current: null }} workspaceFilter="all" nowMs={NOW} onFilterAgain={nothing} {...more} />);
 }
 const rowOf = (html: string, id: string) => text(html.slice(html.indexOf(`data-work-row="${id}"`)).split('</article>')[0]);
 const panelOf = (props: Partial<ComponentProps<typeof WorkPanel>> & Pick<ComponentProps<typeof WorkPanel>, 'row'>) =>
