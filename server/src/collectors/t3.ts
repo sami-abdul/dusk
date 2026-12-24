@@ -11,7 +11,8 @@ import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
 import { closingCard, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
-import { READER_BOUNDS, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
+import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
+import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
 import type {
   ActiveRunInfo,
   CardKind,
@@ -1867,8 +1868,10 @@ export function hashReplyText(text: string): string {
   return crypto.createHash('sha1').update(text.trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
 }
 
+const FENCED_CODE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
+
 function stripFencedCodeBlocks(text: string): string {
-  return text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '');
+  return text.replace(FENCED_CODE, '');
 }
 
 interface GrantSpecBlock {
@@ -2416,22 +2419,51 @@ export function parseClosingBlock(
   return { state, items, hadExplicitAskLine };
 }
 
-export function extractDraftBlocks(text: string): {
+const STATE_LINE = /^\s*(\*\*)?(?:NEEDS YOU|DONE|RUNNING|FAILED)\1\s*$/;
+const ASKS_LINE = /^\s*(?:\*\*)?Needs operator(?:\*\*)?:/i;
+
+/**
+ * A draft without the lines that close the agent's message: a `Needs operator:` line, a line that is only
+ * a state word with nothing or such a line below it, and all that follows. In a draft that runs to the end
+ * of the message the last state word closes it whatever follows, as `parseClosingBlock` reads it. Elsewhere
+ * the word can be the heading of a list the person is meant to send, so it stays.
+ */
+export function withoutClosingLines(draft: string, endsMessage = false): string {
+  // What stands in a code block is an example, so it counts as words.
+  const lines = draft.replace(FENCED_CODE, (code) => code.replace(/[^\n]/g, 'x')).split('\n');
+  let end = lines.length;
+  let asks = false;
+  for (let i = end - 1; i >= 0; i--) {
+    const asksHere = ASKS_LINE.test(lines[i]);
+    if (!asksHere && !(STATE_LINE.test(lines[i]) &&
+      (asks || (endsMessage && end === lines.length) || lines.slice(i + 1, end).every((l) => !l.trim())))) continue;
+    asks = asksHere;
+    end = i;
+  }
+  return draft.split('\n').slice(0, end).join('\n').trim();
+}
+
+/** A draft in an agent's message. `raw` still has the closing lines, as older versions stored it. */
+interface DraftBlock {
   contact: string;
   channel: string;
   body: string;
-}[] {
-  const results: { contact: string; channel: string; body: string }[] = [];
+  raw: string;
+}
+
+export function extractDraftBlocks(text: string): DraftBlock[] {
+  const results: DraftBlock[] = [];
   const regex =
     /\*\*Draft for ([^,\n*]+),\s*([^*\n]+)\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|(?:\*\*)?(?:NEEDS YOU|DONE)|\*\*Draft for)|$)/g;
   let m: RegExpExecArray | null;
   while ((m = regex.exec(text)) !== null) {
-    const body = m[3].trim();
+    const body = withoutClosingLines(m[3], m.index + m[0].length === text.length);
     if (body.length > 5) {
       results.push({
         contact: m[1].trim(),
         channel: m[2].trim(),
         body,
+        raw: m[3].trim(),
       });
     }
   }
@@ -2794,22 +2826,93 @@ function excerptOf(text: string): string {
   return chars.length <= EXCERPT_CHARS ? flat : `${chars.slice(0, EXCERPT_CHARS - 1).join('')}\u2026`;
 }
 
+interface CheckedDraft {
+  threadId: string;
+  /** Null for a draft stored before the inbox kept its source. */
+  sourceMessageId: string | null;
+  contact: string;
+  channel: string;
+  fullText: string | null;
+}
+
+/** Whether a message holds this draft word for word, as T3 has it or as the collector shortens it. */
+const holdsDraft = (text: string, draft: CheckedDraft) => [asCollectedText(text), text].some((t) =>
+  extractDraftBlocks(t).some((d) => sameContact(d.contact, draft.contact) && sameChannel(d.channel, draft.channel)
+    && [d.body, d.raw].includes(String(draft.fullText ?? '').trim())));
+
+/** The newest message of the thread that holds this draft, null when none does, or undefined when T3 cannot say. */
+async function findDraftSource(config: RuntimeConfig, draft: CheckedDraft): Promise<string | null | undefined> {
+  if (!isValidThreadId(draft.threadId)) return null;
+  const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{ id: string; text: string | null }>(
+    config,
+    `SELECT m.message_id AS id, json_extract(m.payload_json, '$.text') AS text FROM orchestration_v2_projection_messages m
+     WHERE m.thread_id = '${draft.threadId.replace(/'/g, "''")}' AND m.role = 'assistant'
+     AND m.payload_json GLOB '*Draft for*' AND ${liveMessageSql('m')}
+     ORDER BY m.created_at DESC, m.rowid DESC LIMIT ${LATER_CANDIDATES}`,
+    LATER_CANDIDATES
+  ));
+  return error ? undefined : rows.find((r) => holdsDraft(String(r.text ?? ''), draft))?.id ?? null;
+}
+
+/**
+ * A note this server sent or tried, looked up in T3: by the ID it was given, and by its exact words since
+ * the first try while T3 has not said that it went out, because the `t3` command gives it another ID.
+ * `words` is what would go out now. T3 compares those itself, because the reader masks what looks like a
+ * secret, such as a long link, and the hash of masked text fits nothing. The answer has the words T3
+ * holds. `live` is false for a message that was rolled back or deleted. Null: T3 does not have it.
+ * Undefined: T3 cannot say.
+ */
+export async function findOwnT3Message(
+  config: RuntimeConfig,
+  threadId: string,
+  note: { messageId: string | null; replyId: string | null; messageHash: string; createdAt: string; toldAt: string | null },
+  words: string
+): Promise<{ id: string; live: boolean; words: string } | null | undefined> {
+  const ids = watchedIdList([note.messageId, note.replyId].filter((id) => id !== null));
+  const byWords = !note.toldAt || !note.messageId;
+  const since = Date.parse(note.createdAt);
+  if (!isValidThreadId(threadId) || (byWords ? !Number.isFinite(since) : !ids)) return undefined;
+  const where = [ids && `m.message_id IN (${ids})`, byWords && `m.created_at >= '${new Date(since).toISOString()}'`]
+    .filter(Boolean).join(' OR ');
+  type Row = { id: string | null; text: string | null; known: number | string; same: number | string; live: number | string };
+  const { rows, error } = await withT3KeptReads(null, () => runT3Sql<Row>(
+    config,
+    // One row more always comes back, so an empty answer is a failed read, not a missing message.
+    `SELECT NULL AS id, NULL AS text, 0 AS known, 0 AS same, 0 AS live UNION ALL SELECT * FROM (
+       SELECT m.message_id AS id, json_extract(m.payload_json, '$.text') AS text,
+         ${ids ? `m.message_id IN (${ids})` : '0'} AS known,
+         json_extract(m.payload_json, '$.text') = ${sqlId(words) ?? 'NULL'} AS same, ${liveMessageSql('m')} AS live
+       FROM orchestration_v2_projection_messages m
+       WHERE m.thread_id = '${threadId.replace(/'/g, "''")}' AND m.role = 'user' AND (${where})
+       ORDER BY known DESC, m.created_at ASC, m.rowid ASC LIMIT 200)`,
+    201
+  ));
+  if (error || rows.length === 0) return undefined;
+  const found = rows.find((r) => r.id && (Number(r.known) === 1 || (byWords &&
+    (Number(r.same) === 1 || hashReplyText(String(r.text ?? '')) === note.messageHash))));
+  return found
+    ? { id: found.id!, live: Number(found.live) === 1, words: Number(found.same) === 1 ? words : String(found.text ?? '') }
+    : null;
+}
+
 /**
  * The check right before a draft goes to T3, read by ID. It refuses only on facts: the source message
  * is missing, deleted or rolled back, its thread is archived or deleted, or the source no longer holds
  * this draft word for word. It asks when something came after the draft that might matter: a live
  * message from the user that this server did not write (`ownMessageIds`), a newer draft for the same
  * person and channel, or a DONE from the agent. It names the newest such message. Otherwise it sends.
+ * A draft stored without its source gets the newest message that holds it, and sends when none does.
  * Anything T3 cannot answer is 'unreadable'. Nothing is kept, so every try reads again.
  */
 export async function t3DraftCheck(
   config: RuntimeConfig,
-  draft: { threadId: string; sourceMessageId: string | null; contact: string; channel: string; fullText: string | null },
+  draft: CheckedDraft,
   ownMessageIds: readonly string[] = []
 ): Promise<DraftCheck> {
-  const { threadId, sourceMessageId } = draft;
-  if (!sourceMessageId) return { verdict: 'refuse' };
-  const message = sqlId(sourceMessageId);
+  const { threadId } = draft;
+  const sourceMessageId = draft.sourceMessageId ?? await findDraftSource(config, draft);
+  if (sourceMessageId === null) return { verdict: 'send' };
+  const message = sqlId(sourceMessageId ?? '');
   if (!isValidThreadId(threadId) || !message) return { verdict: 'unreadable' };
   const thread = threadId.replace(/'/g, "''");
   // Own messages the list cannot hold are left out, so they count as the user's: the check then asks.
@@ -2843,12 +2946,9 @@ export async function t3DraftCheck(
   if (Number(source.live) !== 1) return { verdict: 'refuse' };
   // The source must still hold this draft word for word: T3 can edit a message in place. The inbox
   // filed it from the text as the collector reads it, which shortens a very long message.
+  if (!holdsDraft(String(source.text ?? ''), draft)) return { verdict: 'refuse' };
   const forThem = (d: { contact: string; channel: string }) =>
     sameContact(d.contact, draft.contact) && sameChannel(d.channel, draft.channel);
-  const body = String(draft.fullText ?? '').trim();
-  const holds = (text: string) => extractDraftBlocks(text).some((d) => forThem(d) && d.body === body);
-  const sourceText = String(source.text ?? '');
-  if (!holds(asCollectedText(sourceText)) && !holds(sourceText)) return { verdict: 'refuse' };
 
   const found: (DraftLaterActivity & { row: number })[] = [];
   const pick = (kind: string) => rest.filter((r) => r.kind === kind && r.id);
@@ -2951,37 +3051,60 @@ export const T3_KEPT_READ_MAX_AGE_MS = 5 * 60_000;
 
 /**
  * Answers of T3 history reads kept against one fingerprint. They are reused while the fingerprint
- * holds and for `T3_KEPT_READ_MAX_AGE_MS` at most from the read that started them, timed on the
- * monotonic clock, so a wall clock moved back cannot keep them. Each answer is kept as the reader
- * printed it and parsed again on every use, so a caller that changes its rows changes only its own
- * copy. A read that failed is never kept, and drops the rest, so the next pass reads everything,
- * also when the database file did not change since.
+ * holds and for `T3_KEPT_READ_MAX_AGE_MS` at most from the read that started them. While T3's files
+ * did not change since that read, another one would say the same, and they are reused until the
+ * oldest row they go with is an hour old. Both are timed on the monotonic clock, so a wall clock
+ * moved back cannot keep them. Each answer is kept as the reader printed it and parsed again on every
+ * use, so a caller that changes its rows changes only its own copy. A read that failed is never kept,
+ * and drops the rest, so the next pass reads everything, also when the database file did not change since.
  */
 export class T3KeptReads {
   private mark: string | null = null;
-  private since = 0;
+  /** T3's files as they were just before these answers were read. Null when T3 was writing to them. */
+  private files: string | null = null;
+  /** The same for the last time the fingerprint was read and still held. */
+  private markFiles: string | null = null;
+  /** When the first of these answers was read. */
+  startedAt = 0;
+  private oldest = 0;
   private readonly answers = new Map<string, string>();
+  /** How often a kept answer stood for a read. */
+  reused = 0;
   /** Whether a read failed or a pass threw since the last pass that started from a fingerprint. */
   owed = false;
 
-  /** Whether the answers were read under `mark` and are young enough to reuse. */
-  holds(mark: string | null, now = performance.now()): boolean {
-    if (mark === null || this.mark !== mark) return false;
-    const age = now - this.since;
-    return age >= 0 && age < T3_KEPT_READ_MAX_AGE_MS;
+  /**
+   * Whether the answers were read under `mark` and are young enough to reuse. `files` are T3's as they
+   * were just before `mark` was read.
+   */
+  holds(mark: string | null, files: string | null = null, now = performance.now()): boolean {
+    if (mark === null || this.mark !== mark || now < this.startedAt) return false;
+    if (files !== null) this.markFiles = files;
+    return files !== null && files === this.files ? now - this.oldest < T3_READ_ALL_MS : now - this.startedAt < T3_KEPT_READ_MAX_AGE_MS;
+  }
+
+  /** The fingerprint of these answers, when T3 wrote nothing since it was last read: a read would say the same. */
+  markWhile(files: string | null): string | null {
+    return files !== null && files === this.markFiles ? this.mark : null;
   }
 
   /** Drops every answer and keeps new ones under `mark`, which null stops. */
-  start(mark: string | null, now = performance.now()): void {
+  start(mark: string | null, files: string | null = null, now = performance.now()): void {
     this.mark = mark;
-    this.since = now;
+    this.files = this.markFiles = files;
+    this.startedAt = this.oldest = now;
     this.answers.clear();
     this.owed = false;
   }
 
+  /** These answers are used with rows read at `at`, so all of them are read again when those are. */
+  goWith(at: number): void {
+    this.oldest = Math.min(this.oldest, at);
+  }
+
   /** Drops every answer, so the next pass reads everything, whether or not the database changed. */
   reset(): void {
-    this.start(null, 0);
+    this.start(null);
     this.owed = true;
   }
 
@@ -2991,7 +3114,9 @@ export class T3KeptReads {
   }
 
   get(key: string): string | undefined {
-    return this.mark === null ? undefined : this.answers.get(key);
+    const answer = this.mark === null ? undefined : this.answers.get(key);
+    if (answer !== undefined) this.reused += 1;
+    return answer;
   }
 
   set(key: string, stdout: string): void {
@@ -3018,14 +3143,11 @@ export async function readT3ChangeMark(config: RuntimeConfig, watched?: T3Watche
   const { rows, error } = await withT3KeptReads(null, () =>
     runT3SqlDetailed<Record<string, unknown>>(config, t3ChangeMarkSql(watched), 1)
   );
-  if (error || rows.length !== 1) return null;
-  const parts: (string | number)[] = [];
-  for (const column of T3_CHANGE_MARK_COLUMNS) {
-    const value = rows[0][column];
-    if (typeof value !== 'string' && typeof value !== 'number') return null;
-    parts.push(value);
-  }
-  return `${profile}\0${JSON.stringify(parts)}`;
+  const parts = error || rows.length !== 1 ? [] : T3_CHANGE_MARK_COLUMNS.map((column) => rows[0][column])
+    .filter((value) => typeof value === 'string' || typeof value === 'number');
+  const worked = parts.length === T3_CHANGE_MARK_COLUMNS.length;
+  noteHistoryRead(config, worked);
+  return worked ? `${profile}\0${JSON.stringify(parts)}` : null;
 }
 
 async function runT3SqlDetailed<T>(
@@ -3044,6 +3166,12 @@ async function runT3SqlDetailed<T>(
   const keptKey = `${clampedMaxRows}\0${query}`;
   const keptAnswer = kept?.get(keptKey);
   if (keptAnswer !== undefined) return { rows: JSON.parse(keptAnswer) as T[], error: null, stderr: '' };
+  // Nothing this pass read is trusted next time, and the next check of the reader looks for itself.
+  const failed = (error: string, stderr = '') => {
+    kept?.failed();
+    noteHistoryRead(config, false);
+    return { rows: [], error, stderr };
+  };
   // The reader's own limit ends a slow query a few seconds inside the bound that kills it.
   const seconds = String(Math.max(1, Math.floor(ms / 1000) - 3));
   const run = await runReader(
@@ -3051,23 +3179,16 @@ async function runT3SqlDetailed<T>(
     ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(clampedMaxRows), '--timeout', seconds, query],
     ms
   );
-  if (run.failure) {
-    kept?.failed();
-    return { rows: [], error: run.failure === 'timeout' ? 't3-history sql timed out' : 't3-history sql failed', stderr: '' };
-  }
+  if (run.failure) return failed(run.failure === 'timeout' ? 't3-history sql timed out' : 't3-history sql failed');
   const stderr = run.stderr.trim();
   if (run.code === 0) {
     try {
       const parsed = JSON.parse(run.stdout);
-      if (!Array.isArray(parsed)) {
-        kept?.failed();
-        return { rows: [], error: 'Invalid T3 history response', stderr: '' };
-      }
+      if (!Array.isArray(parsed)) return failed('Invalid T3 history response');
       kept?.set(keptKey, run.stdout);
       return { rows: parsed as T[], error: null, stderr: '' };
     } catch {
-      kept?.failed();
-      return { rows: [], error: 't3-history sql failed', stderr: '' };
+      return failed('t3-history sql failed');
     }
   }
   // t3-history sql --json exits with code 1, empty stderr, and explicit '[]' JSON stdout when a valid SELECT returns 0 rows.
@@ -3077,8 +3198,7 @@ async function runT3SqlDetailed<T>(
     return { rows: [], error: null, stderr: '' };
   }
   // Errors can include a CLI command or a fragment of the response.
-  kept?.failed();
-  return { rows: [], error: 't3-history sql failed', stderr };
+  return failed('t3-history sql failed', stderr);
 }
 
 /**
@@ -3183,6 +3303,10 @@ interface RawThreadRow {
   deleted_at?: string | null;
   msg_count: number;
   total_threads: number;
+  /** The number of the newest event T3 recorded for the thread. Null on a T3 without its event log. */
+  last_event?: number | null;
+  /** The number of the last change T3 made to its own tables, as an update of T3 brings. */
+  tables_version?: number | null;
 }
 
 interface RawMsgRow {
@@ -3204,6 +3328,8 @@ interface RawCollectedMsgRow extends RawMsgRow {
   msg_deleted_at?: string | null;
   msg_cancelled_at?: string | null;
   msg_canceled_at?: string | null;
+  /** When an agent's message was finished. */
+  msg_updated_at?: string | null;
 }
 
 interface RawWorkerRow {
@@ -3243,31 +3369,47 @@ export function isValidMessageId(id: string): boolean {
 const T3_DB_CANDIDATES = [
   'statev2.sqlite',
   'statev2.sqlite-wal',
-  'statev2.sqlite-shm',
   'state.sqlite',
   'state.sqlite-wal',
-  'state.sqlite-shm',
   'projection.sqlite',
   'projection.sqlite-wal',
-  'projection.sqlite-shm',
 ];
 
-/**
- * Lightweight read-only filesystem signature (mtime + size) of T3's SQLite/WAL files
- * under `config.t3DataDir`. Returns null when no known DB file exists in `t3DataDir`.
- */
-export function getT3DbChangeSignature(config: RuntimeConfig): string | null {
+/** Readers see what SQLite wrote to the file a moment later, and some disks keep time in whole seconds. */
+const T3_WRITE_SHOWN_MS = 2000;
+
+function t3Files(config: RuntimeConfig): { signature: string; writtenAt: number } | null {
   if (!config.t3DataDir) return null;
   const parts: string[] = [];
+  let writtenAt = 0;
   for (const name of T3_DB_CANDIDATES) {
     try {
       const st = fs.statSync(path.join(config.t3DataDir, name), { bigint: true });
       parts.push(`${name}:${st.mtimeNs.toString()}:${st.size.toString()}`);
+      writtenAt = Math.max(writtenAt, Number(st.mtimeMs));
     } catch {
       // file absent or unreadable
     }
   }
-  return parts.length > 0 ? parts.join('|') : null;
+  return parts.length > 0 ? { signature: parts.join('|'), writtenAt } : null;
+}
+
+/**
+ * Lightweight read-only filesystem signature (mtime + size) of T3's SQLite/WAL files
+ * under `config.t3DataDir`. Returns null when no known DB file exists in `t3DataDir`.
+ * The `-shm` file is left out: whoever reads the database writes to it.
+ */
+export function getT3DbChangeSignature(config: RuntimeConfig): string | null {
+  return t3Files(config)?.signature ?? null;
+}
+
+/**
+ * The same, or null while T3's last write is so new that a read may not see it yet. Only what was
+ * read after that counts as read from the files with this signature.
+ */
+export function t3FilesAtRest(config: RuntimeConfig): string | null {
+  const files = t3Files(config);
+  return files && Date.now() - files.writtenAt >= T3_WRITE_SHOWN_MS ? files.signature : null;
 }
 
 export interface UserMessageDeliverySignals {
@@ -4015,6 +4157,8 @@ export interface ThreadAskEvalResult {
   timelineLatestMsByDedupKey: ReadonlyMap<string, number>;
   hadMultiAskCycle: boolean;
   latestDoneAt: string | null;
+  /** Drafts the agent got a note about and closed with a DONE that answered such a note. */
+  finishedDraftIds: ReadonlySet<string>;
   lastHumanIdx: number;
   lastAuthConfirmIdx: number;
   latestHumanReplyAt: string | null;
@@ -4040,6 +4184,7 @@ export interface T3CollectionResult {
   /** Human reply timestamp on threads where the agent already moved past the reply into a later closing block (e.g. RUNNING). */
   latestProgressAfterReplyByThread: Map<string, string>;
   latestDoneAtByThread: Map<string, string>;
+  finishedDraftIds?: ReadonlySet<string>;
   threadEvalInputsByThread?: Map<string, ThreadEvalInput>;
   recoveredReplyIds?: string[];
   omittedAskFingerprintsByThread?: Map<string, string[]>;
@@ -4083,6 +4228,8 @@ export interface DispatchedReplyRecord {
   /** The ID this app gives the reply. It is `messageId` when the reply went over the connection. */
   replyId?: string | null;
   createdAtMs: number;
+  /** For a note about a draft, that it was sent or what should change: the draft. */
+  draftId?: string | null;
 }
 
 export type DispatchedRepliesByThread = Map<string, DispatchedReplyRecord[]>;
@@ -4237,15 +4384,25 @@ function setCachedDeepScan(key: string, signature: string, olderMessages: RawCol
   deepThreadScanCache.set(key, { signature, olderMessages });
 }
 
+/**
+ * Whether these messages hold a DONE that closes the whole thread, so nothing before them matters. One
+ * that answers a note about a draft does not, also when that note stands before these messages.
+ */
 function hasUnscopedDoneBoundary(
-  msgs: readonly RawCollectedMsgRow[],
-  mayHavePreWindowScopedReply = false
+  msgs: RawCollectedMsgRow[],
+  mayHavePreWindowScopedReply = false,
+  dispatched: DispatchedReplyRecord[] = []
 ): boolean {
+  const notes = dispatched.filter((r) => r.draftId);
+  const noted = matchDispatchedReplies(msgs, notes, true);
+  const firstMs = Date.parse(msgs[0]?.created_at ?? '');
+  let answersDraftNote = notes.some((r) => r.createdAtMs < firstMs);
   let scopedState: 'unknown' | 'scoped' | 'unscoped' = mayHavePreWindowScopedReply
     ? 'unknown'
     : 'unscoped';
-  for (const m of msgs) {
+  for (const [i, m] of msgs.entries()) {
     if (m.role === 'user') {
+      answersDraftNote = noted.has(i);
       scopedState = /^(?:(?:min|max)\s+lane\s+)?\[Re: [^\n]+\]\r?\n/i.test(m.text ?? '')
         ? 'scoped'
         : 'unscoped';
@@ -4255,9 +4412,11 @@ function hasUnscopedDoneBoundary(
     const parsed = parseClosingBlock(m.text, m.created_at);
     if (!parsed) continue;
     if (parsed.state === 'DONE') {
+      if (answersDraftNote) continue;
       if (scopedState === 'unscoped') return true;
       scopedState = 'unscoped';
     } else {
+      if (parsed.state !== 'RUNNING') answersDraftNote = false;
       scopedState = 'unscoped';
     }
   }
@@ -4304,10 +4463,12 @@ export function matchDispatchedReplies(
 ): Map<number, DispatchedReplyRecord> {
   const matched = new Map<number, DispatchedReplyRecord>();
   if (!dispatched?.length) return matched;
-  const byId = new Map(dispatched.filter((r) => r.messageId).map((r) => [r.messageId, r]));
+  // A second try over the connection keeps only the ID this app gave it while the first, through the `t3`
+  // command, may still arrive.
+  const byId = new Map(dispatched.map((r) => [r.messageId ?? r.replyId, r] as const).filter(([id]) => id));
   const earliest = windowFull ? Date.parse(messages[0]?.created_at ?? '') : NaN;
   const remaining = dispatched.filter((r) =>
-    !r.messageId && !(earliest > r.createdAtMs + 2 * 60_000)
+    !r.messageId && (r.draftId || !(earliest > r.createdAtMs + 2 * 60_000))
   );
   for (const [i, m] of messages.entries()) {
     if (m.role !== 'user') continue;
@@ -4315,14 +4476,16 @@ export function matchDispatchedReplies(
     if (exact) {
       matched.set(i, exact);
       byId.delete(m.message_id);
+      if (remaining.includes(exact)) remaining.splice(remaining.indexOf(exact), 1);
       continue;
     }
     if (!remaining.length || m.created_by !== 'agent') continue;
     const at = Date.parse(m.created_at);
     if (!Number.isFinite(at) || !m.text?.trim()) continue;
     const hash = hashReplyText(m.text);
+    // The words of a note name its draft, and a later try keeps the time of the first, so it has no end.
     const candidates = remaining.filter((r) =>
-      r.messageHash === hash && at >= r.createdAtMs && at <= r.createdAtMs + DISPATCH_MATCH_MS);
+      r.messageHash === hash && at >= r.createdAtMs && (r.draftId || at <= r.createdAtMs + DISPATCH_MATCH_MS));
     // Two outstanding identical sends cannot safely verify each other, even on the same card.
     if (candidates.length !== 1) continue;
     matched.set(i, candidates[0]);
@@ -4784,6 +4947,15 @@ function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): 
   return false;
 }
 
+/**
+ * The ID of a draft in the inbox: the same words for the same person in the same message are the same draft.
+ * It is made of the raw words, so that a draft an older version stored keeps its ID.
+ */
+function draftIdFor(threadId: string, messageId: string | null | undefined, { contact, channel, raw }: DraftBlock): string {
+  const key = `${threadId}|draft|${contact.trim().toLowerCase()}|${normalizeCommsChannel(channel).toLowerCase()}|${messageId ?? ''}|${raw}`;
+  return 'draft_' + crypto.createHash('sha1').update(key).digest('hex').slice(0, 20);
+}
+
 interface EvaluateT3ThreadAsksArgs {
   threadId: string;
   threadTitle?: string;
@@ -4988,6 +5160,11 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   let scopedReply = false;
   let pendingInventoryQuestionIdx = -1;
   let latestDoneAt: string | null = null;
+  const notedDraftIds = new Set<string>();
+  const finishedDraftIds = new Set<string>();
+  let answersDraftNote = false;
+  const holdsUnansweredDraft = (ask: EvaluatedThreadAsk): boolean =>
+    extractDraftBlocks(ask.bodyText).some((d) => !notedDraftIds.has(draftIdFor(threadId, ask.messageId, d)));
   let latestResolvedProgressHumanIdx = -1;
   let latestResolvedProgressRunningIdx = -1;
 
@@ -5025,6 +5202,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       // thread-wide cutoff on its immediate reply would also retire unanswered siblings.
       // Keep-open / deferral replies never block a later cycle DONE.
       const dispatchRec = dispatches.get(i);
+      if (dispatchRec?.draftId) notedDraftIds.add(dispatchRec.draftId);
+      answersDraftNote = Boolean(dispatchRec?.draftId);
       const rawMsgText = msg.text ?? '';
       const scopedHeaderMatch = rawMsgText.match(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*([^\n\]]+)\]\r?\n/i);
       let strippedReplyBody = '';
@@ -5271,6 +5450,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const parsed = parsedByIdx.get(i) ?? null;
     if (parsed && (parsed.state === 'NEEDS YOU' || parsed.state === 'FAILED' || parsed.state === 'RUNNING')) {
       scopedReply = false;
+      if (parsed.state !== 'RUNNING') answersDraftNote = false;
     }
 
     // When the operator explicitly asked an inventory question ("Do you need anything from me?",
@@ -5334,9 +5514,12 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
 
     if (parsed && parsed.state === 'DONE') {
       if (!scopedReply) {
-        latestDoneAt = msg.created_at;
+        // A DONE that answers a note about one draft says nothing about a draft the operator has not
+        // answered yet: that one still waits, with its ask.
+        if (answersDraftNote) for (const id of notedDraftIds) finishedDraftIds.add(id);
+        else latestDoneAt = msg.created_at;
         for (const ask of [...openAsks]) {
-          if (canResolveDone(ask, i, msgMs)) {
+          if (canResolveDone(ask, i, msgMs) && !(answersDraftNote && holdsUnansweredDraft(ask))) {
             resolveAsk(ask, msg.created_at);
           }
         }
@@ -5571,6 +5754,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     timelineLatestMsByDedupKey,
     hadMultiAskCycle,
     latestDoneAt,
+    finishedDraftIds,
     lastHumanIdx,
     lastAuthConfirmIdx,
     latestHumanReplyAt,
@@ -6694,14 +6878,47 @@ function failedRead(coverage: T3Coverage, pullRequestsByThread: Map<string, Pull
 }
 
 /**
- * The start of a window that ends now, rounded down to five minutes, so a query that names it reads
- * the same while answers kept against the fingerprint are reused. The window is up to five minutes
- * longer than asked.
+ * The start of a window that ends now, rounded down to `step`, so a query that names it reads the
+ * same while kept answers are reused. The window is up to one step longer than asked.
  */
-function windowStart(lengthMs: number, now = Date.now()): string {
-  const step = 5 * 60_000;
+function windowStart(lengthMs: number, step = 5 * 60_000, now = Date.now()): string {
   return new Date(Math.floor((now - lengthMs) / step) * step).toISOString();
 }
+
+const keptThreadsOf = new WeakMap<RuntimeConfig, KeptThreads<RawCollectedMsgRow>>();
+const withEventLog = new Set<string>();
+/** The next read reads the messages of every thread again, whatever T3 recorded. */
+export function forgetKeptThreads(config: RuntimeConfig): void {
+  keptThreadsOf.delete(config);
+  deepThreadScanCache.clear();
+  withEventLog.clear();
+}
+
+/**
+ * Whether T3 numbers its changes in the log this reads, can look the newest one of a thread up by its
+ * index, and numbers the changes of its own tables. A yes counts until a read of the threads fails, a
+ * no only as long as the other answers of a pass, because an update of T3 can bring the log.
+ */
+async function hasEventLog(config: RuntimeConfig): Promise<boolean> {
+  const profile = readerProfileKey(config);
+  if (!profile) return false;
+  if (withEventLog.has(profile)) return true;
+  const { rows } = await runT3Sql<{ n: number }>(
+    config, "SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('idx_orchestration_events_agent_stream_sequence', 'effect_sql_migrations')", 1
+  );
+  if (rows[0]?.n !== 2) return false;
+  withEventLog.add(profile);
+  return true;
+}
+
+/**
+ * The newest change of a thread, as T3 itself asks for it, and of T3's tables. Its events of version 1
+ * are from before these tables.
+ */
+const T3_NUMBERS = `(SELECT MAX(e.sequence) FROM orchestration_events e WHERE e.application_event_version = 2
+        AND e.aggregate_kind = 'thread' AND e.stream_id = t.thread_id) AS last_event,
+      (SELECT MAX(migration_id) FROM effect_sql_migrations) AS tables_version`;
+const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS tables_version';
 
 async function readT3History(
   config: RuntimeConfig,
@@ -6710,7 +6927,7 @@ async function readT3History(
   openThreadIds: readonly string[] = [],
   options?: CollectFromT3Options
 ): Promise<T3CollectionResult> {
-  const since14d = windowStart(14 * 24 * 3600 * 1000);
+  const since14d = windowStart(14 * 24 * 3600 * 1000, 3600 * 1000);
   const since24h = windowStart(24 * 3600 * 1000);
   const titleExclSql = buildSqlExclusionClauses(config, 't.title');
   const parentTitleExclSql = buildSqlExclusionClauses(config, 'pt.title');
@@ -6726,7 +6943,7 @@ async function readT3History(
 
   // Page all eligible metadata for Workstreams. Only recent threads need a message scan.
   const pageSize = 200;
-  const threadQuery = `SELECT
+  const threadQuery = (numbers: string) => `SELECT
       t.thread_id,
       t.project_id,
       t.title,
@@ -6755,7 +6972,8 @@ async function readT3History(
         OR COALESCE(json_extract(t.payload_json, '$.unreadCount'), 0) > 0
         OR COALESCE(json_extract(t.payload_json, '$.pendingRequestCount'), 0) > 0
       ) AS has_unread,
-      (SELECT COUNT(*) FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id) AS msg_count
+      (SELECT COUNT(*) FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id) AS msg_count,
+      ${numbers}
     FROM orchestration_v2_projection_threads t
     WHERE t.deleted_at IS NULL
       AND t.archived_at IS NULL
@@ -6778,18 +6996,28 @@ async function readT3History(
       ELSE 3 END, t.updated_at DESC, t.thread_id
     LIMIT ${pageSize}`;
   const threads = new Map<string, RawThreadRow>();
-  let threadError: string | null = null;
-  for (let offset = 0; ; offset += pageSize) {
-    const page = await runT3Sql<RawThreadRow>(config, `${threadQuery} OFFSET ${offset}`);
-    if (page.error) {
-      threadError = page.error;
-      break;
+  /** Reads every page, or says what stopped it. */
+  const readThreads = async (numbers: string) => {
+    threads.clear();
+    for (let offset = 0; ; offset += pageSize) {
+      const page = await runT3SqlDetailed<RawThreadRow>(config, `${threadQuery(numbers)} OFFSET ${offset}`);
+      if (page.error) return { error: page.error, stderr: page.stderr };
+      for (const row of page.rows) threads.set(row.thread_id, row);
+      if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) return null;
     }
-    for (const row of page.rows) threads.set(row.thread_id, row);
-    if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) break;
+  };
+  const numbered = await hasEventLog(config);
+  let failure = await readThreads(numbered ? T3_NUMBERS : NO_T3_NUMBERS);
+  if (failure) {
+    withEventLog.clear();
+    // T3 updated itself and has other tables now. The threads can still be read without the numbers.
+    if (numbered && /no such (?:table|column)/i.test(failure.stderr)) failure = await readThreads(NO_T3_NUMBERS);
   }
-
-  if (threadError) return failedRead(coverage, pullRequestsByThread, threadError);
+  if (failure) return failedRead(coverage, pullRequestsByThread, failure.error);
+  // What is read from here on is as new as the numbers in the list, unless a kept answer stands for it.
+  const keptReads = keptReadScope.getStore();
+  const reusedBefore = keptReads?.reused;
+  const readAfterList = () => keptReads?.reused === reusedBefore;
 
   // 1b-3. Fetch projects, recent subagent workers, provider 24h runs & active/queued runs in parallel.
   const projectTitleExclSql = buildSqlExclusionClauses(config, 'p.title');
@@ -6918,6 +7146,7 @@ async function readT3History(
   const latestAuthConfirmByThread = new Map<string, string>();
   const latestProgressAfterReplyByThread = new Map<string, string>();
   const latestDoneAtByThread = new Map<string, string>();
+  const finishedDraftIds = new Set<string>();
   const threadEvalInputsByThread = new Map<string, ThreadEvalInput>();
   const omittedAskFingerprintsByThread = new Map<string, string[]>();
 
@@ -6943,7 +7172,31 @@ async function readT3History(
 
   const msgsByThread = new Map<string, RawCollectedMsgRow[]>();
   const rawScannedCountByThread = new Map<string, number>();
-  const withMessages = topThreads.filter((thread) => thread.msg_count !== 0);
+  // Only the threads T3 wrote to since they were read are read again.
+  const keptThreads = keptThreadsOf.get(config) ?? new KeptThreads<RawCollectedMsgRow>();
+  keptThreadsOf.set(config, keptThreads);
+  if (keptThreads.startOver(`${readerProfileKey(config)}\0${topThreads[0]?.tables_version}`, keptReads?.startedAt ?? performance.now())) {
+    deepThreadScanCache.clear();
+  }
+  const keptAnswers = new Map<string, { rows: RawCollectedMsgRow[]; scanned: number }>();
+  const threadKeys = new Map<string, string>();
+  const withMessages = topThreads.filter((thread) => {
+    if (thread.msg_count === 0) return false;
+    if (typeof thread.last_event !== 'number') return true;
+    const id = thread.thread_id;
+    const replies = dispatchedRepliesByThread.get(id);
+    // Beside T3's own number, what decides how far back a thread is read and which rows count.
+    const key = JSON.stringify([
+      thread.last_event, thread.updated_at, thread.msg_count, thread.has_active_run, thread.has_window_ask, thread.has_scoped_reply, thread.has_unread,
+      openThreadSet.has(id) || runtimeThreadIds.has(id), Boolean(replies), Boolean(replies?.some((reply) => reply.cardId)),
+      activeRunsByThread.has(id),
+    ]);
+    const kept = keptThreads.get(id, key);
+    if (kept) keptAnswers.set(id, kept);
+    else threadKeys.set(id, key);
+    return !kept;
+  });
+  if (keptAnswers.size > 0) keptReads?.goWith(keptThreads.since);
   const msgSelectColumns = `
           m.message_id,
           m.thread_id,
@@ -6959,6 +7212,7 @@ async function readT3History(
           json_extract(m.payload_json, '$.deletedAt') AS msg_deleted_at,
           json_extract(m.payload_json, '$.cancelledAt') AS msg_cancelled_at,
           json_extract(m.payload_json, '$.canceledAt') AS msg_canceled_at,
+          json_extract(m.payload_json, '$.updatedAt') AS msg_updated_at,
           CASE
             WHEN length(COALESCE(json_extract(m.payload_json, '$.text'), '')) > 24000
             THEN substr(json_extract(m.payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(m.payload_json, '$.text'), -13500)
@@ -6979,6 +7233,7 @@ async function readT3History(
           msg_deleted_at,
           msg_cancelled_at,
           msg_canceled_at,
+          msg_updated_at,
           text`;
 
   const initialBatches: RawThreadRow[][] = [];
@@ -7058,7 +7313,7 @@ async function readT3History(
     const mayHavePreWindowScopedReply =
       th.has_scoped_reply === 1 ||
       Boolean(dispatchedRepliesByThread.get(th.thread_id)?.some((r) => Boolean(r.cardId)));
-    if (hasUnscopedDoneBoundary(existing, mayHavePreWindowScopedReply)) {
+    if (hasUnscopedDoneBoundary(existing, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id))) {
       deepThreadScanCache.delete(getDeepScanCacheKey(config, th.thread_id));
       return false;
     }
@@ -7086,7 +7341,7 @@ async function readT3History(
     const oldestInitial = existing[0];
     const latestInitial = existing[existing.length - 1];
     const cacheKey = getDeepScanCacheKey(config, th.thread_id);
-    const sig = `${th.updated_at}|${th.msg_count}|${latestInitial?.message_id ?? ''}|${latestInitial?.created_at ?? ''}|${oldestInitial?.message_id ?? ''}`;
+    const sig = `${th.last_event}|${th.updated_at}|${th.msg_count}|${latestInitial?.message_id ?? ''}|${latestInitial?.created_at ?? ''}|${oldestInitial?.message_id ?? ''}`;
     const cachedOlder = getCachedDeepScan(cacheKey, sig);
     if (cachedOlder) {
       const seenMsgIds = new Set(existing.map((m) => m.message_id));
@@ -7165,8 +7420,12 @@ async function readT3History(
     }
   );
 
+  let deepReadFailed = false;
   for (const { batch, res } of deepBatchResults) {
-    if (res.error) continue;
+    if (res.error) {
+      deepReadFailed = true;
+      continue;
+    }
     const olderByThread = new Map<string, RawCollectedMsgRow[]>();
     for (const m of res.rows) {
       if (!m || typeof m.message_id !== 'string' || typeof m.thread_id !== 'string') continue;
@@ -7188,7 +7447,7 @@ async function readT3History(
       const combined = sortCollectedMsgsAsc([...freshOlder, ...existing]);
       msgsByThread.set(cand.th.thread_id, combined);
       rawScannedCountByThread.set(cand.th.thread_id, combined.length);
-      setCachedDeepScan(cand.cacheKey, cand.sig, freshOlder);
+      if (readAfterList()) setCachedDeepScan(cand.cacheKey, cand.sig, freshOlder);
     }
   }
 
@@ -7203,6 +7462,14 @@ async function readT3History(
       '[t3] turn_items/projection_runs metadata unavailable; withholding unverified user replies:',
       filterMeta.metadataError
     );
+  }
+  if (!filterMeta.metadataUnavailable && !deepReadFailed && readAfterList()) {
+    for (const [id, key] of threadKeys) keptThreads.set(id, key, msgsByThread.get(id) ?? [], rawScannedCountByThread.get(id) ?? 0);
+  }
+  keptThreads.keepOnly(scannedIds);
+  for (const [id, { rows, scanned }] of keptAnswers) {
+    msgsByThread.set(id, rows);
+    rawScannedCountByThread.set(id, scanned);
   }
 
   for (let threadIdx = 0; threadIdx < activeThreads.length; threadIdx++) {
@@ -7302,7 +7569,8 @@ async function readT3History(
 
     // Only flag a truncated message window when older messages were cut off WITHOUT a closing DONE
     // boundary inside the scanned window, so finished long threads do not cause false warnings.
-    if (hasOlderUnscanned && !latestDoneAtByThread.has(th.thread_id)) {
+    for (const id of evalResult.finishedDraftIds) finishedDraftIds.add(id);
+    if (hasOlderUnscanned && !latestDoneAtByThread.has(th.thread_id) && evalResult.finishedDraftIds.size === 0) {
       coverage.messageWindowsTruncated++;
     }
 
@@ -7310,26 +7578,21 @@ async function readT3History(
       .filter((a): a is EvaluatedThreadAsk & { block: ParsedClosingBlock } => a.msgIdx >= 0 && Boolean(a.block))
       .map((a) => ({ idx: a.msgIdx, block: a.block }));
     const latestDraftByKey = new Map<string, CommsItem>();
-    const draftId = (contact: string, channel: string, body: string, askMsgId?: string | null) =>
-      'draft_' +
-      crypto
-        .createHash('sha1')
-        .update(
-          `${th.thread_id}|draft|${contact.trim().toLowerCase()}|${normalizeCommsChannel(channel).toLowerCase()}|${askMsgId ?? ''}|${body.trim()}`
-        )
-        .digest('hex')
-        .slice(0, 20);
+    const lastHumanMs = Date.parse(threadMsgs[lastHumanIdx]?.created_at ?? '');
 
-    for (let i = lastHumanIdx + 1; i < threadMsgs.length; i++) {
+    for (let i = 0; i < threadMsgs.length; i++) {
       const msg = threadMsgs[i];
-      if (msg.role !== 'assistant' || !msg.text) continue;
+      // Drafts come from finished messages only: half a draft would keep its first half for good.
+      if (msg.role !== 'assistant' || !msg.text || msg.is_streaming) continue;
+      // The operator's message answers what was there to read, not what the agent was still writing.
+      if (i < lastHumanIdx && !(Date.parse(msg.msg_updated_at ?? '') > lastHumanMs)) continue;
       const msgMs = Date.parse(msg.created_at);
       const completedByDone =
         Number.isFinite(latestDoneMs) && Number.isFinite(msgMs) && latestDoneMs > msgMs;
 
       const parsed = parseClosingBlock(msg.text, msg.created_at);
 
-      // Always extract explicit **Draft for X, channel** blocks after the latest human reply.
+      // Always extract explicit **Draft for X, channel** blocks the operator has not answered.
       // Key by (contact, channel, normalized ask) so distinct asks stay separate (even with
       // identical 80-char openings), while revisions of the SAME ask or explicit discard/replace
       // corrections retire the superseded older draft cleanly.
@@ -7350,7 +7613,8 @@ async function readT3History(
           );
         for (const dr of drafts) {
           const normChannel = normalizeCommsChannel(dr.channel);
-          const commId = draftId(dr.contact, normChannel, dr.body, msg.message_id);
+          const commId = draftIdFor(th.thread_id, msg.message_id, dr);
+          if (evalResult.finishedDraftIds.has(commId)) continue;
           const recipientChannelPrefix = `${dr.contact.trim().toLowerCase()}::${normChannel.toLowerCase()}::`;
           if (explicitReplace) {
             for (const existingKey of Array.from(latestDraftByKey.keys())) {
@@ -7425,12 +7689,7 @@ async function readT3History(
           pullRequests: tracked,
           ...(primaryDraft
             ? {
-                draftId: draftId(
-                  primaryDraft.contact,
-                  primaryDraft.channel,
-                  primaryDraft.body,
-                  askMsg.message_id
-                ),
+                draftId: draftIdFor(th.thread_id, askMsg.message_id, primaryDraft),
                 draftBody: primaryDraft.body,
                 draftContact: primaryDraft.contact,
                 draftChannel: normalizeCommsChannel(primaryDraft.channel),
@@ -7466,9 +7725,10 @@ async function readT3History(
         const inputAskMs = Date.parse(card.askCreatedAt);
         const existingAskMs = Date.parse(meta.askCreatedAt);
         const resolvedMs = meta.resolvedAt ? Date.parse(meta.resolvedAt) : NaN;
+        // The same rule as in `upsertCard`: a later draft is an ask of its own.
         const isFreshEpisode =
           Number.isFinite(inputAskMs) &&
-          (meta.resolutionNote === 'pr_closed'
+          (meta.resolutionNote === 'pr_closed' || card.metadata.draftId
             ? Boolean(card.askMessageId) &&
               card.askMessageId !== (meta.askMessageId ?? null) &&
               Number.isFinite(existingAskMs) &&
@@ -7642,6 +7902,7 @@ async function readT3History(
     latestAuthConfirmByThread,
     latestProgressAfterReplyByThread,
     latestDoneAtByThread,
+    finishedDraftIds,
     threadEvalInputsByThread,
     recoveredReplyIds,
     omittedAskFingerprintsByThread,
