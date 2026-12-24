@@ -2402,16 +2402,20 @@ export function parseClosingBlock(
     if (isNothing([point.ask, ...point.more].join(' '), point.said)) {
       return addWords(items.at(-1), [...point.lines, point.rawDefault && !isBareNothing(point.rawDefault) ? `Default: ${point.rawDefault}` : null]);
     }
-    const ask = resolveDeicticAskText(behindNothing(point.ask), text, fallbackGrantContext);
-    const defInfo = classifyDefaultAction(point.rawDefault, [ask, ...point.more].join(' '));
-    if (!defInfo.hasDefault && isInformationalOnlyAsk([ask, ...point.more].join('\n').replace(/^- /gm, ''))) return addWords(items.at(-1), point.lines);
-    const context = [intro, ...point.more].filter(Boolean).join('\n');
+    // Below a bare "none" stands what is needed all the same.
+    const lines = [point.ask, ...point.more];
+    const at = Math.max(0, lines.findIndex((line) => !isBareNothing(line)));
+    const more = lines.slice(at + 1);
+    const ask = resolveDeicticAskText(behindNothing(at ? lines[at].replace(/^(?:-|\d{1,2}\.) /, '') : point.ask), text, fallbackGrantContext);
+    const defInfo = classifyDefaultAction(point.rawDefault, [ask, ...more, defaultIntro ?? ''].join(' '));
+    if (!defInfo.hasDefault && isInformationalOnlyAsk([ask, ...more].join('\n').replace(/^- /gm, ''))) return addWords(items.at(-1), point.lines);
+    const context = [intro, ...more].filter(Boolean).join('\n');
     // A question without a time of its own has the one that stands around it. What one can choose has times of its own.
     const own = itemDeadline(ask, point.rawDefault, anchorIso);
     const around = own.deadlinePkt || !context
-      ? own : itemDeadline([...(isChoice ? [] : point.more), intro ?? ''].join('\n'), defaultIntro, anchorIso);
+      ? own : itemDeadline([...(isChoice ? [] : more), intro ?? ''].join('\n'), defaultIntro, anchorIso);
     items.push({
-      itemNumber: keepsNumbers ? point.number! : items.length + 1,
+      itemNumber: (keepsNumbers ? point.number : null) ?? items.length + 1,
       ask,
       ...(context ? { context } : {}),
       defaultAction: defInfo.defaultAction,
@@ -2422,13 +2426,17 @@ export function parseClosingBlock(
     });
     addWords(items.at(-1), [defaultIntro && `Default: ${defaultIntro}`, ...point.beside]);
   };
-  for (const pair of pairs) {
+  const addPair = (pair: ClosingPair) => {
     const before = items.length;
     for (const point of pair.points) addPoint(point, pair);
     // What stands above a list and its defaults goes with its questions, and stays here when it has none.
     const around = items.length > before ? [] : [pair.intro, pair.defaultIntro && `Default: ${pair.defaultIntro}`];
-    addWords(items.at(-1), [...around, ...pair.rest]);
-  }
+    // Below "none" and its default an agent that waits can still say what it needs.
+    const at = state === 'NEEDS YOU' && pair.points.length && !items.length ? pair.rest.findIndex((line) => !isBareNothing(line) && !isPlace(line)) : -1;
+    addWords(items.at(-1), [...around, ...(at < 0 ? pair.rest : pair.rest.slice(0, at))]);
+    if (at >= 0) readClosingPairs(['Needs operator:', ...pair.rest.slice(at)].map((line) => ({ depth: 0, text: line })), inPassing).forEach(addPair);
+  };
+  pairs.forEach(addPair);
   if (items.length && above.some(Boolean)) items[0].beside = [...above, items[0].beside].filter(Boolean).join('\n\n');
   // That far up the word can also be a heading, so it counts only with several questions below it.
   if (items.length < 2 && lines.slice(stateIdx).join('\n').length > CLOSING_CHARS) return null;
@@ -2454,13 +2462,14 @@ export function parseClosingBlock(
       const given = closingDef ? inlineNumbered(closingDef) : null;
       // One default is for all of them, and so is a list that has more defaults than there are questions.
       const inlineDefs = given && given.parts.length <= inlineAsks.length ? given.parts : null;
-      const left = inlineDefs && given?.lead ? [`Default: ${given.lead}`] : [];
+      const heading = inlineDefs ? given?.lead : null;
+      const left: string[] = [];
       const commonDeadline = !inlineDefs && !inlineAsks.some((line) => itemDeadline(line, null).deadlinePkt);
       const expanded: NeedsOperatorItem[] = [];
       for (let i = 0; i < inlineAsks.length; i++) {
         const subAsk = inlineAsks[i];
         const subRawDef = inlineDefs ? (inlineDefs[i] ?? null) : closingDef || null;
-        const defInfo = classifyDefaultAction(subRawDef, subAsk);
+        const defInfo = classifyDefaultAction(subRawDef, [subAsk, heading].filter(Boolean).join(' '));
         if (isNothing(subAsk) || (!defInfo.hasDefault && isInformationalOnlyAsk(subAsk))) {
           left.push(subAsk, inlineDefs?.[i] && !isBareNothing(inlineDefs[i]) ? `Default: ${inlineDefs[i]}` : '');
           continue;
@@ -2478,6 +2487,7 @@ export function parseClosingBlock(
           deadlinePkt: inherit ? closingDeadlinePkt : own.deadlinePkt,
           deadlineAt: inherit ? closingDeadlineAt : own.deadlineAt,
         });
+        addWords(expanded.at(-1), [heading && `Default: ${heading}`]);
       }
       if (expanded.length >= 2) {
         keepWords(expanded.at(-1)!, left);

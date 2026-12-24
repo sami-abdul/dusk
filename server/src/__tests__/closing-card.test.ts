@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { closingCard, readClosingAsk } from '../collectors/closing-card.js';
 import { parseClosingBlock } from '../collectors/t3.js';
-import { remainingDecisionSummary } from '../services/decisions.js';
+import { isDecisionItemSensitive, remainingDecisionSummary } from '../services/decisions.js';
 import type { InboxCard } from '../types.js';
 
 const AT = '2026-12-21T10:00:00.000Z';
@@ -62,6 +62,18 @@ describe('The card of an agent\'s closing lines', () => {
     // The default of a single ask is a part of it.
     expect(card('NEEDS YOU\nNeeds operator: Pick a colour.\nDefault: sign in to the shop on Friday')).toMatchObject({ kind: 'auth_grant', priority: 'urgent' });
     expect(card('NEEDS YOU\nNeeds operator:\n1. Send the email to Ann.\n2. Send the email to Ben.\nDefault: sign in to the shop on Friday')).toMatchObject({ kind: 'outbound_draft', priority: 'high' });
+  });
+
+  it('goes out with no single press when the words above its defaults say that they are sent', () => {
+    const heading = 'Default: I send these by email to the customer:';
+    for (const lines of [
+      `\n1. Approve the letter to Anna\n2. Approve the letter to Ben\n${heading}\n1. the short one\n2. the long one`,
+      ` (1) Approve the letter to Anna (2) Approve the letter to Ben\n${heading} (1) the short one (2) the long one`,
+    ]) {
+      const made = card(`NEEDS YOU\nNeeds operator:${lines}`);
+      expect(made, lines).toMatchObject({ kind: 'decision', priority: 'normal', reversibleDefault: false, items: [{ defaultAction: 'the short one', reversible: false }, { defaultAction: 'the long one', reversible: false }] });
+      expect(made.items.map(isDecisionItemSensitive), lines).toEqual([true, true]);
+    }
   });
 
   it('is not urgent because it says that nothing is', () => {

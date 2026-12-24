@@ -137,11 +137,13 @@ export function inlineNumbered(text: string): { lead: string | null; parts: stri
 const words = (list: string) => `(?:${list.trim().split(/\s*\|\s*/).map((word) => word.replace(/ /g, '\\s+')).join('|')})`;
 
 const NOW = 'right now|for now|now|yet|at the moment|at present|at this point|at this stage|at this time|for the moment|for the time being|currently';
+/** The next words of "needs your approval". "Nothing needs your approval but the price" goes on with something else. */
+const OF_YOURS = `(?: (?!${words('except|but|besides|only|save|beyond|than|or|and|until|till|unless|if|while|when|once|before|after|as|because|since|for|from|on|in|at|to|with|about')}\\b)[\\w-]+){1,3}`;
 /** "none", and what agents write for it: "nothing right now", "no action needed", "none until the import has ended". */
 const NOTHING = new RegExp(
   `^(?:none|nil|nobody|no\\s+one|n\\s*/\\s*a|not\\s+${words(`applicable|needed|required|necessary|${NOW}`)}|all\\s+${words('good|set|clear|done|fine')}` +
     `|nothing(?:\\s+${words('else|new|more|further|open|specific|blocking|urgent|outstanding|pending|left|remaining')})*(?:\\s+(?:that\\s+)?` +
-    `${words('you need to do|you have to do|needs you|needs your(?: \\w+){1,3}|needs the operator|requires you|requires your(?: \\w+){1,3}|requires action|waits|depends|' +
+    `${words(`you need to do|you have to do|needs you|needs your${OF_YOURS}|needs the operator|requires you|requires your${OF_YOURS}|requires action|waits|depends|` +
       '(?:for you )?to(?: [a-z]+){1,2}|is needed|is required|is pending|is open|is left|is outstanding|is waiting|is blocked')})?` +
     `|no\\s+longer\\s+${words('needed|required|necessary|open|blocked')}` +
     `|no(?:\\s+${words('operator|human|further|new|immediate|more|other|additional|open|blocking|outstanding|pending|remaining|urgent|manual')})*` +
@@ -228,8 +230,8 @@ export function asksNothingNew(text: string): boolean {
   return /^nothing\s+(?:new|beyond|for\s+this)\b/i.test(plain) && !/[?\uff1f]/.test(plain);
 }
 
-/** A link, "#12", or a path behind a colon. */
-const POINTER = /https?:\/\/\S+|#\d+\b|(?<=:\s*`?)[\w.-]+\/[\w./-]+/g;
+/** A link, "#12", or behind a colon a path to a file or from the root, and any behind "Branch:". "Landing page: yes/no" is a choice. */
+const POINTER = /https?:\/\/\S+|#\d+\b|(?<=\bbranch:\s*`?)[\w.-]+\/[\w./-]+|(?<=:\s*`?)(?=[~/]|[\w./-]*\.\w)[\w.~-]*\/[\w./-]+/gi;
 /** With any other word a line says more than where the work is: "Approve https://…", "PR #7: merge on green". */
 const PLACE_WORDS = new RegExp(`\\b${words('pr|prs|pull requests?|merge requests?|issues?|ticket|commits?|branch|links?|url|page|landing page|start page|site|website|' +
   'preview|repo|repository|files|folder|report|notes|docs?|document|screenshots?|pictures?|video|build|version|the|new|live|on|main|checks|tests|ci|green|passed|' +
@@ -339,6 +341,17 @@ const TELLS = /^(?:I|We)(?:['\u2019](?:m|re|ll|ve))?\s(?!.*(?:[?\uff1f]|\b(?:you
 /** Whether a line goes on with the sentence of the one above it. */
 const goesOnWith = (before: string, text: string) => !SENTENCE_END.test(before) && (/^\p{Ll}/u.test(text) || before.length >= WRAPPED_AT);
 
+const isQuestion = (text: string) => /[?\uff1f][^\p{L}\p{N}]*$/u.test(text);
+/**
+ * Whether a line right below a default is a question, or has a default of its own. `end`: the next default below it, or a
+ * blank line. With a capital letter it begins one, however long the default above it is.
+ */
+function beginsAsk(text: string, before: string, end: string): boolean {
+  const own = end.match(OWN_DEFAULT);
+  // "Default 2:" is the second default of one list.
+  return (isQuestion(text) || (own !== null && !numberOf(own[1]))) && (markOf(text) !== null || /^[^\p{L}]*\p{Lu}/u.test(text) || !goesOnWith(before, text));
+}
+
 /** The points of a list, up to the default that is for all of them. The rows start with the first point. */
 function readEntries(rows: ClosingRow[], asks: boolean): { entries: Entry[]; rest: ClosingRow[] } {
   const base = rows[0].depth + 1;
@@ -351,6 +364,8 @@ function readEntries(rows: ClosingRow[], asks: boolean): { entries: Entry[]; res
   let inText = false;
   let inItsList = false;
   let apart = false;
+  /** The next row below this one that is blank or a default. */
+  let end = 0;
 
   /** The next row below each one that begins a point for sure: one with a number, or a bullet with words that ask. */
   const nextBelow: (Mark | null)[] = [];
@@ -394,7 +409,8 @@ function readEntries(rows: ClosingRow[], asks: boolean): { entries: Entry[]; res
     }
     if (!inItsList && depth <= base && isNext(mark)) inText = false;
     const told = asks && (kind === 'plain' ? !mark && (inText || TELLS.test(text) || IS_CODE.test(text)) : inText && !mayAsk(mark?.words ?? text));
-    const goesOn = !apart && goesOnWith(before, text);
+    if (inDefault && end <= at) end = endOfText(rows, at);
+    const goesOn = !apart && goesOnWith(before, text) && !(inDefault && asks && beginsAsk(text, before, rows[end]?.text ?? ''));
     if (own) {
       if (!isOwn(at, own[1].trim())) return { entries, rest: rows.slice(at) };
       last.own = [last.own, own[1].trim()].filter(Boolean).join(' ');
@@ -506,7 +522,6 @@ function saidAt(line: string, below: ClosingRow[]): string {
   return [line, ...(end < 0 ? below : below.slice(0, end)).map((row) => row.text)].join('\n');
 }
 
-const isQuestion = (text: string) => /[?\uff1f][^\p{L}\p{N}]*$/u.test(text);
 /** Whether a point above the first default in these rows is a question or an order. */
 function holdsAsk(rows: ClosingRow[]): boolean {
   const end = rows.findIndex((row) => OWN_DEFAULT.test(row.text));
@@ -564,6 +579,11 @@ function readList(line: string, below: ClosingRow[]): Points {
       }],
     };
   }
+  // Among points that ask, an order above them is an ask of its own. Numbers below it would count without it.
+  if (each && /[.!]$/.test(lead) && mayAsk(lead) && !isHeading && entries.every((entry) => entry.number === null)) {
+    entries.unshift({ number: null, words: lead, more: [], beside: [], own: null });
+    lead = '';
+  }
   const defaultOf = assignDefaults(entries, given);
   // One that goes only to points with a default of their own stands below the first of them.
   const taken = new Set(entries.flatMap((entry, i) => (entry.own === null ? [defaultOf[i]] : [])));
@@ -581,13 +601,6 @@ function readList(line: string, below: ClosingRow[]): Points {
       };
     }),
   };
-}
-
-/** Whether a line right below a default is a question, or has a default of its own. `end`: the next default below it, or a blank line. */
-function beginsAsk(text: string, before: string, end: string): boolean {
-  const own = end.match(OWN_DEFAULT);
-  // "Default 2:" is the second default of one list.
-  return (isQuestion(text) || (own !== null && !numberOf(own[1]))) && (markOf(text) !== null || !goesOnWith(before, text));
 }
 
 /**
@@ -684,7 +697,7 @@ function linesOfDefaults(rows: ClosingRow[]): string[][] {
   const all: string[][] = [];
   let isOpen = false;
   for (const { text } of rows) {
-    const own = text.match(DEFAULT);
+    const own = text.match(OWN_DEFAULT);
     if (own && !isOpen) all.push([]);
     isOpen = Boolean(own) || (isOpen && (Boolean(text) || !all.at(-1)!.some(Boolean)));
     const line = own ? own[1].trim() : text;

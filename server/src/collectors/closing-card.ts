@@ -60,6 +60,9 @@ export function ownWords(items: readonly Pick<NeedsOperatorItem, 'ask' | 'contex
   return items.map((item) => [item.ask, item.context, uses.get(item.defaultAction) === 1 ? item.defaultAction : ''].filter(Boolean).join('\n'));
 }
 
+/** What stands above a list of defaults, which each ask has beside it. It can say what one press does with them, as in "I send these by email:". */
+export const headingOfDefault = ({ beside }: Pick<NeedsOperatorItem, 'beside'>): string => beside?.match(/^Default: .+$/gm)?.join('\n') ?? '';
+
 export function readClosingAsk(
   threadId: string,
   threadTitle: string,
@@ -83,7 +86,7 @@ export function readClosingAsk(
     if (KIND_SEVERITY[itemClass.kind] > KIND_SEVERITY[kind]) kind = itemClass.kind;
     if (PRIORITY_SEVERITY[itemClass.priority] > PRIORITY_SEVERITY[priority]) priority = itemClass.priority;
     // One press would send the default, so here its words count, whatever it stands for.
-    const words = [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n');
+    const words = [item.ask, item.context, headingOfDefault(item), item.defaultAction].filter(Boolean).join('\n');
     // A failed run asks for the same things as any other, and its card keeps the name of a failed run, also with a draft.
     const asksFor = inferCardKindAndPriority('NEEDS YOU', words, false).kind;
     const sensitive = asksFor === 'auth_grant' || asksFor === 'outbound_draft' || (state === 'FAILED' && drafts.length > 0);
