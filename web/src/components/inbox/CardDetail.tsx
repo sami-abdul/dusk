@@ -375,7 +375,7 @@ export function CardDetail({
     flushSync(() => outbox.edit(id, reply));
     composerRef.current?.focus();
   };
-  const { sendAtOnce, gone, standing } = useSendAtOnce(card, reply);
+  const { sendAtOnce, sendBox, gone, standing } = useSendAtOnce(card, reply, decision.selections);
 
   // ── Outbound draft: edited here, persisted across card/tab/workspace switches, never sent by the app ──
   const originalDraft = typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';
@@ -912,7 +912,7 @@ export function CardDetail({
       fileCount={reply.files.length}
       lane={reply.lane}
       previewText={reply.previewText}
-      onSend={() => reply.submit()}
+      onSend={sendBox}
       onSendSelections={sendAtOnce}
       gone={gone}
       standing={standing}
@@ -1586,7 +1586,7 @@ export function CardDetail({
             <PromptComposer
               ref={composerRef}
               card={card}
-              reply={reply}
+              reply={{ ...reply, submit: sendBox }}
               snapshot={snapshot}
               onSnapshot={onSnapshot}
               keysEnabled={keysEnabled}

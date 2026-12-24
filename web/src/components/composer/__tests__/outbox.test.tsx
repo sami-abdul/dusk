@@ -37,7 +37,7 @@ function Pane({ shown, questions }: { shown: InboxCard; questions?: InboxCard })
   const decision = useDecisionDraft(useAnswersOnTheirWay(questions ?? shown));
   const { send, edit } = useOutbox(shown, decision);
   const reply = useCardReply({ card: shown, shown: questions, decision, send, lanes: true });
-  pane = { decision, reply, edit: (id) => edit(id, reply), ...useSendAtOnce(shown, reply) };
+  pane = { decision, reply, edit: (id) => edit(id, reply), ...useSendAtOnce(shown, reply, decision.selections) };
   return null;
 }
 /** `questions`: the card as its questions still show it. */
@@ -347,6 +347,17 @@ describe('The default, taken at one press', () => {
     expect([pane.gone, outgoing().length, pane.standing.size]).toEqual([1, 1, 0]);
   });
 
+  it('gives way to another answer while it waits, so the last press counts', async () => {
+    await show(one());
+    await write('Which header?');
+    await press();
+    await stop();
+    await take();
+    const other = { index: 0, choice: 'override', overrideText: 'Red', expectedAsk: 'Red or blue?', expectedContext: '', expectedPriorAnsweredAt: null } as const;
+    expect(await on(() => pane.sendAtOnce([other]))).toBe('Waiting');
+    expect(outgoing()).toMatchObject([{ request: { to: 'reply' } }, { request: { options: { decisions: [{ overrideText: 'Red' }] } } }]);
+  });
+
   it('is told of at its question also when T3 refuses it long after the press, and until the message is gone', async () => {
     await show(linked());
     await on(() => pane.decision.setChoice(1, 'default'));
@@ -374,6 +385,49 @@ describe('The default, taken at one press', () => {
     expect(pane.gone).toBe(1);
     now += LOOK_MS;
     expect([await take(), outgoing().length]).toEqual([undefined, 1]);
+  });
+});
+
+describe('Send, after an earlier message with the same question stopped', () => {
+  const stop = (more: Partial<Outgoing> = {}) => on(() => change(outgoing()[0].id, (message) => ({ ...message, stopped: true, ...more })));
+  const choose = (...indexes: number[]) => on(() => { for (const index of indexes) pane.decision.setChoice(index, 'default'); });
+  const sendAll = () => on(() => pane.sendBox());
+  const answersOf = (message: Outgoing) => (message.request.to === 'decide' ? message.request.options.decisions.map(({ index }) => index) : []);
+
+  it('takes its place, as an answer at one press does, and brings along what was written since', async () => {
+    await show(linked());
+    await choose(0);
+    expect(await sendAll()).toBe(true);
+    for (const note of ['', 'And tell Dana.']) {
+      const [{ id }] = outgoing();
+      await stop();
+      expect([...pane.standing]).toEqual([[0, 'Not sent']]);
+      await choose(0);
+      await write(note);
+      expect(await sendAll()).toBe(true);
+      // One message, which goes out, and nothing says that it waits.
+      expect(outgoing().map(({ request }) => (request.to === 'decide' ? request.options.note ?? '' : null))).toEqual([note]);
+      expect([outgoing()[0].id === id, outgoing()[0].stopped, pane.standing.size, box().choices]).toEqual([false, undefined, 0, []]);
+    }
+    expect(cardToast.warning).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing where the earlier one would take an answer or words along, or may have arrived, and says why', async () => {
+    await show(linked());
+    await choose(0, 1);
+    await sendAll();
+    await stop();
+    await choose(0);
+    // The other question still waits for the answer in that message.
+    expect([await sendAll(), outgoing().map(answersOf), box().choices.length]).toEqual([false, [[0, 1]], 1]);
+    await choose(1);
+    expect([await sendAll(), outgoing().map(answersOf)]).toEqual([true, [[0, 1]]]);
+    await stop({ mayHaveArrived: true });
+    await choose(0, 1);
+    expect([await sendAll(), outgoing().length]).toEqual([false, 1]);
+    expect(vi.mocked(cardToast.warning).mock.calls.map(([, more]) => more?.description)).toEqual([
+      expect.stringContaining('Press Edit'), expect.stringContaining('may have arrived'),
+    ]);
   });
 });
 

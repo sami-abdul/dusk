@@ -14,8 +14,6 @@ interface Message {
   id: string;
   /** Missing in one that answers nothing. */
   answers?: DecisionSelection[];
-  /** Stopped after an error or refusal. */
-  stopped: boolean;
   /** Carries a note, attached files, or a staged lane alongside the answers. */
   hasExtras: boolean;
   /** Why it stands still. Missing while it is on its way. */
@@ -30,18 +28,18 @@ function messagesOf(card: InboxCard): Message[] {
   const ask = askOf(card);
   const mine = outgoing().filter((message) => message.cardId === card.id && message.ask === ask);
   return mine.map((message) => {
-    const { id, request, stopped, mayHaveArrived } = message;
+    const { id, request, stopped, mayHaveArrived, tries } = message;
     const sent = request.to === 'decide' ? request.options : null;
     const failed = stopped && !mayHaveArrived;
+    const stands = stopped ? (mayHaveArrived ? 'Not confirmed' : 'Not sent') : isHeld(message, mine) ? 'Waiting' : undefined;
     const hasExtras = Boolean(sent?.note || sent?.attachments?.length || sent?.lane);
     return {
       id,
       answers: sent?.decisions,
-      stopped: Boolean(stopped),
       hasExtras,
-      stands: stopped ? (mayHaveArrived ? 'Not confirmed' : 'Not sent') : isHeld(message, mine) ? 'Waiting' : undefined,
+      stands,
       again: failed && !hasExtras ? () => sendAgain(id) : undefined,
-      drop: failed && !hasExtras ? () => take(id) : undefined,
+      drop: (failed || (stands === 'Waiting' && tries === 0)) && !hasExtras ? () => take(id) : undefined,
     };
   });
 }
@@ -58,7 +56,10 @@ const given = (answers: DecisionSelection[]) => JSON.stringify(answers.map(
 const SAYS_SO_MS = 4_000;
 
 export interface SendAtOnce {
+  /** Sends answers at one press. The reply box holds nothing then. */
   sendAtOnce: (selections: DecisionSelection[]) => Promise<NotOut | undefined>;
+  /** Send, for all that the reply box holds and the answers that were chosen. Returns whether it went out. */
+  sendBox: () => boolean;
   /** Goes up when a message that a button calls not sent is no longer there, so that it stops saying so. */
   gone: number;
   /**
@@ -69,12 +70,15 @@ export interface SendAtOnce {
 }
 
 /**
- * Sends answers at one press, for a button that then says "Sent". It ends with the word for where they stand when they
- * do not go out by themselves.
+ * Sends the answers of a card, at one press for a button that then says "Sent", or with Send. It ends with the word for where
+ * they stand when they do not go out by themselves.
  *
- * The same answers never wait twice: another press sends the message that stopped again, under its ID.
+ * No question has two answers that wait: the same ones go out again under the ID of the message that stopped, and others
+ * take its place.
  */
-export function useSendAtOnce(card: InboxCard, { submit, dirty }: Pick<CardReplyState, 'submit' | 'dirty'>): SendAtOnce {
+export function useSendAtOnce(
+  card: InboxCard, { submit, dirty }: Pick<CardReplyState, 'submit' | 'dirty'>, chosen: DecisionSelection[]
+): SendAtOnce {
   const [gone, setGone] = useState(0);
   const notOut = useRef<string | null>(null);
   // The card is drawn again with every change of its messages.
@@ -89,61 +93,42 @@ export function useSendAtOnce(card: InboxCard, { submit, dirty }: Pick<CardReply
     setTimeout(() => setGone((count) => count + 1), SAYS_SO_MS);
     return 'Not sent';
   };
+  const warn = (message: Message): NotOut => {
+    cardToast.warning('Nothing was sent', {
+      ...cardToastRef(card),
+      description: message.stands === 'Not confirmed'
+        ? 'An earlier message already answers this, and it may have arrived. Look at that one first.'
+        : 'An earlier message already answers this. Press Edit on it to change it or to add to it.',
+    });
+    notOut.current = message.id;
+    return message.stands ?? 'Not sent';
+  };
 
-  const sendAtOnce = async (selections: DecisionSelection[]) => {
-    const same = said(selections);
+  /** `go` hands the answers over, and `withBox` says whether all that the reply box holds goes along. */
+  const bring = (selections: DecisionSelection[], go: () => boolean, withBox: boolean): NotOut | undefined => {
     const wanted = new Set(selections.map(({ index }) => index));
-    const current = messagesOf(card);
-    const find = () => messagesOf(card).findLast(({ answers }) => answers && said(answers) === same);
-    const overlapping = current.filter(({ answers }) => answers?.some(({ index }) => wanted.has(index)));
-    const unconfirmed = overlapping.findLast(({ stands }) => stands === 'Not confirmed');
-    const warn = (message: Message) => {
-      cardToast.warning('Nothing was sent', {
-        ...cardToastRef(card),
-        description: message.stands === 'Not confirmed'
-          ? 'An earlier message already answers this, and it may have arrived. Look at that one first.'
-          : 'An earlier message already answers this. Press Edit on it to change it or to add to it.',
-      });
-      notOut.current = message.id;
-      return message.stands ?? 'Not sent';
-    };
+    const earlier = messagesOf(card).filter(({ answers }) => answers?.some(({ index }) => wanted.has(index)));
+    const last = earlier.at(-1);
+    const unconfirmed = earlier.findLast(({ stands }) => stands === 'Not confirmed');
     if (unconfirmed) return warn(unconfirmed);
-    const inFlight = overlapping.findLast(({ stopped }) => !stopped);
-    if (inFlight) {
-      notOut.current = inFlight.stands ? inFlight.id : null;
-      return inFlight.stands;
-    }
+    const onItsWay = earlier.findLast(({ stands }) => !stands);
+    if (onItsWay) return withBox ? warn(onItsWay) : undefined;
+    if (last && !withBox && dirty) return warn(last);
 
-    const exact = overlapping.length === 1 && said(overlapping[0].answers!) === same ? overlapping[0] : undefined;
-    if (exact) {
-      const outdated = given(exact.answers!) !== given(selections);
-      if (dirty || exact.hasExtras || (outdated && !exact.drop)) return warn(exact);
-      notOut.current = null;
-      if (!outdated) {
-        exact.again?.();
-      } else {
-        exact.drop?.();
-        if (!submit(selections)) return heldBack();
-      }
-    } else if (overlapping.length > 0) {
-      // An earlier multi-question message stopped (e.g. another window answered one of its questions). Drop it when
-      // every other question in it is already answered or gone and no note, files, or lane would be lost.
+    const same = !withBox && earlier.length === 1 && said(last!.answers!) === said(selections) && given(last!.answers!) === given(selections);
+    if (same && !last!.hasExtras) last!.again?.();
+    else {
+      // They take the place of what stopped, or waits for one that did, when nothing is lost with it: no word of the person,
+      // and no answer to another question that still waits.
       const answered = readAnswered(card);
-      const replaceable =
-        !dirty &&
-        overlapping.every(
-          ({ drop, answers }) =>
-            drop && answers!.every(({ index }) => wanted.has(index) || answered[index] !== undefined || !card.items[index])
-        );
-      if (!replaceable) return warn(overlapping.at(-1)!);
+      const isWhole = earlier.every(({ drop, answers }) =>
+        drop && answers!.every(({ index }) => wanted.has(index) || answered[index] !== undefined || !card.items[index]));
+      if (!isWhole) return warn(last!);
       notOut.current = null;
-      for (const message of overlapping) message.drop?.();
-      if (!submit(selections)) return heldBack();
-    } else {
-      notOut.current = null;
-      if (!submit(selections)) return heldBack();
+      if (!go()) return heldBack();
+      for (const { drop } of earlier) drop!();
     }
-    const mine = find();
+    const mine = messagesOf(card).findLast(({ answers }) => answers && said(answers) === said(selections));
     if (mine?.stands === 'Waiting') {
       cardToast.warning('Waiting for an earlier message', {
         ...cardToastRef(card),
@@ -153,7 +138,14 @@ export function useSendAtOnce(card: InboxCard, { submit, dirty }: Pick<CardReply
     notOut.current = mine?.stands ? mine.id : null;
     return mine?.stands;
   };
+
+  const sendBox = (): boolean => {
+    if (chosen.length === 0) return submit();
+    let isOut = false;
+    bring(chosen, () => (isOut = submit()), true);
+    return isOut;
+  };
   // The newest message counts for a question that two of them answer.
   const standing = new Map(messagesOf(card).flatMap(({ answers = [], stands }) => answers.flatMap(({ index }) => (stands ? [[index, stands] as const] : []))));
-  return { sendAtOnce, gone, standing };
+  return { sendAtOnce: async (selections) => bring(selections, () => submit(selections), false), sendBox, gone, standing };
 }

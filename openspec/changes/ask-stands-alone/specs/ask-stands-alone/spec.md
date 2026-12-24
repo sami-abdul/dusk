@@ -149,11 +149,15 @@ A question that later words of the agent settle SHALL fold, SHALL show those wor
 - **AND** after "Answer" the person sees the question with its answers again, and "Leave it settled" folds it
 
 ### Requirement: A Question Says Where Its Answer Stands
-Where an answer does not go out by itself, its question SHALL say so beside its answers until that is over: "Waiting" while it waits for a machine, "Not sent" when it was refused, and "Not confirmed" when nobody knows whether it arrived. That SHALL also hold when the refusal comes long after the press. Where nothing is left to send again, "Not sent" SHALL go away after a few seconds.
+Where an answer does not go out by itself, its question SHALL say so beside its answers until that is over: "Waiting" while it waits for a machine, "Not sent" when it was refused, and "Not confirmed" when nobody knows whether it arrived. That SHALL also hold when the refusal comes long after the press. Where nothing is left to send again, "Not sent" SHALL go away after a few seconds. The next answer to that question SHALL take the place of the one that did not go out, at one press, in the strip and with Send. Where the earlier message may have arrived, or holds words, files or an answer to another question that still waits, nothing SHALL go out, and a notice SHALL say why.
 
 #### Scenario: Refused later
 - **WHEN** an answer waited for Studio, and T3 there refuses it an hour later
 - **THEN** the question says "Not sent" on the open card, and its answers can be pressed again
+
+#### Scenario: Pressed again after a refusal
+- **WHEN** an answer that asks twice was refused, and the person presses it and "Send this answer" again
+- **THEN** that press goes out in place of the refused one, and the question does not say "Waiting"
 
 ### Requirement: An Approval Names the Default It Saw
 An approval of a default SHALL carry the words of that default as the card showed them, also for a step of the person and for a default that says to wait. Where the agent plans something else by now, nothing SHALL go out, and the card SHALL show the new default.
