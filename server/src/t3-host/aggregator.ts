@@ -49,8 +49,8 @@ type Thread = {
   requests: Map<string, Pending>;
   /** The pending set is T3's whole list, not one request the thread list named. */
   requestsKnown: boolean;
-  /** Requests T3 reported as no longer pending. */
-  finished: Set<string>;
+  /** Requests T3 reported as no longer pending, with when each had come up. The next step of an agent can need one under the same ID. */
+  finished: Map<string, number>;
   /** Requests that were over and that T3 waits on once more, until their asks are open again. */
   again: Set<string>;
   /** What T3 said of how requests ended, until their asks have it. */
@@ -364,14 +364,18 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const row = late ? { ...listed, ...runOf(existing.row) } : listed;
   // A request T3 said is no longer pending does not come back with a row from before that.
   const named = row.pendingRuntimeRequest;
-  const pending = named && !existing?.finished.has(named.id) ? named : null;
+  const pending = named && !(existing && isOver(existing, named)) ? named : null;
   // The thread list names one pending request at most. Without one, T3 says none is pending, unless the
   // thread itself has spoken of its requests since. A row that still names a finished one is older
   // news too, also from a T3 that sends no numbers.
   const older = sequence < said.requests || Boolean(named && !pending);
   const requests = pending || older ? new Map(existing?.requests) : new Map<string, Pending>();
   const requestsKnown = pending || older ? Boolean(existing?.requestsKnown && (!pending || requests.has(pending.id))) : true;
+  // The words of a form are not those of a later one under its ID. The thread itself brings them.
+  const before = pending && existing?.requests.get(pending.id);
+  if (pending && before && !pending.userOnly && time(pending.createdAt) > time(before.createdAt)) existing?.questions.delete(pending.id);
   if (pending) requests.set(pending.id, pending);
+  if (pending && existing?.finished.delete(pending.id)) existing.again.add(pending.id);
   const evidence = existing?.evidence ?? emptyEvidence(row.id);
   if (row.latestVisibleMessage) noteMessage(evidence, row.latestVisibleMessage);
   const wroteBefore = evidence.humanAt;
@@ -384,7 +388,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   // The stream of one whose agent works begins with all that T3 holds of it.
   if (!existing && active.has(row.status)) behind.add('');
   const state: Thread = {
-    row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
+    row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Map(),
     // An agent's thread comes in anew each time T3 waits for a person there.
     again: existing?.again ?? new Set(row.isAgents && pending ? [pending.id] : []),
     ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(),
@@ -400,6 +404,16 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
   return state;
+}
+
+/** Whether T3 said that a request is over. One with a later time under the same ID is a new one. */
+const isOver = ({ finished }: Pick<Thread, 'finished'>, { id, createdAt }: Pick<Pending, 'id' | 'createdAt'>): boolean =>
+  finished.has(id) && !(time(createdAt) > finished.get(id)!);
+
+/** Takes in that T3 waits for a request, which can have the ID of one that was over. */
+function waitFor(state: Thread, request: Pending) {
+  if (state.finished.delete(request.id)) state.again.add(request.id);
+  state.requests.set(request.id, request);
 }
 
 /** Takes in the words of a question. Once it is over, nobody needs them any more. */
@@ -443,7 +457,8 @@ function close(state: Thread, request: RuntimeRequest) {
   state.requests.delete(request.id);
   state.questions.delete(request.id);
   state.signIns.delete(request.id);
-  state.finished.add(request.id);
+  // A sign-in never comes again under its ID, and T3's list can give it another time than its entry does.
+  state.finished.set(request.id, request.userOnly ? Infinity : time(request.createdAt));
   state.again.delete(request.id);
   state.ends.set(request.id, request);
   if (request.kind === 'user_input' && request.status === 'resolved') {
@@ -510,8 +525,10 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     // A read T3 answered before later news reached this inbox only adds to what is known: it never
     // drops a request, a queued run or a message that arrived since.
     const late = end < Math.max(newestOf(state.evidence.marks), time(row.latestVisibleMessage?.updatedAt));
+    // Nor does what it says of an approval tell anything of a later one under the same ID.
+    const isBefore = (r: RuntimeRequest) => time(state.requests.get(r.id)?.createdAt) > time(r.createdAt);
     if (!late) {
-      const listed = new Set(projection.runtimeRequests.map((r) => r.id));
+      const listed = new Set(projection.runtimeRequests.filter((r) => !isBefore(r)).map((r) => r.id));
       // A request raised after the newest message the read holds is newer than the read. A sign-in is not among them.
       state.requests = new Map([...state.requests].filter(([id, r]) => r.userOnly || (!listed.has(id) && time(r.createdAt) > end)));
       state.requestsKnown = true;
@@ -529,10 +546,13 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       }
     }
     for (const request of projection.runtimeRequests) {
+      if (isBefore(request)) continue;
       if (request.status !== 'pending') close(state, request);
-      else if (!state.finished.has(request.id)) state.requests.set(request.id, request);
+      else if (!isOver(state, request)) waitFor(state, request);
     }
-    for (const item of projection.turnItems?.questions ?? []) hear(state, item);
+    // The words that came with an earlier form are not those of the later one either.
+    const passed = new Set(projection.runtimeRequests.filter(isBefore).map((r) => r.id));
+    for (const item of projection.turnItems?.questions ?? []) if (!passed.has(item.requestId)) hear(state, item);
     // When a run started does not change, so even a late read says it. Nor does a run come back once it was taken back.
     const older = late || (event.sequence ?? Infinity) < said.run;
     noteRuns(state, projection.runs, older);
@@ -559,8 +579,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     if (event.request.status === 'pending') {
       // What a thread itself sends comes in T3's order. An approval that was given waits again under its ID when the
       // agent needs a yes to its next step.
-      if (state.finished.delete(event.request.id)) state.again.add(event.request.id);
-      state.requests.set(event.request.id, event.request);
+      waitFor(state, event.request);
     } else close(state, event.request);
   } else if (event.type === 'question.updated') {
     hear(state, event.item);
@@ -643,10 +662,10 @@ function runStatus(state: Thread, mark: MessageMark): string | undefined {
 
 /**
  * The asks a thread waits on now, from what T3 has sent. In an agent's thread only T3 itself asks a person.
- * `isPutAway` says of an ask whether the person put its card away, `onWords` what their words are for it, and `isKept` whether
- * they moved it to another day.
+ * `isInFront` says of an ask whether others wait behind its card, `onWords` what the person's words are for it, and `isKept`
+ * whether they moved it to another day.
  */
-function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string) => boolean, onWords: (ask: AskInput) => Weighed,
+function liveAsks(adapter: T3HostAdapter, state: Thread, isInFront: (id: string) => boolean, onWords: (ask: AskInput) => Weighed,
   isKept: (ask: AskInput) => boolean): AskInput[] {
   const { row } = state;
   const environmentId = adapter.host.id;
@@ -673,8 +692,8 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string)
       summary: question ? headline(question.questions) : UNREAD_QUESTION, body: question ? questionsText(question.questions) : UNREAD_QUESTION });
   });
   if (row.isAgents) return asks;
-  // Closing lines and a failed run wait while what T3 asks itself has a card. `settle` says what a question in plain words waits for.
-  const isAsking = asks.some(({ id }) => !isPutAway(id));
+  // Closing lines and a failed run wait behind what T3 asks itself. `settle` says what a question in plain words waits for.
+  const isAsking = asks.some(({ id }) => isInFront(id));
   const last = latestClosing(state.evidence);
   const run = latestRun(state);
   // The run that began last. While a message waits, the latest run is the one it will begin.
@@ -747,7 +766,8 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string)
   if (question?.plain) {
     const { ask: summary, offer } = question.plain;
     asks.push(make('plain', question.id, question.finishedAt, {
-      cardKind: 'decision', summary, body: question.text || summary, items: [], priority: 'high', ...wrote(question), ...(offer ? { offer } : {}),
+      cardKind: 'decision', summary, body: question.text || summary, items: [], priority: 'high', runId: question.runId, ...wrote(question),
+      ...(offer ? { offer } : {}),
     }));
   }
   return asks;
@@ -997,7 +1017,7 @@ export class EnvironmentAggregator {
     this.leftToKit = leftToKit;
     // Somebody put the card away that another ask of its thread waits behind, so that one has its turn.
     for (const host of this.hosts.values()) {
-      const free = [...host.threads].filter(([, { waitsBehind }]) => waitsBehind && this.cards.isPutAway(waitsBehind)).map(([id]) => id);
+      const free = [...host.threads].filter(([, { waitsBehind }]) => waitsBehind && !this.cards.isInFront(waitsBehind)).map(([id]) => id);
       // T3 does not send what a person wrote, so that they did has to do.
       const mute = [...host.threads].filter(([, state]) => isLate(state)).map(([id, state]) => { state.unseen = null; return id; });
       this.settle(host, [...free, ...mute], null);
@@ -1173,8 +1193,8 @@ export class EnvironmentAggregator {
       const replaced = (ask: AskInput) => unreadAfter(ask).some((m) => this.asks.get(`${scoped(environmentId, threadId)}/${m.id}`));
       const passed = (ask: AskInput) => ask.kind === 'closing' && !this.asks.get(ask.id) && !isKept(ask) &&
         (openClosingAsk(withAsides(atFirst, onWords(ask).asides))?.id !== ask.askId || replaced(ask));
-      const isPutAway = (id: string) => this.cards.isPutAway(id);
-      const found = liveAsks(host.adapter, state, isPutAway, onWords, isKept).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
+      const isInFront = (id: string) => this.cards.isInFront(id);
+      const found = liveAsks(host.adapter, state, isInFront, onWords, isKept).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
@@ -1287,8 +1307,9 @@ export class EnvironmentAggregator {
         ...open.filter((ask) => ask.kind === 'closing' && (ask.status === 'open' || (fresh && isNewest(ask))))];
       const record = (ask: AskInput) => {
         // After a start T3 names a question before it sends the words, which are known from before. Words that it did
-        // send and that no card can show take the place of those.
-        const before = ask.content.question === null && !state.questions.has(ask.askId) ? stored.find(({ id }) => id === ask.id)?.content : undefined;
+        // send and that no card can show take the place of those. A later form under the same ID has words of its own.
+        const before = ask.content.question === null && !state.questions.has(ask.askId)
+          ? stored.find(({ id, askAt }) => id === ask.id && !(time(ask.askAt) > time(askAt)))?.content : undefined;
         if (before?.question) ask.content = { ...ask.content, summary: before.summary, body: before.body, question: before.question };
         // Of a sign-in only its line is known from before.
         const line = ask.content.signIn === null ? stored.find(({ id }) => id === ask.id)?.content : undefined;
@@ -1307,24 +1328,25 @@ export class EnvironmentAggregator {
       };
       for (const ask of others) if (found.includes(ask)) record(ask);
       const known = stored.find((ask) => ask.id === question?.id);
-      // Whether an ask has a card on the list, or gets it now. One that was answered here still counts for a question
+      // Whether the question waits behind the card of an ask. One that was answered here still counts for a question
       // that waited then, because the answer is for both. T3 says so as soon as it shows that answer.
-      const hasCard = ({ id }: AskInput) => {
+      const holdsBack = ({ id }: AskInput) => {
         const ask = this.asks.get(id)!;
-        if (stands(ask)) return !isPutAway(id);
+        if (stands(ask)) return isInFront(id);
         return ask.resolutionNote === 'answered_in_dusk' && known?.resolutionNote === BEHIND && time(ask.resolvedAt) >= time(known.resolvedAt);
       };
-      const asked = question && (state.evidence.marks.find((m) => m.id === question.askId) ?? { runId: null, at: time(question.askAt) });
+      const asked = question && (state.evidence.marks.find((m) => m.id === question.askId)
+        ?? { runId: question.content.runId ?? null, at: time(question.askAt) });
       // One card for one stop, for as long as that card is on the list. A run that failed later is a stop of its own, so
       // the question stays next to it. What that run asked itself is on its card. An offer waits while the thread's last
       // word is that something failed.
       const onlyFailed = (ask: AskInput) => ask.kind === 'failed' || (tellsOfFailure(ask) && !ask.content.items.length);
       const isLaterFailure = (ask: AskInput) => onlyFailed(ask) && !onRun(asked!, ask.kind === 'failed' ? latest : resolveRun(failedRunOf(ask), runs));
       // One that the person moved to another day is out of the way of what the agent asks today.
-      const inFront = question ? others.filter((ask) => !isLaterFailure(ask) && !isKept(ask) && !stored.some((s) => s.id === ask.id && s.reopenedAt) && hasCard(ask)) : [];
+      const inFront = question ? others.filter((ask) => !isLaterFailure(ask) && !isKept(ask) && holdsBack(ask)) : [];
       const isUp = !inFront.length && !(question?.content.offer && others.some(onlyFailed));
       // What T3 asks itself is in front of closing lines too.
-      held.waitsBehind = (inFront[0] ?? found.find((ask) => ask.kind === 'request' && !isPutAway(ask.id)))?.id ?? null;
+      held.waitsBehind = (inFront[0] ?? found.find((ask) => ask.kind === 'request' && isInFront(ask.id)))?.id ?? null;
       // A run whose last messages are not here yet may have dealt with a question that has no card.
       const isSure = !held.behind.size;
       const live = found.filter((ask) => (ask.kind === 'plain' ? isUp && isSure && ask.id === question?.id : others.includes(ask)));

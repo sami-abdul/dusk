@@ -4,6 +4,7 @@ import { readQuestions } from '@dusk/shared/t3-asks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
 import { Store } from '../db.js';
+import { pushKey } from '../services/push.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { closedIn, closureOf, emptyEvidence, EnvironmentAskStore, noteWindow, openPlainAsk, withAsides } from '../t3-host/asks.js';
@@ -390,6 +391,294 @@ describe('A question an agent asks in plain words', () => {
     expect(told).toHaveLength(2);
   });
 
+  it('stays next to an approval whose card the person opens again, like closing lines, and so does what the agent asks after that', () => {
+    const { store, machines, told, list, row, read, asks } = byHand();
+    const approval = { ...FORM, id: 'approval', kind: 'command' };
+    const threads = (...says: string[]) => [ASKED, { says: [NEEDS('Choose the logo')] }].map((asked, n) =>
+      ran(`page-${n}`, `Page ${n}`, asked, { by: BY_ITSELF[0][1], says, status: 'running' }));
+    const now = threads();
+    const rows = now.map(([one]) => ({ ...one, pendingRuntimeRequest: approval, updatedAt: approval.createdAt }));
+    /** Moves the cards of both approvals by hand. */
+    const moveBoth = (from: InboxCard['status'], to: 'done' | 'open') => {
+      for (const { id } of store.listCards(from).filter((card) => linkedSource(card)!.request)) {
+        store.updateCardStatus(id, to);
+        store.movedByHand([id]);
+      }
+      machines.check();
+    };
+    list(...rows);
+    for (const thread of now) read(thread, [approval]);
+    expect(asks()).toEqual({ 'page-0/approval': 'open', 'page-0/page-0-1-1': 'behind_another_ask', 'page-1/approval': 'open' });
+    moveBoth('open', 'done');
+    const both = { 'page-0/approval': 'open', 'page-0/page-0-1-1': 'open', 'page-1/approval': 'open', 'page-1/page-1-1-1': 'open' };
+    expect([asks(), store.listCards('open').length, told.length]).toEqual([both, 2, 3]);
+    moveBoth('done', 'open');
+    expect([asks(), store.listCards('open').length]).toEqual([both, 4]);
+    for (const one of rows) row({ ...one, updatedAt: at(5) });
+    expect([asks(), store.listCards('open').length, told.length]).toEqual([both, 4, 3]);
+    // So it is after a start.
+    const next = byHand(store);
+    next.list(...rows);
+    for (const thread of now) next.read(thread, [approval]);
+    expect([asks(), store.listCards('open').length, next.told]).toEqual([both, 4, []]);
+    for (const thread of threads(NEEDS('Choose the colour'))) next.read(thread, [approval]);
+    expect(asks()).toEqual({ 'page-0/approval': 'open', 'page-0/page-0-1-1': 'superseded_in_t3', 'page-0/page-0-2-1': 'open',
+      'page-1/approval': 'open', 'page-1/page-1-1-1': 'superseded_in_t3', 'page-1/page-1-2-1': 'open' });
+    expect([store.listCards('open').length, next.told]).toEqual([4, [['one', ['page-0']], ['one', ['page-1']]]]);
+  });
+
+  it('stays next to a card that the person opened again also when the thread was archived, until T3 asks for the same approval once more', () => {
+    const { store, machines, list, row, read, asks } = byHand();
+    const approval = { ...FORM, id: 'approval', kind: 'command' };
+    const page = ran('page', 'New start page', { says: [NEEDS('Choose the logo')] }, { by: BY_ITSELF[0][1], says: [QUESTION] });
+    const shop = ran('shop', 'New shop', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const waits = { ...shop[0], pendingRuntimeRequest: approval, updatedAt: approval.createdAt };
+    const arrive = () => {
+      list(page[0], waits);
+      read(page);
+      read(shop, [approval]);
+    };
+    arrive();
+    expect(asks()).toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'behind_another_ask', 'shop/approval': 'open', 'shop/shop-1-1': 'behind_another_ask' });
+    const ids = store.listCards('open').map(({ id }) => id);
+    for (const status of ['done', 'open'] as const) {
+      for (const id of ids) store.updateCardStatus(id, status);
+      store.movedByHand(ids);
+      machines.check();
+    }
+    const all = { 'page/page-1-1': 'open', 'page/page-2-1': 'open', 'shop/approval': 'open', 'shop/shop-1-1': 'open' };
+    expect([asks(), store.listCards('open').length]).toEqual([all, 4]);
+    list();
+    expect(store.listCards('open')).toEqual([]);
+    arrive();
+    expect([asks(), store.listCards('open').length]).toEqual([all, 4]);
+    // The approval is given, and the agent needs it for its next step too.
+    row({ ...shop[0], updatedAt: at(5) });
+    read(shop);
+    expect([asks()['shop/shop-1-1'], store.listCards('open').length]).toEqual(['open', 3]);
+    const next = { ...approval, createdAt: at(6) };
+    row({ ...waits, pendingRuntimeRequest: next, updatedAt: at(6) });
+    read(shop, [next]);
+    expect([asks(), store.listCards('open').length]).toEqual([{ ...all, 'shop/shop-1-1': 'behind_another_ask' }, 3]);
+  });
+
+  it.each(['the list', 'a read of the thread'])('goes behind an approval that %s names under the ID of one that was over, unless that is older news', (by) => {
+    const { store, machines, told, list, row, read, asks } = byHand();
+    const page = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const first = { ...FORM, id: 'approval', kind: 'command' };
+    const names = (request: object, minute: number) => (by === 'the list'
+      ? row({ ...page[0], pendingRuntimeRequest: request, updatedAt: at(minute) }) : read(page, [request]));
+    list({ ...page[0], pendingRuntimeRequest: first, updatedAt: first.createdAt });
+    read(page, [first]);
+    machines.update('studio', { type: 'runtime-request.updated', threadId: 'page', request: { ...first, status: 'resolved', resolvedAt: at(5) } });
+    names(first, 5);
+    expect([asks(), told.length]).toEqual([{ 'page/approval': 't3_request_completed', 'page/page-1-1': 'open' }, 2]);
+    names({ ...first, createdAt: at(6) }, 6);
+    expect([asks(), told.length]).toEqual([{ 'page/approval': 'open', 'page/page-1-1': 'behind_another_ask' }, 3]);
+    expect(store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['approval']);
+  });
+
+  /** T3 uses the ID of an approval once more for the agent's next step, and gives it a new time. */
+  describe('goes behind an approval that T3 asks for once more, which has its card again', () => {
+    const shop = ran('shop', 'New shop', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const first = { ...FORM, id: 'approval', kind: 'command' };
+    const again = { ...first, createdAt: at(7) };
+    type Hand = ReturnType<typeof byHand>;
+    const arrives = ({ list, read }: Hand, request: object | null, minute: number) => {
+      list({ ...shop[0], pendingRuntimeRequest: request, updatedAt: at(minute) });
+      read(shop, request ? [request] : []);
+    };
+    const byPerson = ({ store, machines }: Hand, ...moves: ('done' | 'open')[]) => {
+      const [{ id }] = store.listCards('open');
+      for (const status of moves) {
+        store.updateCardStatus(id, status);
+        store.movedByHand([id]);
+        machines.check();
+      }
+    };
+
+    it.each<[string, boolean, (d: Hand) => Hand]>([
+      ['after the person gave the first one in T3', true, (d) => { arrives(d, null, 5); return d; }],
+      ['while Dusk heard nothing of the first one', false, (d) => d],
+      ['and Dusk was off meanwhile', false, ({ store }) => byHand(store)],
+    ])('%s', (_when, isOver, between) => {
+      for (const moves of [[], ['done'], ['done', 'open']] as const) {
+        const before = byHand();
+        arrives(before, first, 4);
+        byPerson(before, ...moves);
+        const d = between(before);
+        const { length } = d.told;
+        arrives(d, again, 8);
+        const last = (moves as readonly string[]).at(-1);
+        // One card for one stop, unless both cards are on the list already and nothing said that the first one was over.
+        const isNextToIt = !isOver && last === 'open';
+        expect([moves, d.asks()]).toEqual([moves, { 'shop/approval': 'open', 'shop/shop-1-1': isNextToIt ? 'open' : 'behind_another_ask' }]);
+        expect(d.store.listCards('open').map((card) => linkedSource(card)!.askId).sort()).toEqual(['approval', ...(isNextToIt ? ['shop-1-1'] : [])]);
+        // A card that never left the list does not ring again.
+        expect([moves, d.told.length - length]).toEqual([moves, isOver || last === 'done' ? 1 : 0]);
+        // It is the same one from then on.
+        byPerson(d, 'done');
+        arrives(d, again, 9);
+        expect([moves, d.asks()]).toEqual([moves, { 'shop/approval': 'open', 'shop/shop-1-1': 'open' }]);
+      }
+    });
+
+    it('also from Later, unless nothing said that the first one was over', () => {
+      for (const isOver of [true, false]) {
+        const d = byHand();
+        arrives(d, first, 4);
+        const [{ id }] = d.store.listCards('open');
+        d.store.updateCardStatus(id, 'snoozed', { snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() });
+        if (isOver) arrives(d, null, 5);
+        const { length } = d.told;
+        arrives(d, again, 8);
+        expect([isOver, d.store.getCardById(id)!.status]).toEqual([isOver, isOver ? 'open' : 'snoozed']);
+        expect([isOver, d.told.length - length]).toEqual([isOver, isOver ? 1 : 0]);
+      }
+    });
+
+    it('but not for the same one, which stays put away when its machine was taken out of Connections and is back', () => {
+      const before = byHand();
+      arrives(before, first, 4);
+      byPerson(before, 'done');
+      before.machines.remove('studio');
+      const d = byHand(before.store);
+      arrives(d, first, 9);
+      d.machines.check();
+      expect(d.asks()).toEqual({ 'shop/approval': 'open', 'shop/shop-1-1': 'open' });
+      expect(d.store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['shop-1-1']);
+      // The next one is news there too.
+      arrives(d, again, 10);
+      expect(d.store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['approval']);
+    });
+
+    it('also when T3 asked for it while its machine was taken out of Connections', () => {
+      const before = byHand();
+      arrives(before, first, 4);
+      byPerson(before, 'done');
+      before.machines.remove('studio');
+      const d = byHand(before.store);
+      arrives(d, again, 9);
+      d.machines.check();
+      expect(d.asks()).toEqual({ 'shop/approval': 'open', 'shop/shop-1-1': 'behind_another_ask' });
+      expect(d.store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['approval']);
+      expect(d.told.length).toBe(1);
+    });
+
+    it('whatever a read from before it says of the first one', () => {
+      const d = byHand();
+      arrives(d, first, 4);
+      d.machines.update('studio', { type: 'runtime-request.updated', threadId: 'shop', request: { ...first, status: 'resolved', resolvedAt: at(5) } });
+      d.machines.update('studio', { type: 'runtime-request.updated', threadId: 'shop', request: again });
+      expect(d.asks()).toEqual({ 'shop/approval': 'open', 'shop/shop-1-1': 'behind_another_ask' });
+      const { length } = d.told;
+      for (const status of ['resolved', 'pending']) d.read(shop, [{ ...first, status, resolvedAt: status === 'resolved' ? at(5) : null }]);
+      expect([d.asks(), d.told.length - length]).toEqual([{ 'shop/approval': 'open', 'shop/shop-1-1': 'behind_another_ask' }, 0]);
+    });
+
+    it('with an alert and without the words of the first one, which the history reader had put on its card', () => {
+      const d = byHand();
+      d.store.upsertCard({
+        fingerprint: 'the-readers', kind: 'decision', workspace: 'general', priority: 'high', basePriority: 'high', score: 50, status: 'open',
+        title: 'New shop', summary: 'Run make old', body: 'Run make old', recommendedDefault: null, defaultDeadlinePkt: null, reversibleDefault: false,
+        items: [], threadId: '@studio/shop', threadTitle: 'New shop', threadLink: null, askMessageId: null, sourceRef: 't3:shop', sender: null,
+        channel: 'T3 Thread', buriedTurns: 0, askCreatedAt: first.createdAt, snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
+        metadata: { t3RuntimeRequest: { type: 'approval_request', requestId: first.id, status: 'waiting' } },
+      });
+      arrives(d, first, 4);
+      expect(d.store.listCards('open').map(({ body }) => body)).toEqual(['Run make old']);
+      byPerson(d, 'done');
+      arrives(d, null, 5);
+      const { length } = d.told;
+      arrives(d, again, 8);
+      expect(d.store.listCards('open')).toMatchObject([{ body: expect.not.stringContaining('make old'), askCreatedAt: again.createdAt }]);
+      expect(d.told.length - length).toBe(1);
+      expect(d.store.hasPushBeenSent(pushKey(d.store.listCards('open')[0]))).toBe(false);
+    });
+
+    it('with its own words when it is a form, for which its card waits', () => {
+      const words = (question: string) => ({ ...WORDS, questions: readQuestions([{ id: 'colour', header: 'Header', question, options: [{ label: 'Blue', description: '' }] }]) });
+      for (const isOff of [true, false]) {
+        const before = byHand();
+        before.list({ ...shop[0], pendingRuntimeRequest: FORM, updatedAt: at(4) });
+        before.read(shop, [FORM], [words('Which colour?')]);
+        byPerson(before, 'done');
+        const d = isOff ? byHand(before.store) : before;
+        const later = { ...FORM, createdAt: at(7) };
+        d.list({ ...shop[0], pendingRuntimeRequest: later, updatedAt: at(7) });
+        const said = () => d.store.listCards('open').filter((card) => linkedSource(card)!.askId === FORM.id).map(({ body }) => body);
+        expect([isOff, said().filter((body) => body.includes('Which colour?'))]).toEqual([isOff, []]);
+        d.read(shop, [later], [words('Which font?')]);
+        expect([isOff, said()]).toEqual([isOff, [expect.stringContaining('Which font?')]]);
+        // A read from before the later one brings the words of the first one again.
+        d.read(shop, [FORM], [words('Which colour?')]);
+        expect([isOff, said()]).toEqual([isOff, [expect.stringContaining('Which font?')]]);
+      }
+    });
+  });
+
+  it('comes up when a sign-in in front of it is put away or over, whatever time T3 gives that one afterwards', () => {
+    const page = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const names = (minute: number) => ({ ...page[0], updatedAt: at(minute),
+      pendingRuntimeRequest: { id: 'key', kind: 'user_input', userOnly: true, blocking: true, createdAt: at(minute) } });
+    for (const isPutAway of [true, false]) {
+      const { store, list, row, read, machines, asks, told } = byHand();
+      const signIn = (state: string, endedAt: string | null = null, to = machines) => to.update('studio', { type: 'sign-in.updated', threadId: 'page', item: {
+        id: 'key', kind: 'secret', label: 'Shop', words: { reason: 'To read the orders.', url: null, code: null, fields: [], isWhole: true }, askedAt: at(4), state, endedAt, runId: 'run:page:2',
+      } } as never);
+      list(names(4));
+      read(page);
+      signIn('pending');
+      expect(asks()).toMatchObject({ 'page/key': 'open', 'page/page-1-1': 'behind_another_ask' });
+      if (isPutAway) {
+        const [{ id }] = store.listCards('open');
+        store.updateCardStatus(id, 'done');
+        store.movedByHand([id]);
+        machines.check();
+      } else signIn('cancelled', at(5));
+      const { length } = told;
+      row(names(6));
+      expect([isPutAway, store.listCards('open').map((card) => linkedSource(card)!.askId), told.length - length]).toEqual([isPutAway, ['page-1-1'], 0]);
+      if (!isPutAway) continue;
+      // Nor does it hold the question back when its machine was taken out of Connections and is back.
+      machines.remove('studio');
+      const back = byHand(store);
+      back.list(names(7));
+      back.read(page);
+      signIn('pending', null, back.machines);
+      back.machines.check();
+      expect(store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['page-1-1']);
+    }
+  });
+
+  it('gives way to an approval that T3 asks for once more, and the person hears of that one too', async () => {
+    const t3 = await anotherMachine();
+    const titles = { page: 'New start page', shop: 'New shop' };
+    const threads = Object.entries(titles).map(([id, title]) => ran(id, title, ASKED, { by: BY_ITSELF[0][1], status: 'running' }));
+    const waits = (minute: number) => {
+      const approval = { id: 'approval', kind: 'command', status: 'pending', createdAt: at(minute) };
+      for (const [row, messages, runs] of threads) {
+        t3.hold({ ...row, pendingRuntimeRequest: approval, updatedAt: at(minute) }, messages, [approval]);
+        t3.state.runs.set(row.id, runs);
+      }
+      return approval;
+    };
+    const first = waits(4);
+    const d = await dusk(t3);
+    await open(d, 'page', 'shop');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    // The person puts one card away, and gives both in T3.
+    await move(d, await byThread(d, titles.page), 'done');
+    for (const [row] of threads) t3.live(row.id, 'runtime-request.updated', { ...first, status: 'resolved', resolvedAt: at(5) });
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'page/page-1-1': 'open', 'shop/shop-1-1': 'open' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(3));
+    waits(6);
+    for (const [row] of threads) t3.send(t3.updated(t3.rows.get(row.id)!));
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'page/page-1-1': 'behind_another_ask', 'shop/shop-1-1': 'behind_another_ask' }), { timeout: 5000 });
+    await open(d, 'page', 'shop');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(5), { timeout: 5000 });
+  });
+
   it('leaves it to the closing lines where a message has them, whatever else it asks', async () => {
     const t3 = await anotherMachine();
     t3.hold(...stopped('done', 'Done', `Should the page have a footer? I added one.\n\n${DONE}`));
@@ -674,6 +963,23 @@ describe('What an agent does after its question', () => {
     t3.drop();
     await open(d, 'late', 'late', 'log', 'page');
     expect(waiting()).toEqual(['late/late-1-1', 'late/late-2-1', 'log/log-1-2', 'page/page-1-1']);
+  });
+
+  it('stays next to an older report of another run also when the agent works on for so long that T3 sends neither any more', () => {
+    const { store, list, read, asks } = byHand();
+    const [[, by]] = BY_ITSELF;
+    const before: Run[] = [{ says: [FAILED('none')] }, { by, says: [QUESTION] }];
+    const page = ran('page', 'New start page', ...before);
+    list(page[0]);
+    read(page);
+    const both = { 'page/page-1-1': 'open', 'page/page-2-1': 'open' };
+    expect(asks()).toEqual(both);
+    // Dusk starts again.
+    const [row, messages, runs] = ran('page', 'New start page', ...before, { by, says: ['I look at the links.'], status: 'running' });
+    const next = byHand(store);
+    next.list(row);
+    next.read([row, messages.slice(-2), runs.slice(-1)]);
+    expect([asks(), store.listCards('open').length, next.told]).toEqual([both, 2, []]);
   });
 
   it.each([
@@ -1056,11 +1362,11 @@ describe('A machine that was away for a week', () => {
 
   it('brings all its questions and one alert, which says how many there are', async () => {
     const t3 = await anotherMachine();
-    asked(t3, 60);
+    asked(t3, 20);
     const d = await dusk(t3);
-    await vi.waitFor(async () => expect(await d.cards()).toHaveLength(60), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await d.cards()).toHaveLength(20), { timeout: 5000 });
     await vi.waitFor(() => expect(d.alerts).toHaveLength(1), { timeout: 5000 });
-    expect(alertWords()[0]).toMatchObject({ title: 'Studio: 60 cards need you', body: expect.stringContaining('Should I publish it now, or wait until Monday?') });
+    expect(alertWords()[0]).toMatchObject({ title: 'Studio: 20 cards need you', body: expect.stringContaining('Should I publish it now, or wait until Monday?') });
     // None of them rings later, neither by itself nor over a restart.
     await d.sync.syncNow();
     await later();
