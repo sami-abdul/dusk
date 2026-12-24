@@ -11,9 +11,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { decide, onEach } from './answer.mjs';
+import { publish } from './status.mjs';
 
 const [folder, answerFile] = process.argv.slice(2);
-const { GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SERVER_URL, GITHUB_SHA, GITHUB_STEP_SUMMARY, GITHUB_TOKEN, MACHINES = '', NEEDS = '', STATUS_NAME } = process.env;
+const { GITHUB_RUN_ID, GITHUB_SHA, GITHUB_STEP_SUMMARY, MACHINES = '', NEEDS = '' } = process.env;
 
 const files = fs.existsSync(folder) ? fs.readdirSync(folder, { recursive: true }).filter((name) => name.endsWith('.json')) : [];
 /** A file cut short by a time limit is no result, so its part counts as not finished. */
@@ -46,24 +47,4 @@ const page = [
 if (GITHUB_STEP_SUMMARY) fs.appendFileSync(GITHUB_STEP_SUMMARY, `${page.join('\n')}\n`);
 console.log(page.join('\n'));
 
-/** A merge waits for this status, so one bad moment at GitHub must not lose it. */
-async function publish(tries) {
-  const status = {
-    state: answer.ok ? 'success' : 'failure',
-    context: STATUS_NAME,
-    description: answer.line,
-    target_url: `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`,
-  };
-  const answered = await fetch(`${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${GITHUB_TOKEN}`, accept: 'application/vnd.github+json', 'content-type': 'application/json' },
-    body: JSON.stringify(status),
-    signal: AbortSignal.timeout(20_000),
-  }).then((response) => response.status, () => 0);
-  if (answered === 201) return true;
-  console.error(`the status could not be published: ${answered === 0 ? 'no answer' : `answer ${answered}`} from GitHub`);
-  if (tries <= 1) return false;
-  await new Promise((resolve) => setTimeout(resolve, 5_000));
-  return publish(tries - 1);
-}
-process.exit((await publish(5)) && answer.ok ? 0 : 1);
+process.exit((await publish(answer)) && answer.ok ? 0 : 1);

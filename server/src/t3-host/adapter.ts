@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { askerStillIn, SIGNED_OUT } from '../access/asker.js';
 import { isFile } from '../adapters/files.js';
 import { t3BaseDir } from '../adapters/t3-cli.js';
 import { T3_COMMAND_MISSING, configuredCommandMissing, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
@@ -11,7 +12,7 @@ import { checkThreadExclusionStatus, getThreadTimelineMessagesWithMeta, runT3Sql
 import { isExcludedThreadTitle, isOperatorRootThread, t3ProfileProblem, t3ProfileState, type ThreadOrigin } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import { usableTargets } from './address.js';
-import { inOrder, markOf } from './asks.js';
+import { inOrder } from './asks.js';
 import { RouteManager } from './route-manager.js';
 import type { T3ProviderLimits } from './provider-limits.js';
 import { RpcClient, offline, type PeerLink } from './rpc-client.js';
@@ -137,13 +138,6 @@ const holdsMessage = ({ messages, runs }: Projection, id: string) =>
 
 /** The statuses of a run that is not over. */
 const UNDER_WAY = ['preparing', 'starting', 'running', 'waiting', 'queued'];
-
-/** The newest message of a thread, when a person sent it in these very words and the agent has written nothing to it yet. */
-export function sentAlready({ messages, runs }: Projection, text: string): string | null {
-  const last = inOrder(messages).messages.at(-1);
-  if (last?.text !== text || !markOf(last).human) return null;
-  return runs.some((run) => run.userMessageId === last.id && UNDER_WAY.includes(run.status)) ? last.id : null;
-}
 
 /** Why an answer to a machine that was paired for reading alone does not go out. */
 export const cannotAnswer = (name: string) =>
@@ -691,6 +685,7 @@ export class T3HostAdapter {
     if (found instanceof HostError) throw found;
     if (found) return { messageId: found };
     if (live.runtimeRequests.some((r) => r.status === 'pending')) throw new HostError(T3_ASKS, 409);
+    if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);
     const busy = live.runs.some((r) => UNDER_WAY.includes(r.status));
     return client.dispatch(data, busy, messageId);
   }

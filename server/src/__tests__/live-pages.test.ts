@@ -107,9 +107,9 @@ describe('open pages', () => {
     vi.useRealTimers();
   });
 
-  function open(slow = false, knows: PageKnows = {}) {
+  function open(slow = false, knows: PageKnows = {}, mayStay?: () => boolean) {
     const connection = new Connection(slow);
-    pages.open(new EventEmitter() as IncomingMessage, connection as unknown as ServerResponse, knows);
+    pages.open(new EventEmitter() as IncomingMessage, connection as unknown as ServerResponse, knows, mayStay);
     return connection;
   }
 
@@ -216,6 +216,23 @@ describe('open pages', () => {
     expect(page.destroyed).toBe(true);
     expect(pages.size).toBe(0);
     expect(counts).toEqual([0]);
+  });
+
+  it('ends the page of somebody who is not let in any more, at once when told and at the next heartbeat otherwise', async () => {
+    let letIn = true;
+    const [theirs, slow, mine] = [open(false, {}, () => letIn), open(true, {}, () => letIn), open()];
+    await vi.advanceTimersByTimeAsync(20_000);
+    pages.letGo();
+    expect(pages.size).toBe(3);
+    letIn = false;
+    pages.letGo();
+    expect([theirs.writableEnded, slow.destroyed, mine.writableEnded]).toEqual([true, true, false]);
+    letIn = true;
+    const again = open(false, {}, () => letIn);
+    letIn = false;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(again.writableEnded).toBe(true);
+    expect(pages.size).toBe(1);
   });
 
   it('keeps a page on a slow connection that takes a part now and then', async () => {

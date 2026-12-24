@@ -1,5 +1,5 @@
 import { groupCommsPeople } from '@/lib/comms';
-import { readDirectory, type PeopleDirectory } from '@/lib/comms-people';
+import { readDirectory, withHeldDrafts, type PeopleDirectory } from '@/lib/comms-people';
 import type { CommsItem, CommsMessage, DashboardSnapshot, InboxCard } from '@/lib/types';
 
 /** Made-up conversations for the tests of the Comms screen. */
@@ -103,3 +103,11 @@ export function snapshotOf(comms: CommsItem[], more: Partial<DashboardSnapshot> 
 
 export const directoryOf = (comms: CommsItem[], cards: InboxCard[] = [], workspace = 'all'): PeopleDirectory =>
   readDirectory(snapshotOf(comms, { cards }), workspace);
+
+/** The same after a draft closed that the operator was in the middle of. The server still stores it. */
+export function closedMeanwhile(held: CommsItem, others: CommsItem[], {
+  state = 'archived' as CommsItem['state'], unheard = false, workspace = 'all',
+} = {}): PeopleDirectory {
+  const person = directoryOf([...others, held]).people.find(({ conversations }) => conversations.some(({ itemId }) => itemId === held.id))!;
+  return withHeldDrafts(directoryOf([...others, { ...held, state }], [], workspace), [{ item: held, person, unheard }], workspace);
+}

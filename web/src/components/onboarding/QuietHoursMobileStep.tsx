@@ -1,9 +1,11 @@
 import { ArrowLeft, BellOff, CircleAlert, Clock } from 'lucide-react';
-import { BRAND } from '@dusk/shared';
+import { BRAND, isPhone } from '@dusk/shared';
+import { OnThisPhone } from '@/components/access/HomeScreenSteps';
+import { PhoneCode } from '@/components/access/PhoneCode';
 import { DuskLogo } from '@/components/DuskLogo';
+import { thisDevice } from '@/lib/this-device';
 import { clockValue } from './clock-value';
 import type { OnboardingPreferences, OnboardingPreferencesPatch, QuietHoursConfig } from './onboarding-types';
-import { PhoneSteps } from './PhoneSteps';
 import { StepLayout } from './StepLayout';
 
 /**
@@ -18,7 +20,6 @@ export function QuietHoursMobileStep({
   finishing,
   finishError,
   finishLabel = `Open ${BRAND.name}`,
-  phoneAddress,
   onFinish,
   onBack,
 }: {
@@ -30,8 +31,6 @@ export function QuietHoursMobileStep({
   finishing: boolean;
   finishError: string | null;
   finishLabel?: string;
-  /** Where a phone can open this Dusk, or null when none is known. */
-  phoneAddress: string | null;
   onFinish: () => void;
   onBack: () => void;
 }) {
@@ -163,7 +162,7 @@ export function QuietHoursMobileStep({
         </div>
         <section className="onb-phone-panel" aria-labelledby="onb-phone-heading">
           <h2 id="onb-phone-heading">{BRAND.name} on your phone</h2>
-          <PhoneSteps address={phoneAddress} />
+          <div className="onb-phone-how">{isPhone(thisDevice().device) ? <OnThisPhone /> : <PhoneCode />}</div>
         </section>
       </div>
     </StepLayout>
