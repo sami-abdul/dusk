@@ -56,17 +56,17 @@ export function PlanCards({
     onPick(cardPick(plan, plans.inUse));
   };
 
-  // A card grows by its note and its buttons as it is picked, and by its lists as they open. One at the
-  // lower edge comes into view whole, so what the note says about a plan that cannot run is read before
-  // the button is pressed, and the lists do not open out of sight.
+  // A card grows by its note and its buttons as it is picked, by its lists as they open, and by another
+  // list or note as its model changes. One at the lower edge comes into view whole, so what the note says
+  // about a plan that cannot run is read before the button is pressed, and no list is out of sight.
   useEffect(() => {
     if (!picked || chosen.current !== picked) return;
     chosen.current = null;
     showWhole(cards.current.get(picked));
   }, [picked]);
   useEffect(() => {
-    if (changing) showWhole(cards.current.get(changing));
-  }, [changing]);
+    if (picked && changing === picked) showWhole(cards.current.get(picked));
+  }, [changing, picked, pick?.model]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0;
