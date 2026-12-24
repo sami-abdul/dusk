@@ -1,7 +1,7 @@
 import { asRecord, ServiceError } from './http.js';
 import {
-  goesOn, IssueCollector, isNoSuchTool, names, needList, needRecord,
-  type AskTool, type IssueGroup, type SignedInIssue, type SignedInIssues, type SignedInPerson,
+  goesOn, IssueCollector, isNoSuchTool, MOST_MOVED, MOST_TASKS, namedPart, names, needList, needRecord, steadily,
+  type AskTool, type IssueGroup, type SignedInIssue, type SignedInIssues, type SignedInPerson, type SignedInTask, type TaskLists, type TaskPlace,
 } from './reading.js';
 import { itemLink, type SignInService } from './services.js';
 import { cleanDay, cleanId, cleanMoment, cleanText } from './text.js';
@@ -25,6 +25,11 @@ const SELECT = {
   project: { select: { id: true, name: true } },
   team: { select: { id: true, key: true, name: true } },
   labels: { select: { name: true } },
+};
+/** The same with what an issue is part of, and its days. */
+const SELECT_ALL = {
+  ...SELECT, createdAt: true, startedAt: true, completedAt: true,
+  parentIssue: { select: { id: true } }, projectMilestone: { select: { id: true, name: true } },
 };
 
 export async function linearPerson(ask: AskTool): Promise<SignedInPerson> {
@@ -90,6 +95,10 @@ function readIssue(row: Record<string, unknown>, id: string, service: SignInServ
     labels: names(row.labels),
     team: group(row.team, row.teamId, /^([A-Za-z0-9]+)-\d+$/.exec(key)?.[1]),
     project: group(row.project, row.projectId),
+    parent: cleanId(asRecord(row.parentIssue)?.id),
+    milestone: namedPart(row.projectMilestone),
+    createdAt: cleanMoment(row.createdAt), startedAt: cleanMoment(row.startedAt),
+    doneAt: stateType === 'completed' ? cleanMoment(row.completedAt) : null,
   };
 }
 
@@ -101,15 +110,24 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
     found.add(id, issueKey(row), row && id ? readIssue(row, id, service, me, mine, asked) : null, mine);
   };
 
+  let select: Record<string, unknown> = SELECT_ALL;
+  /** Linear turns a request down that names a field it does not know. The issues themselves matter more than those. */
+  const listIssues = async (args: Record<string, unknown>) => {
+    try {
+      return await ask('ListIssues', { ...args, select });
+    } catch (error) {
+      if (select === SELECT || !(error instanceof ServiceError) || error.problem !== 'tool_failed') throw error;
+      select = SELECT;
+      return ask('ListIssues', { ...args, select });
+    }
+  };
   const newer = async (mine: boolean, most: number) => {
     const filter = { statusType: { $is: OPEN_STATES }, ...(mine ? { assignee: { $is: 'current' } } : {}) };
     for (let read = 0; ;) {
       // Each page starts on the last row of the one before. When no known row is there again, the list
       // moved meanwhile and an issue may have slipped between the two pages.
       const skip = Math.max(0, read - 1);
-      const answer = needRecord(await ask('ListIssues', {
-        view: { type: 'All' }, filter, orderBy: 'updatedAt', orderDirection: 'DESC', limit: NEW_PAGE, skip, select: SELECT,
-      }));
+      const answer = needRecord(await listIssues({ view: { type: 'All' }, filter, orderBy: 'updatedAt', orderDirection: 'DESC', limit: NEW_PAGE, skip }));
       const rows = needList(answer.issues);
       const first = asRecord(rows[0]);
       const [id, key] = [issueId(first), issueKey(first)];
@@ -167,4 +185,70 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
   await list(false, TEAM_ISSUES);
   found.endList();
   return found.done();
+}
+
+/**
+ * Every issue of a project, the done and the archived ones too. Only the newer tools say for sure that those are among
+ * them. For a session with the older ones nothing can be counted.
+ */
+export function linearTasks(ask: AskTool, service: SignInService): TaskLists {
+  type Row = Record<string, unknown>;
+  const rowsOf = (args: Row, most: number, isEnough: (row: Row) => boolean = () => false) => steadily(async (moved) => {
+    const rows = new Map<string, Row>();
+    for (let read = 0; ;) {
+      // Each page starts on the last row of the one before, as with the open ones.
+      const skip = Math.max(0, read - 1);
+      const answer = needRecord(await ask('ListIssues', { view: { type: 'All' }, select: { ...SELECT_ALL, archivedAt: true }, limit: NEW_PAGE, skip, ...args }));
+      const page = needList(answer.issues).map(asRecord);
+      const before = rows.size;
+      for (const [at, row] of page.entries()) {
+        const id = issueId(row);
+        if (!row || !id) return null;
+        if (at === 0 && skip > 0 && !rows.has(id)) return moved();
+        rows.set(id, row);
+      }
+      if (page.some((row) => isEnough(row!))) break;
+      const said = asRecord(answer.page)?.hasMore;
+      if (!(typeof said === 'boolean' ? said : rows.size > before)) break;
+      if (rows.size >= most) return null;
+      if (rows.size === before) throw new ServiceError('unexpected');
+      read = skip + page.length;
+    }
+    return [...rows.values()];
+  });
+  const task = (row: Row): SignedInTask | null => {
+    const issue = readIssue(row, issueId(row)!, service, '', false, null);
+    return issue && (issue.project ?? issue.team) ? { ...issue, archived: Boolean(row.archivedAt) } : null;
+  };
+  const isIn = (place: TaskPlace, { project, team }: SignedInIssue) => ('project' in place ? project?.id === place.project : !project && team?.id === place.team);
+
+  return {
+    async all(place) {
+      const filter = 'project' in place ? { project: { $is: place.project } } : { team: { $is: place.team }, project: { $is: 'missing' } };
+      const rows = await rowsOf({ filter, archiveMode: 'all', orderBy: 'createdAt', orderDirection: 'ASC' }, MOST_TASKS);
+      const tasks = rows?.flatMap((row) => task(row) ?? []) ?? [];
+      return tasks.length === rows?.length && tasks.every((one) => isIn(place, one)) ? tasks : null;
+    },
+    async moved(since) {
+      const newestFirst = { orderBy: 'updatedAt', orderDirection: 'DESC' };
+      const momentOf = (row: Row | undefined) => cleanMoment(row?.updatedAt);
+      if (!since) {
+        const [row] = needList(needRecord(await ask('ListIssues', { view: { type: 'All' }, select: { id: true, updatedAt: true }, archiveMode: 'all', limit: 1, skip: 0, ...newestFirst })).issues);
+        return { tasks: [], gone: [], odd: [], newest: momentOf(asRecord(row) ?? undefined) };
+      }
+      const rows = await rowsOf({ archiveMode: 'all', ...newestFirst }, MOST_MOVED, (row) => (momentOf(row) ?? since) < since);
+      if (!rows) return null;
+      const recent = rows.filter((row) => (momentOf(row) ?? since) >= since);
+      const odd = recent.filter((row) => !task(row)).map((row): TaskPlace | null => {
+        const [project, team] = [group(row.project, row.projectId), group(row.team, row.teamId)];
+        return project ? { project: project.id } : team ? { team: team.id } : null;
+      });
+      // What was deleted last is on the first page of the trash. Whatever is not shows at the next whole read.
+      const trash = needList(needRecord(await ask('ListIssues', { view: { type: 'All' }, select: { id: true }, archiveMode: 'trashed', limit: NEW_PAGE, skip: 0, ...newestFirst })).issues);
+      return {
+        tasks: recent.flatMap((row) => task(row) ?? []), odd, newest: momentOf(rows[0]),
+        gone: trash.flatMap((row) => issueId(asRecord(row)) ?? []),
+      };
+    },
+  };
 }
