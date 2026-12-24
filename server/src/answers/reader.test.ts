@@ -1,6 +1,6 @@
 import type { StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, expect, it, vi } from 'vitest';
-import { askCard, item, plan, THREE } from '../__tests__/fixtures/answers.js';
+import { askCard, item, plan, THREE, TUESDAY } from '../__tests__/fixtures/answers.js';
 import { Store } from '../db.js';
 import type { InboxCard } from '../types.js';
 import { itemsOf } from './question.js';
@@ -696,11 +696,11 @@ it('keeps an ask put off once something of it was moved, until the words turn ou
   const card = file('ask-1');
   const isPutOff = () => answers.isPutOff(card);
   expect(isPutOff()).toBe(false);
-  const words = wrote('Move the first to 31 January, please.');
+  const words = wrote('Move the first to Tuesday next week, please.');
   answers.look(card, [words]);
   // Also while a plan reads it.
   expect(isPutOff()).toBe(true);
-  says({}, { moved: { 1: { words: 'Move the first to 31 January', day: `${new Date().getFullYear() + 1}-01-31` } } });
+  says({}, { moved: { 1: { words: 'Move the first to Tuesday next week', day: TUESDAY } } });
   await soon(() => expect(now(card).items[0].needed?.saidBy).toBe('person'));
   answers.undoMove(now(card), 0);
   expect([isPutOff(), now(card).items[0].needed?.saidBy, answers.look(card, [words]).keepsOpen]).toEqual([true, undefined, true]);
@@ -713,7 +713,7 @@ it('keeps an ask put off once something of it was moved, until the words turn ou
 it('keeps an ask put off when this stops while a plan reads the words of its card, and has them read once more', async () => {
   const { answers, asked, file, store, now } = reader();
   const card = file('ask-1');
-  const [words, other] = [wrote('Move all of it to 31 January.'), wrote('Move it to Friday.')];
+  const [words, other] = [wrote('Move all of it to Tuesday next week.'), wrote('Move it to Friday.')];
   const begin = ({ messageId, text, at }: PersonsWords) => answers.begin(card, text, at, { closes: true, close: () => {} }).sent(messageId, at);
   begin(words);
   begin(other);
@@ -730,9 +730,9 @@ it('keeps an ask put off when this stops while a plan reads the words of its car
   expect(later.hasRead(card, words.messageId)).toBe(false);
   expect(later.readFor('thread-1', 'ask-1').map(({ messageId }) => messageId)).toEqual([words.messageId, other.messageId]);
   expect(later.look(card, [words])).toMatchObject({ keepsOpen: true, closed: null });
-  const day = `${new Date().getFullYear() + 1}-01-31`;
-  reads.says({}, { moved: { 1: { words: 'Move all of it to 31 January', day }, 2: { words: 'Move all of it to 31 January', day } } });
-  await soon(() => expect(now(card).items.map(({ needed }) => needed?.day === day && needed.saidBy === 'person')).toEqual([true, true, false]));
+  const move = { words: 'Move all of it to Tuesday next week', day: TUESDAY };
+  reads.says({}, { moved: { 1: move, 2: move } });
+  await soon(() => expect(now(card).items.map(({ needed }) => needed?.day === TUESDAY && needed.saidBy === 'person')).toEqual([true, true, false]));
   expect([later.isPutOff(card), later.hasRead(card, words.messageId)]).toEqual([true, true]);
   // The agent never got either of them.
   for (const { messageId } of [words, other]) later.gone('thread-1', messageId);
