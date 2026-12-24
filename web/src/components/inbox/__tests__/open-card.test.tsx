@@ -608,7 +608,7 @@ describe('a card that closes with something written for it', () => {
   it('stays with a changed draft for somebody else, which has no place on the next card', async () => {
     await mount(five);
     await press('c');
-    await act(async () => writeScopedDraft(scopedDraftKey(WS.studio, 'card-draft', 'c'), 'Dear Alex'));
+    await act(async () => writeScopedDraft(scopedDraftKey(WS.studio, 'card-draft', 'c'), 'Dear Alex', ''));
     await receive(asked);
     expect(openCard()).toBe('c');
   });
