@@ -1,6 +1,8 @@
 import { Component, createContext, memo, Suspense, useContext, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { settleMarks, sourceOf, type MarkNode } from '@dusk/shared/markdown';
+import { markdownLimits, MAX_MARKDOWN_CHARS, pageSteps, TooMuchMarkdown } from '@dusk/shared/markdown-limits';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { InlineMediaSkeleton } from '@/components/LoadingSkeleton';
 import { createRetryableLazy } from '@/lib/chunk-recovery';
@@ -13,7 +15,7 @@ import { ImageGallery, resolveImage, type RichImage } from './ImageCard';
 import { MdTable, MdTbody, MdTd, MdTh, MdThead, MdTr } from './MdTable';
 import { localPathFromUrl, remarkLocalMedia } from './remarkLocalMedia';
 import { TABLE_FRAME } from './tableStyles';
-import { fileNameOf, isTooMuchMarkdown, looksLikeHtmlDocument, normalizeTypedBullets } from './text';
+import { fileNameOf, looksLikeHtmlDocument } from './text';
 
 export const csvTableChunk = createRetryableLazy(() => import('./CsvTable'), {
   chunkName: 'CsvTable',
@@ -301,8 +303,6 @@ const COMPONENTS = {
   'local-file': InlineLocalFile,
 } as unknown as Components;
 
-const REMARK_PLUGINS = [remarkGfm, remarkLocalMedia];
-
 /** A web address among plain words, without the sign that ends their sentence. Brackets that it opens and closes are part of it. */
 const WEB_ADDRESS = /(https?:\/\/(?:[^\s<>"'`()]|\([^\s<>"'`()]*\))*(?:[^\s<>"'`().,:;!?\]}]|\([^\s<>"'`()]*\)))/;
 
@@ -313,6 +313,37 @@ function AsWritten({ text, links = false }: { text: string; links?: boolean }) {
       {links ? text.split(WEB_ADDRESS).map((part, i) => (i % 2 ? <Anchor key={i} href={part}>{part}</Anchor> : part)) : text}
     </p>
   );
+}
+
+/** The marks a text leaves open, closed as one line of it closes them. */
+const remarkSettledMarks = () => (tree: MarkNode, file: { value: unknown }) => { settleMarks(tree, String(file.value)); };
+
+/** Ends the drawing of a text that takes too much. It has to be the last plugin, see `markdownLimits`. */
+const remarkLimits = (length: number) =>
+  function (this: { data: () => object }): void {
+    const { text, tree } = markdownLimits(pageSteps(length));
+    const data = this.data() as { micromarkExtensions?: object[]; fromMarkdownExtensions?: object[] };
+    (data.micromarkExtensions ??= []).push(text);
+    (data.fromMarkdownExtensions ??= []).unshift(tree);
+  };
+
+/** A text read as Markdown, or null when that takes too much. */
+export function readMarkdown(source: string): ReactNode {
+  if (source.length > MAX_MARKDOWN_CHARS) return null;
+  try {
+    // A plain function: called here, what it throws is caught here.
+    return Markdown({
+      children: source, remarkPlugins: [remarkGfm, remarkSettledMarks, remarkLocalMedia, remarkLimits(source.length)], components: COMPONENTS, urlTransform,
+    });
+  } catch (error) {
+    if (error instanceof TooMuchMarkdown) return null;
+    throw error;
+  }
+}
+
+/** A component of its own, so that `MessageBoundary` catches what fails in it. */
+function MarkdownOrAsWritten({ source, text }: { source: string; text: string }) {
+  return readMarkdown(source) ?? <AsWritten text={text} />;
 }
 
 /**
@@ -356,20 +387,13 @@ export interface RichContentProps {
  */
 export const RichContent = memo(function RichContent({ content, className, compact = false, asWritten = false }: RichContentProps) {
   const text = content.replace(/\r\n?/g, '\n');
-  const source = normalizeTypedBullets(text);
   return (
     <div
       data-rich-content
       className={cn('typeset ci-prose min-w-0', compact && 'typeset-compact ci-prose-compact', className)}
     >
       <MessageBoundary text={text}>
-        {asWritten || isTooMuchMarkdown(source) ? (
-          <AsWritten text={text} links={asWritten} />
-        ) : (
-          <Markdown remarkPlugins={REMARK_PLUGINS} components={COMPONENTS} urlTransform={urlTransform}>
-            {source}
-          </Markdown>
-        )}
+        {asWritten ? <AsWritten text={text} links /> : <MarkdownOrAsWritten source={sourceOf(text)} text={text} />}
       </MessageBoundary>
     </div>
   );
