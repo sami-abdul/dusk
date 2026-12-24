@@ -2715,15 +2715,18 @@ export async function createApp(opts?: {
         body.confirmSent
       );
       if (draftId) store.releaseDraft(draftId);
-      if (!keptOpen && (stillSameAsk || aboutSent)) {
+      if (!keptOpen && (stillSameAsk || draft?.id)) {
         try {
           store.transaction(() => {
-            // The agent knows about the draft now, also when the card moved on in the meantime.
             if (stillSameAsk) {
               store.updateCardStatus(card.id, 'done', {
                 resolutionNote: card.kind === 'auth_grant' ? 'operator_confirmed' : finalMessage.slice(0, 140),
                 resolvedAt: sentAt,
               });
+            } else if (draft?.id && sentAt) {
+              // The agent knows about the draft now, also when a sync closed the card in the meantime or
+              // gave it another draft.
+              store.answerDraft(draft.id, card.id, sentAt);
             }
             // Only approve the exact matching draft when explicitly confirmed via slide-to-confirm
             if (body.confirmSent && card.kind === 'outbound_draft' && card.threadId) {
