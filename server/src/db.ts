@@ -1186,12 +1186,14 @@ export class Store {
     return map;
   }
 
+  /** What an agent asks in passing is left out. There a rule of its own says which line asks nothing. */
   resolveNoOpOpenT3Cards(isNoOp: (summary: string) => boolean): number {
     const now = new Date().toISOString();
     const rows = this.db
       .prepare(
         `SELECT id, summary FROM cards WHERE thread_id IS NOT NULL AND kind NOT IN ('failed_run', 'auth_grant', 'outbound_draft')
-          AND status = 'open' AND reopened_at IS NULL AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL`
+          AND status = 'open' AND reopened_at IS NULL AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL
+          AND COALESCE(json_extract(metadata_json, '$.closingState'), '') NOT IN ('RUNNING', 'DONE')`
       )
       .all() as { id: string; summary: string }[];
     let cleared = 0;
@@ -1246,6 +1248,16 @@ export class Store {
              id ASC`
         ).all();
     return rows.map((r) => this.rowToCard(r));
+  }
+
+  /** Every card of a thread, also those that were closed. */
+  listThreadCards(threadId: string): InboxCard[] {
+    return this.keptCards.list(idsOf(this.db.prepare('SELECT id FROM cards WHERE thread_id = ? ORDER BY updated_at DESC, id').all(threadId)));
+  }
+
+  /** A closed card leaves its words to the one that asks them now. */
+  giveUpFingerprint(id: string): void {
+    this.db.prepare("UPDATE cards SET fingerprint = fingerprint || ':' || id WHERE id = ?").run(id);
   }
 
   /** Cards the limit of open cards per thread set aside. They open again once there is room. */
@@ -1371,10 +1383,13 @@ export class Store {
     return rows.map((r) => String(r.thread_id));
   }
 
-  /** When the oldest question of each T3 thread that still waits was asked, in milliseconds. One that the limit put aside waits too. */
+  /**
+   * When the oldest question of each T3 thread that still waits was asked, in milliseconds. One that the limit
+   * put aside waits too. One that every report names again was asked with the last of them.
+   */
   oldestOpenT3Asks(): Map<string, number> {
     const rows = this.db.prepare(
-      `SELECT thread_id, MIN(ask_created_at) AS asked_at FROM cards
+      `SELECT thread_id, MIN(COALESCE(json_extract(metadata_json, '$.reportedAt'), ask_created_at)) AS asked_at FROM cards
          WHERE thread_id IS NOT NULL AND thread_id NOT LIKE '@%'
            AND (status IN ('open', 'snoozed') OR (status = 'done' AND resolution_note = 'capped_by_per_thread_limit'))
          GROUP BY thread_id`
@@ -1466,6 +1481,16 @@ export class Store {
         const filed = askId ? this.getCardByAsk(input.threadId, askId) : null;
         if (filed && linkedSource(filed)) existing ??= filed;
       }
+    }
+    if (!existing && !link && input.threadId && input.askMessageId && !input.metadata.t3RuntimeRequest) {
+      // A newer version can read the same text in other words. It is still the same question.
+      const row = this.db.prepare(
+        `SELECT * FROM cards WHERE thread_id = ? AND ask_message_id = ? AND body = ?
+           AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL
+         ORDER BY CASE WHEN status = 'open' THEN 0 WHEN status = 'snoozed' THEN 1
+           WHEN resolution_note = 'superseded_duplicate' THEN 3 ELSE 2 END, updated_at DESC LIMIT 1`
+      ).get(input.threadId, input.askMessageId, input.body) as Record<string, unknown> | undefined;
+      if (row) existing = this.rowToCard(row);
     }
     if (!existing && !link && input.threadId && !input.metadata.t3RuntimeRequest) {
       // Seamless classifier migration: if same thread + exact ask timestamp + summary already exists
@@ -1610,6 +1635,7 @@ export class Store {
         input.status === 'open' &&
         existing.status === 'done' &&
         sameAskMessageEarly &&
+        existing.body !== input.body &&
         !terminalExternalClosures.has(existing.resolutionNote ?? '') &&
         input.items.length > 0 &&
         (input.items.length > existing.items.length ||
@@ -3059,6 +3085,8 @@ export class Store {
     options?: {
       resolvedCardIds?: ReadonlyMap<string, string>;
       managedThreadIds?: ReadonlySet<string>;
+      /** Those that the agent closed, and no words of a person. */
+      closedByAgent?: ReadonlySet<string>;
     }
   ): void {
     const hasPerCardResolutions = Boolean(options?.resolvedCardIds && options.resolvedCardIds.size > 0);
@@ -3095,9 +3123,9 @@ export class Store {
         if (perCardResolvedAt && !isBeforeReopening(perCardResolvedAt, row.reopened_at)) {
           this.db
             .prepare(
-              `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'answered_in_t3', snoozed_until = NULL, updated_at = ? WHERE id = ?`
+              `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = ?, snoozed_until = NULL, updated_at = ? WHERE id = ?`
             )
-            .run(perCardResolvedAt, now, row.id);
+            .run(perCardResolvedAt, options.closedByAgent?.has(row.id) ? 'superseded_in_t3' : 'answered_in_t3', now, row.id);
         }
         continue;
       }

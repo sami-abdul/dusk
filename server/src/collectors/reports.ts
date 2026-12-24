@@ -2,7 +2,7 @@ import { keeping } from '../long-texts.js';
 import { extractValidAnsweredDecisions } from '../services/decisions.js';
 import { closedByThread } from '../t3-host/linked-source.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
-import { isSignIn, reportFingerprint } from './closing-card.js';
+import { isSignIn } from './closing-card.js';
 
 /**
  * An agent that goes on names its open questions in every report, each time in other words. This says which
@@ -38,6 +38,40 @@ export interface Talk {
   said: ReadonlyMap<string, readonly Answer[]>;
 }
 
+type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
+/** A question of a card, with the time of the answer it had. */
+export interface Answered {
+  item: NeedsOperatorItem;
+  answeredAt: string;
+}
+
+/** What was answered on a card before it moved on to a newer message. */
+const answeredOn = (metadata: InboxCard['metadata']) => (metadata.answeredBefore ?? []) as Answered[];
+
+/** Whether a card shows what an agent asks while it goes on, or once it is done. A draft waits for an answer of its own. */
+export const asksInPassing = ({ metadata }: Pick<InboxCard, 'metadata'>): boolean =>
+  !metadata.draftId && (metadata.closingState === 'RUNNING' || metadata.closingState === 'DONE');
+
+/** The note of words typed in T3, and of a thread that went on by itself. */
+const IN_T3 = 'answered_in_t3';
+
+/** A thread and what was said to its cards: `replies` went out from a card, and other words were typed in T3. */
+export function talkOf(turns: readonly Turn[], cards: readonly InboxCard[], replies: Iterable<Answer & { cardId: string }>): Talk {
+  const said = new Map<string, Answer[]>();
+  const add = (cardId: string, answer: Answer) => said.set(cardId, [...(said.get(cardId) ?? []), answer]);
+  for (const { cardId, ...answer } of replies) add(cardId, answer);
+  const typed = new Map(turns.flatMap(({ person, at }, i) => (person ? [[at, i] as const] : [])));
+  for (const { id, resolutionNote, resolvedAt, metadata } of cards) {
+    const times = [...(resolutionNote === IN_T3 && resolvedAt ? [resolvedAt] : []), ...answeredOn(metadata).map(({ answeredAt }) => answeredAt)];
+    for (const sentAt of new Set(times)) {
+      const at = typed.get(sentAt);
+      if (at !== undefined) add(id, { sentAt, at });
+    }
+  }
+  for (const answers of said.values()) answers.sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt));
+  return { turns, said };
+}
+
 // ---- Which question is which ----
 
 const listed = (words: string) => new Set(words.trim().split(/\s+/));
@@ -51,6 +85,9 @@ const FILLER = listed(`a an the this that these those it its they them their the
   and or but nor plus also both either each any all some other another more is are was were be been being am do does did done has have had having
   can could may might must will would need needs needed let know give get go goes going make makes please just only still yet now open wait waits
   waiting pending left required necessary outstanding fine ready operator etc`);
+/** Words that only say how one signs in. */
+const SIGNING_IN = listed(`sign signin log login logon finish complete resume continue proceed connector connection connect reconnect account link page
+  session auth authorize authenticate authentication credentials renew refresh expired`);
 const SAYS_YES = /\b(?:sign(?:ing|ed)?[- ]?off|go[- ]ahead|green[- ]light|yes\s*(?:or|\/)\s*no|or\s+not)\b/gi;
 /** A time that moves on with every report. In a default every time does. */
 const [DEADLINE, TIME] = ['by|until|till|before', 'at|by|from|until|till|before'].map((words) => new RegExp(
@@ -72,6 +109,8 @@ function stem(word: string): string {
   }
   return short.replace(/y$/, 'i').replace(/([^aeiou])\1$/, '$1');
 }
+
+const signingIn = new Set([...SIGNING_IN].map(stem));
 
 const wordsOf = keeping((text): Words => {
   const all = new Set<string>();
@@ -126,9 +165,19 @@ function sharedBy(a: Words, b: Words): string[] | null {
   return a.opposite === b.opposite && shared.length === Math.min(a.all.size, b.all.size) ? shared : null;
 }
 
+/** Says it also where the question does not count as one of signing in: "Finish signing in to Paper." */
+const SAYS_SIGN_IN = /\b(?:sign(?:ing)?|log(?:ging)?)[- ]?[io]n(?:to)?\b|\bauth/i;
+/** Whether both ask to sign in at one place, however each of them says so. */
+function signInAtOnePlace(newer: NeedsOperatorItem, older: NeedsOperatorItem): boolean {
+  if (![newer, older].some(isSignIn) || ![newer, older].every((item) => isSignIn(item) || SAYS_SIGN_IN.test(item.ask))) return false;
+  const [a, b] = [subjectOf(newer), subjectOf(older)];
+  const [one, other] = [a, b].map(({ all }) => [...all].filter((word) => word !== '?' && !signingIn.has(word)).sort());
+  return one.length > 0 && a.opposite === b.opposite && one.join('\n') === other.join('\n');
+}
+
 /** How alike two questions are, from 0, which is two questions, to 1. */
 function likeness(newer: NeedsOperatorItem, older: NeedsOperatorItem): number {
-  if (written(newer) === written(older)) return 1;
+  if (written(newer) === written(older) || signInAtOnePlace(newer, older)) return 1;
   const [a, b] = [subjectOf(newer), subjectOf(older)];
   const shared = sharedBy(a, b);
   const most = Math.max(a.all.size, b.all.size);
@@ -194,8 +243,6 @@ export function hadRead(turns: readonly Pick<Turn, 'runId'>[], message: number, 
 const PUT_AWAY = ['', 'marked_done_in_inbox', 'batch_done_in_inbox', 'manual_done'];
 /** Notes of an answer, beside the answer's own words. */
 const ANSWERED = ['operator_confirmed', 'all_decisions_answered', 'answered_in_dusk'];
-/** The note of words typed in T3, and of a thread that went on by itself. */
-const IN_T3 = 'answered_in_t3';
 
 /** What became of a card. `gone`: its thread, a rule or a pull request closed it, and nobody dealt with it. */
 function fateOf(card: InboxCard, { said }: Talk): 'open' | 'answered' | 'put away' | 'gone' {
@@ -207,25 +254,19 @@ function fateOf(card: InboxCard, { said }: Talk): 'open' | 'answered' | 'put awa
   return ANSWERED.includes(note) || !/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(note) ? 'answered' : 'gone';
 }
 
-type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
-/** A question of a card, with the time of the answer it had. */
-export interface Answered {
-  item: NeedsOperatorItem;
-  answeredAt: string;
-}
-
 /** Every question of a card, also those that were answered on it before it moved on to a newer message. */
 function pointsOf(card: InboxCard, fate: ReturnType<typeof fateOf>): { item: NeedsOperatorItem; answeredAt: string | null }[] {
   const given = extractValidAnsweredDecisions(card);
   const whole = fate === 'answered' ? card.resolvedAt : null;
   return [...card.items.map((item, i) => ({ item, answeredAt: given[i]?.answeredAt ?? whole })),
-    ...((card.metadata.answeredBefore ?? []) as Answered[])];
+    ...answeredOn(card.metadata)];
 }
 
 /** What keeps a question of a new message from being shown: the card that has it, and its answer if it had one. */
 type Verdict = { card: InboxCard; answeredAt: string | null } | null;
 
-function dealtWithBy(found: NewCard, own: InboxCard | null, cards: readonly InboxCard[], talk: Talk): Verdict[] {
+/** `its` are the cards that this message goes on with. */
+function dealtWithBy(found: NewCard, its: readonly InboxCard[], cards: readonly InboxCard[], talk: Talk): Verdict[] {
   const { turns, said } = talk;
   const placeOf = (id: string | null | undefined) => turns.findLastIndex((turn) => turn.id === id);
   const at = placeOf(found.askMessageId) < 0 ? turns.length : placeOf(found.askMessageId);
@@ -245,7 +286,7 @@ function dealtWithBy(found: NewCard, own: InboxCard | null, cards: readonly Inbo
       const isOpen = fate === 'open' && !answeredAt;
       // An answer goes out right after the time that the card keeps for it.
       const answer = answeredAt ? said.get(card.id)?.find(({ sentAt }) => sentAt >= answeredAt) : undefined;
-      const keeps = answeredAt ? !hadRead(turns, answer?.at ?? -1, at) : isOpen ? card !== own : fate === 'put away';
+      const keeps = answeredAt ? !hadRead(turns, answer?.at ?? -1, at) : isOpen ? !its.includes(card) : fate === 'put away';
       for (const one of new Set([now[i], ...(isOpen || answeredAt ? found.items.filter((other) => sameness(other, item) > 0) : [])])) {
         if (one && !verdicts.has(one)) verdicts.set(one, keeps ? { card, answeredAt } : null);
       }
@@ -270,53 +311,58 @@ export interface Plan {
   link?: { card: InboxCard | null; askedAgain: boolean };
   /** Open cards that this message leaves without a question. */
   over?: InboxCard[];
-  /** The card of earlier reports that stays as the person closed it, so that the new one takes its fingerprint. */
+  /** A closed card that stays as it is, so that the one that shows these questions takes its fingerprint. */
   retired?: InboxCard;
-  /** Questions of this message that were answered on its card, and the agent did not know. */
+  /** What its card keeps of answers that the agent did not know when it wrote this. */
   answeredBefore?: Answered[];
 }
 
 /**
- * Which card a message with questions goes to, and which of them it shows. `takes` is the open card that
- * the message takes over. `cards` are all of its thread.
+ * Which card a message with questions goes to, and which of them it shows. `takes` are the open cards that
+ * the message takes over, the newest first. `cards` are all of its thread.
  */
-export function planAsk(found: NewCard, cards: readonly InboxCard[], talk: Talk, takes: InboxCard | null = null): Plan {
-  const isReport = found.fingerprint === reportFingerprint(found.threadId!);
-  const named = cards.find((card) => card.fingerprint === found.fingerprint && card !== takes) ?? null;
-  const left = (own: InboxCard | null) => (takes && takes !== own ? { over: [takes] } : {});
-  if (!isReport && found.metadata.closingState !== 'DONE') {
+export function planAsk(found: NewCard, cards: readonly InboxCard[], talk: Talk, takes: readonly InboxCard[] = []): Plan {
+  const named = cards.find((card) => card.fingerprint === found.fingerprint) ?? null;
+  const without = (own: InboxCard | null, open = takes) => {
+    const over = open.filter((card) => card !== own);
+    return over.length ? { over } : {};
+  };
+  if (!asksInPassing(found)) {
     // An agent that stops asks as always, and on the card of its report when these words have none.
-    return { items: found.items, ...left(named ? null : takes), ...(takes && !named ? { link: { card: takes, askedAgain: true } } : {}) };
+    const own = takes.find((card) => card === named) ?? (named ? null : takes[0]);
+    return { items: found.items, ...without(own ?? null), ...(own ? { link: { card: own, askedAgain: true } } : {}) };
   }
 
+  const isShut = (card: InboxCard) => ['answered', 'put away'].includes(fateOf(card, talk));
   const shown = cards.find((card) => card.askMessageId === found.askMessageId && card.body === found.body && !card.metadata.t3RuntimeRequest);
-  const own = shown ?? named ?? takes;
-  const fate = own && fateOf(own, talk);
-  const isClosed = fate === 'answered' || fate === 'put away';
-  // Words typed in T3 are only taken for an answer, so the card they closed goes on.
-  const goesOn = !isClosed || own?.resolutionNote === IN_T3;
-  if (own && shown) {
+  if (shown) {
     // What a message shows is decided once.
-    if (isClosed) return { items: [], ...left(own) };
-    const kept = found.items.filter((item) => own.items.some((its) => repeats(item, its)));
-    const back = closedByThread(own) !== null || ['superseded_in_t3', IN_T3].includes(own.resolutionNote ?? '');
-    return { items: kept.length ? kept : found.items, link: { card: own, askedAgain: fate === 'gone' && back }, ...left(own) };
+    if (isShut(shown)) return { items: [], ...without(shown) };
+    const kept = found.items.filter((item) => shown.items.some((its) => repeats(item, its)));
+    const back = closedByThread(shown) !== null || ['superseded_in_t3', IN_T3].includes(shown.resolutionNote ?? '');
+    const answered = answeredOn(shown.metadata);
+    return {
+      items: kept.length ? kept : found.items, link: { card: shown, askedAgain: fateOf(shown, talk) === 'gone' && back }, ...without(shown),
+      ...(named && named !== shown ? { retired: named } : {}), ...(answered.length ? { answeredBefore: answered } : {}),
+    };
   }
 
-  const verdicts = dealtWithBy(found, own, cards, talk);
+  const own = (named && fateOf(named, talk) === 'open' ? named : takes[0]) ?? named;
+  const its = own ? [...new Set([own, ...takes])] : [];
+  const verdicts = dealtWithBy(found, its, cards, talk);
   const items = found.items.filter((_, i) => !verdicts[i]);
-  if (!items.length) {
-    const over = [own, takes].filter((card, i, all) => card && fateOf(card, talk) === 'open' && all.indexOf(card) === i) as InboxCard[];
-    return over.length ? { items, over } : { items };
-  }
-  if (!own) return { items };
-  if (isReport && !goesOn) return { items, ...left(own), retired: own, link: { card: null, askedAgain: false } };
+  if (!items.length) return { items, ...without(null, its.filter((card) => fateOf(card, talk) === 'open')) };
+  // The card of a report stays as the person closed it. Words typed in T3 are only taken for an answer.
+  const isLeft = own && own === named && found.metadata.closingState === 'RUNNING' && isShut(own) && own.resolutionNote !== IN_T3;
+  if (!own || isLeft) return { items, link: { card: null, askedAgain: false }, ...(own ? { retired: own } : {}) };
   const answeredBefore = found.items.flatMap((item, i) => {
     const answeredAt = verdicts[i]?.card === own ? verdicts[i]?.answeredAt : null;
     return answeredAt ? [{ item, answeredAt }] : [];
   });
-  const plan = { items, ...left(own), ...(answeredBefore.length ? { answeredBefore } : {}) };
   const before = partners(own.items, items, nearness);
   const isNew = (item: NeedsOperatorItem) => !before.includes(item) && (own.status === 'snoozed' || isSignIn(item));
-  return { ...plan, link: { card: own, askedAgain: fate !== 'open' || items.some(isNew) } };
+  return {
+    items, link: { card: own, askedAgain: fateOf(own, talk) !== 'open' || items.some(isNew) }, ...without(own),
+    ...(named && named !== own ? { retired: named } : {}), ...(answeredBefore.length ? { answeredBefore } : {}),
+  };
 }

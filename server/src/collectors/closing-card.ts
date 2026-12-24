@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { normalizeCommsChannel } from '../db.js';
+import { keeping } from '../long-texts.js';
 import type { CardKind, InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import {
   cardDeadline,
@@ -40,12 +41,11 @@ export function calmPriority(state: ParsedClosingBlock['state'] | undefined, kin
   return state === 'RUNNING' && kind !== 'auth_grant' && PRIORITY_SEVERITY[priority] > PRIORITY_SEVERITY.normal ? 'normal' : priority;
 }
 
-/** The kind and the priority of one question by itself. */
-const classOf = (item: NeedsOperatorItem, state: 'NEEDS YOU' | 'FAILED' = 'NEEDS YOU') =>
-  inferCardKindAndPriority(state, [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n'), false);
+const inFull = (item: NeedsOperatorItem) => [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n');
 
+const asksToSignIn = keeping((text) => inferCardKindAndPriority('NEEDS YOU', text, false).kind === 'auth_grant');
 /** Whether a question asks the person to sign in or to grant something. */
-export const isSignIn = (item: NeedsOperatorItem): boolean => classOf(item).kind === 'auth_grant';
+export const isSignIn = (item: NeedsOperatorItem): boolean => asksToSignIn(inFull(item));
 
 /** What a message asks of the person. */
 export interface ClosingAsk {
@@ -85,7 +85,7 @@ export function readClosingAsk(
   // Classify EVERY item (not just the first) so a sensitive secondary item (auth_grant / outbound_draft)
   // can NEVER pass as reversible or be authorized by one-tap Take Default.
   const items = block.items.map((item, idx): NeedsOperatorItem => {
-    const itemClass = classOf(item, state);
+    const itemClass = inferCardKindAndPriority(state, inFull(item), false);
     if (KIND_SEVERITY[itemClass.kind] > KIND_SEVERITY[kind]) kind = itemClass.kind;
     if (PRIORITY_SEVERITY[itemClass.priority] > PRIORITY_SEVERITY[priority]) priority = itemClass.priority;
     const sensitive = itemClass.kind === 'auth_grant' || itemClass.kind === 'outbound_draft';
@@ -107,6 +107,18 @@ export function readClosingAsk(
 /** What the card of a draft keeps of it: the words, and who gets them where. */
 export function draftLines({ drafts: [draft] }: Pick<ClosingAsk, 'drafts'>) {
   return draft ? { draftBody: draft.body, draftContact: draft.contact, draftChannel: normalizeCommsChannel(draft.channel) } : {};
+}
+
+/** The card with some of its questions, once the person dealt with the others. */
+export function withItems<T extends Omit<InboxCard, 'id' | 'updatedAt'>>(card: T, items: NeedsOperatorItem[]): T {
+  if (items.length === card.items.length) return card;
+  const { threadId, threadTitle, threadLink, workspace, body, buriedTurns } = card;
+  const state = card.metadata.closingState as ParsedClosingBlock['state'];
+  const ask = readClosingAsk(threadId!, threadTitle!, body, { state, items, hadExplicitAskLine: true });
+  const { fingerprint: _, ...rest } = closingCard(ask, {
+    threadId: threadId!, threadTitle: threadTitle!, threadLink, workspace, text: body, messageId: card.askMessageId ?? null, createdAt: card.askCreatedAt, buriedTurns,
+  });
+  return { ...card, ...rest };
 }
 
 /** Where the ask was read. */

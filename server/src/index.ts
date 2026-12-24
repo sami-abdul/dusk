@@ -78,6 +78,7 @@ import {
   parseClosingBlock,
   runT3Sql,
 } from './collectors/t3.js';
+import { asksInPassing } from './collectors/reports.js';
 import {
   computeQuestionsHash,
   isValidRuntimeRequestId,
@@ -1172,6 +1173,17 @@ export async function createApp(opts?: {
       }
     }
     const liveItems = live.ask.block?.items ?? [];
+    if (asksInPassing(card)) {
+      // It shows what is left of a message that can ask more, and what is new gets a card with the next reading.
+      const asked = new Set(liveItems.map((item) => hashDecisionItem(item)));
+      const answered = opts.selectedIndices?.length ? opts.selectedIndices.map((idx) => card.items[idx]) : card.items;
+      if (answered.every((item) => item && asked.has(hashDecisionItem(item)))) return false;
+      reply.code(409).send({
+        error: 'The agent worded this question anew. Refresh and read it again before sending.',
+        dispatchFailedBeforeDelivery: true,
+      });
+      return true;
+    }
     if (opts.rejectAppendedItems && card.items.length > 0 && liveItems.length !== card.items.length) {
       reply.code(409).send({
         error: 'New or updated decision items appeared in T3 before dispatch. Refresh and review all items first.',

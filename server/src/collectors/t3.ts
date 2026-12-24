@@ -12,7 +12,7 @@ import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
 import { closingCard, draftLines, isSignIn, readClosingAsk, reportFingerprint } from './closing-card.js';
 import { asksNothing, closingRow, inlineNumbered, readClosingPairs, type ClosingPair, type ClosingPoint } from './closing-lines.js';
-import { hadRead, isAskedIn, takesOver, type Turn } from './reports.js';
+import { asksInPassing, hadRead, isAskedIn, takesOver, type Turn } from './reports.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { readTogether, type Row } from './t3-joined-reads.js';
@@ -8155,7 +8155,12 @@ async function readT3History(
       return Boolean(options?.locallyClosedAskKeys?.has(card.fingerprint));
     };
 
-    const activeOpenCandidates = openCandidates.filter((card) => !isLocallyClosedCandidate(card));
+    const activeOpenCandidates = openCandidates.filter((card) => {
+      if (!isLocallyClosedCandidate(card)) return true;
+      // A later report can ask what its closed or snoozed card does not show, so it goes on without a slot.
+      if (asksInPassing(card)) cards.push(card);
+      return false;
+    });
 
     // Apply preference rules + persisted manual priority overrides to compute each candidate's
     // effective priority (and exclude rule-suppressed cards from active open slots) BEFORE

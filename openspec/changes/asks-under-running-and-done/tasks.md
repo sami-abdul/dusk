@@ -9,16 +9,16 @@
 
 - [x] 2.1 When two points are the same, with a test for each rule
 - [x] 2.2 What the person dealt with stays away, by the run T3 names
-- [ ] 2.3 The history reader follows a report from message to message, and closes it
-- [ ] 2.4 Filing: the same card, its snooze, its answers, and the card a `NEEDS YOU` takes over
+- [x] 2.3 The history reader follows a report from message to message, and closes it
+- [x] 2.4 Filing: the same card, its snooze, its answers, and the card a `NEEDS YOU` takes over
 - [ ] 2.5 The connection to T3 does the same
 - [ ] 2.6 A day of hourly reports, counted at each hour, for both readers with the same tests
 
 ## 3. Around the card
 
-- [ ] 3.1 Alerts
-- [ ] 3.2 The check before an answer goes out
-- [ ] 3.3 A card whose message is read in other words now stays the same card
+- [x] 3.1 Alerts
+- [x] 3.2 The check before an answer goes out
+- [x] 3.3 A card whose message is read in other words now stays the same card
 - [ ] 3.4 A thread with an open report is not read further back than needed
 - [ ] 3.5 The page leaves the closing lines out only when the card shows them
 

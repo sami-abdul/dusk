@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { closingCard, readClosingAsk } from '../collectors/closing-card.js';
-import { planAsk, repeats, takesOver, type Talk, type Turn } from '../collectors/reports.js';
+import { planAsk, repeats, takesOver, talkOf, type Talk, type Turn } from '../collectors/reports.js';
 import { parseClosingBlock } from '../collectors/t3.js';
 import { hashDecisionItem } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
@@ -62,6 +62,8 @@ describe('one question in other words', () => {
     ['Copy the photos to the new folder?', 'The photos: may I copy them to the new folder?'],
     ['Approve the release.', '**Approve** the release'],
     ['Wähle die Farbe für den Prospekt.', 'Bitte wähle die Farbe für den Prospekt!'],
+    ['Sign in to the Paper connector to resume.', 'Please finish signing in to Paper.'],
+    ['Sign in to the registry on the laptop.', 'The registry login on the laptop has expired, please renew it.'],
   ])('takes "%s" and "%s" for one', (older, newer) => {
     expect(repeats(item(newer), item(older))).toBe(true);
   });
@@ -81,6 +83,9 @@ describe('one question in other words', () => {
     ['Open https://shop.example/a and check the page.', 'Open https://shop.example/b and check the page.'],
     ['Approve the release.', 'Which release?'],
     ['Wähle die Farbe für den Prospekt.', 'Wähle das Papier für den Prospekt.'],
+    ['Sign in to the registry on the server to resume.', 'Finish signing in to the registry on the laptop.'],
+    ['Sign in to the Studio Drive connector.', 'Finish signing in to the Studio account.'],
+    ['Finish the page on the new menu.', 'Continue with the new menu on the page?'],
     [DAY, LIST],
   ])('keeps "%s" and "%s" apart', (older, newer) => {
     expect(repeats(item(newer), item(older))).toBe(false);
@@ -156,6 +161,21 @@ describe('the card of a report', () => {
     const turns = [agent(older), agent(first), agent(next)];
     expect(asks(planAsk(next, [stored(first), older], talk(turns)))).toEqual([DAY_AGAIN, LIST_AGAIN]);
     expect(asks(planAsk(next, [older], talk(turns)))).toEqual([DAY_AGAIN]);
+  });
+
+  it('shows every question when two open cards become one', () => {
+    // The person opened the older one again. The next report takes the place of both.
+    const older = stored(found('m1', 'RUNNING', DAY), { fingerprint: 'left to the card after it' });
+    const card = stored(found('m2', 'RUNNING', LIST));
+    const plan = planAsk(next, [older, card], talk([agent(older), agent(card), agent(next)]), [card, older]);
+    expect(asks(plan)).toEqual([DAY_AGAIN, LIST_AGAIN]);
+    expect(plan).toMatchObject({ link: { card, askedAgain: false }, over: [older] });
+  });
+
+  it('keeps what was answered on it while it shows that very message', () => {
+    const answeredBefore = [{ item: first.items[0], answeredAt: AT }];
+    const card = stored(first, { items: [first.items[1]], metadata: { ...first.metadata, answeredBefore } });
+    expect(planAsk(first, [card], talk([agent(first)]))).toMatchObject({ items: [first.items[1]], answeredBefore });
   });
 
   it('shows no card when nothing is left', () => {
@@ -284,11 +304,29 @@ describe('what the person dealt with', () => {
   });
 });
 
+describe('what was said to a card', () => {
+  const first = found('m1', 'RUNNING', DAY);
+  const at = (minute: number) => `2026-12-01T08:0${minute}:00.000Z`;
+  const turns = [agent(first), person('p1'), agent(first), person('p2')].map((turn, i) => ({ ...turn, at: at(i) }));
+
+  it('is what went out from it, and the words typed in T3 that closed it', () => {
+    const typed = done(first, 'answered_in_t3');
+    const answeredBefore = [{ item: first.items[0], answeredAt: at(1) }];
+    const cards = [{ ...typed, id: 'typed', resolvedAt: at(3) }, { ...stored(first), id: 'moved', metadata: { answeredBefore } }, { ...stored(first), id: 'open' }];
+    const { said } = talkOf(turns, cards, [{ cardId: 'moved', sentAt: at(2), at: 2 }]);
+    expect(Object.fromEntries(said)).toEqual({ typed: [{ sentAt: at(3), at: 3 }], moved: [{ sentAt: at(1), at: 1 }, { sentAt: at(2), at: 2 }] });
+  });
+
+  it('is nothing when the agent closed it by a message of its own', () => {
+    expect(talkOf(turns, [{ ...done(first, 'answered_in_t3'), resolvedAt: at(2) }], []).said.size).toBe(0);
+  });
+});
+
 describe('a question of a finished agent', () => {
   it('takes over the card it asks again, and stays asleep there', () => {
     const report = stored(found('m1', 'RUNNING', LIST), { status: 'snoozed' });
     const wish = found('m2', 'DONE', LIST_AGAIN);
-    const plan = planAsk(wish, [report], talk([agent(report), agent(wish)]), report);
+    const plan = planAsk(wish, [report], talk([agent(report), agent(wish)]), [report]);
     expect(plan).toMatchObject({ link: { card: report, askedAgain: false } });
   });
 
@@ -296,6 +334,14 @@ describe('a question of a finished agent', () => {
     const wish = found('m2', 'DONE', LIST_AGAIN);
     const card = found('m1', 'RUNNING', LIST);
     expect(planAsk(wish, [done(card)], talk([agent(card), agent(wish)])).items).toEqual([]);
+  });
+
+  it('goes on with the open card, also when a closed one had the same words', () => {
+    const before = done(found('m1', 'DONE', LIST), 'operator_confirmed');
+    const open = stored(found('m2', 'DONE', LIST_AGAIN));
+    const wish = found('m3', 'DONE', LIST);
+    const plan = planAsk(wish, [before, open], talk([agent(before), agent(open), agent(wish)]), [open]);
+    expect(plan).toEqual({ items: wish.items, link: { card: open, askedAgain: false }, retired: before });
   });
 
   it('is taken over only when the newer message names all of it', () => {
@@ -314,13 +360,13 @@ describe('an agent that stops for a question of a report', () => {
   const stop = found('m2', 'NEEDS YOU', LIST_AGAIN);
 
   it('asks on the card of the report, as a new question', () => {
-    const plan = planAsk(stop, [report], talk([agent(report), agent(stop)]), report);
+    const plan = planAsk(stop, [report], talk([agent(report), agent(stop)]), [report]);
     expect(plan).toEqual({ items: stop.items, link: { card: report, askedAgain: true } });
   });
 
   it('asks on the card these very words had before, and the report is over', () => {
     const before = done(found('m0', 'NEEDS YOU', LIST_AGAIN), 'operator_confirmed');
-    const plan = planAsk(stop, [before, report], talk([agent(before), agent(report), agent(stop)]), report);
+    const plan = planAsk(stop, [before, report], talk([agent(before), agent(report), agent(stop)]), [report]);
     expect(plan).toEqual({ items: stop.items, over: [report] });
   });
 

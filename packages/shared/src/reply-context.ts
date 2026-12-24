@@ -1,5 +1,5 @@
 // Shared by the composer preview and dispatch. Keep this module free of server dependencies.
-type ReplyAsk = { summary: string; title: string; buriedTurns: number; askCreatedAt: string };
+type ReplyAsk = { summary: string; title: string; buriedTurns: number; askCreatedAt: string; metadata?: Record<string, unknown> };
 
 const MAX_REPLY_CONTEXT_CHARS = 100;
 
@@ -170,7 +170,9 @@ export function formatReplyContextSummary(raw: string, siblingSummaries?: readon
 }
 
 export function needsReplyContext(card: ReplyAsk, otherOpen: boolean, latestAssistantAt?: string): boolean {
-  return otherOpen || card.buriedTurns > 0 ||
+  // An agent that went on or was done is somewhere else by now, and its card can leave out what is dealt with.
+  const state = card.metadata?.closingState;
+  return otherOpen || card.buriedTurns > 0 || state === 'RUNNING' || state === 'DONE' ||
     Date.parse(latestAssistantAt ?? '') > Date.parse(card.askCreatedAt);
 }
 

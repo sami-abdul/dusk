@@ -101,6 +101,11 @@ export function isTier1PushWorthy(
   if (card.priority === 'low') {
     return { shouldSend: false, reason: 'low_priority' };
   }
+  // An agent that goes on waits only for a sign-in or a grant, whatever a rule says of the card. One that is done waits for nothing.
+  const { closingState } = card.metadata ?? {};
+  if (closingState === 'DONE' || (closingState === 'RUNNING' && card.kind !== 'auth_grant')) {
+    return { shouldSend: false, reason: 'agent_does_not_wait' };
+  }
   if (card.kind === 'connector_alert') {
     const checkId = String(card.metadata?.checkId ?? '');
     if (
@@ -167,12 +172,15 @@ export interface AlertAccess {
  * a pull request, a merge or a deploy, and Apple refused every one of theirs.
  */
 const NOBODY_LEFT_OUT_SINCE_KEY = 'alerts_leave_nobody_out_since';
+/** The first start of a version that shows what an agent asks while it goes on. What stood there before is no news. */
+const SHOWS_REPORTS_SINCE_KEY = 'shows_reports_since';
 
 export class PushService {
   private keys: VapidKeys | null = null;
   /** The last alert each browser's push service refused, until one gets through. */
   private readonly refusals = new Map<string, AlertRefusal>();
   private readonly nobodyLeftOutSince: string;
+  private readonly showsReportsSince: string;
 
   constructor(
     private readonly store: Store,
@@ -180,8 +188,13 @@ export class PushService {
     private readonly dataDir: string | null,
     private readonly access: AlertAccess
   ) {
-    this.nobodyLeftOutSince = store.getMeta(NOBODY_LEFT_OUT_SINCE_KEY) ?? new Date().toISOString();
-    store.setMeta(NOBODY_LEFT_OUT_SINCE_KEY, this.nobodyLeftOutSince);
+    const firstStart = (key: string) => {
+      const at = store.getMeta(key) ?? new Date().toISOString();
+      store.setMeta(key, at);
+      return at;
+    };
+    this.nobodyLeftOutSince = firstStart(NOBODY_LEFT_OUT_SINCE_KEY);
+    this.showsReportsSince = firstStart(SHOWS_REPORTS_SINCE_KEY);
     this.initVapid();
   }
 
@@ -304,6 +317,7 @@ export class PushService {
     // What was left out until the update stays so while it waits, or all of it rings at once.
     const beforeUpdate = cameBefore(this.nobodyLeftOutSince);
     if (beforeUpdate && card.kind === 'pr_review') return [];
+    if (card.metadata?.closingState === 'RUNNING' && cameBefore(this.showsReportsSince)) return [];
     return this.devices().filter((sub) =>
       !cameBefore(sub.createdAt) && !(beforeUpdate && pushServiceOf(sub.endpoint) === 'Apple'));
   }

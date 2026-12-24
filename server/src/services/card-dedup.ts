@@ -1,5 +1,6 @@
 import type { Store } from '../db.js';
 import type { InboxCard } from '../types.js';
+import { asksInPassing } from '../collectors/reports.js';
 import { classifyDefaultAction } from '../collectors/t3.js';
 import { keeping, withoutLongBlanks } from '../long-texts.js';
 
@@ -421,8 +422,15 @@ const GENERIC_SUPERSEDE_WORDS = new Set([
   'after', 'with', 'from', 'into',
 ]);
 
+/**
+ * Whether a newer card can stand for an older one. What an agent asks while it goes on leaves with its next
+ * report, and what it asks once it is done is no urgent question, so neither takes the place of one it stopped for.
+ */
+const lastsAsLong = (older: Candidate, newer: Candidate): boolean =>
+  !asksInPassing(newer) || (newer.metadata.closingState === 'DONE' && asksInPassing(older));
+
 export function canSafelySupersede(older: Candidate, newer: Candidate): boolean {
-  if (older.kind !== newer.kind) return false;
+  if (older.kind !== newer.kind || !lastsAsLong(older, newer)) return false;
   if (older.kind === 'failed_run' || newer.kind === 'failed_run') return false;
   if (older.kind === 'auth_grant' || older.kind === 'outbound_draft') return false;
   if (!compatibleTargets(older, newer)) return false;
@@ -571,7 +579,7 @@ export function cardResolutions<T extends Candidate>(
       const reason = resolvedPullRequest(card, prs);
       if (reason) result.set(card, reason);
       else if (!card.metadata.answeredDecisions && retained.some((newer) =>
-        Date.parse(newer.askCreatedAt) > Date.parse(card.askCreatedAt) && subsumes(card, newer))) {
+        Date.parse(newer.askCreatedAt) > Date.parse(card.askCreatedAt) && lastsAsLong(card, newer) && subsumes(card, newer))) {
         result.set(card, 'superseded_duplicate');
       } else retained.push(card);
     }

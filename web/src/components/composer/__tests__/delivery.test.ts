@@ -49,6 +49,10 @@ describe('thread delivery', () => {
     expect(needsReplyContext(ask, false, ask.askCreatedAt)).toBe(false);
     expect(needsReplyContext(ask, true)).toBe(true);
     expect(needsReplyContext({ ...ask, buriedTurns: 1 }, false)).toBe(true);
+    // An agent that goes on is somewhere else by the time it reads the answer.
+    for (const [closingState, quoted] of [['NEEDS YOU', false], ['RUNNING', true], ['DONE', true]] as const) {
+      expect(needsReplyContext({ ...ask, metadata: { closingState } }, false, ask.askCreatedAt), closingState).toBe(quoted);
+    }
     const needed = needsReplyContext(ask, false, new Date(start).toISOString());
     expect(withReplyContext(ask, 'resume', needed)).toBe(echo.text);
     expect(withReplyContext(ask, 'Confirmed sent.', needed)).toBe('Confirmed sent.');

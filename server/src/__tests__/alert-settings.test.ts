@@ -176,6 +176,19 @@ describe('which cards alert', () => {
     expect(alerted()).toEqual(['card-1', '@studio/ask-2']);
   });
 
+  it('an agent that goes on alerts for a sign-in or a grant alone, whatever a rule says, and one that is done never', async () => {
+    const store = new Store(':memory:');
+    signUpIn(store, LAPTOP, '2026-01-01T12:00:00Z');
+    const { push, alerted } = copy(store);
+    const ask = async (closingState: string, kind: CardKind, over: Partial<InboxCard> = {}) => {
+      const id = [closingState, kind, over.askCreatedAt ? 'before the update' : ''].join(' ').trim();
+      await push.notifyForCard(card({ id, kind, fingerprint: id, askMessageId: id, priority: 'urgent', askCreatedAt: new Date().toISOString(), metadata: { closingState }, ...over }));
+    };
+    for (const state of ['RUNNING', 'DONE', 'NEEDS YOU']) for (const kind of ['decision', 'outbound_draft', 'pr_review', 'auth_grant'] as const) await ask(state, kind);
+    await ask('RUNNING', 'auth_grant', { askCreatedAt: '2026-01-10T12:00:00.000Z' });
+    expect(new Set(alerted())).toEqual(new Set(['RUNNING auth_grant', 'NEEDS YOU decision', 'NEEDS YOU outbound_draft', 'NEEDS YOU pr_review', 'NEEDS YOU auth_grant']));
+  });
+
   it('a question of any length does, and no browser gets more than its service delivers', async () => {
     const { push, sizes } = copy();
     const long = '\u{1F4C5} \u0002 "ни дня" '.repeat(10_000);

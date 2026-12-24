@@ -6,7 +6,8 @@ import {
   type StoredAnsweredDecision,
   type StoredAnsweredDecisionsState,
 } from '@dusk/shared/decisions';
-import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
+import { calmPriority } from '../collectors/closing-card.js';
+import { classifyDefaultAction, inferCardKindAndPriority, type ParsedClosingBlock } from '../collectors/t3.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import { isImplicitReferenceApproval, proposedDefaultAction, requiresExplicitAnswer } from './decision-policy.js';
 import { resolveUploadedAttachmentPath } from './media.js';
@@ -137,11 +138,15 @@ export function remainingDecisionSummary(card: InboxCard) {
   const first = remaining[0];
   const earliest = remaining.filter((item) => item.deadlineAt && Number.isFinite(Date.parse(item.deadlineAt)))
     .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!))[0];
-  const priorities = remaining.map((item) => inferCardKindAndPriority(
+  const classes = remaining.map((item) => inferCardKindAndPriority(
     'NEEDS YOU', [item.ask, item.context, item.defaultAction].join(' '), false
-  ).priority);
-  const priority: Priority = priorities.includes('urgent') || (earliest && Date.parse(earliest.deadlineAt!) <= Date.now())
-    ? 'urgent' : priorities.includes('high') ? 'high' : 'normal';
+  ));
+  const has = (asked: Priority) => classes.some(({ priority }) => priority === asked);
+  const priority = calmPriority(
+    card.metadata.closingState as ParsedClosingBlock['state'] | undefined,
+    classes.some(({ kind }) => kind === 'auth_grant') ? 'auth_grant' : 'decision',
+    has('urgent') || (earliest && Date.parse(earliest.deadlineAt!) <= Date.now()) ? 'urgent' : has('high') ? 'high' : 'normal'
+  );
   const defaults = remaining.flatMap((item) => {
     const action = item.hasDefault && proposedDefaultAction(item.defaultAction);
     return action ? [remaining.length === 1 ? action : item.itemNumber + '. ' + action] : [];
