@@ -48,7 +48,6 @@ type McpFailure = {
   unavailable?: boolean;
   rejected?: boolean;
   runtimeModeEscalationDenied?: boolean;
-  definitiveRefusal?: boolean;
   timedOut?: boolean;
   /** Nothing was sent: the `t3` command cannot name the T3 folder this server reads, so it has no endpoint to give. */
   unreachable?: boolean;
@@ -414,7 +413,7 @@ function runtimeModeFailure(
   }
   return {
     ok: false, error: 'T3 denied the requested runtime mode.', rejected: true,
-    runtimeModeEscalationDenied: true, definitiveRefusal: true,
+    runtimeModeEscalationDenied: true,
   };
 }
 

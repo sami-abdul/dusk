@@ -264,9 +264,8 @@ describe('Cards that closed because their thread was missing from T3\'s list', (
     // A failed run that worked the next time.
     t3.hold(listed('deploy', 'Deploy the site', { updatedAt: at(9) }), [said('u5', 'user', 'Again', 5), said('done-deploy', 'assistant', DONE, 9)]);
     // A question T3 still holds open, and one that was answered.
-    const pending = { id: 'request-access', kind: 'user_input', createdAt: at(3), status: 'pending' };
-    t3.hold(listed('access', 'Staging access', { status: 'waiting', activeRunId: 'run:access:1', pendingRuntimeRequest: pending }),
-      [said('u6', 'user', 'Set it up', 2)], [pending]);
+    t3.asks(listed('access', 'Staging access'), [{ id: 'who', question: 'Who may sign in?', options: [] }], { createdAt: at(3) },
+      [said('u6', 'user', 'Set it up', 2)]);
     t3.hold(listed('review', 'Review the copy'), [said('u7', 'user', 'Read it', 2), said('done-review', 'assistant', DONE, 9)],
       [{ id: 'request-review', kind: 'user_input', createdAt: at(3), status: 'resolved' }]);
     // Snoozed in T3, answered from Dusk, and never seen by the earlier version.
@@ -850,8 +849,7 @@ describe('The first list of a machine', () => {
   it('brings a card for each thread that waits, and rings only for what came after the machine was connected', async () => {
     const t3 = await twoThreads();
     t3.hold(listed('labels', 'Order labels', { status: 'failed' }));
-    t3.hold(listed('import', 'Nightly import', { status: 'waiting', activeRunId: 'run:import:1', latestRunCompletedAt: null }), [],
-      [{ id: 'request-import', kind: 'user_input', status: 'pending', createdAt: at(1) }]);
+    t3.asks(listed('import', 'Nightly import', { latestRunCompletedAt: null }), [{ id: 'which', question: 'Which file?', options: [] }]);
     const dbPath = database();
     pair(dbPath, { local: t3 }, at(5));
     const inbox = await dusk(null, dbPath);
