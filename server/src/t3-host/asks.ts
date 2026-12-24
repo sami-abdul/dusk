@@ -769,7 +769,7 @@ const isUndone = ({ undone }: ThreadEvidence, at: string) => time(at) > undone.a
  * The last run that stands is always there too, so all that the agent wrote between the ends of those two is undone.
  */
 export function noteRead(evidence: ThreadEvidence, { messages, runs }: { messages: readonly Message[]; runs: readonly RunMark[] },
-  limit = MAX_MARKS): { messages: readonly Message[]; marks: readonly MessageMark[] } {
+  limit = MAX_MARKS): { messages: readonly Message[]; marks: MessageMark[] } {
   const newest = runs.at(-1);
   const stands = runs.findLast(({ status }) => status !== UNDONE);
   if (newest?.status === UNDONE && (!stands || stands.completedAt)) {
