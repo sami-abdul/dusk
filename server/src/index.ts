@@ -2393,9 +2393,9 @@ export async function createApp(opts?: {
     // No hook sees this answer.
     for (const [name, value] of Object.entries(NOT_FOR_OTHER_PAGES)) reply.raw.setHeader(name, value);
     // A page from before an update of the server names nothing and gets whole states, as it knows them.
-    const { changes, since } = req.query as { changes?: unknown; since?: unknown };
+    const { changes, since, open } = req.query as { changes?: unknown; since?: unknown; open?: unknown };
     const { letInAs: mark } = req;
-    pages.open(req.raw, reply.raw, { changes: changes === '1', since }, () => mark !== null && stillLetIn(mark) !== false);
+    pages.open(req.raw, reply.raw, { changes: changes === '1', since, open }, () => mark !== null && stillLetIn(mark) !== false);
     // A browser that connects or reconnects gets T3 read again, not answers kept from earlier.
     // A pass already running refuses the forced read, so what is kept is dropped first and the next
     // tick reads everything.

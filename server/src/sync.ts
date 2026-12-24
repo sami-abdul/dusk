@@ -59,7 +59,7 @@ import { quietHoursToPkt } from './onboarding/quiet-hours.js';
 import { alertCard, closeAlertsWithoutCheck, immediateHealthCards, longUnread, resolveRecoveredHealth } from './services/alert-cards.js';
 import { reconcileCards } from './services/card-dedup.js';
 import { isDecisionItemSensitive } from './services/decisions.js';
-import { evaluateCardWithRules, PRIORITY_RANK } from './services/preferences.js';
+import { evaluateCardWithRules } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
 import { linkedSource } from './t3-host/linked-source.js';
@@ -2387,9 +2387,9 @@ export class SyncEngine {
         evaluated.appliedRuleIds.join() !== card.appliedRuleIds.join()) {
         this.store.updateCardPriorityAndScore(card.id, priority, score, evaluated.appliedRuleIds, keepManual);
       }
-      // The person changed the rule, so what comes back or counts more by it is no news to them.
-      const isRaised = PRIORITY_RANK[priority] > PRIORITY_RANK[card.priority];
-      if (isRaised || (card.status === 'hidden' && evaluated.status === 'open')) this.push.markTold?.(card);
+      // The person changed the rule, so what alerts only because of it is no news to them. What was due already still is.
+      const isDueByIt = card.status === 'open' ? card.priority === 'low' && priority !== 'low' : card.status === 'hidden' && evaluated.status === 'open';
+      if (isDueByIt) this.push.markTold?.(card);
       if (!isCapped && evaluated.status !== card.status) {
         this.store.updateCardStatus(card.id, evaluated.status, {
           resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : null,

@@ -298,21 +298,37 @@ describe('a running copy', () => {
   const file = (id: string, over: Partial<InboxCard> = {}) => server.store.upsertCard(cardOf(id, { threadId: null, askMessageId: null, ...over }));
   const alerted = () => sent.mock.calls.map(([, body]) => JSON.parse(String(body)).cardId).sort();
 
-  it('asks a page over its stream, and does what the page says', async () => {
-    await signUp(LAPTOP, true);
-    await server.app.listen({ port: 0, host: '127.0.0.1' });
+  /** Opens a page's stream, once the server has sent the state. `alert` waits for the first alert on it. */
+  async function openPage(knows = '') {
+    if (!server.app.server.listening) await server.app.listen({ port: 0, host: '127.0.0.1' });
     const { port } = server.app.server.address() as { port: number };
     let heard = '';
-    const stream = http.get({ port, path: '/api/events?changes=1', headers: { host: `127.0.0.1:${port}` } }, (res) => {
+    const stream = http.get({ port, path: `/api/events?changes=1${knows}`, headers: { host: `127.0.0.1:${port}` } }, (res) => {
       res.setEncoding('utf8').on('data', (part: string) => { heard += part; });
     });
     await vi.waitFor(() => expect(heard).toContain('event: snapshot'));
-    file('a');
-    await server.sync.syncNow();
-    const alert = await vi.waitFor(() => {
+    const alert = () => vi.waitFor(() => {
       const [, data] = /event: alert\ndata: (.*)\n/.exec(heard)!;
       return JSON.parse(data) as PageAlert;
     });
+    return { stream, alert };
+  }
+
+  it('takes a page that connects again for as old as it is, so it misses no card that came meanwhile', async () => {
+    file('meanwhile', { askCreatedAt: new Date(Date.now() - 30_000).toISOString() });
+    file('before', { askCreatedAt: new Date(Date.now() - 90_000).toISOString() });
+    const { stream, alert } = await openPage('&open=60000');
+    await server.sync.syncNow();
+    expect((await alert()).cardIds).toEqual(['meanwhile']);
+    stream.destroy();
+  });
+
+  it('asks a page over its stream, and does what the page says', async () => {
+    await signUp(LAPTOP, true);
+    const page = await openPage();
+    file('a');
+    await server.sync.syncNow();
+    const alert = await page.alert();
     expect(alert.cardIds).toEqual(['a']);
     const verdict = await send('POST', '/api/alerts/page', { id: alert.id, browser: LAPTOP, inUse: true, sound: 'ready' });
     expect(verdict.json()).toEqual({ due: ['a'], sound: 'play' });
@@ -320,7 +336,7 @@ describe('a running copy', () => {
     // The round is over.
     expect((await send('POST', '/api/alerts/page', { id: alert.id, browser: LAPTOP, inUse: true, sound: 'ready' })).json()).toEqual({ due: [], sound: null });
     expect((await send('POST', '/api/alerts/page', { id: alert.id, browser: '', inUse: true, sound: 'ready' })).statusCode).toBe(400);
-    stream.destroy();
+    page.stream.destroy();
   });
 
   it('does not alert for what the person raised or brought back themself', async () => {
@@ -341,6 +357,23 @@ describe('a running copy', () => {
     expect(alerted()).toEqual(['new']);
   });
 
+  /** Quiet hours around now, or none. */
+  const quiet = (enabled: boolean) => {
+    const at = (hours: number) => `${String((new Date().getUTCHours() + hours) % 24).padStart(2, '0')}:00`;
+    return send('PATCH', '/api/alerts', { quietHours: { enabled, start: at(23), end: at(2), timezone: 'UTC' } });
+  };
+
+  it('still alerts for a card that waited for the end of the quiet hours when a rule for another one raises it', async () => {
+    await signUp(LAPTOP);
+    await quiet(true);
+    for (const id of ['raised', 'waits']) file(id, { sender: 'Northwind' });
+    await send('POST', '/api/cards/raised/priority', { priority: 'high', remember: true });
+    expect(server.store.getCardById('waits')!.priority).toBe('high');
+    await quiet(false);
+    await server.sync.syncNow();
+    await vi.waitFor(() => expect(alerted()).toEqual(['waits']));
+  });
+
   it('says whether an alert that comes late may still ring', async () => {
     const ring = async (card: string) => (await send('GET', `/api/push/may-ring?card=${card}`)).json().ring;
     file('a');
@@ -348,9 +381,7 @@ describe('a running copy', () => {
     server.store.updateCardStatus('b', 'done');
     // One that is made anew for each page is not kept, so nobody can say.
     expect([await ring('a'), await ring('b'), await ring('elsewhere')]).toEqual([true, false, true]);
-    const now = new Date();
-    const at = (hours: number) => `${String((now.getUTCHours() + hours) % 24).padStart(2, '0')}:00`;
-    await send('PATCH', '/api/alerts', { quietHours: { enabled: true, start: at(23), end: at(2), timezone: 'UTC' } });
+    await quiet(true);
     expect(await ring('a')).toBe(false);
   });
 });

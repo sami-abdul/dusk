@@ -59,7 +59,7 @@ const group = (contextId: string, label: string): ContextVisibilityEntry => ({
 });
 const card = (id: string, patch: Partial<InboxCard> = {}) => ({
   id, kind: 'decision', status: 'open', title: 'Input requested in T3', summary: `Pick ${id}`, body: '', metadata: {}, items: [], sender: null,
-  source: 't3_question', threadTitle: 'Print shop', workspace: 'services', groupId: 'group_n', ...patch,
+  source: 't3_question', threadTitle: 'Print shop', workspace: 'services', groupId: 'group_n', askCreatedAt: '2026-01-01T09:00:00Z', ...patch,
 }) as unknown as InboxCard;
 
 let cards: InboxCard[];
@@ -180,6 +180,33 @@ describe('a new card while the page is open', () => {
     expect(seen()).toEqual([]);
     await comes('c');
     expect(seen()).toEqual([['Pick c', 'Print shop · Northwind', 'Open']]);
+  });
+
+  it('still has one when it was named in the last moment of another', async () => {
+    const [first, late] = cards;
+    cards = [first];
+    await open();
+    await comes('a');
+    await comes('b');
+    await act(async () => { queues.own.show.dismiss('new-cards'); });
+    cards = [first, late];
+    await turn();
+    expect(seen()).toEqual([['Pick b', 'Print shop · Northwind', 'Open']]);
+  });
+
+  it('has one for each time it asks, though the server names it again while no notification gets through', async () => {
+    await open();
+    await comes('a');
+    await act(async () => { queues.own.show.dismiss('new-cards'); });
+    await comes('b');
+    await turn({ openCardId: 'b' });
+    await turn({ openCardId: null });
+    await comes('a', 'b');
+    expect(seen()).toEqual([]);
+    // What it asks now comes a moment after its name.
+    cards[0] = card('a', { askCreatedAt: '2026-01-01T10:00:00Z' });
+    await turn();
+    expect(seen()).toEqual([['Pick a', 'Print shop · Northwind', 'Open']]);
   });
 
   it('is shown when the list with it comes a moment after its name, and not once a later list was without it', async () => {

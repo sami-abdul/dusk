@@ -198,7 +198,8 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     const press = ++presses.current;
     setBusy(what);
     setMessage(null);
-    await work.current;
+    // Another change can have waited for the same, and goes first.
+    while (work.current) await work.current;
     return press === presses.current;
   };
 
@@ -229,16 +230,17 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     // A sign-up or a test can take half a minute or longer. The press counts, and its turn comes after that.
     if (work.current && !(await itsTurn('off'))) return;
     return run('off', async () => {
-      const sub = await signUp();
-      // Nothing may sign this browser up again behind the person's back, also not on the next visit.
-      renewed?.settled();
-      if (!sub) return null;
-      rememberTurnedOff(true);
+      let sub: PushSubscription | null = null;
       try {
+        sub = await signUp();
+        // Nothing may sign this browser up again behind the person's back, also not on the next visit.
+        renewed?.settled();
+        if (!sub) return null;
+        rememberTurnedOff(true);
         await alertsApi.unsubscribe(sub.endpoint);
       } catch (err) {
         // The answer can get lost after the server heard it, so ask before saying that nothing changed.
-        if ((await alertsApi.status(sub.endpoint).catch(() => null))?.known !== false) {
+        if (!sub || (await alertsApi.status(sub.endpoint).catch(() => null))?.known !== false) {
           rememberTurnedOff(false);
           if (chosenAlerts() === 'off') chooseAlerts(before);
           throw err;
@@ -255,6 +257,8 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     // What the page says while something is on its way is about that.
     if (!busy) setMessage(null);
     while (work.current) await work.current;
+    // Turned off meanwhile, which ends everything here.
+    if (chosenAlerts() === 'off') return;
     const told = signUp().then((sub) => (sub && !alertsTurnedOff() ? giveSignUp(sub) : undefined));
     work.current = told.catch(() => null);
     const failure = await told.then(() => null, notChanged);

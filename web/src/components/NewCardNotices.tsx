@@ -54,8 +54,12 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
   onOpen: (cardId: string) => void;
 }) {
   const queue = phone ? toast : topRight;
-  /** The cards of the notice, with the time each was named and whether it was in the list since. */
-  const fresh = useRef(new Map<string, { at: number; stood: boolean }>());
+  /** The cards of the notice, with the time each was named and what it asks, once the page has it. */
+  const fresh = useRef(new Map<string, { at: number; ask?: string }>());
+  /** What each card asked when the person had seen it. The server names it again as long as no notification of it gets through. */
+  const told = useRef(new Map<string, string>());
+  /** The page takes its notice away itself. */
+  const closing = useRef(false);
   /** What the notice says now, so that it starts anew only when that changes. */
   const said = useRef('');
   /** Whether a sound was missed. The page says so once. */
@@ -68,11 +72,12 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
     const inStrip = open && newerInThread(snapshot?.cards ?? [], open)?.id;
     for (const [id, news] of fresh.current) {
       const card = snapshot?.cards.find((one) => one.id === id && one.status === 'open');
-      if (id === openCardId || id === inStrip || (!card && (news.stood || Date.now() - news.at > COMES_WITHIN_MS))) fresh.current.delete(id);
-      else if (card) {
-        news.stood = true;
+      if (card && (id === openCardId || id === inStrip)) told.current.set(id, card.askCreatedAt);
+      if (card && told.current.get(id) !== card.askCreatedAt) {
+        news.ask = card.askCreatedAt;
         cards.push(card);
-      }
+        // What it asks now can be on its way to the page.
+      } else if (news.ask || Date.now() - news.at > COMES_WITHIN_MS) fresh.current.delete(id);
     }
     const words = snapshot && cards.length > 0 && !covered ? newCardWords(cards, groupNamer(snapshot)) : null;
     const next = words ? JSON.stringify([words, cards[0].id]) : '';
@@ -85,16 +90,21 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
           description: words.from && <span className="line-clamp-2">{words.from}</span>,
           action: { label: 'Open', onAction: () => onOpen(cards[0].id) },
           onDismiss: () => {
-            fresh.current.clear();
+            // Here its cards are dealt with, or something covers the page.
+            if (closing.current) return;
+            for (const [id, { ask }] of fresh.current) {
+              if (!ask) continue;
+              told.current.set(id, ask);
+              fresh.current.delete(id);
+            }
             said.current = '';
             queueMicrotask(() => latest.current());
           },
         });
       } else {
-        // Whoever closes a notice has seen its cards. Here they are dealt with, and others may be on their way.
-        const coming = new Map(fresh.current);
+        closing.current = true;
         queue.dismiss(NEW_CARDS);
-        fresh.current = coming;
+        closing.current = false;
       }
     }
     if (missed.current !== 'untold' || words || covered || document.hidden) return;
@@ -111,7 +121,7 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
   latest.current = update;
 
   usePageAlerts({ openCardId, covered }, (cardIds) => {
-    for (const id of cardIds) fresh.current.set(id, { at: Date.now(), stood: false });
+    for (const id of cardIds) fresh.current.set(id, { at: Date.now() });
     latest.current();
   }, () => {
     if (missed.current === 'no') missed.current = 'untold';

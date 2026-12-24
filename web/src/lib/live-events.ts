@@ -137,6 +137,9 @@ export interface ManagedSseStream {
   stop: () => void;
 }
 
+/** Since then the person has this page. The server goes by it when it says what is new to them. */
+const LOADED_AT = Date.now();
+
 /**
  * Manages the `/api/events` SSE `EventSource` with a ~35s heartbeat watchdog so silently
  * stalled streams are detected, surfaced as reconnecting, closed/reopened, and reconciled
@@ -225,7 +228,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     /** The last state this stream sent, and at first the one the page has. Its changes lead on from there. */
     let latest = whole ? null : opts.knownState?.() ?? null;
     const since = latest && stateName(latest);
-    const source = createEventSource(`${url}?changes=1${since ? `&since=${encodeURIComponent(since)}` : ''}`);
+    const source = createEventSource(`${url}?changes=1${since ? `&since=${encodeURIComponent(since)}` : ''}&open=${Date.now() - LOADED_AT}`);
     es = source;
     armWatchdog();
     let first = true;

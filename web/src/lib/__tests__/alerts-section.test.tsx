@@ -987,6 +987,29 @@ describe('the choice between a notification and one with a sound', () => {
     expect([picked(), reaches(), asked().at(-1)]).toEqual(['sound', true, true]);
   });
 
+  it('is "Off" in the end when that was pressed last, whatever else is on its way', async () => {
+    let goAhead!: () => void;
+    const real = subscribe.getMockImplementation()!;
+    subscribe.mockImplementationOnce(async (options) => { await new Promise<void>((resolve) => { goAhead = resolve; }); return real(options); });
+    await mount();
+    await pick('notices');
+    await pick('sound');
+    await pick('off');
+    await act(async () => goAhead());
+    expect([picked(), [...signedUp], alertsTurnedOff()]).toEqual(['off', [], true]);
+  });
+
+  it('goes back from "Off" when the browser does not say what it is signed up with', async () => {
+    signedUpBefore();
+    await mount();
+    vi.useFakeTimers();
+    navigator.serviceWorker.getRegistration = () => new Promise(() => {});
+    await pick('off');
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect([picked(), [...signedUp], alertsTurnedOff()]).toEqual(['notices', [HERE], false]);
+    expect(text()).toContain('Could not turn notifications off.');
+  });
+
   it('stays where the browser refuses, and a later yes there is enough', async () => {
     const permission = new EventTarget();
     Object.assign(navigator, { permissions: { query: async () => permission } });
@@ -1079,6 +1102,14 @@ describe('the choice between a notification and one with a sound', () => {
       signedUpBefore();
       await openApp();
       expect([chosenAlerts(), asked()]).toEqual(['notices', [false]]);
+    });
+
+    it('ends here where "Off" was chosen and the browser did not say then what it is signed up with', async () => {
+      signedUpBefore();
+      chooseAlerts('off');
+      const { unsubscribe } = browser.sub!;
+      await openApp();
+      expect([[...signedUp], unsubscribe.mock.calls.length, asked()]).toEqual([[], 1, []]);
     });
 
     it('is none where the person has turned them off, and stays what they chose', async () => {

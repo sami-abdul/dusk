@@ -58,6 +58,8 @@ export interface PageKnows {
   changes?: boolean;
   /** The name of the state it has. */
   since?: unknown;
+  /** For how many milliseconds the person has had it open. It connects again and again meanwhile. */
+  open?: unknown;
 }
 
 /**
@@ -71,7 +73,6 @@ class Page {
   private movedAt = 0;
   private stateDue = false;
   private waiting: { [K in keyof LiveEvents]?: LiveEvents[K] } = {};
-  readonly openedAt = Date.now();
 
   /** `has` names the state the page has. */
   constructor(
@@ -80,7 +81,8 @@ class Page {
     private has: string | null,
     private readonly state: (has: string | null) => StateMessage | null,
     /** Whether whoever opened the page would still be let in. */
-    readonly mayStay: () => boolean
+    readonly mayStay: () => boolean,
+    readonly openedAt: number
   ) {}
 
   /** The state as it is now, or for a busy connection, as it is once it takes more. */
@@ -171,14 +173,15 @@ export class LivePages {
 
   /** `mayStay` is the rule in front of the API, asked again about whoever opened the page. */
   open(
-    req: IncomingMessage, raw: ServerResponse, { changes = false, since }: PageKnows = {}, mayStay: () => boolean = () => true
+    req: IncomingMessage, raw: ServerResponse, { changes = false, since, open }: PageKnows = {}, mayStay: () => boolean = () => true
   ): void {
     raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
     });
-    const page = new Page(raw, changes, changes && typeof since === 'string' ? since : null, this.state, mayStay);
+    const openedAt = Date.now() - Math.max(0, Number(open) || 0);
+    const page = new Page(raw, changes, changes && typeof since === 'string' ? since : null, this.state, mayStay, openedAt);
     const heartbeat = setInterval(() => (page.mayStay() ? page.heartbeat() : page.end()), HEARTBEAT_MS);
     const left = () => {
       clearInterval(heartbeat);
