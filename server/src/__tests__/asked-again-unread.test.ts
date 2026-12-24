@@ -39,11 +39,8 @@ vi.mock('../services/push.js', () => ({
 const older = vi.hoisted(() => ({ is: false }));
 vi.mock('../collectors/closing-lines.js', async (original) => {
   const now = await original<typeof import('../collectors/closing-lines.js')>();
-  const readClosingPairs = (...args: Parameters<typeof now.readClosingPairs>) => {
-    const pairs = now.readClosingPairs(...args);
-    return older.is ? pairs.map((pair) => ({ ...pair, points: pair.points.slice(0, 1).map((point) => ({ ...point, ask: pair.points.map(({ ask }) => ask).join(' ') })) })) : pairs;
-  };
-  return { ...now, readClosingPairs };
+  const { asOneQuestion } = await import('./fixtures/older-lists.js');
+  return { ...now, readClosingPairs: (...args: Parameters<typeof now.readClosingPairs>) => (older.is ? asOneQuestion(now.readClosingPairs) : now.readClosingPairs)(...args) };
 });
 
 const PARTS = 'Reply "accept A, B and C", or "no" to any one of them.';
@@ -1146,13 +1143,14 @@ describe('an ask with one item that the agent repeats before it has the answer',
 
 describe('an ask that was one question before an update and is a list since', { timeout: 60_000 }, () => {
   const LIST = ['Call the bank about the new card', 'Sign the lease of the hall'];
+  const ONE = `Two things: ${LIST.map((ask) => `- ${ask}`).join(' ')}`;
+  const TEXT = `Here is where it stands.\n\nNEEDS YOU\nNeeds operator: Two things:\n${LIST.map((ask) => `- ${ask}`).join('\n')}\nDefault: wait`;
   /** The version before the update shows it as one question. Then `meanwhile` happens, and the update. */
   async function updated(meanwhile: (askId: string) => Promise<unknown> = async () => {}) {
     older.is = true;
-    const askId = await agent.ends((await sends('Plan the Friday evening.')).run,
-      `Here is where it stands.\n\nNEEDS YOU\nNeeds operator:\n${LIST.map((ask) => `- ${ask}`).join('\n')}\nDefault: wait`);
+    const askId = await agent.ends((await sends('Plan the Friday evening.')).run, TEXT);
     await opens({ reads: false });
-    expect(shown()).toEqual([{ open: [LIST.join(' ')], settled: {} }]);
+    expect(shown()).toEqual([{ open: [ONE], settled: {} }]);
     await meanwhile(askId);
     await sync();
     const left = shown();
@@ -1162,7 +1160,13 @@ describe('an ask that was one question before an update and is a list since', { 
     return { askId, left };
   }
   afterEach(() => { older.is = false; });
-  const fromTheOther = (askId: string, words: string) => sends(`[Re: ${LIST.join(' ')}]\n\n${words}`, { id: fromThere(askId) });
+  const fromTheOther = (askId: string, words: string) => sends(`[Re: ${ONE}]\n\n${words}`, { id: fromThere(askId) });
+  /** What the person does with the card itself. */
+  const puts = async (status: 'snoozed' | 'hidden' | 'done', more = {}) => {
+    const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(open()[0].id)}/status`, payload: { status, ...more } });
+    expect(res.statusCode, res.body).toBe(200);
+  };
+  const inHours = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
 
   it('is closed by the answer to that one question from the inbox on another computer', async () => {
     const { askId } = await updated();
@@ -1183,5 +1187,62 @@ describe('an ask that was one question before an update and is a list since', { 
     expect(left).toEqual([]);
     await sync();
     expect(shown()).toEqual([]);
+    // Nor does it come back once the agent is done.
+    await agent.done((await sends('Thanks.')).run);
+    await sync();
+    expect([shown(), all()]).toEqual([[], [expect.objectContaining({ status: 'done' })]]);
+  });
+
+  it.each([['snoozed', { snoozedUntil: inHours(20) }], ['hidden', {}], ['done', {}]] as const)('stays %s when the person had put it there', async (status, more) => {
+    await updated(() => puts(status, more));
+    await sync();
+    expect([shown(), all().map((card) => [card.status, card.snoozedUntil])]).toEqual([[], [[status, status === 'snoozed' ? more.snoozedUntil : null]]]);
+  });
+
+  it('comes back as a list on the same card when its snooze ends', async () => {
+    let id = '';
+    await updated(async () => { id = open()[0].id; await puts('snoozed', { snoozedUntil: inHours(20) }); });
+    server.store.updateCardStatus(id, 'snoozed', { snoozedUntil: inHours(-1) });
+    await sync();
+    expect([shown(), all().map((card) => card.id)]).toEqual([[{ open: LIST, settled: {} }], [id]]);
+  });
+
+  it('stays on its card while it is open, with the place that the person gave it', async () => {
+    let before!: InboxCard;
+    await updated(async () => { before = server.store.updateCardPriorityAndScore(open()[0].id, 'urgent', 110, [], true)!; });
+    expect(shown()).toEqual([{ open: LIST, settled: {} }]);
+    expect(all()).toMatchObject([{ id: before.id, priority: 'urgent', manualPriorityOverride: true, score: before.score, askCreatedAt: before.askCreatedAt }]);
+    // It has no question that is new or was changed.
+    expect(all()[0].metadata.changedItemIndices).toBeUndefined();
+  });
+
+  it('is open again when the person opens the card once more after the update', async () => {
+    await updated(() => answers('Yes, do both.'));
+    await sets(all()[0], 'open');
+    await sync();
+    expect([shown().map((card) => card.open), all()]).toEqual([[LIST], [expect.objectContaining({ status: 'open' })]]);
+  });
+
+  it('is asked anew when the agent changed the message since the answer', async () => {
+    const { askId } = await updated(() => answers('Yes, do both.'));
+    const at = all()[0].askCreatedAt;
+    t3.seedMessage(askId, 'th-1', 'assistant', TEXT.replace('Default', '- Pay the printer\nDefault'), at, { runId: 'run-2' });
+    changed();
+    await sync();
+    expect(shown()).toEqual([{ open: [...LIST, 'Pay the printer'], settled: {} }]);
+  });
+
+  it('is asked when its card had only closed as a double, or because it seemed to ask nothing', async () => {
+    for (const resolutionNote of ['superseded_duplicate', 'no_operator_action_needed']) {
+      await updated(async () => { server.store.updateCardStatus(open()[0].id, 'done', { resolutionNote }); });
+      expect(shown(), resolutionNote).toEqual([{ open: LIST, settled: {} }]);
+      await server.app.close();
+      fs.rmSync(t3.file('dusk.sqlite'));
+      t3.cleanup();
+      runs.clear();
+      t3 = createHarness();
+      t3.seedThread('th-1');
+    }
+    await opens({ reads: false });
   });
 });

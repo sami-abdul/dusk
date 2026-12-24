@@ -21,11 +21,8 @@ afterEach(cleanUp);
 const older = vi.hoisted(() => ({ is: false }));
 vi.mock('../collectors/closing-lines.js', async (original) => {
   const now = await original<typeof import('../collectors/closing-lines.js')>();
-  const readClosingPairs = (...args: Parameters<typeof now.readClosingPairs>) => {
-    const pairs = now.readClosingPairs(...args);
-    return older.is ? pairs.map((pair) => ({ ...pair, points: pair.points.slice(0, 1).map((point) => ({ ...point, ask: pair.points.map(({ ask }) => ask).join(' ') })) })) : pairs;
-  };
-  return { ...now, readClosingPairs };
+  const { asOneQuestion } = await import('./fixtures/older-lists.js');
+  return { ...now, readClosingPairs: (...args: Parameters<typeof now.readClosingPairs>) => (older.is ? asOneQuestion(now.readClosingPairs) : now.readClosingPairs)(...args) };
 });
 
 type Run = { id: string; status: string; startedAt: string | null; completedAt: string | null; userMessageId?: string };
@@ -1039,16 +1036,17 @@ describe('An answer that Dusk sends to another machine', () => {
 
 describe('An ask that was one question before an update and is a list since', () => {
   const TASKS = ['Answer the offer of the printer', 'Sign the lease'];
-  const TEXT = `Ready for you.\n\nNEEDS YOU\nNeeds operator:\n${TASKS.map((ask) => `- ${ask}`).join('\n')}\nDefault: wait`;
+  const TEXT = `Ready for you.\n\nNEEDS YOU\nNeeds operator: Two things:\n${TASKS.map((ask) => `- ${ask}`).join('\n')}\nDefault: wait`;
+  const ONE_OF_ALL = `Two things: ${TASKS.map((ask) => `- ${ask}`).join(' ')}`;
   /** The version before the update shows it as one question. `meanwhile` is what happens before the update. */
-  const updated = async (meanwhile: (t3: Thread) => void) => {
+  const updated = async (meanwhile: (t3: Thread, store: Store) => void) => {
     const store = new Store(':memory:');
     const t3 = thread();
     older.is = true;
     const before = dusk(t3, { store, withPlan: false });
     t3.ends('ask-1', TEXT, 11);
-    expect([before.list(), before.card('ask-1')?.items.map(({ ask }) => ask)]).toEqual([[['ask-1', [1]]], [TASKS.join(' ')]]);
-    meanwhile(t3);
+    expect([before.list(), before.card('ask-1')?.items.map(({ ask }) => ask)]).toEqual([[['ask-1', [1]]], [ONE_OF_ALL]]);
+    meanwhile(t3, store);
     await settled();
     const left = before.list();
     before.stop();
@@ -1058,7 +1056,7 @@ describe('An ask that was one question before an update and is a list since', ()
   afterEach(() => { older.is = false; });
   /** Dusk on another computer, which still has the one question, sends this for it. */
   const answers = (t3: Thread, words: string) => {
-    t3.says({ ...said(answerTo('ask-1', 'there'), 'user', `[Re: ${TASKS.join(' ')}]\n\n${words}`, 20), runId: 'run-2' });
+    t3.says({ ...said(answerTo('ask-1', 'there'), 'user', `[Re: ${ONE_OF_ALL}]\n\n${words}`, 20), runId: 'run-2' });
     t3.run({ id: 'run-2', status: 'running', startedAt: at(20), userMessageId: answerTo('ask-1', 'there') });
     t3.lists();
   };
@@ -1081,5 +1079,20 @@ describe('An ask that was one question before an update and is a list since', ()
     t3.shows();
     await settled();
     expect([d.list(), d.card('ask-1')?.status]).toEqual([[], 'done']);
+  });
+
+  it.each(['snoozed', 'hidden', 'done', 'open'] as const)('stays %s on the card that the person had put there', async (status) => {
+    let id = '';
+    const { t3, store } = await updated((_there, kept) => {
+      id = kept.listCards('open')[0].id;
+      kept.updateCardPriorityAndScore(id, 'urgent', 90, [], true);
+      if (status !== 'open') kept.updateCardStatus(id, status, { snoozedUntil: status === 'snoozed' ? new Date(Date.now() + 3_600_000).toISOString() : null });
+    });
+    const d = dusk(t3, { store, withPlan: false });
+    t3.lists();
+    t3.shows();
+    await settled();
+    expect(d.list()).toEqual(status === 'open' ? [['ask-1', [1, 2]]] : []);
+    expect((['open', 'snoozed', 'done', 'hidden'] as const).flatMap((one) => store.listCards(one))).toMatchObject([{ id, status, priority: 'urgent', manualPriorityOverride: true }]);
   });
 });

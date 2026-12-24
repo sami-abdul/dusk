@@ -84,6 +84,9 @@ function asksIn(itemsJson: string | null): string[] {
 /** A card that opens, or that something else closes, is no longer closed by the person's words. */
 const NOT_BY_WORDS = "metadata_json = json_remove(metadata_json, '$.closedByWords')";
 
+/** How a card closed that was a double, or that seemed to ask nothing. It does not say that its ask had an answer. */
+const SAYS_NOTHING_OF_ASK = ['superseded_duplicate', 'no_operator_action_needed'];
+
 /** The answers a card has, and beside them those its reader brings for items that nobody has touched on it. */
 function withOthers(kept: ReturnType<typeof extractDecisionProgress>, input: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>) {
   const brought = extractDecisionProgress(input);
@@ -1581,6 +1584,22 @@ export class Store {
   }
 
   /**
+   * The fingerprint of the card that an ask of a T3 thread has, or null without one. It is made of the words that the rules
+   * take from the message, and an older version may have taken others. The same message with the same text is the same ask
+   * all the same. A card that closed as a double, or because it seemed to ask nothing, says nothing of it.
+   */
+  filedAs({ fingerprint, threadId, askMessageId, body, metadata }: Pick<InboxCard, 'fingerprint' | 'threadId' | 'askMessageId' | 'body' | 'metadata'>): string | null {
+    if (this.db.prepare('SELECT 1 FROM cards WHERE fingerprint = ?').get(fingerprint)) return fingerprint;
+    if (!threadId || !askMessageId || metadata.t3RuntimeRequest) return null;
+    const row = this.db.prepare(
+      `SELECT fingerprint FROM cards WHERE thread_id = ? AND ask_message_id = ? AND body = ? AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL
+         AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN (${SAYS_NOTHING_OF_ASK.map((note) => `'${note}'`).join(', ')}))
+       ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'snoozed' THEN 1 WHEN 'hidden' THEN 2 ELSE 3 END, updated_at DESC LIMIT 1`
+    ).get(threadId, askMessageId, body) as { fingerprint: string } | undefined;
+    return row?.fingerprint ?? null;
+  }
+
+  /**
    * What the reading of each T3 thread has to know of its cards: the asks that were closed on them, and
    * those the person opened again.
    */
@@ -1593,13 +1612,18 @@ export class Store {
     };
     for (const { threadId, status, fingerprint, askMessageId, closedAt, resolutionNote, said } of closed) {
       if (status === 'snoozed') continue;
-      note(threadId, { fingerprint, askMessageId, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', ...(said ? { said } : {}) });
+      note(threadId, {
+        fingerprint, askMessageId, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', ...(said ? { said } : {}),
+        // The texts of all closed cards are long, and few are asked for.
+        ...(SAYS_NOTHING_OF_ASK.includes(resolutionNote ?? '') ? {}
+          : { shows: (text: string) => this.db.prepare('SELECT 1 FROM cards WHERE fingerprint = ? AND body = ?').get(fingerprint, text) !== undefined }),
+      });
     }
     for (const card of [...this.listCards('open'), ...this.listCards('snoozed')]) {
       if (!card.threadId || !card.reopenedAt) continue;
       note(card.threadId, {
         fingerprint: card.fingerprint, askMessageId: card.askMessageId ?? null, at: card.reopenedAt, open: true,
-        draftIds: draftIdsOf(card.metadata),
+        draftIds: draftIdsOf(card.metadata), shows: (text) => card.body === text,
       });
     }
     return marks;
@@ -1760,6 +1784,10 @@ export class Store {
         if (filed && linkedSource(filed)) existing ??= filed;
       }
     }
+    if (!existing && !link) {
+      const filed = this.filedAs(input);
+      if (filed) existing = this.getCardByFingerprint(filed);
+    }
     if (!existing && !link && input.threadId && !input.metadata.t3RuntimeRequest) {
       // Seamless classifier migration: if same thread + exact ask timestamp + summary already exists
       // under an older kind fingerprint, update it in place instead of creating a duplicate card.
@@ -1875,8 +1903,11 @@ export class Store {
           })());
 
       const sameAskMessageEarly = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
+      /** Nothing in the message is new. Only the rules may take other words from it than those of an older version did. */
+      const isSameText = sameAskMessageEarly && Boolean(input.askMessageId) && existing.body === input.body;
       const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
       const nextItemHashes = input.items.map((it) => hashDecisionItem(it));
+      const isReadAnew = isSameText && !isDeepStrictEqual(existingItemHashes, nextItemHashes);
       const preservedForReopenCheck =
         sameAskMessageEarly
           ? extractDecisionProgress({
@@ -1906,7 +1937,7 @@ export class Store {
         input.source !== 'health' &&
         input.status === 'open' &&
         existing.status === 'done' &&
-        sameAskMessageEarly &&
+        sameAskMessageEarly && !isSameText &&
         !terminalExternalClosures.has(existing.resolutionNote ?? '') &&
         input.items.length > 0 &&
         (input.items.length > existing.items.length || agreedWithOtherWords ||
@@ -1987,13 +2018,13 @@ export class Store {
       const finalSnoozedUntil = allPreservedAnswered ? null : nextSnoozedUntil;
 
       const prevChangedIndices =
-        sameAskMessage && (!isReopenedEpisode || hasAddedOrUpdatedUnansweredItems) && Array.isArray(existing.metadata.changedItemIndices)
+        sameAskMessage && !isReadAnew && (!isReopenedEpisode || hasAddedOrUpdatedUnansweredItems) && Array.isArray(existing.metadata.changedItemIndices)
           ? (existing.metadata.changedItemIndices as unknown[]).filter(
               (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
             )
           : [];
       const changedIndexSet = new Set<number>(prevChangedIndices);
-      if (sameAskMessage && (!isReopenedEpisode || hasAddedOrUpdatedUnansweredItems) && existingItemHashes.length > 0) {
+      if (sameAskMessage && !isReadAnew && (!isReopenedEpisode || hasAddedOrUpdatedUnansweredItems) && existingItemHashes.length > 0) {
         const maxLen = Math.max(existingItemHashes.length, nextItemHashes.length);
         for (let idx = 0; idx < maxLen; idx++) {
           if (existingItemHashes[idx] !== nextItemHashes[idx]) {
