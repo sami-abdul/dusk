@@ -42,10 +42,10 @@ Your browser or phone gets an alert when an agent waits for your answer, when a 
 
 ## Dictation
 
-Hold `Space` or press the microphone and speak. Dusk turns speech into text on the computer it runs on, and the sound never leaves it. Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run this once:
+Hold `Space` or press the microphone and speak. Dusk turns speech into text on the computer it runs on, and the sound never leaves it. Install [uv](https://docs.astral.sh/uv/getting-started/installation/). Then go to Dusk's folder with `cd ~/dusk` and run this once:
 
 ```bash
-uv run --project ~/dusk/voice ~/dusk/voice/transcribe.py --prepare
+uv run --project voice voice/transcribe.py --prepare
 ```
 
 It fetches a few packages and a speech model of 145 MB, and says when dictation is ready. The microphone then appears in the reply field without a restart. The plain reply field on the cards of your other computers has none yet.

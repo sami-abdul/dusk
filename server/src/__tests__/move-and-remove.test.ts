@@ -377,8 +377,10 @@ describe('The address for other devices', () => {
       expect(await product.works(folder, 'address', typed)).toContain('Small opens at https://laptop.example.ts.net now.');
       expect(settings()).toEqual({ ...before, tailscaleUrl: 'https://laptop.example.ts.net' });
     }
-    // The server's own port, which has no certificate, as people type it from another computer in the house.
-    expect(await product.works(folder, 'address', `192.168.1.5:${product.port}`)).toContain(`Small opens at http://192.168.1.5:${product.port} now.`);
+    // The server's own port, which has no certificate. This server listens on 127.0.0.1 alone, so nobody can open it there.
+    expect(await product.run(folder, 'address', `laptop.example:${product.port}`))
+      .toMatchObject({ code: 1, out: expect.stringContaining('but Small listens only on this computer') });
+    expect(settings()).toEqual({ ...before, tailscaleUrl: `http://laptop.example:${product.port}` });
     expect(product.running(folder)!.pid).not.toBe(pid);
     expect(await product.answers()).toBe(true);
 
