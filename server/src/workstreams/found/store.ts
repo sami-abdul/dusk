@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ContextStore } from '../../contexts/store.js';
 import type { Store } from '../../db.js';
-import type { WorkstreamsFinding } from '../../types.js';
+import type { WorkGroup, WorkstreamsFinding } from '../../types.js';
 import type { KeptWorkstream } from './kept.js';
 
 /** A group that Dusk found or the person made, or the name they gave to one of the settings file. */
@@ -24,6 +24,8 @@ export const newGroupId = () => `group_${randomUUID().slice(0, 12)}`;
 export interface StoredList {
   version: 1;
   workstreams: KeptWorkstream[];
+  /** The groups that something stands in, with how much of it is in none of their workstreams. */
+  groups: Record<string, WorkGroup['loose']>;
   /** For a group that left the list, the one that all of its workstreams went to. */
   went: Record<string, string>;
   finding: Pick<WorkstreamsFinding, 'by' | 'plan' | 'reason' | 'note' | 'foundAt'>;
@@ -79,20 +81,22 @@ export class FoundStore {
 
   groups(): StoredGroup[] {
     const rows = this.store.db
-      .prepare('SELECT id, configured, found_key, found_name, given_name, context FROM work_groups ORDER BY created_at, id')
+      .prepare('SELECT id, configured, found_key, found_name, given_name, context FROM work_groups ORDER BY rowid')
       .all() as { id: string; configured: number; found_key: string | null; found_name: string | null; given_name: string | null; context: string | null }[];
     return rows.map((row) => ({
       id: row.id, configured: row.configured === 1, key: row.found_key, foundName: row.found_name, givenName: row.given_name, context: row.context,
     }));
   }
 
-  /** Keeps groups that a look found, with the names it has for them now. */
+  /** Keeps groups that a look found, with what the sorting calls them now. */
   keepGroups(groups: readonly { id: string; key: string; name: string }[]): void {
     const keep = this.store.db.prepare(
       `INSERT INTO work_groups (id, found_key, found_name, created_at) VALUES (?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET found_key = excluded.found_key, found_name = excluded.found_name`
     );
-    for (const { id, key, name } of groups) keep.run(id, key, name, new Date().toISOString());
+    this.store.transaction(() => {
+      for (const { id, key, name } of groups) keep.run(id, key, name, new Date().toISOString());
+    });
   }
 
   /** Adds a group that the person made. */

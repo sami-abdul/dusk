@@ -1,0 +1,237 @@
+import { BRAND } from '@dusk/shared/brand';
+import type { WorkstreamsFinding } from '../../types.js';
+import type { KeptWorkstream } from './kept.js';
+import { listOf, looking, type FoundList, type Listed } from './look.js';
+import { looseOf } from './shown.js';
+import { inTurns } from './slices.js';
+import type { WorkSource } from './source.js';
+import type { FoundStore, StoredList } from './store.js';
+
+/*
+ * Decides when to look at the person's work again, and keeps the list in between, also over a restart. A look costs
+ * some of the processor, so news is taken in at most every few seconds, and nothing is looked at again when nothing is new.
+ */
+
+/** News comes in bursts, such as a machine's first list. */
+const SOON_MS = 1_000;
+/** The least time between two looks, and how much longer than a look the pause after it is. */
+const PAUSE_MS = 15_000;
+const PAUSE_TIMES = 50;
+/** Work gets old without any news. */
+const ANYWAY_MS = 3_600_000;
+/** How long the first look waits for machines that still connect, and how long one that the person asked for does. */
+const ARRIVAL_MS = 60_000;
+const READ_MS = 20_000;
+/** How often the list is written when only its numbers changed. */
+const WRITE_MS = 600_000;
+
+export interface FinderDependencies {
+  source: WorkSource;
+  saved: FoundStore;
+  /** Reads the tools again unless their last read still counts. */
+  read: () => Promise<unknown>;
+  /** Waits as long as this at most for machines that are about to send their threads. */
+  settled?: (ms: number) => Promise<void>;
+  /** The list is another one, or how far the finding is. */
+  changed: () => void;
+  /** Something may be new that no look is needed for, such as an ask. */
+  news: () => void;
+  /** Each row as it is on the screen now. */
+  shown: () => ReadonlyMap<string, KeptWorkstream['shown']>;
+  /** The IDs of the groups on the screen. */
+  groups: () => readonly string[];
+  warn?: (err: unknown) => void;
+}
+
+type Finding = Omit<WorkstreamsFinding, 'missing'>;
+
+export class Finder {
+  /** The list of the last look. Null until the first one after a start, while the rows from before stand. */
+  list: FoundList | null = null;
+  rows: readonly Listed[];
+  /** For a group that left the list, the one that all of its workstreams went to. */
+  went: Readonly<Record<string, string>>;
+  /** How much stands under each group that something stands in. */
+  loose: ReadonlyMap<string, StoredList['groups'][string]>;
+  finding: Finding = { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null };
+  private kept: readonly KeptWorkstream[];
+  private timer?: NodeJS.Timeout;
+  private wakesAt = 0;
+  private startedAt = 0;
+  private isAsked = false;
+  private isLooking = false;
+  private isStopped = false;
+  /** What was known at the last look, when that ended, and when the next one may begin. */
+  private stamp: string | null = null;
+  private lookedAt = 0;
+  private nextAt = 0;
+  private written = '';
+  private writtenAt = 0;
+
+  constructor(private readonly deps: FinderDependencies) {
+    const stored = deps.saved.list();
+    this.kept = stored?.workstreams ?? [];
+    this.rows = this.kept.filter(({ shown }) => shown).map((one) => ({ one, share: null, isPartly: true }));
+    this.went = stored?.went ?? {};
+    this.loose = new Map(Object.entries(stored?.groups ?? {}));
+    if (stored) this.finding = { state: 'done', ...stored.finding };
+  }
+
+  /** Looks by itself from now on. Until then it only does when the person asks. */
+  start(): void {
+    this.startedAt = Date.now();
+    // Nobody else reads the tools while no page is open.
+    this.deps.read().catch(() => undefined);
+    this.wake(SOON_MS);
+  }
+
+  /** To call before the store closes. */
+  stop(): void {
+    this.isStopped = true;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (this.list) this.write(true);
+  }
+
+  /** To call on any news from the machines, the Inbox or the tools. */
+  noticed(): void {
+    this.wake(SOON_MS);
+  }
+
+  /** Looks because the person wants it. It returns at once. */
+  find(): void {
+    this.isAsked = true;
+    this.finding = { ...this.finding, state: 'reading', note: null };
+    void this.work();
+  }
+
+  private wake(inMs: number): void {
+    const at = Date.now() + inMs;
+    if (this.isStopped || (this.timer && this.wakesAt <= at)) return;
+    clearTimeout(this.timer);
+    this.wakesAt = at;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.deps.news();
+      this.check();
+    }, inMs).unref();
+  }
+
+  /** Looks when something is new and the last look is long enough ago. */
+  private check(): void {
+    if (!this.startedAt || this.isLooking || this.isStopped) return;
+    const { source } = this.deps;
+    const now = Date.now();
+    const waitsUntil = this.startedAt + ARRIVAL_MS;
+    if (!source.isThere()) return;
+    if (!this.lookedAt && !source.isRead() && now < waitsUntil) return this.wake(waitsUntil - now);
+    if (source.stamp() === this.stamp && now < this.lookedAt + ANYWAY_MS) return this.wake(this.lookedAt + ANYWAY_MS - now);
+    if (now < this.nextAt) return this.wake(this.nextAt - now);
+    void this.work();
+  }
+
+  private async work(): Promise<void> {
+    if (this.isLooking) return;
+    this.isLooking = true;
+    do await this.look(); while (this.isAsked && !this.isStopped);
+    this.isLooking = false;
+    this.check();
+  }
+
+  private async look(): Promise<void> {
+    const { source, saved } = this.deps;
+    const asked = this.isAsked;
+    this.isAsked = false;
+    const isFirst = this.finding.foundAt === null;
+    if (isFirst) this.tell({ state: 'reading' });
+    if (asked) await this.readAgain();
+    if (this.isStopped) return;
+    const began = performance.now();
+    this.stamp = source.stamp();
+    try {
+      const sight = await inTurns(looking(source.facts()));
+      if (this.isStopped) return;
+      const list = listOf(sight, { kept: this.kept, groups: saved.groups(), away: source.away(), asked: asked || isFirst });
+      this.keepGroups(list, asked);
+      this.take(list);
+      if (!this.isAsked) {
+        this.finding = { state: 'done', by: 'rules', plan: null, reason: null, note: null, foundAt: asked || isFirst ? new Date().toISOString() : this.finding.foundAt };
+      }
+      this.write(false);
+    } catch (err) {
+      this.deps.warn?.(err);
+      if (!this.isAsked) this.finding = { ...this.finding, state: 'failed', note: failedNote(this.finding.foundAt !== null) };
+    }
+    this.lookedAt = Date.now();
+    this.nextAt = this.lookedAt + Math.max(PAUSE_MS, PAUSE_TIMES * (performance.now() - began));
+    this.deps.changed();
+  }
+
+  /** Has the tools read again and waits for machines that are about to send, but not for ever. */
+  private async readAgain(): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const enough = new Promise((resolve) => { timer = setTimeout(resolve, READ_MS).unref(); });
+    await Promise.race([enough, Promise.allSettled([this.deps.read(), this.deps.settled?.(READ_MS)])]);
+    clearTimeout(timer);
+  }
+
+  /** Keeps the found groups. The name that the person knows stays, unless they asked or the group goes by another one now. */
+  private keepGroups({ groups }: FoundList, asked: boolean): void {
+    const known = new Map(this.deps.saved.groups().map((group) => [group.id, group]));
+    const news = groups.map(({ id, key, name }) => {
+      const before = known.get(id);
+      return { id, key, name: !asked && before?.key === key && before.foundName ? before.foundName : name };
+    }).filter(({ id, key, name }) => known.get(id)?.key !== key || known.get(id)?.foundName !== name);
+    if (news.length) this.deps.saved.keepGroups(news);
+  }
+
+  private take(list: FoundList): void {
+    this.list = list;
+    this.rows = list.rows;
+    this.kept = [...list.rows.map(({ one }) => one), ...list.gone];
+    const counts = [...list.loose.keys()].map((id) => [id, looseOf(list, id)] as const).filter(([, { tasks, pulls }]) => tasks.length + pulls.length)
+      .map(([id, { tasks, pulls }]) => [id, { tasks: tasks.length, pullRequests: pulls.length }] as const);
+    const filled = [...list.rows.map(({ one }) => one.group), ...list.heads.values()];
+    this.loose = new Map([...filled.map((id) => [id, { tasks: 0, pullRequests: 0 }] as const), ...counts]);
+    this.went = this.follow(list);
+  }
+
+  /** Where a group's workstreams went when it is not in the list any more. One that went to several says nothing. */
+  private follow({ moved }: FoundList): Record<string, string> {
+    const there = new Set(this.deps.groups());
+    const went = new Map(Object.entries(this.went));
+    for (const [from, to] of moved) if (!there.has(from)) to.size === 1 ? went.set(from, [...to][0]) : went.delete(from);
+    const endOf = (id: string) => {
+      const seen = new Set<string>();
+      let at: string | undefined = id;
+      while (at !== undefined && !there.has(at) && !seen.has(at)) {
+        seen.add(at);
+        at = went.get(at);
+      }
+      return at !== undefined && there.has(at) ? at : null;
+    };
+    return Object.fromEntries([...went.keys()].flatMap((from) => {
+      const to = there.has(from) ? null : endOf(from);
+      return to ? [[from, to]] : [];
+    }));
+  }
+
+  private tell(more: Partial<Finding>): void {
+    this.finding = { ...this.finding, ...more };
+    this.deps.changed();
+  }
+
+  /** Writes the list when it is another one, and now and then when only its numbers are others. */
+  private write(isLast: boolean): void {
+    const { state: _state, ...finding } = this.finding;
+    const plain = ({ shown: _shown, seenAt: _day, ...one }: KeptWorkstream) => one;
+    const said = JSON.stringify([this.rows.map(({ one }) => plain(one)), this.list?.gone.map(plain), this.went, finding]);
+    if (said === this.written && !isLast && Date.now() < this.writtenAt + WRITE_MS) return;
+    const shown = this.deps.shown();
+    this.kept = this.kept.map((one) => ({ ...one, shown: shown.get(one.id) ?? null }));
+    this.deps.saved.keepList({ version: 1, workstreams: [...this.kept], groups: Object.fromEntries(this.loose), went: { ...this.went }, finding });
+    [this.written, this.writtenAt] = [said, Date.now()];
+  }
+}
+
+const failedNote = (hasList: boolean) => `Something went wrong while ${BRAND.name} sorted your work.${hasList ? ' This is the list from before.' : ''} Try again in a moment.`;

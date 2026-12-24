@@ -2,6 +2,7 @@ import { isOperatorRootThread, STARTING_WORKSPACES } from '../config.js';
 import { readWorkProject, readWorkThread, type WorkProject, type WorkThread } from '../t3-host/work-list.js';
 import type { RuntimeConfig, StateGroup, TrackerPullRequest } from '../types.js';
 import type { BoardRow, WorkFacts } from '../workstreams/found/facts.js';
+import type { WorkSource } from '../workstreams/found/source.js';
 
 /** Made-up lists for the tests, in the shapes that T3 and the trackers send. */
 
@@ -91,3 +92,62 @@ export const facts = (given: Partial<WorkFacts>): WorkFacts => ({
   workspaces: STARTING_WORKSPACES, ownWorkspaces: false, me: { names: ['Dana Reyes'], logins: ['danareyes'] }, machines: [], board: [], mine: new Set(),
   started: (one) => isOperatorRootThread(config, one), leftOut: (title) => /^private|^Morning brief$/i.test(title), now: NOW, ...given,
 });
+
+export const many = <T>(count: number, make: (letter: string, i: number) => T) => Array.from({ length: count }, (_, i) => make(String.fromCharCode(97 + i), i));
+
+/** Works for two clients on two machines, with Linear, Plane and GitHub, and keeps private things in one folder. */
+export const busy = () => facts({
+  machines: [
+    machine('Studio', [
+      project('pa', 'patient-app', 'northwind/patient-app'), project('pf', 'platform', 'northwind/platform'), project('web', 'www', 'contoso/www'),
+      project('sw', 'shop-web', 'contoso/shop-web'), project('sa', 'shop-api', 'contoso/shop-api'), project('home', 'Personal'),
+    ], [
+      thread('pa', 'HQ: Northwind Patient app', { id: 'patient', pinned: true, made: 40 }),
+      ...many(12, (letter, i) => thread('pa', `Fix booking test ${letter}`, { by: 'agent', under: 'patient', moved: i })),
+      thread('pf', 'Northwind: Billing', { id: 'billing', made: 20, issues: ['NW-31'], pulls: [['northwind/platform', 88, 'NW-31 Retry failed invoices', 'feat/nw-31-retry']] }),
+      thread('pf', 'Northwind: Staff portal', { made: 15 }),
+      thread('pf', 'Northwind: Reports & Exports', { made: 9 }),
+      ...many(8, (letter, i) => thread('pf', `Invoice table, part ${letter}`, { by: 'agent', from: 'Studio:billing', moved: i })),
+      thread('web', 'Contoso / Website relaunch', { made: 30, moved: 1 }),
+      thread('sw', 'Contoso / Shop', { id: 'shop', made: 25, moved: 2 }),
+      ...many(6, (letter, i) => thread('sa', `Checkout step ${letter}`, { by: 'agent', from: 'Studio:shop', moved: i })),
+      ...many(14, (letter, i) => thread('sa', `Look at log line ${letter}`, { by: 'agent', moved: i })),
+      thread('home', '🧾 Taxes 2026', { made: 12 }), thread('home', 'Lisbon trip', { made: 6 }), thread('home', 'Wohnungssuche', { made: 50 }),
+      thread('home', 'Compare health insurance offers', { made: 8 }), thread('home', 'Marathon training', { made: 90 }), thread('home', 'Birthday party', { made: 3 }),
+      thread('home', 'test', { made: 1 }), thread('home', 'Why is my printer offline?', { made: 9 }),
+      ...many(5, (_, i) => thread('home', `Look at the plants 0${i + 4}:00`, { made: i, byClock: true })), ...many(4, () => thread('home', 'Standup', { made: 1, byClock: true })),
+    ]),
+    machine('Laptop', [project('ios', 'patient-app-ios', 'northwind/patient-app-ios'), project('none', 'No project')], [
+      thread('ios', 'Patient app / iOS', { made: 14 }), thread('none', 'Hello', { made: 3 }),
+    ]),
+  ],
+  board: [
+    row('linear:linearProjects', 'Platform', 'Northwind', [
+      ['NW-31', 'Billing: retry failed invoices', { by: 'Dana Reyes', pulls: [pull('northwind/platform', 88, 'NW-31 Retry failed invoices')] }], ['NW-32', 'Billing: send reminders'],
+      ['NW-33', 'Staff portal: single sign-on'], ['NW-34', 'Let the staff portal show shifts'], ['NW-35', 'Reports: weekly PDF'], ['NW-36', 'Exports: file for the accountant'],
+      ['NW-37', 'Move the servers'],
+    ]),
+    row('linear:linearProjects', 'Data cleanup', 'Northwind', [['NW-5', 'Remove doubled patients', { by: 'Dana Reyes', moved: 21 }]]),
+    row('linear:linearProjects', 'Old CRM import', 'Northwind', [['NW-2', 'Import the contacts', { state: 'completed', by: 'Dana Reyes', moved: 40 }]]),
+    row('plane:planeProjects', 'Shop', null, [['SHOP-1', 'Product photos', { by: 'Dana Reyes' }]]),
+    row('plane:planeProjects', 'Shop – Checkout', null, [['CHK-1', 'Apple Pay']]),
+    row('plane:planeProjects', 'Shop – Returns', null, [['RET-1', 'Labels by mail']]),
+    row('plane:planeModules', 'Website relaunch', 'Website relaunch', [['WEB-1', 'New start page']]),
+    row('plane:planeProjects', 'Website relaunch', null, [['WEB-2', 'Move the blog']]),
+    reviews([pull('northwind/platform', 90, 'Bump the build tools'), pull('contoso/www', 7, 'Correct the footer', true)]),
+  ],
+});
+
+/** What the server knows, made up. `now` takes what is new, and `more` says the rest of a source otherwise. */
+export function source(given: Partial<WorkFacts> = {}, more: Partial<WorkSource> = {}) {
+  let known = given;
+  let revision = 0;
+  return {
+    facts: () => facts(known), stamp: () => `${revision}`, away: () => ({ machines: new Set<string>(), tools: new Set<string>() }), isRead: () => true, isThere: () => true,
+    asks: () => [], placeOf: () => null, ...more,
+    now(news: Partial<WorkFacts>) {
+      known = { ...known, ...news };
+      revision++;
+    },
+  } satisfies WorkSource & { now: (news: Partial<WorkFacts>) => void };
+}

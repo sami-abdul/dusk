@@ -20,6 +20,10 @@ export interface WorkSource {
   /** Another text as soon as the facts are others. */
   stamp: () => string;
   away: () => Away;
+  /** Whether every machine and every tool that can say something did so since the start. */
+  isRead: () => boolean;
+  /** Whether there is a machine or a tool at all. */
+  isThere: () => boolean;
   /** The asks that the Inbox shows, the most urgent first. */
   asks: () => readonly OpenAsk[];
   /** The repository or project that a thread is in now, for one that came after the last look. */
@@ -34,6 +38,9 @@ interface Dependencies {
   machines: Pick<EnvironmentAggregator, 'threadLists' | 'workLists' | 'workStamp' | 'projectOf' | 'openAsks'>;
 }
 
+/** Whether the person wrote the workspaces. Those of a fresh copy say nothing of their work. */
+export const hasOwnWorkspaces = ({ workspaces }: Pick<RuntimeConfig, 'workspaces'>) => workspaces !== STARTING_WORKSPACES && workspaces !== ORIGINAL_WORKSPACES;
+
 /** What the settings file calls the person when it does not know their name. */
 const ANYBODY = /^(?:me|you|operator)$/i;
 
@@ -46,7 +53,7 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
       // A task that several people share names all of them.
       const assigned = items.flatMap(({ assigneeName }) => (assigneeName && !assigneeName.includes(',') ? assigneeName.trim() : []));
       return {
-        workspaces: config.workspaces, ownWorkspaces: config.workspaces !== STARTING_WORKSPACES && config.workspaces !== ORIGINAL_WORKSPACES,
+        workspaces: config.workspaces, ownWorkspaces: hasOwnWorkspaces(config),
         me: {
           names: [...new Set([...names.filter((name) => !name.startsWith('@')), ...assigned])],
           logins: [...new Set([...names.filter((name) => name.startsWith('@')).map((name) => name.slice(1)), ...tools.logins()])],
@@ -69,6 +76,11 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
         tools: new Set(configured.filter((tool) => !read.has(tool) && (syncedAt === null || unavailable.includes(tool)))),
       };
     },
+    isRead() {
+      const { configured, unavailable, syncedAt } = tools.held();
+      return machines.threadLists().every(({ state, arrived }) => arrived || state !== 'sending') && (syncedAt !== null || configured.every((tool) => unavailable.includes(tool)));
+    },
+    isThere: () => machines.threadLists().some(({ state }) => state !== 'off') || tools.held().configured.length > 0,
     asks: () => machines.openAsks().map(({ environmentId, threadId, card }) => ({ card: card.id, ref: `${environmentId}:${threadId}`, text: card.summary || card.title })),
     placeOf(environmentId, threadId) {
       const project = machines.projectOf(environmentId, threadId);

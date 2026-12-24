@@ -25,7 +25,7 @@ export interface Now {
   today: string;
 }
 
-export type Standing = Pick<FoundWorkstream, 'standing' | 'status' | 'next' | 'waitsOn' | 'asks' | 'askCards' | 'counts' | 'movedAt'> & { waits: WorkstreamWait[] };
+export type Standing = Pick<FoundWorkstream, 'standing' | 'status' | 'next' | 'waitsOn' | 'asks' | 'askCards' | 'counts' | 'movedAt'>;
 
 /** Something moves there while its last change is no older than this. */
 const MOVING_MS = 7 * DAY;
@@ -91,12 +91,17 @@ function othersIn(waits: readonly WorkstreamWait[]): string[] {
   ];
 }
 
+function waitingFor(asks: number, reviews: number): string {
+  const waiting = [...(asks ? [counted(asks, 'question')] : []), ...(reviews ? [counted(reviews, 'review')] : [])];
+  return `${listed(waiting)} ${asks + reviews === 1 ? 'waits' : 'wait'} for you`;
+}
+const waitingLine = (asks: number) => sentence([waitingFor(asks, 0)]);
+
 function statusOf({ tasks, pulls }: Share, waits: readonly WorkstreamWait[], asks: number, running: number): string | null {
   const own = (kind: WorkstreamWait['kind']) => waits.filter((wait) => wait.on === 'you' && wait.kind === kind).length;
   const [reviews, late, due] = [own('review'), own('late'), own('due')];
-  const waiting = [...(asks ? [counted(asks, 'question')] : []), ...(reviews ? [counted(reviews, 'review')] : [])];
   const yours = [
-    ...(waiting.length ? [`${listed(waiting)} ${asks + reviews === 1 ? 'waits' : 'wait'} for you`] : []),
+    ...(asks + reviews ? [waitingFor(asks, reviews)] : []),
     ...(late ? [`${counted(late, 'task is', 'tasks are')} late`] : []), ...(due ? [`${counted(due, 'task is', 'tasks are')} due today`] : []),
   ];
   if (yours.length) return sentence(yours);
@@ -112,9 +117,11 @@ const cut = (text: string) => {
   return line.length > STEP_CHARS ? `${line.slice(0, STEP_CHARS).replace(/\s+\S*$/u, '')}…` : line;
 };
 
+const stepOf = ({ text }: OpenAsk): WorkstreamStep => ({ text: `Answer: ${cut(text)}`, url: null });
+
 /** What the person does next there: what waits for them first, then what they have begun. */
 function nextOf({ tasks, pulls }: Share, waits: readonly WorkstreamWait[], [ask]: readonly OpenAsk[]): WorkstreamStep | null {
-  if (ask) return { text: `Answer: ${cut(ask.text)}`, url: null };
+  if (ask) return stepOf(ask);
   const wait = waits.find(({ on }) => on === 'you');
   if (wait) return { text: wait.kind === 'review' ? `Review: ${cut(wait.text)}` : cut(wait.text), url: wait.url };
   const step = (verb: string, ...kinds: Parameters<typeof has>[1][]) => {
@@ -131,20 +138,35 @@ function nextOf({ tasks, pulls }: Share, waits: readonly WorkstreamWait[], [ask]
   return task ? { text: cut(task.issue.title), url: task.issue.url } : null;
 }
 
-/** All that can be said of what is in a workstream. `asks` has the most urgent first. */
-export function standingOf(share: Share, asks: readonly OpenAsk[], at: Now): Standing {
+const isMoving = (moved: number, now: number) => moved > now - MOVING_MS;
+
+/** The same of one whose machine or tool sent nothing since the start: as it was last seen, with what is asked now. */
+export function standingBefore(shown: FoundWorkstream, asks: readonly OpenAsk[], { now }: Now): Standing {
+  const { standing, status, next, waitsOn, counts, movedAt } = shown;
+  const same = { waitsOn, counts, movedAt, asks: asks.length, askCards: asks.map(({ card }) => card) };
+  if (!asks.length && !shown.asks) return { ...same, standing, status, next };
+  // Its last line spoke of asks that may be answered by now.
+  return { ...same, standing: asks.length ? 'needs_you' : isMoving(timeOf(movedAt), now) ? 'moving' : 'quiet', status: asks.length ? waitingLine(asks.length) : null, next: asks.length ? stepOf(asks[0]) : null };
+}
+
+/**
+ * All that can be said of what is in a workstream. `asks` has the most urgent first. `before` is how it was last seen when
+ * some of it is on a machine that sent nothing yet, so that its threads there are not taken for closed.
+ */
+export function standingOf(share: Share, asks: readonly OpenAsk[], at: Now, before: Pick<FoundWorkstream, 'movedAt' | 'counts'> | null = null): Standing {
   const { threads, tasks, pulls } = share;
   const waits = waitsIn(share, at);
   const waitsOn = [...new Set(waits.filter(({ on }) => on !== 'you').map(({ on }) => on))];
   const running = threads.filter((thread) => thread.running).length;
-  const moved = [...threads.map(({ movedAt }) => movedAt), ...pulls.map(({ movedAt }) => movedAt), ...tasks.map(({ issue }) => timeOf(issue.updatedAt))].reduce((a, b) => Math.max(a, b), 0);
+  const moved = [...threads.map(({ movedAt }) => movedAt), ...pulls.map(({ movedAt }) => movedAt), ...tasks.map(({ issue }) => timeOf(issue.updatedAt)), timeOf(before?.movedAt ?? null)].reduce((a, b) => Math.max(a, b), 0);
   const open = tasks.filter((task) => task.open).length;
+  // The person's own. What agents do for them is in the pull requests and in what they ask.
+  const own = Math.max(threads.filter((thread) => thread.own && !thread.settled).length, before?.counts.threads ?? 0);
   return {
-    standing: asks.length || waits.some(({ on }) => on === 'you') ? 'needs_you' : running ? 'moving' : waits.length ? 'waiting' : moved > at.now - MOVING_MS ? 'moving' : 'quiet',
-    status: statusOf(share, waits, asks.length, running) ?? (threads.some(({ own, settled }) => own && !settled) ? null : 'Nothing is open.'),
-    next: nextOf(share, waits, asks), waitsOn, waits, asks: asks.length, askCards: asks.map(({ card }) => card),
-    // An agent's thread stays in T3 for good. Only one that is at work, or was a day ago, is something of now.
-    counts: { threads: threads.filter(({ own, settled, running: runs, movedAt }) => (own ? !settled : runs || movedAt > at.now - DAY)).length, tasks: open, pullRequests: pulls.length },
+    standing: asks.length || waits.some(({ on }) => on === 'you') ? 'needs_you' : running ? 'moving' : waits.length ? 'waiting' : isMoving(moved, at.now) ? 'moving' : 'quiet',
+    status: statusOf(share, waits, asks.length, running) ?? (own ? null : 'Nothing is open.'),
+    next: nextOf(share, waits, asks), waitsOn, asks: asks.length, askCards: asks.map(({ card }) => card),
+    counts: { threads: own, tasks: open, pullRequests: pulls.length },
     movedAt: isoOf(moved),
   };
 }
