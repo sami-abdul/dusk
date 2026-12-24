@@ -10,6 +10,7 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/schemas` | A Zod schema for each type, and the request bodies the server accepts |
 | `@dusk/shared/comms-people` | Which conversations in Comms are one person, and who has the next move |
 | `@dusk/shared/sorting` | Queue order, deadlines and urgency |
+| `@dusk/shared/alerts` | Which checks are alerts, what an alert says and offers, and when it closes |
 | `@dusk/shared/badges` | The counts in the sidebar |
 | `@dusk/shared/decisions` | Hashes that tie an answer to the exact question or draft it was given for |
 | `@dusk/shared/decision-policy` | Which asks need a person |
