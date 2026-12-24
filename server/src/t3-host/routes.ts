@@ -675,7 +675,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const disconnected = (disconnectOf.get(disconnectKey(id)) ?? 0) > began || (auto && (sessions.removed(id) || placeholderRemoved()));
       if (!disconnected && askerStillIn()) return;
       const why = !disconnected ? SIGNED_OUT_UNSAVED : own ? 'This device was disconnected.' : 'That machine was disconnected.';
-      throw new HostError(session && !own ? `${why} ${whereToRevoke(info?.label ?? 'that machine', Object.keys(namesInT3([session])))}` : why, 409);
+      throw new HostError(session && !own ? `${why} ${whereToRevoke(info?.label ?? 'that machine', [session.name ?? ''])}` : why, 409);
     };
     // Only T3's answer names the session it made, so a disconnect stops this before it begins and not in between.
     const trade = (at: Target, code: string, scopes: readonly string[], theirs?: boolean) => {
