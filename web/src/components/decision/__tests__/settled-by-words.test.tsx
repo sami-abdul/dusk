@@ -104,7 +104,7 @@ describe('the head of the panel', () => {
     const state = { rows, draft, pending: pendingRows(rows, draft), staleRows: [], selections: [], problems: [] } as unknown as DecisionDraftState;
     return renderToStaticMarkup(
       <FluidProvider>
-        <DecisionPanel cardId="card-1" state={state} reading={reading} disabled={false} sending={false} hasNote={false} fileCount={0}
+        <DecisionPanel cardId="card-1" state={state} reading={reading} disabled={false} hasNote={false} fileCount={0}
           previewText="" onSend={vi.fn()} onSendSelections={vi.fn()} keysEnabled={false} />
       </FluidProvider>
     );

@@ -1,7 +1,6 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { card as cardOf, installSessionStorage } from '@/components/composer/__tests__/card-harness';
-import { clearAllCardOutboxes } from '@/components/composer/useMessageQueue';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import {
   clearThreadTimelineCache, createThreadTimelineController, LIVE_TIMELINE_POLL_MS, type TimelineSnapshotState,
@@ -43,7 +42,6 @@ afterEach(async () => {
   await unmountAll();
   clearThreadTimelineCache();
   clearLiveEventListeners();
-  clearAllCardOutboxes();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();

@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Globe, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { AgentWorkingRow } from '@/components/chat/AgentWorkingRow';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
 import { needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
@@ -8,13 +9,11 @@ import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
-import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
 import { OutgoingRows } from '@/components/chat/OutgoingRows';
 import { DraftConfirmBar } from '@/components/composer/DraftConfirmBar';
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { PromptComposer, type PromptComposerHandle } from '@/components/composer/PromptComposer';
 import { useCardReply } from '@/components/composer/useCardReply';
-import { getCardOutboxItems, useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
 import { useAnswersOnTheirWay, useOutbox } from '@/components/composer/useOutbox';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
@@ -22,11 +21,7 @@ import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { fieldIn, fieldKeeper, footIn, placeKeeper } from '@/components/inbox/place-keeper';
-import {
-  hasMultipleDecisionAsksInPlay,
-  reconcileDecisionDraftAfterConflict,
-  type DecisionDraft,
-} from '@/components/decision/logic';
+import { hasMultipleDecisionAsksInPlay } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { ApprovalRequestBanner, parseT3Approval } from '@/components/inbox/ApprovalRequestBanner';
@@ -67,7 +62,7 @@ import {
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import type { Source } from '@/lib/environments-api';
 import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
-import { nextOf, useArrived } from '@/lib/outgoing';
+import { askOf, isHeld, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
 import { letGo, useReading, useStaysFor } from '@/lib/still-open';
@@ -278,12 +273,11 @@ export function CardDetail({
       null
     );
   }, [card.threadId, snapshot.activeRunsByThread, snapshot.workstreams]);
-  const [awaitingReplySince, setAwaitingReplySince] = useState<number | null>(null);
   /** The messages that T3 has and the conversation does not show yet. */
   const unseen = useArrived().filter(({ cardId }) => cardId === card.id).length;
   const timeline = useThreadTimeline(card.threadId, card.askMessageId ?? null, {
     snapshotActiveRun,
-    awaitingReply: awaitingReplySince !== null || unseen > 0,
+    awaitingReply: unseen > 0,
   });
   const { refresh: refreshTimeline } = timeline;
   useEffect(() => {
@@ -298,191 +292,16 @@ export function CardDetail({
   }, [stale, refreshTimeline]);
   const decision = useDecisionDraft(useAnswersOnTheirWay(card));
   const outbox = useOutbox(card, decision);
-  const cardRef = useRef(card);
-  cardRef.current = card;
-  const decisionRef = useRef(decision);
-  decisionRef.current = decision;
-  const knownMessageIds = useMemo(() => timeline.messages.map((m) => m.id), [timeline.messages]);
   const detailRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<PromptComposerHandle | null>(null);
   const answersRef = useRef<HTMLDivElement | null>(null);
   const [sendSlot, setSendSlot] = useState<HTMLDivElement | null>(null);
-  const mountedDetailRef = useRef(true);
-  useEffect(() => {
-    mountedDetailRef.current = true;
-    return () => {
-      mountedDetailRef.current = false;
-    };
-  }, []);
   useLayoutEffect(() => {
     const node = detailRef.current;
     return () => {
       notifyEditableContainerUnmounting(node);
     };
   }, []);
-
-  const lastClearedDecisionDraftRef = useRef<{ cardId: string; draft: DecisionDraft } | null>(null);
-  const handledDecisionConflictIdsRef = useRef<Set<string>>(new Set());
-  const [decisionConflict, setDecisionConflict] = useState<{
-    cardId: string;
-    askMessageId: string | null;
-    message: string;
-    keptUnansweredCount: number;
-    /** Something typed is in the reply box now. */
-    keptNote: boolean;
-    nonRetryable?: boolean;
-  } | null>(null);
-
-  const clearAfterEnqueueRef = useRef<() => void>(() => undefined);
-  const restoreFilesRef = useRef<(files: File[]) => void>(() => undefined);
-  const unconfirmedFromQueueRef = useRef<(payload: QueueDispatchPayload, startedAt: number) => void>(() => undefined);
-  const deliveredFromQueueRef = useRef<(payload: QueueDispatchPayload) => void>(() => undefined);
-
-  const messageQueue = useMessageQueue({
-    card,
-    timelineMessages: timeline.messages,
-    activeRun: timeline.activeRun,
-    hasQueuedMessages: timeline.hasQueuedMessages,
-    disableInternalPolling: true,
-    online,
-    onClearComposer: () => {
-      lastClearedDecisionDraftRef.current = { cardId: card.id, draft: decisionRef.current.draft };
-      decision.clear();
-      clearAfterEnqueueRef.current();
-    },
-    onRestoreDraft: (text, files, decisions, attachments, opts) => {
-      // Preserve any separate unsent text already typed in the composer rather than overwriting it,
-      // unless switching directly from editing another queued bubble.
-      const liveCard = cardRef.current;
-      const liveDecision = decisionRef.current;
-      const existing = liveDecision.draft.note.trim();
-      const merged =
-        !opts?.replaceExisting && existing && existing !== text.trim()
-          ? `${text}\n\n${existing}`
-          : text;
-      // A bubble written for an older ask comes back marked; text added to kept text keeps its mark.
-      const fromOlderAsk =
-        opts?.expectedAskMessageId !== undefined && (opts.expectedAskMessageId ?? null) !== (liveCard.askMessageId ?? null);
-      const mark = fromOlderAsk ? { askChanged: 'text' as const } : { keepAskChanged: merged !== text };
-      // Text from an older ask takes the question shown now, as text kept across an ask does.
-      if (opts?.expectedQuestionsHash !== undefined && !fromOlderAsk) {
-        liveDecision.setNote(merged, { baseQuestionsHash: opts.expectedQuestionsHash, ...mark });
-      } else {
-        liveDecision.setNote(merged, mark);
-      }
-      if (Array.isArray(decisions) && decisions.length > 0) {
-        liveDecision.restoreSelections(decisions, {
-          replaceExisting: opts?.replaceExisting,
-          baseDefaults: opts?.decisionBaseDefaults,
-        });
-      }
-      if (files.length > 0) {
-        restoreFilesRef.current(files);
-      } else if (Array.isArray(attachments) && attachments.length > 0) {
-        cardToast.warning('Re-attach files before resending', {
-          ...cardToastRef(liveCard),
-          description: `${attachments.length} previously attached ${attachments.length === 1 ? 'file was' : 'files were'} not preserved across page reload.`,
-        });
-      }
-      composerRef.current?.focus();
-    },
-    onUnconfirmedTimeout: (payload, startedAt) => {
-      unconfirmedFromQueueRef.current(payload, startedAt);
-    },
-    onDelivered: (payload) => {
-      setDecisionConflict(null);
-      deliveredFromQueueRef.current(payload);
-    },
-    onSnapshot,
-    onRefreshTimeline: timeline.refresh,
-  });
-
-  // Two-tab stale decision conflict recovery: when POST /api/cards/:id/decide rejects with 409,
-  // refresh /api/snapshot immediately, surface a clear conflict alert/toast ("nothing was sent"),
-  // render Tab B's confirmed answers without keeping them reopened, and preserve Tab A's staged
-  // choices for items that are STILL unanswered after the refresh. The refused message leaves the
-  // queue once its words are back on the card. Until then a reload or another card loses nothing:
-  // the pane finds the message there when it opens again.
-  useEffect(() => {
-    const failedConflict = messageQueue.items.find(
-      (item) =>
-        item.delivery === 'failed' &&
-        item.errorStatus === 409 &&
-        !item.timedOut &&
-        item.payload.kind === 'decide' &&
-        !handledDecisionConflictIdsRef.current.has(item.id)
-    );
-    if (!failedConflict) return;
-    handledDecisionConflictIdsRef.current.add(failedConflict.id);
-    const conflictCardId = card.id;
-    const conflictAskId = card.askMessageId ?? null;
-    const cleared = lastClearedDecisionDraftRef.current?.cardId === conflictCardId ? lastClearedDecisionDraftRef.current : null;
-    const submittedDecisions = failedConflict.payload.decisions ?? [];
-    const submittedNote = failedConflict.text;
-    const submittedFiles = failedConflict.payload.files ?? [];
-    const said =
-      failedConflict.errorMessage && !/^HTTP 409$/i.test(failedConflict.errorMessage) ? failedConflict.errorMessage : null;
-    const detailMessage = said ?? 'One or more items were answered or changed meanwhile.';
-
-    const isNonRetryable = failedConflict.nonRetryable === true;
-    setDecisionConflict({
-      cardId: conflictCardId,
-      askMessageId: conflictAskId,
-      message: said ?? 'Check your answers, then send again.',
-      keptUnansweredCount: 0,
-      keptNote: false,
-      nonRetryable: isNonRetryable,
-    });
-    cardToast.warning(
-      isNonRetryable ? 'Check original thread in T3' : 'Decision conflict — nothing was sent',
-      {
-        ...toastLink,
-        description: isNonRetryable ? detailMessage : `${detailMessage} Refreshed the latest answers.`,
-      }
-    );
-
-    const look = api.getSnapshot().then((fresh) => {
-      onSnapshot(fresh);
-      return fresh.cards.find((c) => c.id === conflictCardId);
-    });
-    void look.catch(() => undefined).then((seen) => {
-      const refused = getCardOutboxItems(conflictCardId).some((item) => item.id === failedConflict.id && item.delivery === 'failed');
-      if (!refused || !mountedDetailRef.current || cardRef.current.id !== conflictCardId) return;
-      const freshCard = seen ?? cardRef.current;
-      const reconciled = reconcileDecisionDraftAfterConflict({
-        currentDraft: decisionRef.current.draft,
-        previousDraft: cleared?.draft,
-        submittedDecisions,
-        submittedNote,
-        submittedAskId: failedConflict.payload.expectedAskMessageId,
-        submittedItems: failedConflict.payload.itemNumbers?.map((itemNumber) => ({ itemNumber })) ?? card.items,
-        refreshedCard: freshCard,
-      });
-      decisionRef.current.replaceDraft(reconciled);
-      if (submittedFiles.length > 0 && freshCard.status === 'open') {
-        restoreFilesRef.current(submittedFiles);
-      }
-      messageQueue.cancelQueued(failedConflict.id);
-      const keptUnansweredCount = Object.values(reconciled.rows).filter(
-        (row) => row.choice !== null || row.text.trim().length > 0
-      ).length;
-      setDecisionConflict((prev) =>
-        prev && prev.cardId === conflictCardId
-          ? { ...prev, askMessageId: freshCard.askMessageId ?? null, keptUnansweredCount, keptNote: reconciled.note.trim() !== '' }
-          : prev
-      );
-    });
-  }, [messageQueue.items, messageQueue.cancelQueued, card, onSnapshot, toastLink]);
-
-  useEffect(() => {
-    setDecisionConflict((prev) =>
-      prev && (prev.cardId !== card.id || prev.askMessageId !== (card.askMessageId ?? null)) ? null : prev
-    );
-  }, [card.id, card.askMessageId]);
-
-  useEffect(() => {
-    setAwaitingReplySince(messageQueue.agentWorking ? messageQueue.agentWorkingSince : null);
-  }, [messageQueue.agentWorking, messageQueue.agentWorkingSince]);
 
   const siblingAskSummaries = useMemo(() => {
     if (!card.threadId) return [];
@@ -501,10 +320,7 @@ export function CardDetail({
   const reply = useCardReply({
     card,
     decision,
-    onSnapshot,
-    onSent: timeline.refresh,
-    knownMessageIds,
-    timelineReady: timeline.state === 'ready',
+    send: outbox.send,
     includeAskContext: Boolean(card.threadId) && needsReplyContext(
       card,
       hasMultipleDecisionAsksInPlay(decision.rows, decision.selections) ||
@@ -513,13 +329,17 @@ export function CardDetail({
       source ? undefined : timeline.messages.findLast((m) => m.role === 'assistant')?.createdAt
     ),
     siblingAskSummaries,
-    queue: source ? outbox.queue : messageQueue,
     lanes: snapshot.lanes && !source,
   });
-  clearAfterEnqueueRef.current = reply.clearDraftAfterEnqueue;
-  restoreFilesRef.current = reply.setFiles;
-  unconfirmedFromQueueRef.current = reply.recordUnconfirmedFromQueue;
-  deliveredFromQueueRef.current = reply.recordDeliveredFromQueue;
+  const mine = useOutgoing().filter(({ cardId }) => cardId === card.id);
+  const onItsWay = mine.some((one) => !isHeld(one, mine));
+  /** A message about a draft that something came after. It stopped, and waits for the person to say whether it still goes out. */
+  const asksFirst = open ? mine.find(({ stopped, later, ask }) => stopped && later && ask === askOf(card)) : undefined;
+  const edit = (id: string) => {
+    // The box of a machine that may only be read is there once it holds words, and the caret goes into it.
+    flushSync(() => outbox.edit(id, reply));
+    composerRef.current?.focus();
+  };
 
   // ── Outbound draft: edited here, persisted across card/tab/workspace switches, never sent by the app ──
   const originalDraft = typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';
@@ -571,26 +391,6 @@ export function CardDetail({
     draftBody: serverDraftBody,
     confirmKey: cardDraftConfirmKey,
   };
-  const activeSendingItem = useMemo(
-    () => messageQueue.items.find((entry) => entry.delivery === 'sending') ?? null,
-    [messageQueue.items]
-  );
-  const [sendingNowMs, setSendingNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (!activeSendingItem) return;
-    setSendingNowMs(Date.now());
-    const id = window.setInterval(() => setSendingNowMs(Date.now()), 1_000);
-    return () => window.clearInterval(id);
-  }, [activeSendingItem?.id]);
-  const activeSendingStartedAt = activeSendingItem
-    ? activeSendingItem.payload.startedAt ?? Date.parse(activeSendingItem.createdAt)
-    : null;
-  const activeSendingSlow = Boolean(
-    activeSendingStartedAt !== null &&
-      Number.isFinite(activeSendingStartedAt) &&
-      sendingNowMs - activeSendingStartedAt >= 12_000
-  );
-
   // Over a paired link a draft is not read apart from the message, so it stays in the agent's words.
   const isDraftCard = card.kind === 'outbound_draft' && !source;
   const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>(() => {
@@ -926,7 +726,6 @@ export function CardDetail({
 
   const confirmLaterAsk =
     laterAsk && laterAsk.cardId === card.id && laterAsk.confirmKey === cardDraftConfirmKey ? laterAsk : null;
-  const laterQueueItem = messageQueue.items.find((item) => item.delivery === 'failed' && item.laterActivity);
 
   const trackerAction = async (item: TrackerItem, action: 'close' | 'tomorrow') => {
     const key = `tracker:${item.id}`;
@@ -979,7 +778,6 @@ export function CardDetail({
 
   const reading = useReading(card);
   // What the person wrote can close the card some seconds later. Not while they write more, or have something open.
-  const onItsWay = nextOf(card.id) !== null || messageQueue.items.some(({ delivery }) => delivery === 'sending' || delivery === 'queued');
   useStaysFor(card.id, !leaving && (busy || decision.dirty || onItsWay || snoozeOpen || priorityOpen || moreOpen), detailRef);
 
   const { link: threadLink, inBrowser: threadInBrowser, place: threadPlace } = useOpenInT3()(card.threadLink);
@@ -1033,7 +831,8 @@ export function CardDetail({
             draftMetaChannel
           )
         }
-        disabled={reply.sending || retryingUncertainConfirm || sendingAnyway}
+        // It closes the card, and a closed card takes no more messages.
+        disabled={onItsWay || retryingUncertainConfirm || sendingAnyway}
         roomy={phone}
       />
     </div>
@@ -1043,15 +842,13 @@ export function CardDetail({
       cardId={card.id}
       reading={reading}
       state={decision}
-      disabled={reply.sending || Boolean(reply.unconfirmed) || reply.missingFiles.length > 0}
-      sending={reply.sending}
+      disabled={reply.missingFiles.length > 0}
       hasNote={reply.hasNote}
       fileCount={reply.files.length}
       previewText={reply.previewText}
-      onSend={() => void reply.submit()}
+      onSend={() => reply.submit()}
       onSendSelections={async (selections) => {
-        const sent = await reply.submit(selections);
-        if (!sent) throw new Error('Not sent');
+        if (!reply.submit(selections)) throw new Error('Not sent');
       }}
       keysEnabled={keysEnabled}
       phone={phone}
@@ -1441,34 +1238,9 @@ export function CardDetail({
             card={card}
             shown={timeline.messages}
             // Words that come back bring the box of a card that shows none without them. A question of T3 has no box at all.
-            onEdit={
-              open && !answeredElsewhere(card, true)
-                ? (id) => {
-                    // The box of a machine that may only be read is there once it holds words, and the caret goes into it.
-                    flushSync(() => outbox.edit(id, reply.addFiles));
-                    composerRef.current?.focus();
-                  }
-                : undefined
-            }
+            onEdit={open && !answeredElsewhere(card, true) ? edit : undefined}
           />
-          <OptimisticChatRows
-            items={messageQueue.items}
-            paused={messageQueue.paused}
-            editingItemId={messageQueue.editingItemId}
-            agentWorking={!waits && (messageQueue.agentWorking || Boolean(timeline.activeRun))}
-            activeRun={waits ? null : timeline.activeRun}
-            workingStartedAt={
-              timeline.activeRun?.startedAt ??
-              (messageQueue.agentWorkingSince
-                ? new Date(messageQueue.agentWorkingSince).toISOString()
-                : null)
-            }
-            onRetry={messageQueue.retryItem}
-            // The box of a linked card sends another way and leaves these as they are, so their words would go out twice.
-            onEdit={source ? undefined : messageQueue.editItem}
-            onCancelEdit={messageQueue.cancelEdit}
-            onCancelQueued={messageQueue.cancelQueued}
-          />
+          <AgentWorkingRow run={waits ? null : timeline.activeRun} />
           {phone && (decisionPanel || draftBar) && (
             // Off, because the log around it would read out every change a choice makes to its rows
             <div ref={answersRef} data-card-answers aria-live="off" className="mt-4 scroll-mt-2">
@@ -1595,7 +1367,7 @@ export function CardDetail({
                   size="compact"
                   variant="secondary"
                   loading={retryingUncertainConfirm}
-                  disabled={retryingUncertainConfirm || reply.sending}
+                  disabled={retryingUncertainConfirm || onItsWay}
                   onClick={async () => {
                     if (retryingUncertainConfirm) return;
                     setRetryingUncertainConfirm(true);
@@ -1614,39 +1386,13 @@ export function CardDetail({
               </div>
             </div>
           )}
-          {reply.laterAsk && !laterQueueItem && (
+          {asksFirst?.later && (
             <div className="shrink-0">
               <LaterActivityNotice
-                activity={reply.laterAsk.activity}
+                activity={asksFirst.later}
                 mode="revise"
-                busy={reply.sending}
-                onSendAnyway={() => void reply.answerLaterAsk()}
-                onDontSend={reply.dismissLaterAsk}
-              />
-            </div>
-          )}
-          {laterQueueItem?.laterActivity && (
-            <div className="shrink-0">
-              <LaterActivityNotice
-                activity={laterQueueItem.laterActivity}
-                mode="revise"
-                onSendAnyway={() =>
-                  messageQueue.retryItem(laterQueueItem.id, { sendAnyway: laterQueueItem.laterActivity!.messageId })
-                }
-                onDontSend={() => {
-                  // Nothing was sent. Put the typed text back in an empty composer so it is not lost,
-                  // also when the next sync moves the card to the newer draft's ask.
-                  if (!reply.hasNote && laterQueueItem.text.trim()) {
-                    const fromOlderAsk = (laterQueueItem.payload.expectedAskMessageId ?? null) !== (card.askMessageId ?? null);
-                    reply.setNote(
-                      laterQueueItem.text,
-                      fromOlderAsk
-                        ? { askChanged: 'text' }
-                        : { baseQuestionsHash: laterQueueItem.payload.expectedQuestionsHash ?? undefined }
-                    );
-                  }
-                  messageQueue.cancelQueued(laterQueueItem.id);
-                }}
+                onSendAnyway={() => sendAgain(asksFirst.id)}
+                onDontSend={() => edit(asksFirst.id)}
               />
             </div>
           )}
@@ -1656,9 +1402,11 @@ export function CardDetail({
                 activity={confirmLaterAsk.activity}
                 mode="send"
                 busy={sendingAnyway}
+                // As for the bar: it closes the card, and a closed card takes no more messages.
+                sendDisabled={onItsWay}
                 onDontSend={() => setLaterAsk(null)}
                 onSendAnyway={async () => {
-                  if (sendingAnyway) return;
+                  if (sendingAnyway || onItsWay) return;
                   setSendingAnyway(true);
                   try {
                     await confirmDraftSent(
@@ -1703,59 +1451,11 @@ export function CardDetail({
               </Button>
             </div>
           )}
-          {decisionConflict &&
-            decisionConflict.cardId === card.id &&
-            decisionConflict.askMessageId === (card.askMessageId ?? null) && (
-              <div
-                role="alert"
-                data-decision-conflict
-                className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <p className="font-medium">
-                    {decisionConflict.nonRetryable
-                      ? 'Check original thread in T3 — nothing was sent.'
-                      : 'One or more items were answered or changed meanwhile. Nothing was sent.'}
-                  </p>
-                  <p className="opacity-85">
-                    {decisionConflict.message}
-                    {decisionConflict.keptUnansweredCount > 0
-                      ? ` Your draft for ${decisionConflict.keptUnansweredCount} unanswered ${decisionConflict.keptUnansweredCount === 1 ? 'item was' : 'items were'} kept.`
-                      : ''}
-                    {decisionConflict.keptNote ? ' What you wrote is in the reply box.' : ''}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  size="compact"
-                  variant="ghost"
-                  data-dismiss-decision-conflict
-                  onClick={() => setDecisionConflict(null)}
-                >
-                  Dismiss
-                </Button>
-              </div>
-            )}
           {phone ? !waits && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
           {waits && !question && !approval ? (
             <AnswerInT3 why={source || signIn ? null : 'This question cannot be shown here.'} threadLink={card.threadLink} />
           ) : elsewhere ? open && !inT3 && <AnswerElsewhere source={elsewhere} />
           : (!waits || approval) && <div data-composer-dock className="shrink-0">
-            {activeSendingItem && (
-              <div
-                role="status"
-                aria-live="polite"
-                data-composer-sending-status
-                className="mb-1.5 flex items-center gap-1.5 rounded-[var(--r-sm)] border border-[var(--hairline)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-[12px] leading-[16px] text-[var(--ink-secondary)]"
-              >
-                <Loader2 className="size-3.5 shrink-0 text-[var(--brand-ink)] motion-safe:animate-spin" aria-hidden />
-                <span className="truncate font-medium text-[var(--ink)]">
-                  {activeSendingSlow
-                    ? 'Sending (still waiting for T3...)'
-                    : 'Sending reply to T3...'}
-                </span>
-              </div>
-            )}
             <PromptComposer
               ref={composerRef}
               card={card}
