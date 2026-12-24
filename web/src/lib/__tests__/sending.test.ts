@@ -54,11 +54,12 @@ function lockManager() {
 async function openWindow() {
   vi.resetModules();
   const store = await import('@/lib/outgoing');
+  const { holdsUnstored } = await import('@/lib/every-window');
   const { noteMachines, startSending } = await import('@/lib/sending');
   const { cardToast } = await import('@/lib/cardToast');
   const shown: DashboardSnapshot[] = [];
   const stop = startSending((snapshot) => shown.push(snapshot));
-  return { ...store, noteMachines, startSending, stop, shown, toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
+  return { ...store, holdsUnstored, noteMachines, startSending, stop, shown, toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
 }
 type Page = Awaited<ReturnType<typeof openWindow>>;
 

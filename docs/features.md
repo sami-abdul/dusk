@@ -12,6 +12,8 @@ Some agents ask with a form of T3. The card then has that form, with the agent's
 
 Every other card has a field for a reply. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
 
+What you type for a card stays in its field until you send or delete it, also when you close Dusk in between. Every window of the same browser shows it.
+
 A reply to another computer waits in your browser while that computer is asleep or switched off. Once it is back, the reply goes out by itself. It does not when the question changed or was answered in the meantime. Dusk then says so and keeps your words.
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.

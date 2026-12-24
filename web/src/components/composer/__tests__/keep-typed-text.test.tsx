@@ -98,22 +98,94 @@ describe('typed text survives a newer ask', () => {
     expect([page.seen.reply!.note, page.seen.reply!.askChangedLine]).toEqual(['Make the summary shorter.\n\nSomething newer.', 'reply']);
     await page.close();
   });
+});
 
-  it('leaves another open copy and the stored draft alone when one copy sends', async () => {
-    const entries = installSessionStorage();
+describe('the text of a box', () => {
+  /** Two windows of one browser on the same card. */
+  async function twoWindows() {
+    const kept = installSessionStorage();
+    const first = await loadPage();
+    vi.resetModules();
+    const second = await loadPage();
+    await first.show(cardA());
+    await second.show(cardA());
+    const both = () => [first, second].map(({ seen }) => seen.reply!.note);
+    /** Both windows hear what one of them does. */
+    const inBoth = (fn: () => unknown) => act(first, () => act(second, fn));
+    return { ...kept, first, second, both, inBoth, close: async () => { await first.close(); await second.close(); } };
+  }
+
+  it('is the same in every window, and leaves all of them when one sends it', async () => {
+    const { first, second, both, inBoth, close } = await twoWindows();
+    await inBoth(() => first.seen.reply!.setNote('Blue, and make it'));
+    await inBoth(() => second.seen.reply!.setNote(`${second.seen.reply!.note} bold.`));
+    await inBoth(() => second.seen.decision!.setChoice(0, 'approve'));
+    expect(both()).toEqual(['Blue, and make it bold.', 'Blue, and make it bold.']);
+    expect(first.seen.decision!.draft.rows[0].choice).toBe('approve');
+    await inBoth(() => first.seen.reply!.submit());
+    expect(both()).toEqual(['', '']);
+    expect([first, second].map((page) => page.outgoing().length)).toEqual([1, 1]);
+    await inBoth(() => second.seen.reply!.submit());
+    expect(second.outgoing()).toHaveLength(1);
+    await close();
+  });
+
+  it('is not written over by a window that still knows an earlier ask', async () => {
+    const { shared, first, second, both, inBoth, close } = await twoWindows();
+    await act(first, () => first.show(cardB()));
+    await inBoth(() => first.seen.decision!.setChoice(0, 'approve'));
+    await inBoth(() => first.seen.reply!.setNote('Blue, and make it bold.'));
+    const written = shared.get('ci.draft.card-1');
+    expect(both()).toEqual(['Blue, and make it bold.', 'Blue, and make it bold.']);
+    expect([first, second].map(({ seen }) => seen.reply!.askChangedLine)).toEqual([null, 'text']);
+    await second.show({ ...cardA(), title: 'Alpha: pick a colour' });
+    expect(shared.get('ci.draft.card-1')).toBe(written);
+    await second.show(cardB());
+    expect([second.seen.reply!.askChangedLine, second.seen.decision!.draft.rows[0].choice]).toEqual([null, 'approve']);
+    await close();
+  });
+
+  it('is there again after its window was closed', async () => {
+    const { own } = installSessionStorage();
     const first = await loadPage();
     await first.show(cardA());
-    await write(first, 'Yes');
-    const second = await loadPage();
-    await second.show(cardA());
-    expect(second.seen.reply!.note).toBe('Yes');
-    await send(first);
-    await write(first, 'No, red after all.');
-    expect(first.seen.reply!.note).toBe('No, red after all.');
-    expect(second.seen.reply!.note).toBe('Yes');
-    expect(JSON.parse(entries.get('ci.draft.card-1')!).note).toBe('No, red after all.');
+    await write(first, 'Blue, and make it bold.');
     await first.close();
-    await second.close();
+    own.clear();
+    vi.resetModules();
+    const page = await loadPage();
+    await page.show(cardA());
+    expect(page.seen.reply!.note).toBe('Blue, and make it bold.');
+    await page.close();
+  });
+
+  it('can begin with a blank', async () => {
+    installSessionStorage();
+    const page = await loadPage();
+    await page.show(cardA());
+    await write(page, '\n');
+    expect([page.seen.reply!.note, page.seen.decision!.dirty]).toEqual(['\n', false]);
+    await write(page, '');
+    expect(page.seen.reply!.note).toBe('');
+    await page.close();
+  });
+
+  it('that an earlier version kept for one window shows there until something else stands in the box', async () => {
+    const { shared, own } = installSessionStorage();
+    const typed = (note: string) => JSON.stringify({ askMessageId: askA, note, rows: {}, reopened: [] });
+    own.set('ci.draft.card-1', typed('Blue.'));
+    own.set('ci.draft.card-2', typed('Large.'));
+    shared.set('ci.draft.card-2', typed('Small.'));
+    const page = await loadPage();
+    await page.show(cardA());
+    expect(page.seen.reply!.note).toBe('Blue.');
+    await write(page, 'Blue, and bold.');
+    expect([own.has('ci.draft.card-1'), JSON.parse(shared.get('ci.draft.card-1')!).note]).toEqual([false, 'Blue, and bold.']);
+    await page.show({ ...other(), askMessageId: askA });
+    expect(page.seen.reply!.note).toBe('Small.');
+    await send(page);
+    expect(page.seen.reply!.note).toBe('Large.');
+    await page.close();
   });
 });
 

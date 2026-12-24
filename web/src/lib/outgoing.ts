@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { askTextHash, type DraftLaterActivity } from '@dusk/shared';
 import { newTryId } from './access-api';
 import type { api } from './api';
+import { share, sharedUnder, subscribeShared, tellReaders } from './every-window';
 import type { InboxCard } from './types';
 
 /**
@@ -57,48 +58,7 @@ export const askOf = (card: Pick<InboxCard, 'askMessageId' | 'body' | 'metadata'
   `${card.askMessageId ?? ''}/${askTextHash(card)}`;
 
 const PREFIX = 'ci.message.';
-/** What the browser had no room for. It lasts as long as the page. */
-const unstored = new Map<string, string>();
-const readers = new Set<() => void>();
-const tell = () => { for (const reader of [...readers]) reader(); };
-
-const onStorage = ({ key }: StorageEvent) => { if (key === null || key.startsWith(PREFIX)) tell(); };
-/** Closing the page would lose what is only in it, so the browser asks first. */
-const onLeave = (event: BeforeUnloadEvent) => { if (holdsUnstored()) event.preventDefault(); };
-/** A window that was put aside hears of nothing until it is back. */
-const HEARS = ['pageshow', 'visibilitychange'] as const;
-
-export function subscribeOutgoing(reader: () => void): () => void {
-  if (readers.size === 0) {
-    window.addEventListener('storage', onStorage);
-    window.addEventListener('beforeunload', onLeave);
-    for (const name of HEARS) window.addEventListener(name, tell);
-  }
-  readers.add(reader);
-  return () => {
-    readers.delete(reader);
-    if (readers.size > 0) return;
-    window.removeEventListener('storage', onStorage);
-    window.removeEventListener('beforeunload', onLeave);
-    for (const name of HEARS) window.removeEventListener(name, tell);
-  };
-}
-
-function stored(): string[] {
-  const found = new Map<string, string>();
-  try {
-    const { localStorage } = window;
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const key = localStorage.key(i);
-      const text = key?.startsWith(PREFIX) ? localStorage.getItem(key) : null;
-      if (text) found.set(key!.slice(PREFIX.length), text);
-    }
-  } catch {
-    // A browser that blocks its storage keeps nothing in it.
-  }
-  for (const [id, text] of unstored) found.set(id, text);
-  return [...found.values()].sort();
-}
+export const subscribeOutgoing = (reader: () => void): (() => void) => subscribeShared(PREFIX, reader);
 
 function parse(text: string): Outgoing[] {
   try {
@@ -113,7 +73,7 @@ let seen = '';
 let read: readonly Outgoing[] = [];
 /** All of them, oldest first. The same list as long as nothing changed. */
 export function outgoing(): readonly Outgoing[] {
-  const now = stored();
+  const now = [...sharedUnder(PREFIX).values()].sort();
   const all = now.join('\n');
   if (all !== seen) {
     seen = all;
@@ -124,29 +84,8 @@ export function outgoing(): readonly Outgoing[] {
 
 export const useOutgoing = (): readonly Outgoing[] => useSyncExternalStore(subscribeOutgoing, outgoing, outgoing);
 
-function keep(message: Outgoing): void {
-  const text = JSON.stringify(message);
-  try {
-    window.localStorage.setItem(PREFIX + message.id, text);
-    unstored.delete(message.id);
-  } catch {
-    unstored.set(message.id, text);
-  }
-  tell();
-}
-
-function drop(id: string): void {
-  unstored.delete(id);
-  try {
-    window.localStorage.removeItem(PREFIX + id);
-  } catch {
-    // Nothing is stored.
-  }
-  tell();
-}
-
-/** Whether a reload of the page would lose a message. */
-export const holdsUnstored = (): boolean => unstored.size > 0;
+const keep = (message: Outgoing): void => share(PREFIX + message.id, JSON.stringify(message));
+const drop = (id: string): void => share(PREFIX + id, null);
 
 const find = (id: string) => outgoing().find((message) => message.id === id) ?? null;
 
@@ -236,7 +175,7 @@ export function noteShown(ids: ReadonlySet<string>): void {
   const left = arrivals.filter(({ id, messageId }) => !ids.has(id) && !ids.has(messageId));
   if (left.length === arrivals.length) return;
   arrivals = left;
-  tell();
+  tellReaders(PREFIX);
 }
 
 /**

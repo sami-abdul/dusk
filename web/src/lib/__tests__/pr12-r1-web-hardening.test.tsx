@@ -36,7 +36,6 @@ import {
   buildSelections,
   choicesFor,
   decisionContextCard,
-  draftStorageKey as decisionDraftStorageKey,
   emptyDraft,
   hasMultipleDecisionAsksInPlay,
   isRowDraftStale,
@@ -99,7 +98,7 @@ import {
 } from '@/lib/chunk-recovery';
 import {
   clearAllScopedDrafts,
-  hasUnsentComposerInput,
+  draftStorageKey as decisionDraftStorageKey,
   preserveRetiredWorkspaceDrafts,
   readScopedDraft,
   scopedDraftKey,
@@ -155,6 +154,7 @@ function installSessionStorage() {
   vi.stubGlobal('window', {
     HTMLIFrameElement: class {},
     sessionStorage,
+    localStorage: sessionStorage,
     matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
     addEventListener: () => {},
     removeEventListener: () => {},
@@ -1075,7 +1075,6 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
     // When a lazy renderer chunk fails while a half-typed reply exists, inline ChunkErrorBoundary
     // never auto-reloads and renders a visible Reload button rather than blanking the app.
     writeCardDraft('ci.draft.card-1', JSON.stringify({ askMessageId: 'ask-1', note: 'Half-typed reply', rows: {}, reopened: [] }));
-    expect(hasUnsentComposerInput()).toBe(true);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const autoReloadSpy = vi.fn(() => true);
     const manualReloadSpy = vi.fn();

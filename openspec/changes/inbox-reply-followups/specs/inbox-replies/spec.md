@@ -19,6 +19,14 @@ Text a person typed for an Inbox card SHALL be either in that card's reply box o
 - **WHEN** the same card is open in two windows and the person types or sends in one
 - **THEN** the other shows the same text in the box and the same messages with the same lines
 
+#### Scenario: A phone puts Dusk away
+- **WHEN** a person types half an answer, the phone closes Dusk, and they open it again
+- **THEN** the card has the half answer in its box
+
+#### Scenario: Two windows that know different asks
+- **WHEN** one window shows a newer ask of a card than another, and the person types in it
+- **THEN** the other shows that text with the line that the ask changed, and writes over none of it
+
 #### Scenario: Edit of a message with others behind it
 - **WHEN** three messages for one ask wait, and the person presses Edit on the second
 - **THEN** the words of the second and the third are in the box in that order, next to what was typed there since, and only the first goes out by itself

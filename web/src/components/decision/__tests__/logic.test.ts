@@ -7,7 +7,6 @@ import {
   canTakeAllDefaults,
   choicesFor,
   CHOICE_LABELS,
-  draftStorageKey,
   emptyDraft,
   hasMultipleDecisionAsksInPlay,
   isDraftEmpty,
@@ -494,7 +493,6 @@ describe('stored drafts', () => {
     expect(isDraftEmpty({ ...emptyDraft('msg_1'), rows: { '0': { choice: null, text: '  ' } } })).toBe(true);
     expect(isDraftEmpty({ ...emptyDraft('msg_1'), rows: { '0': { choice: 'hold', text: '' } } })).toBe(false);
     expect(isDraftEmpty({ ...emptyDraft('msg_1'), note: 'typed, not sent' })).toBe(false);
-    expect(draftStorageKey('card_9')).toBe('ci.draft.card_9');
   });
 
   it('persists baseDefaultAction, flags changed or legacy defaults as stale, and never adopts a newer proposal', () => {

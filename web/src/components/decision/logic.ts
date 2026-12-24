@@ -965,5 +965,3 @@ export function isDraftEmpty(draft: DecisionDraft): boolean {
     Object.values(draft.rows).every((row) => row.choice === null && row.text.trim() === '')
   );
 }
-
-export const draftStorageKey = (cardId: string): string => `ci.draft.${cardId}`;

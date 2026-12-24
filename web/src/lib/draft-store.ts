@@ -1,5 +1,5 @@
 import type { CardQuestion } from '@dusk/shared/t3-asks';
-import { holdsUnstored } from './outgoing';
+import { holdsUnstored, readShared, share, sharedUnder, subscribeShared } from './every-window';
 import type { CommsItem, DashboardSnapshot, InboxCard } from './types';
 
 // The hashes have to equal the server's, so both sides use the shared ones.
@@ -303,52 +303,45 @@ export function remainingReminders(missing: AttachmentReminder[], added: File[])
   return remaining;
 }
 
-const unsavedDrafts = new Map<string, string>();
+const BOX_PREFIX = 'ci.draft.';
+export const draftStorageKey = (cardId: string): string => BOX_PREFIX + cardId;
+export const subscribeCardDrafts = (reader: () => void): (() => void) => subscribeShared(BOX_PREFIX, reader);
 
-export function readCardDraft(key: string): string | null {
-  return unsavedDrafts.get(key) ?? window.sessionStorage.getItem(key);
-}
-
-export function writeCardDraft(key: string, value: string | null): void {
-  if (value === null) unsavedDrafts.delete(key);
-  else unsavedDrafts.set(key, value);
+/** What an earlier version kept for this window alone. It stands in the box as long as there is nothing else for it. */
+function earlierDraft(key: string): string | null {
   try {
-    if (value === null) window.sessionStorage.removeItem(key);
-    else window.sessionStorage.setItem(key, value);
-    unsavedDrafts.delete(key);
+    return window.sessionStorage.getItem(key);
   } catch {
-    // Retain unsaved edits even when session storage is full.
+    return null;
   }
 }
 
-function isDraftKey(key: string): boolean {
-  return key.startsWith(DRAFT_PREFIX) || key.startsWith('ci.draft.') || key.startsWith(STAGED_PREFIX);
+/** What stands in the reply box of a card, in every window. */
+export const readCardDraft = (key: string): string | null => readShared(key) ?? earlierDraft(key);
+
+export function writeCardDraft(key: string, value: string | null): void {
+  // One that another text hides stays where it is, and shows once that one is sent.
+  if (readShared(key) === null && earlierDraft(key) !== null) window.sessionStorage.removeItem(key);
+  share(key, value);
 }
 
-/** Include cards that are no longer mounted, even after an explicit page reload. */
+/**
+ * Whether a reload of the page would lose something, also for a card that is not on the screen. The text of a reply
+ * box outlasts it.
+ */
 export function hasUnsentComposerInput(): boolean {
-  if (memoryDrafts.size || stagedAttachmentsByCard.size || unsavedDrafts.size || holdsUnstored()) return true;
+  if (memoryDrafts.size || stagedAttachmentsByCard.size || holdsUnstored()) return true;
   if (typeof window === 'undefined') return false;
   try {
     const storage = window.sessionStorage;
     for (let i = 0; i < storage.length; i++) {
       const key = storage.key(i);
-      if (key && isDraftKey(key)) return true;
+      if (key?.startsWith(DRAFT_PREFIX) || key?.startsWith(STAGED_PREFIX)) return true;
     }
     return false;
   } catch {
     return true;
   }
-}
-
-const dictatedListeners = new Set<(cardId: string) => void>();
-
-/** Calls `listener` when dictated words joined the stored draft of a card, which may be open again by then. */
-export function subscribeDictatedDrafts(listener: (cardId: string) => void): () => void {
-  dictatedListeners.add(listener);
-  return () => {
-    dictatedListeners.delete(listener);
-  };
 }
 
 /**
@@ -363,7 +356,7 @@ export function appendVoiceTranscriptToStoredCardDraft(
   /** On a paired machine's card, the hash of the words it showed when they were spoken. */
   question?: string | null
 ): void {
-  const key = `ci.draft.${cardId}`;
+  const key = draftStorageKey(cardId);
   const clean = transcript.trim();
   if (!clean) return;
   try {
@@ -402,7 +395,6 @@ export function appendVoiceTranscriptToStoredCardDraft(
         ...(otherAsk ? { askChanged: parsed.askChanged ?? 'text' } : {}),
       })
     );
-    for (const listener of dictatedListeners) listener(cardId);
   } catch {
     // ignore storage errors
   }
@@ -411,11 +403,11 @@ export function appendVoiceTranscriptToStoredCardDraft(
 export function clearAllScopedDrafts(): void {
   memoryDrafts.clear();
   stagedAttachmentsByCard.clear();
-  unsavedDrafts.clear();
+  for (const cardId of sharedUnder(BOX_PREFIX).keys()) share(draftStorageKey(cardId), null);
   try {
     for (let i = window.sessionStorage.length - 1; i >= 0; i -= 1) {
       const k = window.sessionStorage.key(i);
-      if (k && isDraftKey(k)) {
+      if (k && [DRAFT_PREFIX, STAGED_PREFIX, BOX_PREFIX].some((prefix) => k.startsWith(prefix))) {
         window.sessionStorage.removeItem(k);
       }
     }
