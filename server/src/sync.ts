@@ -1618,7 +1618,7 @@ export class SyncEngine {
 
   private async syncAll(notifyPush: boolean, { cached = false, accounts = true } = {}): Promise<void> {
     const startedAt = performance.now();
-    const reads = accounts ? this.accountReads.start({ notify: notifyPush }) : null;
+    const reads = accounts ? this.accountReads.start({ notify: notifyPush, timed: cached }) : null;
     await this.runOrJoinPass(notifyPush, cached);
     if (!reads || this.closing) return;
     this.watchT3During(reads, notifyPush);

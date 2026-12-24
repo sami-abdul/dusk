@@ -322,6 +322,46 @@ describe('the groups', () => {
     expect(again.filing().went).toEqual({ [contoso]: expect.any(String) });
   });
 
+  it('are none that is called after the owner of a repository as long as that can be the person', async () => {
+    const { machines, ...life } = scattered();
+    const own = machine('Porch', [project('garden', 'garden', 'danareyes/garden')], [thread('garden', 'Water the beds', { made: 9 })]);
+    let tools: Partial<ReturnType<typeof away>> = { tools: new Set(['github']) };
+    const from = source({ ...life, machines: [...machines, own], me: { names: [], logins: [] } }, { away: () => away(tools) });
+    const found = start(from);
+    await look(found);
+    const first = names(found);
+    expect(Object.keys(first).sort()).toEqual(['Contoso', 'Northwind', 'Personal']);
+    tools = { accounts: new Map([['github', 'cli']]) };
+    from.now({ me: life.me });
+    await look(found);
+    expect(names(found)).toEqual(first);
+    // Where GitHub does not know them, an owner is a group, also while it is asked again after a start.
+    from.now({ me: { names: [], logins: [] } });
+    tools = { ...tools, isNameless: true };
+    store = new Store(':memory:');
+    for (const now of [tools, { tools: new Set(['github'] as const) }]) {
+      tools = now;
+      const other = start(from);
+      await look(other);
+      expect(Object.keys(names(other))).toContain('Danareyes');
+      other.stop();
+    }
+  });
+
+  it('are the same ones when the person makes one again that left the list', async () => {
+    const from = source({ machines: two('Northwind', 'Contoso') });
+    const found = start(from);
+    await look(found);
+    const northwind = called(found, 'Shop').groupId;
+    from.now({ machines: two('Contoso', 'Contoso') });
+    await look(found);
+    expect(found.answer().groups.map(({ id }) => id)).not.toContain(northwind);
+    expect(found.makeGroup('northwind').made).toBe(northwind);
+    from.now({ machines: two('Northwind', 'Contoso') });
+    await look(found);
+    expect(found.answer().groups.filter(({ name }) => name === 'Northwind').map(({ id }) => id)).toEqual([northwind]);
+  });
+
   it('of a fresh copy stay when the person named or hid them, and one that they made is the found one of its name', async () => {
     const found = start(source({ machines: two('Northwind', 'Contoso') }));
     found.changeGroup('work', { name: 'Northwind' });
@@ -630,7 +670,7 @@ describe('when it looks', () => {
     found.start();
     await pass(20_000);
     expect(facts).not.toHaveBeenCalled();
-    expect(found.answer().finding).toMatchObject({ state: 'never', missing: ['Studio'] });
+    expect(found.answer().finding).toMatchObject({ state: 'reading', foundAt: null, missing: ['Studio'] });
     await pass(41_000);
     expect(facts).toHaveBeenCalledTimes(1);
     expect(found.answer().finding.state).toBe('done');
@@ -704,17 +744,59 @@ describe('when it looks', () => {
     expect(facts).toHaveBeenCalledTimes(2);
   });
 
-  it('never looks by itself while there is no machine and no tool, and says what the first look does', async () => {
-    let isThere = false;
+  it('looks again a while after the person wrote what belongs where, and once for several texts', async () => {
+    const from = source(busy());
+    const facts = vi.fn(from.facts);
     const told: string[] = [];
-    const found = start(source(busy(), { isThere: () => isThere }), { announce: ({ state }) => told.push(state) });
+    const found = start({ ...from, facts }, { announce: ({ state }) => told.push(state) });
+    found.start();
+    await pass(1_100);
+    const write = (name: string, context: string) => found.change(called(found, name).id, { context });
+    write('Billing', 'Invoices.');
+    await pass(3_000);
+    write('Shop', 'All of the shop.');
+    await pass(4_500);
+    expect([facts.mock.calls.length, found.answer().finding.state]).toEqual([1, 'done']);
+    told.length = 0;
+    await pass(1_000);
+    expect([facts.mock.calls.length, told[0], told.at(-1), found.answer().finding.state]).toEqual([2, 'reading', 'done', 'done']);
+    // The same text once more says nothing new, and neither does a name.
+    write('Shop', 'All of the shop.');
+    found.change(called(found, 'Shop').id, { name: 'Web shop' });
+    await pass(10_000);
+    expect(facts).toHaveBeenCalledTimes(2);
+  });
+
+  it('never looks by itself while there is no machine and no tool, and says what the first look does', async () => {
+    let [isThere, isRead] = [false, true];
+    const told: string[] = [];
+    const found = start(source(busy(), { isThere: () => isThere, isRead: () => isRead }), { announce: ({ state }) => told.push(state) });
     found.start();
     await pass(120_000);
     expect(found.answer().finding.state).toBe('never');
-    isThere = true;
+    // One that is taken out again before it answered leaves nothing to wait for.
+    isRead = false;
+    for (const [there, state] of [[true, 'reading'], [false, 'never']] as const) {
+      isThere = there;
+      found.noticed();
+      await pass(1_100);
+      expect([told.at(-1), found.answer().finding.state]).toEqual([state, state]);
+    }
+    [isThere, isRead] = [true, true];
     found.noticed();
     await pass(1_100);
     expect(told.slice(-2)).toEqual(['reading', 'done']);
+  });
+
+  it('does not look for the first time because the person wrote about a group, also after a restart', async () => {
+    const from = source({}, { isThere: () => false });
+    const found = start(from);
+    found.start();
+    found.changeGroup('work', { context: 'All for Northwind.' });
+    await pass(10_000);
+    expect(found.answer().finding).toMatchObject({ state: 'never', foundAt: null });
+    found.stop();
+    expect(start(from).answer()).toMatchObject({ finding: { state: 'never', foundAt: null }, groups: [{ context: 'All for Northwind.' }, {}] });
   });
 
   it('has the tools read first when the person asks, waits no longer than some seconds, and looks once more for a second press', async () => {

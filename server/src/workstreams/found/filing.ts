@@ -76,10 +76,14 @@ class Filed {
   readonly seen = new Set<string>();
   readonly projects = new Map<string, string>();
   readonly rest: FiledThread | null;
+  private readonly list: FoundList | null;
   private readonly groupsAt: ReadonlyMap<string, readonly { id: string; group: string }[]>;
 
   /** `list` is null until the first look after a start. Then only the rows that were kept say something. */
-  constructor(rows: readonly Listed[], private readonly list: FoundList | null, private readonly names: Names, before: ReadonlyMap<string, FiledThread | null>) {
+  constructor(
+    { rows, list, dismissed }: Pick<ToFile, 'rows' | 'list' | 'dismissed'>, private readonly names: Names, before: ReadonlyMap<string, FiledThread | null>,
+  ) {
+    this.list = list;
     this.rest = list?.rest ? { groupId: list.rest, workstreamId: null } : null;
     this.groupsAt = Map.groupBy(rows.flatMap(({ one }) => one.places.map(({ id }) => ({ id, group: one.group }))), ({ id }) => id);
     for (const { one, share } of rows) {
@@ -88,6 +92,8 @@ class Filed {
         if (!this.threads.has(ref) || before.get(ref)?.workstreamId === one.id) this.threads.set(ref, { groupId: one.group, workstreamId: one.id });
       }
     }
+    // What the person put into a group stays there, also when they dismissed it, and whatever a title says.
+    for (const [ref, groupId] of dismissed) if (!this.threads.has(ref)) this.threads.set(ref, { groupId, workstreamId: null });
     for (const place of new Set([...this.groupsAt.keys(), ...list?.work.places.keys() ?? []])) {
       const group = this.placeOf(place);
       if (group !== undefined) this.places.set(place, group);
@@ -154,14 +160,16 @@ function contextNaming({ workspaces }: Pick<WorkFacts, 'workspaces'>, one: Param
 export interface ToFile {
   rows: readonly Listed[];
   list: FoundList | null;
+  /** The group of each thread in one that the person dismissed. */
+  dismissed: ReadonlyMap<string, string>;
   groups: Filing['groups'];
   went: Filing['went'];
 }
 
 /** Hands out the filing of the newest list, and says when an answer of it can be another one. */
 export class Filer {
-  private filed = new Filed([], null, [], new Map());
-  private of: Pick<ToFile, 'rows' | 'list'> & { called: string } = { rows: [], list: null, called: '' };
+  private of: Pick<ToFile, 'rows' | 'list' | 'dismissed'> & { called: string } = { rows: [], list: null, dismissed: new Map(), called: '' };
+  private filed = new Filed(this.of, [], new Map());
   private said = '';
   private current!: Filing;
 
@@ -174,12 +182,12 @@ export class Filer {
   }
 
   /** Whether an answer can be another one now. */
-  file({ rows, list, groups, went }: ToFile): boolean {
+  file({ rows, list, dismissed, groups, went }: ToFile): boolean {
     const names = namesOf(groups, list);
     const called = JSON.stringify(names);
     if (rows !== this.of.rows || list !== this.of.list || called !== this.of.called) {
-      this.filed = new Filed(rows, list, names, this.filed.threads);
-      this.of = { rows, list, called };
+      this.of = { rows, list, dismissed, called };
+      this.filed = new Filed(this.of, names, this.filed.threads);
     }
     const { threads, places, tasks, rest, seen, projects } = this.filed;
     const shown = groups.map(({ id, name, hidden }) => ({ id, name, hidden }));

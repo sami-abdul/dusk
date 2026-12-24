@@ -38,11 +38,14 @@ function inbox(given: Partial<WorkFacts>, asks: Record<string, string>, more: Pa
     });
   };
   for (const [ref, workspace] of Object.entries(asks)) ask(ref, workspace);
+  const group = (name: string) => work.answer().groups.find((one) => one.name === name)!.id;
+  const workstream = (name: string) => work.answer().workstreams.find((one) => one.name === name)!.id;
   return {
     ask,
-    rename(name: string, to: string) {
-      work.changeGroup(work.answer().groups.find((one) => one.name === name)!.id, { name: to });
-    },
+    rename: (name: string, to: string) => void work.changeGroup(group(name), { name: to }),
+    move: (name: string, to: string) => void work.change(workstream(name), { groupId: group(to) }),
+    /** Without `of` it is out of date, and with it a duplicate of that one. */
+    dismiss: (name: string, of?: string) => void work.dismiss(workstream(name), of ? { why: 'duplicate', of: workstream(of) } : { why: 'out_of_date' }),
     /** Has the work found, with what is new of it. */
     async look(news: Partial<WorkFacts> = {}) {
       from.now(news);
@@ -87,6 +90,24 @@ describe('a card of a thread', () => {
     const threads = studio.threads.map((one) => ({ ...one, title: one.title.replace('Harbor', 'Northwind') }));
     await look({ machines: [{ ...studio, threads }, laptop] });
     expect(shows()).toMatchObject({ menu: ['Northwind'], cards: { 'Studio:stock': 'Northwind', 'Studio:bump-a': 'Northwind' } });
+    expect(rows()).toEqual(before);
+  });
+
+  it('stays where the person put its workstream, also once they dismiss that, and goes with a duplicate to the other one', async () => {
+    const { look, shows, rows, move, dismiss } = inbox({ machines: [studio, laptop] }, { 'Studio:checkout': 'work', 'Studio:stock': 'work', 'Studio:rota': 'work' });
+    await look();
+    const before = rows();
+    move('Stock', 'Northwind');
+    dismiss('Stock');
+    // Its title goes on naming Harbor.
+    const dismissed = { 'Studio:checkout': 'Northwind', 'Studio:stock': 'Northwind', 'Studio:rota': 'Harbor' };
+    expect(shows().cards).toEqual(dismissed);
+    await look();
+    expect(shows().cards).toEqual(dismissed);
+    dismiss('Rota', 'Checkout');
+    expect(shows().cards).toEqual({ ...dismissed, 'Studio:rota': 'Northwind' });
+    await look();
+    expect(shows().cards).toEqual({ ...dismissed, 'Studio:rota': 'Northwind' });
     expect(rows()).toEqual(before);
   });
 
