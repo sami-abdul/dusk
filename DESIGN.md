@@ -82,6 +82,7 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - The line covers nothing. `web/src/components/away/away.css` moves the page and every layer that fills the window down by its height. Give a new layer of that kind `fixed inset-0`, or a rule there.
 - A request to the server goes through `apiFetch` or `reach`, so an answer that never came reads as a sentence.
 - A part of the page that loads on its own goes through `lazyPart`, so it still opens after Dusk stopped. What it could not read, it reads again with `useAgainWhenBack`.
+- After an update the page loads itself anew (`web/src/lib/newest-page.ts`), once that takes nothing from anybody. A view that holds something which would end with it says so with `onBusyChange` or `registerUnsentWorkGuard`. An open window or menu has the `role` of one, a text field that was written in is found by itself.
 
 ## Comms
 
