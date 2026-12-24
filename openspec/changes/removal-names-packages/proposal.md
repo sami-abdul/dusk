@@ -26,5 +26,5 @@ Dusk cannot find out who else uses such a folder. pnpm notes its projects only s
 - `scripts/lib/copies.mjs`: the size of a folder does not count what links in it lead to.
 - `scripts/ci/try-commands.mjs`: after a removal nothing of pnpm or npm may be new in the home folder.
 - `docs/running.md`.
-- `server/src/__tests__/move-and-remove.test.ts`, `server/src/__tests__/update-command.test.ts` and the stand-in for pnpm in `server/src/__tests__/fixtures/small-product`.
+- `server/src/__tests__/move-and-remove.test.ts` and `server/src/__tests__/update-command.test.ts`, with the stand-ins for pnpm and npm in `server/src/__tests__/fixtures/small-product.ts` and `server/src/__tests__/fixtures/small-product/`.
 - A person who uses pnpm for other projects fetches some packages a second time, 250 MB at most.
