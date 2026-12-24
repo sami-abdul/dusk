@@ -21,7 +21,7 @@ import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
 import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
-import { fieldIn, fieldKeeper, footIn, placeKeeper } from '@/components/inbox/place-keeper';
+import { fieldIn, fieldKeeper, footIn, placeKeeper, showSent } from '@/components/inbox/place-keeper';
 import { hasMultipleDecisionAsksInPlay } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { AnswerInComms } from '@/components/inbox/AnswerInComms';
@@ -886,6 +886,14 @@ export function CardDetail({
       sendSlot={sendSlot}
     />
   );
+  const onSent = (row: Element): boolean => {
+    // The person is at their message now, so the view does not go back to the ask
+    settleUntil.current = 0;
+    // On a phone what the card still asks stands below the message, and the end is past it
+    const view = phone && (decisionPanel || draftBar) ? row.closest<HTMLElement>('[role="region"]') : null;
+    if (view) showSent(view, row);
+    return view !== null;
+  };
 
   return (
     <div ref={detailRef} data-card-detail data-card-id={card.id} data-card-kind={card.kind} className="relative flex min-h-0 flex-1 flex-col">
@@ -1263,7 +1271,7 @@ export function CardDetail({
           <OutgoingRows
             card={asked}
             shown={shownMessages}
-            asksBelow={phone && Boolean(decisionPanel || draftBar)}
+            onSent={onSent}
             // Words that come back bring the box of a card that shows none without them. A question of T3 has no box at all.
             onEdit={open && !answeredElsewhere(asked, true) ? edit : undefined}
           />

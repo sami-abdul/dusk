@@ -593,6 +593,10 @@ async function main() {
       await until(isOpen(ids[2]), 'Open comes back with the same card');
       await browser.navigate(synthetic.baseUrl);
       await until(isOpen(ids[2]), 'a reload comes back to the same card');
+      // As when the bar for a T3 that is not connected comes in above the list.
+      await cdp.setViewport({ width: 1100, height: 370, scale: 1 });
+      await until(isOpen(ids[2]), 'its row stays in view when the list loses room');
+      await cdp.setViewport({ width: 1100, height: 420, scale: 1 });
       // A menu fades out with the focus still in it, and the very next key is for the page again.
       await cdp.press('p');
       await cdp.waitFor(`document.querySelector('[role="menu"]')?.contains(document.activeElement)`, 'the menu of P with the focus');

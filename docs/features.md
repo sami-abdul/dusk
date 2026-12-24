@@ -40,6 +40,8 @@ Dusk reads the accounts you connect in **Settings**, such as Slack and Missive. 
 
 In a WhatsApp group, a message that mentions somebody else is not your turn. A question that mentions you stays open until you answer it.
 
+Your own messages stand on the right. Dusk knows them by the name and the address of the accounts you connect. Where it takes you for somebody else, press the name on a message and choose **This is me**. That counts in every conversation.
+
 Nothing goes to a person by itself. A reply or a draft leaves only after you slide to confirm.
 
 The number at **Comms** counts the people who wait for an answer from you. Automatic mail, a closing thank you, calls and conversations that are answered or archived do not count. The tab **Waiting on you** lists exactly the people it counts.

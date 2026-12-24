@@ -48,7 +48,7 @@ describe('the news of it', () => {
   const none = new Set<string>();
 
   it('is told once, and not of a card that a press closed', () => {
-    expect(answeredSince(state(open), state(closed), none)).toEqual([{ card: open, now: closed }]);
+    expect(answeredSince(state(open), state(closed), none)).toEqual([{ card: open, now: closed, words: 'accept on all' }]);
     expect(answeredSince(state(closed), state(closed), none)).toEqual([]);
     expect(answeredSince(state(open), state(pressed), none)).toEqual([]);
   });
@@ -56,6 +56,6 @@ describe('the news of it', () => {
   it('is not told by a window that slept, but always of a card that stayed for somebody', () => {
     const later = state(closed, '2026-12-24T10:20:00.000Z');
     expect(answeredSince(state(open), later, none)).toEqual([]);
-    expect(answeredSince(state(open), later, new Set(['card-1']))).toEqual([{ card: open, now: closed }]);
+    expect(answeredSince(state(open), later, new Set(['card-1']))).toEqual([{ card: open, now: closed, words: 'accept on all' }]);
   });
 });

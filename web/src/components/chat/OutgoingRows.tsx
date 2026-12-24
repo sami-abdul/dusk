@@ -71,8 +71,7 @@ function Row({ ref, id, at, text, delivery: { state, label, why, busy = false },
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, scale: 0.97, transition: spring.fast.exit }}
       transition={spring.fast}
-      // Brought into view, it has room below it for the fade at the foot of a phone, or for the head of the decisions
-      className="mt-2 flex scroll-mb-20 flex-col items-end pl-8"
+      className="mt-2 flex flex-col items-end pl-8"
     >
       <div
         data-chat-bubble
@@ -124,8 +123,8 @@ export interface OutgoingRowsProps {
   card: InboxCard;
   /** What the conversation shows by itself. */
   shown: readonly Pick<ThreadMessageItem, 'id' | 'dispatchedRequestId'>[];
-  /** What the card still asks for stands below these messages, as it does on a phone. */
-  asksBelow?: boolean;
+  /** Takes a message that the person just sent, and says whether it is in sight now. If not, the conversation goes to its end. */
+  onSent?: (row: Element) => boolean;
   /** Puts a message back into the reply box. A card without a box has none, and its messages can be copied. */
   onEdit?: (id: string) => void;
 }
@@ -134,7 +133,7 @@ export interface OutgoingRowsProps {
  * The messages of a card that are on their way to T3, under its conversation, until the conversation shows them.
  * A message needs a decision from the person only once it stopped.
  */
-export function OutgoingRows({ card, shown, asksBelow = false, onEdit }: OutgoingRowsProps) {
+export function OutgoingRows({ card, shown, onSent, onEdit }: OutgoingRowsProps) {
   const messages = useOutgoing();
   const through = useArrived();
   const online = useCanReach();
@@ -154,17 +153,15 @@ export function OutgoingRows({ card, shown, asksBelow = false, onEdit }: Outgoin
     return () => clearInterval(timer);
   }, [going]);
 
-  // Whoever sends wants to see it go, wherever they were reading. The end is past it when the card asks below it.
+  // Whoever sends wants to see it go, wherever they were reading.
   const list = useRef<HTMLDivElement | null>(null);
   const newest = mine.at(-1)?.at ?? 0;
   const seen = useRef(newest);
   useLayoutEffect(() => {
-    if (newest > seen.current) {
-      if (asksBelow) list.current?.lastElementChild?.scrollIntoView({ block: 'nearest' });
-      else scrollToEnd();
-    }
+    const row = list.current?.lastElementChild;
+    if (newest > seen.current && !(row && onSent?.(row))) scrollToEnd();
     seen.current = Math.max(seen.current, newest);
-  }, [newest, asksBelow, scrollToEnd]);
+  }, [newest, onSent, scrollToEnd]);
 
   const open = card.status === 'open';
   const stuck = mine.some(({ stopped }) => stopped);

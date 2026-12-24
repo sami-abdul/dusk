@@ -38,6 +38,7 @@ export function ChatThread({
   nowMs,
   channelIcon,
   showSenderNames,
+  renderSender,
   askRef,
   askTone = 'normal',
   askBadge = 'Needs you',
@@ -54,6 +55,8 @@ export function ChatThread({
   channelIcon?: LucideIcon;
   /** Name each inbound group. Defaults to on when more than one person writes on the left. */
   showSenderNames?: boolean;
+  /** Draws a sender's name, where a press on it leads somewhere. */
+  renderSender?: (name: string, message: ChatMessage) => ReactNode;
   /** Receives the ask bubble's row, or the last one when nothing is asked, so the view can bring it on screen. */
   askRef?: Ref<HTMLDivElement>;
   askTone?: Tone;
@@ -110,6 +113,7 @@ export function ChatThread({
                 first={row.first}
                 last={row.last}
                 showSender={namesOn}
+                renderSender={renderSender}
                 channelIcon={channelIcon}
                 animateIn={arrived.has(row.message.id)}
                 marked={row.message.id === markedId}

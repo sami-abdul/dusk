@@ -68,6 +68,8 @@ export interface ChatBubbleProps {
   last: boolean;
   /** Show the sender's name on the first bubble of a group (group chats, mixed senders). */
   showSender?: boolean;
+  /** Draws that name in place of plain words. */
+  renderSender?: (name: string, message: ChatMessage) => ReactNode;
   channelIcon?: LucideIcon;
   /** Spring in. Off for history that is already there when the thread opens. */
   animateIn?: boolean;
@@ -91,7 +93,7 @@ export interface ChatBubbleProps {
  * with an urgency edge and never folds. A draft is dashed: written, not sent.
  */
 export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function ChatBubble(
-  { message, first, last, showSender = false, channelIcon, animateIn = false, marked = false, tone = 'normal', badge, onLoadFull, children, footer },
+  { message, first, last, showSender = false, renderSender, channelIcon, animateIn = false, marked = false, tone = 'normal', badge, onLoadFull, children, footer },
   ref
 ) {
   const variant = message.variant ?? 'message';
@@ -101,6 +103,8 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
   const isDraft = variant === 'draft';
   const isNote = variant === 'note';
   const isQueued = isOut && !isDraft && !isNote && message.delivery === 'queued';
+  // On the right a name stands only where it is what says that the operator wrote the message.
+  const name = message.signed ?? (isOut && !isNote ? null : message.sender);
 
   const [fullText, setFullText] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -173,7 +177,7 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
           isAsk && tone === 'urgent' && 'bg-[image:linear-gradient(var(--u-urgent-wash),var(--u-urgent-wash))]'
         )}
       >
-        {(isAsk || isDraft || isNote || (showSender && first && !isOut)) && (
+        {(isAsk || isDraft || isNote || (first && (isOut ? message.signed : showSender))) && (
           <div className="mb-1.5 flex items-center gap-2">
             {(isAsk || isDraft || isNote) && badge && (
               <ToneBadge
@@ -184,11 +188,11 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
                 {badge}
               </ToneBadge>
             )}
-            {(!isOut || isNote) && (
+            {name && (renderSender?.(name, message) ?? (
               <span data-chat-sender className="min-w-0 truncate text-[12px] leading-4 font-semibold text-[var(--ink-secondary)]">
-                {message.sender}
+                {name}
               </span>
-            )}
+            ))}
           </div>
         )}
 
