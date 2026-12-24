@@ -9,6 +9,7 @@
 - Every answer is checked against the account that is connected when it is filed. An answer for an account that was changed meanwhile is dropped and read again.
 - The start of a failure and of an incomplete read is stored in the database next to the sync's other marks, so a restart does not start the 15 minutes again. A gap longer than the window with nobody reading starts it again.
 - Readers check every item on its own. An item without an ID makes the read incomplete, since nothing says which card it belongs to. Any other bad item is named by its ID, so its stored card stays.
+- Workstreams keeps its own read of Linear and Plane, as it needs everybody's items and the Inbox only the person's. Both take the same answers for odd, from `server/src/collectors/tracker-answers.ts`.
 - Limits come from each company's public documentation: Linear 2,500 requests an hour, Plane 60 a minute, GitHub search 30 a minute, Slack by method and workspace, Missive 5 at once and 900 in 15 minutes, Outlook 4 at once. `Retry-After` and the reset headers set the wait.
 - One read by ID checks all due alerts at once. It stays under the reader's argument limit like the other lists of IDs.
 
