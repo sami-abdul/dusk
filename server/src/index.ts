@@ -710,6 +710,8 @@ export async function createApp(opts?: {
   // Before any sync writes, so a database that already held live usage is recognised as existing.
   const onboarding = new OnboardingStore(store, { autoStartFreshInstall: opts?.onboardingAutoStart ?? true });
   applyPersonZone(onboarding.committedPreferences());
+  // After the person's time zone is known, so cards of two days in their zone are not merged as one.
+  store.dealOutOldDueCards();
   const ownDevices = new OwnDevices(config.tailscaleUsers ?? []);
   /** What everybody is let in as who brings the access token. It is stored, so the hash is a slow one, no help in guessing. */
   const withToken: LetInAs | null = config.apiToken

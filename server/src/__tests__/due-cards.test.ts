@@ -4,7 +4,7 @@ import path from 'node:path';
 import { inGroup } from '@dusk/shared/groups';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../index.js';
-import { personToday } from '../person-time.js';
+import { personToday, setPersonTimeZone } from '../person-time.js';
 import { pushKey, PushService } from '../services/push.js';
 import type { DashboardSnapshot, InboxCard, TrackerItem } from '../types.js';
 import { FoundWorkstreams } from '../workstreams/found/service.js';
@@ -74,6 +74,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await server.app.close();
+  setPersonTimeZone(null);
   trackers.linear = trackers.plane = { items: [], error: null };
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -628,6 +629,29 @@ describe('the first start after the update', () => {
     const now = await snapshot();
     expect(shown(now)).toEqual([
       ['Linear', 'Acme', 'done', ['WEB-1']], ['Plane', null, 'done', ['PAY-7']], ['Plane', 'Northwind', 'done', PLANE_KEYS],
+    ]);
+  });
+
+  it('splits old due cards in the person’s saved time zone rather than the server’s own', async () => {
+    // 10:30Z and 12:00Z on Dec 24 are the same day in UTC and PKT, but Dec 24 and Dec 25 in Auckland (+13).
+    const res = await server.app.inject({ method: 'PATCH', url: '/api/alerts', payload: { quietHours: { timezone: 'Pacific/Auckland' } } });
+    expect(res.statusCode).toBe(200);
+    const id = await before('open', null);
+    const { store } = server;
+    const second = store.copyDueCard(id);
+    store.db.prepare('UPDATE cards SET ask_created_at = ? WHERE id = ?').run('2026-12-24T10:30:00.000Z', id);
+    store.db.prepare('UPDATE cards SET ask_created_at = ? WHERE id = ?').run('2026-12-24T12:00:00.000Z', second);
+    // Simulate a fresh process start before applyPersonZone runs.
+    setPersonTimeZone(null);
+    await restart();
+    const open = (await snapshot()).cards.filter((card) => isDue(card) && card.status === 'open');
+    expect(open.map((card) => [card.sender, NAMES[card.groupId!], card.askCreatedAt]).sort()).toEqual([
+      ['Linear', 'Acme', '2026-12-24T10:30:00.000Z'],
+      ['Linear', 'Acme', '2026-12-24T12:00:00.000Z'],
+      ['Plane', 'Acme', '2026-12-24T10:30:00.000Z'],
+      ['Plane', 'Acme', '2026-12-24T12:00:00.000Z'],
+      ['Plane', 'Northwind', '2026-12-24T10:30:00.000Z'],
+      ['Plane', 'Northwind', '2026-12-24T12:00:00.000Z'],
     ]);
   });
 });

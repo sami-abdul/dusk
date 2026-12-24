@@ -336,7 +336,6 @@ export class Store {
     this.keptCards = new KeptRows(this.db, 'cards', (row) => this.rowToCard(row));
     this.keptComms = new KeptRows(this.db, 'comms_items', (row) => this.rowToComms(row));
     this.watchComms();
-    this.dealOutOldDueCards();
     if (dbPath !== ':memory:') {
       for (const f of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
         try {
@@ -3253,9 +3252,10 @@ export class Store {
 
   /**
    * An earlier version had one card for all due tasks of a workspace, with the group of each task in a column of its own.
-   * That is the only place that still knows the group of a task that has left its tracker.
+   * That is the only place that still knows the group of a task that has left its tracker. Called once the person's time
+   * zone is in place, so each day stays its own.
    */
-  private dealOutOldDueCards(): void {
+  dealOutOldDueCards(): void {
     if (!this.db.prepare('PRAGMA table_info(cards)').all().some((column) => column.name === 'task_groups_json')) return;
     this.runInTransaction(() => {
       const groups = new Map(this.db.prepare('SELECT id, task_groups_json FROM cards WHERE task_groups_json IS NOT NULL').all().map((row) => {
