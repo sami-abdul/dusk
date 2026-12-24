@@ -207,6 +207,20 @@ describe('The code for a phone', () => {
       expect(asked('/api/access/code')).toBe(3);
     });
 
+    it('goes on looking after Tailscale did not answer once', async () => {
+      answers.code = missing('forward', command, { allowAt: page });
+      const screen = await open();
+      answers.code = missing('connection');
+      await wait(3_000);
+      expect(reads(screen)).toContain('it does not answer or is signed out');
+      answers.code = missing('forward', command, { allowAt: page });
+      await wait(3_000);
+      expect(screen.markup()).toContain(`href="${page}"`);
+      answers.code = ready();
+      await wait(3_000);
+      expect(reads(screen)).toContain('ABCD-EFGH');
+    });
+
     it('keeps that page and offers the press again when the command does not wait', async () => {
       answers.setUp = missing('forward', command, { allowAt: page });
       const screen = await open();
@@ -240,6 +254,10 @@ describe('The code for a phone', () => {
       // They look at a terminal and come back.
       await comesBack();
       expect(asked('/api/access/code')).toBe(2);
+      expect(reads(screen)).toContain(`sudo ${command}`);
+      // An answer that got lost says nothing new.
+      answers.code = 'nothing';
+      await comesBack();
       expect(reads(screen)).toContain(`sudo ${command}`);
       // Something else uses that port now, so the old command would take its place.
       answers.code = missing('forward', 'tailscale serve --bg --https=8443 8470');

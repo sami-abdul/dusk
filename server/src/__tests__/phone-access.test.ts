@@ -1177,6 +1177,13 @@ describe('One press has Tailscale lead an address here', () => {
     expect(ran()).toEqual([]);
   });
 
+  it('changes nothing where the settings name an address without Tailscale', async () => {
+    tailnet({ serve: {} });
+    await start({ tailscaleUrl: 'https://dusk.example.test' });
+    expect((await press()).code?.address).toBe('https://dusk.example.test');
+    expect(ran()).toEqual([]);
+  });
+
   it('takes another https port where something answers already', async () => {
     tailnet({ serve: leadsTo(3000) });
     await start();

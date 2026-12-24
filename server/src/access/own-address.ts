@@ -10,6 +10,9 @@ type ForPhone = { address: string } | { missing: NonNullable<PhoneCodeResponse['
 /** Names of the computer itself, or of all its addresses at once. A phone can open none of them. */
 const nowhere = (host: string) => LOOPBACK.test(host) || host.endsWith('.localhost') || host === '0.0.0.0' || host === '[::]';
 
+/** An address that Tailscale carries. */
+const byTailscale = (url: URL) => url.protocol === 'https:' && url.hostname.endsWith('.ts.net');
+
 const bare = (hostname: string) => hostname.toLowerCase().replace(/^\[|\]$/g, '');
 const webAddress = (text: string): URL | null => {
   try {
@@ -75,8 +78,7 @@ export class OwnAddress {
   /** Where a phone opens this copy, or what is missing. Asks Tailscale each time. */
   async forPhone(): Promise<ForPhone> {
     const set = this.inSettings;
-    /** One that Tailscale carries. */
-    const carried = set?.protocol === 'https:' && set.hostname.endsWith('.ts.net');
+    const carried = set !== null && byTailscale(set);
     if (set?.protocol === 'https:' && !carried) return { address: set.origin };
     const served = await this.look();
     if (served.state === 'served') return { address: served.addresses[0] };
@@ -106,6 +108,8 @@ export class OwnAddress {
   }
 
   private async setUpNow(): Promise<ForPhone> {
+    // Where the settings name an address without Tailscale, a phone uses that one, and nothing is missing.
+    if (this.inSettings && !byTailscale(this.inSettings)) return this.forPhone();
     // A question from before this press may be older than what the last one did.
     await this.asking;
     const before = await this.look();

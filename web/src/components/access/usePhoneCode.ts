@@ -50,11 +50,15 @@ const stillRefused = (now: ShownCode, next: ShownCode): boolean =>
 /** What to show after a question nobody pressed for. It takes nothing away that somebody still needs. */
 function afterLook(now: ShownCode, next: ShownCode): ShownCode {
   if (stillRefused(now, next)) return now;
-  const allowAt = now.is === 'missing' ? now.missing.allowAt : undefined;
-  // One lost answer does not end the wait for somebody who is on that page.
-  if (allowAt && next.is === 'failed') return now;
-  if (!allowAt || next.is !== 'missing' || next.missing.problem !== 'forward' || next.missing.allowAt) return next;
-  return { is: 'missing', missing: { ...next.missing, allowAt }, ended: true };
+  const was = now.is === 'missing' ? now.missing : null;
+  const allowAt = was?.allowAt;
+  // One lost answer changes nothing for somebody who is on that page or in a terminal.
+  if (next.is === 'failed' && (allowAt || was?.refused !== undefined)) return now;
+  if (!allowAt || next.is !== 'missing' || next.missing.allowAt) return next;
+  const { problem } = next.missing;
+  // Tailscale can be slow to answer once. The page is kept with that, so that the screen goes on looking.
+  if (problem !== 'forward' && problem !== 'connection') return next;
+  return { is: 'missing', missing: { ...next.missing, allowAt }, ended: problem === 'forward' };
 }
 
 /** How often to look whether somebody has allowed https at Tailscale's page by now. */
