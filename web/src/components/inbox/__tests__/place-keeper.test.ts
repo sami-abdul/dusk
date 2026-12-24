@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fieldKeeper, placeKeeper } from '../place-keeper';
+import { fieldKeeper, partThatSays, placeKeeper, whatIsAsked } from '../place-keeper';
 
 /** A conversation of 3000px on a phone, read somewhere in the middle. */
 function phone() {
@@ -68,6 +68,20 @@ describe('the place in a conversation on a phone', () => {
     keeper.note();
     resize({ view: 598 });
     expect(view.scrollTop).toBe(2402);
+  });
+
+  it('never covers the decision that a key acts on', () => {
+    const { resize, element } = phone();
+    const row = element('button');
+    focus(row);
+    resize({ view: 598 });
+    expect(row.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+    // The focus on the card around the conversation, or on a link in it, moves nothing
+    const link = { ...element('button'), closest: () => null };
+    focus(link);
+    resize({ view: 540 });
+    expect(link.scrollIntoView).not.toHaveBeenCalled();
+    expect(row.scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
   it('never covers the button that was just pressed', () => {
@@ -158,5 +172,31 @@ describe('the field that a person types in', () => {
     page.field += 700;
     expect(keeper.joined()).toBe(true);
     expect(grow(200)).toBe(2310);
+  });
+});
+
+describe('what is asked in a message', () => {
+  const part = (textContent: string) => ({ textContent });
+  const parts = [part('The checkout is ready.'), part('Which day should it go live?'), part('Two days fit: Wednesday and Friday.'), part('NEEDS YOU'), part('Needs operator: Which day should “it” go live?'), part('Default: Wednesday.')];
+
+  it('finds the words of the question where they stand last, whatever marks they are written with', () => {
+    expect(partThatSays(parts, '**Which day** should "it" go live')).toBe(parts[4]);
+    expect(partThatSays(parts.slice(0, 3), 'Which day should it go live?')).toBe(parts[1]);
+    expect([partThatSays(parts, 'Who checks the dates?'), partThatSays(parts, '?')]).toEqual([null, null]);
+  });
+
+  it('knows a question whose end was cut off in the headline', () => {
+    const long = part(`May people change the grind up to the evening before, although ${'one bag in thirty has to be packed twice then'.repeat(3)}?`);
+    expect(partThatSays([...parts, long, part('Tell me.')], `${long.textContent!.slice(0, 90)}…`)).toBe(long);
+  });
+
+  it('takes what can be pressed before any words, and nothing that has no size', () => {
+    const [form, words] = [{ is: 'form' }, part('Which day?')];
+    const ask = (found: unknown) => ({ querySelector: () => found, querySelectorAll: () => [words] }) as unknown as Element;
+    const answers = (offsetHeight: number) => ({ offsetHeight }) as HTMLElement;
+    const high = answers(140);
+    expect(whatIsAsked(ask(form), high, 'Which day?')).toBe(high);
+    expect(whatIsAsked(ask(form), answers(0), 'Which day?')).toBe(form);
+    expect(whatIsAsked(ask(null), null, 'Which day?')).toBe(words);
   });
 });

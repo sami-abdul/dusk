@@ -59,7 +59,8 @@ export function WorkNotes({ answer: { finding, tools }, failed, listed, onReadAg
           {`${note ?? `${plan} could not sort the list.`}${by ? ' This is the list from before.' : ''}`}
         </Note>
       )}
-      {!looking && state !== 'failed' && by === 'rules' && (
+      {/* Nobody misses a plan who has no T3 */}
+      {!looking && state !== 'failed' && by === 'rules' && reason !== 'no_t3' && (
         <Note name="rules" kind="plain" action={reason !== null && press} onAction={settle}>
           {note ?? `Without a plan, ${BRAND.name} can only sort by repository and project.`}
         </Note>

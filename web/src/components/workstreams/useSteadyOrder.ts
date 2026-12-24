@@ -1,0 +1,51 @@
+import { useEffect, useRef, useState } from 'react';
+import type { WorkOrder } from '@/lib/workstreams-list';
+
+/** So long after the last touch nobody is at work in the list any more. */
+export const AWAY_MS = 5 * 60_000;
+const TOUCHES = ['pointermove', 'pointerdown', 'wheel', 'touchmove', 'keydown'] as const;
+
+/** Goes up each time the person comes back to the page, and once they have left it alone for long. */
+function useReturns(nowMs: number): number {
+  const [returns, setReturns] = useState(0);
+  const touched = useRef(nowMs);
+  const now = useRef(nowMs);
+  now.current = nowMs;
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    const touch = () => { touched.current = now.current; };
+    const seen = () => {
+      if (document.visibilityState === 'visible') setReturns((n) => n + 1);
+    };
+    for (const kind of TOUCHES) document.addEventListener(kind, touch, { capture: true, passive: true });
+    document.addEventListener('visibilitychange', seen);
+    return () => {
+      for (const kind of TOUCHES) document.removeEventListener(kind, touch, { capture: true });
+      document.removeEventListener('visibilitychange', seen);
+    };
+  }, []);
+  useEffect(() => {
+    if (nowMs - touched.current < AWAY_MS) return;
+    touched.current = nowMs;
+    setReturns((n) => n + 1);
+  }, [nowMs]);
+  return returns;
+}
+
+/**
+ * The places that rows and groups keep while the panel is open. An answer there is often the last thing that its
+ * workstream waited for, and that must not run away from the person who gave it. The list is put in order again once
+ * the panel closes, when `of` changes, such as with another tab, and when the person comes back to the page.
+ */
+export function useSteadyOrder(order: () => WorkOrder, { of, open, nowMs }: { of: string; open: boolean; nowMs: number }): WorkOrder | null {
+  const mark = `${of} ${useReturns(nowMs)}`;
+  const [kept, setKept] = useState<{ mark: string; order: WorkOrder } | null>(null);
+  if (!open) {
+    if (kept) setKept(null);
+    return null;
+  }
+  if (kept?.mark === mark) return kept.order;
+  const next = { mark, order: order() };
+  setKept(next);
+  return next.order;
+}

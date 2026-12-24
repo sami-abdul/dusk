@@ -160,7 +160,7 @@ export class ContextService {
   }
 
   /**
-   * Takes the due tasks of hidden groups off a card that the person is done with. They saw none of them on it, and what
+   * Takes the due tasks of hidden groups off a card that the person puts away. They saw none of them on it, and what
    * is not on it comes up once its group is shown. Returns the card as it is then.
    */
   dropHiddenTasks(card: InboxCard): InboxCard {

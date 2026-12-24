@@ -23,6 +23,8 @@ export type PlanOffer =
   | { kind: 'plans'; plans: TidyingPlans }
   /** T3 answered, and has no plan that can run tidying. `leftOut` are those it has, with the reason. */
   | { kind: 'none'; leftOut: LeftOutPlan[] }
+  /** There is no T3 on this computer, and every plan is one of its. */
+  | { kind: 'no_t3'; leftOut: LeftOutPlan[] }
   /** The plans could not be read. `why` is the server's own word on it, when it gave one. `leftOut` are those known all the same. */
   | { kind: 'unread'; why: string | null; leftOut: LeftOutPlan[] };
 
@@ -33,6 +35,7 @@ export function planOffer(plans: TidyingPlans | null, stale = false): PlanOffer 
   const leftOut = plans?.leftOut ?? [];
   // That an earlier read found none says nothing once a later one failed.
   if (!plans || stale) return { kind: 'unread', why: null, leftOut };
+  if (plans.noT3) return { kind: 'no_t3', leftOut };
   return plans.notes.length ? { kind: 'unread', why: plans.notes.join(' '), leftOut } : { kind: 'none', leftOut };
 }
 

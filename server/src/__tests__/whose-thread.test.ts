@@ -308,7 +308,7 @@ describe('A linked T3', () => {
       t3.open(`${whose} stools`, [{ say: 'Twelve.' }], from);
     }
     const all = {
-      cards: { 'My chairs': 'Say how many', 'My tables': 'Run failed', 'My lamps': SIZE, 'Their lamps': SIZE },
+      cards: { 'My chairs': 'Say how many', 'My tables': 'The run stopped: The tool stopped.', 'My lamps': SIZE, 'Their lamps': SIZE },
       threads: ['My chairs', 'My lamps', 'My stools', 'My tables', 'Plan the shop', 'Their lamps'],
     };
     await shown(all);

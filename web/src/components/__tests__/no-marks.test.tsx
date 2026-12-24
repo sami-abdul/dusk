@@ -183,7 +183,9 @@ const PLACES: Record<string, () => string> = {
       <WorkPanel row={workRow} detail={detail} failed={false} onRetry={none} nowMs={Date.parse(NOW)} part="pulls" onPart={none} />
       <WorkPanel row={workRow} detail={detail} failed={false} onRetry={none} nowMs={Date.parse(NOW)} part="about" onPart={none} />
       <GroupPanel group={group} detail={{ tasks: [task], pullRequests: [pull], waits: [{ ...wait, on: 'you' }] } as unknown as WorkGroupDetail}
-        failed={false} onRetry={none} nowMs={Date.parse(NOW)} />
+        failed={false} onRetry={none} part="needs" onPart={none} nowMs={Date.parse(NOW)} />
+      <GroupPanel group={group} detail={{ tasks: [task], pullRequests: [pull], waits: [{ ...wait, on: 'you' }] } as unknown as WorkGroupDetail}
+        failed={false} onRetry={none} part="about" onPart={none} nowMs={Date.parse(NOW)} />
     </div>);
   },
   'Search': () => draw(

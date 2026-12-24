@@ -6,7 +6,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureT3Thread, dispatchToT3Thread, getT3ThreadMessages, startT3Thread } from '../actions/t3-dispatch.js';
 import { T3_FOLDER_ACTION, T3_FOLDER_UNREACHABLE, t3CliBaseArgs } from '../adapters/t3-cli.js';
-import { T3_COMMAND_MISSING, T3_NOT_INSTALLED, T3_NOT_OPENED, T3_NOT_RUNNING, t3AppInstalled, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
+import { T3_COMMAND_MISSING, T3_NOT_INSTALLED, T3_NOT_OPENED, T3_NOT_RUNNING, t3AppInstalled, t3InstallState, t3NotAnsweringMessage, withoutT3 } from '../adapters/t3-install.js';
 import { localHistoryPresent, localHistoryReadable, localHistoryState, recordLocalHistoryCheck, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { checkLocalHistory, runT3Sql } from '../collectors/t3.js';
 import { findT3Cli, isExecutableFile, loadConfig, readEnvironmentId, resolveT3Cli, resolveT3DataDir } from '../config.js';
@@ -217,6 +217,18 @@ describe('How far T3 is set up here', () => {
     expect(t3InstallState({ t3DataDir: linuxData, t3CliBin: '' }, {}, linux, 'linux')).toBe('not_opened');
     put(linuxData, 'environment-id', 'env-1');
     expect(t3InstallState({ t3DataDir: linuxData, t3CliBin: '' }, {}, linux, 'linux')).toBe('ready');
+  });
+
+  it('tells a computer without T3 from one whose T3 is closed, or is gone again', () => {
+    const data = path.join(temporary(), '.t3', 'userdata');
+    const config = { t3DataDir: data, t3CliBin: '' };
+    expect(withoutT3(config)).toBe(true);
+    // Its program alone has no plan yet: that takes a T3 that ran.
+    executable(path.join(data, '..', 'bin'));
+    expect(withoutT3({ ...config, t3CliBin: path.join(data, '..', 'bin', 't3') })).toBe(true);
+    expect(withoutT3({ ...config, t3BoundEnvironmentId: 'env-1' })).toBe(false);
+    put(data, 'environment-id', 'env-1');
+    expect(withoutT3(config)).toBe(false);
   });
 
   it('knows T3\'s app on a Mac by its name in a folder for apps', () => {
