@@ -91,6 +91,11 @@ const turn = (change: Partial<typeof page> = {}) => act(async () => { Object.ass
 const look = (change: Partial<typeof page>) => act(async () => { Object.assign(page, change); document.dispatchEvent(new Event('visibilitychange')); });
 /** The server names cards that newly need the person. */
 const comes = (...ids: string[]) => act(async () => { asked = ids; notifyPageAlert(JSON.stringify({ id: `alert-${ids}`, cardIds: ids })); });
+/** The server names cards whose day has come, by that day, and others that are new. */
+const dayComes = (days: Record<string, string>, ...others: string[]) => act(async () => {
+  asked = [...Object.keys(days), ...others];
+  notifyPageAlert(JSON.stringify({ id: `alert-${asked}`, cardIds: asked, days }));
+});
 const read = (node: ReactNode) => words(renderToStaticMarkup(<>{node}</>));
 const seen = (queue = queues.own) => queue.shown.map(({ title, description, action }) => [read(title), read(description), action.label]);
 
@@ -253,6 +258,53 @@ describe('a new card while the page is open', () => {
     await open();
     await comes('a');
     expect(seen()).toEqual([]);
+  });
+});
+
+describe('a card whose day has come while the page is open', () => {
+  const TUESDAY = '2026-12-29';
+  const neededOn = (day: string, at: string | null = null) => ({ items: [{ ask: 'Pick', needed: { day, at, is: 'by', quote: '', messageId: null, saidBy: 'agent' } }] }) as unknown as Partial<InboxCard>;
+  const close = () => act(async () => { queues.own.show.dismiss('new-cards'); });
+  beforeEach(() => {
+    vi.setSystemTime(new Date(2026, 11, 29, 9));
+    cards = ['a', 'b', 'c', 'd'].map((id) => card(id, neededOn(TUESDAY)));
+  });
+
+  it('says so once, also when the page told of it as it came', async () => {
+    cards[1] = card('b', neededOn(TUESDAY, new Date(2026, 11, 29, 20).toISOString()));
+    await open();
+    await comes('a');
+    await close();
+    await dayComes({ a: TUESDAY });
+    expect(seen()).toEqual([['Pick a', 'Needed today · Print shop · Northwind', 'Open']]);
+    await close();
+    await dayComes({ a: TUESDAY });
+    expect(seen()).toEqual([]);
+    await dayComes({ b: TUESDAY });
+    expect(seen()).toEqual([['Pick b', 'Needed today, 20:00 · Print shop · Northwind', 'Open']]);
+  });
+
+  it('is named with the others of its morning, and only counted with one that is new', async () => {
+    cards.push(card('new'));
+    await open();
+    await dayComes({ a: TUESDAY, b: TUESDAY });
+    expect(seen()).toEqual([['2 cards need you today', 'Pick a, Pick b', 'Open']]);
+    await dayComes({ c: TUESDAY, d: TUESDAY });
+    expect(seen()).toEqual([['4 cards need you today', 'Pick a, Pick b, Pick c and 1 more', 'Open']]);
+    await comes('new');
+    expect(seen()).toEqual([['5 cards need you', 'Print shop', 'Open']]);
+  });
+
+  it('has no notice any more once it is moved to another day, and has one again on that day', async () => {
+    await open();
+    await dayComes({ a: TUESDAY });
+    expect(seen()).toHaveLength(1);
+    cards[0] = card('a', neededOn('2026-12-31'));
+    await turn();
+    expect(seen()).toEqual([]);
+    vi.setSystemTime(new Date(2026, 11, 31, 9));
+    await dayComes({ a: '2026-12-31' });
+    expect(seen()).toEqual([['Pick a', 'Needed today · Print shop · Northwind', 'Open']]);
   });
 });
 

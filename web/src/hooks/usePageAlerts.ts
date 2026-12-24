@@ -17,15 +17,16 @@ export interface PageInView {
 /**
  * Answers the server when cards newly need the person. It asks every open page at once and then decides: where the
  * person works in Dusk the page tells them and the system says nothing, and one page of each browser rings.
- * `show` gets the cards that this page tells of, `couldNotRing` hears of a sound that nothing in this browser played.
+ * `show` gets the cards that this page tells of, with the day for those that are not new but whose day has come.
+ * `couldNotRing` hears of a sound that nothing in this browser played.
  */
-export function usePageAlerts(page: PageInView, show: (cardIds: string[]) => void, couldNotRing: () => void): void {
+export function usePageAlerts(page: PageInView, show: (cardIds: string[], days: Record<string, string>) => void, couldNotRing: () => void): void {
   const now = useRef({ page, show, couldNotRing });
   now.current = { page, show, couldNotRing };
   const withSound = useAlertChoice() === 'sound';
   useEffect(() => (withSound ? allowSoundWithAPress() : undefined), [withSound]);
 
-  useEffect(() => subscribePageAlerts(({ id, cardIds }) => {
+  useEffect(() => subscribePageAlerts(({ id, cardIds, days = {} }) => {
     const { openCardId, covered } = now.current.page;
     const choice = chosenAlerts() ?? 'off';
     const inView = choice !== 'off' && !document.hidden && !covered;
@@ -37,7 +38,7 @@ export function usePageAlerts(page: PageInView, show: (cardIds: string[]) => voi
       const verdict = await alertsApi.answer({ id, browser, inUse, sound: canRing });
       if (verdict.sound === 'play') void playSound().then((rang) => { if (!rang) now.current.couldNotRing(); });
       // Out of view the system tells of them. Where it does not, the notice waits for the next look at the page.
-      if (inView || (choice !== 'off' && !covered && !verdict.notified)) now.current.show(verdict.due);
+      if (inView || (choice !== 'off' && !covered && !verdict.notified)) now.current.show(verdict.due, days);
       const systemRang = verdict.notified && !inUse && systemRings() !== 'no';
       if (verdict.sound === 'missed' && !systemRang) now.current.couldNotRing();
       // Without an answer the server takes this page for closed, and the card stands in the list either way.

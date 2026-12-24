@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { BRAND } from '@dusk/shared';
+import { neededWords, whenCardNeeded } from '@dusk/shared/when-needed';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { newerInThread } from '@/components/inbox/NewerInThread';
 import { createToaster, toast } from '@/components/liquid-glass/glass-toast';
@@ -25,24 +26,41 @@ const PRESS_MS = 500;
 /** On a computer the notices of the page stand in the sidebar, and these have a place and a queue of their own. */
 const topRight = createToaster<ReactNode>();
 
-/** What a notice says of the cards: the one card, or how many they are and where they come from. */
-export function newCardWords(cards: InboxCard[], groupOf: ReturnType<typeof groupNamer>): { title: string; from: string } {
+const nameOf = (card: InboxCard) => cardToastRef(card).cardTitle ?? cardSource(card);
+
+/**
+ * What a notice says of the cards: the one card, or how many they are and where they come from. `ofTheDay` says of one
+ * that it is not new but its day has come. When that is so for all, they are named.
+ */
+export function newCardWords(
+  cards: InboxCard[], groupOf: ReturnType<typeof groupNamer>, ofTheDay: (card: InboxCard) => boolean = () => false
+): { title: string; from: string } {
   const [card, ...others] = cards;
   if (others.length > 0) {
-    const sources = [...new Set(cards.map(cardSource))];
-    const more = sources.length - 3;
-    return { title: `${cards.length} new cards need you`, from: more > 0 ? `${sources.slice(0, 3).join(', ')} and ${more} more` : sources.join(', ') };
+    const [areNew, areOfTheDay] = [!cards.some(ofTheDay), cards.every(ofTheDay)];
+    const parts = [...new Set(cards.map(areOfTheDay ? nameOf : cardSource))];
+    const more = parts.length - 3;
+    return {
+      title: `${cards.length} ${areNew ? 'new ' : ''}cards need you${areOfTheDay ? ' today' : ''}`,
+      from: more > 0 ? `${parts.slice(0, 3).join(', ')} and ${more} more` : parts.join(', '),
+    };
   }
   const source = cardSource(card);
-  const title = cardToastRef(card).cardTitle ?? source;
+  const title = nameOf(card);
   // Where the thread names the card, its headline is only a state, such as "Run failed".
-  const from = [title === source ? cardHeadline(card) : source, groupOf(card)];
+  const from = [ofTheDay(card) && neededWords(card), title === source ? cardHeadline(card) : source, groupOf(card)];
   return { title, from: from.filter((words) => words && words !== title).join(' · ') };
 }
 
+/** For when a card is needed, as a text that changes once the card is moved. */
+function dueOf(card: InboxCard): string {
+  const { item } = whenCardNeeded(card);
+  return `${item?.day.iso} ${item?.atMs}`;
+}
+
 /**
- * Tells of each card that newly needs the person while the page is in view, with the way to it. Several are one notice.
- * It goes once they are dealt with, on whatever device, or on the screen.
+ * Tells of each card that newly needs the person while the page is in view, or whose day has come, with the way to it.
+ * Several are one notice. It goes once they are dealt with, on whatever device, or on the screen.
  */
 export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead, onOpen }: {
   snapshot: DashboardSnapshot | null;
@@ -54,8 +72,8 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
   onOpen: (cardId: string) => void;
 }) {
   const queue = phone ? toast : topRight;
-  /** The cards of the notice, with the time each was named and what it asks, once the page has it. */
-  const fresh = useRef(new Map<string, { at: number; ask?: string }>());
+  /** The cards of the notice, with the time each was named, the day that has come for it, and what it asks for when, once the page has it. */
+  const fresh = useRef(new Map<string, { at: number; day?: string; ask?: string; due?: string }>());
   /** What each card asked when the person had seen it. The server names it again as long as no notification of it gets through. */
   const told = useRef(new Map<string, string>());
   /** The page takes its notice away itself. */
@@ -72,14 +90,15 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
     const inStrip = open && newerInThread(snapshot?.cards ?? [], open)?.id;
     for (const [id, news] of fresh.current) {
       const card = snapshot?.cards.find((one) => one.id === id && one.status === 'open');
-      if (card && (id === openCardId || id === inStrip)) told.current.set(id, card.askCreatedAt);
-      if (card && told.current.get(id) !== card.askCreatedAt) {
-        news.ask = card.askCreatedAt;
+      const ask = `${card?.askCreatedAt} ${news.day ?? ''}`;
+      if (card && (id === openCardId || id === inStrip)) told.current.set(id, ask);
+      if (card && told.current.get(id) !== ask && (!news.day || (news.due ??= dueOf(card)) === dueOf(card))) {
+        news.ask = ask;
         cards.push(card);
         // What it asks now can be on its way to the page.
       } else if (news.ask || Date.now() - news.at > COMES_WITHIN_MS) fresh.current.delete(id);
     }
-    const words = snapshot && cards.length > 0 && !covered ? newCardWords(cards, groupNamer(snapshot)) : null;
+    const words = snapshot && cards.length > 0 && !covered ? newCardWords(cards, groupNamer(snapshot), ({ id }) => Boolean(fresh.current.get(id)?.day)) : null;
     const next = words ? JSON.stringify([words, cards[0].id]) : '';
     if (next !== said.current) {
       said.current = next;
@@ -121,8 +140,8 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
   const latest = useRef(update);
   latest.current = update;
 
-  usePageAlerts({ openCardId, covered }, (cardIds) => {
-    for (const id of cardIds) fresh.current.set(id, { at: Date.now() });
+  usePageAlerts({ openCardId, covered }, (cardIds, days) => {
+    for (const id of cardIds) fresh.current.set(id, { at: Date.now(), day: days[id] });
     latest.current();
   }, () => {
     if (missed.current === 'no') missed.current = 'untold';

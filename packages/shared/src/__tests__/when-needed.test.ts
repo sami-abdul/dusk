@@ -8,6 +8,7 @@ import {
   groupOpenCards,
   isNeededTodayOrOverdue,
   msUntilNextMidnight,
+  neededWords,
   sortOpenCards,
   whenCardNeeded,
   whenHeadingOf,
@@ -376,5 +377,17 @@ describe('when-needed schedule rules', () => {
     expect(whenWordsInSentence(tuesdayTimed, now, 'Europe/Istanbul')).toBe('Tue 29 Dec, 08:00');
     expect(whenWordsInSentence(tuesdayDay, now, 'Europe/Istanbul')).toBe('Tue 29 Dec');
     expect(whenWordsInSentence(undated, now, 'Europe/Istanbul')).toBe('');
+  });
+
+  it('says in an alert when a card is needed, and since when for one from before', () => {
+    const now = Date.parse('2026-12-29T09:00:00.000Z');
+    const words = (...days: (Needed | null)[]) => neededWords(card({ items: days.map((day) => item({ needed: day })) }), now, 'Europe/Istanbul');
+    expect(words(needed({ day: '2026-12-29' }))).toBe('Needed today');
+    // The clock of Istanbul is three hours ahead, so for 22:00 UTC of the day before the day is today there.
+    expect(words(needed({ day: '2026-12-29', at: '2026-12-28T22:00:00.000Z' }))).toBe('Needed today, 01:00');
+    expect(words(needed({ day: '2026-12-31' }), needed({ day: '2026-12-29', at: '2026-12-29T17:00:00.000Z', is: 'from' }))).toBe('Needed today, 20:00');
+    expect(words(needed({ day: '2026-12-28' }))).toBe('Needed since Mon 28 Dec');
+    expect(words(needed({ day: '2026-12-28', at: '2026-12-28T11:00:00.000Z', is: 'from' }))).toBe('Needed since Mon 28 Dec, 14:00');
+    expect(words(null)).toBe('');
   });
 });

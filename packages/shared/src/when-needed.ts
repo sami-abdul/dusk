@@ -743,3 +743,12 @@ export function formatNextNeededLine(
   const pieces = [dayText, ...(clock ? [clock] : []), ...(cleanTitle ? [cleanTitle] : [])];
   return `Nothing needs you today. Next: ${pieces.join(', ')}.`;
 }
+
+/** When a card is needed, as an alert says it: `"Needed today, 14:00"`, `"Needed today"`, or `"Needed since Mon 28 Dec"` for one from before. */
+export function neededWords(card: ScheduleCard, nowMs = Date.now(), timeZone?: string): string {
+  const { item } = whenCardNeeded(card, nowMs, timeZone);
+  if (!item) return '';
+  const at = item.atMs === null ? null : new Date(item.atMs).toISOString();
+  const words = whenWordsInSentence({ day: item.day.iso, at, is: item.is }, nowMs, timeZone);
+  return `Needed ${item.day.ordinal < calendarDayOf(nowMs, timeZone).ordinal ? 'since ' : ''}${words}`;
+}

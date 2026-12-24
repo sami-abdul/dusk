@@ -235,7 +235,7 @@ describe('which cards alert', () => {
     const cards = [urgent, from('studio', 'ask-2'), from('studio-2', 'ask-3'), from('studio-2', 'ask-4')];
     const alone = from('studio', 'ask-5');
     push.bringTogether(cards);
-    expect(push.sortOut([...cards, alone])).toEqual({ alone: [alone], together: [cards.slice(0, 2), cards.slice(2)] });
+    expect(push.sortOut([...cards, alone])).toEqual({ alone: [alone], together: [cards.slice(0, 2), cards.slice(2)], ofTheDay: [] });
     await push.notifyTogether(cards.slice(0, 2));
     expect(browsers()).toEqual([LAPTOP, tablet]);
     // What was there before it signed up is no news to it.
@@ -261,7 +261,7 @@ describe('which cards alert', () => {
     const { alone, together } = push.sortOut(cards);
     expect([ids(alone), together.map(ids)]).toEqual([['ask-4'], [['ask-1', 'ask-2', 'ask-3', 'ask-5']]]);
     // One that is left alerts with its own words.
-    expect(push.sortOut(cards.slice(0, 1))).toEqual({ alone: cards.slice(0, 1), together: [] });
+    expect(push.sortOut(cards.slice(0, 1))).toEqual({ alone: cards.slice(0, 1), together: [], ofTheDay: [] });
     await push.notifyTogether(cards.slice(0, 2));
     expect(ids(push.untold('studio'))).toEqual(['ask-3', 'ask-5']);
   });
