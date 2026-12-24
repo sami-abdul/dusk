@@ -867,10 +867,12 @@ export class EnvironmentAggregator {
         const source = { ...info, threadLink, nativeThreadId: row.id };
         const requests = [...state.requests.values()].map((r) => ({ ...r, ...source }));
         const open = byThread.get(threadId) ?? [];
-        const activeRun = row.activeRunId && active.has(row.status) ? {
-          ...source, runId: row.activeRunId, status: row.status === 'running' || row.status === 'waiting'
+        // While a message waits, the row tells of the turn it will start, and names the one that runs.
+        const waits = row.status === 'queued';
+        const activeRun = row.activeRunId && (waits || active.has(row.status)) ? {
+          ...source, runId: row.activeRunId, status: waits || row.status === 'running' || row.status === 'waiting'
             ? 'running' as const : 'starting' as const,
-          startedAt: row.latestRunStartedAt ?? row.updatedAt, provider: row.providerInstanceId,
+          startedAt: (waits ? state.runStarts.get(row.activeRunId) : row.latestRunStartedAt) ?? row.updatedAt, provider: row.providerInstanceId,
         } : null;
         if (activeRun) activeRunsByThread[threadId] = activeRun;
         workstreams.push({

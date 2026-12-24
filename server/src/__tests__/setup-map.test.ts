@@ -118,7 +118,10 @@ describe('T3\'s answer to pairClient', () => {
     for (const reason of ['unknown_link', 'expired', 'disabled']) {
       expect(() => readPairClient(refused(reason), 'a')).toThrow(expect.objectContaining({ refusal: reason, message: 'T3 could not pair that machine.' }));
     }
-    for (const odd of [refused('something_new'), { failure: 'text' }, { failure: undefined }, { value: 42 }, { value: { type: 'credential' } }]) {
+    // T3 before 0.1.12 lists the machines it links to and does not know this question.
+    expect(() => readPairClient({ failure: [{ _tag: 'Die', defect: 'Unknown request tag: peerLinks.pairClient' }] }, 'a'))
+      .toThrow(expect.objectContaining({ refusal: 'old_here' }));
+    for (const odd of [refused('something_new'), { failure: [{ _tag: 'Die', defect: 'Out of memory' }] }, { failure: 'text' }, { failure: undefined }, { value: 42 }, { value: { type: 'credential' } }]) {
       expect(() => readPairClient(odd, 'a')).toThrow(expect.objectContaining({ refusal: 'failed' }));
     }
   });
