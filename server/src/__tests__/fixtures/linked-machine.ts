@@ -110,6 +110,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     leavesOut: false, failEntries: 0,
     /** A thread's own list of its runs, when it says more than the thread's row. */
     runs: new Map<string, Run[]>(),
+    /** The folder of a thread as it was after each run, with the files that the run changed. */
+    checkpoints: new Map<string, { runId: string; status: string; files: object[] }[]>(),
     /** How many commands an agent ran after a message, by the message's ID. */
     work: new Map<string, number>(),
     /** How many entries of a thread, commands and all, T3 has in its newest part and looks through for one before. */
@@ -232,7 +234,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       thread: { ...rows.get(threadId), latestUserMessageAt: undefined, latestUserAuthoredMessageAt: undefined },
       messages: (messages.get(threadId) ?? []).filter((m) => live.has(String(m.runId)) || !older.includes('turn-item:message:' + m.id))
         .sort((a, b) => (whole ? 0 : place(a) - place(b) || Date.parse(a.createdAt) - Date.parse(b.createdAt))),
-      runtimeRequests: requests.get(threadId) ?? [], runs: runs(threadId),
+      runtimeRequests: requests.get(threadId) ?? [], runs: runs(threadId), checkpoints: state.checkpoints.get(threadId) ?? [],
     };
   };
   /** A question is over. T3 says so of the request, then in the entry with the words, and then on its list. */
