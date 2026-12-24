@@ -4,6 +4,7 @@ import { ChevronRight, CircleDashed, NotebookPen } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold } from '@/hooks/useHold';
+import { isNewGroup } from '@/lib/workstreams-changes';
 import type { WorkHit, WorkSection } from '@/lib/workstreams-list';
 import { looseLine } from '@/lib/workstreams-words';
 import { NameField } from './NameField';
@@ -27,7 +28,7 @@ function FoldLine({ index, register, icon: Icon = ChevronRight, onPress, childre
 }
 
 /** The name of a group. A press shows what the group is about, and the menu changes it. */
-function GroupLine({ index, register, id, name, count, chosen, held, naming, onOpen, onMenu, onNamed }: LineActs & {
+function GroupLine({ index, register, id, name, count, chosen, held, naming, onOpen, onMenu, onNamed, typedName }: LineActs & {
   index: number; register: Register; id: string; name: string; count: number; chosen: boolean; held: boolean; naming: boolean; onOpen: (groupId: string) => void;
 }) {
   const one: Chosen = { kind: 'group', id };
@@ -46,7 +47,7 @@ function GroupLine({ index, register, id, name, count, chosen, held, naming, onO
     >
       <h2 className="flex min-w-0">
         {naming
-          ? <NameField value={name} label={`New name for ${name}`} max={WORK_NAME_MAX} className="work-name-field" onDone={(next, byKey) => onNamed(one, next, byKey)} />
+          ? <NameField value={name} label={`New name for ${name}`} max={WORK_NAME_MAX} className="work-name-field" typed={typedName} onDone={(next, byKey) => onNamed(one, next, byKey)} />
           : <button type="button" className="work-group-name" title={name}>{name}</button>}
       </h2>
       {count > 0 && <span className="work-group-count">{count}</span>}
@@ -86,7 +87,7 @@ export interface WorkListProps extends LineActs {
 
 /** The groups with their workstreams. The quiet ones of a group stand behind one line. */
 export function WorkList({
-  sections, groupName, chosen, held, naming, drags, open, phone, unfolded, moving, nowMs, hoverRef, onOpen, onOpenGroup, onNear, onUnfold, onMenu, onNamed, children,
+  sections, groupName, chosen, held, naming, drags, open, phone, unfolded, moving, nowMs, hoverRef, onOpen, onOpenGroup, onNear, onUnfold, onMenu, onNamed, typedName, children,
 }: WorkListProps) {
   const hover = useFluidHover(hoverRef, { axis: 'y' });
   /** The line of a group that was pressed. Its name and what belongs to no workstream open the same panel, and one of them is marked. */
@@ -114,6 +115,7 @@ export function WorkList({
       onNear={onNear}
       onMenu={onMenu}
       onNamed={onNamed}
+      typedName={typedName}
     >
       {open === hit.row.id ? children : undefined}
     </WorkRow>
@@ -125,13 +127,14 @@ export function WorkList({
         const shown = unfolded.has(id);
         return (
           <section key={id} data-work-group={id} aria-label={name} className="pt-3.5 max-md:pt-3">
-            {pinned ? (
+            {/* A new group has no ID until the server answers, so nothing can be done with it yet */}
+            {pinned || isNewGroup(id) ? (
               <div className="work-group">
                 <h2 className="work-group-name">{name}</h2>
                 <span className="work-group-count">{count}</span>
               </div>
             ) : (
-              <GroupLine index={index++} register={hover.registerItem} id={id} name={name} count={count} chosen={is(chosen, 'group', id) && (pressed === 'name' || !loose)} held={is(held, 'group', id)} naming={is(naming, 'group', id)} onOpen={openGroup('name')} onMenu={onMenu} onNamed={onNamed} />
+              <GroupLine index={index++} register={hover.registerItem} id={id} name={name} count={count} chosen={is(chosen, 'group', id) && (pressed === 'name' || !loose)} held={is(held, 'group', id)} naming={is(naming, 'group', id)} onOpen={openGroup('name')} onMenu={onMenu} onNamed={onNamed} typedName={typedName} />
             )}
             {found && (
               <FoldLine index={index++} register={hover.registerItem} icon={NotebookPen as typeof ChevronRight} data-work-group-found={id} onPress={() => openGroup('name')(id)}>

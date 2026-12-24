@@ -35,6 +35,7 @@ const snapshotOf = (list: InboxCard[]) => ({
 const PAIR = { metadata: { environment: { signIn: true } } } as Partial<InboxCard>;
 const ALERT = { source: 'health', kind: 'auth_grant', metadata: { checkId: 'sub-auth:Gemini' } } as Partial<InboxCard>;
 const PICK = { source: 'health', kind: 'connector_alert', metadata: { checkId: 'pick-tidying-plan' } } as Partial<InboxCard>;
+const OFFER = { source: 'health', kind: 'connector_alert', metadata: { checkId: 'connect-machine' } } as Partial<InboxCard>;
 
 let root: Root | undefined;
 let view: ReactNode;
@@ -302,11 +303,11 @@ describe('ticked cards', () => {
     const failed = vi.spyOn(toast, 'error').mockReturnValue('failed');
     await mount(cards(['a'], ['b']));
     await act(async () => queue().onToggleSelectMode());
-    await act(async () => queue().onToggleSelected('a'));
+    for (const id of ['a', 'b']) await act(async () => queue().onToggleSelected(id));
     await act(async () => queue().onBatch('done'));
     await back();
     await act(async () => refuse(new Error('Nobody answered')));
-    expect([queue().selectMode, queue().selectedCount]).toEqual([true, 1]);
+    expect([queue().selectMode, queue().selectedCount]).toEqual([true, 2]);
     await back();
     expect([queue().selectMode, queue().selectedCount]).toEqual([false, 0]);
     save.mockRestore();
@@ -331,8 +332,23 @@ describe('an alert that closes by itself', () => {
     // The card of a machine is not kept once the machine is connected again.
     await receive(gone('alert').filter((card) => card.id !== 'pair'));
     expect(closed()).toEqual([
-      ['Card closed, its cause is gone', 'Sign in to Gemini again'],
-      ['Card closed, its cause is gone', 'Connect Studio again'],
+      ['Card closed, its cause is gone', '“Sign in to Gemini again”'],
+      ['Card closed, its cause is gone', '“Connect Studio again”'],
+    ]);
+  });
+
+  it('says of a machine that it is connected, and what comes now', async () => {
+    const machines = cards(['studio', { ...OFFER, sender: 'Studio' }], ['attic', { ...OFFER, title: 'Attic can be connected' }]);
+    const now = (notes: Record<string, string>) => machines.map((card) =>
+      (notes[card.id] ? { ...card, status: 'done' as const, resolutionNote: notes[card.id] } : card));
+    await mount(machines);
+    await press('studio');
+    await receive(now({ studio: 'machine_connected' }));
+    expect(openAlert()).toBe('attic');
+    await receive(now({ studio: 'machine_connected', attic: 'no_longer_linked' }));
+    expect(closed()).toEqual([
+      ['Studio is connected', 'Its threads come into this inbox now.'],
+      ['Card closed, its cause is gone', '“Attic can be connected”'],
     ]);
   });
 

@@ -1,5 +1,5 @@
 import { BRAND, WORK_NAME_MAX } from '@dusk/shared';
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ChevronRight, Ellipsis, Pin } from 'lucide-react';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold, type Point } from '@/hooks/useHold';
@@ -22,6 +22,8 @@ export interface LineActs {
   onMenu: (one: Chosen, at: HTMLElement | Point) => void;
   /** Gets the name that was typed in the line, or null. */
   onNamed: (one: Chosen, name: string | null, byKey: boolean) => void;
+  /** What stands in the field of a name so far. */
+  typedName?: RefObject<string | null>;
 }
 
 export interface WorkRowProps extends LineActs {
@@ -69,7 +71,7 @@ export function DotsButton({ name, held, onPress }: { name: string; held: boolea
 
 /** One workstream: how it stands, where it stands, what comes next and who it waits on. */
 export const WorkRow = memo(function WorkRow({
-  hit: { row, found }, index, chosen, open: unfolded, groupName, held, naming, drags, nowMs, registerItem, onOpen, onNear, onMenu, onNamed, children,
+  hit: { row, found }, index, chosen, open: unfolded, groupName, held, naming, drags, nowMs, registerItem, onOpen, onNear, onMenu, onNamed, typedName, children,
 }: WorkRowProps) {
   const open = unfolded === true;
   const one: Chosen = { kind: 'work', id: row.id };
@@ -116,7 +118,7 @@ export const WorkRow = memo(function WorkRow({
         <div className="work-who">
           <div className="flex min-w-0 items-center gap-[5px]">
             {naming ? (
-              <NameField value={row.name} label={`New name for ${row.name}`} max={WORK_NAME_MAX} placeholder={FOUND_NAME} className="work-name-field" onDone={(name, byKey) => onNamed(one, name, byKey)} />
+              <NameField value={row.name} label={`New name for ${row.name}`} max={WORK_NAME_MAX} placeholder={FOUND_NAME} className="work-name-field" typed={typedName} onDone={(name, byKey) => onNamed(one, name, byKey)} />
             ) : (
               <button type="button" className="work-name" aria-expanded={unfolded ?? undefined} title={row.name} onFocus={() => onNear(row.id)}>{row.name}</button>
             )}

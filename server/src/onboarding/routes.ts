@@ -1,10 +1,10 @@
-import os from 'node:os';
 import { BRAND } from '@dusk/shared/brand';
 import { onboardingStateSchema } from '@dusk/shared/schemas';
 import type { FastifyInstance } from 'fastify';
 import { getT3DbChangeSignature } from '../collectors/t3.js';
 import { t3InstallState } from '../adapters/t3-install.js';
 import { hasT3Marker, isExecutableFile } from '../config.js';
+import { computerName } from '../this-computer.js';
 import type { RuntimeConfig } from '../types.js';
 import type { OnboardingScanner } from './scanner.js';
 import { OnboardingConflictError, type OnboardingRecord, type OnboardingStore } from './store.js';
@@ -93,7 +93,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
     deps.environment ??
     (() => ({
       localT3Detected: detectLocalT3(deps.config),
-      hostLabel: os.hostname().slice(0, 64) || 'This device',
+      hostLabel: computerName() || 'This device',
       t3: t3InstallState(deps.config),
     }));
 

@@ -31,14 +31,18 @@ export function useWorkKeys(keys: WorkKeys): void {
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     ensureShortcutGuardInstalled();
+    const elsewhere = ({ target }: KeyboardEvent) => isTypingTarget(target) || isOverlayTarget(target) || modalDialogOpen();
+    // On the way down, before the app itself takes back a card with the same press
+    const onUndo = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.shiftKey || event.altKey || event.isComposing) return;
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z' || elsewhere(event)) return;
+      // Somebody whose field went away meant their own words
+      if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
+      if (latest.current.undo()) event.preventDefault();
+    };
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.shiftKey || event.isComposing) return;
-      if (isTypingTarget(event.target) || isOverlayTarget(event.target) || modalDialogOpen()) return;
-      const { step, search, escape, change, undo } = latest.current;
-      if (!isPlainKey(event)) {
-        if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'z' && undo()) event.preventDefault();
-        return;
-      }
+      if (event.defaultPrevented || !isPlainKey(event) || event.shiftKey || elsewhere(event)) return;
+      const { step, search, escape, change } = latest.current;
       if (event.key === 'Escape') {
         if (escape()) event.preventDefault();
         return;
@@ -62,7 +66,11 @@ export function useWorkKeys(keys: WorkKeys): void {
       event.preventDefault();
       step(by);
     };
+    window.addEventListener('keydown', onUndo, true);
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onUndo, true);
+      window.removeEventListener('keydown', onKey);
+    };
   }, []);
 }

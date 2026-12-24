@@ -7,6 +7,7 @@ import { typedText, withTypedText } from '@/components/decision/logic';
 import { keptText, type useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { Banner, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import { useCardKeys } from '@/hooks/useCardKeys';
 import { api, ApiError, replyFailure } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { readCardDraft, writeCardDraft } from '@/lib/draft-store';
@@ -65,8 +66,11 @@ export function MachineBadge({ item }: { item: object }) {
 }
 
 /** The reply box under the conversation of a paired machine's thread. */
-export function LinkedReply({ card, decision, threadUrl, onSnapshot }: {
-  card: InboxCard; decision: Pick<ReturnType<typeof useDecisionDraft>, 'draft' | 'replaceDraft' | 'clear'>; threadUrl: string | null;
+export function LinkedReply({ card, keysEnabled, decision, threadUrl, onSnapshot }: {
+  card: InboxCard;
+  /** False while another surface owns the keyboard (batch select, the palette). */
+  keysEnabled: boolean;
+  decision: Pick<ReturnType<typeof useDecisionDraft>, 'draft' | 'replaceDraft' | 'clear'>; threadUrl: string | null;
   onSnapshot(snapshot: DashboardSnapshot): void;
 }) {
   const source = card.metadata.environment as Source;
@@ -96,6 +100,13 @@ export function LinkedReply({ card, decision, threadUrl, onSnapshot }: {
     setReviewed(of);
     box.current?.focus({ preventScroll: true });
   };
+  const write = () => {
+    box.current?.focus();
+    box.current?.setSelectionRange(text.length, text.length);
+  };
+  // R and / belong to the box, so they do nothing where there is none.
+  const shown = !source.request && !(source.readOnly && !text) && state !== 'sent';
+  useCardKeys(keysEnabled && shown, { r: write, '/': write });
   const send = async () => {
     if (!reviewing || state === 'sending') return;
     setReply({ read, state: 'sending' });
@@ -112,7 +123,7 @@ export function LinkedReply({ card, decision, threadUrl, onSnapshot }: {
       setReviewed(null);
       setReply({ read, state: keptOpen ? 'stays open' : 'sent' });
       // The answered card closes and the next one opens, so the page says it where it stays.
-      cardToast.success('Reply sent to ' + source.environmentName, { ...cardToastRef(card), description: card.summary.slice(0, 80) });
+      cardToast.success('Reply sent to ' + source.environmentName, cardToastRef(card));
       onSnapshot(snapshot);
     } catch (e) {
       setReply(null);
@@ -143,6 +154,9 @@ export function LinkedReply({ card, decision, threadUrl, onSnapshot }: {
         <label className="block font-medium">Reply to {source.environmentName}
           <textarea ref={box} className="mt-1.5 block w-full rounded-xl border border-hairline-strong bg-surface p-3 font-normal pointer-coarse:text-[16px]"
             rows={3} value={text} readOnly={reviewing} aria-invalid={over > 0}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') e.currentTarget.blur();
+            }}
             onChange={(e) => {
               replaceDraft(withTypedText(draft, e.target.value));
               setReviewed(null);

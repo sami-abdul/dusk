@@ -1,15 +1,18 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { find, installBrowser, mount, press, wordsOf } from '@/components/comms/__tests__/harness';
-import { group, row } from '@/lib/__tests__/work-builders';
+import { group, place, row } from '@/lib/__tests__/work-builders';
+import { SHARED_PLACE } from '@/lib/workstreams-words';
 import { MenuPages, WorkMenu, type MenuPage, type OpenMenu, type WorkAct } from '../WorkMenu';
 
 const groups = [group('north', 'Northwind', { context: 'The roasters' }), group('lumen', 'Lumen'), group('past', 'Old projects', { hidden: true })];
+const web = place('web', 'northwind/shop-web', { shared: true });
 const rows = [
-  row('shop', 'north', { name: 'Online shop' }), row('security', 'north', { name: 'Security', pinned: true, context: 'Sign-in' }),
+  row('shop', 'north', { name: 'Online shop', places: [web, place('board', 'Shop board', { kind: 'linear', url: null })] }), row('security', 'north', { name: 'Security', pinned: true, context: 'Sign-in' }),
   row('billing', 'lumen', { name: 'Billing' }), row('other', 'lumen', { name: 'Security' }), row('gone', 'past', { name: 'Old shop' }),
 ];
 const onAct = vi.fn<(act: WorkAct) => void>();
 const menuFor = (id: string, page: MenuPage = 'all', kind: OpenMenu['kind'] = 'work'): OpenMenu => ({ kind, id, page, at: { left: 0, top: 0, width: 0, height: 0 }, end: false, from: 'row' });
+const placeMenu = (id: string, at?: string): OpenMenu => ({ ...menuFor(id, at ? 'place' : 'add'), place: at, from: 'panel' });
 const pages = (menu: OpenMenu, without: ('context' | 'pin')[] = []) => () => MenuPages({ menu, groups, rows, without, onAct });
 let view: Awaited<ReturnType<typeof mount<ReturnType<typeof MenuPages>>>>;
 type Pages = Parameters<typeof MenuPages>[0];
@@ -79,7 +82,8 @@ it('opens at once at the page that a key asks for, with no way back to a menu th
 
 it('moves to a group that is there, or to a new one by the name that was typed', async () => {
   view = await mount(pages(menuFor('shop', 'move')));
-  expect(labels()).toEqual(['Northwind', 'Lumen']);
+  // The last one opens its own group, whose line the list has only while something stands in it
+  expect(labels()).toEqual(['Northwind', 'Lumen', 'About Northwind']);
   await type(' Fern  & Field ');
   expect(labels()).toEqual(['New group “Fern & Field”']);
   await enter();
@@ -88,7 +92,9 @@ it('moves to a group that is there, or to a new one by the name that was typed',
   await enter();
   await type('LUMEN');
   expect(labels()).toEqual(['Lumen']);
-  expect(onAct.mock.calls).toEqual([[{ do: 'newGroup', name: 'Fern & Field' }], [{ do: 'move', groupId: 'lumen' }]]);
+  await type('');
+  await pick('About Northwind');
+  expect(onAct.mock.calls).toEqual([[{ do: 'newGroup', name: 'Fern & Field' }], [{ do: 'move', groupId: 'lumen' }], [{ do: 'about' }]]);
 });
 
 it('merges into one that is picked, and Enter does nothing before somebody typed', async () => {
@@ -99,6 +105,40 @@ it('merges into one that is picked, and Enter does nothing before somebody typed
   expect(onAct).not.toHaveBeenCalled();
   await pick('Billing');
   expect(onAct.mock.calls).toEqual([[{ do: 'merge', into: 'billing' }]]);
+});
+
+it('gives a repository to another workstream or one of its own, and says before that who else uses it', async () => {
+  view = await mount(pages(placeMenu('shop', 'web')));
+  const said = () => wordsOf((view.now() as { props: { children: unknown } }).props.children);
+  expect([labels(), said().includes(SHARED_PLACE)]).toEqual([['Move to another workstream', 'Make it a workstream of its own', 'Open in GitHub'], true]);
+  await pick('Make it a workstream of its own');
+  await pick('Move to another workstream');
+  expect(labels()).toEqual(['Move northwind/shop-web to', 'Security, Northwind', 'Billing, Lumen', 'Security, Lumen']);
+  await type('bill');
+  await enter();
+  expect(onAct.mock.calls).toEqual([[{ do: 'alone', place: web }], [{ do: 'place', place: web, into: 'billing' }]]);
+  await pick('Move northwind/shop-web to');
+  expect(labels()[0]).toBe('Move to another workstream');
+
+  // Without a page there is none to open, and nobody else has it
+  await view.again(pages(placeMenu('shop', 'board')));
+  expect([labels(), said().includes(SHARED_PLACE)]).toEqual([['Move to another workstream', 'Make it a workstream of its own'], false]);
+  // It is all that this one has
+  await view.again(pages(placeMenu('billing', 'billing-place')));
+  expect(labels()).toEqual(['Move to another workstream', 'Open in GitHub']);
+  await view.again(pages(placeMenu('shop', 'elsewhere')));
+  expect(said()).toBe('This one is no longer in the list.');
+});
+
+it('adds a repository or project that another workstream has, and names that one beside it', async () => {
+  view = await mount(pages(placeMenu('shop')));
+  expect(labels()).toEqual(['northwind/security, Security', 'northwind/billing, Billing', 'northwind/other, Security']);
+  await enter();
+  await type('lumen bill');
+  await enter();
+  expect(onAct.mock.calls).toEqual([[{ do: 'place', place: rows[2].places[0], into: 'shop' }]]);
+  await type('nothing like it');
+  expect(labels()).toEqual([]);
 });
 
 it('closes once something is picked, also with Enter, and shows the same until it is gone', async () => {

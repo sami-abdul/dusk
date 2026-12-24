@@ -172,11 +172,15 @@ export function firstToShow(sections: readonly WorkSection[]): string | null {
 
 // ---- What a person picks one from ----
 
+/** Zero for one that is called just what was typed. It stands first, because Enter takes the first one. */
+const exactly = (name: string, query: string) => Number(plain(name) !== plain(query.trim()));
+
 /** The groups that a name may mean, and whether one of them is called just that. */
 export function groupsNamed(groups: readonly WorkGroup[], query: string): { found: WorkGroup[]; same: boolean } {
   const words = searchWords(query);
   const visible = groups.filter(({ hidden }) => !hidden);
-  return { found: visible.filter(({ name }) => holds(words, [name])), same: visible.some(({ name }) => plain(name) === plain(query.trim())) };
+  const found = visible.filter(({ name }) => holds(words, [name])).sort((a, b) => exactly(a.name, query) - exactly(b.name, query));
+  return { found, same: visible.some(({ name }) => exactly(name, query) === 0) };
 }
 
 export interface OtherWork {
@@ -201,7 +205,7 @@ export function otherWork(row: FoundWorkstream, rows: readonly FoundWorkstream[]
   const near = (other: FoundWorkstream) => (alike(name, other.name) ? 0 : other.groupId === row.groupId ? 1 : 2);
   return rows
     .filter((other) => other.id !== row.id && names.has(other.groupId) && holds(words, [other.name, names.get(other.groupId)]))
-    .sort((a, b) => near(a) - near(b))
+    .sort((a, b) => exactly(a.name, query) - exactly(b.name, query) || near(a) - near(b))
     .map((other) => ({ row: other, groupName: names.get(other.groupId)! }));
 }
 
@@ -216,6 +220,8 @@ export function otherPlaces(row: FoundWorkstream, rows: readonly FoundWorkstream
   const words = searchWords(query);
   const names = new Map(groups.filter(({ hidden }) => !hidden).map(({ id, name }) => [id, name]));
   const seen = new Set(row.places.map(({ id }) => id));
+  /** Zero for a repository that is called just what was typed, also without its owner. */
+  const called = ({ place: { name } }: OtherPlace) => Math.min(exactly(name, query), exactly(name.split('/').at(-1)!, query));
   return rows
     .filter((other) => other.id !== row.id && names.has(other.groupId))
     .sort((a, b) => Number(a.groupId !== row.groupId) - Number(b.groupId !== row.groupId))
@@ -223,7 +229,8 @@ export function otherPlaces(row: FoundWorkstream, rows: readonly FoundWorkstream
       if (seen.has(place.id) || !holds(words, [place.name, place.part?.text, holder.name, names.get(holder.groupId)])) return [];
       seen.add(place.id);
       return [{ place, holder }];
-    }));
+    }))
+    .sort((a, b) => called(a) - called(b));
 }
 
 // ---- What one workstream holds ----

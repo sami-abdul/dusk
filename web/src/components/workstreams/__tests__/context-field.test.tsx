@@ -105,6 +105,27 @@ it('never writes over what another window saved meanwhile without asking', async
   expect([shown(), typedContext('work', 'shop'), onSave.mock.calls.length]).toEqual(['empty', null, 3]);
 });
 
+it('sends what was typed during a save after it, on top of what the server has by then', async () => {
+  const answers: ((error: unknown) => void)[] = [];
+  onSave.mockImplementation(() => new Promise((done) => { answers.push(done); }));
+  await view.again(field({ value: 'Old' }));
+  await press(button('Edit context'));
+  await type('First');
+  await act(async () => void (textarea()!.onBlur as () => void)());
+  await type('First and more');
+  await act(async () => void (textarea()!.onBlur as () => void)());
+  expect(onSave.mock.calls).toEqual([['First', 'Old']]);
+  await act(async () => answers[0](null));
+  expect(onSave.mock.calls.at(-1)).toEqual(['First and more', 'First']);
+  // Refused, it is still in sight and goes out on top of the first one
+  await act(async () => answers[1](new ApiError('The server does not answer.', 502)));
+  expect([shown(), textarea()?.value, typedContext('work', 'shop')]).toEqual(['writing', 'First and more', { text: 'First and more', was: 'First' }]);
+  onSave.mockResolvedValue(null);
+  await press(button('Save it'));
+  expect(onSave.mock.calls.at(-1)).toEqual(['First and more', 'First']);
+  expect([onSave.mock.calls.length, typedContext('work', 'shop'), onDone.mock.calls.length]).toEqual([3, null, 1]);
+});
+
 it('opens when the menu or a key asks for it, and saves when the window goes out of sight', async () => {
   await view.again(field({ asked: true }));
   expect([shown(), onAsked.mock.calls.length]).toEqual(['writing', 1]);
@@ -122,4 +143,32 @@ it('opens when the menu or a key asks for it, and saves when the window goes out
   await act(async () => page.dispatchEvent(new Event('visibilitychange')));
   expect(onSave.mock.calls).toEqual([['Half a sent', null]]);
   expect(shown()).toBe('writing');
+});
+
+it('waits for its own text when it opens again while that is on its way', async () => {
+  const answers: ((error: unknown) => void)[] = [];
+  onSave.mockImplementation(() => new Promise((done) => { answers.push(done); }));
+  await press(button('Add context'));
+  await type('Mine');
+  await act(async () => void (textarea()!.onBlur as () => void)());
+  await view.unmount();
+  view = await mount(field({ value: 'Mine' }));
+  expect([shown(), find(view.now(), (props) => props.role === 'alert')]).toEqual(['writing', null]);
+  await act(async () => answers[0](null));
+  expect([shown(), typedContext('work', 'shop')]).toEqual(['written', null]);
+
+  // Somebody who types in it by then keeps the field, and saves on top of what the server took
+  await press(button('Edit context'));
+  await type('Mine too');
+  await act(async () => void (textarea()!.onBlur as () => void)());
+  await view.unmount();
+  view = await mount(field({ value: 'Mine too' }));
+  await type('Mine too, and');
+  Object.assign(document, { activeElement: { dataset: { workContextField: textarea()!['data-work-context-field'] } } });
+  await act(async () => answers[1](null));
+  expect([onSave.mock.calls.length, shown()]).toEqual([2, 'writing']);
+  Object.assign(document, { activeElement: {} });
+  await act(async () => void (textarea()!.onBlur as () => void)());
+  expect(onSave.mock.calls.at(-1)).toEqual(['Mine too, and', 'Mine too']);
+  await act(async () => answers[2](null));
 });

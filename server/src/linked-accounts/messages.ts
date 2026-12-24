@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { slackProbeVerdict } from '../connectors/health-monitor.js';
 import { missingWords } from '../connectors/sign-in/words.js';
+import { readableText } from '../long-texts.js';
 import type { CommsItem } from '../types.js';
 import { rec, UNREADABLE } from './ask.js';
 import type { LinkedHttpResponse, LinkedItem, LinkedReader } from './types.js';
@@ -527,7 +528,7 @@ type Mailbox = z.infer<typeof mailbox>;
  * m&s@shop.example. A notice from a sender that is no address waits for no answer.
  */
 const answerable = (boxes: Mailbox[]) =>
-  boxes.map(box => box?.address).find((address): address is string => /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(address ?? ''));
+  boxes.map(box => box?.address).find((address): address is string => /^[^\s<>@]+@[^\s<>@][^\s<>@.]*\.[^\s<>@]+$/.test(address ?? ''));
 /** Where an answer goes. A mail that names a place for it which is no address is odd: its sender may read no mail. */
 function answerTo(sender: string, named: Mailbox[]): string {
   const to = answerable(named);
@@ -649,12 +650,16 @@ function messageItem(id: Provider, generation: number, m: Inbound): LinkedItem |
   const externalId = createHash('sha256').update(JSON.stringify([
     id, m.thread, m.id, m.senderId ?? m.sender, m.recipient, m.from, m.subject, m.text,
   ])).digest('hex');
+  const text = readableText(m.text);
   const comms: CommsItem = {
     id: `linked:${id}:${externalId}`, conversationKey: m.thread, sourceMessageId: m.id, linkedReply: reply,
     workspace: '', channel: id === 'slack' ? 'Slack' : id === 'missive' ? 'Missive' : 'Outlook',
     direction: 'inbound', state: 'needs_reply', contact: m.sender, subject,
-    preview: m.text.slice(0, 260), fullText: m.text,
-    messages: [{ id: m.id, isOperator: false, sender: m.sender, sentAt: m.at, text: m.text, external: id !== 'slack' }],
+    preview: text.slice(0, 260), fullText: text,
+    messages: [{
+      id: m.id, isOperator: false, sender: m.sender, sentAt: m.at, text, external: id !== 'slack',
+      ...(text === m.text ? {} : { truncated: true }),
+    }],
     sourceFile: null, threadId: null, threadLink: null,
     createdAt: m.at, updatedAt: m.at, lastInboundAt: m.at, lastActivityAt: m.at,
   };

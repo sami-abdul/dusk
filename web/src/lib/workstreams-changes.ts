@@ -13,6 +13,8 @@ export type WorkEdit = (answer: WorkstreamsAnswer) => WorkstreamsAnswer;
 
 /** Stands for a new group until the server has given it an ID. */
 export const NEW_GROUP = 'new-group';
+/** A second one that is made before the first has its ID has its name behind that. */
+export const isNewGroup = (id: string) => id === NEW_GROUP || id.startsWith(`${NEW_GROUP}:`);
 
 export const withRow = (id: string, change: Partial<FoundWorkstream>): WorkEdit => (answer) => ({
   ...answer, workstreams: answer.workstreams.map((row) => (row.id === id ? { ...row, ...change } : row)),
@@ -24,8 +26,9 @@ export const withGroup = (id: string, change: Partial<WorkGroup>): WorkEdit => (
 
 export const intoNewGroup = (id: string, name: string): WorkEdit => (answer) => {
   const there = answer.groups.find((group) => !group.hidden && group.name === name)?.id;
-  const group: WorkGroup = { id: NEW_GROUP, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 } };
-  return withRow(id, { groupId: there ?? NEW_GROUP })(there ? answer : { ...answer, groups: [...answer.groups, group] });
+  const own = there ?? (answer.groups.some((group) => group.id === NEW_GROUP) ? `${NEW_GROUP}:${name}` : NEW_GROUP);
+  const group: WorkGroup = { id: own, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 } };
+  return withRow(id, { groupId: own })(there ? answer : { ...answer, groups: [...answer.groups, group] });
 };
 
 const rank = ({ standing }: FoundWorkstream) => WORKSTREAM_STANDINGS.indexOf(standing);
@@ -99,6 +102,8 @@ export interface WorkChange {
   arrived?: (changed: WorkstreamsChanged) => void;
   /** Goes back to where the person was, once it was refused or taken back. */
   undone?: () => void;
+  /** Takes it back once a newer change has ended the server's own way to do that. */
+  instead?: () => Promise<WorkstreamsChanged>;
 }
 
 /** Null when the name is the same. An empty one brings the name back that was found, and a group has no other. */
@@ -135,7 +140,7 @@ export const moveWorkToNewGroup = ({ id, name }: FoundWorkstream, newGroup: stri
 });
 
 /** A group that was made a moment ago has no ID yet, only its name. */
-export const moveWork = (own: FoundWorkstream, to: Pick<WorkGroup, 'id' | 'name'>): WorkChange => (to.id === NEW_GROUP ? moveWorkToNewGroup(own, to.name) : {
+export const moveWork = (own: FoundWorkstream, to: Pick<WorkGroup, 'id' | 'name'>): WorkChange => (isNewGroup(to.id) ? moveWorkToNewGroup(own, to.name) : {
   send: () => changeWorkstream(own.id, { groupId: to.id }),
   edit: withRow(own.id, { groupId: to.id }),
   said: { title: `“${own.name}” moved to ${to.name}` },
@@ -156,11 +161,21 @@ export const movePlaceInto = (place: WorkPlace, into: Pick<FoundWorkstream, 'id'
 export const nameOfPlace = ({ name, part }: WorkPlace): string =>
   capital((part?.text ?? name.split('/').at(-1)!).replace(/[-_.\s]+/g, ' ').trim() || name).slice(0, WORK_NAME_MAX);
 
-/** The ID of the new one comes with the server's answer, so nothing shows before it. */
-export const placeAlone = (place: WorkPlace, { id, name }: Pick<WorkGroup, 'id' | 'name'>, onMade: (id: string) => void): WorkChange => {
-  const newName = nameOfPlace(place);
+/** No two in a group have the same name, so that one gets a number. */
+function freeName(name: string, others: readonly Pick<FoundWorkstream, 'name'>[]): string {
+  const taken = new Set(others.map((one) => one.name.trim().toLowerCase()));
+  let free = name;
+  for (let count = 2; taken.has(free.toLowerCase()); count++) free = `${name.slice(0, WORK_NAME_MAX - `${count}`.length - 1)} ${count}`;
+  return free;
+}
+
+/** `others` are those of the group that it goes to. The ID of the new one comes with the server's answer, so nothing shows before it. */
+export const placeAlone = (
+  place: WorkPlace, { id, name }: Pick<WorkGroup, 'id' | 'name'>, others: readonly Pick<FoundWorkstream, 'name'>[], onMade: (id: string) => void,
+): WorkChange => {
+  const newName = freeName(nameOfPlace(place), others);
   return {
-    send: () => movePlace(place.id, id === NEW_GROUP ? { newName, newGroup: name } : { newName, groupId: id }),
+    send: () => movePlace(place.id, isNewGroup(id) ? { newName, newGroup: name } : { newName, groupId: id }),
     said: { title: `“${newName}” is a workstream of its own now` },
     refused: `${placeName(place)} could not become a workstream of its own`,
     arrived: ({ made }) => {
@@ -176,6 +191,7 @@ export const mergeWork = ({ id, name }: FoundWorkstream, into: FoundWorkstream):
   edit: merged(id, into.id),
   said: partOf(name, into.name),
   refused: `“${name}” could not be merged`,
+  instead: () => restoreWorkstream(id),
 });
 
 /** `into` is the one that a duplicate belongs to. */
@@ -184,6 +200,7 @@ export const dismissWork = ({ id, name }: FoundWorkstream, how: WorkstreamDismis
   edit: dismissed(id, how, at),
   said: into ? partOf(name, into.name) : { title: `“${name}” is ${how.why === 'wrong' ? 'taken apart' : 'dismissed'}`, description: GOES_ON },
   refused: `“${name}” could not be dismissed`,
+  instead: () => restoreWorkstream(id),
 });
 
 /** `hiddenIn` is the name of its group, when the page does not show that one. */

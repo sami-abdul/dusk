@@ -30,7 +30,7 @@ const some = answer(groups, [
   row('talk', 'harbor', { name: 'Talk in Lisbon', places: [], status: null, counts: { threads: 4, tasks: 0, pullRequests: 0 }, movedAt: ago(3) }),
 ]);
 
-beforeEach(forgetWorkPageForTest);
+beforeEach(() => forgetWorkPageForTest());
 
 describe('the list', () => {
   it('says how a workstream stands, what comes next, and both people it waits on in full', () => {
@@ -81,6 +81,14 @@ describe('the list', () => {
     const gone = [row('past', 'old')];
     expect(text(page(answer([groups[2]], gone)))).toContain('|Every group is hidden|');
     expect(text(page(answer([groups[1], groups[2]], gone)))).toContain('|All of your work is hidden|');
+  });
+
+  it('has the way back at the foot in every tab once all of it is hidden', () => {
+    forgetWorkPageForTest('moving');
+    const html = page(answer([groups[1], groups[2]], [row('past', 'old')]));
+    expect(text(html)).toContain('|Show a group again below, and its work comes up here.|');
+    expect(html).toContain('data-work-away="hidden"');
+    expect(page(some)).not.toContain('data-work-foot');
   });
 });
 
@@ -198,6 +206,7 @@ describe('the panel', () => {
   it('shows no place where there is none, and says the last move once', () => {
     const html = text(panelOf({ row: some.workstreams[4] }));
     expect(html).not.toContain('Where it lives');
+    expect(html).not.toContain('Add a repository');
     expect(html.match(/Last moved/g)).toHaveLength(1);
   });
 
@@ -208,6 +217,14 @@ describe('the panel', () => {
     expect(html.indexOf('northwind/shop-web')).toBeLessThan(html.indexOf('Project 0'));
     expect(text(html)).toContain('|Show all 16|');
     expect(text(html)).toContain('|Project 0|Tasks that start with “Shop:”|');
+  });
+
+  it('has a menu for each place, and one to add another also where there is none', () => {
+    const html = panelOf({ row: shop, onPlaceMenu: nothing, heldPlace: 'shop-place', drags: true });
+    expect(html).toMatch(/data-work-place-line="shop-place" data-work-held="" draggable="true"/);
+    expect(html).toContain('aria-label="Change northwind/shop"');
+    expect(text(html)).toContain('|Add a repository or project|');
+    expect(text(panelOf({ row: some.workstreams[4], onPlaceMenu: nothing }))).toContain('|Add a repository or project|');
   });
 
   it('opens no link that is not one to a web page', () => {

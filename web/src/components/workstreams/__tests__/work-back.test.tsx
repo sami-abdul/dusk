@@ -29,6 +29,10 @@ it('says once that one is in the list again, also after a reload, and again when
   expect(said()).toEqual(['“Online shop” is in your list again']);
   await show({ ...shop, backSince: ago(1) });
   expect(said()).toHaveLength(2);
+  // Away while another one came back, it is still no news
+  await show(row('billing', 'north', { backSince: ago(1) }));
+  await show({ ...shop, backSince: ago(1) });
+  expect(said()).toHaveLength(3);
 });
 
 it('puts several into one note, and leaves out what is old news', async () => {
@@ -37,4 +41,12 @@ it('puts several into one note, and leaves out what is old news', async () => {
   vi.clearAllMocks();
   await show(row('old', 'north', { backSince: ago(24 * 9) }));
   expect(said()).toEqual([]);
+});
+
+it('says it once in a browser that blocks its storage, however often the list comes in', async () => {
+  const blocked = () => { throw new Error('blocked'); };
+  vi.stubGlobal('localStorage', { getItem: blocked, setItem: blocked });
+  await show(shop);
+  await view.again(() => useWorkBack([{ ...shop }], NOW));
+  expect(said()).toEqual(['“Online shop” is in your list again']);
 });

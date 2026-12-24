@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  contentsOf, countWork, firstToShow, groupsNamed, listWork, otherWork, partWith, pickedGroup, pillsInOrder, placesInOrder, rowsInOrder, shownWork,
+  contentsOf, countWork, firstToShow, groupsNamed, listWork, otherPlaces, otherWork, partWith, pickedGroup, pillsInOrder, placesInOrder, rowsInOrder, shownWork,
   type ListedWork, type WorkSection,
 } from '@/lib/workstreams-list';
 import { group, pill, place, pull, row, task, waitsOn } from './work-builders';
@@ -128,6 +128,25 @@ describe('what a person picks one from', () => {
     ];
     expect(otherWork(all[1], all, groups).map(({ row: { id }, groupName }) => [id, groupName])).toEqual([['like', 'Harbor Studio'], ['near', 'Northwind'], ['texts', 'Harbor Studio']]);
     expect(otherWork(all[1], all, groups, 'harbor te').map(({ row: { id } }) => id)).toEqual(['texts']);
+    // Enter takes the first one, so the one that is called just that stands before a longer name
+    const billing = [row('own', 'north', { name: 'Bill reader' }), row('long', 'north', { name: 'Billing app' }), row('exact', 'harbor', { name: 'Billing' })];
+    expect(otherWork(billing[0], billing, groups, 'billing').map(({ row: { id } }) => id)).toEqual(['exact', 'long']);
+    expect(groupsNamed([group('labs', 'Lumen Labs'), group('lumen', 'Lumen')], 'lumen').found.map(({ id }) => id)).toEqual(['lumen', 'labs']);
+  });
+
+  it('shows a repository or project of others once, those of the same group first, and none that is there already or hidden', () => {
+    const shared = place('api', 'northwind/api', { shared: true });
+    const all = [
+      row('texts', 'harbor', { name: 'Texts', places: [place('board', 'Texts', { kind: 'plane' }), place('web', 'harbor/web')] }),
+      row('own', 'north', { places: [place('shop', 'northwind/shop')] }),
+      row('near', 'north', { name: 'Billing', places: [shared, place('shop', 'northwind/shop'), place('app', 'northwind/web-app')] }),
+      row('next', 'north', { places: [shared] }), row('past', 'old'),
+    ];
+    const found = (query?: string) => otherPlaces(all[1], all, groups, query).map(({ place: { id }, holder }) => `${id} of ${holder.id}`);
+    expect(found()).toEqual(['api of near', 'app of near', 'web of texts', 'board of texts']);
+    expect(found('harbor texts')).toEqual(['web of texts', 'board of texts']);
+    // Enter takes the first one, so the one that is called just that stands before a longer name
+    expect(found('web')).toEqual(['web of texts', 'app of near']);
   });
 });
 
