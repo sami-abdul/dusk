@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { find, installBrowser, mount, press, withData, wordsOf } from '@/components/comms/__tests__/harness';
-import { answer, group, row } from '@/lib/__tests__/work-builders';
+import { NOW, answer, group, need, row } from '@/lib/__tests__/work-builders';
 import { NEW_GROUP } from '@/lib/workstreams-changes';
 import { listWork, shownWork } from '@/lib/workstreams-list';
 import { WorkList } from '../WorkList';
 
 const nothing = () => {};
-const onOpenGroup = vi.fn();
+const [onOpenGroup, onNeed] = [vi.fn(), vi.fn()];
 const sections = listWork(shownWork(answer([group('north', 'Northwind', { loose: { tasks: 2, pullRequests: 0 } })], [row('shop', 'north')])), { tab: 'all', query: '', nowMs: 0 });
 const list = (chosen: string | null, of = sections, unsent: Parameters<typeof WorkList>[0]['unsent'] = undefined) => () => WorkList({
-  sections: of, groupName: () => '', chosen: chosen === null ? null : { kind: 'group', id: chosen }, held: null, naming: null, open: null, pulls: false, phone: false,
-  drags: true, unfolded: new Set(), moving: false, nowMs: 0, hoverRef: { current: null }, onOpen: nothing, onFold: nothing, onPulls: nothing, onNeed: nothing, onOpenGroup, onNear: nothing, onUnfold: nothing,
+  sections: of, groupName: (id) => id, chosen: chosen === null ? null : { kind: 'group', id: chosen }, held: null, naming: null, open: null, pulls: false, phone: false,
+  drags: true, unfolded: new Set(), moving: false, nowMs: 0, hoverRef: { current: null }, onOpen: nothing, onFold: nothing, onPulls: nothing, onNeed, onOpenGroup, onNear: nothing, onUnfold: nothing,
   onMenu: nothing, onNamed: nothing, children: null, unsent,
 });
 let view: Awaited<ReturnType<typeof mount<ReturnType<typeof WorkList>>>>;
@@ -18,6 +18,7 @@ let view: Awaited<ReturnType<typeof mount<ReturnType<typeof WorkList>>>>;
 beforeEach(async () => {
   installBrowser();
   onOpenGroup.mockReset();
+  onNeed.mockReset();
   view = await mount(list(null));
 });
 afterEach(async () => {
@@ -38,6 +39,22 @@ it('marks the one line of a group that was pressed, because both open the same p
   expect(marked()).toEqual([true, false]);
   await view.again(list(null));
   expect(marked()).toEqual([false, false]);
+});
+
+it('says beside what belongs to no workstream when that needs the person, and puts it under its day with the rows', async () => {
+  const [north, day] = [group('north', 'Northwind', { loose: { tasks: 2, pullRequests: 0 }, nextNeeded: need('Renew the certificate', { day: '2026-12-29' }) }), { day: '2026-12-29' }];
+  const shown = shownWork(answer([north], [row('shop', 'north', { nextNeeded: need('Pick a date', day) })]));
+  const beside = () => find(view.now(), (props) => props.need === north.nextNeeded)!;
+  const nameBeside = () => find(view.now(), (props) => props.hit !== undefined)!.groupName;
+  await view.again(list('north', listWork(shown, { tab: 'all', query: '', nowMs: NOW })));
+  await press(beside(), 'onNeed');
+  expect([onNeed.mock.calls, nameBeside()]).toEqual([[[{ kind: 'group', id: 'north' }]], null]);
+  await view.again(list('north', listWork(shown, { tab: 'needs_you', query: '', nowMs: NOW })));
+  const line = withData(view.now(), 'data-work-group-need')!;
+  await press(line, 'onPress');
+  expect([onNeed.mock.calls.length, line['data-work-chosen'], wordsOf(line.children)]).toEqual([2, '', 'Northwind\u2002Renew the certificate']);
+  // There the heading is the day, so a row says which group it is of
+  expect([wordsOf(view.now()).includes('Tue 29 Dec'), nameBeside()]).toEqual([true, 'north']);
 });
 
 it('lets nobody change a new group before the server has given it an ID', async () => {
