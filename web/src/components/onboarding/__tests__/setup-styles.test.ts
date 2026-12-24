@@ -21,3 +21,16 @@ it('keeps text for screen readers inside the part of setup that scrolls', () => 
   expect(scrolls).toEqual(expect.arrayContaining(['.onb-editorial', '.onb-scenic-content', '.onb-float-body', '.onb-stage-wrap']));
   expect(scrolls.filter((part) => !placed.includes(part))).toEqual([]);
 });
+
+it('leaves room for the ring around what has the focus at the edge of a part that scrolls', () => {
+  // `.onb-overlay :focus-visible` draws it 2px wide and 2px off, and what scrolls cuts off all that stands out of it.
+  const ring = 4;
+  const left = (value: string) => { const sides = value.trim().split(/\s+/); return parseInt(sides[3] ?? sides[1] ?? sides[0], 10); };
+  for (const part of ['.onb-editorial', '.onb-float-body']) {
+    const sets = [...always.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, selector]) => selector.trim() === part)![2];
+    const room = left(sets.match(/(?:^|[;\s])padding:\s*([^;]+)/)![1]);
+    expect(room, part).toBeGreaterThanOrEqual(ring);
+    // The part grows by that much, so what it holds stays where it was.
+    expect(left(sets.match(/(?:^|[;\s])margin(?:-left)?:\s*([^;]+)/)![1]), part).toBe(-room);
+  }
+});

@@ -62,7 +62,6 @@ export function isOnboardingState(value: unknown): value is OnboardingStateDto {
     isRecord(prefs) &&
     isRecord(prefs.quietHours) &&
     isRecord(prefs.alerts) &&
-    Array.isArray(prefs.workspaceOverrides) &&
     isRecord(value.mobile) &&
     isRecord(value.environment)
   );
@@ -135,7 +134,7 @@ export const onboardingApi = {
   },
   async scanPreview(body: ScanPreviewRequest = {}): Promise<ScanPreviewResult> {
     const res = await request<{ preview?: ScanPreviewResult }>('/api/onboarding/scan-preview', post(body));
-    if (!isRecord(res?.preview) || !Array.isArray(res.preview.clusters)) {
+    if (!isRecord(res?.preview) || !Array.isArray(res.preview.machines)) {
       throw new ApiError('Unexpected scan response', 200, false);
     }
     return res.preview;
