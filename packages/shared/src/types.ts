@@ -248,7 +248,8 @@ export interface CommsMessage {
  */
 export type CommsWaitReason =
   | 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
-  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else';
+  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else'
+  | 'dismissed';
 
 export interface CommsItem {
   /** Set only for messages read from a linked account. The server owns the reply destination. */

@@ -5012,6 +5012,15 @@ export async function createApp(opts?: {
       if (!item) return reply.code(404).send({ error: 'Comms item not found' });
 
       const isDraft = item.direction === 'outbound_draft';
+      if (body.action === 'dismiss' || body.action === 'undismiss') {
+        if (item.direction !== 'inbound') {
+          return reply.code(409).send({
+            error: body.action === 'dismiss'
+              ? 'Only incoming conversations can be dismissed.'
+              : 'This conversation cannot be put back.',
+          });
+        }
+      }
       // A draft that a sync or the operator archived can still go out. One the agent knows was sent cannot.
       const refuseClosed = (): boolean => {
         if (isDraft ? item.state !== 'approved' : item.state === 'pending_review') return false;
@@ -5068,6 +5077,40 @@ export async function createApp(opts?: {
       if (inboundChanged(item) || (body.expectedEventId !== undefined &&
           (item.sourceMessageId ?? null) !== body.expectedEventId)) {
         return reply.code(409).send({ error: 'A newer message arrived. Review the conversation first.' });
+      }
+      if (body.action === 'dismiss' || body.action === 'undismiss') {
+        if (body.action === 'dismiss' && item.state !== 'needs_reply') {
+          return reply.code(409).send({ error: 'This conversation is no longer waiting on you.' });
+        }
+        if (body.action === 'undismiss' && (item.state !== 'waiting' || item.waitReason !== 'dismissed')) {
+          return reply.code(409).send({ error: 'This conversation changed and could not be put back.' });
+        }
+        let changed = false;
+        try {
+          changed = body.action === 'dismiss'
+            ? store.resolveCommsEvent(item, 'dismissed')
+            : store.restoreDismissedCommsEvent(item);
+        } catch (err) {
+          return reply.code(500).send({
+            error: 'Failed to save conversation state.',
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+        if (!changed) {
+          return reply.code(409).send({ error: 'This conversation changed. Review the latest version.' });
+        }
+        try {
+          store.recordAudit({
+            action: `comms_${body.action}`,
+            targetType: 'comms',
+            targetId: item.id,
+            summary: `${body.action === 'dismiss' ? 'Dismissed' : 'Back in Waiting on you'}: ${item.contact}`,
+            detail: item.channel,
+          });
+        } catch (err) {
+          console.warn('[comms/confirm] recordAudit warning:', err);
+        }
+        return { ok: true, snapshot: sync.emitSnapshot() };
       }
       // Enforce exclusion policy BEFORE inspecting or touching any uncertain confirmation receipt
       // so an excluded thread or policy lookup failure can never clear duplicate protection.
