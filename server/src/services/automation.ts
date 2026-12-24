@@ -286,6 +286,8 @@ export class AutomationService {
   /** Its plan is the newest pick, whichever profile that was made under. Read `settings` for the plan that counts now. */
   private readonly state: AutomationSettingsState;
   private readonly picks: Picks;
+  /** Goes up with each change of the settings, so whoever keeps what it made of them knows when to look again. */
+  changes = 0;
 
   constructor(
     private readonly store: Store,
@@ -392,6 +394,7 @@ export class AutomationService {
     for (const task of this.state.tasks) {
       if (enabled && Object.hasOwn(enabled, task.id)) task.enabled = enabled[task.id];
     }
+    this.changes += 1;
     this.state.updatedAt = new Date().toISOString();
     if (plan) this.savePicks();
     else this.save();
