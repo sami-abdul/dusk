@@ -109,12 +109,12 @@ describe('who is one person', () => {
     // A title, a name of two parts, and words that belong to a name.
     for (const contact of [
       'Jean-Pierre', 'Dana_Northwind', 'Dana:Northwind', 'Dana: Northwind', '[External] Dana', 'Dr. Khan', 'Dr.Khan', 'Mr Smith', 'Frau Müller',
-      'Señor García', 'Uncle Bob', 'Ahmed bhai', 'Abdul Rahman', 'van Dyke', 'the designer', 'la diseñadora', 'أبو علي', 'my designer',
+      'Señor García', 'Uncle Bob', 'Karim bhai', 'Abdel Karim', 'van Dyke', 'the designer', 'la diseñadora', 'أبو علي', 'my designer',
     ]) expect(commsFullName(contact), contact).toBeNull();
     expect(commsFullName('Dr. Dana Khan')).toBe(commsFullName('Dana Khan'));
     expect(commsFullName('[External] Dana Khan')).toBe(commsFullName('Khan, Dr. Dana', 'Email'));
     expect(commsFullName('Jean-Pierre Dupont')).toBe(commsFullName('Jean Pierre DUPONT'));
-    expect(commsFullName('Abdul Rahman Khan')).toBe('abdul rahman khan');
+    expect(commsFullName('Abdel Karim Reyes')).toBe('abdel karim reyes');
     expect(commsFullName('Maria E Lopez')).toBe('maria lopez');
     for (const contact of ['Maria e Joana', 'MARIA Y JOANA', 'Anna und Max', 'ANNA UND MAX', 'Anna Und Max', 'Anna ET Max']) expect(commsFullName(contact), contact).toBeNull();
     expect(names(

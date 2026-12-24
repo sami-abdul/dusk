@@ -30,7 +30,7 @@ describe('the README the Mac check types', () => {
     expect(install.at(-1)).toBe('sh ~/dusk/scripts/install.sh');
     expect(readme(path.join(root, 'docs', 'access.md')).commandsOf('An address of your own')).toEqual([['sh ~/dusk/scripts/address.sh https://dusk.example.com']]);
     expect(text.commandsOf('Update')).toEqual([['sh ~/dusk/scripts/update.sh'], ['sh ~/dusk/scripts/update.sh --back']]);
-    expect(text.commandsOf(`Start over, move or remove ${BRAND.name}`)).toEqual([
+    expect(text.commandsOf(`Stop, start over, move or remove ${BRAND.name}`)).toEqual([
       ['sh ~/dusk/scripts/start-over.sh'], ['sh ~/dusk/scripts/move.sh ~/dusk-moved'], ['sh ~/dusk/scripts/remove.sh'],
     ]);
     expect(more.commandsOf('More about updates')[0]).toEqual([
