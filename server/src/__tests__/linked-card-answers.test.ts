@@ -369,6 +369,17 @@ describe('The card of a linked machine', () => {
     expect(cardOf(t3, inbox).status).toBe('open');
   });
 
+  it('knows two messages apart that differ only in the token each holds, which is hidden here', async () => {
+    const { t3, inbox } = await studio();
+    t3.state.works = true;
+    const [first, second] = ['a1', 'b2'].map((some) => `Does it work with ${'ghp_' + some.repeat(20)}?`);
+    for (const text of [first, first, second]) {
+      expect(await answer(t3, inbox, text)).toMatchObject({ status: 200, ok: true, keptOpen: true });
+      await seen(inbox);
+    }
+    expect(t3.answers()).toEqual([first, second]);
+  });
+
   it('has one message for it too while the question waits behind a run that goes on, and the agent writes to that', async () => {
     const { t3, inbox } = await studio();
     const ask = (text: string) => answer(t3, inbox, text);

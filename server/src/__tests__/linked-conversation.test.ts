@@ -1,0 +1,644 @@
+import { isWholeOf } from '@dusk/shared/long-text';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { READER_BOUNDS } from '../adapters/t3-history.js';
+import { CONVERSATION_BOUNDS } from '../t3-host/conversation.js';
+import type { InboxCard, ThreadMessageItem, TimelineUpdatedEvent } from '../types.js';
+import {
+  anotherMachine, at, cleanup, cleanUp, database, dusk, later, listed, NEEDS, ownHistory, said, type Listed, type Machine, type Said,
+} from './fixtures/linked-machine.js';
+
+afterEach(cleanUp);
+const usual = { ...CONVERSATION_BOUNDS };
+// Each look reads, unless a test is about how often that may be.
+beforeEach(() => { Object.assign(CONVERSATION_BOUNDS, { everyMs: 0 }); });
+afterEach(() => { Object.assign(CONVERSATION_BOUNDS, usual); });
+
+type Dusk = Awaited<ReturnType<typeof dusk>>;
+type Run = { id: string; status: string; startedAt: string | null; completedAt: string | null; userMessageId: string };
+
+/** The ID T3 gives an agent's message: longer than a person's, with what the page has to encode. */
+const part = (turn: number, k: number) => `message:item:codex%3A${turn}/${k}`;
+/** A thread of so many turns, two minutes each: the person writes, and the agent says so many things. */
+function hold(t3: Machine, id: string, turns: number, parts = 4, row: Partial<Listed> = {}) {
+  const messages: Said[] = [];
+  const runs: Run[] = [];
+  for (let i = 1; i <= turns; i++) {
+    const minute = 2 * (i - 1);
+    const runId = `run:${id}:${i}`;
+    messages.push({ ...said(`u${i}`, 'user', `Turn ${i} please.`, minute), runId });
+    for (let k = 1; k <= parts; k++) messages.push({ ...said(part(i, k), 'assistant', `Turn ${i}, part ${k}.`, minute + k / 10), runId });
+    runs.push({ id: runId, status: 'completed', startedAt: at(minute), completedAt: at(minute + 1), userMessageId: `u${i}` });
+  }
+  t3.state.runs.set(id, runs);
+  t3.hold(listed(id, 'Launch the site', row), messages);
+  return { messages, runs };
+}
+const texts = (messages: { text: string }[]) => messages.map((m) => m.text);
+
+/** One page of a conversation, as the page asks for it. */
+async function read(d: Dusk, name: string, before?: ThreadMessageItem, limit = 16) {
+  const at = before ? `&${new URLSearchParams({ before: before.createdAt, beforeId: before.id })}` : '';
+  const { status, body } = await d.call('GET', `/threads/${encodeURIComponent(name)}/messages?limit=${limit}${at}`);
+  return { status, error: body.error as string | undefined, messages: (body.messages ?? []) as ThreadMessageItem[], activeRun: body.activeRun, more: body.more };
+}
+/** Every page back to the beginning, as "Load earlier messages" reads them: a page that is not full is the last. */
+async function readBack(d: Dusk, name: string) {
+  let page = (await read(d, name)).messages;
+  const pages = [page];
+  while (page.length === 16) pages.unshift(page = (await read(d, name, page[0])).messages);
+  return { pages: pages.map((p) => p.length).reverse(), messages: pages.flat() };
+}
+/** Opens a page, and collects what it hears of conversations that changed. */
+async function openPage(d: Dusk) {
+  const heard: TimelineUpdatedEvent[] = [];
+  d.sync.subscribeTimeline((event) => heard.push(event));
+  const page = new AbortController();
+  cleanup.push(() => page.abort());
+  const { body } = await fetch(await d.app.listen({ port: 0, host: '127.0.0.1' }) + '/api/events', { signal: page.signal });
+  await body!.getReader().read();
+  await later();
+  heard.length = 0;
+  /** Waits until a page that shows this thread asks for its conversation again. */
+  const asksFor = async (name: string) => {
+    await vi.waitFor(() => expect(heard.some(({ threadIds, dbChanged }) =>
+      threadIds.includes(name) || (dbChanged && !threadIds.length))).toBe(true), { timeout: 4000 });
+    heard.length = 0;
+  };
+  return { heard, asksFor };
+}
+
+describe('The conversation of a thread on another machine', () => {
+  it('shows who said what, in order, and the run that works', async () => {
+    const t3 = await anotherMachine();
+    const { messages, runs } = hold(t3, 'launch', 3, 2, { status: 'running', activeRunId: 'run:launch:3', latestRunCompletedAt: null });
+    messages.push(said('blank', 'assistant', '  \n', 4.3));
+    Object.assign(runs[2], { status: 'running', completedAt: null, providerInstanceId: 'claudeAgent' });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+
+    const page = await read(d, '@studio/launch');
+    expect(page).toMatchObject({ status: 200, activeRun: { runId: 'run:launch:3', status: 'running', startedAt: at(4), provider: 'claudeAgent' } });
+    expect(page.messages.map(({ role, createdBy, deliveryState, createdAt, text }) => ({ role, createdBy, deliveryState, createdAt, text }))).toEqual(
+      messages.slice(0, -1).map(({ role, createdBy, createdAt, text }) => ({ role, createdBy, deliveryState: role === 'user' ? 'sent' : undefined, createdAt, text })));
+
+    const working = async () => Object.keys((await d.call('GET', '/snapshot')).body.activeRunsByThread);
+    expect(await working()).toEqual(['@studio/launch']);
+
+    // A run that waits for the person does not work.
+    const asked = { id: 'request-1', kind: 'user_input', status: 'pending', createdAt: at(5) };
+    t3.hold({ ...t3.rows.get('launch')!, status: 'waiting', pendingRuntimeRequest: asked, updatedAt: at(5) }, messages, [asked]);
+    t3.send(t3.updated(t3.rows.get('launch')!));
+    expect((await read(d, '@studio/launch')).activeRun).toBeNull();
+    await vi.waitFor(async () => expect(await working()).toEqual([]));
+  });
+
+  it('shows the first message of a thread while its agent starts, and a clock that goes on', async () => {
+    const t3 = await anotherMachine();
+    const { runs } = hold(t3, 'launch', 1, 0, { status: 'running', activeRunId: 'run:launch:1', latestRunCompletedAt: null });
+    // T3 says when a run began only once its agent works.
+    Object.assign(runs[0], { status: 'starting', startedAt: null, completedAt: null });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+
+    const first = await read(d, '@studio/launch');
+    expect(first).toMatchObject({ activeRun: { runId: 'run:launch:1', status: 'starting' }, messages: [{ text: 'Turn 1 please.', deliveryState: 'sent' }] });
+    await later();
+    expect(await read(d, '@studio/launch')).toEqual(first);
+  });
+
+  it('goes back to the first message with nothing missing, nothing twice and no page that is short too early', async () => {
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'launch', 20);
+    // A long piece of work in the middle: whole parts of T3's history hold no message at all.
+    t3.state.work.set(part(9, 2), 60);
+    Object.assign(t3.state, { window: 12, part: 9 });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+
+    const back = await readBack(d, '@studio/launch');
+    expect(texts(back.messages)).toEqual(texts(messages));
+    expect(back.pages).toEqual([16, 16, 16, 16, 16, 16, 4]);
+    // The page that shows a hundred messages reads them again in pages of forty. T3 is only asked for what is new.
+    const asked = t3.state.talk.length;
+    const newest = await read(d, '@studio/launch', undefined, 40);
+    const older = await read(d, '@studio/launch', newest.messages[0], 40);
+    expect(texts([...older.messages, ...newest.messages])).toEqual(texts(messages.slice(-80)));
+    expect(t3.state.talk.slice(asked)).toEqual(['newest']);
+  });
+
+  it('puts a message that waited where the agent began with it, near and far back', async () => {
+    const t3 = await anotherMachine();
+    const { messages, runs } = hold(t3, 'launch', 8);
+    // Written while the turn before still worked. The first is far back, the last still waits.
+    for (const turn of [2, 7]) messages.find((m) => m.id === `u${turn}`)!.createdAt = at(2 * (turn - 2) + 0.15);
+    messages.push({ ...said('later', 'user', 'And then this.', 14.2), runId: 'run:launch:9' });
+    runs.push({ id: 'run:launch:9', status: 'queued', startedAt: null, completedAt: null, userMessageId: 'later' });
+    Object.assign(t3.state, { window: 12 });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+
+    const { messages: shown } = await readBack(d, '@studio/launch');
+    const turns = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => [`Turn ${from + i} please.`,
+      ...[1, 2, 3, 4].map((k) => `Turn ${from + i}, part ${k}.`)]).flat();
+    // The one that waits stands where it was written, as nothing was begun with it.
+    const waiting = texts(shown).indexOf('And then this.');
+    expect(texts(shown).filter((_, i) => i !== waiting)).toEqual(turns(1, 8));
+    expect(shown[waiting]).toMatchObject({ deliveryState: 'queued' });
+    expect(shown.filter((m) => m.deliveryState === 'queued')).toHaveLength(1);
+  });
+
+  it('keeps all that was said in a long run while messages wait behind it, until the agent begins with each', async () => {
+    const t3 = await anotherMachine();
+    const { messages, runs } = hold(t3, 'launch', 2);
+    const sent = (id: string, text: string, minute: number, run: number, status: string) => {
+      messages.push({ ...said(id, 'user', text, minute), runId: `run:launch:${run}` });
+      runs.push({ id: `run:launch:${run}`, status, startedAt: status === 'running' ? at(minute) : null, completedAt: null, userMessageId: id });
+    };
+    const says = (id: string, text: string, minute: number, run: number) => messages.push({ ...said(id, 'assistant', text, minute), runId: `run:launch:${run}` });
+    sent('u3', 'The long one.', 4, 3, 'running');
+    for (let k = 1; k <= 30; k++) says(part(3, k), `Long, part ${k}.`, 4 + k / 10, 3);
+    sent('footer', 'Also the footer.', 4.55, 4, 'queued');
+    sent('logo', 'And the logo.', 4.65, 5, 'queued');
+    // With the two that wait, what T3 gives after the long run fills a page, but much is missing in between.
+    t3.state.window = 15;
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    const again = await dusk(null, d.dbPath);
+    await again.shows('Launch the site');
+
+    /** Dusk that has read the thread all along, and one that opens it now, show the same: each message in its place. */
+    const shows = async (states: string[], places: Record<string, string> = {}) => {
+      const place = (m: Said) => places[m.id] ?? m.createdAt;
+      const inOrder = [...messages].sort((a, b) => (place(a) < place(b) ? -1 : 1));
+      const anew = await dusk(null, d.dbPath);
+      await anew.shows('Launch the site');
+      // Its first look, which needs no more than what T3 says of the runs that work or wait.
+      expect(texts((await read(anew, '@studio/launch', undefined, 28)).messages)).toEqual(texts(inOrder.slice(-28)));
+      for (const one of [d, anew]) {
+        const { messages: shown } = await readBack(one, '@studio/launch');
+        expect(texts(shown)).toEqual(texts(inOrder));
+        expect(['footer', 'logo'].map((id) => shown.find((m) => m.id === id)!.deliveryState)).toEqual(states);
+      }
+    };
+    await shows(['queued', 'queued']);
+    // The long run ends, and most of it is no longer in T3's newest part. The next one is about to begin.
+    Object.assign(runs[2], { status: 'completed', completedAt: at(7.1) });
+    runs[3].status = 'starting';
+    await shows(['sent', 'queued']);
+    Object.assign(runs[3], { status: 'running', startedAt: at(7.2) });
+    says('look', 'I look at the footer.', 7.3, 4);
+    await shows(['sent', 'queued'], { footer: at(7.2) });
+  });
+
+  it('shows a message that was sent into a run that worked, also when it had waited first or began the run anew', async () => {
+    const t3 = await anotherMachine();
+    const { messages, runs } = hold(t3, 'launch', 3);
+    messages.push({ ...said('blue', 'user', 'Make it blue.', 4.15), runId: 'run:launch:3' }, { ...said('stop', 'user', 'No, green.', 4.25), runId: 'run:launch:3' });
+    // The run of its own that the first one waited for is over, and T3 names the second one as what the run works on.
+    runs.push({ id: 'run:launch:4', status: 'cancelled', startedAt: null, completedAt: at(4.15), userMessageId: 'blue' });
+    runs[2].userMessageId = 'stop';
+    t3.state.window = 8;
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+
+    // The first look reads T3's parts, and the next one only its newest messages.
+    for (let look = 0; look < 2; look++) {
+      const { messages: shown } = await readBack(d, '@studio/launch');
+      expect(texts(shown).slice(-7)).toEqual(['Turn 3 please.', 'Turn 3, part 1.', 'Make it blue.', 'Turn 3, part 2.', 'No, green.', 'Turn 3, part 3.', 'Turn 3, part 4.']);
+      expect(shown.filter((m) => m.role === 'user').every((m) => m.deliveryState === 'sent')).toBe(true);
+      expect(shown).toHaveLength(messages.length);
+    }
+  });
+
+  it('leaves out what was rolled back, taken back before the agent began with it, or removed', async () => {
+    const t3 = await anotherMachine();
+    const { messages, runs } = hold(t3, 'launch', 6);
+    Object.assign(t3.state, { window: 12 });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    expect((await readBack(d, '@studio/launch')).messages).toHaveLength(30);
+
+    messages.push({ ...said('never', 'user', 'Never sent.', 11), runId: 'run:launch:7' });
+    runs.push({ id: 'run:launch:7', status: 'cancelled', startedAt: null, completedAt: at(12), userMessageId: 'never' });
+    // A run that was stopped after it began did hear the person.
+    runs[4].status = 'cancelled';
+    runs[5].status = 'rolled_back';
+    messages.splice(messages.findIndex((m) => m.id === part(5, 3)), 1);
+    const { messages: shown } = await readBack(d, '@studio/launch');
+    expect(texts(shown)).toEqual(texts(messages.filter((m) => m.id !== 'never' && !m.text.startsWith('Turn 6'))));
+    expect(shown).toHaveLength(24);
+  });
+
+  it('cuts a very long message and gives its whole text when asked for it, near and far back', async () => {
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'launch', 8);
+    const long = 'All of it. '.repeat(4000).trim();
+    const whole = new Map([[part(1, 2), long], [part(8, 4), `${long}\n\n${NEEDS('Which one?')}`]]);
+    for (const [id, text] of whole) messages.find((m) => m.id === id)!.text = text;
+    Object.assign(t3.state, { window: 12 });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+
+    const cut = (await readBack(d, '@studio/launch')).messages.filter((m) => m.truncated);
+    expect(cut.map((m) => m.id)).toEqual([...whole.keys()]);
+    expect(cut.every((m) => m.text.length < long.length)).toBe(true);
+    // The page shows all of a question when it fits the words on the card.
+    const { body: onCard } = (await d.board())['Launch the site'];
+    expect([onCard === cut[1].text, isWholeOf(whole.get(cut[1].id)!, onCard)]).toEqual([true, true]);
+    // Also when nothing of the conversation was read yet, as after a restart.
+    const again = await dusk(null, d.dbPath);
+    await again.shows('Launch the site');
+    for (const one of [d, again]) {
+      for (const { id } of cut) {
+        const { status, body } = await one.call('GET', `/threads/${encodeURIComponent('@studio/launch')}/messages/${encodeURIComponent(id)}`);
+        expect({ status, text: body.message?.text === whole.get(id), truncated: body.message?.truncated }).toEqual({ status: 200, text: true, truncated: false });
+      }
+      expect((await one.call('GET', `/threads/${encodeURIComponent('@studio/launch')}/messages/nobody`)).status).toBe(404);
+    }
+  });
+
+  it('hides the tokens and keys in what was said, near and far back and on the card, and leaves links and words', async () => {
+    const some = 'a1B2'.repeat(10);
+    const key = (what: string) => [`-----BEGIN ${what}-----`, some, `-----END ${what}-----`].join('\n');
+    const hidden = ['ghp_' + some, 'sk-' + 'proj-' + some, 'xoxb-' + some, 'AKIA' + 'A1B2'.repeat(4), 'eyJ' + [some, some, some].join('.'),
+      'xapp-' + '1-' + some, 'hf_' + some, ['SG', some, some].join('.'), 'whsec_' + some + '=', 'shpat_' + some.slice(8), 'dop_v1_' + some.toLowerCase(),
+      'dckr_' + 'pat_' + some, 'pypi-' + some + some, 'tskey-' + 'auth-' + some, 'ntn_' + some, 'gsk_' + some, '1234567890:AA' + some,
+      key('PRIVATE' + ' KEY'), key('PGP PRIVATE' + ' KEY BLOCK'), key('PRIVATE' + ' KEY').split('\n').slice(0, 2).join('\n'),
+      key('PRIVATE' + ' KEY').split('\n').slice(0, 2).join('\\n')];
+    const kept = [`https://files.example/report?token=${'ghp_' + some}`, `https://files.example/sign-in?scope=read,write&state=${hidden[4]}`,
+      'task-list-of-2026-with-many-words', 'pk_orders_of_2026_by_customer', some.toLowerCase(), `-----BEGIN ${'PRIVATE'} KEY----- in its first line`];
+    // A token next to an address is no part of it, whatever stands between them.
+    const beside = (token: string) => [`{"url":"https://api.example","token":"${token}"}`, `live,https://api.example,${token}`,
+      `|https://api.example|${token}|`, `[the page](https://api.example)${token}`, `https://deploy:${token}@git.example/shop.git`,
+      `https://${token}@git.example/shop.git`, `https://${token}:${token}@git.example/shop.git`, 'https://dana@git.example/@1.5,2'].join('\n');
+    const words = [...hidden, ...kept].map((word) => `It is "${word}" now.`).join('\n') + beside(hidden[0]);
+    const shown = [...hidden.map(() => '[masked:token]'), ...kept].map((word) => `It is "${word}" now.`).join('\n') + beside('[masked:token]');
+    const t3 = await anotherMachine();
+    // T3 names a thread by its first words, so a token can stand in the name too.
+    const { messages } = hold(t3, 'launch', 2, 4, { title: `Launch with ${hidden[0]}` });
+    messages[0].text = words;
+    messages.push(said('ask', 'assistant', `${words}\n\n${NEEDS('Keep them?')}`, 4));
+    t3.state.window = 3;
+    const d = await dusk(t3);
+    await d.shows('Launch with [masked:token]');
+
+    const { messages: all } = await readBack(d, '@studio/launch');
+    expect([all[0].text, all.at(-1)!.text]).toEqual([shown, `${shown}\n\n${NEEDS('Keep them?')}`]);
+    expect((await d.board())['Launch with [masked:token]'].body).toContain(shown);
+  });
+
+  it('has no gap when much was said since the last look', async () => {
+    const t3 = await anotherMachine();
+    const { messages: before } = hold(t3, 'launch', 4);
+    Object.assign(t3.state, { window: 12 });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    expect(texts((await read(d, '@studio/launch', undefined, 20)).messages)).toEqual(texts(before));
+
+    const { messages } = hold(t3, 'launch', 12);
+    expect(texts((await read(d, '@studio/launch', undefined, 40)).messages)).toEqual(texts(messages.slice(-40)));
+    expect(texts((await readBack(d, '@studio/launch')).messages)).toEqual(texts(messages));
+  });
+
+  it('keeps what it knows after long work without a word, and looks for more once in a while', async () => {
+    const t3 = await anotherMachine();
+    const { messages, runs } = hold(t3, 'launch', 6);
+    t3.state.work.set(messages.at(-1)!.id, 30);
+    // The person stopped the run, and T3 holds back what waited behind it.
+    runs[5].status = 'interrupted';
+    messages.push({ ...said('later', 'user', 'And then this.', 10.5), runId: 'run:launch:7' });
+    runs.push({ id: 'run:launch:7', status: 'queued', startedAt: null, completedAt: null, userMessageId: 'later' });
+    Object.assign(t3.state, { window: 12 });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+
+    // T3's newest part is full of commands. What was said before them is looked for once.
+    expect(texts((await read(d, '@studio/launch')).messages)).toEqual(texts(messages.slice(-16)));
+    expect(t3.state.talk.slice(0, 3)).toEqual(['newest', 'bounded', 'history']);
+    t3.state.talk.length = 0;
+    for (let i = 0; i < 3; i++) expect(texts((await read(d, '@studio/launch')).messages)).toEqual(texts(messages.slice(-16)));
+    expect(t3.state.talk).toEqual(['newest', 'newest', 'newest']);
+
+    // The next word stands beyond the work, so what is before it is looked for again.
+    messages.push(said('word', 'assistant', 'Half of it is done.', 11));
+    expect(texts((await read(d, '@studio/launch')).messages)).toEqual(texts(messages.slice(-16)));
+    // And one with much work after it, which came and went between two looks, is found with the next search.
+    messages.push(said('missed', 'assistant', 'Most of it is done.', 11.5));
+    t3.state.work.set('word', 30).set('missed', 30);
+    expect(texts((await read(d, '@studio/launch')).messages).at(-1)).toBe('Half of it is done.');
+    Object.assign(CONVERSATION_BOUNDS, { silentMs: 0 });
+    expect(texts((await read(d, '@studio/launch')).messages)).toEqual(texts(messages.slice(-16)));
+  });
+
+  it('asks T3 once for all who look at the same time, and an answer after news holds the news', async () => {
+    Object.assign(CONVERSATION_BOUNDS, { everyMs: 400 });
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'launch', 6);
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+
+    const from = performance.now();
+    const pages = await Promise.all(Array.from({ length: 6 }, () => read(d, '@studio/launch')));
+    expect(new Set(pages.map((p) => p.messages.length))).toEqual(new Set([16]));
+    expect(t3.state.talk).toEqual(['newest']);
+
+    messages.push(said('news', 'assistant', 'There is more.', 11));
+    const [news] = await Promise.all([read(d, '@studio/launch'), read(d, '@studio/launch')]);
+    expect(news.messages.at(-1)!.text).toBe('There is more.');
+    expect(t3.state.talk).toEqual(['newest', 'newest']);
+    expect(performance.now() - from).toBeGreaterThanOrEqual(400);
+  });
+
+  it('looks once for all pages of a long run that works', async () => {
+    const t3 = await anotherMachine();
+    const { messages, runs } = hold(t3, 'launch', 3, 19);
+    Object.assign(runs[2], { status: 'running', completedAt: null });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+
+    const { messages: shown } = await readBack(d, '@studio/launch');
+    expect(texts(shown)).toEqual(texts(messages));
+    expect(t3.state.talk).toEqual(['newest', 'bounded']);
+  });
+
+  it('goes on when T3 did not give a part, or has forgotten the place it named', async () => {
+    const t3 = await anotherMachine();
+    const { messages, runs } = hold(t3, 'launch', 12);
+    Object.assign(t3.state, { window: 12, part: 10 });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+
+    const { messages: [first] } = await read(d, '@studio/launch');
+    t3.state.failParts = 1;
+    expect(await read(d, '@studio/launch', first)).toMatchObject({ status: 502, error: 'T3 did not give the earlier messages.' });
+    const second = await read(d, '@studio/launch', first);
+    expect(texts(second.messages)).toEqual(texts(messages.slice(-32, -16)));
+
+    // The person takes the thread back to its fourth turn in T3, so the place at which the next part ends is gone.
+    messages.splice(20);
+    runs.splice(4);
+    expect((await read(d, '@studio/launch', second.messages[0])).status).toBe(502);
+    expect(texts((await read(d, '@studio/launch', second.messages[0])).messages)).toEqual(texts(messages.slice(-16)));
+    expect(texts((await readBack(d, '@studio/launch')).messages)).toEqual(texts(messages));
+  });
+
+  it('shows the newest messages when T3 does not give the ones before them, and lets the page ask for those again', async () => {
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'launch', 4);
+    const silent = hold(t3, 'silent', 1);
+    t3.state.work.set(silent.messages.at(-1)!.id, 10);
+    Object.assign(t3.state, { window: 6, failParts: 2 });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+
+    // After long work without a word there is nothing yet that could show.
+    expect(await read(d, '@studio/silent')).toMatchObject({ status: 502, messages: [] });
+    const page = await read(d, '@studio/launch');
+    expect({ ...page, messages: texts(page.messages) }).toMatchObject({ status: 200, more: true, messages: texts(messages.slice(-6)) });
+    expect(texts((await read(d, '@studio/launch', page.messages[0])).messages)).toEqual(texts(messages.slice(0, -6)));
+    const whole = await read(d, '@studio/launch', undefined, 40);
+    expect(texts(whole.messages)).toEqual(texts(messages));
+    expect(whole.more).toBeUndefined();
+  });
+
+  it('does not hold back the newest messages for the ones before them on a slow line', async () => {
+    Object.assign(CONVERSATION_BOUNDS, { newestMs: 200 });
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'launch', 4);
+    t3.state.window = 6;
+    let arrives = () => {};
+    const line = new Promise<void>((done) => { arrives = done; });
+    t3.state.parts = () => line;
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    const newest = async () => {
+      const { more, messages: shown } = await read(d, '@studio/launch');
+      return { more, shown: texts(shown) };
+    };
+    expect(await newest()).toEqual({ more: true, shown: texts(messages.slice(-6)) });
+
+    // What the agent says next shows at once, and nobody waits for the slow line again.
+    messages.push(said('news', 'assistant', 'It is live.', 9));
+    t3.state.window = 7;
+    expect(await newest()).toEqual({ more: true, shown: texts(messages.slice(-7)) });
+    expect(t3.state.talk).toEqual(['newest', 'bounded', 'newest']);
+
+    // The person asks for the earlier ones and waits for them.
+    const [first] = (await read(d, '@studio/launch')).messages;
+    const earlier = read(d, '@studio/launch', first);
+    await later();
+    arrives();
+    expect(texts((await earlier).messages)).toEqual(texts(messages.slice(0, -7)));
+    expect(await newest()).toEqual({ more: undefined, shown: texts(messages.slice(-16)) });
+  });
+
+  it('shows all that a run has said while what was before it does not come, also after long work without a word', async () => {
+    const t3 = await anotherMachine();
+    const { messages, runs } = hold(t3, 'launch', 3);
+    Object.assign(runs[2], { status: 'running', completedAt: null });
+    t3.state.work.set(messages.at(-1)!.id, 30);
+    t3.state.window = 12;
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    const newest = async () => {
+      const { status, more, messages: shown } = await read(d, '@studio/launch');
+      return { status, more, shown: texts(shown) };
+    };
+
+    // T3's newest part holds nothing but commands. The one before it fails, and then it hangs.
+    const whatTheRunSaid = { status: 200, more: true, shown: texts(messages.slice(-5)) };
+    t3.state.parts = async (kind) => { if (kind === 'history') throw new Error('No answer'); };
+    expect([await newest(), await newest()]).toEqual([whatTheRunSaid, whatTheRunSaid]);
+    Object.assign(CONVERSATION_BOUNDS, { newestMs: 200 });
+    let arrives = () => {};
+    const line = new Promise<void>((done) => { arrives = done; });
+    t3.state.parts = async (kind) => (kind === 'history' ? line : undefined);
+    expect(await newest()).toEqual(whatTheRunSaid);
+
+    arrives();
+    Object.assign(CONVERSATION_BOUNDS, { slowMs: 0 });
+    expect(await newest()).toEqual({ status: 200, more: undefined, shown: texts(messages) });
+  });
+
+  it('has no gap when a part failed and more was said since, in the middle of long work', async () => {
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'launch', 6);
+    Object.assign(t3.state, { window: 12, part: 9 });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    const { messages: [first] } = await read(d, '@studio/launch');
+    t3.state.failParts = 1;
+    expect((await read(d, '@studio/launch', first)).status).toBe(502);
+
+    for (const k of [1, 2, 3]) {
+      messages.push(said(`more${k}`, 'assistant', `More ${k}.`, 11 + k / 10));
+      t3.state.work.set(`more${k}`, 20);
+    }
+    // One more than what is known, so the first new message alone would fill the page.
+    expect(texts((await read(d, '@studio/launch', undefined, 23)).messages)).toEqual(texts(messages.slice(-23)));
+  });
+
+  it('says after a while that T3 is still looking, and goes on from there with the next try', async () => {
+    Object.assign(CONVERSATION_BOUNDS, { readBackMs: 20 });
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'launch', 40);
+    // Twelve parts are before the newest one, and there is time for two or three with each try.
+    Object.assign(t3.state, { window: 20, part: 15, parts: () => new Promise<void>((done) => setTimeout(done, 8)) });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    const { messages: [first] } = await read(d, '@studio/launch');
+
+    const whole = () => d.call('GET', `/threads/${encodeURIComponent('@studio/launch')}/messages/u1`);
+    const tries = [await whole()];
+    while (tries.at(-1)!.status === 503) tries.push(await whole());
+    expect(tries[0]).toMatchObject({ status: 503, body: { error: 'T3 is still looking for the earlier messages. Try again.' } });
+    expect(tries.at(-1)).toMatchObject({ status: 200, body: { message: { text: 'Turn 1 please.' } } });
+    expect(t3.state.talk.filter((kind) => kind === 'history')).toHaveLength(12);
+    expect(texts((await read(d, '@studio/launch', first)).messages)).toEqual(texts(messages.slice(-32, -16)));
+  });
+
+  it('is asked for again after everything it may show, also after what nobody here can read', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, 'launch', 1, 1, { status: 'running', activeRunId: 'run:launch:1', latestRunCompletedAt: null });
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toContain('launch'));
+    const { heard, asksFor } = await openPage(d);
+    t3.live('launch', 'turn-item.updated', { type: 'user_message', status: 'completed' });
+    await asksFor('@studio/launch');
+    t3.live('launch', 'message.removed', { id: part(1, 1) });
+    await asksFor('@studio/launch');
+    // A step of the agent shows in no conversation.
+    t3.live('launch', 'turn-item.updated', { type: 'command_execution', status: 'completed' });
+    await later();
+    expect(heard).toEqual([]);
+    t3.send({ kind: 'thread.rolled-back', id: 'launch' });
+    await asksFor('@studio/launch');
+  });
+
+  it('is only of threads a person started, on a machine that is there', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, 'launch', 1);
+    hold(t3, 'errand', 1, 1, { createdBy: 'agent', lineage: { parentThreadId: 'launch', rootThreadId: 'launch', relationshipToParent: 'delegated' } });
+    hold(t3, 'private', 1, 1, { title: 'Secret plan' });
+    hold(t3, 'removed', 1, 1, { deletedAt: at(3) });
+    const d = await dusk(t3, undefined, { excludeThreadTitlePatterns: ['^Secret'] });
+    await d.shows('Launch the site');
+
+    const { messages: [, last] } = await read(d, '@studio/launch');
+    for (const name of ['@studio/errand', '@studio/private', '@studio/removed']) {
+      for (const before of [last, undefined]) {
+        expect(await read(d, name, before)).toMatchObject({ status: 403, error: 'Thread unavailable.', messages: [] });
+      }
+      expect((await d.call('GET', `/threads/${encodeURIComponent(name)}/messages/u1`)).status).toBe(403);
+    }
+    expect(await read(d, '@elsewhere/launch')).toMatchObject({ status: 404, error: 'This machine is not connected.' });
+    expect((await read(d, '@studio/')).status).toBe(404);
+    expect((await read(d, '@studio/../../secret')).status).toBe(400);
+
+    expect((await read(d, '@studio/launch')).status).toBe(200);
+    t3.state.away = true;
+    t3.drop();
+    await vi.waitFor(async () => expect((await read(d, '@studio/launch')).status).toBe(503));
+  });
+});
+
+describe('The conversation of a thread on this computer', () => {
+  const bounds = { ...READER_BOUNDS };
+  beforeEach(() => { Object.assign(READER_BOUNDS, { handOverMs: 0 }); });
+  afterEach(() => { Object.assign(READER_BOUNDS, bounds); });
+
+  it('comes over the link when nothing here reads T3\'s history, by either name a page has for the thread', async () => {
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'launch', 6);
+    // Sent from the inbox with T3's command, which T3 writes down as an agent's.
+    Object.assign(messages.find((m) => m.id === 'u6')!, { createdBy: 'agent' });
+    const d = await dusk(t3, undefined, { t3EnvironmentId: 'studio' });
+    await d.shows('Launch the site');
+    d.store.recordDispatchedReply('launch', 'card-1', 'hash', at(10), 'u6');
+
+    for (const name of ['launch', '@studio/launch']) {
+      const { messages: shown } = await readBack(d, name);
+      expect(texts(shown)).toEqual(texts(messages));
+      expect(shown.filter((m) => m.sentByOperator).map((m) => m.id)).toEqual(['u6']);
+      const { body } = await d.call('GET', `/threads/${encodeURIComponent(name)}/messages/${encodeURIComponent(part(1, 1))}`);
+      expect(body.message.text).toBe('Turn 1, part 1.');
+    }
+  });
+
+  // With a rule for titles, Dusk first asks the reader whether it may show the thread.
+  it.each([
+    ['', []], [', also with threads that a rule keeps out', ['^Secret']],
+  ])('is the same from its history reader and over the link, when the reader stops and when it works again%s', async (_, excludeThreadTitlePatterns) => {
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'launch', 7);
+    const long = 'All of it. '.repeat(3000).trim();
+    messages.find((m) => m.id === part(7, 2))!.text = long;
+    const own = ownHistory();
+    own.hold(t3.rows.get('launch')!, messages);
+    const d = await dusk(t3, database(), { ...own.config, excludeThreadTitlePatterns });
+    await d.shows('Launch the site');
+    // Each page begins with a message of the agent, whose ID the next page is asked by.
+    const whole = async () => (await readBack(d, 'launch')).messages.map(({ id, role, createdBy, createdAt, text, deliveryState }) =>
+      ({ id, role, createdBy, createdAt, text, deliveryState }));
+
+    const full = async () => (await d.call('GET', `/threads/launch/messages/${encodeURIComponent(part(7, 2))}`)).body.message?.text === long;
+
+    const read = await whole();
+    expect(texts(read.filter((m) => m.id !== part(7, 2)))).toEqual(texts(messages.filter((m) => m.text !== long)));
+    expect(await full()).toBe(true);
+    expect(t3.state.talk).toEqual([]);
+    own.breaks();
+    // The first read that fails is how Dusk learns of it, and the next check of the reader looks for itself.
+    for (const learn of [async () => {}, () => d.environments.checkLocal()]) {
+      await learn();
+      t3.state.talk.length = 0;
+      expect(await full()).toBe(true);
+      expect(await whole()).toEqual(read);
+      expect(t3.state.talk).not.toEqual([]);
+    }
+    t3.state.talk.length = 0;
+    own.works();
+    await d.environments.checkLocal();
+    expect(await whole()).toEqual(read);
+    expect(t3.state.talk).toEqual([]);
+  });
+
+  it('is on a card that is up to date while its history reader works, whether the link is there or not', async () => {
+    const t3 = await anotherMachine();
+    const ask: [Listed, Said[]] = [listed('shop', 'Colours of the shop'), [said('ask', 'assistant', NEEDS('Which blue?'), 1)]];
+    t3.hold(...ask);
+    const own = ownHistory();
+    own.hold(...ask);
+    const d = await dusk(t3, database(), own.config);
+    await d.sync.syncNow();
+    await d.shows('Colours of the shop');
+    const stale = async () => ((await d.board())['Colours of the shop'] as InboxCard & { stale?: boolean }).stale;
+    expect(await stale()).toBe(false);
+    t3.state.away = true;
+    t3.drop();
+    await vi.waitFor(async () => expect((await d.feed()).environments).not.toMatchObject([{ status: 'online' }]));
+    expect(await stale()).toBe(false);
+    own.breaks();
+    await d.environments.checkLocal();
+    expect(await stale()).toBe(true);
+  });
+
+  it('says on its card that the files it names are here, as no card of another machine does', async () => {
+    for (const [t3EnvironmentId, thisDevice] of [['studio', true], ['laptop', false]] as const) {
+      const t3 = await anotherMachine();
+      t3.hold(listed('shop', 'Colours of the shop'), [said('ask', 'assistant', NEEDS('Which blue?'), 1)]);
+      const d = await dusk(t3, undefined, { t3EnvironmentId });
+      await vi.waitFor(async () => expect((await d.board())['Colours of the shop']?.metadata.environment).toMatchObject({ thisDevice }));
+    }
+  });
+
+  it('tells the page of news under the name the page has for the thread', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, 'launch', 1);
+    const d = await dusk(t3, undefined, { t3EnvironmentId: 'studio' });
+    await d.shows('Launch the site');
+    const { heard } = await openPage(d);
+    t3.send(t3.updated(listed('launch', 'Launch the site', { updatedAt: at(3) })));
+    await vi.waitFor(() => expect(new Set(heard.flatMap(({ threadIds }) => threadIds))).toEqual(new Set(['launch', '@studio/launch'])));
+  });
+});

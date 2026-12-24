@@ -268,6 +268,8 @@ export interface EnvironmentSource {
   /** The environment is unreachable, so the card may be out of date and takes no reply. */
   stale: boolean;
   linkOut: LinkOutTarget;
+  /** This computer's own T3, so the files an agent names are on this computer. */
+  thisDevice?: boolean;
   threadId?: string;
   /** The assistant message, runtime request or failed run the card answers. */
   askId?: string;

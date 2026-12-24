@@ -675,6 +675,8 @@ export const api = {
       threadId: string;
       messages: ThreadMessageItem[];
       activeRun?: ActiveRunInfo | null;
+      /** What was said before these did not come, so nobody knows yet whether there is more. */
+      more?: boolean;
     }>(
       `/api/threads/${encodeURIComponent(threadId)}/messages?limit=${limit}${
         before ? `&before=${encodeURIComponent(before)}` : ''

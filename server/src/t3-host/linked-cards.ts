@@ -1,6 +1,7 @@
+import { asCollectedText } from '@dusk/shared/long-text';
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
 import { closingCard, draftLines, readClosingAsk, type ClosingAsk } from '../collectors/closing-card.js';
-import { asCollectedText, parseClosingBlock } from '../collectors/t3.js';
+import { parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import { personTimeZone } from '../person-time.js';
