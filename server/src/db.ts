@@ -2090,8 +2090,9 @@ export class Store {
   }
 
   /**
-   * Closes the Inbox card that shows this draft. With `onlyAsk`, a card that asks for more stays open.
-   * `resolvedAt` is when the agent was told, if that was before now.
+   * Closes the Inbox card that shows this draft. One that asks for more than the drafts of its message stays
+   * open: nobody answered the rest. With `onlyAsk` it has to ask for this draft alone. `resolvedAt` is when the
+   * agent was told, if that was before now.
    */
   closeDraftCards(
     item: CommsItem, resolutionNote: string, { onlyAsk = false, resolvedAt }: { onlyAsk?: boolean; resolvedAt?: string } = {}
@@ -2103,6 +2104,9 @@ export class Store {
     ).all(item.threadId, item.workspace);
     const itemBodyNorm = item.fullText.trim().replace(/\s+/g, ' ');
     const itemChannelNorm = item.channel.trim().toLowerCase();
+    const draftsOf = (messageId?: string | null) => Number(this.db.prepare(
+      `SELECT count(*) AS n FROM comms_items WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
+    ).get(item.threadId, messageId ?? null)!.n);
     for (const row of rows) {
       const card = this.rowToCard(row);
       const linkedId = card.metadata.commsId ?? card.metadata.draftId;
@@ -2125,7 +2129,7 @@ export class Store {
         if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
         if (item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId) continue;
       }
-      if (onlyAsk && card.items.length > 1) continue;
+      if (card.items.length > 1 && (onlyAsk || card.items.length > draftsOf(card.askMessageId))) continue;
       this.updateCardStatus(card.id, 'done', { resolutionNote, resolvedAt });
     }
     this.reconcileWorkstreamsFromOpenCards();

@@ -3,6 +3,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../db.js';
 import { extractValidAnsweredDecisions } from '../services/decisions.js';
+import { closedIn, closureOf, emptyEvidence, noteWindow, openClosingAsk, withAsides } from '../t3-host/asks.js';
+import type { Message } from '../t3-host/types.js';
 import type { InboxCard } from '../types.js';
 import { at, cleanUp, fakeT3, folder, later, NEEDS, pair, startInbox, type FakeT3, type Inbox } from './fixtures/one-thread.js';
 
@@ -312,5 +314,71 @@ describe('a card of a linked machine that is opened again by hand', { timeout: 6
     expect(cardOf(inbox, t3.askId).status).toBe('open');
     expect(await post(inbox, cardOf(inbox, t3.askId), 'reply', { message: 'Blue', clientRequestId: randomUUID() }))
       .toMatchObject({ status: 409, error: 'Studio is no longer in Connections.' });
+  });
+});
+
+describe('what the messages of a thread say of its question', () => {
+  type Who = 'agent' | 'another agent' | 'person' | 'question back';
+  /** Who wrote it, in which run, and what. The first one asks. */
+  type Step = [who: Who, run: number, text?: string];
+  const DUE = block('NEEDS YOU', COLOUR, 'use blue at 14:02 PKT');
+  const FAILED = 'The upload broke.\n\nFAILED';
+  const messages = (steps: Step[], named: boolean): Message[] => steps.map(([who, run, text = 'Go on.'], i) => ({
+    id: who === 'question back' ? 'back' : `m${i}`, role: who === 'agent' ? 'assistant' : 'user', text,
+    createdBy: who === 'agent' || who === 'another agent' ? 'agent' : 'user', createdAt: at(i), updatedAt: at(i), ...(named && { runId: `run-${run}` }),
+  }));
+  /** Whether the question stands, as Dusk holds the thread, as it weighs a card, and as an answer that sets out reads it. */
+  const stands = (sent: Message[], { doneRuleFrom = 0, reopenedAt = null as string | null } = {}) => {
+    const ask = { kind: 'closing' as const, askId: 'm0', askAt: at(0), reopenedAt };
+    const asides = sent.filter(({ id }) => id === 'back').map(({ id, updatedAt }) => ({ id, at: Date.parse(updatedAt) }));
+    const evidence = { ...emptyEvidence(), doneRuleFrom };
+    noteWindow(evidence, sent);
+    const held = withAsides(evidence, asides);
+    return { holds: reopenedAt ? undefined : openClosingAsk(held)?.id === 'm0', weighs: closureOf(ask, held) === null,
+      answers: closedIn(ask, sent, [], { ...emptyEvidence(), doneRuleFrom }, asides) === null };
+  };
+  const all = (stand: boolean) => ({ holds: stand, weighs: stand, answers: stand });
+
+  const threads: [string, boolean, Step[]][] = [
+    ['a DONE to another agent', true, [['agent', 1, NEEDS(COLOUR)], ['another agent', 2], ['agent', 2, DONE]]],
+    ['a DONE to each of two', true, [['agent', 1, NEEDS(COLOUR)], ['another agent', 2], ['agent', 2, DONE], ['another agent', 3], ['agent', 3, DONE]]],
+    ['the work going on', true, [['agent', 1, NEEDS(COLOUR)], ['agent', 1, RUNNING], ['another agent', 2], ['agent', 2, RUNNING]]],
+    ['the work going on, and then a DONE to another agent', true, [['agent', 1, NEEDS(COLOUR)], ['agent', 1, RUNNING], ['another agent', 2], ['agent', 2, DONE]]],
+    ['a DONE in one go with it', false, [['agent', 1, NEEDS(COLOUR)], ['agent', 1, DONE]]],
+    ['a DONE to a message that came in while it was asked', true, [['agent', 1, NEEDS(COLOUR)], ['another agent', 1], ['agent', 1, DONE]]],
+    ['a DONE to another agent after its default was due', false, [['agent', 1, DUE], ['another agent', 2], ['agent', 2, DONE]]],
+    ['a DONE to a question back after its default was due', true, [['agent', 1, DUE], ['question back', 2], ['agent', 2, DONE]]],
+    ['a DONE to a question back, and one to another agent after its default was due', false,
+      [['agent', 1, DUE], ['question back', 2], ['agent', 2, DONE], ['another agent', 3], ['agent', 3, DONE]]],
+    ['another question', false, [['agent', 1, NEEDS(COLOUR)], ['another agent', 2], ['agent', 2, NEEDS('Pick a size')]]],
+    ['words of a person after a DONE to another agent', false, [['agent', 1, NEEDS(COLOUR)], ['another agent', 2], ['agent', 2, DONE], ['person', 3, 'Blue.']]],
+    ['a failure that the agent got over', false, [['agent', 1, FAILED], ['another agent', 2], ['agent', 2, DONE]]],
+    ['a failure that it was asked about', true, [['agent', 1, FAILED], ['question back', 2], ['agent', 2, DONE]]],
+  ];
+  // More messages than Dusk holds of a thread.
+  const onAndOn = (run: number) => Array.from({ length: 250 }, (): Step => ['agent', run, 'Still at it.']);
+
+  it.each(threads)('weighs %s the same everywhere, whether T3 names the runs or not, and however far the agent went on', (_what, stand, steps) => {
+    for (const named of [true, false]) {
+      expect(stands(messages(steps, named))).toEqual(all(stand));
+      expect(stands(messages([...steps, ...onAndOn(steps.at(-1)![1])], named))).toEqual(all(stand));
+    }
+  });
+
+  it('reads a DONE from before the rule by the old one', () => {
+    const read = messages([['agent', 1, NEEDS(COLOUR)], ['another agent', 2], ['agent', 2, DONE], ['another agent', 3], ['agent', 3, DONE]], true);
+    expect(stands(read, { doneRuleFrom: Date.parse(at(2)) })).toEqual(all(true));
+    expect(stands(read, { doneRuleFrom: Date.parse(at(2)) + 1 })).toEqual(all(false));
+    expect(stands(read, { doneRuleFrom: undefined })).toEqual(all(true));
+    expect(stands(read, { doneRuleFrom: Infinity })).toEqual(all(false));
+  });
+
+  it('closes a question that was opened again only with what a person writes after that', () => {
+    const steps: Step[] = [['agent', 1, NEEDS(COLOUR)], ['person', 2, 'Blue.'], ['agent', 2, DONE], ['another agent', 3], ['agent', 3, NEEDS('Pick a size')]];
+    const opened = { weighs: true, answers: true };
+    expect(stands(messages(steps, true), { reopenedAt: at(2) })).toMatchObject(opened);
+    expect(stands(messages([...steps, ...onAndOn(3)], true), { reopenedAt: at(2) })).toMatchObject(opened);
+    expect(stands(messages(steps, true), { reopenedAt: at(0) })).toMatchObject({ weighs: false, answers: false });
+    expect(stands(messages([...steps, ['person', 4, 'Green.']], true), { reopenedAt: at(2) })).toMatchObject({ weighs: false, answers: false });
   });
 });

@@ -814,6 +814,35 @@ describe('a draft and its Inbox card stay together', { timeout: 60_000 }, () => 
     expect(state(em)).toBe('approved');
   });
 
+  it.each<[string, (id: string) => ReturnType<typeof act>, string]>([
+    ['confirmed', confirm, 'approved'],
+    ['sent back', (id) => revise(id, 'Shorter, please.'), 'archived'],
+  ])('keeps a card that asks for more when its draft was %s in Comms and the agent is done with that', async (_how, tell, now) => {
+    say('m-em', 'assistant', MAIL_AND_MENU);
+    const [draft] = await start();
+    expect((await tell(draft.id)).statusCode).toBe(200);
+    await sayNow('m-done', DONE);
+    await sync();
+    await sync();
+    expect([state(draft.id), cardOf(draft.id).status]).toEqual([now, 'open']);
+    const message = 'The second menu.';
+    const { messageId } = (await onCard(draft.id, { message })).json().laterActivity;
+    expect((await onCard(draft.id, { message, sendAnyway: messageId })).statusCode).toBe(200);
+    expect([cardOf(draft.id).status, inT3().at(-1)]).toEqual(['done', expect.stringContaining(message)]);
+  });
+
+  it('closes a card that asks for the two drafts of its message with the first one, while the second waits in Comms', async () => {
+    say('m-two', 'assistant', draftText('Dana Reyes', 'Email', 'Hello Dana, here is the plan.',
+      '1. Send the Email draft to Dana Reyes 2. Send the WhatsApp draft to Dana Reyes')
+      .replace('NEEDS YOU', '**Draft for Dana Reyes, WhatsApp**\n\nHi Dana, see the mail.\n\nNEEDS YOU'));
+    await start();
+    const [em, wa] = [draftBy('Email').id, draftBy('WhatsApp').id];
+    expect(cardOf(em).items).toHaveLength(2);
+    expect((await confirm(em)).statusCode).toBe(200);
+    await sync();
+    expect([cardOf(em).status, state(em), state(wa)]).toEqual(['done', 'approved', 'pending_review']);
+  });
+
   it.each(['done', 'hidden'])('archives the draft when its card is marked %s, and brings it back with the card', async (status) => {
     say('m-wa', 'assistant', DANA);
     const [draft] = await start();
