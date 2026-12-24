@@ -907,6 +907,30 @@ interface ReconcileCommsEvidence {
     | string;
 }
 
+interface Pending {
+  item: CommsItem;
+  evidence: ReconcileCommsEvidence;
+}
+
+/**
+ * The conversations of one workspace in as many questions as they need: 12 in one, or fewer when they are long, since
+ * a plan may cut a long question. One that is too long by itself goes alone, so it holds up no other.
+ */
+export function inQuestions(entries: readonly Pending[]): Pending[][] {
+  const questions: Pending[][] = [];
+  let room = 0;
+  for (const entry of entries) {
+    const size = questionSize(JSON.stringify(entry.evidence.messages));
+    if (size > room || questions.at(-1)?.length === 12) {
+      questions.push([]);
+      room = 150_000;
+    }
+    questions.at(-1)!.push(entry);
+    room -= size;
+  }
+  return questions;
+}
+
 export function buildReconcileCommsEvidence(item: CommsItem): ReconcileCommsEvidence {
   const msgs = item.messages ?? [];
   if (msgs.length === 0) {
@@ -962,30 +986,6 @@ export function buildReconcileCommsEvidence(item: CommsItem): ReconcileCommsEvid
     complete: !omittedInbound && !truncatedText && !unreadMedia,
     messages: formatted,
   };
-}
-
-interface Pending {
-  item: CommsItem;
-  evidence: ReconcileCommsEvidence;
-}
-
-/**
- * The conversations of one workspace in as many questions as they need: 12 in one, or fewer when they are long, since
- * a plan may cut a long question. One that is too long by itself goes alone, so it holds up no other.
- */
-export function inQuestions(entries: readonly Pending[]): Pending[][] {
-  const questions: Pending[][] = [];
-  let room = 0;
-  for (const entry of entries) {
-    const size = questionSize(JSON.stringify(entry.evidence.messages));
-    if (size > room || questions.at(-1)?.length === 12) {
-      questions.push([]);
-      room = 150_000;
-    }
-    questions.at(-1)!.push(entry);
-    room -= size;
-  }
-  return questions;
 }
 
 /** Whether each conversation is still stored, inbound, waiting for a reply, and as it was read. */
