@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BRAND, OAUTH_COMPLETE_CHANNEL, type SignInStartResponse, type SignInState, type SignInStatus } from '@dusk/shared';
-import { ApiError } from '@/lib/api';
+import { ApiError, failureText } from '@/lib/api';
+import { useAgainWhenBack } from '@/lib/away';
 import { connectorsApi } from '@/lib/connectors-api';
 
 /** The calls a sign-in makes. Tests pass their own. */
@@ -22,12 +23,6 @@ const RENEW_BEFORE_MS = 60_000;
 /** Dusk did not answer this many times in a row, so the panel says so. */
 const MISSES_SHOWN = 3;
 const GONE = 'This sign-in is no longer open. Press the button again.';
-
-/** Why a call failed, as a sentence. A call that got no answer has only the browser's words for it. */
-function words(error: unknown): string {
-  if (error instanceof TypeError || !(error instanceof Error)) return `${BRAND.name} did not answer. Check that it is running.`;
-  return /^HTTP \d+$/.test(error.message) ? `${BRAND.name} answered with an error, ${error.message}.` : error.message;
-}
 
 export interface BrowserSignIn {
   /** Goes on to the company's page. Null until Dusk has made it. */
@@ -77,7 +72,7 @@ export function useBrowserSignIn({ id, onSignedIn, api = DEFAULT_API }: { id: st
       } catch (error) {
         if (!alive.current || mine !== turn.current) return;
         setSignIn(null);
-        setProblem(words(error));
+        setProblem(failureText(error));
       }
       misses.current = 0;
       setSilent(false);
@@ -115,6 +110,9 @@ export function useBrowserSignIn({ id, onSignedIn, api = DEFAULT_API }: { id: st
       alive.current = false;
     };
   }, [begin]);
+
+  // After a restart Dusk no longer knows the link it made before.
+  useAgainWhenBack(!waited, () => void begin(signIn && problem));
 
   // A new link before the old one stops working, unless the person is on the company's page with it.
   const endsAt = signIn?.endsAt;
@@ -187,7 +185,7 @@ export function useBrowserSignIn({ id, onSignedIn, api = DEFAULT_API }: { id: st
       } catch (error) {
         if (!alive.current || mine !== turn.current) return;
         if (error instanceof ApiError && error.status === 404) await begin(GONE);
-        else setProblem(words(error));
+        else setProblem(failureText(error));
       } finally {
         if (alive.current) setSending(false);
       }

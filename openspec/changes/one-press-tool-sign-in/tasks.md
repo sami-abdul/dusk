@@ -42,6 +42,7 @@
 - [x] 7.6 No sign-in where a workspace picks issues by something a sign-in does not show: the row gives the reason and offers the key
 - [x] 7.7 Items that came and could not be read are counted in the row and in Health, and none readable is a failed read
 - [x] 7.8 Several Jira sites share the places an account has, and an item that is only read says where to change it
+- [x] 7.9 A panel gets a new link by itself when Dusk is back, as after a restart, and says in the words of the rest of the page why none came
 
 ## Left for later
 

@@ -40,6 +40,7 @@ import {
   type WorkspaceRoute,
 } from '@/lib/connectors-api';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { failureText } from '@/lib/api';
 import { useAgainWhenBack } from '@/lib/away';
 import type { WorkspaceDefinition } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -371,8 +372,8 @@ export function ConnectorsView({
   /** A tool that can be connected here opens its own row. Only the others, such as Gmail, use `handleConnect`. */
   const openConnect = useCallback(
     async (connector: Pick<ConnectorPublicItem, 'id' | 'name'>) => {
-      const known = setupServices[connector.id] ? setupServices : await loadSetup().catch(() => null);
-      if (!known) return void toast.error(`Could not open ${connector.name}`, { description: `${BRAND.name} did not answer. Try again.` });
+      const known = setupServices[connector.id] ? setupServices : await loadSetup().catch(failureText);
+      if (typeof known === 'string') return void toast.error(`Could not open ${connector.name}`, { description: known });
       if (!known[connector.id]) return handleConnect(connector);
       setConnectOpen(connector.id);
       const row = globalThis.document?.querySelector<HTMLElement>(`[data-connector-row="${connector.id}"]`);

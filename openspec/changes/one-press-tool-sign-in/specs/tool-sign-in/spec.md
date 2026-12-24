@@ -27,6 +27,10 @@ Linear, Jira, Plane and GitLab SHALL each offer a sign-in that needs no key and 
 - **WHEN** the company's page or metadata does not answer in time
 - **THEN** the tab and the panel say so and offer to try again and to use a key
 
+#### Scenario: Dusk itself was away
+- **WHEN** Dusk is restarted while a panel is open, or was not running when the panel was opened
+- **THEN** the button in the panel works as soon as Dusk answers, without loading the page again
+
 ### Requirement: Registration Once per Install and Service
 Dusk SHALL register itself with a service on the first press and SHALL use that registration again for every later sign-in, also after a Disconnect. It SHALL register again only when the return address is not on the registration, when the registration ran out, or when the service no longer knows it. It SHALL send nothing about the person or the computer in it except the return addresses the sign-in needs, and SHALL call nobody before the press.
 

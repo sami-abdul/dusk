@@ -601,6 +601,7 @@ describe('ConnectorsView', () => {
       await act(async () => reconnect()?.onClick?.());
       await act(async () => findPropNode('data-connect-connector', 'jira', capturedView)?.onClick?.());
       expect(toast.error).toHaveBeenCalledTimes(2);
+      expect(toast.error).toHaveBeenLastCalledWith('Could not open Jira', { description: 'Dusk does not answer.' });
       expect(asked()).toEqual(['/api/connectors/setup', '/api/connectors/setup']);
     });
   });

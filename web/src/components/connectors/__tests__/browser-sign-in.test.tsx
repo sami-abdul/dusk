@@ -2,8 +2,9 @@ import type { ConnectorSetupService, SignInStartResponse, SignInState, SignInSta
 import { act, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api';
+import { NoAnswerError } from '@/lib/reach';
 import {
-  byAttr, byType, call, click, findAll, hasAttr, mount, settle, stubWindow, type, unmountAll,
+  byAttr, byType, call, click, comeBack, findAll, hasAttr, mount, settle, stubWindow, type, unmountAll,
 } from '../../onboarding/__tests__/harness';
 import { BrowserSignIn } from '../BrowserSignIn';
 import { ConnectPanel, type ConnectValues } from '../ConnectPanel';
@@ -207,14 +208,31 @@ describe('signing in from another device', () => {
 
 describe('when Dusk itself has trouble', () => {
   it('says why there is no link, and asks again on Try again', async () => {
-    const start = vi.fn<BrowserSignInApi['start']>().mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const start = vi.fn<BrowserSignInApi['start']>().mockRejectedValueOnce(new NoAnswerError(null));
     const panel = await open(LINEAR, {}, { start });
-    expect(panel.text()).toBe('Dusk did not answer. Check that it is running. Try again');
+    expect(panel.text()).toBe('Dusk is not running. Try again');
     start.mockResolvedValue({ attempt: 'a', openPath: '/open', endsAt: new Date(Date.now() + HOUR).toISOString(), status: says('ready') });
     await click(findAll(panel.screen.view(), (el) => el.type === 'button')[0].props);
     await settle();
     expect(panel.link().href).toBe('/open');
-    expect(panel.text()).not.toContain('did not answer');
+    expect(panel.text()).not.toContain('not running');
+  });
+
+  it('asks for a new link by itself when Dusk is back, as after a restart', async () => {
+    const panel = await open();
+    panel.api.start.mockRejectedValueOnce(new NoAnswerError(null));
+    await comeBack();
+    expect(panel.text()).toBe('Dusk is not running. Try again');
+    await comeBack();
+    expect(panel.link().href).toContain('ticket=2');
+    expect(panel.text()).not.toContain('not running');
+    // The reason to press again stays.
+    await panel.press();
+    panel.api.status.mockRejectedValueOnce(new ApiError('This sign-in is no longer open. Press the button again.', 404));
+    await later(2_000);
+    await comeBack();
+    expect(panel.link().href).toContain('ticket=4');
+    expect(panel.text()).toContain('This sign-in is no longer open. Press the button again.');
   });
 
   it('gets a new link before the old one ends, and says so when a sign-in is gone', async () => {
@@ -231,7 +249,7 @@ describe('when Dusk itself has trouble', () => {
   it('says that Dusk does not answer after a few missed answers, and takes it back', async () => {
     const panel = await open();
     await panel.press();
-    panel.api.status.mockRejectedValue(new TypeError('Failed to fetch'));
+    panel.api.status.mockRejectedValue(new NoAnswerError(null));
     await later(4_000);
     expect(panel.text()).not.toContain('does not answer');
     await later(2_000);
