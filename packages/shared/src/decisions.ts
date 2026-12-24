@@ -249,9 +249,6 @@ export function legacyHashDecisionItem(
 // ---- Answers that the picked plan read in the message ----
 
 
-/** The question of an item as the agent knows it: in its own words, never in the sentence that a plan made of them. */
-export const askedWords = ({ ask, reading }: { ask: string; reading?: AskItem }): string => reading?.quote ?? ask;
-
 /** The press that `offered` names. Null when this item has none of that name. */
 export function offeredPress(
   reading: AskItem | undefined,
@@ -265,16 +262,19 @@ export function offeredPress(
 /** So much of an agent's own words is enough for it to know them again. */
 const KNOWN_BY = 80;
 
-/** The start of some words, between quotation marks that nothing inside them can close. */
-function quoted(text: string): string {
+/** The start of some words, on one line and without a quotation mark, so nothing in them can end a quotation of them. */
+function startOf(text: string): string {
   const words = text.replace(/["\u201c-\u201f\u00ab\u00bb]/g, "'").replace(/\s+/g, ' ').trim();
-  return `“${words.length <= KNOWN_BY ? words : `${words.slice(0, KNOWN_BY).replace(/\s+\S*$/, '')}...`}”`;
+  return words.length <= KNOWN_BY ? words : `${words.slice(0, KNOWN_BY).replace(/\s+\S*$/, '')}...`;
 }
+
+/** The question of an item as the agent knows it: in its own words, never in the sentence that a plan made of them. */
+export const askedWords = ({ ask, reading }: { ask: string; reading?: AskItem }): string => (reading ? startOf(reading.quote) : ask);
 
 /** What the agent hears once a message to a person went out. A text that the person changed goes back as a whole. */
 export function sentWords(to: string | null, text: string, changed = false): string {
   const sent = `I sent ${to ? `${to} ` : ''}`;
-  return changed ? `${sent}this text: “${text.trim()}”` : `${sent}your text ${quoted(text)}`;
+  return changed ? `${sent}this text: “${text.trim()}”` : `${sent}your text “${startOf(text)}”`;
 }
 
 /**
@@ -286,7 +286,7 @@ export function itemPrefix(
 ): string {
   if (!several && !reading?.oneOfSeveral) return '';
   const number = reading ? reading.number : itemNumber ?? index + 1;
-  return number === null ? `On ${quoted(reading!.quote)}: ` : `${number}. `;
+  return number === null ? `On “${startOf(reading!.quote)}”: ` : `${number}. `;
 }
 
 /** What an `offered` answer says to the agent, without the name of its item. Null when the item has no such answer. */
