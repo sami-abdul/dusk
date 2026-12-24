@@ -433,14 +433,16 @@ export function planAsk(found: NewCard, cards: readonly InboxCard[], talk: Talk,
   const own = takes[0] ?? (isAnother ? null : named);
   const its = own ? [...new Set([own, ...takes])] : [];
   const verdicts = dealtWithBy(found, its, cards, talk);
-  const items = found.items.filter((_, i) => !verdicts[i]);
-  if (!items.length) return { items, ...without(null, its.filter((card) => fateOf(card, talk) === 'open')) };
+  if (verdicts.every(Boolean)) return { items: [], ...without(null, its.filter((card) => fateOf(card, talk) === 'open')) };
+  // What the person's words settle here stays on the card, for it is open again when the agent never gets them.
+  const settled = extractValidAnsweredDecisions(found);
+  const items = found.items.filter((_, i) => !verdicts[i] || settled[i]);
   // The card stays as the person closed it, or as a newer question left it. Words typed in T3 are only taken for an answer.
   const isLeft = own && !takes.includes(own) && (own.resolutionNote === ASKED_AGAIN || (isShut(own) && own.resolutionNote !== IN_T3));
   if (!own || isLeft) return { items, link: { card: null, askedAgain: false }, ...(named ? { retired: named } : {}) };
   const answeredBefore = found.items.flatMap((item, i): Answered[] => {
     const { card, answeredAt, said } = verdicts[i] ?? {};
-    return card === own && answeredAt ? [{ item, answeredAt, ...(said ? { said } : {}) }] : [];
+    return card === own && answeredAt && !settled[i] ? [{ item, answeredAt, ...(said ? { said } : {}) }] : [];
   });
   const before = partners(own.items, items, nearness);
   const isNew = (item: NeedsOperatorItem) => !before.includes(item) && (own.status === 'snoozed' || isSignIn(item));

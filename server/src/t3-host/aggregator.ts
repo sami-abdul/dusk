@@ -5,7 +5,6 @@ import { localHistoryState } from '../adapters/t3-history.js';
 import type { LanesAdapter } from '../adapters/types.js';
 import { itemsOf } from '../answers/question.js';
 import { closedByWords, isClosedByWords, type AnswerReader, type OpenAsk, type PersonsWords, type WordsRead } from '../answers/reader.js';
-import { goesOnWith } from '../collectors/reports.js';
 import { theirAsk, type AskedAt } from '../collectors/t3.js';
 import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
 import type { GroupOf } from '../contexts/grouping.js';
@@ -1628,7 +1627,7 @@ export class EnvironmentAggregator {
 
   /**
    * Whether the person moved something of an ask to another day, so that it stays until then. It is over all the same once the
-   * agent asks for all that is open in it once more, or its message is gone.
+   * agent stops for all that is open in it once more, or its message is gone.
    */
   private isPutOff({ evidence: { marks, undone } }: Pick<Talk, 'evidence'>, ask: AskInput, read: WordsRead | null): boolean {
     const { environmentId, nativeThreadId, askId, kind } = ask;
@@ -1643,12 +1642,10 @@ export class EnvironmentAggregator {
     const settled = { ...(card?.askMessageId === askId ? extractDecisionProgress({ ...card, items: shown.items }, card.items).items : {}), ...read?.answered?.items };
     const open = itemsOf(shown).filter(({ index }) => !settled[index]);
     return !marks.some((later) => {
-      if (later.id === askId || !isAsking(later) || time(later.writtenAt) <= began) return false;
-      const its = this.cards.asShown(askIn(later, ask));
-      // What it asks in passing goes on in other words, and takes the place of nothing that it stopped for.
-      if (isInPassing(ask)) return goesOnWith(its, shown, later.passing !== null);
-      const asked = new Set(itemsOf(its).map(({ mark }) => mark));
-      return later.passing === null && open.every(({ mark }) => asked.has(mark));
+      // What the agent asks in passing comes with every report, so it takes the place of nothing that waits for a day.
+      if (later.id === askId || !isAsking(later) || later.passing !== null || time(later.writtenAt) <= began) return false;
+      const asked = new Set(itemsOf(this.cards.asShown(askIn(later, ask))).map(({ mark }) => mark));
+      return open.every(({ mark }) => asked.has(mark));
     });
   }
 

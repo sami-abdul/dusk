@@ -6539,7 +6539,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const isBack = (ask: EvaluatedThreadAsk): boolean =>
       ask.openedAtMs !== undefined && !hasDraft(ask) && !isInPassing(asked) && asksAllOf(asked.items, ask.items);
     /** What is asked again here, in whatever words. It keeps its card, unless that is left alone. */
-    const before = others.filter((ask) => isBack(ask) || (isPassing(ask) && (ask.dedupKey === passingKey || !isKept(ask, asked)) &&
+    const before = others.filter((ask) => isBack(ask) || (isPassing(ask) && !isPutOff(ask) && (ask.dedupKey === passingKey || !isKept(ask, asked)) &&
       goesOnWith(asked, ask, isPassing(asked))));
     const replaced = others.filter((ask) => !before.includes(ask) && givesWay(ask, asked));
     // What stays open and asks all of it already leaves no question that would need a card of its own.

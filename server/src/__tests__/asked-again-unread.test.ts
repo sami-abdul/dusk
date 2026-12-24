@@ -485,6 +485,7 @@ describe('an ask that the agent repeats before it has the answer', { timeout: 60
     let go = () => {};
     hold = new Promise((resolve) => { go = resolve; });
     await sends('The mill, please.', { waits: true });
+    await server.sync.syncNow(true);
     await agent.asks(run, [VENUE, MENU]);
     await server.sync.syncNow(true);
     expect(open().filter((card) => server.sync.answers!.readingOf(card))).toHaveLength(1);
@@ -730,11 +731,13 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
       await agent.ends(run, 'I look at it again on Tuesday.\n\nDONE\nNeeds operator: nothing until Tuesday\nDefault: none');
       await sync();
       expect(days()).toEqual(ALL);
-      await agent.ends((await sends('Look at the lights too.', { by: 'agent' })).run, passing(next, [HALL]));
-      await sync();
-      expect(shown().map((card) => card.open)).toEqual(expect.arrayContaining([TASKS, [HALL]]));
-      expect(days()).toContainEqual(ALL[0]);
-      expect(open()).toHaveLength(2);
+      // Each report names what is open. The hall is another question, although the words are alike, and the others wait for their day.
+      for (const items of [[HALL], [HALL, ...TASKS]]) {
+        await agent.ends((await sends('Look at the lights too.', { by: 'agent' })).run, passing(next, items));
+        await sync();
+        expect(shown().map((card) => card.open).sort()).toEqual([[HALL], TASKS].sort());
+        expect(days()).toContainEqual(ALL[0]);
+      }
     });
 
   it.each([true, false])('is found after an update, on a card that the version before it left open, where a plan can read: %s', async (reads) => {
@@ -928,6 +931,8 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
 
   it('stays when words from there move something, and a newer ask that they can be meant for stays too', async () => {
     await start(TASKS, { reads: false });
+    await sends(MOVED[2]);
+    await sync();
     const newer = [TASKS[0], HALL];
     await agent.asks((await sends('Look at the hall too.', { by: 'agent' })).run, newer);
     await sync();

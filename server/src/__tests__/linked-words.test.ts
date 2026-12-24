@@ -833,9 +833,16 @@ describe('An ask that the person moves to another day', () => {
       moves(t3);
       await reads(d);
       await isMoved(d, t3);
+      // Another question, although it is about a lease too.
+      const other = 'Cancel the lease of the old shop?';
       t3.begins('run-3', 30);
-      t3.ends('ask-2', PASSING(next, 'Pick a colour'), 31);
+      t3.ends('ask-2', PASSING(next, other), 31);
       expect([d.list().sort(), days(d)]).toEqual([[['ask-1', [1, 2, 3]], ['ask-2', [1]]], MOVED]);
+      // Each report names what is open. An agent that stops for all of it asks it anew.
+      t3.begins('run-4', 40);
+      t3.ends('ask-3', PASSING(next, other, ...POINTS), 41);
+      expect(d.list().sort()).toEqual(next === 'NEEDS YOU' ? [['ask-3', [1, 2, 3, 4]]] : [['ask-1', [1, 2, 3]], ['ask-3', [1]]]);
+      expect(days(d)).toEqual(MOVED);
     }
   });
 

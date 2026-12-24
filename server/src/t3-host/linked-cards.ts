@@ -386,8 +386,8 @@ export class LinkedCards {
   /**
    * The open cards that a question goes on with, those that a person opened again and then the newest first: `own`, and
    * those of what the agent had asked in passing before it asked this, also when a person opened one again. One that stands
-   * beside a newer one since then is left alone, unless the agent stops for all of it now. What it asks in passing goes on
-   * with the same question in plain words too.
+   * beside a newer one since then is left alone, unless the agent stops for all of it now. So is one that waits for the day
+   * the person moved it to. What it asks in passing goes on with the same question in plain words too.
    */
   private takenOver(ask: StoredAsk, words: NewCard, cards?: readonly InboxCard[], own: InboxCard | null = null): InboxCard[] {
     const nextInLine = passingFingerprint(this.threadOf(ask));
@@ -400,7 +400,7 @@ export class LinkedCards {
       const gaveWay = before.resolutionNote === 'superseded_in_t3' || before.resolutionNote === ASKED_AGAIN;
       if (!gaveWay && !(before.status === 'open' && card.fingerprint === nextInLine)) return false;
       if (before.kind === 'plain') return isInPassing(ask) && asksAllOf(words.items, card.items);
-      return asksInPassing(card) && goesOnWith(words, before.content, asksInPassing(words));
+      return asksInPassing(card) && goesOnWith(words, before.content, asksInPassing(words)) && !this.read(before)?.keepsOpen;
     };
     return (cards ?? this.store.listThreadCards(this.threadOf(ask), 'waiting'))
       .filter((card) => (card.status === 'open' || card.status === 'snoozed') && (card.id === own?.id || isTaken(card)))

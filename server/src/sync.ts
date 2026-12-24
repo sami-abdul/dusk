@@ -774,7 +774,7 @@ export class SyncEngine {
     const inPassing = asksInPassing(card);
 
     const placeOf = ({ askMessageId: id }: InboxCard) => read.talk.findIndex((turn) => turn.id === id);
-    const goesOn = (one: InboxCard) => (asksInPassing(one)
+    const goesOn = (one: InboxCard) => !this.answers?.isPutOff({ threadId, askMessageId: one.askMessageId ?? null }) && (asksInPassing(one)
       ? before.has(one.askMessageId ?? '') ||
         // What it asks can stand before the first message that was read.
         (placeOf(one) < 0 && one.fingerprint === passingFingerprint(threadId) && goesOnWith(card, one, inPassing))
