@@ -99,18 +99,34 @@ it('leaves it open as well when the agent asks while a plan still reads the word
   expect(asked).toHaveLength(1);
 });
 
-it('counts what was written while the agent still wrote its question for the earlier one, unless there is none', async () => {
+it('counts what was written while the agent still wrote its question for an earlier one alone', async () => {
   const { answers, asked, says, file, folded } = reader();
   const [begun, words] = [soonAfter(), wrote('yes to all of it')];
   answers.look(file('ask-1'), [words]);
   says({ 1: 'yes', 2: 'yes', 3: 'yes to all of it' });
   const second = { ...file('ask-2', { items: MORE, askCreatedAt: begun }), finishedAt: soonAfter() };
   await soon(() => expect(Object.keys(answers.look(second, [words]).answered?.items ?? {})).toEqual(['0', '1', '2']));
-  expect(asked).toHaveLength(1);
+  // Where there is none they are about something else: the question stands at the end of the message.
   const alone = { ...file('ask-3', { threadId: 'thread-2', askCreatedAt: begun }), finishedAt: soonAfter() };
-  expect(how(answers, alone, words)).toEqual(['wait']);
-  says({ 1: 'yes' });
-  await soon(() => expect(folded(alone)).toEqual(['yes']));
+  expect(how(answers, alone, words)).toEqual(['read']);
+  expect(asked).toHaveLength(1);
+  expect(how(answers, alone, wrote('yes to 1'))).toEqual(['wait']);
+  says({ 1: 'yes to 1' });
+  await soon(() => expect(folded(alone)).toEqual(['yes to 1']));
+});
+
+it('takes words for older than a question when the clock of either computer says so', async () => {
+  const { answers, asked, says, file, now } = reader();
+  const first = file('ask-1');
+  const words = wrote('yes to all of it');
+  answers.begin(first, words.text, words.at, { closes: false, close: () => {} }).sent(words.messageId, words.at);
+  says({ 1: 'yes', 2: 'yes', 3: 'yes to all of it' });
+  await soon(() => expect(now(first).status).toBe('done'));
+  // The clock of the computer that asks is slow. There the words came a minute earlier, and the ask half a minute after them.
+  const slow = (seconds: number) => new Date(Date.parse(words.at) + seconds * 1000).toISOString();
+  const look = answers.look(file('ask-2', { items: MORE, askCreatedAt: slow(-30) }), [{ ...words, at: slow(-60) }]);
+  expect(Object.keys(look.answered!.items)).toEqual(['0', '1', '2']);
+  expect(asked).toHaveLength(1);
 });
 
 it('reads messages to one ask one after the other, and opens again what the later one asks about', async () => {
@@ -137,6 +153,18 @@ it('reads messages to one ask one after the other, and opens again what the late
   answers.look(card, [first, second, wrote('then yes to 2')]);
   says({ 2: 'yes to 2' });
   await soon(() => expect(folded(card)).toEqual(['Yes to 1', 'yes to 2']));
+});
+
+it('gives the plan what the person wrote about the same ask before, and nothing about another one', async () => {
+  const { answers, asked, says, file } = reader();
+  answers.look(file('ask-1', { items: MORE.slice(3) }), [wrote('yes, delete it')]);
+  const second = file('ask-2', { askCreatedAt: soonAfter() });
+  const words = [wrote('hm, the first one'), wrote('yes to that')];
+  answers.look(second, words);
+  says({}, { rest: 'unsure' });
+  await soon(() => expect(asked).toHaveLength(3));
+  expect(asked.map(({ question }) => [question.words, question.before])).toEqual([
+    ['yes, delete it', []], ['hm, the first one', []], ['yes to that', ['hm, the first one']]]);
 });
 
 it('settles nothing with older words that come to light after a later question', async () => {

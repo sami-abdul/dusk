@@ -358,7 +358,7 @@ export class AnswerReader {
       }
       const before = this.readOf(ask, found);
       const one = { ...found, at: this.writtenAt(ask.threadId!, found, before) };
-      const isFromBefore = this.isFromBefore(ask, one, before);
+      const isFromBefore = this.isFromBefore(ask, found.at, one.at);
       const reading = this.known(ask, one, before, isFromBefore);
       if (reading) {
         read.push(reading);
@@ -438,13 +438,13 @@ export class AnswerReader {
     return known && (known.isEdited || known.at < Date.parse(at)) ? new Date(known.at).toISOString() : at;
   }
 
-  /** Whether the person wrote this without having seen the ask, so that it is about what the agent had asked by then. */
-  private isFromBefore(ask: OpenAsk, words: PersonsWords, read: readonly Reading[]): boolean {
-    const at = Date.parse(words.at);
-    if (at < Date.parse(ask.askCreatedAt)) return true;
-    // While the agent still wrote, an answer to an earlier ask is as likely as one to the part that was there.
-    return at < Date.parse(ask.finishedAt ?? '') &&
-      (read.length > 0 || this.goingOf(ask.threadId!, words).length > 0) && !this.hasRead(ask, words.messageId);
+  /**
+   * Whether the person wrote this without having seen the ask, so that it is about what the agent had asked by then. An agent
+   * asks at the end of its message, so nobody has seen it before that is finished. T3 and this inbox can have two times for the
+   * words, by the clocks of two computers, and the earlier one counts.
+   */
+  private isFromBefore({ askCreatedAt, finishedAt }: OpenAsk, ...times: string[]): boolean {
+    return Math.min(...times.map((at) => Date.parse(at))) < Math.max(Date.parse(askCreatedAt), Date.parse(finishedAt ?? '') || 0);
   }
 
   /**
@@ -686,7 +686,9 @@ export class AnswerReader {
     });
     const isOver = this.overruled(card, writtenAt);
     if (items.every(({ mark }) => isOver(mark))) return 'nothing';
-    const before = (this.lastWords.get(threadId) ?? []).filter((one) => one.id !== messageId && !one.isPress && one.at <= written).map((one) => one.text);
+    // What they wrote about something else that this agent had asked says nothing here.
+    const before = (this.lastWords.get(threadId) ?? []).filter(({ id, isPress, at, asks }) => id !== messageId && !isPress && at <= written && asks.has(ask.askMessageId!))
+      .map((one) => one.text);
     // Words that Dusk sends were written on this very card. In T3 they can be for what the agent asked last.
     const question = answerQuestion(items, ask.body, before, ownWords(text), byRule ? [] : this.deps.store.asksAfter(card, writtenAt));
     return question && { question, items, card };

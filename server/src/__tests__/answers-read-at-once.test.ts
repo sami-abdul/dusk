@@ -99,22 +99,30 @@ describe('What a person writes folds what it settles, at once', () => {
     expect(await shown()).not.toHaveProperty('reading');
   });
 
-  it('leaves it to the word rules when no plan can read, and closes no card with several open items by them until then', async () => {
-    const { t3, reads, reply, now, undo, closedBy } = await laptop({ kind: 'decision' });
+  it('leaves all of a card with several open items open when no plan can read, as the word rules do', async () => {
+    const { inbox, reads, reply, now, answered } = await laptop({ kind: 'decision' });
     expect(await reply('accept on all')).toMatchObject({ status: 200, keptOpen: true });
+    expect(inbox.answers.readingOf(now())).toBeTruthy();
+    reads.asked[0].answer(null);
+    await soon(() => expect(inbox.answers.readingOf(now())).toBeUndefined());
+    const without = await laptop({ kind: 'decision' }, false);
+    expect(await without.reply('accept on all')).toMatchObject({ status: 200, keptOpen: true });
+    for (const one of [{ now, answered }, without]) expect([one.now().status, one.answered()]).toEqual(['open', []]);
+  });
+
+  it('has the word rules close a card once no plan can read, where all but one item is about a draft that went out', async () => {
+    const { inbox, t3, reads, reply, now, undo, closedBy } = await laptop({ kind: 'decision', items: [item('Which colour for the button?'), item('Shall I send the draft?')] });
+    inbox.store.upsertCommsItem({ id: 'draft-1', workspace: 'general', channel: 'Mail', direction: 'outbound_draft', state: 'approved', contact: 'Dana Reyes',
+      subject: '', preview: 'Hello', fullText: 'Hello', sourceFile: null, sourceMessageId: t3.askId, threadId: 'thread-1', threadLink: null, createdAt: at(2), updatedAt: at(2) });
+    expect(await reply('the blue one')).toMatchObject({ status: 200, keptOpen: true });
     expect(now().status).toBe('open');
     reads.asked[0].answer(null);
     // It leaves some time after the press, so the page says which words closed it, with Undo.
-    await soon(() => expect(now()).toMatchObject({ status: 'done', resolutionNote: 'accept on all', metadata: {
-      closedByWords: { words: 'accept on all', said: t3.answerIds()[0], at: expect.any(String) } } }));
+    await soon(() => expect(now()).toMatchObject({ status: 'done', resolutionNote: 'the blue one', metadata: {
+      closedByWords: { words: 'the blue one', said: t3.answerIds()[0], at: expect.any(String) } } }));
     expect((await undo()).json()).toMatchObject({ restoredCount: 1 });
     expect(now()).toMatchObject({ status: 'open' });
     expect(closedBy()).toBeUndefined();
-
-    const without = await laptop({ kind: 'decision' }, false);
-    expect(await without.reply('accept on all')).toMatchObject({ status: 200, keptOpen: false });
-    expect(without.now().status).toBe('done');
-    expect(without.closedBy()).toBeUndefined();
   });
 
   it('is not asked about a confirmed draft, a draft at all, or a card of no agent', async () => {

@@ -10,7 +10,7 @@ export interface AnswerQuestion {
   items: { number: number; ask: string; context: string | null; default: string | null; settledBy: string | null }[];
   /** The agent's message that asked them, its end when it is long. */
   asked: string;
-  /** What the person wrote to this agent just before, oldest first. */
+  /** What the person wrote about this ask before, oldest first. */
   before: string[];
   /** What the person wrote now. */
   words: string;
