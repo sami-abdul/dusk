@@ -765,7 +765,6 @@ export class SyncEngine {
     const before = ask?.mergedMessageIds ?? new Set();
     const inPassing = asksInPassing(card);
 
-    const cards = this.store.listThreadCards(threadId);
     const placeOf = ({ askMessageId: id }: InboxCard) => read.talk.findIndex((turn) => turn.id === id);
     const goesOn = (one: InboxCard) => (asksInPassing(one)
       ? before.has(one.askMessageId ?? '') ||
@@ -773,13 +772,14 @@ export class SyncEngine {
         (placeOf(one) < 0 && one.fingerprint === passingFingerprint(threadId) && goesOnWith(card, one, inPassing))
       // The agent stops once more, in other words, for all of what the person opened again.
       : one.reopenedAt && one.fingerprint !== card.fingerprint && before.has(one.askMessageId ?? ''));
-    const takes = cards.filter((one) => (one.status === 'open' || one.status === 'snoozed') && goesOn(one) &&
+    const takes = this.store.listThreadCards(threadId, 'waiting').filter((one) => goesOn(one) &&
       // One that the person opened again stays, until the agent says more.
       !(Date.parse(one.reopenedAt ?? '') >= Date.parse(askCreatedAt)))
       .sort((a, b) => Number(Boolean(b.reopenedAt)) - Number(Boolean(a.reopenedAt)) || placeOf(b) - placeOf(a));
     if (card.status === 'done') return inPassing ? { items: [], over: takes } : null;
     if (!inPassing && !takes.length) return null;
 
+    const cards = this.store.listThreadCards(threadId);
     const shownAt = new Map([...input.dispatches].map(([at, { id }]) => [id, at]));
     // Nobody waits for a reply from before the first message that was read, or for one that T3 never showed.
     const mayShowFrom = Math.max(Date.parse(read.talk[0]?.at), Date.now() - REPLY_SHOWS_MS);

@@ -195,12 +195,12 @@ describe('asks under RUNNING and DONE', () => {
     expect(card('NEEDS YOU', 'Needs operator: Review and merge the pull request, it is blocked.')).toMatchObject({ kind: 'pr_review', priority: 'urgent' });
   });
 
-  it('names what a report asks by its thread alone, and everything else by its words', () => {
-    const report = (words: string, ...more: string[]) => card(...more, 'RUNNING', `Needs operator: ${words}`).fingerprint;
-    expect(report('Pick the name.')).toBe(report('Pick the launch day.'));
-    expect(card('DONE', 'Needs operator: Pick the name.').fingerprint).not.toBe(card('DONE', 'Needs operator: Pick the day.').fingerprint);
+  it('names what is asked in passing by its thread alone, and everything else by its words', () => {
+    const asked = (state: string, words: string, ...above: string[]) => card(...above, state, `Needs operator: ${words}`).fingerprint;
+    expect(asked('RUNNING', 'Pick the name.')).toBe(asked('DONE', 'Pick the launch day.'));
+    expect(asked('NEEDS YOU', 'Pick the name.')).not.toBe(asked('NEEDS YOU', 'Pick the launch day.'));
     // A draft waits for its own answer.
     const draft = ['**Draft for Dana Reyes, email**', '', 'Hello Dana, the pictures are ready.', ''];
-    expect(report('Send the draft.', ...draft)).not.toBe(report('Pick the name.'));
+    expect(asked('RUNNING', 'Send the draft.', ...draft)).not.toBe(asked('RUNNING', 'Pick the name.'));
   });
 });

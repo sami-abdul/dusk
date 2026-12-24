@@ -348,7 +348,7 @@ export class LinkedCards {
       if (before.kind === 'plain') return isInPassing(ask) && asksAllOf(words.items, card.items);
       return asksInPassing(card) && goesOnWith(words, before.content, asksInPassing(words));
     };
-    return (cards ?? this.store.listThreadCards(this.threadOf(ask)))
+    return (cards ?? this.store.listThreadCards(this.threadOf(ask), 'waiting'))
       .filter((card) => (card.status === 'open' || card.status === 'snoozed') && (card.id === own?.id || isTaken(card)))
       .sort((a, b) => Number(b.id === own?.id) - Number(a.id === own?.id) || Number(Boolean(b.reopenedAt)) - Number(Boolean(a.reopenedAt)) ||
         time(b.askCreatedAt) - time(a.askCreatedAt));

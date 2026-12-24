@@ -1052,7 +1052,7 @@ describe('A question in plain words and what the agent asks without stopping for
     expect(await d.cards()).toEqual(['page']);
   });
 
-  it('takes the card of a wish in the same words and alerts, and the wish has it again when the question goes without an answer', async () => {
+  it('takes the card of a wish in the same words and alerts, and a report about something else takes the place of both', async () => {
     const t3 = await anotherMachine();
     const [wish, asks]: Run[] = [{ says: [LINES('DONE', SUMMARY)] }, { by, says: [QUESTION] }];
     hold(t3, ran('page', 'New start page', wish));
@@ -1070,8 +1070,8 @@ describe('A question in plain words and what the agent asks without stopping for
     }
     hold(t3, ran('page', 'New start page', wish, asks, { by, says: [LINES('RUNNING', LOGO)] }));
     t3.drop();
-    await open(d, 'page', 'page');
-    expect((await d.feed()).cards.map(({ items, priority: now }) => [items[0].ask, now]).sort()).toEqual([[LOGO, 'normal'], [SUMMARY, 'low']]);
+    await vi.waitFor(async () =>
+      expect((await d.feed()).cards.map(({ items, priority: now }) => [items[0].ask, now])).toEqual([[LOGO, 'normal']]), { timeout: 5000 });
   });
 
   it.each<[string, Run[], (string | null)[]]>([

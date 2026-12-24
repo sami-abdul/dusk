@@ -1450,9 +1450,11 @@ export class Store {
     ).all(since)));
   }
 
-  /** Every card of a thread, also those that were closed. */
-  listThreadCards(threadId: string): InboxCard[] {
-    return this.keptCards.list(idsOf(this.db.prepare('SELECT id FROM cards WHERE thread_id = ? ORDER BY updated_at DESC, id').all(threadId)));
+  /** The cards of a thread that wait, on the list or in Later, or all of them, also those that were closed. */
+  listThreadCards(threadId: string, which: 'waiting' | 'all' = 'all'): InboxCard[] {
+    return this.keptCards.list(idsOf(this.db.prepare(
+      `SELECT id FROM cards WHERE thread_id = ? ${which === 'waiting' ? "AND status IN ('open', 'snoozed')" : ''} ORDER BY updated_at DESC, id`
+    ).all(threadId)));
   }
 
   /** A closed card got no answer. Its agent asked something newer then, which took its place. */

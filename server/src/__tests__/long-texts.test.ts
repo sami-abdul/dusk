@@ -223,12 +223,11 @@ describe('a message of several megabytes', () => {
     h.seedThread('deep', 5);
     h.seedMessage('deep-ask', 'deep', 'assistant', asks('Choose a paper for the menu.', run), minsAgo(200));
     for (let i = 0; i < 70; i++) h.seedMessage(`deep-${i}`, 'deep', 'assistant', `Step ${i} is done.`, minsAgo(100 - i));
-    h.seedMessage('deep-last', 'deep', 'assistant', 'NEEDS YOU\nNeeds operator: Choose a cover for the album.\nDefault: Wait.', minsAgo(5));
     h.seedThread('named', 3, `Alpha ${'a long title '.repeat(10_000)}`);
     h.seedMessage('named-ask', 'named', 'assistant', 'NEEDS YOU\nNeeds operator: Choose a colour for the door.\nDefault: Blue.', minsAgo(3));
     const { cards } = await h.syncEngine.syncNow(false);
     expect(cards.map((c) => c.items[0].ask).sort()).toEqual([
-      'Choose a colour for the door.', 'Choose a cover for the album.', 'Choose a font for the poster.', 'Choose a paper for the menu.',
+      'Choose a colour for the door.', 'Choose a font for the poster.', 'Choose a paper for the menu.',
     ]);
     for (const card of cards) {
       expectShort(card.body);

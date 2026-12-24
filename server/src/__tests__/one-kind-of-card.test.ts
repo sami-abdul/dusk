@@ -987,8 +987,8 @@ describe('This computer, while its history reader stops and comes back', () => {
   });
 
   it('leaves out every card of a thread snoozed in T3 after a start without T3, also one whose ask the link never stored', async () => {
-    const [row, messages] = waiting('later', 'Later');
-    // The link keeps the newest ask of a thread, the reader keeps both.
+    const [row, messages] = waiting('later', 'Later', 'The import broke off.\n\nFAILED\nNeeds operator: none\nDefault: none');
+    // A question takes the place of such a failure on the link. The reader keeps both.
     const { t3, history } = await studio([{ ...row, snoozedUntil: tomorrow() }, [...messages, said('later-more', 'assistant', NEEDS('Approve the footer'), 3)]]);
     const dbPath = database();
     pair(dbPath, { local: t3 });

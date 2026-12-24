@@ -1344,7 +1344,8 @@ describe('individual decisions from two tabs', () => {
   it('asks again when the default to wait becomes another one, on its way out and also later', async () => {
     const { card, store, post, send, current, answers } = await decisionsFixture();
     const ask = 'Merge pull request 214?';
-    const asked = (defaultNote: string) => ({ ...card, sourceRef: `t3:${card.threadId}`, items: [{ ...card.items[0], itemNumber: 1, ask, defaultNote }] });
+    const asked = (defaultNote: string) => ({ ...card, sourceRef: `t3:${card.threadId}`, body: `NEEDS YOU\nNeeds operator: ${ask}\nDefault: ${defaultNote}`,
+      items: [{ ...card.items[0], itemNumber: 1, ask, defaultNote }] });
     const agentSays = (words: string) => {
       vi.spyOn(t3, 'checkLiveT3ThreadAskState').mockResolvedValue({ status: 'open', ask: { bodyText: '', block: { items: asked(words).items } } } as never);
       return store.upsertCard(asked(words)).card;
