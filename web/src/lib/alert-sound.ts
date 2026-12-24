@@ -104,10 +104,14 @@ export async function soundReady(): Promise<boolean> {
 
 /** Plays the sound once, and says whether the browser let it. */
 export async function playSound(): Promise<boolean> {
-  if (performance.now() < soundsUntil) return true;
   if (!(await starts()) || !audio) {
     release();
     return false;
+  }
+  // Two at once are one sound.
+  if (performance.now() < soundsUntil) {
+    release();
+    return true;
   }
   soundsUntil = performance.now() + SOUND_MS;
   writeSound(audio, audio.currentTime + AHEAD).addEventListener('ended', release, { once: true });

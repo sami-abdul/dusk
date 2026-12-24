@@ -8,7 +8,7 @@ import {
   type CommsAbout, type CommsItem, type CommsMessage, type CommsPerson, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
   type FoundWorkstream, type FoundWorkstreamDetail, type WorkGroup, type WorkGroupDetail, type WorkPlace, type WorkstreamsAnswer, type WorkstreamsChanged,
   type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type NeedsOperatorItem,
-  type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PairRequest, type PreferenceRule, type RouteHint,
+  type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PageAlertAnswer, type PairRequest, type PreferenceRule, type RouteHint,
   type StateChanges, type SubscriptionStatus, type T3Coverage, type T3Environment, type T3Project, type ThreadMessageItem,
   type TimelineUpdatedEvent, type TrackerItem, type TrackerSnapshot,
   type WorkspaceDefinition, type WorkspaceSummary, type Workstream, type WorkstreamContextUpdate,
@@ -44,6 +44,7 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.needsOperatorItemSchema>>().toEqualTypeOf<NeedsOperatorItem>();
     expectTypeOf<Out<typeof schemas.onboardingPreferencesRecordSchema>>().toEqualTypeOf<OnboardingPreferences>();
     expectTypeOf<Out<typeof schemas.onboardingStateSchema>>().toEqualTypeOf<OnboardingStateDto>();
+    expectTypeOf<Out<typeof schemas.pageAlertAnswerSchema>>().toEqualTypeOf<PageAlertAnswer>();
     expectTypeOf<Out<typeof schemas.pairRequestSchema>>().toEqualTypeOf<PairRequest>();
     expectTypeOf<Out<typeof schemas.openPullRequestSchema>>().toEqualTypeOf<OpenPullRequest>();
     expectTypeOf<Out<typeof schemas.preferenceRuleSchema>>().toEqualTypeOf<PreferenceRule>();

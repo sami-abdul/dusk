@@ -93,6 +93,8 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
   const work = useRef<Promise<unknown> | null>(null);
   /** The state that the last read found, which the message on the page is about. */
   const found = useRef<BrowserAlertState>('checking');
+  // Where nobody chose, the browser can have alerts from before there was a choice. It takes a moment to say so.
+  const choice = chosen ?? (alerts.state === 'on' ? 'notices' : ['checking', 'unknown'].includes(alerts.state) ? null : 'off');
 
   const check = useCallback(async () => {
     if (typeof window === 'undefined' || renewing) return;
@@ -248,6 +250,8 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
 
   /** Tells the server whether alerts ring in this browser now, once nothing else is on its way to it. */
   const tellSound = async (before: AlertChoice) => {
+    // What the page says while something is on its way is about that.
+    if (!busy) setMessage(null);
     while (work.current) await work.current;
     const told = signUp().then((sub) => (sub && !alertsTurnedOff() ? giveSignUp(sub) : undefined));
     work.current = told.catch(() => null);
@@ -262,7 +266,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
 
   /** The choice counts from the press on, for the open page. Then the browser is asked for what the rest needs. */
   const choose = (next: AlertChoice): void => {
-    const before = chosenAlerts() ?? 'off';
+    const before = chosenAlerts() ?? choice ?? 'off';
     chooseAlerts(next);
     const mayReach = ['on', 'checking', 'unknown'].includes(alerts.state);
     // The press lets this page play sounds, so the person hears what they chose.
@@ -279,8 +283,6 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
 
   const sendTest = () => run('test', async () => testHere(await signUp(), chosenAlerts() === 'sound'), noTest);
 
-  // Where nobody chose it is off, unless the browser has alerts from before there was a choice. It takes a moment to say so.
-  const choice = chosen ?? (['checking', 'unknown'].includes(alerts.state) ? null : 'off');
   // What keeps the browser from more is not settled while it asks or signs up.
   const state = busy === 'asks' || busy === 'on' ? 'checking' : alerts.state;
   return {
