@@ -1,5 +1,7 @@
 /** What stands in the place of the middle of a very long message. */
 const GAP = '\n...[truncated]...\n';
+/** What a very long closed card ends with in the lists. */
+export const LIST_CUT = '\n...[truncated in archive view]';
 
 /** A message as the cards and the conversations hold it: one of more than 24,000 characters keeps its start and its end. */
 export function asCollectedText(text: string): string {

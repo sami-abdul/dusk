@@ -1,7 +1,7 @@
 import { act, Children, isValidElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getActionableHealthSummary } from '@dusk/shared';
+import { getActionableHealthSummary, LIST_CUT } from '@dusk/shared';
 import { CommandPalette } from '@/components/CommandPalette';
 import { healthEntries } from '@/components/health/health-words';
 import { cardOfThread, cardText } from '@/lib/card-search';
@@ -226,5 +226,19 @@ describe('what a card is found by', () => {
     const first = (...ids: string[]) => cardOfThread(cards.filter(({ id }) => ids.includes(id)), 't')?.id;
     expect([first('old', 'newest', 'later', 'waits', 'other'), first('old', 'newest', 'later'), first('old', 'newest'), first('other')])
       .toEqual(['waits', 'later', 'newest', undefined]);
+  });
+
+  it('leads from a thread to the first card that waits in the order of the server, not to the one that changed last', () => {
+    const cards = [
+      card('urgent', 'open', { threadId: 't', updatedAt: '2026-12-10T09:00:00.000Z' }),
+      card('touched', 'open', { threadId: 't', updatedAt: '2026-12-20T09:00:00.000Z' }),
+    ];
+    expect(cardOfThread(cards, 't')?.id).toBe('urgent');
+  });
+
+  it('is not the note that the server puts after a long closed card', () => {
+    const text = cardText(card('Tax rounding', 'done', { body: `Up or down?${LIST_CUT}` }), new Map());
+    expect(text).toContain('up or down?');
+    expect(text).not.toContain('archive');
   });
 });

@@ -45,7 +45,10 @@ const CARD_PLACE: Record<CardStatus, { group: string; icon: typeof Inbox }> = {
   hidden: { group: 'Closed', icon: EyeOff },
 };
 
-/** The first lines of each group, `room` in all. Every group shows `least`, so many hits of one kind never hide another. */
+/**
+ * The first lines of each group. Every group shows `least`, so many hits of one kind never hide another.
+ * What is left of `room` goes to the first groups.
+ */
 function firstOf<T>(groups: T[][], room: number, least: number): T[] {
   let left = room - groups.reduce((sum, group) => sum + Math.min(group.length, least), 0);
   return groups.flatMap((group) => {
@@ -453,6 +456,8 @@ export function CommandPalette({
           }
           return;
         }
+        // On "Close search" Enter closes.
+        if (active && dialogRef.current?.contains(active) && active.closest('button')) return;
         if (activeItem) {
           e.preventDefault();
           activeItem.onSelect();
@@ -533,7 +538,7 @@ export function CommandPalette({
                 {results.length === 0 ? (
                   <div className="py-8 text-center text-xs text-[var(--ink-tertiary)]">
                     <p>No matches found.</p>
-                    <p>Of closed cards, only the latest are searched. Older ones are in T3.</p>
+                    <p>Of closed cards, only the latest are searched. Older questions from your agents are in T3.</p>
                   </div>
                 ) : (
                   <>

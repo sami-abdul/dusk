@@ -1,3 +1,4 @@
+import { LIST_CUT } from '@dusk/shared';
 import type { Source } from './environments-api';
 import type { InboxCard, TrackerItem } from './types';
 
@@ -12,18 +13,20 @@ export function cardText(card: InboxCard, issues: ReadonlyMap<string, TrackerIte
   // A card of this computer has the name of the computer on itself.
   const { environmentName } = (card.metadata?.environment ?? card) as Partial<Source>;
   return [
-    card.title, card.summary, card.body, card.sender, card.threadTitle, environmentName, workspace,
+    card.title, card.summary, card.body?.replace(LIST_CUT, ''), card.sender, card.threadTitle, environmentName, workspace,
     ...card.items.map(({ ask }) => ask),
     ...issuesOf(card, issues).map(({ issueKey, title }) => `${issueKey} ${title}`),
   ].filter(Boolean).join(' ').toLowerCase();
 }
 
+/** Empty for a card that is not closed. A closed one can change later on, for example with a new rule, and is no newer for that. */
+const closedAt = ({ status, resolvedAt, updatedAt }: InboxCard) => (status === 'done' || status === 'hidden' ? resolvedAt ?? updatedAt : '');
+
 const NEAREST: Record<InboxCard['status'], number> = { open: 0, snoozed: 1, done: 2, hidden: 2 };
 
-/** The card that stands for a thread: one that waits, else one in Later, else the one closed last. */
+/** The card that stands for a thread: the first that waits, else the first in Later, both in the server's order, else the one closed last. */
 export function cardOfThread(cards: readonly InboxCard[], threadId: string): InboxCard | undefined {
   return cards
     .filter((card) => card.threadId === threadId)
-    // A closed card can change later on, for example with a new rule, and is no newer for that.
-    .sort((a, b) => NEAREST[a.status] - NEAREST[b.status] || (b.resolvedAt ?? b.updatedAt).localeCompare(a.resolvedAt ?? a.updatedAt))[0];
+    .sort((a, b) => NEAREST[a.status] - NEAREST[b.status] || closedAt(b).localeCompare(closedAt(a)))[0];
 }

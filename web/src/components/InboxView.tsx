@@ -423,7 +423,7 @@ export function InboxView({
       if (selectMode && onlyClosesByItself(c)) return false;
       if (threadFilter && c.threadId !== threadFilter.threadId) return false;
       // A row names its workspace while all of them are listed, unless it is an alert.
-      const named = workspaceFilter === 'all' && !isHostAlert(c) ? wsLabelMap.get(c.workspace) : undefined;
+      const named = workspaceFilter === 'all' && !isHostAlert(c) ? wsLabelMap.get(c.workspace) ?? c.workspace : undefined;
       return !q || cardText(c, trackerById, named).includes(q);
     });
   }, [statusScopedCards, threadFilter, queueQuery, trackerById, selectMode, workspaceFilter, wsLabelMap]);
