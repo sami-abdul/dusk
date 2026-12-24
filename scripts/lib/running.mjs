@@ -142,7 +142,7 @@ export const readNote = (p) => {
  * The folder of another copy that runs on this computer at a port, or null. A copy from before the note stays
  * unnamed, and so does one that was started as `node server/dist/start.js`, whose command names no folder.
  */
-export async function copyAt(port, root) {
+async function copyAt(port, root) {
   // Without `ww` a Mac cuts long lines off.
   const lines = (await run('ps', ['-axww', '-o', 'args=']).catch(() => '')).split('\n');
   const folders = new Set(lines.filter((line) => /\/server\/dist\/(start|index)\.js/.test(line)).flatMap(foldersOf));
@@ -165,16 +165,24 @@ export async function copyAt(port, root) {
 }
 
 /** How a person stops the copy in another folder. */
-export function howToStop(folder) {
-  const inTerminal = 'press Ctrl+C in the terminal it runs in.';
-  const [service] = servicesOf(folder);
-  if (!service) return inTerminal;
-  // It can have a login service and run in a terminal all the same. The service goes first, or it would take over.
+function howToStop(folder) {
+  const inTerminal = 'press Ctrl+C in the terminal the other one runs in.';
   const parent = readNote(places(folder))?.parent;
-  const then = parent && isAlive(parent) ? `\nThen ${inTerminal}` : '';
+  const isInTerminal = Boolean(parent && isAlive(parent));
+  const [service] = servicesOf(folder);
+  // Without a parent it can also run under something this does not know, such as a service of the whole system.
+  if (!service) return isInTerminal ? inTerminal : 'stop the other one, with Ctrl+C in its terminal or in the program that started it.';
+  // It can have a login service and run in a terminal all the same. The service goes first, or it would take over.
+  const then = isInTerminal ? `\nThen ${inTerminal}` : '';
   // `keep-running.sh` leaves a service alone that it did not write.
   if (!service.ours) return `stop the login service ${service.name}, which someone made by hand. Its file is\n  ${service.file}${then}`;
   return `run: ${command(folder, `keep-running.sh uninstall${service.name === NAME ? '' : ` --name ${service.name}`}`)}${then}`;
+}
+
+/** What a person reads when a copy in another folder has the port, or null. Asked before anything is changed. */
+export async function otherCopyAt(port, root, what = 'the copy in this folder could not start', wish = 'To use this one instead') {
+  const folder = await copyAt(port, root);
+  return folder && `${APP} already runs from ${folder}, at port ${port}, so ${what}. Nothing was changed.\n${wish}, first ${howToStop(folder)}`;
 }
 
 /** Whether any program has the inbox open. Asking takes the whole file for a moment, which no one else then has. */

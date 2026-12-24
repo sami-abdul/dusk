@@ -151,8 +151,8 @@ Starting, building and the commands above SHALL answer each of these with one li
 - **THEN** it names the first folder and the command that brings that copy to the version in this one
 
 #### Scenario: Another copy has the port
-- **WHEN** Dusk runs from one folder, and a person sets up the login service of a copy in another folder with the same port
-- **THEN** it names the first folder and how to stop that copy, and writes no login service
+- **WHEN** Dusk runs from one folder, and a person installs a copy in another folder with the same port, sets up its login service, or moves a copy that has one
+- **THEN** it names the first folder and how to stop that copy, and changes nothing
 
 #### Scenario: Port in use by Dusk
 - **WHEN** `pnpm start` runs while Dusk already answers on that port

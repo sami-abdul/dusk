@@ -79,7 +79,7 @@ describe('Installing', () => {
     const note = path.join(folder, 'data/running.json');
     const noted = read(note);
     fs.writeFileSync(note, JSON.stringify({ ...JSON.parse(noted), parent: process.pid }));
-    expect(await keep()).toEqual({ code: 1, out: `${taken}run: sh "${folder}/scripts/keep-running.sh" uninstall\nThen press Ctrl+C in the terminal it runs in.\n` });
+    expect(await keep()).toEqual({ code: 1, out: `${taken}run: sh "${folder}/scripts/keep-running.sh" uninstall\nThen press Ctrl+C in the terminal the other one runs in.\n` });
     fs.writeFileSync(note, noted);
     // Something of the same name that answers at the address of the settings is not this copy.
     const service = (action: string) => execFileSync(path.join(product.dir, 'bin/systemctl'), ['--user', action, 'command-inbox.service'], { env: product.env });
@@ -352,7 +352,8 @@ describe('Updating in a terminal', () => {
     expect(await product.run(folder, 'install', '--yes')).toEqual({
       code: 0, out: `Small is already installed here and runs at http://127.0.0.1:${product.port}.\nBring it to the newest version with: sh scripts/update.sh\n`,
     });
-    expect((await product.run(product.get('git'), 'install', '--yes')).out).toContain(`Small already runs from ${folder}, at port ${product.port}. Stop it, or use`);
+    expect((await product.run(product.get('git'), 'install', '--yes')).out).toContain(`Small already runs from ${folder}, at port ${product.port}, so the copy in this folder could not start. Nothing was changed.\n` +
+      'To use this one instead, first press Ctrl+C in the terminal the other one runs in.');
     // What an update leaves behind when a power cut ends it after it asked this terminal for a start.
     fs.writeFileSync(path.join(folder, '.versions/hold.json'), JSON.stringify({ pid: 2 ** 30, run: 1 }));
     fs.writeFileSync(path.join(folder, '.versions/ended.json'), JSON.stringify({ run: 1 }));
