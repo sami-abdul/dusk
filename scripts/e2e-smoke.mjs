@@ -1640,7 +1640,8 @@ async function main() {
       };
       synthetic.environments.mayAnswer = () => true;
       let t3Takes;
-      synthetic.environments.answerSignIn = () => new Promise((taken) => { t3Takes = taken; });
+      let t3Refuses;
+      synthetic.environments.answerSignIn = () => new Promise((taken, refused) => { [t3Takes, t3Refuses] = [taken, refused]; });
 
       // The host of a page must be readable to its end, since the end says whose page it is.
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
@@ -1700,8 +1701,9 @@ async function main() {
       equal(await isKept(), false, 'nothing of it is left on the page or in the browser');
 
       // The one key that a card is about needs no second label, and a person can say no to it.
-      const other = asks('key', 'Package key', { reason: 'Needed to publish.', url: null, code: null, isWhole: true,
-        fields: [{ name: null, label: 'Package key', placeholder: 'npm_…', isHidden: true, isOptional: false }] });
+      const key = (name, label) => asks(name, label, { reason: 'Needed to publish.', url: null, code: null, isWhole: true,
+        fields: [{ name: null, label, placeholder: 'npm_…', isHidden: true, isOptional: false }] });
+      const other = key('key', 'Package key');
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await browser.navigate(synthetic.baseUrl);
       await openCard(other.id);
@@ -1717,6 +1719,24 @@ async function main() {
       t3Takes();
       await until(isClosed(other), 'the declined card closes');
       equal(synthetic.store.getCardById(other.id).resolutionNote, 'declined_in_dusk', 'and says that it was declined');
+
+      // T3 takes its time, and the person goes on with the next card, which asks for the same thing in the same place.
+      const { HostError } = await import('../server/dist/t3-host/types.js');
+      const [slow, next] = [key('slow', 'Upload key'), key('next', 'Signing key')];
+      await browser.navigate(synthetic.baseUrl);
+      await openCard(slow.id);
+      await cdp.pointerClick(`${ASK} input`);
+      await cdp.type(secret);
+      await cdp.press('Enter');
+      await waitRequest(`/api/cards/${slow.id}/sign-in`);
+      await openCard(next.id);
+      const errors = browser.consoleErrors.length;
+      t3Refuses(new HostError('T3 did not take this answer.', 409));
+      await waitText('Not sent', 'what became of the answer to the card before');
+      equal([await fields('value'), await isKept()], [[''], false], 'what was typed for one card comes into no field of the next one');
+      // The browser reports the refused request too.
+      for (let i = 0; i < 40 && browser.consoleErrors.length === errors; i += 1) await sleep(50);
+      browser.consoleErrors.splice(errors);
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');

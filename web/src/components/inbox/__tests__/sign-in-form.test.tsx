@@ -280,6 +280,26 @@ describe('what a person types for a sign-in', () => {
     expect(inBoxes()).toEqual(['', '', '']);
   });
 
+  it('fills no field of the next card, however late it ends and in whatever way', async () => {
+    for (const end of [refusal(false), refusal(true, 'T3 did not answer, so it is not known whether your answer arrived.'), new Error('Failed to fetch')]) {
+      await open();
+      await type('dana@example.com', TYPED);
+      let ends = (_: unknown) => {};
+      answer = () => new Promise((_, fail) => { ends = fail; });
+      await save();
+      await leave();
+      // The next card asks for the same things in the same place.
+      await open(FIELDS, { way: { mark: 'b', isReadable: true } });
+      await minutes(1);
+      await act(async () => ends(end));
+      expect(inBoxes()).toEqual(['', '', '']);
+      expect(words()).not.toMatch(/Not sent|Not known yet/);
+      await leave();
+    }
+    expect(missed).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(missed.mock.calls)).not.toContain(TYPED);
+  });
+
   it('stays where it is while its machine is away', async () => {
     await open();
     await type('dana@example.com', TYPED);

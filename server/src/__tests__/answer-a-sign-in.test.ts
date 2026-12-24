@@ -19,6 +19,9 @@ const TYPED = 'blue-Kettle_94!x';
 const SAVE = { type: 'save', secret: TYPED } as const;
 const DECLINE = { type: 'decline' } as const;
 const NOT_TAKEN = 'T3 on Studio did not take this answer. Open the thread in T3 and answer there.';
+const UNKNOWN = 'T3 did not answer, so it is not known whether your answer arrived.';
+/** How T3 says that it did not take something. */
+const failed = (cause: object) => ({ _tag: 'Exit', exit: { _tag: 'Failure', cause: [cause] } });
 
 /** Gives an answer as the page does that shows the card. */
 async function give(d: Dusk, answer: SignInAnswer, asked: object = {}) {
@@ -169,7 +172,7 @@ describe('An answer to a sign-in, over the link', () => {
   it('says that it is not known whether it arrived when T3 does not answer, and then goes by what T3 says', async () => {
     const { t3, d } = await waiting();
     t3.state.loses = true;
-    const unknown = { status: 503, error: 'T3 did not answer, so it is not known whether your answer arrived.', mayHaveArrived: true };
+    const unknown = { status: 503, error: UNKNOWN, mayHaveArrived: true };
     expect(await give(d, SAVE)).toEqual(unknown);
     expect((await card(d)).status).toBe('open');
     t3.state.loses = false;
@@ -291,7 +294,17 @@ describe('What a person types for a sign-in', () => {
     expect(await post(found.id, body(SAVE, 'b'.repeat(64)))).toEqual([409, 'T3 changed what it asks for. Read it again, then answer.']);
     t3.state.refuses = 'store_failed';
     expect(await post(found.id, body())).toEqual([409, NOT_TAKEN]);
-    Object.assign(t3.state, { refuses: null, loses: true });
+    // T3's own words can repeat it letter by letter: in a refusal, in a fault, and in one that ends the connection.
+    for (const [quotes, status] of [
+      [(given: string) => failed({ _tag: 'Fail', error: { _tag: 'SecretRequestError', message: `Cannot keep ${given}`, reason: `Cannot keep ${given}` } }), 409],
+      [(given: string) => failed({ _tag: 'Die', defect: `Expected a key, got ${given}` }), 409],
+      [(given: string) => ({ _tag: 'Defect', defect: `Cannot read ${given}` }), 503],
+    ] as const) {
+      Object.assign(t3.state, { refuses: null, quotes });
+      expect(await post(found.id, body())).toEqual([status, status === 409 ? NOT_TAKEN : UNKNOWN]);
+      await online(d);
+    }
+    Object.assign(t3.state, { quotes: null, loses: true });
     expect((await post(found.id, body()))[0]).toBe(503);
     t3.state.loses = false;
     await online(d);
@@ -301,21 +314,44 @@ describe('What a person types for a sign-in', () => {
     await d.call('GET', '/threads/build/timeline');
     await later();
 
-    // T3 got it twice, and what was heard here is no empty noise.
-    expect(t3.state.given.map(({ answer }) => answer)).toEqual([SAVE, SAVE]);
-    const all = heard.join('\n');
-    for (const text of ['read the packages', 'The disk is full', 'saved_in_dusk']) expect(all).toContain(text);
+    // T3 got it five times, and what was heard here is no empty noise.
+    expect(t3.state.given.map(({ answer }) => answer)).toEqual(Array(5).fill(SAVE));
+    for (const text of ['read the packages', 'The disk is full', 'saved_in_dusk']) expect(heard.join('\n')).toContain(text);
+    await isNowhere(d, heard);
+  }, 30_000);
+
+  it('is nowhere either when T3 repeats it in a refusal that comes too late', async () => {
+    const { t3, d, id } = await waiting();
+    const { heard, post } = await listensTo(d);
+    const found = await card(d);
+    let tells = () => {};
+    Object.assign(t3.state, { says: new Promise<void>((resolve) => { tells = resolve; }),
+      quotes: (given: string) => failed({ _tag: 'Fail', error: { _tag: 'SecretRequestError', message: `Cannot keep ${given}` } }) });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const sent = post(found.id, JSON.stringify({ signInId: id, mark: signInOf(found)!.form!.mark, answer: SAVE }));
+    await vi.waitFor(() => expect(t3.state.given).toHaveLength(1));
+    vi.advanceTimersByTime(8000);
+    vi.useRealTimers();
+    expect(await sent).toEqual([503, UNKNOWN]);
+    tells();
+    await later();
+    // It is still open, and T3 got nothing a second time.
+    expect([(await card(d)).status, t3.state.given.length]).toEqual(['open', 1]);
+    await isNowhere(d, heard);
+  }, 20_000);
+
+  /** Looks for it in all that was heard, in everything that this computer keeps, and in what a page gets now. */
+  async function isNowhere(d: Dusk, heard: string[]) {
     const folder = path.dirname(d.dbPath);
     const files = readdirSync(folder, { recursive: true, withFileTypes: true }).filter((one) => one.isFile())
       .map((one) => readFileSync(path.join(one.parentPath, one.name), 'latin1'));
-    expect(files.length).toBeGreaterThan(0);
-    expect(files.join('')).toContain('saved_in_dusk');
-    for (const [where, text] of Object.entries({ heard: all, stored: stored(d), files: files.join(''), alerts: alerts().join(''),
+    expect(files.join('')).toContain('Sign-in: Northwind packages');
+    for (const [where, text] of Object.entries({ heard: heard.join('\n'), stored: stored(d), files: files.join(''), alerts: alerts().join(''),
       snapshot: JSON.stringify(await d.call('GET', '/snapshot')), feed: JSON.stringify(await d.feed()) })) {
       const found = text.indexOf(TYPED);
       expect(found < 0 ? null : text.slice(Math.max(0, found - 200), found), where).toBeNull();
     }
-  }, 30_000);
+  }
 });
 
 describe('The mark of a sign-in', () => {

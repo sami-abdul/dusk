@@ -146,6 +146,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     loses: false,
     /** Why T3 takes no answer to what still waited when Dusk read it. A function runs right before T3 would take it. */
     refuses: null as string | (() => string | null) | null,
+    /** What T3 says in place of taking what it was given for a sign-in, made of that: a frame without the ID of the request. */
+    quotes: null as ((given: string) => object) | null,
   };
   const server = createServer(async (req, res) => {
     if (state.away) return void req.socket.destroy();
@@ -362,6 +364,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       if (tag === 'secrets.answerRequest') {
         if (state.loses) return client.terminate();
         state.given.push(payload);
+        const { quotes } = state;
+        if (quotes) return void state.says?.then(() => put({ requestId: frame.id, ...quotes(JSON.stringify(payload.answer)) }, client));
         const reason = take(payload);
         if (!state.says) return client.terminate();
         // T3 can repeat in a refusal what it was given.

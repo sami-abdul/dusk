@@ -87,8 +87,8 @@ function Form({ title, fields, way, place, blocked, isReworded, onAnswer, onMiss
   const [failure, setFailure] = useState<ReplyFailure | null>(null);
   const [isTooLate, setIsTooLate] = useState(false);
   const alive = useRef(true);
-  /** How often the fields were emptied because nobody was there. What was on its way then does not come back into them. */
-  const left = useRef(0);
+  /** What is on its way, to come back into the fields when none of it went out. It is dropped once nobody is there for that. */
+  const sent = useRef<string[] | null>(null);
   const settled = useSettled();
   const others = readAlong(useContext(T3State));
   useUnsentWork(typed.some);
@@ -110,7 +110,7 @@ function Form({ title, fields, way, place, blocked, isReworded, onAnswer, onMiss
     let since = Infinity;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const leave = () => {
-      left.current++;
+      sent.current = null;
       if (inputs.current.some((input) => input?.value)) setIsTooLate(true);
       empty();
     };
@@ -127,6 +127,7 @@ function Form({ title, fields, way, place, blocked, isReworded, onAnswer, onMiss
     window.addEventListener('pagehide', leave);
     return () => {
       alive.current = false;
+      sent.current = null;
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', turn);
       window.removeEventListener('pagehide', leave);
@@ -139,7 +140,7 @@ function Form({ title, fields, way, place, blocked, isReworded, onAnswer, onMiss
 
   const send = async (answer: SignInAnswer) => {
     if (going || blocked) return;
-    const before = { texts: texts(), left: left.current };
+    sent.current = answer.type === 'save' ? texts() : null;
     empty();
     setGoing(answer.type);
     setFailure(null);
@@ -150,12 +151,13 @@ function Form({ title, fields, way, place, blocked, isReworded, onAnswer, onMiss
       const why = replyFailure(error);
       if (!alive.current) return onMissed(why);
       // It comes back only where none of it went out for certain.
-      if (answer.type === 'save' && !why.mayHaveArrived && before.left === left.current) {
-        before.texts.forEach((text, at) => { if (inputs.current[at]) inputs.current[at].value = text; });
+      if (sent.current && !why.mayHaveArrived) {
+        sent.current.forEach((text, at) => { if (inputs.current[at]) inputs.current[at].value = text; });
         look();
       }
       setFailure(why);
     } finally {
+      sent.current = null;
       if (alive.current) setGoing(null);
     }
   };
