@@ -61,7 +61,9 @@ function OwnWords({ q, value, locked, onWrite }: { q: T3Question; value: string;
   useAutoHeight(field, value, 168);
   const label = q.options.length ? 'Your own answer' : 'Your answer';
   return <textarea ref={field} rows={1} value={value} disabled={locked} dir="auto" placeholder={label} aria-label={`${label}: ${plainWords(q.question)}`}
-    onChange={(event) => onWrite(event.target.value)} className={cn(FIELD, 'resize-none')} />;
+    onChange={(event) => onWrite(event.target.value)}
+    onKeyDown={(event) => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) event.currentTarget.blur(); }}
+    className={cn(FIELD, 'resize-none')} />;
 }
 
 function Question({ q, draft, locked, onDraft }: { q: T3Question; draft: T3Draft; locked: boolean; onDraft(next: T3Draft): void }) {
