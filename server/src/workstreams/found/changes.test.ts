@@ -1,0 +1,536 @@
+import Fastify from 'fastify';
+import { workGroupDetailSchema, workstreamsAnswerSchema, workstreamsChangedSchema } from '@dusk/shared/schemas';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { away, busy, NOW, row, source, thread } from '../../__tests__/made-up-work.js';
+import { STARTING_WORKSPACES } from '../../config.js';
+import { Store } from '../../db.js';
+import type { WorkThread } from '../../t3-host/work-list.js';
+import type { WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFoundEvent } from '../../types.js';
+import type { WorkFacts } from './facts.js';
+import { registerFoundWorkstreamsRoutes } from './routes.js';
+import { FoundWorkstreams } from './service.js';
+
+/*
+ * What the person changes in the list, over the calls that the page sends. All of it has to stand at every later look
+ * and after a restart, whatever the machines and the trackers say by then, and one press takes the last change back.
+ */
+
+type Press = readonly [method: 'POST' | 'PATCH', url: string, payload?: object];
+
+const DAY = 86_400_000;
+const noTools = { held: () => ({ configured: [], unavailable: [], workstreams: [], syncedAt: null }), read: async () => undefined };
+/** What the machines and the trackers say now. */
+let life: WorkFacts;
+let from: ReturnType<typeof source>;
+let store: Store;
+let found: FoundWorkstreams;
+let app: ReturnType<typeof Fastify>;
+let told: WorkstreamsFoundEvent[];
+
+function start() {
+  found = new FoundWorkstreams({
+    store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], tools: noTools, source: from, announce: (event) => told.push(event),
+  });
+  app = Fastify();
+  registerFoundWorkstreamsRoutes(app, found);
+}
+async function stop() {
+  found.stop();
+  await app.close();
+}
+/** The server starts again on what it stored. */
+async function restart() {
+  await stop();
+  start();
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+  life = busy();
+  from = source(life);
+  store = new Store(':memory:');
+  told = [];
+  start();
+  await look();
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  await stop();
+});
+
+/** What holds for every list, whatever was changed. */
+function right<A extends WorkstreamsAnswer>(answer: A): A {
+  const { groups, workstreams, dismissed } = answer;
+  const all = [...workstreams, ...dismissed];
+  const twice = (keys: string[]) => keys.filter((key, i) => keys.indexOf(key) !== i);
+  expect(twice(all.map(({ id }) => id))).toEqual([]);
+  expect(twice(workstreams.map(({ groupId, name }) => `${groupId}: ${name.toLowerCase()}`))).toEqual([]);
+  expect(all.filter(({ groupId }) => !groups.some(({ id }) => id === groupId))).toEqual([]);
+  return answer;
+}
+/** The list as a window that opens now has it. */
+const list = async () => right(workstreamsAnswerSchema.strict().parse((await app.inject('/api/workstreams')).json()));
+/** The person has the list found again. */
+async function look() {
+  await app.inject({ method: 'POST', url: '/api/workstreams/find' });
+  await vi.waitFor(() => expect(found.answer().finding.state).toMatch(/done|failed/));
+  const answer = await list();
+  expect(answer.finding.state).toBe('done');
+  return answer;
+}
+const call = async (...[method, url, payload = {}]: Press) => {
+  const response = await app.inject({ method, url: `/api/workstreams${url}`, payload });
+  return { status: response.statusCode, body: response.json() };
+};
+/** Sends a change, which every window hears of and sees. */
+async function send(...press: Press): Promise<WorkstreamsChanged> {
+  const heard = told.length;
+  const { status, body } = await call(...press);
+  expect([status, body.message]).toEqual([200, undefined]);
+  const answer = right(workstreamsChangedSchema.strict().parse(body));
+  expect(shown(await list())).toEqual(shown(answer));
+  expect(told.length).toBeGreaterThan(heard);
+  if (press[1] !== '/undo') expect(answer.undo).toEqual(expect.any(String));
+  return answer;
+}
+/** The status of a change that is refused in words, of which no window hears and nothing is kept. */
+async function refused(...press: Press) {
+  const [before, heard] = [shown(await list()), told.length];
+  const { status, body } = await call(...press);
+  expect(body.message).toMatch(/^[A-Z].+\.$/);
+  expect([shown(await list()), told.length]).toEqual([before, heard]);
+  return status;
+}
+
+const shown = ({ groups, workstreams, dismissed }: WorkstreamsAnswer) => ({ groups, workstreams, dismissed });
+/** What the person knows a list by. The rest of it says how the work stands. */
+const known = ({ groups, workstreams, dismissed }: WorkstreamsAnswer) => ({
+  groups: groups.map(({ loose: _loose, ...group }) => group),
+  workstreams: workstreams.map(({ id, groupId, name, namedBy, context, pinned, counts }) => ({ id, groupId, name, namedBy, context, pinned, counts })),
+  dismissed,
+});
+function called(answer: WorkstreamsAnswer, name: string) {
+  const one = answer.workstreams.find((row) => row.name === name);
+  if (!one) throw new Error(`Nothing is called "${name}" among ${answer.workstreams.map((row) => row.name).join(', ')}`);
+  return one;
+}
+const group = (answer: WorkstreamsAnswer, name: string) => answer.groups.find((one) => one.name === name)!;
+const ids = ({ workstreams }: WorkstreamsAnswer) => workstreams.map(({ id }) => id).sort();
+const placesOf = (answer: WorkstreamsAnswer, name: string) => called(answer, name).places.map(({ id }) => id);
+const at = (place: string) => `/places/${encodeURIComponent(place)}`;
+/** Billing, Reports, Exports and the Staff portal share it. */
+const PLATFORM = 'repository:github.com/northwind/platform';
+/** One of three projects of the Shop. */
+const RETURNS = 'plane:planeProjects:shop-returns';
+/** The tasks of a project that begin with "Billing". */
+const INVOICES = 'linear:linearProjects:platform#start:billing';
+
+/** Lets some days pass, and has the moment after them. */
+function later(days = 1) {
+  vi.setSystemTime(Date.now() + days * DAY);
+  return new Date().toISOString();
+}
+function news(more: Partial<WorkFacts>) {
+  life = { ...life, ...more, now: Date.now() };
+  from.now(life);
+}
+const begin = (label: string, one: WorkThread) =>
+  news({ machines: life.machines.map((all) => (all.environmentId === label ? { ...all, threads: [...all.threads, one] } : all)) });
+const goOn = (title: string, more: Partial<WorkThread>) =>
+  news({ machines: life.machines.map((all) => ({ ...all, threads: all.threads.map((one) => (one.title === title ? { ...one, ...more } : one)) })) });
+const addTask = (project: string, key: string, title: string) =>
+  news({ board: life.board.map((one) => (one.title === project ? { ...one, issues: [...one.issues, ...row('linear:linearProjects', project, null, [[key, title]]).issues] } : one)) });
+const threadOf = (title: string) => life.machines[0].threads.find((one) => one.title === title)!.id;
+
+const CHANGES: [string, (now: WorkstreamsAnswer) => Press][] = [
+  ['a name', (now) => ['PATCH', `/${called(now, 'Billing').id}`, { name: 'Money in' }]],
+  ['a pin', (now) => ['PATCH', `/${called(now, 'Data cleanup').id}`, { pinned: true }]],
+  ['a context', (now) => ['PATCH', `/${called(now, 'Billing').id}`, { context: 'Invoices.\nAnd reminders.', contextWas: null }]],
+  ['another group', (now) => ['PATCH', `/${called(now, 'Data cleanup').id}`, { groupId: group(now, 'Contoso').id }]],
+  ['a new group for one', (now) => ['PATCH', `/${called(now, 'Data cleanup').id}`, { newGroup: 'Side projects' }]],
+  ['a project in another one', (now) => ['PATCH', at(RETURNS), { workstreamId: called(now, 'Website relaunch').id }]],
+  ['a part of a project in another one', (now) => ['PATCH', at(INVOICES), { workstreamId: called(now, 'Reports').id }]],
+  ['a shared repository for one alone', (now) => ['PATCH', at(PLATFORM), { workstreamId: called(now, 'Billing').id }]],
+  ['a project of its own', (now) => ['PATCH', at(RETURNS), { newName: 'Returns', groupId: group(now, 'Contoso').id }]],
+  ['a project of its own in a new group', () => ['PATCH', at(RETURNS), { newName: 'Returns', newGroup: 'Side projects' }]],
+  ['a merge', (now) => ['POST', `/${called(now, 'Staff portal').id}/merge`, { into: called(now, 'Billing').id }]],
+  ['a duplicate', (now) => ['POST', `/${called(now, 'Staff portal').id}/dismiss`, { why: 'duplicate', of: called(now, 'Billing').id }]],
+  ['one that is out of date', (now) => ['POST', `/${called(now, 'Billing').id}/dismiss`, { why: 'out_of_date' }]],
+  ['one that is wrong', (now) => ['POST', `/${called(now, 'Data cleanup').id}/dismiss`, { why: 'wrong' }]],
+  ['a new group', () => ['POST', '/groups', { name: 'Side projects' }]],
+  ['the name of a group', (now) => ['PATCH', `/groups/${group(now, 'Contoso').id}`, { name: 'Fabrikam' }]],
+  ['the context of a group', (now) => ['PATCH', `/groups/${group(now, 'Contoso').id}`, { context: 'All for the shop.', contextWas: null }]],
+  ['a hidden group', (now) => ['PATCH', `/groups/${group(now, 'Contoso').id}`, { hidden: true }]],
+];
+
+describe('every change of the person', () => {
+  it.each(CHANGES)('stands at every later look, after a restart and without a machine: %s', async (_name, make) => {
+    const before = await list();
+    const changed = known(await send(...make(before)));
+    expect(changed).not.toEqual(known(before));
+    expect(known(await look())).toEqual(changed);
+    await restart();
+    expect(known(await list())).toEqual(changed);
+    expect(known(await look())).toEqual(changed);
+
+    await stop();
+    const { machines } = life;
+    news({ machines: machines.map((one) => (one.environmentId === 'Studio' ? { ...one, projects: [], threads: [] } : one)) });
+    Object.assign(from, { away: () => away({ machines: new Set(['Studio']) }) });
+    start();
+    expect(known(await look())).toEqual(changed);
+    Object.assign(from, { away: () => away() });
+    news({ machines });
+    expect(known(await look())).toEqual(changed);
+  });
+
+  it.each(CHANGES)('is taken back at once and after a look: %s', async (_name, make) => {
+    const before = await list();
+    const first = await send(...make(before));
+    expect(shown(await send('POST', '/undo', { undo: first.undo }))).toEqual(shown(before));
+    expect(await refused('POST', '/undo', { undo: first.undo })).toBe(404);
+
+    // The note with Undo stands for a while, and the list is looked at again meanwhile.
+    const { undo } = await send(...make(before));
+    await look();
+    expect(shown(await send('POST', '/undo', { undo }))).toEqual(shown(before));
+    expect(shown(await look())).toEqual(shown(before));
+    await restart();
+    expect(shown(await look())).toEqual(shown(before));
+  });
+
+  it('is taken back only until the next one, whichever window made that', async () => {
+    const now = await list();
+    const first = await send('PATCH', `/${called(now, 'Billing').id}`, { name: 'Money in' });
+    const second = await send('PATCH', `/${called(now, 'Shop').id}`, { pinned: true });
+    expect(await refused('POST', '/undo', { undo: first.undo })).toBe(404);
+    expect(shown(await send('POST', '/undo', { undo: second.undo }))).toEqual(shown(first));
+  });
+});
+
+describe('a name', () => {
+  it('goes back to the one that was found last', async () => {
+    const { id } = called(await list(), 'Lisbon trip');
+    expect(called(await send('PATCH', `/${id}`, { name: 'Holidays' }), 'Holidays')).toMatchObject({ id, namedBy: 'person' });
+    expect(called(await send('PATCH', `/${id}`, { name: null }), 'Lisbon trip')).toMatchObject({ id, namedBy: 'rule' });
+    await send('PATCH', `/${id}`, { name: 'Holidays' });
+    goOn('Lisbon trip', { title: 'Porto trip' });
+    expect(called(await look(), 'Holidays').id).toBe(id);
+    expect(called(await send('PATCH', `/${id}`, { name: null }), 'Porto trip')).toMatchObject({ id, namedBy: 'rule' });
+  });
+
+  it('is only once in a group', async () => {
+    const now = await list();
+    const [exports, cleanup] = [called(now, 'Exports'), called(now, 'Data cleanup')];
+    expect(await refused('PATCH', `/${exports.id}`, { name: 'billing' })).toBe(409);
+    expect(await refused('PATCH', at(RETURNS), { newName: 'Shop', groupId: group(now, 'Contoso').id })).toBe(409);
+    // Its own one, written in another way.
+    await send('PATCH', `/${exports.id}`, { name: 'exports' });
+    // In another group it means something else, until it moves there.
+    await send('PATCH', `/${cleanup.id}`, { name: 'Shop' });
+    expect(await refused('PATCH', `/${cleanup.id}`, { groupId: group(now, 'Contoso').id })).toBe(409);
+    expect(await refused('PATCH', `/${cleanup.id}`, { newGroup: 'contoso' })).toBe(409);
+  });
+});
+
+describe('a pin', () => {
+  it('puts one first in its group, and goes when it is dismissed', async () => {
+    const now = await list();
+    const { id, groupId } = called(now, 'Data cleanup');
+    const first = ({ workstreams }: WorkstreamsAnswer) => workstreams.find((one) => one.groupId === groupId)!.id;
+    expect(first(now)).not.toBe(id);
+    expect(first(await send('PATCH', `/${id}`, { pinned: true }))).toBe(id);
+    expect(first(await look())).toBe(id);
+    await send('POST', `/${id}/dismiss`, { why: 'out_of_date' });
+    const back = await send('POST', `/${id}/restore`);
+    expect([first(back), called(back, 'Data cleanup')]).toEqual([first(now), expect.objectContaining({ id, pinned: false, backSince: null })]);
+  });
+});
+
+describe('a group', () => {
+  it('gets one with all that is in it, and its threads in the Inbox too', async () => {
+    const now = await list();
+    const { id, counts, places } = called(now, 'Shop');
+    const moved = await send('PATCH', `/${id}`, { groupId: 'personal' });
+    expect(called(moved, 'Shop')).toMatchObject({ id, groupId: 'personal', counts, places });
+    expect(found.filing().groupOf('Studio', 'shop')).toEqual({ groupId: 'personal', workstreamId: id });
+    // What comes later goes there as well.
+    addTask('Shop', 'SHOP-2', 'Write the return policy');
+    expect(called(await look(), 'Shop')).toMatchObject({ id, groupId: 'personal', counts: { ...counts, tasks: counts.tasks + 1 } });
+  });
+
+  it('is made once for a name, and is the one that has the name already', async () => {
+    const now = await list();
+    const move = (name: string, newGroup: string) => send('PATCH', `/${called(now, name).id}`, { newGroup });
+    const { made, ...added } = await move('Data cleanup', 'Side projects');
+    expect(added.groups.find(({ id }) => id === made)).toMatchObject({ name: 'Side projects', hidden: false });
+    expect(called(added, 'Data cleanup').groupId).toBe(made);
+    const again = await move('Lisbon trip', ' side  projects ');
+    expect([again.made, called(again, 'Lisbon trip').groupId, again.groups.length]).toEqual([undefined, made, added.groups.length]);
+    const there = await move('Lisbon trip', 'contoso');
+    expect([there.made, called(there, 'Lisbon trip').groupId]).toEqual([undefined, group(now, 'Contoso').id]);
+  });
+
+  it('takes nothing in while it is hidden, whether the person picks it or types its name', async () => {
+    const now = await list();
+    const { id } = group(now, 'Contoso');
+    await send('PATCH', `/groups/${id}`, { hidden: true });
+    for (const to of [{ groupId: id }, { newGroup: 'Contoso' }]) {
+      expect(await refused('PATCH', `/${called(now, 'Data cleanup').id}`, to)).toBe(409);
+      expect(await refused('PATCH', at(PLATFORM), { newName: 'Servers', ...to })).toBe(409);
+    }
+  });
+});
+
+describe('a repository or project', () => {
+  it('goes into another one with all that is in it', async () => {
+    const now = await list();
+    const { id } = called(now, 'Website relaunch');
+    const moved = await send('PATCH', at(RETURNS), { workstreamId: id });
+    expect(moved.made).toBeUndefined();
+    for (const answer of [moved, await look()]) {
+      expect([placesOf(answer, 'Shop').includes(RETURNS), placesOf(answer, 'Website relaunch').includes(RETURNS)]).toEqual([false, true]);
+      expect([called(answer, 'Shop').counts.tasks, called(answer, 'Website relaunch').counts.tasks]).toEqual([2, 3]);
+    }
+  });
+
+  it('belongs to one alone from then on, also when several shared it', async () => {
+    const { id } = called(await list(), 'Billing');
+    const moved = await send('PATCH', at(PLATFORM), { workstreamId: id });
+    for (const answer of [moved, await look()]) {
+      expect(answer.workstreams.filter(({ places }) => places.some((place) => place.id === PLATFORM)).map(({ name }) => name)).toEqual(['Billing']);
+      expect(called(answer, 'Billing').places.find((place) => place.id === PLATFORM)).toMatchObject({ part: null, shared: false });
+      // The pull request that nobody had is in it now, and the others keep their tasks and their threads.
+      expect([called(answer, 'Billing').counts, group(answer, 'Northwind').loose]).toEqual([{ threads: 1, tasks: 2, pullRequests: 2 }, { tasks: 1, pullRequests: 0 }]);
+      expect(called(answer, 'Staff portal').counts).toEqual({ threads: 1, tasks: 2, pullRequests: 0 });
+    }
+  });
+
+  it.each([
+    ['of a group that is there', (now: WorkstreamsAnswer) => ({ groupId: group(now, 'Northwind').id }), 'Northwind'],
+    ['of a new group', () => ({ newGroup: 'Side projects' }), 'Side projects'],
+  ])('becomes one of its own %s', async (_name, to, groupName) => {
+    const now = await list();
+    const { made, ...moved } = await send('PATCH', at(RETURNS), { newName: 'Returns', ...to(now) });
+    expect(now.workstreams.some(({ id }) => id === made)).toBe(false);
+    for (const answer of [moved, await look()]) {
+      expect(called(answer, 'Returns')).toMatchObject({
+        id: made, groupId: group(answer, groupName).id, namedBy: 'person', places: [{ id: RETURNS, shared: false }], counts: { threads: 0, tasks: 1, pullRequests: 0 },
+      });
+      expect(called(answer, 'Shop').counts.tasks).toBe(2);
+    }
+  });
+});
+
+describe('a duplicate', () => {
+  it.each([
+    ['Merge', (id: string, into: string): Press => ['POST', `/${id}/merge`, { into }]],
+    ['Dismiss', (id: string, of: string): Press => ['POST', `/${id}/dismiss`, { why: 'duplicate', of }]],
+  ])('is in the other one with all that it had and gets later, by %s', async (_name, press) => {
+    const now = await list();
+    const [{ id, groupId }, into] = [called(now, 'Staff portal'), called(now, 'Billing')];
+    const own = { name: 'Money in', pinned: true, context: 'Invoices.' };
+    await send('PATCH', `/${into.id}`, { ...own, contextWas: null });
+    await send('PATCH', `/${id}`, { context: 'Shifts.', contextWas: null });
+    const merged = await send(...press(id, into.id));
+    expect(merged.dismissed).toEqual([{ id, name: 'Staff portal', groupId, why: 'duplicate', of: into.id, at: expect.any(String) }]);
+    for (const answer of [merged, await look()]) {
+      expect(called(answer, 'Money in')).toMatchObject({ ...own, id: into.id, counts: { threads: 2, tasks: 4, pullRequests: 1 } });
+      expect(ids(answer)).toEqual(ids(now).filter((one) => one !== id));
+    }
+
+    goOn('Northwind: Staff portal', { saidAt: later(), wrote: true });
+    addTask('Platform', 'NW-38', 'Staff portal: print the shifts');
+    const after = await look();
+    expect([called(after, 'Money in').counts.tasks, after.dismissed]).toEqual([5, merged.dismissed]);
+    expect(found.filing().groupOf('Studio', threadOf('Northwind: Staff portal'))).toEqual({ groupId, workstreamId: into.id });
+  });
+
+  it('is never of itself', async () => {
+    const { id } = called(await list(), 'Billing');
+    expect(await refused('POST', `/${id}/merge`, { into: id })).toBe(400);
+    expect(await refused('POST', `/${id}/dismiss`, { why: 'duplicate', of: id })).toBe(400);
+  });
+});
+
+describe('one that is out of date', () => {
+  it('is gone with all that is in it, and nothing that others do there brings it back', async () => {
+    const now = await list();
+    const { id, name, groupId } = called(now, 'Billing');
+    const gone = await send('POST', `/${id}/dismiss`, { why: 'out_of_date' });
+    const stays = async (answer: WorkstreamsAnswer) => {
+      expect([ids(answer), answer.groups]).toEqual([ids(now).filter((one) => one !== id), now.groups]);
+      expect(answer.dismissed).toEqual([{ id, name, groupId, why: 'out_of_date', of: null, at: expect.stringMatching(/^2026-12-24T09:00/) }]);
+      // What is asked there comes to the Inbox as before.
+      expect(found.filing().groupOf('Studio', 'billing')).toMatchObject({ groupId });
+    };
+    await stays(gone);
+
+    goOn('Northwind: Billing', { ranAt: later(), running: true });
+    begin('Studio', thread('pf', 'Write the letters', {
+      by: 'agent', from: 'Studio:billing', made: -1, moved: -1, pulls: [['northwind/platform', 91, 'NW-38 Send letters', 'feat/nw-38-letters']],
+    }));
+    addTask('Platform', 'NW-38', 'Billing: send letters');
+    await stays(await look());
+    // A schedule wrote there in the person's name.
+    goOn('Northwind: Billing', { saidAt: later(), wrote: false });
+    await stays(await look());
+    goOn('Northwind: Billing', { title: 'Northwind: Invoices' });
+    await stays(await look());
+    await restart();
+    await stays(await look());
+  });
+
+  it('comes back as it was when the person writes in one of its threads, and says since when', async () => {
+    const { id, groupId } = called(await list(), 'Billing');
+    await send('PATCH', `/${id}`, { name: 'Money in', context: 'Invoices.', contextWas: null });
+    await send('POST', `/${id}/dismiss`, { why: 'out_of_date' });
+    await look();
+    const when = later();
+    goOn('Northwind: Billing', { saidAt: when, wrote: true });
+    const back = await look();
+    const { backSince, ...one } = called(back, 'Money in');
+    expect(one).toMatchObject({ id, groupId, namedBy: 'person', context: 'Invoices.', counts: { threads: 1, tasks: 2, pullRequests: 1 } });
+    expect(back.dismissed).toEqual([]);
+    expect(Date.parse(backSince!)).toBeGreaterThanOrEqual(Date.parse(when));
+    // The page says so once for each time.
+    await restart();
+    for (const answer of [await list(), await look()]) expect(called(answer, 'Money in')).toMatchObject({ id, backSince });
+    // What the person wrote before is no reason to come back a second time.
+    const { dismissed } = await send('POST', `/${id}/dismiss`, { why: 'out_of_date' });
+    expect((await look()).dismissed).toEqual(dismissed);
+  });
+
+  it('comes back for a new thread of the person where it lives, and not for one about something else', async () => {
+    const now = await list();
+    const [patient, billing] = ['Patient app', 'Billing'].map((name) => called(now, name).id);
+    for (const id of [patient, billing]) await send('POST', `/${id}/dismiss`, { why: 'out_of_date' });
+    later();
+    begin('Laptop', thread('ios', 'Fix the login', { by: 'agent', made: -1, moved: -1 }));
+    // Several share the repository of Billing, and this is another piece of work in it.
+    begin('Studio', thread('pf', 'Northwind: Price list', { made: -1, moved: -1 }));
+    const other = await look();
+    expect([other.dismissed.map(({ id }) => id), called(other, 'Price list').backSince]).toEqual([[billing, patient], null]);
+    begin('Laptop', thread('ios', 'The login hangs', { made: -1, moved: -1 }));
+    const back = await look();
+    expect(back.dismissed.map(({ id }) => id)).toEqual([billing]);
+    expect(called(back, 'Patient app')).toMatchObject({ id: patient, backSince: expect.any(String) });
+  });
+});
+
+describe('one that is wrong', () => {
+  it.each([
+    ['Billing', 'Northwind: Billing'], ['Lisbon trip', 'Lisbon trip'], ['Data cleanup', null],
+  ])('is never made again of the same things: %s', async (name, title) => {
+    const now = await list();
+    const { id, groupId } = called(now, name);
+    const { dismissed } = await send('POST', `/${id}/dismiss`, { why: 'wrong' });
+    expect(dismissed).toEqual([{ id, name, groupId, why: 'wrong', of: null, at: expect.any(String) }]);
+    const stays = (answer: WorkstreamsAnswer) => expect([ids(answer), answer.dismissed]).toEqual([ids(now).filter((one) => one !== id), dismissed]);
+    stays(await look());
+    if (title) goOn(title, { saidAt: later(), wrote: true });
+    stays(await look());
+    await restart();
+    stays(await look());
+    if (title) expect(found.filing().groupOf('Studio', threadOf(title))).toMatchObject({ groupId });
+  });
+
+  it('leaves its tasks to its group', async () => {
+    const now = await list();
+    const { id, groupId } = called(now, 'Data cleanup');
+    expect(group(now, 'Northwind').loose).toEqual({ tasks: 1, pullRequests: 1 });
+    await send('POST', `/${id}/dismiss`, { why: 'wrong' });
+    expect(group(await look(), 'Northwind').loose).toEqual({ tasks: 2, pullRequests: 1 });
+    const { tasks } = workGroupDetailSchema.strict().parse((await app.inject(`/api/workstreams/groups/${groupId}`)).json());
+    expect(tasks.map(({ issueKey }) => issueKey).sort()).toEqual(['NW-37', 'NW-5']);
+  });
+});
+
+describe('bringing one back', () => {
+  it.each(['out_of_date', 'duplicate', 'wrong'] as const)('has everything as it was before it was dismissed as %s', async (why) => {
+    const { id } = called(await list(), 'Staff portal');
+    const before = await send('PATCH', `/${id}`, { name: 'Portal', context: 'Shifts and sign-on.', contextWas: null });
+    await send('POST', `/${id}/dismiss`, why === 'duplicate' ? { why, of: called(before, 'Billing').id } : { why });
+    await look();
+    await restart();
+    await look();
+    const back = await send('POST', `/${id}/restore`);
+    expect(known(back)).toEqual(known(before));
+    expect(called(back, 'Portal').backSince).toBeNull();
+    expect(shown(await look())).toEqual(shown(before));
+    // Another window brings it back a moment later.
+    expect(await call('POST', `/${id}/restore`)).toMatchObject({ status: 200, body: { dismissed: [] } });
+  });
+
+  it('is possible after months, and until then none of them is made again', async () => {
+    const now = await list();
+    const [billing, trip] = ['Billing', 'Lisbon trip'].map((name) => called(now, name).id);
+    await send('POST', `/${billing}/dismiss`, { why: 'out_of_date' });
+    const { dismissed } = await send('POST', `/${trip}/dismiss`, { why: 'wrong' });
+    for (let i = 0; i < 4; i++) {
+      later(30);
+      news({});
+      const answer = await look();
+      expect([answer.dismissed, ids(answer).filter((id) => !ids(now).includes(id))]).toEqual([dismissed, []]);
+    }
+    await send('POST', `/${billing}/restore`);
+    await send('POST', `/${trip}/restore`);
+    const back = await look();
+    expect([called(back, 'Billing').id, called(back, 'Lisbon trip').id, back.dismissed]).toEqual([billing, trip, []]);
+  });
+
+  it('is taken back like every other change', async () => {
+    const { id } = called(await list(), 'Billing');
+    const gone = await send('POST', `/${id}/dismiss`, { why: 'wrong' });
+    const { undo } = await send('POST', `/${id}/restore`);
+    expect(known(await send('POST', '/undo', { undo }))).toEqual(known(gone));
+  });
+
+  it.each([
+    ['has another name and another group', (id: string, now: WorkstreamsAnswer): Press => ['PATCH', `/${id}`, { name: 'Money in', groupId: group(now, 'Contoso').id }]],
+    ['is out of date itself', (id: string): Press => ['POST', `/${id}/dismiss`, { why: 'out_of_date' }]],
+    ['is wrong', (id: string): Press => ['POST', `/${id}/dismiss`, { why: 'wrong' }]],
+    ['went into a third one', (id: string, now: WorkstreamsAnswer): Press => ['POST', `/${id}/merge`, { into: called(now, 'Reports').id }]],
+  ])('takes a duplicate out of the other one, also when that %s', async (_name, press) => {
+    const now = await list();
+    const [{ id, groupId, counts, places }, into] = [called(now, 'Staff portal'), called(now, 'Billing').id];
+    await send('POST', `/${id}/merge`, { into });
+    await send(...press(into, now));
+    await look();
+    const back = await send('POST', `/${id}/restore`);
+    expect(called(back, 'Staff portal')).toMatchObject({ id, groupId });
+    expect(back.dismissed.some((one) => one.id === id)).toBe(false);
+    expect(called(await look(), 'Staff portal')).toMatchObject({ id, groupId, counts, places });
+  });
+});
+
+describe('a context', () => {
+  it('is never written over by another window', async () => {
+    const { id } = called(await list(), 'Billing');
+    const text = 'Invoices and reminders.\nOmar is in it.';
+    await send('PATCH', `/${id}`, { context: text, contextWas: null });
+    // This one still shows none.
+    expect(await refused('PATCH', `/${id}`, { context: 'All about money.', contextWas: null, name: 'Money in' })).toBe(409);
+    // The answer got lost, and the page sends the same again.
+    expect(called((await call('PATCH', `/${id}`, { context: text, contextWas: null })).body, 'Billing').context).toBe(text);
+    expect(called(await send('PATCH', `/${id}`, { context: 'All about money.', contextWas: text }), 'Billing').context).toBe('All about money.');
+    expect(called(await send('PATCH', `/${id}`, { context: '  ', contextWas: 'All about money.' }), 'Billing').context).toBeNull();
+  });
+});
+
+describe('one that another window took out a moment ago', () => {
+  it('can be dismissed once more, and is gone for all else', async () => {
+    const now = await list();
+    const [{ id }, other] = [called(now, 'Billing'), called(now, 'Shop').id];
+    const { dismissed } = await send('POST', `/${id}/dismiss`, { why: 'wrong' });
+    expect(await call('POST', `/${id}/dismiss`, { why: 'out_of_date' })).toMatchObject({ status: 200, body: { dismissed } });
+    const presses: Press[] = [
+      ['PATCH', `/${id}`, { name: 'Money in' }], ['PATCH', `/${id}`, { pinned: true }], ['PATCH', `/${id}`, { context: 'Invoices.', contextWas: null }],
+      ['POST', `/${id}/merge`, { into: other }], ['POST', `/${other}/merge`, { into: id }], ['POST', `/${other}/dismiss`, { why: 'duplicate', of: id }],
+      ['PATCH', at(RETURNS), { workstreamId: id }], ['PATCH', at('repository:github.com/northwind/gone'), { workstreamId: other }],
+      ['PATCH', `/${other}`, { groupId: 'gone' }], ['PATCH', at(RETURNS), { newName: 'Returns', groupId: 'gone' }],
+    ];
+    for (const press of presses) expect([press, await refused(...press)]).toEqual([press, 404]);
+    expect((await app.inject(`/api/workstreams/${id}`)).statusCode).toBe(404);
+  });
+});
