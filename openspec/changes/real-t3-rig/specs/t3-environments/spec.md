@@ -22,3 +22,18 @@ A card of a thread that is snoozed in T3, or of a T3 that is turned off in Conne
 #### Scenario: This computer's T3 turned off
 - **WHEN** a person turns this computer's T3 off in Connections while the history reader still reads it
 - **THEN** its cards leave the inbox, and a new ask of its threads raises no alert until it is turned on again
+
+### Requirement: A Card Stays While Its Agent Works On
+The card of an ask of a paired T3 SHALL stay, and take an answer, until somebody answers the ask, the agent ends a later message with a closing block, or the thread leaves T3's list. Whatever else the agent says and does SHALL close nothing, also when a read of the thread no longer holds the ask: T3 leaves messages out of a read and does not say so. When a person goes back in T3 to before the turn of an ask, its card SHALL close and take no answer.
+
+#### Scenario: Long work after an ask
+- **WHEN** an agent asks for something, says one more thing, uses 80 tools and ends its turn
+- **THEN** the card is still there, also after a restart of the server, and an answer reaches the thread once, with the ask quoted in it
+
+#### Scenario: Another turn after that
+- **WHEN** another agent then writes to the thread, and its own agent answers that
+- **THEN** the card is still there
+
+#### Scenario: A person goes back
+- **WHEN** a person goes back in T3 to before the turn of an ask
+- **THEN** its card closes, and an answer from a page that still shows it is refused

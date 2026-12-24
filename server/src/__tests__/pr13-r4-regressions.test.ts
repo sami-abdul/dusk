@@ -169,18 +169,20 @@ describe('Paired-machine asks after Codex R4', () => {
     expect(aggregate.closedAsk({ environmentId: ENV, threadId: THREAD, askId: 'q' })).not.toBeNull();
   });
 
-  it('closes an ask T3 removed when a full read of 201 messages spans its time, as a read of 200 does', () => {
+  it('keeps an ask that a read around it leaves out, until a person goes back to before its run', () => {
     for (const count of [200, 201]) {
       const { asks, start, open } = machine();
       const { aggregate } = start();
-      const q = said('q', 'assistant', needs('Pick a colour'), 5);
+      const q = { ...said('q', 'assistant', needs('Pick a colour'), 5), runId: 'run-1' };
       aggregate.update(ENV, { type: 'snapshot', threads: [row({ latestVisibleMessage: q, updatedAt: at(5) })] });
-      expect(open()).toEqual(['q']);
-      // T3 removed the ask. Its full read starts before the ask's time and ends after it.
-      const messages = [said('before', 'assistant', 'Reading the layout', 1), ...progress(count - 1, 6)];
-      expect(closedIn(asks.get(cardId('q'))!, messages)).not.toBeNull();
-      aggregate.update(ENV, { type: 'projection', threadId: THREAD, projection: { messages, runtimeRequests: [], runs: [] } });
-      expect([count, open()]).toEqual([count, []]);
+      const messages = [said('begins', 'user', 'Build a layout', 1), ...progress(count - 1, 6)];
+      const read = (status: string) => {
+        const runs = [{ id: 'run-1', status, startedAt: at(1) }];
+        aggregate.update(ENV, { type: 'projection', threadId: THREAD, projection: { messages, runtimeRequests: [], runs } });
+        return [closedIn(asks.get(cardId('q'))!, messages, runs), open()];
+      };
+      expect([count, ...read('completed')]).toEqual([count, null, ['q']]);
+      expect([count, ...read('rolled_back')]).toEqual([count, 'superseded_in_t3', []]);
       expect(asks.get(cardId('q'))).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' });
       expect(aggregate.feed().cards).toEqual([]);
     }

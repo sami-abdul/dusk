@@ -891,7 +891,7 @@ export class Rig {
     const { thread, runs } = await client.thread(threadId);
     // T3 does not tell an agent with a plan which thread it is in, so its script goes by the prompt.
     if (steps) this.script(machine, thread.modelSelection.instanceId === 'agent' ? threadId : null, steps, text);
-    const before = runs.length;
+    const before = runs.at(-1)?.ordinal ?? 0;
     if (by === 'user') {
       await client.command({
         type: 'message.dispatch', threadId, messageId: randomUUID(), text, attachments: [], createdBy: 'user', creationSource: 'web',
@@ -901,14 +901,17 @@ export class Rig {
     if (wait) await this.settled(machine, threadId, before);
   }
 
-  /** Waits until the turn after the first `before` turns has ended, or waits on a person. */
+  /**
+   * Waits until the turn after the first `before` turns has ended, or waits on a person. It goes by the number
+   * T3 gives a turn, because a read of a long thread holds only its newest turns.
+   */
   async settled(machine, threadId, before = 0, seconds = 60) {
     const client = await this.client(machine);
     const until = Date.now() + seconds * 1000;
     while (Date.now() < until) {
       const now = await client.thread(threadId);
       const last = now.runs.at(-1);
-      if (now.runs.length > before && (now.runtimeRequests.some((one) => one.status === 'pending') ||
+      if (last?.ordinal > before && (now.runtimeRequests.some((one) => one.status === 'pending') ||
         !['queued', 'preparing', 'starting', 'running', 'waiting'].includes(last.status))) return now;
       await sleep(150);
     }
@@ -939,7 +942,22 @@ export class Rig {
       type: 'runtime-request.respond', threadId, requestId: open.id, createdBy: 'user', creationSource: 'web',
       ...(questions.length ? { answers: Object.fromEntries(questions.map((one) => [one.id, text])) } : { decision: text === 'allow' ? 'accept' : 'decline' }),
     });
-    await this.settled(machine, threadId, runs.length - 1);
+    await this.settled(machine, threadId, runs.at(-1).ordinal - 1);
+  }
+
+  /** Goes back in a thread to before its last turn, as a person does there to write something else. The files stay as they are. */
+  async goBack(machine, threadId, seconds = 30) {
+    const client = await this.client(machine);
+    for (const until = Date.now() + seconds * 1000; Date.now() < until; await sleep(200)) {
+      const { runs, checkpoints } = await client.call('orchestration.getThreadProjection', { threadId, fields: ['runs', 'checkpoints'] });
+      const [before, last] = [null, ...runs.filter((one) => one.status !== 'rolled_back').map((one) => one.id)].slice(-2);
+      const point = checkpoints.findLast((one) => one.runId === before);
+      // T3 keeps the files as they are after each turn, a moment after its end, and goes back only from there.
+      if (!last || !point || !checkpoints.some((one) => one.runId === last)) continue;
+      await client.command({ type: 'checkpoint.rollback', threadId, scopeId: point.scopeId, checkpointId: point.id, restoreFiles: false });
+      return;
+    }
+    throw new RigError(`T3 on ${label(machine)} kept nothing to go back to in that thread.`);
   }
 
   /** Changes a thread's place in T3's list, as a person does there. */
