@@ -226,6 +226,26 @@ describe('a connected tool that does not answer', () => {
     expect(bench.openCards()).toEqual(['Nothing new from GitHub for a while']);
   });
 
+  it('does not count the time of a limit toward a fault that follows it', async () => {
+    await workingGitHub();
+    answers(['github'], { status: 429, body: null });
+    await readsFor(40);
+    answers(['github'], { status: 503, body: null });
+    await readsFor(8);
+    expect(bench.openCards()).toEqual([]);
+    await readsFor(8);
+    expect(bench.openCards()).toEqual(['Nothing new from GitHub for a while']);
+  });
+
+  it('waits out the limit of a mailbox too', async () => {
+    bench = await accountsBench();
+    await bench.connect('missive');
+    await readsFor(0);
+    answers(['missive'], { status: 429, body: null });
+    await readsFor(24);
+    expect([bench.openCards(), bench.health('linked:missive')?.summary]).toEqual([[], expect.stringContaining('is rate limited for now')]);
+  });
+
   it('is an alert also when every tool is a mailbox or chat that answers with a fault', async () => {
     bench = await accountsBench();
     const tools = ['slack', 'missive'] as const;

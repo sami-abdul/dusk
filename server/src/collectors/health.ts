@@ -60,6 +60,11 @@ export function isTrackerAuthError(errorMsg: string | null | undefined): boolean
   );
 }
 
+/** The programs that read the plans and this computer write every few minutes. What one wrote longer ago says nothing of now. */
+const OLD_READING_MS = 24 * 3600_000;
+/** The same for the one that fills the agents' notes, which runs once a day. */
+const OLD_SOURCES_MS = 7 * OLD_READING_MS;
+
 export const EXCLUDED_VAULT_SOURCES = new Set(['granola', 'trello', 'slack', 'linear']);
 
 const VAULT_AUTH_FAILURE_RE =
@@ -334,9 +339,16 @@ export function reconcileVaultConnectorSources(
   }
 
   // Preserve non-excluded failing/degraded underlying sources omitted from a partial snapshot so
-  // neither a healthy sibling nor a retained unrelated connector can clear an unresolved outage.
+  // neither a healthy sibling nor a retained unrelated connector can clear an unresolved outage. One
+  // that is still left out a day later was removed, and nobody could close its alert.
+  const newestMs = Math.max(...incoming.map((inc) => Date.parse(inc.lastAttemptAt ?? ''))
+    .filter((ms) => ms <= Date.now() + 5 * 60_000));
   for (const [key, prev] of Object.entries(nextWatermarks)) {
     if (incomingKeys.has(key)) continue;
+    if (prev.state !== 'ok' && newestMs - Date.parse(prev.lastAttemptAt ?? '') > OLD_READING_MS) {
+      delete nextWatermarks[key];
+      continue;
+    }
     if (prev.state === 'broken' || prev.state === 'degraded') {
       displaySources.push(prev);
     }
@@ -435,9 +447,6 @@ export function buildVaultConnectorHealthAndAlerts(
 
   return { health, alertCards };
 }
-
-/** The programs that read the plans and this computer write every few minutes. What one wrote longer ago says nothing of now. */
-const OLD_READING_MS = 24 * 3600_000;
 
 export async function collectHealthAndUsage(
   config: RuntimeConfig,
@@ -767,7 +776,11 @@ export async function collectHealthAndUsage(
           ? raw.sources
           : null;
       const sourceEntries = sourcesObj ? Object.entries(sourcesObj) : [];
-      if (sourceEntries.length === 0) {
+      const newestMs = Math.max(...sourceEntries.flatMap(([, val]) => [val?.last_attempt_at, val?.last_successful_ingestion])
+        .map((at) => Date.parse(String(at))).filter(Number.isFinite));
+      // A list without any time counts as new.
+      const leftBehind = Number.isFinite(newestMs) && Date.now() - newestMs > OLD_SOURCES_MS;
+      if (sourceEntries.length === 0 || leftBehind) {
         failedSourcePrefixes.push('health:vault-connector:');
         preserveHealthPrefixes.push('vault-connector:');
       } else {

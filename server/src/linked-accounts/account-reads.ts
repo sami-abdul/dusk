@@ -47,7 +47,8 @@ interface Clock {
   lastSeen: number;
   account: string | null;
 }
-type Clocks = Record<string, { failing?: Clock; incomplete?: Clock }>;
+/** `failing` runs while reads fail in any way, `fault` only while what stops them is no limit. */
+type Clocks = Record<string, { failing?: Clock; fault?: Clock; incomplete?: Clock }>;
 const CLOCKS_KEY = 'account_reads_v1';
 
 /** Moves `prior` on. Another account, or a gap as long as the window, starts it again from now. */
@@ -581,13 +582,18 @@ export class AccountReads {
     // When not one of several accounts gets an answer, this computer has no network, and no account is at fault.
     const offline = this.reached.size > 1 && ![...this.reached.values()].includes(true);
     const nowMs = Date.parse(nowIso);
-    clocks.failing = tick(offline ? undefined : clocks.failing, generation === undefined ? null : String(generation), nowMs);
-    return lasts(clocks.failing, nowMs, isLimit(error) ? LIMIT_MS : PERSISTENT_MS);
+    const goOn = (prior: Clock | undefined) => tick(offline ? undefined : prior, generation === undefined ? null : String(generation), nowMs);
+    clocks.failing = goOn(clocks.failing);
+    // The time a limit took says nothing about a fault that follows it.
+    if (isLimit(error)) delete clocks.fault;
+    else clocks.fault = goOn(clocks.fault);
+    return lasts(clocks.failing, nowMs, LIMIT_MS) || (clocks.fault !== undefined && lasts(clocks.fault, nowMs));
   }
 
   /** Forgets since when an account cannot be read: it answered, or there is nothing to ask it. */
   private doesNotFail(id: string, clocks: Clocks[string], answered: boolean): void {
     delete clocks.failing;
+    delete clocks.fault;
     if (answered) this.reached.set(id, true);
     else this.reached.delete(id);
   }

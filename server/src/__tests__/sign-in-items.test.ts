@@ -206,6 +206,16 @@ describe('reading', () => {
       expect(health(checkId)?.state).toBe('ok');
     });
 
+  it('is an alert also when every tool the person signed in to answers with a fault', async () => {
+    await start();
+    const tools = ['linear', 'gitlab'] as const;
+    for (const id of tools) await new Browser(dusk).signIn(id);
+    await sync();
+    for (const id of tools) dusk.companies[id].odd = { status: { tools: { status: 503 } } };
+    await syncForLong();
+    expect(['connector:linear', 'linked:gitlab'].map((id) => dusk.store.getCardById(`auto-health:${id}`)?.status)).toEqual(['open', 'open']);
+  });
+
   describe('a slow service', () => {
     /** Signs in to a tool whose lists then stay out, and starts a read. Returns what lets it answer. */
     async function stall(id: SignInServiceId) {

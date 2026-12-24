@@ -667,6 +667,7 @@ export function messageReaders(
           limitedMethods.add(method);
           throw new RateLimited();
         }
+        if (res.status === 429) throw new RateLimited();
         if (id === 'slack' && (res.body as { error?: string } | null)?.error === 'invalid_cursor') throw new ExpiredCursor();
         if (allowMissing && id === 'slack' && (res.body as { error?: string } | null)?.error === 'missing_scope') {
           throw new ThreadUnavailable();
